@@ -1,4 +1,5 @@
 export { createDigitalOceanNativeClient, type DigitalOceanNativeClient } from './machine/nativeClient.js';
+export { ACCOUNT_ID, connectedAccountRuntime } from './account.js';
 export { createDigitalOceanProvider } from './machine/provider.js';
 export {
   bootstrapSshPublicKeySchema, dropletAcquireInputSchema, dropletLaunchSchema,

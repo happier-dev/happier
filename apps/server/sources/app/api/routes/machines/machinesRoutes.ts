@@ -356,7 +356,7 @@ function describeUnknownError(error: unknown): { code?: string; message: string 
     return { message: String(error) };
 }
 
-export function machinesRoutes(app: Fastify) {
+export function machinesRoutes(app: Fastify, options?: Parameters<typeof registerManagedMachineRoutes>[1]) {
     registerMachineAdmissionRoutes(app);
     registerMachineInstallationDataKeyRoutes(app);
     registerAlwaysOnServerEnrollmentRoutes(app);
@@ -371,7 +371,7 @@ export function machinesRoutes(app: Fastify) {
     registerMachineContentRootUpgradeRoutes(app);
     registerMachinePoolRoutes(app, { io: app.machineDaemonPresence });
     registerMachinePresetRoutes(app);
-    registerManagedMachineRoutes(app);
+    registerManagedMachineRoutes(app, options);
 
     app.get('/v1/machines/:id/content-key/transition', {
         preHandler: app.authenticate,

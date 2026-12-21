@@ -287,7 +287,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     registerProviderOfferRoutes(typed);
     changesRoutes(typed);
     connectRoutes(typed);
-    machinesRoutes(typed);
+    machinesRoutes(typed, { resolveHomeConnectionDescriptor });
     artifactsRoutes(typed);
     registerReportRoutes(typed);
     growthPlacementRoutes(typed);

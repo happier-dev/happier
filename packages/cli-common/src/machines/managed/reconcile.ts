@@ -111,7 +111,7 @@ export type ManagedBootstrapRegistrationSource = ManagedBootstrapRegistration | 
     installation: import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1').MachineInstallationPublicFactsV1,
 ) => Promise<ManagedBootstrapRegistration>);
 
-type ManagedReconciliationEnrollmentContext = Readonly<{
+export type ManagedReconciliationEnrollmentContext = Readonly<{
     machine: ManagedMachineFullV1;
     correlation: ManagedEnrollmentFullCorrelationV1;
     homeCorrelation: ManagedEnrollmentCorrelationV1;
@@ -128,7 +128,7 @@ export type ManagedReconciliationEnrollment = ManagedReconciliationEnrollmentCon
 
 /** Host effects consumed by the shared reconciliation lifecycle for either carrier. */
 export type ManagedReconciliationTransport = Readonly<{
-    preflight?(): Promise<void>;
+    preflight?(machine: ManagedMachineFullV1): Promise<void>;
     prepareCredential?(machine: ManagedMachineFullV1, kind: 'ssh' | 'native-token'): Promise<Readonly<{
         machine: ManagedMachineFullV1; publicKey?: string; guestHostPublicKey?: string; credentialRevision?: number;
     }>>;
@@ -139,6 +139,8 @@ export type ManagedReconciliationTransport = Readonly<{
     prepareTransport?(input: Pick<ManagedReconciliationEnrollment, 'machine' | 'carrier' | 'correlation' | 'guestHostPublicKey'>): Promise<void>;
     /** Deliver registration through the private guest bootstrap path. Keep it out of diagnostics and task metadata. */
     enroll(input: ManagedReconciliationEnrollment, registration?: ManagedBootstrapRegistration): Promise<ManagedMachineFullV1>;
+    /** The admitted Home resolves the SSH carrier and enrolls without returning the transport to the Browser. */
+    enrollHostedSsh?(input: ManagedReconciliationEnrollmentContext): Promise<ManagedMachineFullV1>;
     /** Finish host-owned guest policies before publishing successful enrollment. */
     complete?(machine: ManagedMachineFullV1, resumeCreation?: boolean): Promise<void>;
 }>;
@@ -469,7 +471,7 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
         const { submit, reportIssuedAcquireFact } = input.home;
         if (!submit || !reportIssuedAcquireFact || !native.prepareRoles || !input.bootstrap.preflight)
             throw new ManagedMachineControllerError('native_acquisition_unconfirmed');
-        if (input.acquisitionMode !== 'resource-bound') await input.bootstrap.preflight();
+        if (input.acquisitionMode !== 'resource-bound') await input.bootstrap.preflight(machine);
         await native.prepareRoles();
         let configuration = input.acquisitionMode === 'resource-bound'
             ? await captureManagedAcquireConfiguration(machine, provisioner, native) : undefined;
@@ -550,7 +552,10 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
             if (!pluginJsonValuesEqual(continued.resource, machine.resource)) throw new ManagedMachineControllerError('resource_mismatch');
             startPending = continued.startPending === true;
         }
-        const credential = machine.bootstrapCredentialRef ? await input.bootstrap.readCredential(machine, credentialRevision) : null;
+        const hostedSsh = bootstrapCredentialKind === 'ssh' && input.acquisitionMode !== 'resource-bound'
+            ? input.bootstrap.enrollHostedSsh : undefined;
+        const credential = !hostedSsh && machine.bootstrapCredentialRef
+            ? await input.bootstrap.readCredential(machine, credentialRevision) : null;
         if (credential) credentialRevision = credential.revision;
         const bootstrapInput = buildManagedBootstrapInput({ resource: boundResource.value,
             credentialKind: bootstrapCredentialKind, credentialRef: machine.bootstrapCredentialRef, credential });
@@ -574,7 +579,7 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
             throw new ManagedMachineControllerError('native_resource_unavailable', undefined,
                 nativeCause ? { kind: 'managedNative', nativeCause } : undefined);
         };
-        let carrier: ManagedBootstrapCarrierV1;
+        let carrier: ManagedBootstrapCarrierV1 | undefined;
         let carrierReady = false;
         let waitingFor: 'native' | 'ssh' | undefined;
         for (;;) {
@@ -593,8 +598,8 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
                         startPending = false;
                     }
                     if (waitingFor === 'ssh') { input.signal?.throwIfAborted(); await observeResourceRunning(); }
-                    carrier = ManagedBootstrapCarrierV1Schema.parse(await invoke('bootstrap', bootstrapInput));
-                    if (!carrierReady) {
+                    if (!hostedSsh) carrier = ManagedBootstrapCarrierV1Schema.parse(await invoke('bootstrap', bootstrapInput));
+                    if (carrier && !carrierReady) {
                         carrierReady = true;
                         input.onProgress?.({ kind: 'phase', phase: 'native.bootstrap.ready', label: 'Provider bootstrap transport ready' });
                     }
@@ -604,12 +609,13 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
                     throw error;
                 }
                 if (input.acquisitionMode === 'resource-bound') {
+                    if (!carrier) throw new ManagedMachineControllerError('provider_unavailable');
                     const correlation = ManagedEnrollmentFullCorrelationV1Schema.parse({ ...input.home.correlation(machine), resource: machine.resource });
                     await input.bootstrap.prepareTransport?.({ machine, carrier, correlation,
                         ...(credential?.guestHostPublicKey === undefined ? {} : { guestHostPublicKey: credential.guestHostPublicKey }) });
                     return machine;
                 }
-                if (!machine.enrolledMachineId || carrier.kind === 'native' || resumeSetup) {
+                if (!machine.enrolledMachineId || carrier?.kind === 'native' || resumeSetup) {
                     const correlation = ManagedEnrollmentFullCorrelationV1Schema.parse({ ...input.home.correlation(machine), resource: machine.resource });
                     const registration = input.bootstrapRegistration;
                     if (registration && registration.managedId !== correlation.managedId) {
@@ -617,15 +623,19 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
                     }
                     const homeCorrelation = input.home.projectEnrollmentCorrelation(machine, correlation);
                     if (!machine.enrolledMachineId) machine = await input.home.row('enrollment-context', homeCorrelation);
-                    const transport = carrier.kind === 'native' ? { carrier, native: createManagedNativeBootstrapIO(correlation, invoke) } : { carrier };
-                    machine = await input.bootstrap.enroll({ machine, ...transport, correlation, homeCorrelation,
+                    const enrollment = { machine, correlation, homeCorrelation,
                         signal: input.signal, credentialRevision, resumeSetup,
                         onInstalled: async () => {
                             if (machine.bootstrapInstalled) return;
                             machine = await input.home.row('report', { ...input.home.correlation(machine),
                                 result: { kind: 'bound', resource: correlation.resource }, bootstrapInstalled: true }, null);
                         },
-                        ...(credential?.guestHostPublicKey === undefined ? {} : { guestHostPublicKey: credential.guestHostPublicKey }) }, registration);
+                        ...(credential?.guestHostPublicKey === undefined ? {} : { guestHostPublicKey: credential.guestHostPublicKey }) };
+                    if (hostedSsh && !registration) machine = await hostedSsh(enrollment);
+                    else if (carrier) machine = await input.bootstrap.enroll({ ...enrollment,
+                        ...(carrier.kind === 'native' ? { carrier, native: createManagedNativeBootstrapIO(correlation, invoke) } : { carrier }),
+                    }, registration);
+                    else throw new ManagedMachineControllerError('provider_unavailable');
                 }
                 await input.bootstrap.complete?.(machine, resumeSetup);
                 // Enrollment establishes the guest identity; the provider owns

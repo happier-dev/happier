@@ -42,6 +42,7 @@ import { completeUiManagedAccountGuest } from './managedMachineAccountGuest';
 import { runUiManagedMachineEnrollment, readUiManagedMachineEnrollmentCapabilities,
     type UiManagedMachineEnrollmentDependencies } from './managedMachineEnrollment';
 import { createMachinePresetActionClient } from './managedMachinePresets';
+import { createUiManagedHostedSsh } from './managedMachineHostedSsh';
 
 type UiManagedAccountRecipeParams = Readonly<{
     account: LazyActionAccountContext;
@@ -308,7 +309,7 @@ export async function executeUiManagedAccountAcquire(params: Omit<UiManagedAccou
             host, provisioner: admitted.provisioner,
             admit: () => client.admit(admitted.input, readUiManagedAccountRequestEnvelopeDigest(params, admitted.input)),
             onAccepted: () => {},
-            run: machine => runUiManagedAccountRecipe(params, admitted, client, machine, 'machines.managed.acquire'),
+            run: machine => runUiManagedAccountRecipe(params, admitted, client, machine, 'machines.managed.acquire', host),
         });
         return { managedId: acquired.result.id };
     }
@@ -354,7 +355,7 @@ export async function executeUiManagedAccountAcquire(params: Omit<UiManagedAccou
                 host, provisioner: admitted.provisioner,
                 admit: async () => machine,
                 onAccepted: () => {},
-                run: machine => runUiManagedAccountRecipe(params, admitted, client, machine, 'machines.managed.acquire'),
+                run: machine => runUiManagedAccountRecipe(params, admitted, client, machine, 'machines.managed.acquire', host),
             });
             return { managedId: acquired.result.id };
         }
@@ -367,7 +368,7 @@ export async function executeUiManagedAccountAcquire(params: Omit<UiManagedAccou
             host, provisioner: hydrated.admission.provisioner,
             admit: async () => hydrated.machine,
             onAccepted: () => {},
-            run: machine => runUiManagedAccountRecipe(params, hydrated.admission, client, machine, 'machines.managed.acquire', hydrated.normalizer),
+            run: machine => runUiManagedAccountRecipe(params, hydrated.admission, client, machine, 'machines.managed.acquire', host, hydrated.normalizer),
         });
         return { managedId: acquired.result.id };
     } finally {
@@ -395,7 +396,7 @@ export async function executeUiManagedAccountRecovery(params: Omit<UiManagedAcco
         const client = createUiManagedAccountHome({ ...recipe, provisioner: admitted.provisioner,
             ...(opaque ? { normalizer: opaque.normalizer } : {}) });
         const machine = await runUiManagedAccountRecipe(recipe, admitted, client, retainedMachine, params.action,
-            opaque?.normalizer);
+            await readRuntimeFetchHost(params.account.endpointUrl), opaque?.normalizer);
         if (params.action !== 'machines.managed.inspect') return { managedId: machine.id };
         const structural = client.structural(machine);
         if (!structural) throw new ManagedMachineControllerError('content_unavailable');
@@ -419,8 +420,12 @@ function runUiManagedAccountRecipe(params: Omit<UiManagedAccountRecipeParams, 'i
     input: UiManagedAccountRecipeParams['input'] | ManagedMachineActionInputV1<'machines.managed.inspect'>;
 }, admitted: UiManagedAccountNativeAdmission, client: ReturnType<typeof createUiManagedAccountHome>,
 machine: ManagedMachineFullV1, action: 'machines.managed.acquire' | 'machines.managed.inspect' | 'machines.managed.bootstrap.retry',
-normalizer?: UiManagedAccountMachineNormalizer) {
+host: 'browser' | 'native', normalizer?: UiManagedAccountMachineNormalizer) {
     const credential = createUiManagedAccountCredential({ account: params.account, home: client.home, signal: params.signal });
+    const { provisioner } = admitted;
+    const hostedSsh = host === 'browser' && !machine.preset && provisioner.hostedController
+        && provisioner.browserReachable && !provisioner.bootstrapTransport
+        ? createUiManagedHostedSsh(params.account, params.signal) : undefined;
     return reconcileManagedMachine({
             machine, action, requestId: params.requestId, signal: params.signal,
             provisioner: admitted.provisioner, home: client.home,
@@ -428,10 +433,10 @@ normalizer?: UiManagedAccountMachineNormalizer) {
             createNative: (readMachine, readRevision) => createUiManagedAccountNative(params, admitted, readMachine, readRevision, credential),
             waitForObservation: createManagedNativeObservationWait(params.signal),
             bootstrap: {
-                preflight: async () => {
+                preflight: async current => {
                     const kind = admitted.provisioner.bootstrapCredential?.kind
                         ?? (admitted.provisioner.bootstrapTransport ? undefined : 'ssh');
-                    if (kind === 'native-token' || kind === 'ssh' && !resolveDefaultNativeSshSystemTaskCapability().available) {
+                    if (kind === 'native-token' || kind === 'ssh' && !hostedSsh && !resolveDefaultNativeSshSystemTaskCapability().available) {
                         throw new ManagedMachineControllerError('provider_unavailable');
                     }
                     const creation = 'selection' in params.input && !isManagedPresetAcquireInputV1(params.input) ? params.input : machine;
@@ -440,7 +445,14 @@ normalizer?: UiManagedAccountMachineNormalizer) {
                         || (normalizer && creation.enrollmentIdentity?.kind === 'dedicatedDaemonUser')) {
                         throw new ManagedMachineControllerError('admission_unavailable');
                     }
+                    await hostedSsh?.preflight(client.home.correlation(current));
                 },
+                ...(hostedSsh ? { enrollHostedSsh: async enrollment => {
+                    const machineId = await hostedSsh.enroll(enrollment);
+                    const current = await client.home.row('current', client.home.correlation(enrollment.machine));
+                    if (current.enrolledMachineId !== machineId) throw new ManagedMachineControllerError('machine_registration_unconfirmed');
+                    return current;
+                } } : {}),
                 prepareCredential: credential.prepare,
                 readCredential: credential.read,
                 complete: async (row, resumeSetup) => {

@@ -6,7 +6,7 @@ import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { inTx } from '@/storage/inTx';
 import { readRuntimeWorkerWakeSecretInTx } from './hostedWorkerExecution';
 import { hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
-import type { PluginInvocationContext, PluginAccountApi } from '@happier-dev/plugin-sdk';
+import type { DefinedPluginContributes, PluginInvocationContext, PluginAccountApi } from '@happier-dev/plugin-sdk';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isJsonObject, sameStrictJsonValue, StrictJsonValueSchema, type JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
@@ -14,7 +14,9 @@ import { createConnectedAccountHttpPurposeHost, createFetchPluginHttpRuntime, ty
 import { ManagedMachineControllerError, ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed/nativeObservationWait';
 import { createHappierJsonExecutorFromTextRunner } from '@happier-dev/cli-common/systemTasks';
-import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { buildManagedBootstrapInput } from '@happier-dev/cli-common/machines/managed/reconcile';
+import { readManagedSshTrustedHostKey } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
+import { AcquireResultV1Schema, ManagedBootstrapSshCarrierV1Schema, type AcquireResultV1, type ManagedBootstrapCarrierV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { MachineInstallationPublicFactsV1Schema, type MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { RetentionV1 } from '@happier-dev/protocol/machines/managed/retentionV1';
 import { MachineProvisionerNativeExecResultV1Schema, MachineProvisionerOptionsResultV1Schema,
@@ -68,8 +70,8 @@ export function createManagedMachineProviderEffectContext(input: Policy & Readon
 }
 
 type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonly<{
-    actions?: readonly Readonly<{ id: string; inputSchema?: MachineProvisionerContributionV1['launchSchema'] }>[];
-    machineProvisioners?: readonly Readonly<{ id: string; launchSchema?: MachineProvisionerContributionV1['launchSchema']; actions?: Readonly<{ acquire: string; options?: string; destroy?: string; power?: string; renew?: string; inspect?: string }>;
+    actions?: readonly Pick<NonNullable<DefinedPluginContributes['actions']>[number], 'id' | 'inputSchema'>[];
+    machineProvisioners?: readonly Readonly<{ id: string; launchSchema?: MachineProvisionerContributionV1['launchSchema']; actions?: Readonly<{ acquire: string; options?: string; bootstrap?: string; destroy?: string; power?: string; renew?: string; inspect?: string }>;
         reconciliation?: Readonly<{ action: string }>;
         bootstrapTransport?: Readonly<{ kind: string; exec: string }> }>[] }> }>;
     activateAccount: (api: PluginAccountApi, target?: Readonly<{ artifactId: string; exportName: string }>) => void }>;
@@ -96,6 +98,27 @@ export function openManagedMachineProviderEffectHost(input: Policy & Readonly<{
         return await handler(value as never, context) as Record<string, unknown>;
     };
     return { context, provisioner, invoke };
+}
+
+/** Prepare SSH only from the provider's retained acquisition and installed host identity. */
+export async function resolveHostedManagedSshBootstrap(input: Parameters<typeof openManagedMachineProviderEffectHost>[0] & Readonly<{
+    resource: Extract<AcquireResultV1, { kind: 'bound' }>['resource'];
+    credentialRef: Extract<ManagedBootstrapCarrierV1, { kind: 'ssh' }>['credentialRef'];
+    guestHostPublicKey: string;
+}>) {
+    const { resource, credentialRef, guestHostPublicKey } = input;
+    const { provisioner, invoke } = openManagedMachineProviderEffectHost(input);
+    if (provisioner.bootstrapTransport || !provisioner.actions?.bootstrap) throw new ManagedMachineControllerError('provider_unavailable');
+    if (resource.contributionRef.pluginId !== input.pluginId || resource.contributionRef.localId !== input.localId) {
+        throw new ManagedMachineControllerError('resource_mismatch');
+    }
+    const carrier = ManagedBootstrapSshCarrierV1Schema.parse(await invoke(provisioner.actions.bootstrap,
+        buildManagedBootstrapInput({ resource: resource.value, credentialKind: 'ssh', credentialRef,
+            credential: { guestHostPublicKey } })));
+    if (!sameStrictJsonValue(carrier.credentialRef, credentialRef)) throw new ManagedMachineControllerError('credential_unavailable');
+    const trustedHostKey = readManagedSshTrustedHostKey(carrier, guestHostPublicKey);
+    if (!trustedHostKey) throw new ManagedMachineControllerError('credential_unavailable');
+    return { carrier, trustedHostKey };
 }
 
 type HostedMachineProvisioner = NonNullable<Provider['manifest']['contributes']['machineProvisioners']>[number];
@@ -127,6 +150,7 @@ export async function openHostedProvider(
     const targetKey = readHostedMachineProvisionerTargetKey(input.pluginId, input.localId);
     if (!targetKey) throw new ManagedMachineError('provider_unavailable');
     const target = hostedMachineProvisionerTargets[targetKey];
+    if (target.transport !== 'native') throw new ManagedMachineError('provider_unavailable');
     const provider = await target.load();
     const provisioner = provider.PLUGIN.manifest.contributes.machineProvisioners?.find(item => item.id === target.localId);
     if (input.ifSupported && (!provisioner || !input.ifSupported(provisioner))) {

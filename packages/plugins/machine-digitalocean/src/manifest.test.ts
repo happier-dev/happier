@@ -408,7 +408,7 @@ describe('public digitalocean machine provisioner', () => {
     ]);
     // REST accessibility alone cannot qualify the required SSH bootstrap in a browser.
     expect(exports.PLUGIN_MANIFEST.contributes.machineProvisioners).toMatchObject([
-      { id: 'digitalocean', browserReachable: false, retention: { guestLocalStop: 'poweroff' } },
+      { id: 'digitalocean', browserReachable: true, retention: { guestLocalStop: 'poweroff' } },
     ]);
   });
   it('publishes labelled native choices without treating a monthly rate as a cap', async () => {

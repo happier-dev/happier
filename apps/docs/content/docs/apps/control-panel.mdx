@@ -158,7 +158,7 @@ for new cloud Machines**. A Restricted machine never holds your account key.
 Its runs use scoped grants. Switching back to **Full** asks you to confirm.
 To change access for a machine you already have, pair it again.
 
-Hetzner, DigitalOcean Droplets, Fly Machines, and Cua BYOC require a selected cloud account. DigitalOcean creation runs from a native app with SSH support (browser SSH bootstrap is unavailable).
+Hetzner, DigitalOcean Droplets, Fly Machines, and Cua BYOC require a selected cloud account. In the 0.3 development build, you can create a Hetzner server or DigitalOcean Droplet from the browser when your Happier account uses Plain storage and your Home supports hosted SSH setup. Use the native app for SSH setup with an encrypted account.
 
 - **Hetzner and DigitalOcean**: stopped [Hetzner servers](https://docs.hetzner.com/cloud/billing/faq/) and [DigitalOcean Droplets](https://docs.digitalocean.com/products/droplets/details/pricing/) continue to incur compute charges; native prices keep their original currency and billing unit.
 - **Fly Machines**: uses the selected image (defaulting to Ubuntu) with Happier and the workspace in a volume-backed home. Stopping resets the root filesystem while keeping the volume, and resuming may cold-start. Deleting a machine never deletes an existing app or pre-existing volume.

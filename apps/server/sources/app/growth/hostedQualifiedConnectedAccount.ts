@@ -13,6 +13,7 @@ import { openQualifiedConnectedAccountContentEnvelope,
     sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import type { ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 
 type Invocation = Readonly<{
     operation: 'refresh' | 'materialize';
@@ -24,11 +25,11 @@ type Invocation = Readonly<{
     stagedCredentials?: (key: string, value: string) => Promise<void>;
 }>;
 
-export type HostedQualifiedCredentialResult = Readonly<{ ok: true; value: string }>
+export type HostedQualifiedCredentialResult = Readonly<{ ok: true; value: string; credentialRevision: ConnectedServiceCredentialRevisionV1 }>
     | Readonly<{ ok: false; error: 'cloud_credential_missing' | 'reauth_required'
         | 'secret_requires_home_managed_storage' | 'cloud_credential_unavailable' }>;
 
-/** One qualified credential acquisition and refresh owner for hosted Growth providers. */
+/** Acquires and refreshes the qualified provider credential for its hosted caller. */
 export async function acquireHostedQualifiedCredential(input: Readonly<{
     ownerAccountId: string;
     ref: QualifiedConnectedAccountRef;
@@ -45,13 +46,17 @@ export async function acquireHostedQualifiedCredential(input: Readonly<{
     const account = await readQualifiedConnectedServiceCredential({ accountId: ownerAccountId, ref });
     if (account.status === 'storage_mode_mismatch') return { ok: false, error: 'secret_requires_home_managed_storage' };
     if (account.status === 'not_found') return { ok: false, error: 'cloud_credential_missing' };
-    if (account.status !== 'resolved' || account.credential.revisionSemantics !== 'revisioned') {
+    if (account.status !== 'resolved') {
         return { ok: false, error: 'reauth_required' };
     }
     const snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref, ...account.credential });
+    const { authenticationModeId } = snapshot;
+    if (snapshot.revisionSemantics !== 'revisioned' || authenticationModeId === null) {
+        return { ok: false, error: 'reauth_required' };
+    }
     if (snapshot.content.t !== 'plain') return { ok: false, error: 'secret_requires_home_managed_storage' };
     const credential = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref,
-        authenticationModeId: snapshot.authenticationModeId, metadata: snapshot.metadata,
+        authenticationModeId, metadata: snapshot.metadata,
         plaintext: openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', envelope: snapshot.content }),
     });
     if (Object.keys(credential.secretRefs ?? {}).length > 0) return { ok: false, error: 'secret_requires_home_managed_storage' };
@@ -71,12 +76,12 @@ export async function acquireHostedQualifiedCredential(input: Readonly<{
     const http = createPluginHttpService({ adapter: createFetchPluginHttpRuntime(globalThis.fetch) });
     const signal = input.signal ?? new AbortController().signal;
     const materialize = (values: Readonly<Record<string, string | null>>) => input.invoke({
-        operation: 'materialize', authenticationModeId: snapshot.authenticationModeId,
+        operation: 'materialize', authenticationModeId,
         credentialValues: values, configurationValues, http, signal,
     });
     try {
         const material = await materialize(credential.values);
-        if (typeof material === 'string') return { ok: true, value: material };
+        if (typeof material === 'string') return { ok: true, value: material, credentialRevision: snapshot.credentialRevision };
     } catch (error) {
         if (!isPluginError(error) || error.code !== 'reconnect_required') {
             return { ok: false, error: 'cloud_credential_unavailable' };
@@ -100,7 +105,7 @@ export async function acquireHostedQualifiedCredential(input: Readonly<{
                 return result;
             },
             invokeRefreshWithReceipt: async ({ operation }) => {
-                const result = await input.invoke({ operation: 'refresh', authenticationModeId: snapshot.authenticationModeId,
+                const result = await input.invoke({ operation: 'refresh', authenticationModeId,
                     credentialValues: credential.values,
                     configurationValues, http, signal, stagedCredentials: (key, value) => operation.stagedCredentials.set(key, value) });
                 if (typeof result === 'string') throw new Error('Connected Account refresh returned material instead of a health result');
@@ -112,10 +117,10 @@ export async function acquireHostedQualifiedCredential(input: Readonly<{
                     isCurrent: () => true,
                     prepareCredentialReplacement: mutation => {
                         const { metadata, plaintext } = prepareQualifiedConnectedAccountCredentialPayload({
-                            ref, authenticationModeId: snapshot.authenticationModeId, current: credential,
+                            ref, authenticationModeId, current: credential,
                             currentMetadata: snapshot.metadata, mutation, now: Date.now(),
                         });
-                        return { authenticationModeId: snapshot.authenticationModeId, metadata,
+                        return { authenticationModeId, metadata,
                             content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential',
                                 accountMode: 'plain', payload: plaintext, randomBytes }),
                         };
@@ -128,7 +133,8 @@ export async function acquireHostedQualifiedCredential(input: Readonly<{
                 ? 'reauth_required' : 'cloud_credential_unavailable' };
         }
         const refreshed = await readQualifiedConnectedServiceCredential({ accountId: ownerAccountId, ref });
-        if (refreshed.status !== 'resolved' || refreshed.credential.content.t !== 'plain') {
+        if (refreshed.status !== 'resolved' || refreshed.credential.revisionSemantics !== 'revisioned'
+            || refreshed.credential.authenticationModeId === null || refreshed.credential.content.t !== 'plain') {
             return { ok: false, error: 'reauth_required' };
         }
         const latest = parseQualifiedConnectedAccountCredentialPlaintextV1({ ref,
@@ -136,7 +142,9 @@ export async function acquireHostedQualifiedCredential(input: Readonly<{
             plaintext: openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', envelope: refreshed.credential.content }),
         });
         const material = await materialize(latest.values);
-        return typeof material === 'string' ? { ok: true, value: material } : { ok: false, error: 'reauth_required' };
+        return typeof material === 'string'
+            ? { ok: true, value: material, credentialRevision: refreshed.credential.credentialRevision }
+            : { ok: false, error: 'reauth_required' };
     } catch (error) {
         return { ok: false, error: isPluginError(error) && error.code === 'reconnect_required'
             ? 'reauth_required' : 'cloud_credential_unavailable' };

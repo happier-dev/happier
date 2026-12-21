@@ -49,8 +49,7 @@ export const MACHINE_PROVISIONER = {
   kindTitle: machinePresentationLabel('kind'), description: machinePresentationLabel('description'),
   launchSchema: HetznerLaunchV1Schema.jsonSchema, resourceSchema: HetznerResourceV1Schema.jsonSchema, resourceIdPath: 'serverId',
   platforms: ['darwin', 'linux', 'win32'], prerequisites: [],
-  // Required SSH bootstrap makes the whole browser create path unavailable.
-  browserReachable: false,
+  browserReachable: true,
   billing, retention: { supportedIntents: ['start', 'stop', 'delete'], guestLocalStop: 'poweroff' },
   actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy', snapshot: 'snapshot' },
   snapshot: HETZNER_SNAPSHOT_FACTS,

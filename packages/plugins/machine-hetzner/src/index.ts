@@ -1,4 +1,5 @@
 export { createHetznerNativeClient } from './machine/nativeClient.js';
+export { ACCOUNT_ID, connectedAccountRuntime } from './account.js';
 export type { HetznerNativeClientOptions, HetznerAcquireResult, HetznerNativePrice } from './machine/nativeClient.js';
 export { createHetznerProvider, HETZNER_PLUGIN_ID, HETZNER_PROVISIONER_ID } from './machine/provider.js';
 export { HetznerLaunchV1Schema, HetznerResourceV1Schema } from './machine/schemas.js';

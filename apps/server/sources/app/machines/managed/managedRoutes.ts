@@ -57,6 +57,9 @@ import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx, readManagedEnrollmentAccessInTx } from './restrictedControllerEnrollment';
 import { listPendingManagedMachineSignInOccurrences, reportManagedMachineSignInOccurrence } from './managedSignInOccurrence';
+import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { MANAGED_HOSTED_SSH_PATH_V1, ManagedHostedSshInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { normalizePublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 type ControllerProof = Pick<FastifyRequest, "userId" | "externalActionExecutionAuthorized" | "externalActionExecutionMachineId" | "externalActionEffectActionId" | "externalActionExecutionRequestId" | "externalActionExecutionCustodianAccountId">;
 export function requireManagedControllerProof(request: ControllerProof, controllerMachineId: string | null | undefined, effects: readonly string[]): Readonly<{ requestId: string; custodianAccountId: string }> {
@@ -285,7 +288,31 @@ async function respond(reply: FastifyReply, execute: () => Promise<unknown>) {
 }
 
 /** Internal controller transitions consume the existing signed Action HTTP authority. */
-export function registerManagedMachineRoutes(app: Fastify): void {
+export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
+    resolveHomeConnectionDescriptor?(): Promise<HomeConnectionDescriptorV1 | undefined>;
+}> = {}): void {
+    app.post(MANAGED_HOSTED_SSH_PATH_V1, { preHandler: app.authenticate,
+        schema: { body: ManagedHostedSshInputV1Schema } }, async (request, reply) => respond(reply, async () => {
+        requireManagedPresentUser(request);
+        const body = request.body;
+        const row = await inReadSnapshot(async tx => {
+            const proof = await requireManagedOperationRequest(request, body.correlation,
+                MANAGED_HTTP_EFFECT_ACTION_IDS_V1.acquireOrRetry, { snapshot: tx });
+            if (proof.requestAuthority !== 'creation') throw new ManagedMachineError('permission_denied');
+            return body.phase === 'bootstrap'
+                ? await requireManagedEnrollmentRowInTx(tx, proof.row, body.correlation, request.userId)
+                : await requireCurrentManagedMachineRowInTx(tx, proof.row, body.correlation, { requestAuthority: proof.requestAuthority });
+        });
+        const { admitHostedManagedSsh, streamHostedManagedSsh } = await import('@/app/workers/hostedManagedSsh');
+        const admitted = await admitHostedManagedSsh({ row, requester: request.userId, requestId: body.correlation.requestId,
+            descriptor: await options.resolveHomeConnectionDescriptor?.(), signal: request.signal });
+        if (body.phase === 'preflight') return { status: 'ready' };
+        const channel = normalizePublicReleaseRingLabel(body.channel);
+        if (!channel || channel === 'alpha') throw new ManagedMachineError('invalid_request');
+        reply.header('Cache-Control', 'no-store').header('X-Accel-Buffering', 'no');
+        reply.type('application/x-ndjson');
+        return streamHostedManagedSsh(reply, admitted, body.correlation, channel);
+    }));
     app.get(MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, { preHandler: app.authenticate,
         schema: { response: { 200: ManagedMachineSignInOccurrencesV1Schema } } },
         async (request, reply) => reply.send(await listPendingManagedMachineSignInOccurrences(request.userId)));

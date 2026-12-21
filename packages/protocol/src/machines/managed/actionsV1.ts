@@ -905,6 +905,18 @@ export const MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1 = 'x-happier-managed-cred
 /** Opaque preset enrollment proves only the admitted bound lifecycle; its native identity stays sealed. */
 export const ManagedEnrollmentFullCorrelationV1Schema = lazyZodSchema(() => z.strictObject({ ...current(), resource: ManagedResourceV1Schema }));
 export type ManagedEnrollmentFullCorrelationV1 = z.infer<typeof ManagedEnrollmentFullCorrelationV1Schema>;
+export const MANAGED_HOSTED_SSH_PATH_V1 = '/v1/machines/managed/controller/hosted-ssh';
+export const ManagedHostedSshInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('phase', [
+  z.strictObject({ phase: z.literal('preflight'), correlation: ManagedControllerCurrentnessV1Schema }),
+  z.strictObject({ phase: z.literal('bootstrap'), correlation: ManagedEnrollmentFullCorrelationV1Schema, channel: id() }),
+]));
+export const ManagedHostedSshEventV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('pairing'), publicKey: id(), homeServerIdentityId: id(), supportsTokenOnly: z.optional(z.boolean()),
+    pairing: z.strictObject({ secretB64Url: id(), createdAtMs: z.int(), expiresAtMs: z.int() }) }),
+  z.strictObject({ kind: z.literal('complete'), machineId: id() }),
+  z.strictObject({ kind: z.literal('refused'), code: id() }),
+]));
+export type ManagedHostedSshEventV1 = z.infer<typeof ManagedHostedSshEventV1Schema>;
 export const ManagedEnrollmentCorrelationV1Schema = lazyZodSchema(() => z.union([
   ManagedEnrollmentFullCorrelationV1Schema,
   z.strictObject({ ...current() }),

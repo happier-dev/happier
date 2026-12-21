@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createManagedBootstrapSshKeyPair } from '@happier-dev/cli-common/machines/managed';
+import * as hostedEffects from './hostedMachineProviderEffectHost';
 import { createManagedMachineProviderEffectContext, runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 
 const signal = new AbortController().signal;
@@ -44,7 +46,7 @@ describe('managed provider effect host', () => {
             api.actions.register('exec', exec);
             api.actions.register('options', async () => ({ base: { launch: { templateId: 'prepared' } },
                 dimensions: { size: [], location: [], network: [], duration: [], image: [{ id: 'prepared', title: 'Prepared image',
-                    assignments: [{ path: 'templateId', value: 'prepared' }], nativeFacts: { preparationGuest } }] } }));
+                    assignments: [{ path: 'templateId', value: 'prepared' }], ...(preparationGuest ? { nativeFacts: { preparationGuest } } : {}) }] } }));
         } };
         const provision = runManagedMachineProviderSandboxProvision({ ...policy, plugin, reportResult,
             bindMaterializer: () => policy.materialize, fetch: vi.fn<typeof globalThis.fetch>(),
@@ -55,6 +57,36 @@ describe('managed provider effect host', () => {
         expect(exec.mock.calls.map(([input]) => input.argv)).toEqual([
             [binary, 'machine', 'installation-public-key', '--format=installation'], [binary, '--version'],
         ]);
+    });
+
+    it.each(['retained-credential', undefined] as const)('uses the existing bootstrap action for one retained SSH resource (host key: %s)', async hostKeySource => {
+        const { publicKey: guestHostPublicKey } = createManagedBootstrapSshKeyPair({ randomBytes: size => new Uint8Array(size).fill(17) });
+        const credentialRef = { kind: 'shared_resource', resourceId: 'managed-bootstrap-secret', resourceRevision: 1 } as const;
+        const resource = nativeRef({ serverId: 37 });
+        const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ address: '203.0.113.37' }));
+        const plugin: Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'] = {
+            manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{ id: policy.localId,
+                actions: { acquire: 'acquire', bootstrap: 'bootstrap' } }] } },
+            activateAccount(api) {
+                api.actions.register('acquire', async () => { throw new Error('Already acquired'); });
+                api.actions.register('bootstrap', async (value, { services }) => {
+                    expect(value).toEqual({ resource: resource.value, credentialRef, guestHostPublicKey });
+                    const response = await services.http.request({ url: 'https://api.e2b.app/servers/37', method: 'GET', redirect: 'error' });
+                    const { address } = JSON.parse(new TextDecoder().decode(response.body));
+                    return { kind: 'ssh', address, user: 'root', port: 22, credentialRef,
+                        ...(hostKeySource === undefined ? {} : { hostKeySource }) };
+                });
+            },
+        };
+        const prepare = hostedEffects.resolveHostedManagedSshBootstrap({ ...policy, plugin, fetch,
+            bindMaterializer: () => policy.materialize, resource, credentialRef, guestHostPublicKey });
+        if (hostKeySource === undefined) {
+            await expect(prepare).rejects.toMatchObject({ code: 'credential_unavailable' });
+            return;
+        }
+        await expect(prepare).resolves.toMatchObject({ carrier: { address: '203.0.113.37', credentialRef },
+            trustedHostKey: `203.0.113.37 ${guestHostPublicKey}` });
+        expect(fetch).toHaveBeenCalledOnce();
     });
 
     it('reconciles an unreported submitted create without acquiring again', async () => {

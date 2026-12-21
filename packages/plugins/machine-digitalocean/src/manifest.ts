@@ -45,7 +45,7 @@ export const MACHINE_PROVISIONER = {
   title: 'DigitalOcean', icon: 'hard-drives', resourceKind: 'digitalocean-droplet', schemaVersion: 1,
   enrollmentRole: 'server',
   hostedController: true,
-  browserReachable: false,
+  browserReachable: true,
   kindTitle: machinePresentationLabel('kind'), description: machinePresentationLabel('description'),
   launchSchema: dropletLaunchSchema.jsonSchema, resourceSchema: dropletResourceSchema.jsonSchema, resourceIdPath: 'dropletId',
   platforms: ['darwin', 'linux', 'win32'], prerequisites: [],

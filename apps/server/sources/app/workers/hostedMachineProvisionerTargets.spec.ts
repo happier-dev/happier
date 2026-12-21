@@ -15,6 +15,7 @@ describe('hosted machine provisioner discovery', () => {
                 contents: `export { hostedMachineProvisionerTargets } from './hostedMachineProvisionerTargets.ts';`,
                 resolveDir: fileURLToPath(new URL('.', import.meta.url)),
             }, bundle: true, platform: 'node', format: 'esm', write: false,
+            conditions: ['happier-source'],
             external: ['@happier-dev/plugins-machine-*'], plugins: [{
                 name: 'invalid-metadata',
                 setup(build) {
@@ -33,6 +34,7 @@ describe('hosted machine provisioner discovery', () => {
             contents: `export { hostedMachineProvisionerTargets } from './hostedMachineProvisionerTargets.ts';`,
             resolveDir: fileURLToPath(new URL('.', import.meta.url)),
         }, bundle: true, platform: 'node', format: 'esm', write: false,
+        conditions: ['happier-source'],
         banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' }, plugins: [{
             name: 'vendor-modules',
             setup(build) {
@@ -94,6 +96,8 @@ describe('hosted machine provisioner discovery', () => {
     });
 
     it.each([
+        ['hetzner', 'https://api.hetzner.cloud', 'POST', 'authorization', 'Bearer fixture-token'],
+        ['digitalocean', 'https://api.digitalocean.com', 'POST', 'authorization', 'Bearer fixture-token'],
         ['daytona', 'https://app.daytona.io', 'POST', 'authorization', 'Bearer fixture-token'],
         ['fly', 'https://api.machines.dev', 'POST', 'authorization', 'FlyV1 fixture-token'],
         ['freestyle', 'https://api.freestyle.sh', 'POST', 'authorization', 'Bearer fixture-token'],

@@ -9,7 +9,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { prepaidLotBalance } from '@/app/plans/prepaidLotBalance';
 import { readAccountPlanLapseStateInTx } from '@/app/plans/accountPlanEntitlement';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
-import { isHostedMachineProvider } from '@/app/workers/hostedMachineProvisionerTargets';
+import { isHostedSandboxProvider } from '@/app/workers/hostedMachineProvisionerTargets';
 
 // Keep the stored names of the first two tiers readable.
 const resourceSizes = {
@@ -181,7 +181,7 @@ export async function reserveHostedSandboxLease(input: Readonly<{
     allowReopenHibernated?: boolean;
     env?: NodeJS.ProcessEnv;
 }>) {
-    if (!isHostedMachineProvider(input.provider)) throw new SandboxCreditError('lease_unavailable');
+    if (!isHostedSandboxProvider(input.provider)) throw new SandboxCreditError('lease_unavailable');
     const reservedCredits = sandboxCreditsForAwakeSeconds(input.maxLeaseSeconds, input.resourceTier);
     return await inTx(async tx => {
         const lapse = await readAccountPlanLapseStateInTx(tx, input.accountId, input.env ?? process.env, input.now);
