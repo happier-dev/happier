@@ -2887,6 +2887,33 @@ test('AUTO applies each worker resource-class allowlist before probing', async t
   assert.deepEqual(names('validation'), ['starved', 'roomy']);
 });
 
+test('AUTO routes opaque wrappers to general validation workers while preserving class exclusions', async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  fixture.config.targets[0].autoResourceClasses = ['compilation'];
+  fixture.config.targets[1].autoResourceClasses = ['validation'];
+  await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+  await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
+    renderNativeExecutionProjection(fixture.config, { repoRoot }));
+
+  for (const args of [
+    ['bash', '-c', 'set -euo pipefail\nnode "$1" "$2"', 'recap-requester', 'requester.mjs', 'home'],
+    ['sh', '-c', 'exec "$@"', 'wrapper', 'requester'],
+    ['node', '-e', 'process.exit(0)'],
+    ['pnpm', 'exec', 'probe-command'],
+  ]) {
+    const result = spawnSync('/bin/sh', [launcher, '--', ...args], fixture.invocation);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, 'remote:roomy\n', result.stderr);
+    assert.match(result.stderr, /target=starved reason=resource-class class=validation/u);
+  }
+  const bootstrap = spawnSync('/bin/sh', [launcher, '--', 'pnpm', 'run', 'custom:script'], fixture.invocation);
+  assert.notEqual(bootstrap.status, 0);
+  assert.match(bootstrap.stderr, /target=roomy reason=resource-class class=dependency-install/u);
+  const opaque = spawnSync('/bin/sh', [launcher, '--', 'probe-command'], fixture.invocation);
+  assert.notEqual(opaque.status, 0);
+  assert.match(opaque.stderr, /target=roomy reason=resource-class class=unclassified/u);
+});
+
 test('Git-tree worker selection uses AUTO capacity and leaves payload dispatch to the caller', async t => {
   const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
   fixture.config.targets[0].autoResourceClasses = ['validation'];

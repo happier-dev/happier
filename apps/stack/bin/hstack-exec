@@ -1574,6 +1574,23 @@ if [ -n "$queue_first_option" ] && { [ "$heavyweight_admission_required" -ne 1 ]
   fi
 fi
 heavyweight_placement_class=${policy_placementHeavyClass:-$policy_heavyClass}
+# Keep unclassified command evidence useful without recording arbitrary
+# executable names, script paths or caller arguments.
+unclassified_family=
+if [ "$command_class" = unclassified ]; then
+  case "$requested_command_name" in
+    node|nodejs) unclassified_family=node ;;
+    bun|bunx|corepack|npm|npx|pnpm|pnpx|yarn) unclassified_family=package-manager ;;
+    ash|bash|dash|sh|zsh) unclassified_family=shell ;;
+    *) unclassified_family=other ;;
+  esac
+fi
+# An opaque wrapper has no inferred broker demand. Use the general validation
+# pool for AUTO eligibility only, retaining the actual class for admission.
+auto_resource_class=${heavyweight_placement_class:-unclassified}
+case "$auto_resource_class:$unclassified_family" in
+  unclassified:node|unclassified:package-manager|unclassified:shell) auto_resource_class=validation ;;
+esac
 minimum_memory_capacity_kib=0
 if [ -n "$heavyweight_placement_class" ]; then
   if [ "$heavyweight_placement_class" = source-web-export ]; then
@@ -2021,8 +2038,10 @@ read_fresh_cache() {
 }
 
 report_placement_exclusion() {
+  exclusion_class=${heavyweight_placement_class:-$command_class}
+  if [ "$2" = resource-class ]; then exclusion_class=$auto_resource_class; fi
   printf 'HSTACK_PLACEMENT_EXCLUDED target=%s reason=%s class=%s\n' \
-    "$1" "$2" "${heavyweight_placement_class:-$command_class}" >&2
+    "$1" "$2" "$exclusion_class" >&2
 }
 
 report_disk_probe_refusal() {
@@ -2248,7 +2267,7 @@ number=1
 while [ "$number" -le "$target_count" ]; do
   if { [ -n "$explicit_target_number" ] && [ "$number" -eq "$explicit_target_number" ]; } || \
      { [ -z "$explicit_target_number" ] && execution_target_is_automatic "$number"; }; then
-    if [ -n "$explicit_target_number" ] || execution_target_accepts_resource_class "$number" "${heavyweight_placement_class:-unclassified}"; then
+    if [ -n "$explicit_target_number" ] || execution_target_accepts_resource_class "$number" "$auto_resource_class"; then
       (probe_target "$number" > "$probe_tmp/$number") &
       probe_pid=$!
       probe_birth=$(heavyweight_process_token "$probe_pid")
@@ -2930,17 +2949,6 @@ if [ -s "$provenance_path" ]; then
     node "$script_dir/../scripts/utils/dev_targets/execution_provenance.mjs" --rotate "$cache_dir" "$admitted_at" \
       || printf '[preferred-execution] audit log rotation failed: %s\n' "$provenance_path" >&2
   fi
-fi
-# Keep unclassified command evidence useful without recording arbitrary
-# executable names, script paths or caller arguments.
-unclassified_family=
-if [ "$command_class" = unclassified ]; then
-  case "$requested_command_name" in
-    node|nodejs) unclassified_family=node ;;
-    bun|bunx|corepack|npm|npx|pnpm|pnpx|yarn) unclassified_family=package-manager ;;
-    ash|bash|dash|sh|zsh) unclassified_family=shell ;;
-    *) unclassified_family=other ;;
-  esac
 fi
 printf '{"schemaVersion":%s,"phase":"admitted","executionId":"%s","timestamp":%s,"target":"%s","commandClass":"%s","syncStatus":"%s","syncSuccessfulCycles":%s,"normalizedLoad":%s,"activeReservations":%s,"activeClassReservations":%s,"effectiveScore":%s,"capacity":%s,"platform":"%s","runQueue":%s,"memAvailableKiB":%s,"memTotalKiB":%s,"swapUsedKiB":%s,"swapTotalKiB":%s,"cpuPsiAvg10":%s,"memoryPsiAvg10":%s,"ioPsiAvg10":%s,"swapInPages":%s,"swapOutPages":%s,"diskFreeKiB":%s%s}\n' \
   "$execution_provenance_schema_version" "$execution_id" "$admitted_at" "$selected_name" "$command_class" "$sync_status" \
