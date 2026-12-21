@@ -53,8 +53,7 @@ const PENDING_EXTERNAL_AUTH_KEY = 'pending_external_auth';
 const PENDING_EXTERNAL_AUTH_GLOBAL_KEY = 'pending_external_auth__global';
 const PENDING_EXTERNAL_CONNECT_KEY = 'pending_external_connect';
 const PENDING_EXTERNAL_CONNECT_GLOBAL_KEY = 'pending_external_connect__global';
-const AUTH_AUTO_REDIRECT_SUPPRESSED_UNTIL_KEY = 'auth_auto_redirect_suppressed_until';
-const AUTH_AUTO_REDIRECT_SUPPRESSED_UNTIL_GLOBAL_KEY = 'auth_auto_redirect_suppressed_until_global';
+const HOME_DELIBERATE_SIGN_OUT_KEY = 'home_deliberate_sign_out';
 const RECOVERY_KEY_REMINDER_DISMISSED_KEY = 'recovery_key_reminder_dismissed';
 const ACCOUNT_SERVICE_RECOVERY_KEY_REMINDER_DISMISSED_KEY = 'account_service_recovery_key_reminder_dismissed';
 const PENDING_PERSONAL_HOME_BOOTSTRAP_SEED_KEY = 'pending_personal_home_bootstrap_seed';
@@ -103,6 +102,8 @@ export type ServerCredentialLookupOptions = Readonly<{
 
 type ServerCredentialRemovalOptions = ServerCredentialLookupOptions & Readonly<{
     confirmedErasureAccountId?: string;
+    deliberateSignOut?: true;
+    onDeliberateSignOutPersistenceFailure?: () => void;
 }>;
 
 function nativeErasureKey(credentialKey: string): string {
@@ -850,13 +851,27 @@ function getPendingExternalConnectGlobalKey(): string {
     return scopedStorageId(PENDING_EXTERNAL_CONNECT_GLOBAL_KEY, scope);
 }
 
-async function getAuthAutoRedirectSuppressedUntilKey(): Promise<string> {
-    return (await getActiveServerScopedKeys(AUTH_AUTO_REDIRECT_SUPPRESSED_UNTIL_KEY)).primary;
+type HomeSignOutIntentTarget = Readonly<{ serverUrl: string; serverId?: string | null }>;
+
+// Retain the explicit intent in this runtime when its durable write is refused.
+const unsavedHomeSignOutIntents = new Set<string>();
+
+async function getHomeDeliberateSignOutKey(target: HomeSignOutIntentTarget): Promise<string | null> {
+    const keys = await getServerScopedKeys(HOME_DELIBERATE_SIGN_OUT_KEY, target.serverUrl, { serverId: target.serverId }, false);
+    return keys?.primary ?? null;
 }
 
-function getAuthAutoRedirectSuppressedUntilGlobalKey(): string {
-    const scope = Platform.OS === 'web' ? null : readStorageScopeFromEnv();
-    return scopedStorageId(AUTH_AUTO_REDIRECT_SUPPRESSED_UNTIL_GLOBAL_KEY, scope);
+async function persistHomeDeliberateSignOut(target: HomeSignOutIntentTarget): Promise<boolean> {
+    try {
+        const key = await getHomeDeliberateSignOutKey(target);
+        if (!key) return false;
+        unsavedHomeSignOutIntents.add(key);
+        await writeDeviceLocalStorageString(key, 'true');
+        unsavedHomeSignOutIntents.delete(key);
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 /**
@@ -3368,6 +3383,9 @@ export async function removeHomeCredentialsUnderMutationAuthority(
             owned,
         );
         if (!removed) return false;
+        if (options.deliberateSignOut && !await persistHomeDeliberateSignOut({ serverUrl, serverId: options.serverId })) {
+            options.onDeliberateSignOutPersistenceFailure?.();
+        }
         const mutation = emitHomeCredentialMutation('credentials_removed', serverUrl, options);
         retireIrohHomeTransportDiagnostics(target?.serverId ?? '');
         if (mutation) await publishDesktopAccountCredentialMutation([mutation]);
@@ -3396,69 +3414,29 @@ export const TokenStorage = {
         return await withHomeMutationAuthority(undefined, listHomeCredentialContextsUnderMutationAuthority);
     },
 
-    async getAuthAutoRedirectSuppressedUntil(): Promise<number> {
-        const key = await getAuthAutoRedirectSuppressedUntilKey();
-        const globalKey = getAuthAutoRedirectSuppressedUntilGlobalKey();
-        const parse = (raw: string | null): number => {
-            if (!raw) return 0;
-            const n = Number.parseInt(raw, 10);
-            return Number.isFinite(n) && n > 0 ? n : 0;
-        };
-
-        if (Platform.OS === 'web') {
-            const storage = resolveWebStorageBackend();
-            if (!storage) return 0;
-            try {
-                const scopedSuppressedUntil = parse(storage.getItem(key));
-                const globalSuppressedUntil = parse(storage.getItem(globalKey));
-                return Math.max(scopedSuppressedUntil, globalSuppressedUntil);
-            } catch {
-                return 0;
-            }
-        }
-
+    async readHomeAutomaticSignInIntent(target: HomeSignOutIntentTarget): Promise<'eligible' | 'signed_out' | 'unavailable'> {
         try {
-            const [scopedStored, globalStored] = await Promise.all([
-                readNativeSecureStoreString(key),
-                readNativeSecureStoreString(globalKey),
-            ]);
-            return Math.max(parse(scopedStored), parse(globalStored));
+            const key = await getHomeDeliberateSignOutKey(target);
+            if (!key) return 'unavailable';
+            const raw = await readDeviceLocalStorageString(key);
+            if (unsavedHomeSignOutIntents.has(key)) return 'unavailable';
+            if (raw === null) return 'eligible';
+            return raw === 'true' ? 'signed_out' : 'unavailable';
         } catch {
-            return 0;
+            return 'unavailable';
         }
     },
 
-    async setAuthAutoRedirectSuppressedUntil(value: number): Promise<boolean> {
-        const key = await getAuthAutoRedirectSuppressedUntilKey();
-        const globalKey = getAuthAutoRedirectSuppressedUntilGlobalKey();
-        const raw = String(Math.max(0, Math.floor(value)));
-
-        if (Platform.OS === 'web') {
-            const storage = resolveWebStorageBackend();
-            if (!storage) return false;
-            try {
-                storage.setItem(key, raw);
-                storage.setItem(globalKey, raw);
-                return true;
-            } catch {
-                return false;
-            }
-        }
-
+    async clearHomeDeliberateSignOut(target: HomeSignOutIntentTarget): Promise<boolean> {
         try {
-            await Promise.all([
-                writeNativeSecureStoreString(key, raw),
-                writeNativeSecureStoreString(globalKey, raw),
-            ]);
+            const key = await getHomeDeliberateSignOutKey(target);
+            if (!key) return false;
+            await removeDeviceLocalStorageString(key);
+            unsavedHomeSignOutIntents.delete(key);
             return true;
         } catch {
             return false;
         }
-    },
-
-    async suppressAuthAutoRedirectForMs(ms: number): Promise<void> {
-        const durationMs = Number.isFinite(ms) ? Math.max(0, Math.floor(ms)) : 0;
-        await TokenStorage.setAuthAutoRedirectSuppressedUntil(Date.now() + durationMs);
     },
 
     async getRecoveryKeyReminderDismissed(target?: RecoveryKeyReminderTarget): Promise<boolean> {
@@ -3647,7 +3625,6 @@ export const TokenStorage = {
                 serverId: getActiveServerId(), ...options,
             }, credentials, authority);
             if (!outcome.stored) return false;
-            await TokenStorage.setAuthAutoRedirectSuppressedUntil(0);
             await completeHomeCredentialReplacement(serverUrl, outcome.serverId, outcome.previousToken, credentials.token);
             return true;
         });
@@ -3702,30 +3679,30 @@ export const TokenStorage = {
         );
     },
 
-    async removeCredentials(): Promise<boolean> {
+    async removeCredentials(options?: Readonly<{
+        deliberatelySignedOutHomes: readonly HomeSignOutIntentTarget[];
+        onDeliberateSignOutPersistenceFailure?: () => void;
+    }>): Promise<boolean> {
         return await withHomeMutationAuthority(undefined, async (authority) => {
         if (desktopHostKind() === 'tauri') {
             const contexts = await listHomeCredentialContextsUnderMutationAuthority(authority);
             await retireDesktopAccountWindowsBeforeCredentialChange(contexts.filter((context): context is ServerAccountScope => context.accountId !== null));
         }
-        // Clearing credentials should not implicitly suppress auth redirects forever.
-        // Reset any suppression so subsequent auth flows can run normally.
-        await TokenStorage.setAuthAutoRedirectSuppressedUntil(0);
         let allRemoved = true;
         const mutations: HomeCredentialMutationNotice[] = [];
         const emittedMutationTargets = new Set<string>();
         const knownTargetKeys = new Set<string>();
         const knownServerTargets = listKnownServerCleanupTargets();
         for (const target of knownServerTargets) {
-            const options = target.serverId ? { serverId: target.serverId } : {};
+            const lookup = target.serverId ? { serverId: target.serverId } : {};
             const keys = await getAuthKeys(
                 target.serverUrl,
-                options,
+                lookup,
             );
             // A profile registry change between listing and scope resolution must
             // not sweep credentials for a target that no longer resolves.
             if (!keys) continue;
-            const mutationTarget = resolveHomeCredentialMutationTarget(target.serverUrl, options);
+            const mutationTarget = resolveHomeCredentialMutationTarget(target.serverUrl, lookup);
             const androidServerId = Platform.OS === 'android' ? mutationTarget?.serverId : undefined;
             const targetKeys = uniqueStrings([keys.primary, ...keys.legacy]);
             for (const key of targetKeys) {
@@ -3740,11 +3717,16 @@ export const TokenStorage = {
             allRemoved = allRemoved && targetRemoved;
 
             if (targetRemoved) {
+                const signedOut = options?.deliberatelySignedOutHomes.find(home =>
+                    home.serverId && mutationTarget && areServerProfileIdentifiersEquivalent(home.serverId, mutationTarget.serverId));
+                if (signedOut && !await persistHomeDeliberateSignOut(signedOut)) {
+                    options?.onDeliberateSignOutPersistenceFailure?.();
+                }
                 if (mutationTarget) {
                     const mutationKey = `${mutationTarget.serverId}\u0000${mutationTarget.serverUrl}`;
                     if (!emittedMutationTargets.has(mutationKey)) {
                         emittedMutationTargets.add(mutationKey);
-                        const mutation = emitHomeCredentialMutation('credentials_removed', target.serverUrl, options);
+                        const mutation = emitHomeCredentialMutation('credentials_removed', target.serverUrl, lookup);
                         if (mutation) mutations.push(mutation);
                         retireIrohHomeTransportDiagnostics(mutationTarget.serverId);
                     }

@@ -1388,6 +1388,59 @@ describe('OnboardingWizardSurface', () => {
         expect(actionSignal?.aborted).toBe(true);
     });
 
+    it.each([false, true])('consumes an offered automatic action once even across rerenders (saved session: %s)', async (savedSession) => {
+        desktopHostMockState.kind = null;
+        reactNativeMockState.os = 'ios';
+        vi.stubGlobal('__TAURI_INTERNALS__', undefined);
+        const serverUrl = 'https://relay.example.test';
+        const serverIdentityId = 'srv_automatic_home';
+        await focusHomeAtAddress(serverUrl);
+        const profile = await profiles.setServerProfileIdentityForUrl(serverUrl, serverIdentityId);
+        if (!profile) throw new Error('Expected the saved Home identity');
+        await profiles.setActiveServerId(profile.id, { scope: 'device' });
+        expect(profiles.getActiveServerSnapshot().serverId).toBe(serverIdentityId);
+        expect(profiles.getServerProfileById(serverIdentityId)?.id).toBe(profile.id);
+        const homeTarget = { kind: 'saved_profile', profileRef: profile.id } as const;
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        if (savedSession) {
+            expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: profile.id }, { token: 'returning-session' })).toBe(true);
+        }
+        const credentialRead = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl');
+        const github = {
+            method: { id: 'github', enabledActions: [{ id: 'login', mode: 'keyless' }] },
+            action: { id: 'login', mode: 'keyless' },
+            execution: { kind: 'oauth', providerId: 'github', mode: 'keyless' },
+        } satisfies HomeAuthenticationAction;
+        const onContinueWithHomeAuthentication = vi.fn();
+        const { useOnboardingWizardController } = await import('./useOnboardingWizardController');
+        const hook = await renderHook(() => useOnboardingWizardController({
+            layout: 'portrait', isDesktopShell: false, isHomeAuthenticated: false,
+            authEntryOptions: {
+                ...baseAuthOptions, homeTarget, requestedHomeTarget: homeTarget,
+                observedHomeServerIdentityId: serverIdentityId,
+                authenticationCatalog: { provenance: 'structured', methods: [github.method] },
+                authenticationActions: [github], automaticAuthenticationAction: github,
+            },
+            onContinueWithHomeAuthentication,
+        }));
+        if (savedSession) {
+            await vi.waitFor(() => expect(credentialRead).toHaveBeenCalledWith(serverUrl, expect.objectContaining({ requireConfirmedAbsence: true })));
+            await expect(credentialRead.mock.results[0]?.value).resolves.toEqual({ token: 'returning-session' });
+        } else {
+            await vi.waitFor(() => expect(onContinueWithHomeAuthentication).toHaveBeenCalledOnce());
+        }
+        await hook.rerender();
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        if (savedSession) {
+            expect(onContinueWithHomeAuthentication).not.toHaveBeenCalled();
+        } else {
+            expect(onContinueWithHomeAuthentication).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                authority: { purpose: 'home', target: homeTarget }, execution: github.execution,
+            }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+        }
+        await hook.unmount();
+    });
+
     it('uses the provider execution tuple for the New here primary action', async () => {
         await focusHomeAtAddress('https://relay.example.test');
         const onContinueWithHomeAuthentication = vi.fn();

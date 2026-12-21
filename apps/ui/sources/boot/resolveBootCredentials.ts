@@ -224,9 +224,7 @@ async function resolveAndPersistStackDesktopBootCredentials(
     if (!isSelectedBootHome(target)) return null;
     const current = readSuccessor();
     if (stored && current?.credentials?.token === credentials.token) {
-        const readPrepared = bindBootCredential(target, current.credentials);
-        await TokenStorage.setAuthAutoRedirectSuppressedUntil(0);
-        return readPrepared();
+        return bindBootCredential(target, current.credentials)();
     }
     return await readRetained();
 }

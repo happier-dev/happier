@@ -37,6 +37,48 @@ describe('TokenStorage (web) server-scoped credentials', () => {
         restoreWebLocks = null;
     });
 
+    it('remembers deliberate sign-out only for the selected Home and clears it on a deliberate sign-in', async () => {
+        restoreLocalStorage = installLocalStorageMock().restore;
+        const homeA = { serverId: 'srv_automatic_entry_a', serverUrl: 'https://automatic-entry-a.test' };
+        const homeB = { serverId: 'srv_automatic_entry_b', serverUrl: 'https://automatic-entry-b.test' };
+        const credential = { token: 'previous-token', secret: 'account-key' };
+        await TokenStorage.setCredentialsForServerUrl(homeA.serverUrl, homeA, credential);
+        await expect(TokenStorage.removeCredentialsForServerUrl(homeA.serverUrl, {
+            ...homeA, expectedCredentials: credential, deliberateSignOut: true,
+        })).resolves.toBe(true);
+        expect(await TokenStorage.getCredentialsForServerUrl(homeA.serverUrl, homeA)).toBeNull();
+        expect(await TokenStorage.readHomeAutomaticSignInIntent(homeA)).toBe('signed_out');
+        expect(await TokenStorage.readHomeAutomaticSignInIntent(homeB)).toBe('eligible');
+        await TokenStorage.clearHomeDeliberateSignOut(homeA);
+        expect(await TokenStorage.readHomeAutomaticSignInIntent(homeA)).toBe('eligible');
+    });
+
+    it('requires manual entry when the device cannot save a deliberate sign-out', async () => {
+        const storage = installLocalStorageMock();
+        restoreLocalStorage = storage.restore;
+        const home = { serverId: 'srv_manual_entry', serverUrl: 'https://manual-entry.test' };
+        const credential = { token: 'previous-token', secret: 'account-key' };
+        await expect(TokenStorage.setCredentialsForServerUrl(home.serverUrl, home, credential)).resolves.toBe(true);
+        const setItem = storage.setItemMock.getMockImplementation()!;
+        storage.setItemMock.mockImplementation((key, value) => {
+            if (key.startsWith('home_deliberate_sign_out')) throw new Error('device storage write refused');
+            setItem(key, value);
+        });
+        const persistenceFailure = vi.fn();
+        await expect(TokenStorage.removeCredentialsForServerUrl(home.serverUrl, {
+            ...home, expectedCredentials: credential, deliberateSignOut: true,
+            onDeliberateSignOutPersistenceFailure: persistenceFailure,
+        })).resolves.toBe(true);
+        expect(persistenceFailure).toHaveBeenCalled();
+        expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, home)).toBeNull();
+        expect(await TokenStorage.readHomeAutomaticSignInIntent(home)).toBe('unavailable');
+        expect(await TokenStorage.readHomeAutomaticSignInIntent({
+            serverId: 'srv_other_entry', serverUrl: 'https://other-entry.test',
+        })).toBe('eligible');
+        expect(await TokenStorage.clearHomeDeliberateSignOut(home)).toBe(true);
+        expect(await TokenStorage.readHomeAutomaticSignInIntent(home)).toBe('eligible');
+    });
+
     it('persists a paired device refresh credential with its scoped bearer', async () => {
         restoreLocalStorage = installLocalStorageMock().restore;
         const target = { serverId: 'srv_refresh_storage' };

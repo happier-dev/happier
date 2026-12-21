@@ -17,6 +17,7 @@ import {
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { subscribeAuthCredentialsInvalidation } from '@/sync/runtime/orchestration/authCredentialsInvalidation';
 import { captureHomeCredentialReadSuccessor, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { log } from '@/log';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type {
     AccountEncryptionFirstKeyCredentialPersistenceOptions,
@@ -43,6 +44,8 @@ type AuthLogoutOptions = Readonly<{
     scope?: 'focused-home' | 'all-credentials';
     /** The calling operation already handled Account access on the Home. */
     localOnly?: true;
+    /** Record a confirmed sign-out issued by the existing Account Action. */
+    deliberateSignOut?: true;
     /** Retain the original Home during confirmed-erasure local cleanup recovery. */
     target?: HomeCredentialTarget;
     expectedCredentials?: AuthCredentials;
@@ -282,17 +285,14 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         if (onboardingAuthHistoryState.read('completed') !== true) {
             onboardingAuthHistoryState.set('completed', true);
         }
-        if (options?.signInMethodId) lastSignInMethodState.set('method', options.signInMethodId);
+        if (options?.signInMethodId) {
+            lastSignInMethodState.set('method', options.signInMethodId);
+            if (!await TokenStorage.clearHomeDeliberateSignOut(target)) log.log('Could not clear the local Home sign-out intent');
+        }
         if (!isSameServerTarget(target, getActiveServerSnapshot())) {
             // The credential belongs to a Home that is no longer focused. It is
             // persisted there; publishing it as the focused runtime's auth state
             // would attribute one Home's bearer to another.
-            return { kind: 'completed' };
-        }
-        // The scoped setter also serves non-focused Homes, so suppression is
-        // cleared only after verifying that this Home remains focused.
-        await TokenStorage.setAuthAutoRedirectSuppressedUntil(0);
-        if (!isSameServerTarget(target, getActiveServerSnapshot())) {
             return { kind: 'completed' };
         }
         const { resolveCredentialsForActiveServer, switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
@@ -365,6 +365,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                 serverId: activeServerId || undefined,
             }).catch(() => null)
             : null);
+        const onDeliberateSignOutPersistenceFailure = () => log.log('Could not remember the deliberate Home sign-out');
         if (options?.scope === 'all-credentials') {
             const pushTokens = loadExpoPushTokensToUnregister();
             const resolvedHomes = await Promise.all(listServerProfiles().map(async (profile) => {
@@ -391,7 +392,11 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                 })));
             const pushCleanupTargets = signedInHomes.filter((_, index) => !homeSignOuts?.[index]).flatMap(pushTargetsFor);
 
-            const credentialsRemoved = await TokenStorage.removeCredentials();
+            const credentialsRemoved = await TokenStorage.removeCredentials(options?.localOnly ? undefined : {
+                deliberatelySignedOutHomes: signedInHomes.flatMap(({ profile, serverId }, index) =>
+                    homeSignOuts?.[index] ? [{ serverUrl: profile.serverUrl, serverId }] : []),
+                onDeliberateSignOutPersistenceFailure,
+            });
             const accountDirectoryCredentialsRemoved =
                 await TokenStorage.accountDirectoryAuthCredentials.clear();
             const pendingAccountDirectoryAuthRemoved =
@@ -463,6 +468,9 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                 const removed = await TokenStorage.removeCredentialsForServerUrl(activeServerUrl, {
                     serverId: activeServerId || undefined,
                     ...(options?.expectedCredentials ? { expectedCredentials: options.expectedCredentials } : {}),
+                    ...((shouldRevoke && homeSignOutConfirmed || options?.deliberateSignOut) && activeCredentials ? {
+                        expectedCredentials: activeCredentials, deliberateSignOut: true, onDeliberateSignOutPersistenceFailure,
+                    } : {}),
                     ...(erasureAccountId ? { confirmedErasureAccountId: erasureAccountId } : {}),
                 });
                 if (!removed) throw new Error('Failed to remove active Home credentials');
@@ -538,6 +546,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                 forgottenScope, archiveServerId: admission.archiveServerId,
                 forgetAll: options?.scope === 'all-credentials', targeted: Boolean(options?.target),
                 ...(options?.localOnly ? { localOnly: true } : {}),
+                ...(options?.deliberateSignOut ? { deliberateSignOut: true } : {}),
                 ...(options?.expectedCredentials ? { expectedCredentialScopeKey: resolveAuthCredentialsScopeKey(options.expectedCredentials) } : {}),
             });
             return { kind: 'completed', ...remote };
@@ -566,6 +575,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                     ...(data.forgetAll ? { scope: 'all-credentials' as const } : {}),
                     ...(data.targeted ? { target: data.activeServer } : {}),
                     ...(data.localOnly ? { localOnly: true } : {}),
+                    ...(data.deliberateSignOut ? { deliberateSignOut: true } : {}),
                     ...(expectedCredentials ? { expectedCredentials } : {}),
                 },
             });

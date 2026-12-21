@@ -47,6 +47,7 @@ type AuthEntryServerAvailability = 'loading' | 'ready' | 'legacy' | 'unavailable
 export type AuthEntryOptions = Readonly<{
     authenticationCatalog?: ProjectedAuthenticationCatalog;
     authenticationActions?: readonly HomeAuthenticationAction[];
+    automaticAuthenticationAction?: HomeAuthenticationAction;
     keyChallengeV2Available?: boolean;
     /** Exact ready /v1/features observation verified by Welcome for the current Home. */
     verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
@@ -121,6 +122,7 @@ type ObservedAuthEntryOptions = Pick<
     | 'incompatibleCause'
     | 'authenticationCatalog'
     | 'authenticationActions'
+    | 'automaticAuthenticationAction'
     | 'keyChallengeV2Available'
     | 'signInServicePolicy'
     | 'observedHomeServerIdentityId'
@@ -193,6 +195,8 @@ export function createUsableAuthEntryObservation(input: Readonly<{
         options: {
             authenticationCatalog: authMethodCapabilities.catalog,
             authenticationActions: authMethodCapabilities.authenticationActions,
+            ...(authMethodCapabilities.automaticAuthenticationAction
+                ? { automaticAuthenticationAction: authMethodCapabilities.automaticAuthenticationAction } : {}),
             // Auth-entry owns the live method/action list. The released feature
             // contract still owns key-challenge wire-version negotiation.
             keyChallengeV2Available: input.features?.capabilities?.auth?.keyChallenge?.v2 === true,

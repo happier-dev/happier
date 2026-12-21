@@ -1,4 +1,6 @@
 import type { CertificateAuthenticationFailure } from '@/auth/flows/executeHomeAuthentication';
+import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { router } from 'expo-router';
@@ -25,7 +27,7 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { isSameServerUrl, normalizeServerUrl, setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { readConfiguredServerUrlEnv } from '@/sync/domains/server/readConfiguredServerUrlEnv';
 import { defaultHomeNameForAddress, getServerProfileById, listServerProfiles, removeServerProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { connectHomeAtAddress } from '@/sync/ops/home/connectHomeAtAddress';
@@ -380,15 +382,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
 
     const stepId = state.currentStepId;
     const welcomeAuthenticationRef = React.useRef<{ controller: AbortController; stepId: WizardStepId } | null>(null);
-    React.useEffect(() => {
-        if (stepId !== 'auth_oauth_browser_wait') setOAuthBrowserWait(null);
-        if (stepId !== 'auth_certificate') setCertificateProblem(null);
-        const current = welcomeAuthenticationRef.current;
-        if (current && current.stepId !== stepId) {
-            current.controller.abort();
-            welcomeAuthenticationRef.current = null;
-        }
-    }, [stepId]);
     React.useEffect(() => () => {
         welcomeAuthenticationRef.current?.controller.abort();
         welcomeAuthenticationRef.current = null;
@@ -397,12 +390,20 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         request: WelcomeAuthenticationMethod,
         action: ((request: WelcomeAuthenticationMethod, context: WelcomeAuthenticationActionContext) => Promise<void> | void) | undefined,
         emailProvision?: WelcomeAuthenticationMethod,
+        automatic?: true,
     ) => {
         if (!action || welcomeAuthenticationRef.current) return;
         const controller = new AbortController();
         const active = { controller, stepId };
         welcomeAuthenticationRef.current = active;
         try {
+            if (!automatic && request.authority.purpose === 'home') {
+                const target = resolveHomeAuthenticationTarget(request.authority.target);
+                if (target) {
+                    await TokenStorage.clearHomeDeliberateSignOut({ serverUrl: target.canonicalServerUrl, serverId: target.serverId });
+                }
+                if (controller.signal.aborted) return;
+            }
             await action(request, {
                 signal: controller.signal,
                 ...(emailProvision ? { emailProvision } : {}),
@@ -435,6 +436,63 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             }
         }
     }, [stepId]);
+    const automaticHomeAttempts = React.useRef(new Set<string>());
+    const automaticEntry = props.authEntryOptions.automaticAuthenticationAction;
+    const automaticTarget = props.authEntryOptions.requestedHomeTarget;
+    const authoritativeEntry = props.authEntryOptions.serverAvailability === 'ready' && !props.authEntryOptions.authEntryUnavailable;
+    const automaticSelectedHome = props.authEntryOptions.observedHomeServerIdentityId;
+    const automaticEntryAvailable = props.isHomeAuthenticated === false && authoritativeEntry
+        && !props.accountServiceEntry?.selectedInWelcome && !props.onAbandonAuthentication;
+    React.useEffect(() => {
+        if (stepId !== 'auth_oauth_browser_wait') setOAuthBrowserWait(null);
+        if (stepId !== 'auth_certificate') setCertificateProblem(null);
+        const current = welcomeAuthenticationRef.current;
+        if (current && current.stepId !== stepId) {
+            current.controller.abort();
+            welcomeAuthenticationRef.current = null;
+        }
+        if (!automaticEntryAvailable || !props.onContinueWithHomeAuthentication || !automaticEntry
+            || automaticTarget?.kind !== 'saved_profile' || (stepId !== 'welcome' && stepId !== 'auth')
+            || automaticEntry.execution.kind !== 'oauth') return;
+        const home = resolveHomeAuthenticationTarget(automaticTarget);
+        if (!home || home.serverIdentityId !== automaticSelectedHome
+            || !areServerProfileIdentifiersEquivalent(activeServerSnapshot.serverId, home.serverId)
+            || automaticHomeAttempts.current.has(home.serverIdentityId)) return;
+        const controller = new AbortController();
+        const generation = activeServerSnapshot.generation;
+        const canStart = () => !controller.signal.aborted && getActiveServerSnapshot().generation === generation
+            && !welcomeAuthenticationRef.current && !automaticHomeAttempts.current.has(home.serverIdentityId);
+        const showStorageUnavailable = () => {
+            automaticHomeAttempts.current.add(home.serverIdentityId);
+            Modal.alert(t('appBoot.storageUnavailableTitle'), t('settingsAccount.accountServiceCustodyBody'));
+        };
+        void (async () => {
+            const scope = { serverUrl: home.canonicalServerUrl, serverId: home.serverId };
+            const storageReadFailure = 'surface' as const;
+            const [intent, credentials, pending] = await Promise.all([
+                TokenStorage.readHomeAutomaticSignInIntent(scope),
+                TokenStorage.getCredentialsForServerUrl(scope.serverUrl, { ...scope, storageReadFailure, requireConfirmedAbsence: true }),
+                TokenStorage.readPendingExternalAuthStateForServerUrl(home.endpointUrl, { serverId: home.serverIdentityId, storageReadFailure }),
+            ]).catch(() => {
+                if (canStart()) showStorageUnavailable();
+                return ['unavailable', null, null] as const;
+            });
+            if (!canStart() || credentials || (pending?.value && !pending.serverMismatch)) return;
+            if (intent === 'unavailable') {
+                showStorageUnavailable();
+                return;
+            }
+            if (intent === 'signed_out') return;
+            automaticHomeAttempts.current.add(home.serverIdentityId);
+            await runWelcomeAuthenticationAction({
+                ...automaticEntry, authority: { purpose: 'home', target: automaticTarget }, intendedHome: automaticTarget,
+            }, props.onContinueWithHomeAuthentication, undefined, true);
+        })().catch(() => {
+            if (!controller.signal.aborted) automaticHomeAttempts.current.add(home.serverIdentityId);
+        });
+        return () => controller.abort();
+    }, [activeServerSnapshot.generation, activeServerSnapshot.serverId, automaticEntry, automaticEntryAvailable, automaticSelectedHome, automaticTarget,
+        props.onContinueWithHomeAuthentication, runWelcomeAuthenticationAction, stepId]);
     const [restoreNavigationLocked, setRestoreNavigationLocked] = React.useState(false);
     React.useEffect(() => {
         if (stepId !== 'auth_restore') setRestoreNavigationLocked(false);

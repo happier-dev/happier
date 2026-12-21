@@ -104,6 +104,9 @@ async function forgetServerProfile(
         if (!removed) {
             throw new Error('Failed to remove server credentials');
         }
+        if (!await TokenStorage.clearHomeDeliberateSignOut({ serverUrl, serverId: profileScopeId })) {
+            throw new Error('Failed to clear the retired Home sign-out intent');
+        }
     }
 
     if (getServerProfileById(profileId)) {

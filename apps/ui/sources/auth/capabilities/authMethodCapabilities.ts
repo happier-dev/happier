@@ -127,6 +127,7 @@ export type AuthenticationMethodCapabilities = Readonly<{
     keylessLoginMethodIds: readonly string[];
     configuredKeylessProviderIds: readonly string[];
     authenticationActions: readonly HomeAuthenticationAction[];
+    automaticAuthenticationAction?: HomeAuthenticationAction;
 }>;
 
 export function normalizeAuthenticationProviderId(value: unknown): string {
@@ -174,6 +175,10 @@ export function projectAuthEntryMethodCapabilities(
             ? [method.id]
             : []
     )));
+    const automatic = projection.scope.kind === 'home' && projection.state === 'ready'
+        ? projection.autoRedirect : null;
+    const automaticAuthenticationAction = automatic ? authenticationActions.find(({ method, action }) =>
+        method.id === automatic.methodId && action.id === automatic.action && action.mode === automatic.mode) : undefined;
     return {
         catalog,
         usesStructuredMethods: true,
@@ -184,6 +189,7 @@ export function projectAuthEntryMethodCapabilities(
         keylessLoginMethodIds,
         configuredKeylessProviderIds: keylessLoginMethodIds.filter((id) => id !== 'mtls'),
         authenticationActions,
+        ...(automaticAuthenticationAction ? { automaticAuthenticationAction } : {}),
     };
 }
 
