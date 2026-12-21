@@ -2731,8 +2731,12 @@ export async function stageExactTreePhase({ repo, selection, toolingRoot = resol
   return result;
 }
 
-export function exactConnections(primary, env, resourceClass) {
-  return typecheckWorkerConnections(primary, env, resourceClass, true, EXACT_TESTS_LANE, true);
+export async function exactConnections(primary, env, resourceClass, configured) {
+  const placement = await typecheckWorkerConnections(primary, env, resourceClass, true, EXACT_TESTS_LANE, true);
+  const eligible = [...placement.connections.keys()].filter(name => LINUX_EXACT_GIT_WORKERS.includes(name));
+  const workers = eligible.filter(name => !configured || configured.includes(name))
+    .map(name => ({ name, connection: placement.connections.get(name) }));
+  return { ...placement, eligible, workers };
 }
 
 export async function prepareExactTreeSubmission({ repo, toolingTree, request, id, submittedAt, arrivedAt,
@@ -2752,12 +2756,9 @@ export async function prepareExactTreeSubmission({ repo, toolingTree, request, i
   const { resolveRepoStackIdentity } = await import('../../apps/stack/scripts/utils/stack/repo_stack_identity.mjs');
   const path = env.HAPPIER_EXEC_CONFIG_PATH || resolveRepoStackIdentity({ repoRoot: primary }).devTargetsConfigPath;
   const { exactPlacementVersion } = await import('../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs');
-  const placement = { path, version: exactPlacementVersion(path) };
-  const { connections, resourceClass } = await exactConnections(primary, env, request.resourceClass);
   const configured = env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u);
-  const eligible = [...connections.keys()].filter(name => LINUX_EXACT_GIT_WORKERS.includes(name));
-  const workers = (configured ? eligible.filter(name => configured.includes(name)) : eligible)
-    .map(name => ({ name, connection: connections.get(name) }));
+  const placement = { path, version: exactPlacementVersion(path), automatic: !configured };
+  const { workers, eligible, resourceClass } = await exactConnections(primary, env, request.resourceClass, configured);
   if (!workers.length) {
     console.error(describeEmptyGitWorkerPool(resourceClass, configured, eligible));
     return { code: 'worker-unavailable' };

@@ -45,10 +45,10 @@ export async function runExactSubmission(submission, { signal, counts }) {
         const version = exactPlacementVersion(placement.path);
         if (version !== placement.version) {
           const { exactConnections } = await import('../../workspaces/commitPackageTypecheck.mjs');
-          const { connections } = await exactConnections(selection.repo, process.env, request.resourceClass);
-          // Keep the submitted pin and refresh endpoints and floors together.
-          selection.workers = selection.workers.filter(({ name }) => connections.has(name))
-            .map(({ name }) => ({ name, connection: connections.get(name) }));
+          // Only automatic submissions can gain workers. Older frames lack pin provenance.
+          const pinned = placement.automatic ? undefined : selection.workers.map(worker => worker.name);
+          const { workers } = await exactConnections(selection.repo, process.env, request.resourceClass, pinned);
+          selection.workers = workers;
           placement.version = version;
         }
         return selection.workers;

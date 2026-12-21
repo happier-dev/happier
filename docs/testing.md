@@ -2645,7 +2645,10 @@ restricts the eligible workers. When the pin has no match, exact validation
 and fixed-tree compiler replay report the resource class, recognized
 requested names and eligible target names before the pin. Once selected, the
 scoped route reports its own outcome without retrying through ordinary placement.
-Pending phases share a carrier per compatible worker.
+Pending phases share a carrier per compatible worker. When placement changes,
+the next offer refreshes worker endpoints and resource floors before acceptance.
+Automatic submissions can regain eligible Linux workers. Explicit pins stay
+within their submitted pool. The request keeps its original arrival time.
 For a new phase at the front of two compatible queues, the controller prefers
 the worker reporting lower full I/O pressure. The existing worker events
 carry Linux PSI avg10. Readings expire after the ten-second window. Without
