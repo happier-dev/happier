@@ -2,7 +2,7 @@ import type { HostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
 import type {
   RuntimeTurnMessage,
   RuntimeTurnOperations,
-} from '@/agent/runtime/turns/runtimeTurnOperations';
+} from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { NormalizedRuntimeEventPublication } from '@/agent/runtime/events/createNormalizedRuntimeEventWriter';
 import { createNormalizedRuntimeEventPublicationHub } from '@/agent/runtime/events/createNormalizedRuntimeEventPublicationHub';
 import { resolveHostSessionRuntimeFactoryResult } from '@/agent/runtime/session/loop/factoryResult';
@@ -133,6 +133,9 @@ function wrapRuntimeTurnOperationsWithPublication(params: Readonly<{
             return params.runtime.readTurnStartingInputId?.(turnId) ?? null;
           },
         }
+      : {}),
+    ...(typeof params.runtime.readCurrentTurnAuthorityInput === 'function'
+      ? { readCurrentTurnAuthorityInput: params.runtime.readCurrentTurnAuthorityInput.bind(params.runtime) }
       : {}),
     ...(typeof params.runtime.prepareTerminalPresentation === 'function'
       ? {

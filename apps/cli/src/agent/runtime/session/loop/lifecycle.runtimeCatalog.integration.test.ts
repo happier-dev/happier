@@ -24,7 +24,7 @@ import { cleanupBackendRunResources } from '@/agent/runtime/cleanupBackendRunRes
 import type { Metadata } from '@/api/types';
 import type { ApiClient } from '@/api/api';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
-import { loadCommittedTranscriptLocalIdBaseline } from '@/api/session/client/transcript/committedTranscriptLocalIdBaseline';
+import { loadCommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { createHostTerminalTranscriptFollowService } from '@/agent/runtime/session/terminal/transcriptFollow';
 import { createExternalSessionTerminalFollowProjector } from '@/session/external/terminalFollowProjection';
 import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
@@ -35,7 +35,7 @@ import {
   type RunnerTerminationOutcome,
 } from '@/agent/runtime/lifecycle/runnerTerminationOutcome';
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
-import type { RuntimeTurnMessageHandler } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeTurnMessageHandler } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';

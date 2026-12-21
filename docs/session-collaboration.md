@@ -144,6 +144,12 @@ For Account input, current read access without **Can steer** yields `403` with
 writes and their duplicate reconciliation, use the same decision. A caller without
 access receives the endpoint's missing-Session `404`.
 
+A plaintext Home Cloud Session uses the Session owner's consent for its exact
+Connected Account. A shared editor can Open or Send with that account while the
+Session access owner grants **Can steer**. Each new Start uses the requester's own
+account and consent. The next credential acquisition checks the owner's consent,
+and the audit retains both the requester and the credential owner.
+
 Home records the permission ceiling for shared editors without permission-approval
 delegation in the Pending admission receipt. In 0.3 source, the Session runner opens
 the input and compares its requested or inherited permission mode to that ceiling.

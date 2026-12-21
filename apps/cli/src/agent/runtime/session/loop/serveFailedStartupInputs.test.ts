@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { combinePermissionModeQueuedPrompts } from '@/agent/runtime/permissions/queuedPrompt';
 import type { PermissionModeQueuedPrompt, PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
-import type { HostProviderInputOutcomeEvidence } from '@/agent/runtime/session/input/providerInputOutcome';
+import type { HostProviderInputOutcomeEvidence } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 
 import { serveFailedStartupInputs } from './serveFailedStartupInputs';

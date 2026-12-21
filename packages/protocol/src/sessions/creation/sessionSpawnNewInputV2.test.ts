@@ -82,6 +82,24 @@ describe('SessionSpawnNewInputV2Schema', () => {
     }).success).toBe(false);
   });
 
+  it('admits Cursor Cloud Start through the receiving Home without a Machine or checkout', () => {
+    const schema = sessionSpawnInput.SessionSpawnNewActionInputV2Schema;
+    const home = {
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } },
+      directory: { kind: 'managed' },
+      sessionPlacement: { kind: 'home' },
+      configuration: { ...cloudConfiguration, providerEnvironment: freshEnvironment },
+      initialInput: { text: 'Write a short README' },
+    };
+    expect(sessionSpawnInput.admitSessionSpawnNewActionInputV2(schema.parse(home))).toEqual(home);
+    expect(schema.safeParse({ ...home, executionTarget: input.executionTarget }).success).toBe(false);
+    expect(schema.safeParse({ ...home, configuration: cloudConfiguration }).success).toBe(false);
+    expect(schema.safeParse({ ...home, directory: input.directory }).success).toBe(false);
+    expect(schema.safeParse({
+      ...home, sessionPlacement: { ...home.sessionPlacement, projectFiles: { kind: 'copy_once' } },
+    }).success).toBe(false);
+  });
+
   it('requires task text after a title directive when starting a Cloud Session', () => {
     const cloud = { ...cloudController, configuration: { ...cloudConfiguration, providerEnvironment: freshEnvironment } };
     expect(sessionSpawnInput.SessionSpawnNewActionInputV2Schema.safeParse({

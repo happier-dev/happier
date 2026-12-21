@@ -171,7 +171,7 @@ import { ActionIdSchema, SESSION_ORGANIZATION_PIN_SET_ACTION_ID_V1,
     SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, getManagedBoundSetupReportActionIdsV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { MachineAccessActionIdSchema } from '@happier-dev/protocol/actions';
 import { isMachineGrantSetAccessReadV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
-import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewActionInputV2Schema, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildSessionProjectFilesSourceOpenInputV1, isSessionProjectFilesSourceOpenChildInputV1, isSessionProjectFilesSourceOpenChildRecipientOperandV1, readManagedWorkflowProjectFilesPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { bindApiSessionSpawnNewInput } from '@happier-dev/protocol/actions/specs/session/lifecycle';
@@ -485,11 +485,11 @@ export function readExternalActionSessionSpawnAdmission(
     context: Readonly<{ serverId: string | null; target: ExternalActionTargetV1 | undefined }>,
 ): ApiTokenSessionSpawnAdmissionV1 | undefined {
     if (envelope.v !== 1) return envelope.sessionSpawnAdmission;
-    const internal = SessionSpawnNewActionInputV2Schema.safeParse(envelope.input);
+    const internal = SessionSpawnNewMachineActionInputV2Schema.safeParse(envelope.input);
     // Only public API input binding needs the server identity.
     const canonical = internal.success && internal.data.executionTarget ? internal.data : (() => {
         if (context.serverId === null) throw new Error('Server identity is unavailable for Session spawn input binding');
-        return SessionSpawnNewActionInputV2Schema.parse(bindApiSessionSpawnNewInput(envelope.input, {
+        return SessionSpawnNewMachineActionInputV2Schema.parse(bindApiSessionSpawnNewInput(envelope.input, {
             actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, surface: 'api', caller: { kind: 'host' },
             serverId: context.serverId, externalActionTarget: context.target,
         }));

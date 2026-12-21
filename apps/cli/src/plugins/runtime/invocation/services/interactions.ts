@@ -1,6 +1,7 @@
+import { createUnavailableInteractions, createUnavailablePresentation, throwUiError } from '@happier-dev/agent-session-host/pluginServices';
 import { randomUUID } from 'node:crypto';
 
-import { PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type {
     ApprovalQueueService,
     CurrentSessionPresentationIntentV1,
@@ -37,18 +38,6 @@ type CurrentSessionUiBinding = Readonly<{
     presentation?: CurrentSessionUiServices['presentation'];
 }>;
 
-function throwUiError(
-    code: string,
-    message: string,
-    diagnostic?: PluginDiagnosticData,
-): never {
-    throw new PluginError({
-        code,
-        message: diagnostic?.message ?? message,
-        ...(diagnostic ? { diagnostics: [diagnostic] } : {}),
-    });
-}
-
 function assertPresentationApplied(result: PresentationResult): asserts result is AppliedPresentationResult {
     if (result.status === 'applied' || result.status === 'unchanged') return;
     if (result.status === 'outcomeUnknown') {
@@ -66,48 +55,6 @@ function assertPresentationApplied(result: PresentationResult): asserts result i
         'The requested UI operation is unavailable',
         'diagnostic' in result ? result.diagnostic : undefined,
     );
-}
-
-function createUnavailableInteractions(
-    approvals?: ApprovalQueueService,
-    createRequestId: () => string = randomUUID,
-): InteractionsService {
-    const fail = async (): Promise<never> => throwUiError(
-        'plugin_interaction_unavailable',
-        'Plugin interaction requires a bound current session with available host interaction services',
-    );
-    return Object.freeze({
-        requestApproval: async () => Object.freeze({
-            requestId: createRequestId(),
-            kind: 'approval' as const,
-            status: 'unavailable' as const,
-        }),
-        askQuestions: async () => Object.freeze({
-            requestId: createRequestId(),
-            kind: 'questions' as const,
-            status: 'unavailable' as const,
-        }),
-        confirm: async () => Object.freeze({
-            requestId: createRequestId(),
-            kind: 'confirmation' as const,
-            status: 'unavailable' as const,
-        }),
-        approvals: approvals ?? Object.freeze({ request: fail, get: fail, list: fail, watch: fail }),
-    });
-}
-
-function createUnavailablePresentation(): PresentationService {
-    const fail = async (): Promise<never> => throwUiError(
-        'plugin_ui_unavailable',
-        'Plugin presentation requires a bound current session with available host presentation services',
-    );
-    return Object.freeze({
-        present: fail,
-        notify: fail,
-        status: Object.freeze({ set: fail }),
-        widget: Object.freeze({ set: fail }),
-        composer: Object.freeze({ replace: fail }),
-    });
 }
 
 function approvalUnavailable(requestId: string): InteractionTransientApprovalResultV1 {

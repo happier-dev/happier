@@ -6,8 +6,8 @@ import type {
     SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol';
 import type { AgentSessionInput, AgentSessionSendResult, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { RuntimeTurnPromptMeta } from '@/agent/runtime/turns/runtimeTurnOperations';
-import type { SessionProviderInputOutcome } from '@/agent/runtime/session/input/providerInputOutcome';
+import type { RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import type { SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { ToolNormalizationSourceV3 } from '@happier-dev/protocol/tools/v2/meta';
 import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';

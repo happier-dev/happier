@@ -67,6 +67,8 @@ import {
 import type { EphemeralSendOutcome } from './ephemeralSendOutcome';
 import {
     assertCommittedTranscriptAdmission,
+    resolveCommittedAcpTranscriptTimestamps,
+    resolveCommittedUserTranscriptTimestamps,
     type CommittedTranscriptDeliveryOptions,
     type CommittedTranscriptMessageOptions,
     type CommittedTranscriptUserMessageOptions,
@@ -637,18 +639,7 @@ export function createSessionClientTranscriptApi(
             recordAcpToolTraceEventIfNeeded({ sessionId: deps.sessionId, source, body: normalizedBody, localId });
         }
 
-        const streamSegmentMeta = opts.meta?.happierStreamSegmentV1;
-        const metaRecord = streamSegmentMeta && typeof streamSegmentMeta === 'object'
-            ? streamSegmentMeta as Record<string, unknown> : null;
-        const createdAt = typeof opts.createdAt === 'number' && Number.isFinite(opts.createdAt)
-            ? Math.max(0, Math.trunc(opts.createdAt))
-            : metaRecord && typeof metaRecord.startedAtMs === 'number' && Number.isFinite(metaRecord.startedAtMs)
-                ? Math.max(0, Math.trunc(metaRecord.startedAtMs)) : Date.now();
-        const updatedAt = typeof opts.updatedAt === 'number' && Number.isFinite(opts.updatedAt)
-            ? Math.max(createdAt, Math.trunc(opts.updatedAt))
-            : metaRecord && typeof metaRecord.updatedAtMs === 'number' && Number.isFinite(metaRecord.updatedAtMs)
-                ? Math.max(createdAt, Math.trunc(metaRecord.updatedAtMs))
-                : createdAt;
+        const { createdAt, updatedAt } = resolveCommittedAcpTranscriptTimestamps(opts);
         assertCommittedTranscriptAdmission(opts.admission);
         // The append crosses the same envelope/encryption choke point as the full body, with its
         // binding (message, base, result) sealed inside so Home cannot splice it elsewhere.
@@ -843,10 +834,7 @@ export function createSessionClientTranscriptApi(
 
     const enqueueUserTextMessageCommitted: SessionClientTranscriptApi['enqueueUserTextMessageCommitted'] = async (text, opts) => {
         const prepared = prepareCommittedUserTextMessageViaPort(getTranscriptSendPort(), text, opts);
-        const createdAt = typeof opts.createdAt === 'number' && Number.isFinite(opts.createdAt)
-            ? Math.max(0, Math.trunc(opts.createdAt)) : Date.now();
-        const updatedAt = typeof opts.updatedAt === 'number' && Number.isFinite(opts.updatedAt)
-            ? Math.max(createdAt, Math.trunc(opts.updatedAt)) : createdAt;
+        const { createdAt, updatedAt } = resolveCommittedUserTranscriptTimestamps(opts);
         assertCommittedTranscriptAdmission(opts.admission);
         return await deps.enqueueCommittedTranscriptMessage({
             message: prepared.payload, localId: prepared.localId, sidechainId: opts.sidechainId ?? null,

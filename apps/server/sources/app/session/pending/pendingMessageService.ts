@@ -1,3 +1,5 @@
+import { createHash, randomUUID } from 'node:crypto';
+
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX } from "@happier-dev/protocol/approvals/approvalRequestV1";
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { readOwnSessionContentRootTargetInTx } from '@/app/session/create/readOwnSessionContentRootTargetInTx';
@@ -12,9 +14,11 @@ import { admitPendingResetWitness, pendingResetStartActionWhere, queuedPrimaryPe
 import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
-import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, readStoredCommittedSessionInputMachineTarget, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
+import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, readStoredCommittedSessionInputMachineTarget, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
 import { markSessionProjectionRecipientsChanged, type SessionRecipientCursor, type SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { markPendingStateChangedRecipients } from "@/app/session/pending/markPendingStateChangedRecipients";
+import type { HomeCloudRequester } from '../cloud/homeCloudRequester';
+import { storeHomeCloudPendingRequester } from './homeCloudPendingRequester';
 import { pendingPublicationResult, type PendingPublicationFields } from "./pendingPublicationResult";
 import { isRetainedPendingContextForPublisherInTx } from './retainedPendingContext';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -51,6 +55,7 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
 import { afterTx, inReadSnapshot, inTx, isTransactionConflictExhaustedError, isTransactionAcquisitionUnavailableError, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/prisma";
+import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1, isPendingDeliveryArchivedUncertaintyReasonV1, isPendingDeliveryProviderEffectPossibleV1, isPendingDeliveryStatusTransitionAllowedV1, normalizePendingDeliveryStatusV1, type PendingDeliveryStatusTransitionTargetV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { pendingDeliveryStatusToPersistence } from './pendingDeliveryPersistence';
@@ -61,8 +66,10 @@ import { isSessionReactionWakeLocalIdV1, SESSION_REACTION_WAKE_LOCAL_ID_PREFIX_V
 import { normalizePendingRequestedActionV1, PendingRequestedActionV1Schema, PendingRequestedActionV1StoredSchema, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { isPendingLocalId, readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { HomeSessionRuntimePlacement } from '@/app/session/messages/sessionInputAdmission';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1, SessionInputAdmissionReceiptV1Schema, SessionInputRequestEqualityEvidenceV1Schema, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, SESSION_MESSAGE_PROVENANCE_META_KEY, readSessionInputAuthority, readSessionInputRequest, readSessionMessageProvenance, requiresAuthenticatedMachineAdmissionForSessionInput, settleSessionInputRequestV1, settleSessionInputRequestV2, settleSessionMessageProvenanceV1, settleSessionMessageProvenanceV2, withSessionInputAuthority, deriveWorkflowSessionInputLocalIdV2, type SessionInputAdmissionReceiptV1, type SessionInputAdmissionResultV1, type SessionInputEnqueueResultV1, type SessionInputRequestEqualityEvidenceV1, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { rejectMachineReachDeniedSessionInputV1, rejectUnavailableSessionInputV1, SessionInputAdmissionReceiptV1Schema, SessionInputRequestEqualityEvidenceV1Schema, SESSION_INPUT_REQUEST_META_KEY, SESSION_INPUT_AUTHORITY_META_KEY, readSessionInputAuthority, readSessionInputRequest, requiresAuthenticatedMachineAdmissionForSessionInput, projectSettledSessionInputMeta, settleSessionInputRequest, deriveWorkflowSessionInputLocalIdV2, type SessionInputAdmissionReceiptV1, type SessionInputAdmissionResultV1, type SessionInputEnqueueResultV1, type SessionInputRequestEqualityEvidenceV1, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { deriveSessionMessageAuthorAccountIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { isPreDispatchInputRejectionCodeV1, SessionInputAdmissionRejectionCodeV1Schema, type SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
@@ -99,7 +106,7 @@ import { inPendingQueuePositionTx, peekNextPendingQueuePosition, reserveNextPend
 import { parseStoredSessionTurnTranscriptAnchors } from '@/app/session/turns/parseSessionTurnState';
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { parseSessionMessageRole, resolveSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
-import { hasExactCurrentPublisherAuthorityInTx, readExactCurrentPublisherSessionInTx } from "@/app/session/pending/hasExactCurrentPublisherAuthorityInTx";
+import { hasExactCurrentPublisherAuthorityInTx, readExactCurrentPublisherSessionInTx, type HomeSessionPublisherAuthority } from "@/app/session/pending/hasExactCurrentPublisherAuthorityInTx";
 import type { CurrentSessionPublisherAuthority } from "@/app/presence/sessionPublisherPresence";
 import {
     createSessionMessageFromPending,
@@ -118,7 +125,6 @@ import {
     updateSessionMessageActivityProjection,
     type SessionReadyProjectionUpdate,
 } from "@/app/session/sessionWriteService";
-import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -839,7 +845,7 @@ export type EnqueuePendingMessageResult =
     | {
         ok: false;
         error: PendingSessionAccessError | "forbidden" | "invalid-params" | "internal";
-        code?: EncryptionPolicyRejectionCode | "session_access_forbidden";
+        code?: EncryptionPolicyRejectionCode | "session_access_forbidden" | "encryption_material_unavailable";
         admissionRejectionCode?: SessionInputAdmissionRejectionCodeV1;
         failureCause?: ActionFailureCauseV1;
         requestId?: string;
@@ -874,6 +880,7 @@ type PendingMessageInput = {
     resumeWhenAvailable?: true;
     requestEqualityEvidenceV1?: SessionInputRequestEqualityEvidenceV1;
     diagnosticCorrelationId?: string;
+    homeCloudAction?: Readonly<{ placement: HomeSessionRuntimePlacement; requestId: HomeCloudRequester['requestId'] }>;
 } & (
     | Readonly<{ ciphertext: string; content?: never }>
     | Readonly<{ content: PrismaJson.SessionPendingMessageContent; ciphertext?: never }>
@@ -886,7 +893,8 @@ type PendingMessageAdmissionContext =
         kind: "account";
         authentication: SessionAccessAuthentication;
       }> & (
-        | Readonly<{ access: EffectiveSessionAccess; requireOwner?: never }>
+        | Readonly<{ access: EffectiveSessionAccess; requireOwner?: never;
+            sessionActionOrigin?: HomeCloudRequester['sessionActionOrigin'] }>
         | Readonly<{ access?: never; requireOwner: true;
             requesterBootstrap?: SessionPendingTemplateOnboardingInputV1['requesterBootstrap'] }>
       ))
@@ -928,7 +936,8 @@ function isAuthenticatedAccountRetryOfHostVerifiedEncryptedBytes(params: Readonl
 export async function enqueuePendingMessage(
     params: PendingMessageInput & Readonly<{ authentication: SessionAccessAuthentication;
         followSourceApp?: Pick<Fastify, 'forwardRpcForUser'>;
-        driveReach?: PendingMessageDriveReach | null }>,
+        driveReach?: PendingMessageDriveReach | null;
+        sessionActionOrigin?: HomeCloudRequester['sessionActionOrigin'] }>,
 ): Promise<EnqueuePendingMessageResult> {
     // Ordinary Account ingress cannot author host-derived E2EE correspondence.
     // Machine admission and the finite signed template-birth ingress carry it
@@ -944,6 +953,9 @@ export async function enqueuePendingMessage(
         sessionId,
         authentication: params.authentication,
         capability: "submitAgentInput",
+        ...(params.homeCloudAction ? {
+            apiTokenAction: { actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, targetMachineId: null },
+        } : {}),
     });
     if (decision.status !== "allowed") return projectPendingInputAccessFailure(decision.status);
     let executionRunFrontier: ExecutionRunFollowFrontierWitness | undefined;
@@ -963,6 +975,7 @@ export async function enqueuePendingMessage(
         kind: "account",
         authentication: params.authentication,
         access: decision.access,
+        sessionActionOrigin: params.sessionActionOrigin,
     });
 }
 
@@ -1284,10 +1297,12 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     admissionRejectionCode: "session_input_archived",
                 } as const;
             }
-            // External handoff reserves caller-owned delivery, not input for
-            // the Session's main runner. Its retained Machine placement does
-            // not admit that provider; the provider/run ingress does so later.
-            const requiresMachineTarget = deliveryMode !== "external_handoff";
+            const retainedPlacement = readStoredCommittedSessionInputMachineTarget({ ...session, id: sessionId });
+            // External handoff reserves caller-owned delivery. The Session's placement
+            // admits its main runner only, including ordinary input held while it is stopped.
+            const usesSessionRunner = deliveryMode !== "external_handoff";
+            const usesHomeRunner = usesSessionRunner && retainedPlacement != null && 'kind' in retainedPlacement;
+            const requiresMachineTarget = usesSessionRunner && !usesHomeRunner;
             // The target this transaction admitted under the census lock of its controllers.
             let transactionAdmittedTarget: SessionInputMachineTargetV1 | undefined;
             let validatedTargetMachineId: string | null = null;
@@ -1300,12 +1315,29 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 ? { error: 'forbidden', admissionRejectionCode: 'session_input_machine_binding_unavailable' } as const
                 : { error: 'session-not-found', admissionRejectionCode: 'session_input_target_unavailable',
                     failureCause: projectActionFailureCauseV1(undefined, 'session.input.committed_machine_binding') } as const;
+            const actionPlacement = params.homeCloudAction?.placement;
+            if (actionPlacement && (!usesHomeRunner || retainedPlacement.homeId !== actionPlacement.homeId
+                || retainedPlacement.accountId !== actionPlacement.accountId || retainedPlacement.sessionId !== actionPlacement.sessionId)) {
+                return { ok: false, ...bindingUnavailable } as const;
+            }
             if (committedTarget === 'access_removed') {
                 return { ok: false, ...bindingUnavailable,
                     failureCause: { phase: 'session.input.committed_machine_binding', errorClass: 'HttpStatusError',
                         errorCode: committedTarget, httpStatus: 403 },
                     ...(params.diagnosticCorrelationId ? { requestId: params.diagnosticCorrelationId } : {}),
                 } as const;
+            }
+            if (usesHomeRunner) {
+                if (admission.kind !== 'account' || targetExecutionRunId !== null || params.targetMachineId !== undefined) {
+                    return { ok: false, ...bindingUnavailable } as const;
+                }
+                const owner = await tx.account.findUniqueOrThrow({
+                    where: { id: session.accountId }, select: { encryptionMode: true },
+                });
+                const ownerMode = resolveEffectiveAccountEncryptionModeFromAccountRow(owner);
+                if (ownerMode.status !== 'ready' || ownerMode.mode !== 'plain' || session.encryptionMode !== 'plain') {
+                    return { ok: false, error: 'invalid-params', code: 'encryption_material_unavailable' } as const;
+                }
             }
             if (requiresMachineTarget && session.runtimeMachineTarget != null && !committedTarget) {
                 return { ok: false, ...bindingUnavailable } as const;
@@ -1426,9 +1458,9 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     // unvalidated request targetMachineId on external_handoff), reusing the
                     // Session row already read in this write transaction.
                     const driveTargetMachineId = validatedTargetMachineId
-                        ?? (requiresMachineTarget
+                        ?? (usesSessionRunner
                             ? null
-                            : readStoredCommittedSessionInputMachineTarget({ ...session, id: sessionId })?.machineId ?? null);
+                            : readStoredSessionMachineBinding({ ...session, id: sessionId })?.machineId ?? null);
                     const denied = await readMachineDriveRefusalInTx(tx, {
                         callerMachineId: params.driveReach.callerMachineId, targetMachineId: driveTargetMachineId, policy,
                     });
@@ -2017,6 +2049,14 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_muted' } as const;
                 }
             }
+            const retainedRequester = usesHomeRunner && admission.kind === 'account' && !admission.requireOwner
+                ? storeHomeCloudPendingRequester({
+                    accountId: actorUserId,
+                    requestId: params.homeCloudAction?.requestId ?? randomUUID(),
+                    authentication: admission.authentication,
+                    sessionActionOrigin: admission.sessionActionOrigin,
+                })
+                : requesterBootstrap;
             const position = await peekNextPendingQueuePosition(tx, sessionId);
             const created = await tx.sessionPendingMessage.create({
                 data: {
@@ -2037,7 +2077,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     position,
                     authorAccountId: deriveSessionMessageAuthorAccountIdV1({ messageRole, inputAdmissionReceipt }),
                     inputAdmissionReceipt,
-                    ...(requesterBootstrap ? { requesterBootstrap } : {}),
+                    ...(retainedRequester ? { requesterBootstrap: retainedRequester } : {}),
                     ...(requestEqualityEvidenceV1 ? { requestEqualityEvidenceV1 } : {}),
                 },
                 select: {
@@ -2230,9 +2270,16 @@ async function publishPendingInputAdmissionResult(params: Readonly<{
                 ...(result.resetStartWakeTarget ? { resetStartWakeTarget: result.resetStartWakeTarget } : {}),
             });
         }
+    }
+    return projectPendingInputAdmissionResult(params.localId, result);
+}
+
+/** Project the committed outcome without publishing the same Pending mutation again. */
+export function projectPendingInputAdmissionResult(localId: string, result: EnqueuePendingMessageResult): SessionInputEnqueueResultV1 {
+    if (result.ok) {
         return {
             status: result.didWrite ? "accepted" : "alreadyAccepted",
-            localId: result.terminal && result.acceptedFollowInputLocalId ? result.acceptedFollowInputLocalId : params.localId,
+            localId: result.terminal && result.acceptedFollowInputLocalId ? result.acceptedFollowInputLocalId : localId,
         };
     }
     if (result.error === "transaction-unavailable" || result.admissionRejectionCode === "session_input_storage_unavailable") {
@@ -2241,7 +2288,7 @@ async function publishPendingInputAdmissionResult(params: Readonly<{
     if (result.error === "internal") {
         return {
             status: "outcomeUnknown",
-            localId: params.localId,
+            localId,
             code: "session_input_admission_outcome_unknown",
         };
     }
@@ -2310,32 +2357,15 @@ function isExactPlainRequestToAuthorityReplacement(params: Readonly<{
     if (!request || !authority || request.v !== authority.v) return false;
     let expectedMeta: Record<string, unknown>;
     try {
-        const expectedAuthority = request.v === 1
-            ? settleSessionInputRequestV1({
-                request,
-                currentSessionPermissionCeiling: authority.permission.admittedPermissionCeiling,
-                inputAdmissionReceipt: params.inputAdmissionReceipt,
-            })
-            : settleSessionInputRequestV2({
-                request,
-                currentSessionPermissionCeiling: authority.permission.admittedPermissionCeiling,
-                inputAdmissionReceipt: params.inputAdmissionReceipt,
-            });
-        const expectedProvenance = request.v === 1
-            ? settleSessionMessageProvenanceV1({
-                request,
-                requestedProvenance: readSessionMessageProvenance(requestMeta, 'stored'),
-                inputAdmissionReceipt: params.inputAdmissionReceipt,
-            })
-            : settleSessionMessageProvenanceV2({
-                request,
-                requestedProvenance: readSessionMessageProvenance(requestMeta, 'stored'),
-                inputAdmissionReceipt: params.inputAdmissionReceipt,
-            });
-        expectedMeta = {
-            ...withSessionInputAuthority(requestMeta ?? {}, expectedAuthority),
-            [SESSION_MESSAGE_PROVENANCE_META_KEY]: expectedProvenance,
-        };
+        const expectedAuthority = settleSessionInputRequest({
+            request,
+            currentSessionPermissionCeiling: authority.permission.admittedPermissionCeiling,
+            inputAdmissionReceipt: params.inputAdmissionReceipt,
+        });
+        expectedMeta = projectSettledSessionInputMeta({
+            meta: requestMeta, request, authority: expectedAuthority,
+            inputAdmissionReceipt: params.inputAdmissionReceipt,
+        });
     } catch {
         return false;
     }
@@ -2851,7 +2881,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
     actorUserId: string;
     sessionId: string;
     localId: string;
-    publisherAuthority: CurrentSessionPublisherAuthority;
+    publisherAuthority: CurrentSessionPublisherAuthority | HomeSessionPublisherAuthority;
     decision:
         | Readonly<{
             kind: "admit";
@@ -4589,7 +4619,7 @@ export async function resolveAcceptedPendingDelivery(params: {
     targetExecutionRunId?: string | null;
     expectedSidechainId?: string | null;
     localId: string;
-    publisherAuthority: CurrentSessionPublisherAuthority;
+    publisherAuthority: CurrentSessionPublisherAuthority | HomeSessionPublisherAuthority;
     diagnosticCorrelationId?: string;
     acceptedDelivery?: SessionMessageAcceptedDeliveryContentV1;
     acceptedTurn?: SessionMessageAcceptedTurnV1;
@@ -4789,7 +4819,7 @@ export async function blockPendingDelivery(params: {
     sessionId: string;
     authentication?: SessionAccessAuthentication;
     targetExecutionRunId?: string | null;
-    publisherAuthority?: CurrentSessionPublisherAuthority;
+    publisherAuthority?: CurrentSessionPublisherAuthority | HomeSessionPublisherAuthority;
     localId: string;
     reason: PendingDeliveryBlockedReason;
     runtimeIssueV1?: SessionRuntimeIssueV1;
@@ -4804,7 +4834,9 @@ export async function blockPendingDelivery(params: {
 
     if (!actorUserId || !sessionId || !localId || !reason) return { ok: false, error: "invalid-params" };
 
-    const admittedPublisher = targetExecutionRunId !== null ? params.publisherAuthority : undefined;
+    const publisher = params.publisherAuthority;
+    const homePublisher = publisher && 'kind' in publisher;
+    const admittedPublisher = targetExecutionRunId !== null || homePublisher ? publisher : undefined;
     if (params.authentication && !admittedPublisher) {
         const decision = await resolveSessionAccessForOperation(db, {
             accountId: actorUserId,
@@ -4823,7 +4855,7 @@ export async function blockPendingDelivery(params: {
         return await inTx(async (tx) => pendingPublicationResult<BlockPendingDeliveryResult>(async () => {
             await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
             const result: PendingPublicationFields<BlockPendingDeliveryResult> = await (async () => {
-                if (targetExecutionRunId !== null && (!admittedPublisher
+                if ((targetExecutionRunId !== null || homePublisher) && (!admittedPublisher
                     || !await hasExactCurrentPublisherAuthorityInTx(tx,
                         admittedPublisher, actorUserId, sessionId, undefined, { admittedWork: true }))) {
                     const visible = await resolveStructuralSessionAccess(tx, { accountId: actorUserId, sessionId });

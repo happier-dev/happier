@@ -21,7 +21,7 @@ import {
     loadSessionTranscriptPublicationRecipientProjection,
     projectSessionTranscriptPublicationRealtimeProjection,
 } from "@/app/session/sessionTranscriptPublicationPolicy";
-import { expireSessionPublisherCandidates } from "./sessionPublisherPresence";
+import { expireSessionPublisherCandidates, retryHomePublisherRetirements } from "./sessionPublisherPresence";
 import { emitPendingActivationHint } from "@/app/session/pending/publishPendingMutation";
 import { submitMachineRemoteAlerts } from '@/app/activity/remoteAlerts/submitMachineRemoteAlerts';
 import { lockMachinePresenceInTx, markMachinePresenceInactive, type MachinePresenceRow } from './persistMachinePresence';
@@ -243,9 +243,9 @@ export async function stopLocalMachinePresenceTimeout(): Promise<void> {
 }
 
 /** Session batching retains the publisher's lifecycle effects; Machines never scan. */
-export async function runPresenceTimeoutTick(timeoutConfig: PresenceTimeoutConfig): Promise<void> {
+export async function runPresenceTimeoutTick(timeoutConfig: PresenceTimeoutConfig): Promise<Date> {
+    const cutoff = new Date(Date.now() - timeoutConfig.sessionTimeoutMs);
     try {
-        const cutoff = new Date(Date.now() - timeoutConfig.sessionTimeoutMs);
         let cursor: Readonly<{ lastActiveAt: Date; id: string }> | undefined;
         while (true) {
             const sessions = await db.session.findMany({
@@ -334,7 +334,7 @@ export async function runPresenceTimeoutTick(timeoutConfig: PresenceTimeoutConfi
         warn({ module: "presence-timeout", error }, "Transient DB error while timing out sessions");
         throw error;
     }
-
+    return cutoff;
 }
 
 /** One next-due Session wake also carries failed startup enrollment until it succeeds. */
@@ -351,14 +351,20 @@ export function createSessionPresenceDeadlineOwner(config = resolvePresenceTimeo
         timer = setTimeout(() => {
             timer = null;
             deadline = Number.POSITIVE_INFINITY;
-            return reconcile(runPresenceTimeoutTick(config).then(seed));
+            return reconcile(runPresenceTimeoutTick(config).then(async cutoff => {
+                await retryHomePublisherRetirements().catch(error =>
+                    retry(error, 'Home publisher retirement failed'));
+                await seed(cutoff);
+            }));
         }, Math.max(0, Math.min(2_147_483_647, next - Date.now())));
         timer.unref?.();
     };
-    const seed = async (): Promise<void> => {
+    const seed = async (sweptThrough?: Date): Promise<void> => {
         if (stopped) return;
-        const next = await db.session.findFirst({ where: { active: true, archivedAt: null },
-            orderBy: { lastActiveAt: 'asc' }, select: { lastActiveAt: true } });
+        // A completed sweep may leave due rows active when this process owns their publisher.
+        const next = await db.session.findFirst({ where: { active: true, archivedAt: null,
+            ...(sweptThrough ? { lastActiveAt: { gt: sweptThrough } } : {}),
+        }, orderBy: { lastActiveAt: 'asc' }, select: { lastActiveAt: true } });
         if (next) scheduleAt(next.lastActiveAt.getTime() + config.sessionTimeoutMs);
     };
     const retry = (error: unknown, message: string): void => {
@@ -386,6 +392,7 @@ export function createSessionPresenceDeadlineOwner(config = resolvePresenceTimeo
     };
     return {
         schedule(lastActiveAt: Date): void { scheduleAt(lastActiveAt.getTime() + config.sessionTimeoutMs); },
+        scheduleRetirement(): void { scheduleAt(Date.now() + config.tickMs); },
         async start(enrollMachines?: () => Promise<void>): Promise<void> {
             if (stopped) return;
             seedMachines = enrollMachines;
@@ -410,6 +417,10 @@ export function schedulePresenceDeadline(observation: PresenceDeadlineNotificati
         accountId: observation.accountId, machineId: observation.id, lastActiveAt,
     });
     else sessionDeadlineOwner?.schedule(lastActiveAt);
+}
+
+export function scheduleHomePublisherRetirement(): void {
+    sessionDeadlineOwner?.scheduleRetirement();
 }
 
 /** Prepare before listening; seed only after the realtime transport is ready. */

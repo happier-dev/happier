@@ -627,7 +627,7 @@ async function runHomeGscSync(entry: GscSyncEntry, job: Parameters<GscSyncEntry[
         const [{ gscServiceRef }, { exchangeGscOAuthGrant, readGscOAuthWebClient }, { acquireHostedQualifiedCredential }] = await Promise.all([
             import('@happier-dev/plugins-seo/identity'),
             import('@/app/growth/gscOAuth'),
-            import('@/app/growth/hostedQualifiedConnectedAccount'),
+            import('@/app/account/connectedAccounts/hostedQualifiedConnectedAccount'),
         ]);
         const ref = material.ref;
         if (ref.service.pluginId !== gscServiceRef.pluginId || ref.service.localId !== gscServiceRef.localId
@@ -637,14 +637,25 @@ async function runHomeGscSync(entry: GscSyncEntry, job: Parameters<GscSyncEntry[
         const { invokeHostedGscCredential } = await import('@happier-dev/plugins-seo/hosted');
         const client = readGscOAuthWebClient(env);
         const acquired = await acquireHostedQualifiedCredential({
-            ownerAccountId: material.ownerAccountId, ref, jobId: runId, signal,
-            invoke: value => invokeHostedGscCredential({ ...value,
-                ...(client ? { exchangeConfidentialOAuth: async ({ clientId, grant: oauthGrant }, options) => {
-                    if (client.clientId !== clientId) throw new PluginError({ code: 'reconnect_required' });
-                    return exchangeGscOAuthGrant({ client, grant: oauthGrant, fetcher: globalThis.fetch,
-                        signal: options?.signal ?? signal });
-                } } : {}),
-            }),
+            ownerAccountId: material.ownerAccountId, ref, jobId: runId,
+            refreshOwnerId: `hosted-growth:${runId}`, signal,
+            materialize: async value => {
+                const material = await invokeHostedGscCredential({ ...value, operation: 'materialize' });
+                return typeof material === 'string' ? material : null;
+            },
+            refresh: async value => {
+                const result = await invokeHostedGscCredential({
+                    ...value, operation: 'refresh',
+                    stagedCredentials: (key, credential) => value.stagedCredentials.set(key, credential),
+                    ...(client ? { exchangeConfidentialOAuth: async ({ clientId, grant: oauthGrant }, options) => {
+                        if (client.clientId !== clientId) throw new PluginError({ code: 'reconnect_required' });
+                        return exchangeGscOAuthGrant({ client, grant: oauthGrant, fetcher: globalThis.fetch,
+                            signal: options?.signal ?? signal });
+                    } } : {}),
+                });
+                if (typeof result === 'string') throw new Error('Connected Account refresh returned material instead of a health result');
+                return result;
+            },
         });
         if (!acquired.ok) throw new PluginError({ code: acquired.error });
         accessToken = acquired.value;

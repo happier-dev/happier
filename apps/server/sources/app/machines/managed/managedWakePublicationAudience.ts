@@ -1,4 +1,4 @@
-import { areCurrentSessionInputMachineTargetsInTx, readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
+import { areCurrentSessionInputMachineTargetsInTx, readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import { getDbProviderFromEnv } from '@/storage/db';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -14,7 +14,7 @@ export async function readManagedWakePublicationAccountIdsInTx(tx: Tx, input: Re
     const targets = new Map(input.machineTargets.map(target => [JSON.stringify(target), target]));
     const sessions = await readManagedWakeSessionsInTx(tx, input.sessionIds);
     const committed = sessions.flatMap(session => {
-        const target = readStoredCommittedSessionInputMachineTarget(session);
+        const target = readStoredSessionMachineBinding(session);
         return target ? [target] : [];
     });
     const currentness = await areCurrentSessionInputMachineTargetsInTx(tx, committed);

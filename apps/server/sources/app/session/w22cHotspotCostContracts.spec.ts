@@ -241,7 +241,7 @@ describe('W22-C Live V8 CPU Hotspot Cost Contracts', () => {
                 machineId: 'm1',
                 installationId: 'i1',
             },
-        })?.machineId).toBe('m1');
+        })).toMatchObject({ machineId: 'm1' });
         const currentnessInput = {
             publicKey: null,
             encryptionMode: 'plain',
@@ -284,7 +284,7 @@ describe('W22-C Live V8 CPU Hotspot Cost Contracts', () => {
                 machineId: 'm1',
                 installationId: 'i1',
             },
-        })?.machineId).toBe('m1');
+        })).toMatchObject({ machineId: 'm1' });
         expect(projectAccountEncryptionCurrentnessFromRow(currentnessInput)?.version).toBe(12);
 
         expect(surfaceSpy).toHaveBeenCalledTimes(0);

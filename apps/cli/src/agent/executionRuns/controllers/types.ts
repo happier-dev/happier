@@ -3,7 +3,7 @@ import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionR
 import type { StreamedTranscriptWriter } from '@/api/session/streamedTranscriptWriter';
 import type { VoiceAgentTurnStreamReadResult } from '@/agent/voice/agent/voiceAgentTypes';
 import type { ExecutionRunInputTurnV1, ExecutionRunResumeHandle, SessionInputCausalPermissionAuthorityV1, SessionRunPromptReadActionIdV1 } from '@happier-dev/protocol';
-import type { DurableProviderInputAcceptanceV1 } from '@/agent/runtime/session/input/providerInputOutcome';
+import type { DurableProviderInputAcceptanceV1 } from '@happier-dev/agent-session-host/providerInputOutcome';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
 import type { ExecutionRunPermissionRequestStore } from '@/agent/runtime/bridges/executionRun/executionRunPermissionResponseTarget';
 import type { ExecutionRunWorkflowObservationBinding } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';

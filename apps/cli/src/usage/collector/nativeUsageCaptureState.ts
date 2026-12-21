@@ -17,7 +17,7 @@ import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/s
 import type { UsageSourceDateRangeV1 } from '@happier-dev/protocol/usage/usageSources';
 import { NATIVE_USAGE_UPLOAD_WINDOW_ROWS } from '../createUsageObservationPublisher';
 import { createNativeUsageAccountingIdentityCache, nativeUsageLinkCandidates } from './nativeUsageAccountingIdentity';
-import { AsyncLock } from '@/utils/lock';
+import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 
 export const NativeUsageCaptureAuthoritySchema = z.strictObject({
     serverId: z.string().check(z.minLength(1)), accountId: z.string().check(z.minLength(1)), machineId: z.string().check(z.minLength(1)),

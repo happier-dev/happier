@@ -40,6 +40,7 @@ import {
   SavedSecretResourceContentV1Schema,
   SavedSecretExternalSourceV1Schema,
   type SavedSecretExternalSourceV1,
+  type HostedWorkerSecretConsentV1,
   SavedSecretResourceSourceV1Schema,
   type SavedSecretResourceSourceV1,
   SavedSecretResourceStoredContentV1Schema,
@@ -281,6 +282,7 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
   nextName?: string;
   nextValue?: string;
   nextSource?: SavedSecretExternalSourceV1;
+  withdrawHostedWorkerConsent?: HostedWorkerSecretConsentV1;
   toMode?: 'plain' | 'e2ee';
 }>): Readonly<{
   content: SavedSecretResourceContentV1;
@@ -307,7 +309,11 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
         : { v: 1 as const, name: current.name, kind: current.kind, value: params.nextValue,
             ...(current.createdByPlugin ? { createdByPlugin: current.createdByPlugin } : {}) }
       : current;
+  const withdrawal = params.withdrawHostedWorkerConsent;
+  if (withdrawal && updated.v !== 3) return null;
   const content = SavedSecretResourceContentV1Schema.safeParse({ ...updated,
+    ...(withdrawal && updated.v === 3 ? { hostedWorkerConsents: updated.hostedWorkerConsents.filter(consent =>
+      consent.service !== withdrawal.service || consent.purpose !== withdrawal.purpose) } : {}),
     ...(params.nextName === undefined ? {} : { name: params.nextName }),
   });
   if (!content.success) return null;

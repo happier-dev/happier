@@ -14,7 +14,7 @@ import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '../../prompts/library/skills/ski
 import { MemoryMutationResultV1Schema } from '../../prompts/library/memoryActionsV1.js';
 import { readSkillFrontmatterV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
 import { decodeBase64 } from '../../crypto/base64.js';
-import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewActionInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { readBotTemplateInstance, type BotTemplateInstance } from './templateInstanceV1.js';
 import { projectBotTemplateArtifactHeaderV1 } from './botTemplateV1.js';
 import { BotTemplateInstantiateInputV1Schema, type BotTemplatePreviewResultV1, type BotTemplatePetOutcomeV1 } from './botTemplateActionsV1.js';
@@ -95,7 +95,7 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
       }];
     });
     const postBirthNeeds = projectBotTemplatePostBirthNeedsV1(content.needs, content.pausedWorkflows);
-    const spawnInput = SessionSpawnNewActionInputV2Schema.parse({ ...creationSelection,
+    const spawnInput = SessionSpawnNewMachineActionInputV2Schema.parse({ ...creationSelection,
       ...(initialTriggers.length ? { initialTriggers } : {}),
       ...(content.toolCalls === undefined ? {} : { initialToolCalls: content.toolCalls }),
       ...(setup.connectedServices ? { connectedServices: { ...setup.connectedServices, bindingsByServiceId: {

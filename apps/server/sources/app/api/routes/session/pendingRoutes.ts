@@ -72,6 +72,7 @@ import { PENDING_RESET_START_RECEIVERS_PATH_V1, PendingResetStartReceiversV1Sche
 import {
     emitPendingChanged,
 } from "@/app/session/pending/publishPendingMutation";
+import { publishBlockedPendingDelivery, publishEnqueuedPendingMessage } from "@/app/session/pending/publishPendingSettlement";
 import { controlAutonomousExchange, readAutonomousExchangeControl } from '@/app/session/pending/autonomousExchangeControl';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1, SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1, SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -810,23 +811,8 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 });
             }
 
-            await emitPendingChanged({
-                sessionId,
-                changedByAccountId: request.userId,
-                pendingCount: res.pendingCount,
-                pendingBlockedCount: res.pendingBlockedCount,
-                pendingVersion: res.pendingVersion,
-                ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
-                meaningfulActivityAt: res.terminal === true ? undefined : res.meaningfulActivityAt,
-                recipientCursors: res.recipientCursors,
-                ...("activationTarget" in res && res.activationTarget
-                    ? { activationTarget: res.activationTarget }
-                    : {}),
-                ...("resetStartWakeTarget" in res && res.resetStartWakeTarget ? { resetStartWakeTarget: res.resetStartWakeTarget } : {}),
-            });
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: res.badgeAttentionChanged,
-                sessionId,
+            await publishEnqueuedPendingMessage({
+                actorUserId: request.userId, sessionId, executionRunId: request.params.runId, result: res,
             });
 
             return reply.send({
@@ -1271,19 +1257,10 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 return reply.code(500).send({ error: res.error });
             }
 
-            await emitPendingChanged({
-                sessionId,
-                changedByAccountId: request.userId,
-                pendingCount: res.pendingCount,
-                pendingBlockedCount: res.pendingBlockedCount,
-                pendingVersion: res.pendingVersion,
-                ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
-                recipientCursors: res.recipientCursors,
+            await publishBlockedPendingDelivery({
+                actorUserId: request.userId, sessionId, executionRunId: request.params.runId, result: res,
             });
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: res.badgeAttentionChanged,
-                sessionId,
-            });
+
             return reply.send({ ok: true, ...toPendingStateJson(res, request.params.runId) });
         },
     );

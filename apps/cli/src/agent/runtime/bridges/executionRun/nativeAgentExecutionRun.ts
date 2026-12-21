@@ -92,7 +92,7 @@ import type { NativeAgentSessionPublications } from '@/agent/runtime/registry/en
 import {
     normalizeHostProviderInputOutcome,
     type SessionProviderInputOutcome,
-} from '@/agent/runtime/session/input/providerInputOutcome';
+} from '@happier-dev/agent-session-host/providerInputOutcome';
 
 import type { ExecutionRunHostRuntime, ExecutionRunHostRuntimeEvent } from './executionRunHostRuntime';
 import { toRuntimePermissionResponseOutcome } from './executionRunHostRuntime';
@@ -104,7 +104,7 @@ import type { PluginRuntimeAuthoritySnapshotV1 } from '@/plugins/runtime/lifecyc
 import {
     createRuntimeTurnFailureAlreadySurfacedError,
     readRuntimeTurnFailureAlreadySurfacedEvent,
-} from '@/agent/runtime/turns/runtimeTurnOperations';
+} from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { readConnectedServiceChildMemberLogContextFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { logger } from '@/ui/logger';

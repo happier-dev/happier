@@ -16,14 +16,14 @@ import { logger } from '@/ui/logger';
 import { decodeBase64, decrypt, encodeBase64, encrypt } from '@/api/encryption';
 import { createPlainSessionFixture, createSessionRecordFixture, createAccountEncryptionCurrentnessFixture, createSessionClientWithMetadata } from '@/testkit/backends/sessionFixtures';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
-import type { RuntimeTurnOperations } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeTurnOperations } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import {
   type ApiSessionSocketStub,
   createApiSessionSocketStub,
   resolveApiSessionSocketDefaultAck,
 } from '@/testkit/backends/apiSessionSocketHarness';
 import { SocketAckError } from '@/session/transport/shared/socketAck';
-import { createSessionProviderInputOutcomeBinding } from '@/agent/runtime/session/input/providerInputOutcome';
+import { createSessionProviderInputOutcomeBinding } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { PendingDeliveryBlockedReasonSchema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { PendingQueueAcceptedSettlementError } from './pendingQueueV2Transport';
 import {

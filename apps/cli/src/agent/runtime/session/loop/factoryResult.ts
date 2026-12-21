@@ -1,7 +1,7 @@
 import {
   isRuntimeTurnOperations,
   type RuntimeTurnOperations,
-} from '@/agent/runtime/turns/runtimeTurnOperations';
+} from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type {
   AgentSessionConfigurationSnapshot,
   AgentAuthoredSessionRuntimeCapabilities,

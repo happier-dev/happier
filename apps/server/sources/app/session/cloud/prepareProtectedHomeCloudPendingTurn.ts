@@ -1,0 +1,93 @@
+import { projectNativePendingPresentOwner, type NativePendingPresentOwner } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import { admitSessionPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
+import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
+import { coerceSessionUserPromptV1 } from '@happier-dev/protocol/sessions/messages/coerceSessionUserPromptV1';
+import {
+    materializeSessionInputCausalPermissionAuthorityV1,
+    projectSettledSessionInputMeta,
+    readProtectedPendingInputAdmission,
+    readSessionInputCausalPermissionAuthorityV1,
+    settleSessionInputRequest,
+    type SessionInputAdmissionRejectionCodeV1,
+    type SessionInputAuthority,
+    type SessionInputCausalPermissionAuthorityV1,
+} from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { SessionStoredMessageContent } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+
+import { homeCloudPendingRequester } from '@/app/session/pending/homeCloudPendingRequester';
+import type { MaterializeNextPendingMessageResult } from '@/app/session/pending/materializeNextPendingMessage';
+
+import type { HomeCloudRequester } from './homeCloudRequester';
+
+type ClaimedInput = Extract<MaterializeNextPendingMessageResult, { ok: true; didMaterialize: true }>;
+type PreparedTurn = Readonly<{
+    kind: 'admit';
+    requester: HomeCloudRequester;
+    text: string;
+    finalContent: SessionStoredMessageContent;
+    causalPermissionAuthority: SessionInputCausalPermissionAuthorityV1;
+    presentOwner: NativePendingPresentOwner;
+}> | Readonly<{ kind: 'reject'; code: SessionInputAdmissionRejectionCodeV1 }>;
+
+/** Project the authenticated Pending occurrence for the ordinary protected-input settlement owner. */
+export function prepareProtectedHomeCloudPendingTurn(
+    claim: ClaimedInput,
+    currentSessionPermissionCeiling: AgentPermissionIntentV1,
+): PreparedTurn {
+    const { message } = claim;
+    const requester = claim[homeCloudPendingRequester];
+    const receipt = message.inputAdmissionReceipt;
+    if (!requester || receipt?.issuer !== 'authenticatedAccount' || receipt.actorAccountId !== requester.accountId) {
+        return { kind: 'reject', code: 'session_input_unauthorized' };
+    }
+    const { content } = message;
+    if (content.t !== 'plain') return { kind: 'reject', code: 'session_input_encryption_mode_mismatch' };
+    const body = content.v;
+    const prompt = coerceSessionUserPromptV1(body);
+    if (!prompt?.text.trim() || message.messageRole !== 'user' || !body || typeof body !== 'object' || Array.isArray(body)) {
+        return { kind: 'reject', code: 'session_input_invalid' };
+    }
+    const fields = body as Record<string, unknown>;
+    const meta = fields.meta && typeof fields.meta === 'object' && !Array.isArray(fields.meta)
+        ? fields.meta as Record<string, unknown>
+        : null;
+    const protectedInput = readProtectedPendingInputAdmission(meta, receipt);
+    if (!protectedInput) return { kind: 'reject', code: 'session_input_invalid' };
+
+    const { request, settledAuthority } = protectedInput;
+    if (request.v !== 1) return { kind: 'reject', code: 'session_input_unauthorized' };
+    let authority: SessionInputAuthority;
+    try {
+        authority = settledAuthority ?? settleSessionInputRequest({ request, currentSessionPermissionCeiling, inputAdmissionReceipt: receipt });
+    } catch {
+        return { kind: 'reject', code: 'session_input_permission_ceiling_rejected' };
+    }
+    if (!settledAuthority) {
+        // Home has no local Machine organization policy. The authenticated sender's
+        // admitted input grant still constrains the exact Pending occurrence.
+        const permission = admitSessionPermissionMode({
+            mode: authority.permission.admittedPermissionCeiling,
+            callerInputConstraints: receipt.callerInputConstraints,
+            organizationPolicy: { status: 'absent' },
+        });
+        if (!permission.ok) return { kind: 'reject', code: 'permission_mode_not_granted' };
+    }
+    const settledMeta = settledAuthority ? meta : projectSettledSessionInputMeta({
+        meta, request, authority, inputAdmissionReceipt: receipt,
+    });
+    const admitted = readSessionInputCausalPermissionAuthorityV1(settledMeta, 'stored');
+    const originalSourceAuthority = requester.sessionActionOrigin?.causalPermissionAuthority?.sourceAuthority;
+    const causalPermissionAuthority = admitted && materializeSessionInputCausalPermissionAuthorityV1({
+        ...admitted,
+        ...(originalSourceAuthority ? { sourceAuthority: originalSourceAuthority } : {}),
+    });
+    if (!causalPermissionAuthority) return { kind: 'reject', code: 'session_input_untrusted_assertion' };
+    return {
+        kind: 'admit',
+        requester,
+        text: prompt.text,
+        finalContent: settledAuthority ? content : { t: 'plain', v: { ...fields, meta: settledMeta } },
+        causalPermissionAuthority,
+        presentOwner: projectNativePendingPresentOwner(receipt),
+    };
+}

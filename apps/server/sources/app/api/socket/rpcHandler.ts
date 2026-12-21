@@ -20,6 +20,7 @@ export function rpcHandler(
             | "resolveProjectedCurrentPublisher"
             | "runAsProjectedCurrentPublisher"
         >;
+        observeHomeCloudTranscript?: Parameters<typeof registerSocketRpcHandlers>[0]['observeHomeCloudTranscript'];
         ephemeralRunnerAdmission?: RestrictedSocketAdmission | null;
     },
 ) {
@@ -29,6 +30,7 @@ export function rpcHandler(
         io: ctx.io,
         forwardExternalActionToMachine: ctx.forwardExternalActionToMachine,
         sessionPublisherPresence: ctx.sessionPublisherPresence,
+        observeHomeCloudTranscript: ctx.observeHomeCloudTranscript,
         ...(ctx.ephemeralRunnerAdmission !== undefined
             ? { ephemeralRunnerAdmission: ctx.ephemeralRunnerAdmission }
             : {}),

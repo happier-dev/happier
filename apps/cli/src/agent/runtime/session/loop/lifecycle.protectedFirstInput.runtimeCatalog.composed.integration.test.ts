@@ -8,7 +8,7 @@ import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, ty
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
 import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/runnerTerminationHandlers';
-import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeBinding } from '@/agent/runtime/session/input/providerInputOutcome';
+import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeBinding } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtime/waitForNextPermissionModeMessage';
 import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permissions/bindModeQueue';

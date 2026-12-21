@@ -3,7 +3,7 @@ import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { StoredCredentials } from '@/persistence';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SessionRuntimeControls } from '@/rpc/handlers/sessionControls';
-import type { RuntimeTurnOperations } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeTurnOperations } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { createDeferred } from '@/testkit/async/deferred';
 import { runHostSessionRuntime, type HostSessionRuntimeConfig, type HostSessionRuntimeFactoryParams,
   type HostSessionRuntimeRunOptions } from './runHostSessionRuntime';

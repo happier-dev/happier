@@ -10,7 +10,7 @@ import { createRuntimeOverrideSynchronizers } from '@/agent/runtime/createRuntim
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
-import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeBinding } from '@/agent/runtime/session/input/providerInputOutcome';
+import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeBinding } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createSessionFollowContextReconciler } from './sessionFollowContextReconciler';

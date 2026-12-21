@@ -1,0 +1,43 @@
+import { z } from 'zod/mini';
+import type { DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/references';
+
+const OpaqueIdSchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(512));
+/** Private host input fact. It never identifies a Queue record or a provider turn. */
+export const NativeRealtimeInputAdmissionV1Schema = z.strictObject({
+  admissionId: OpaqueIdSchema,
+  occurrenceId: OpaqueIdSchema,
+  attemptId: OpaqueIdSchema,
+});
+export type NativeRealtimeInputAdmissionV1 = z.infer<typeof NativeRealtimeInputAdmissionV1Schema>;
+
+export function nativeRealtimeInputAdmissionV1Equal(
+  left: NativeRealtimeInputAdmissionV1 | null | undefined,
+  right: NativeRealtimeInputAdmissionV1 | null | undefined,
+): boolean {
+  return Boolean(left && right && left.admissionId === right.admissionId
+    && left.occurrenceId === right.occurrenceId && left.attemptId === right.attemptId);
+}
+export type RuntimeTurnAdmissionInput =
+  Readonly<{
+    turnId: string;
+    inputId: string;
+    /** Accepted steer input supplying causal facts, separate from the admission identity. */
+    sourceInputId?: string;
+    nativeRealtimeAdmission?: NativeRealtimeInputAdmissionV1;
+    discussionAddressing?: DiscussionAddressingV1;
+    userMessageSeq: number | null;
+    userMessageSeqs: readonly number[];
+    actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionSchemaV1').ActionRequestAttributionV1;
+    causalPermissionAuthority?: import('@happier-dev/protocol')
+      .SessionInputCausalPermissionAuthorityV1;
+    callerPermissionMode?: import('@happier-dev/protocol')
+      .SessionPermissionMode | null;
+    agentStartCaller?: import('@happier-dev/protocol').AgentStartSessionCallerV1;
+  }>;
+
+export type AgentInvocationTurnAdmissionWitness =
+    RuntimeTurnAdmissionInput
+    & Readonly<{
+        /** Exact host admission lifetime, distinct from the containing runtime. */
+        signal?: AbortSignal;
+    }>;

@@ -1,7 +1,7 @@
 import { vi } from 'vitest';
 import type { RuntimeCheckpointToolSourceV1 } from '@happier-dev/agents';
 import type { Metadata } from '@/api/types';
-import type { RuntimeTurnMessageHandler } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeTurnMessageHandler } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createUnsettledReplaySeedRetirement } from '@/agent/runtime/replaySeed/unsettledReplaySeedRetirement';

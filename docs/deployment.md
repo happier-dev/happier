@@ -6261,6 +6261,11 @@ topology, Redis carries room fanout and cross-node discovery. API processes
 commit current presence updates synchronously. A worker with the
 `connection` role consumes released observations and deadline wakes.
 
+Home-run Cloud sessions for plaintext Accounts require a single API process
+in 0.3 development. Run the publisher and Session presence expiry in that
+same process, without a separate `connection` worker for this Home. The API
+process records publisher exit in Session presence.
+
 Happier's PostgreSQL runtime uses Prisma 7 with `@prisma/adapter-pg` and
 `pg`. `prismaDriverAdapters.ts` strips the Rust-engine `pgbouncer` and
 statement-cache URL options and passes the pool configuration to Prisma.

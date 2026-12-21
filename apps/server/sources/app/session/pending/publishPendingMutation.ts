@@ -86,6 +86,14 @@ async function readPendingActivationPublicationsInTx(tx: Tx, sessionIds: readonl
     return { publications: result, targets: currentTargets };
 }
 
+const committedPendingListeners = new Set<(sessionId: string) => void>();
+
+/** Wake local publishers after the canonical Pending owner commits a change. */
+export function subscribeToCommittedPendingChanges(listener: (sessionId: string) => void): () => void {
+    committedPendingListeners.add(listener);
+    return () => { committedPendingListeners.delete(listener); };
+}
+
 export type PendingResetStartWakeTarget = Readonly<{ machineId: string; custodianAccountId: string }>;
 
 export async function emitPendingChanged(params: {
@@ -100,8 +108,11 @@ export async function emitPendingChanged(params: {
     activationTarget?: PendingActivationTarget;
     resetStartWakeTarget?: PendingResetStartWakeTarget;
 }): Promise<void> {
-    if (params.recipientCursors.length === 0 && !params.activationTarget && !params.resetStartWakeTarget) return;
     if (typeof params.sessionId !== 'string' || !params.sessionId) return;
+    if (params.pendingCount > 0) {
+        for (const listener of committedPendingListeners) listener(params.sessionId);
+    }
+    if (params.recipientCursors.length === 0 && !params.activationTarget && !params.resetStartWakeTarget) return;
     // Capture publication facts, activation state, and queued Execution Run targets in one
     // single-statement read without pinning a second interactive transaction on the common
     // non-waiting path. Only a waiting activation opens a repeatable read snapshot to pair

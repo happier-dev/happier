@@ -1,5 +1,5 @@
 import { sameStrictJsonValue, projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
-import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewActionInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { sessionProjectFilesOpenChildrenV1 } from '../../sessions/creation/sessionProjectFilesOpenV1.js';
 import { MachineSetupPlanResultV1Schema } from '../../machines/managed/actionsV1.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
@@ -7,7 +7,7 @@ import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedAc
 import { readExplicitActionApprovalPreferenceV1, resolveActionApprovalRouting, type ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
 import { resolveApprovalSurface } from '../actionApprovalSurface.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
-import { getActionSpec } from '../actionSpecs.js';
+import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actionSpecs.js';
 import { resolveProfiledActionsSettingsV1 } from '../approvalProfiles.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 import { readActionApprovalScopeAdmissionV1, type ActionApprovalScopeAdmissionV1 } from './approvalScope.js';
@@ -148,7 +148,8 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   if (prepared && 'ok' in prepared) return prepared;
   let approvalPreview = prepared?.approvalPreview;
   const spawn = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-    ? admitSessionSpawnNewTargetedAuthoringInputV2(SessionSpawnNewActionInputV2Schema.parse(params.input)) : undefined;
+    && resolveActionExecutionPlacementForInput(getActionSpec(actionId), params.input, context.actionCaller, context.surface ?? 'ui') === 'machine'
+    ? admitSessionSpawnNewTargetedAuthoringInputV2(SessionSpawnNewMachineActionInputV2Schema.parse(params.input)) : undefined;
   const projectFiles: Pick<HostReviewedChildrenPreparationV1, 'children' | 'prepareExecutionContext'> | undefined = spawn
     ? await (deps.prepareSessionSpawnProjectFilesReview?.(spawn, context) ?? { children: sessionProjectFilesOpenChildrenV1(spawn) })
     : undefined;

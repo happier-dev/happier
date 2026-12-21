@@ -4,7 +4,7 @@ import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/ru
 import { TestInteractions } from '../../../../apps/cli/src/agent/acp/testkit/interactionsFixture';
 import { writeAcpTestAgentScript } from '../../../../apps/cli/src/agent/acp/testkit/subprocessHarness';
 import { withTempDir } from '../../../../apps/cli/src/testkit/fs/tempDir';
-import { createAgentSessionTurnInvariant } from '../../../../apps/cli/src/agent/runtime/session/turn/agentSessionTurnInvariant';
+import { createAgentSessionTurnInvariant } from '../../../agent-session-host/src/agentSessionTurnInvariant.js';
 import { handleGrokPromptComplete } from '../../../plugins/grok/src/agent/acp/completion';
 import { GROK_PROMPT_USAGE } from '../../../plugins/grok/src/agent/acp/usage';
 import { createPublicAcpSession, type PublicAcpComposerDependencies } from '../../../../apps/cli/src/agent/acp/runtime/publicSession/createPublicAcpSession';

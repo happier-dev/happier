@@ -25,6 +25,8 @@ import type { ExternalActionTargetV1, ExternalActionExecutionAuthorizationBindin
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import type { CurrentSessionPublisherAuthority } from '@/app/presence/sessionPublisherPresence';
+import type { createHomeCloudPublisherHost } from '@/app/session/cloud/createHomeCloudPublisherHost';
+import type { startAdmittedHomeCloudSession } from '@/app/session/cloud/commitAdmittedHomeCloudStart';
 import type { RunFollowOccurrenceUnavailableCode } from '@/app/session/follow/sessionFollowEdgeService';
 import type { ExecutionRunFollowRpcUnavailableCode } from '@/app/session/follow/executionRunFollowSource';
 import type { SessionFollowRunRouteReleaseReasonV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
@@ -255,6 +257,8 @@ declare module 'fastify' {
             options?: Readonly<{ signal?: AbortSignal }>,
         ) => Promise<SessionServerStartDispatchResultV1>;
         forwardExternalActionToMachine: ExternalActionDaemonDispatcher;
+        stopHomeCloudPublisher: ReturnType<typeof createHomeCloudPublisherHost>['stopPublisher'];
+        openHomeCloudPublisher: Parameters<typeof startAdmittedHomeCloudSession>[0]['openPublisher'];
         forwardExternalProviderBrokerRequest?: ExternalProviderBrokerDispatch;
         forwardTeamCredentialBrokerResourceTest?: TeamCredentialResourceTestBrokerDispatch;
         disconnectAccountSockets: (accountId: string) => void;

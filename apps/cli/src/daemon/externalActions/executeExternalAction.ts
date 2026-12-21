@@ -43,6 +43,7 @@ import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/reboot
 import { assertExternalActionResponseSealMaterialV2, openExternalActionRequestV2,
   prepareExternalActionResponseV2, type ExternalActionEncryptionMaterialV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { SIGNED_ROOT_ACTION_OUTPUT_SCHEMAS, PublicActionIdSchema, SignedRootActionIdSchema, isPluginProvenanceOnlyActionId } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectSessionActionOriginContextV1 } from '@happier-dev/protocol/actions';
 import type { ActionExecuteResult, ActionExecutorContext, ExternalActionRequestEnvelope, ExternalActionResponseEnvelopeV1, ExternalActionTargetV1, PreparedExternalActionResponseEnvelope, ExternalActionEncryptionBindingV2, ExternalActionExecutionAuthorizationV1, ExternalActionServerPrincipalV1, SignedRootActionId } from '@happier-dev/protocol/actions';
 import type { ExternalActionPreOpenFailureCode } from '@happier-dev/protocol/actions/externalActionHttpError';
 import type { ActionStartDiagnosticV1 } from '@happier-dev/protocol/actions/executor/actionStartDiagnostics';
@@ -1455,18 +1456,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       : (savedDescribeCodec || restrictedReviewBirth || requesterContext?.recipientTransport) && invocation?.requesterPolicy
         ? { externalRequesterPolicy: invocation.requesterPolicy } : {}),
     ...(admittedAuthorization ? projectExternalActionWorkflowSessionLeafContextV1(admittedAuthorization) : {}),
-    ...(sessionActionOrigin ? {
-      defaultSessionId: sessionActionOrigin.caller.sessionId,
-      callerPermissionMode: sessionActionOrigin.callerPermissionMode,
-      causalPermissionAuthority: sessionActionOrigin.causalPermissionAuthority ?? null,
-      ...(sessionActionOrigin.actionRequestAttributionV1
-        ? { actionRequestAttributionV1: sessionActionOrigin.actionRequestAttributionV1 } : {}),
-      ...(sessionActionOrigin.workspaceWrites ? { workspaceWrites: sessionActionOrigin.workspaceWrites } : {}),
-      sessionInputSource: { sourceSessionId: sessionActionOrigin.caller.sessionId,
-        sourceTurnId: sessionActionOrigin.sourceTurnId,
-        ...(sessionActionOrigin.sourceInputId ? { sourceInputId: sessionActionOrigin.sourceInputId } : {}),
-        via: 'action' as const },
-    } : {}),
+    ...(sessionActionOrigin ? projectSessionActionOriginContextV1(sessionActionOrigin) : {}),
     ...(registryThemeContent ? { registryThemeContent } : {}),
     ...(apiTokenPrincipal && tokenGrant
       ? {

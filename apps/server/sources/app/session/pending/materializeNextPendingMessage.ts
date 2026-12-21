@@ -1,3 +1,5 @@
+import type { HomeCloudRequester } from '../cloud/homeCloudRequester';
+import { homeCloudPendingRequester, readHomeCloudPendingRequester } from './homeCloudPendingRequester';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
 import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
 import { isTransactionStorageError } from '@/storage/transactionErrors';
@@ -8,6 +10,7 @@ import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracki
 import type { CurrentSessionPublisherAuthority } from "@/app/presence/sessionPublisherPresence";
 import {
     fenceExactCurrentPublisherAuthorityInTx,
+    type HomeSessionPublisherAuthority,
 } from "@/app/session/pending/hasExactCurrentPublisherAuthorityInTx";
 import { markPendingStateChangedRecipients } from "@/app/session/pending/markPendingStateChangedRecipients";
 import { hasCurrentSessionScopedMachineAccessInTx } from "@/app/api/socket/sessionScopedBinding";
@@ -122,7 +125,12 @@ type MaterializeNextPendingMessageOutcome =
     | { ok: false; error: "transaction-unavailable"; retryAfterMs: number }
     | { ok: false; error: "session-not-found" | "forbidden" | "invalid-params" | "transcript-conflict" | "internal" | "session_input_target_update_required" };
 
+/** A transaction-local proof of a new dispatch claim, never sent on the wire. */
+export const freshHomeCloudPendingClaim = Symbol('freshHomeCloudPendingClaim');
+
 export type MaterializeNextPendingMessageResult = MaterializeNextPendingMessageOutcome & {
+    [freshHomeCloudPendingClaim]?: true;
+    [homeCloudPendingRequester]?: HomeCloudRequester;
     authorAccountId?: string | null;
     sessionPendingStateForPublication?: { pendingCount: number; pendingBlockedCount: number; pendingVersion: number };
 };
@@ -139,7 +147,7 @@ function readPendingInputAdmissionReceipt(value: unknown): SessionInputAdmission
 
 async function blockPendingExecutionRunTargetMismatchInTx(params: {
     tx: Tx;
-    authority: CurrentSessionPublisherAuthority;
+    committedFence: Date;
     sessionId: string;
     localId: string;
     targetExecutionRunId: string;
@@ -187,7 +195,7 @@ async function blockPendingExecutionRunTargetMismatchInTx(params: {
             id: params.sessionId,
             active: true,
             archivedAt: null,
-            lastActiveAt: params.authority.committedFence,
+            lastActiveAt: params.committedFence,
         },
         data: { pendingCount, pendingBlockedCount, pendingVersion: { increment: 1 } },
     });
@@ -260,7 +268,8 @@ async function resolvePendingProviderRejoinInTx(params: {
     /** The caller's read of the fenced Session row in this transaction. */
     session: Readonly<{ encryptionMode: string; seq: number; pendingCount: number; pendingBlockedCount: number; pendingVersion: number;
         pendingPermissionRequestCount: number; pendingUserActionRequestCount: number; active: boolean; archivedAt: Date | null }>;
-    authority: CurrentSessionPublisherAuthority;
+    authority: CurrentSessionPublisherAuthority | HomeSessionPublisherAuthority;
+    committedFence: Date;
     actorUserId: string;
     sessionId: string;
     materializedDeliveryState: PendingMaterializationDeliveryState;
@@ -281,6 +290,7 @@ async function resolvePendingProviderRejoinInTx(params: {
             requestedAction: true,
             providerAction: true,
             inputAdmissionReceipt: true,
+            ...('kind' in params.authority ? { requesterBootstrap: true } : {}),
             createdAt: true,
             updatedAt: true,
         },
@@ -289,6 +299,8 @@ async function resolvePendingProviderRejoinInTx(params: {
     if (!await isSessionInputTargetCurrentForPublisherInTx(params.tx, row.inputAdmissionReceipt, params.authority)) {
         return { ok: false, error: "forbidden" };
     }
+    const requester = 'kind' in params.authority ? readHomeCloudPendingRequester(row.requesterBootstrap) : undefined;
+    if ('kind' in params.authority && !requester) return { ok: false, error: 'forbidden' };
     if (row.providerAction === null) {
         const blocked = pendingDeliveryStatusToPersistence({
             status: "blocked",
@@ -309,7 +321,7 @@ async function resolvePendingProviderRejoinInTx(params: {
                 id: params.sessionId,
                 active: true,
                 archivedAt: null,
-                lastActiveAt: params.authority.committedFence,
+                lastActiveAt: params.committedFence,
             },
             data: { pendingBlockedCount, pendingVersion: { increment: 1 } },
         });
@@ -358,7 +370,7 @@ async function resolvePendingProviderRejoinInTx(params: {
         ) {
             return await blockPendingExecutionRunTargetMismatchInTx({
                 tx: params.tx,
-                authority: params.authority,
+                committedFence: params.committedFence,
                 sessionId: params.sessionId,
                 localId: row.localId,
                 targetExecutionRunId: params.targetExecutionRunId,
@@ -374,6 +386,7 @@ async function resolvePendingProviderRejoinInTx(params: {
         ok: true,
         didMaterialize: true,
         didWriteMessage: false,
+        ...(requester ? { [homeCloudPendingRequester]: requester } : {}),
         message: {
             id: existingTranscriptMessage?.id ?? null,
             seq: existingTranscriptMessage?.seq ?? null,
@@ -403,7 +416,7 @@ type MaterializeNextPendingMessageParams = Readonly<{
     deliveryTiming: PendingMaterializationDeliveryTiming;
     foregroundState: PendingClaimForegroundState;
     expectedRuntimeActivityRevision?: number;
-    publisherAuthority: CurrentSessionPublisherAuthority;
+    publisherAuthority: CurrentSessionPublisherAuthority | HomeSessionPublisherAuthority;
     deadlineAtMs?: number;
     targetExecutionRunId?: string | null;
     expectedSidechainId?: string | null;
@@ -483,12 +496,14 @@ async function materializePendingTargetInTx(
     const sessionId = typeof params.sessionId === "string" ? params.sessionId : "";
     const materializedDeliveryState = { mode: "provider", unresolved: true } satisfies PendingMaterializationDeliveryState;
     const noopDeliveryState = { mode: "provider", unresolved: false } satisfies PendingMaterializationDeliveryState;
+    const publisherAuthority = params.publisherAuthority;
     const foregroundState = params.foregroundState;
     const deliveryTiming = params.deliveryTiming;
     const pendingMessageCandidateWhere = { targetExecutionRunId: params.targetExecutionRunId, status: "queued" as const };
 
     if (!actorUserId || !sessionId) return { ok: false, error: "invalid-params" };
-    if (params.deliveryState !== "provider" || !params.publisherAuthority) return { ok: false, error: "forbidden" };
+    if (params.deliveryState !== "provider" || !publisherAuthority) return { ok: false, error: "forbidden" };
+    if ('kind' in publisherAuthority && params.targetExecutionRunId !== null) return { ok: false, error: "forbidden" };
     if (
         foregroundState !== "ready"
         && foregroundState !== "active_steerable"
@@ -531,6 +546,7 @@ async function materializePendingTargetInTx(
     }).then(decodeSessionStoredContent);
     if (!sessionRow) return { ok: false, error: "session-not-found" };
     if (sessionRow.accountId !== actorUserId) return { ok: false, error: "forbidden" };
+    const committedFence = sessionRow.lastActiveAt;
     const retainedContext = params.retainedContext === undefined ? undefined
         : RetainedPendingContextV1Schema.safeParse(params.retainedContext);
     if (retainedContext && (!retainedContext.success || params.targetExecutionRunId !== null)) {
@@ -594,7 +610,12 @@ async function materializePendingTargetInTx(
             const pendingCandidates = await tx.sessionPendingMessage.findMany({
                 where: { sessionId, ...pendingMessageCandidateWhere },
                 orderBy: [{ position: "asc" }, { createdAt: "asc" }, { localId: "asc" }],
-                select: { localId: true, messageRole: true, content: true, requestedAction: true, providerAction: true, inputAdmissionReceipt: true, status: true, deliveryState: true, deliveryBlockedReason: true, position: true, createdAt: true, updatedAt: true },
+                select: {
+                    localId: true, messageRole: true, content: true, requestedAction: true, providerAction: true,
+                    inputAdmissionReceipt: true, status: true, deliveryState: true, deliveryBlockedReason: true,
+                    position: true, createdAt: true, updatedAt: true,
+                    ...('kind' in publisherAuthority ? { requesterBootstrap: true } : {}),
+                },
             });
 
             const acceptedCustody = params.targetExecutionRunId === null && params.retainedContext === undefined
@@ -614,7 +635,8 @@ async function materializePendingTargetInTx(
             const rejoin = retainedFollowWakeSource === undefined && !steerPipelineOpen ? await resolvePendingProviderRejoinInTx({
                 tx,
                 session: sessionRow,
-                authority: params.publisherAuthority,
+                authority: publisherAuthority,
+                committedFence,
                 actorUserId,
                 sessionId,
                 materializedDeliveryState,
@@ -715,15 +737,18 @@ async function materializePendingTargetInTx(
             // Starting a turn is a new admission (owner ruling 2026-11-20, RU2 item 1): the turn
             // admitted before a withdrawal finishes, but the publisher's current Machine access
             // decides the next one. A rejoin above settles an already-claimed row and skips this.
-            const { accountId: publisherAccountId, machineId: publisherMachineId } = params.publisherAuthority;
-            if (!await hasCurrentSessionScopedMachineAccessInTx({ tx, accountId: publisherAccountId,
-                machineId: publisherMachineId, sessionId })) {
-                return await holdWithdrawnPublisherPendingInputInTx({ tx, authority: params.publisherAuthority,
+            if ('machineId' in publisherAuthority && !await hasCurrentSessionScopedMachineAccessInTx({
+                tx, accountId: publisherAuthority.accountId, machineId: publisherAuthority.machineId, sessionId,
+            })) {
+                return await holdWithdrawnPublisherPendingInputInTx({ tx, authority: publisherAuthority,
                     sessionId, targetExecutionRunId: params.targetExecutionRunId, noopDeliveryState });
             }
             if (!await isSessionInputTargetCurrentForPublisherInTx(tx, nextPending.inputAdmissionReceipt, params.publisherAuthority)) {
                 return { ok: false, error: "forbidden" } as const;
             }
+            const requester = 'kind' in publisherAuthority
+                ? readHomeCloudPendingRequester(nextPending.requesterBootstrap) : undefined;
+            if ('kind' in publisherAuthority && !requester) return { ok: false, error: 'forbidden' } as const;
             const providerAction = "localId" in invocationSelection
                 ? invocationSelection.providerAction
                 : "send";
@@ -780,7 +805,7 @@ async function materializePendingTargetInTx(
                     ) {
                         return await blockPendingExecutionRunTargetMismatchInTx({
                             tx,
-                            authority: params.publisherAuthority,
+                            committedFence,
                             sessionId,
                             localId,
                             targetExecutionRunId: params.targetExecutionRunId,
@@ -840,7 +865,7 @@ async function materializePendingTargetInTx(
                         id: sessionId,
                         active: true,
                         archivedAt: null,
-                        lastActiveAt: params.publisherAuthority.committedFence,
+                        lastActiveAt: committedFence,
                         ...(requiresRuntimeActivityRevision
                             ? { runtimeActivityRevision: sessionBefore.runtimeActivityRevision }
                             : {}),
@@ -874,6 +899,8 @@ async function materializePendingTargetInTx(
                     ok: true,
                     didMaterialize: true,
                     didWriteMessage: false,
+                    ...(requester ? { [homeCloudPendingRequester]: requester } : {}),
+                    ...('kind' in publisherAuthority ? { [freshHomeCloudPendingClaim]: true as const } : {}),
                     message: {
                         id: existingTranscriptMessage?.id ?? null,
                         seq: existingTranscriptMessage?.seq ?? null,

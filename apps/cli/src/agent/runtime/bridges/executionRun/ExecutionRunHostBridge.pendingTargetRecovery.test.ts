@@ -38,7 +38,7 @@ import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSu
 import { buildReviewEngineInventoryItems } from '@/session/actions/inventory/buildReviewEngineInventoryItems';
 import type { ExecutionRunAdmittedPendingInputV1, ExecutionRunPendingInputBinding } from '@/api/session/client/transport/sessionClientInteractionApi';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
-import type { SessionProviderInputOutcome } from '@/agent/runtime/session/input/providerInputOutcome';
+import type { SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { ScmComparisonSchema, SessionInputAdmissionResultV1Schema, ScmDiffSummaryRefineInputSchema, ExecutionRunGetResponseSchema, readBackendTargetRefV2,
   type SessionInputAdmissionResultV1, type ScmActionExecute } from '@happier-dev/protocol';
 import { getAgentStaticModels } from '@happier-dev/agents';

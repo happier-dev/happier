@@ -33,7 +33,7 @@ import {
   type RuntimeTurnMessage,
   type RuntimeTurnPromptMeta,
   type RuntimeTurnSessionOpenIntent,
-} from '@/agent/runtime/turns/runtimeTurnOperations';
+} from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import {
   initializePermissionModeStateSync,
 } from '@/agent/runtime/permissions/modeStateSync';
@@ -70,7 +70,7 @@ import {
   createSessionProviderInputConsumer,
   PendingQueueMaterializationAuthError,
 } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
-import type { RegisterProviderAcceptedEffect, SessionProviderInputRejectedBeforeEffectReason } from '@/agent/runtime/session/input/providerInputOutcome';
+import type { RegisterProviderAcceptedEffect, SessionProviderInputRejectedBeforeEffectReason } from '@happier-dev/agent-session-host/providerInputOutcome';
 import type {
   DrainPendingResult,
   MessageBatch,

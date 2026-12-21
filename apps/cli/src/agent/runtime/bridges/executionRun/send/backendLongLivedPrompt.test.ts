@@ -13,7 +13,7 @@ import type { ExecutionRunBackendController } from '@/agent/executionRuns/contro
 import { failureSignal } from '@/agent/executionRuns/controllers/failureSignal';
 import { createExecutionRunCodedError } from '@/agent/runtime/bridges/executionRun/errors';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
-import { createRuntimeTurnFailureAlreadySurfacedError } from '@/agent/runtime/turns/runtimeTurnOperations';
+import { createRuntimeTurnFailureAlreadySurfacedError } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { settleExecutionRunController } from '../settleExecutionRunController';
 import { projectExecutionRunPublicState } from '../publicState';
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';

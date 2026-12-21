@@ -67,7 +67,7 @@ import type { ExecutionRunAdmittedPendingInputV1 } from '@/api/session/client/tr
 import { UserMessageSchema } from '@/api/types';
 import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
-import type { DurableProviderInputAcceptanceV1 } from '@/agent/runtime/session/input/providerInputOutcome';
+import type { DurableProviderInputAcceptanceV1 } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { ExecutionRunListResponseSchema, ExecutionRunStartFailureDetailsV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';

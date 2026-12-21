@@ -4,7 +4,7 @@ import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/tea
 import type { AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
-import { isAdmittedSecretUse, type AdmittedSecretUse, type AdmittedDeploymentTargetCheckSecretUse } from './admittedSecretUse';
+import { isAdmittedSecretUse, type AdmittedSecretUse, type AdmittedDeploymentTargetCheckSecretUse, type AdmittedHomeCloudSecretUse } from './admittedSecretUse';
 import { formatSharedSavedSecretRefV1, SHARED_SAVED_SECRET_REF_V1_PREFIX } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { isSessionEncryptionModeAllowedByStoragePolicy } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
 import { isTeamPrincipalRoleV1, TeamRoleV1Schema } from '@happier-dev/protocol/teams';
@@ -560,7 +560,7 @@ export async function acquireSavedSecretReferencePublicationAccountsInTx(tx: Tx,
     ], 'serializing');
 }
 
-type SavedSecretCreationAudience = Pick<CreateSavedSecretResourceInput, 'accountGrants' | 'teamGrants' | 'groupGrants'> & Readonly<{
+type SavedSecretCreationAudience = Pick<CreateSavedSecretResourceInput, 'accountGrants' | 'teamGrants' | 'groupGrants' | 'storedContent'> & Readonly<{
     keyEnvelopes?: readonly Readonly<{ recipientAccountId: string }>[];
 }>;
 
@@ -571,6 +571,10 @@ export async function acquireSavedSecretCreationAccountsInTx(tx: Tx, input: Read
     resources: readonly SavedSecretCreationAudience[];
     connectedAccountCredentialMutation?: PromoteSavedSecretResourceInput['connectedAccountCredentialMutation'];
 }>): Promise<() => Promise<void>> {
+    // Cloud grants share the owner Account fence with ordinary updates. Its
+    // change publication advances the Account row within the same transaction.
+    const intent = input.connectedAccountCredentialMutation ? 'exclusive'
+        : input.resources.some(resource => readHomeCloudConsentRef(resource.storedContent)) ? 'serializing' : 'content';
     return acquireSavedSecretPublicationAccountsInTx(tx, input.accountId, async () => {
         const accountIds = new Set<string>();
         const teamIds = new Set<string>();
@@ -594,7 +598,7 @@ export async function acquireSavedSecretCreationAccountsInTx(tx: Tx, input: Read
             audiences.push(...await readAccountCredentialSourceTeamAdmissionAccountIdsInTx(tx, input));
         }
         return [...new Set(audiences)];
-    }, input.connectedAccountCredentialMutation ? 'exclusive' : 'content');
+    }, intent);
 }
 
 async function markResourceChangedForAccounts(
@@ -1081,6 +1085,17 @@ export async function listSavedSecretResourcePageForAccountInTx(tx: Tx, input: S
 export async function listHostedCredentialResourcesInTx(tx: Tx, input: Extract<SharedHostedCredentialListInputV1, { ref: unknown }> & Readonly<{
     requesterAccountId: string; authentication?: TeamOperationAuthenticationContext;
 }>) {
+    if (input.purpose === 'cloud_session') {
+        const { selections, ambiguous } = await readOwnedHomeCloudCredentialOptionsInTx(tx, {
+            ownerAccountId: input.requesterAccountId, ref: input.ref,
+        });
+        return {
+            resources: selections.map(({ resourceId, revision, displayName }) => ({
+                resourceId, revision, displayName, source: 'qualified_connected_account' as const,
+            })),
+            ...(ambiguous ? { cloudSelection: 'ambiguous' as const } : {}),
+        };
+    }
     const candidates = await tx.savedSecretResource.findMany({
         where: authorizedSavedSecretRowWhere(input.requesterAccountId),
         select: authorizedSavedSecretRowSelect(input.requesterAccountId),
@@ -1098,6 +1113,64 @@ export async function listHostedCredentialResourcesInTx(tx: Tx, input: Extract<S
         return [{ resourceId: row.id, revision: row.revision, displayName: row.displayName,
             source: content.v.v === 1 ? 'standalone' as const : 'qualified_connected_account' as const }];
     }) };
+}
+
+/** Open the Home-managed material referenced by an already admitted Cloud credential. */
+export async function readOwnedHomeCloudCredentialSecretValuesInTx(tx: Tx, input: Readonly<{
+    ownerAccountId: string;
+    references: readonly string[];
+}>): Promise<ReadonlyMap<string, string>> {
+    const ids = [...new Set(input.references.flatMap(reference => {
+        const parsed = parseSavedSecretRefV1(reference);
+        return parsed?.kind === 'shared_resource' ? [parsed.resourceId] : [];
+    }))];
+    const values = new Map<string, string>();
+    for (const resourceIds of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const rows = await tx.savedSecretResource.findMany({
+            where: { id: { in: [...resourceIds] }, ownerAccountId: input.ownerAccountId, encryptionMode: 'plain' },
+            select: { id: true, storedContent: true },
+        });
+        for (const row of rows) {
+            const content = readStoredContent(row.id, row.storedContent);
+            if (content?.t === 'plain' && content.v.v === 1) {
+                values.set(formatSharedSavedSecretRefV1(row.id), content.v.value);
+            }
+        }
+    }
+    return values;
+}
+
+const homeCloudSessionConsent = { service: 'always_on', purpose: 'cloud_session' } as const;
+
+function readHomeCloudConsentRef(content: SavedSecretResourceStoredContentV1 | null | undefined) {
+    return content?.t === 'plain' && content.v.v === 3 && content.v.hostedWorkerConsents.some(grant =>
+        grant.service === homeCloudSessionConsent.service && grant.purpose === homeCloudSessionConsent.purpose)
+        ? content.v.source.ref : null;
+}
+
+type OwnedHomeCloudCredentialLookup = Readonly<{
+    ownerAccountId: string;
+    ref: QualifiedConnectedAccountRef;
+}>;
+
+/** Home Cloud uses and presents the same owned, exact, value-free Connected Account consent. */
+async function readOwnedHomeCloudCredentialOptionsInTx(tx: Tx, input: OwnedHomeCloudCredentialLookup) {
+    const rows = await tx.savedSecretResource.findMany({
+        where: { ownerAccountId: input.ownerAccountId, encryptionMode: 'plain' },
+        select: { id: true, revision: true, displayName: true, encryptionMode: true, storedContent: true },
+    });
+    const selections = rows.flatMap(row => {
+        const ref = readHomeCloudConsentRef(readStoredContent(row.id, row.storedContent));
+        if (!ref || !sameQualifiedConnectedAccountRef(ref, input.ref)) return [];
+        return [{ resourceId: row.id, revision: row.revision, displayName: row.displayName, ref }];
+    });
+    const [first, duplicate] = selections;
+    const ambiguous = duplicate !== undefined;
+    return { selections, ambiguous, selection: ambiguous ? null : first ?? null };
+}
+
+export async function readOwnedHomeCloudCredentialSelectionInTx(tx: Tx, input: OwnedHomeCloudCredentialLookup) {
+    return (await readOwnedHomeCloudCredentialOptionsInTx(tx, input)).selection;
 }
 
 /** Pin an explicitly selected owned standalone credential for one hosted purpose. */
@@ -1362,7 +1435,7 @@ export type HostedWorkerConnectedAccountResult =
 export type HostedWorkerMaterialResult = HostedWorkerSavedSecretResult | HostedWorkerConnectedAccountResult;
 
 function emitHostedWorkerSecretAudit(
-    admitted: Partial<AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse> | null,
+    admitted: Partial<AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse | AdmittedHomeCloudSecretUse> | null,
     details: Readonly<{ outcome: 'granted' | HostedWorkerSavedSecretError; ownerAccountId?: string; revision?: number }>,
 ): void {
     // Plaintext secret values and storedContent are NEVER logged or persisted in durable job payloads.
@@ -1399,7 +1472,7 @@ function emitHostedWorkerSecretAudit(
  */
 export async function readHostedWorkerMaterialInTx(
     tx: Tx,
-    admitted: AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse,
+    admitted: AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse | AdmittedHomeCloudSecretUse,
     options?: Readonly<{ authentication?: TeamOperationAuthenticationContext; now?: Date }>,
 ): Promise<HostedWorkerMaterialResult> {
     if (!isAdmittedSecretUse(admitted)) {
@@ -1412,6 +1485,13 @@ export async function readHostedWorkerMaterialInTx(
             return { ok: false, error: 'invalid_usage_context' };
         }
         return await readConsentedHostedWorkerSavedSecretValueInTx(tx, admitted, undefined, { ownerOnly: true });
+    }
+    if (admitted.domainOwner === 'home_cloud_session') {
+        if (admitted.transaction !== tx) {
+            emitHostedWorkerSecretAudit(admitted, { outcome: 'invalid_usage_context' });
+            return { ok: false, error: 'invalid_usage_context' };
+        }
+        return await readConsentedHostedWorkerSavedSecretInTx(tx, admitted);
     }
     const now = options?.now ?? new Date();
     if (
@@ -1585,13 +1665,16 @@ export async function readHostedDeploymentOperationSecretInTx(tx: Tx,
 async function readConsentedHostedWorkerSavedSecretInTx(
     tx: Tx,
     use: Pick<AdmittedSecretUse, 'requesterAccountId' | 'resourceId' | 'expectedRevision' | 'service' | 'purpose'>
-        & Partial<AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse>,
+        & Partial<AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse | AdmittedHomeCloudSecretUse>,
     authentication?: TeamOperationAuthenticationContext,
     options?: Readonly<{ ownerOnly?: boolean }>,
 ): Promise<HostedWorkerMaterialResult> {
-    const { accountGrants, teamGrants, groupGrants } = authorizedSavedSecretRowSelect(use.requesterAccountId);
+    const home = use.domainOwner === 'home_cloud_session' ? use : undefined;
+    const custodianAccountId = home?.ownerAccountId ?? use.requesterAccountId;
+    const { accountGrants, teamGrants, groupGrants } = authorizedSavedSecretRowSelect(custodianAccountId);
     const row = await tx.savedSecretResource.findUnique({
-        where: { id: use.resourceId, ...(options?.ownerOnly ? { ownerAccountId: use.requesterAccountId } : {}) },
+        where: { id: use.resourceId,
+            ...(options?.ownerOnly || home ? { ownerAccountId: custodianAccountId } : {}) },
         select: {
             id: true,
             ownerAccountId: true,
@@ -1610,7 +1693,7 @@ async function readConsentedHostedWorkerSavedSecretInTx(
     }
     const retained = await retainQualifiedSavedSecretRowsInTx(tx, {
         rows: [row],
-        accountId: use.requesterAccountId,
+        accountId: custodianAccountId,
         authentication,
     });
     if (retained.rows.length === 0) {
@@ -1640,6 +1723,10 @@ async function readConsentedHostedWorkerSavedSecretInTx(
     if (!admitted.ok) {
         emitHostedWorkerSecretAudit(use, { outcome: admitted.error, ownerAccountId: row.ownerAccountId, revision: row.revision });
         return admitted;
+    }
+    if (home && (!home.ref || admitted.value.v !== 3 || !sameQualifiedConnectedAccountRef(admitted.value.source.ref, home.ref))) {
+        emitHostedWorkerSecretAudit(use, { outcome: 'cloud_credential_missing', ownerAccountId: row.ownerAccountId, revision: row.revision });
+        return { ok: false, error: 'cloud_credential_missing' };
     }
     await recordHomeAdministrationEventInTx(tx, {
         actor: { kind: 'account', accountId: use.requesterAccountId },
@@ -1791,16 +1878,23 @@ function hostedWorkerConsents(content: SavedSecretResourceStoredContentV1) {
         ? content.v.hostedWorkerConsents ?? [] : [];
 }
 
-async function acceptNewHostedWorkerConsentsInTx(tx: Tx, input: Readonly<{
+async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
     accountId: string;
+    resourceId: string;
     storedContent: SavedSecretResourceStoredContentV1;
     termsAcceptance?: HostedTermsAcceptance;
     env?: NodeJS.ProcessEnv;
-}>, previous?: SavedSecretResourceStoredContentV1 | null): Promise<boolean> {
+}>, previous?: SavedSecretResourceStoredContentV1 | null): Promise<'resource_changed' | 'terms_acceptance_required' | null> {
+    const ref = readHomeCloudConsentRef(input.storedContent);
+    const previousRef = readHomeCloudConsentRef(previous);
+    if (ref && (!previousRef || !sameQualifiedConnectedAccountRef(previousRef, ref))) {
+        const { selections } = await readOwnedHomeCloudCredentialOptionsInTx(tx, { ownerAccountId: input.accountId, ref });
+        if (selections.some(selection => selection.resourceId !== input.resourceId)) return 'resource_changed';
+    }
     const before = previous ? hostedWorkerConsents(previous) : [];
     const added = hostedWorkerConsents(input.storedContent).filter(next => !before.some(current =>
         current.service === next.service && current.purpose === next.purpose));
-    if (added.length === 0) return true;
+    if (added.length === 0) return null;
     const contexts = new Set(added.map((consent): HostedTermsOptInContext =>
         consent.purpose === 'api_deploy' ? 'provider_key_attachment' : 'hosted_secret_delegation'));
     try {
@@ -1808,9 +1902,9 @@ async function acceptNewHostedWorkerConsentsInTx(tx: Tx, input: Readonly<{
             await acceptHostedTermsOptInInTx(tx, { accountId: input.accountId, context,
                 acceptance: input.termsAcceptance, env: input.env ?? process.env });
         }
-        return true;
+        return null;
     } catch (error) {
-        if (error instanceof HostedTermsOptInRequiredError) return false;
+        if (error instanceof HostedTermsOptInRequiredError) return 'terms_acceptance_required';
         throw error;
     }
 }
@@ -1915,7 +2009,8 @@ async function writeSavedSecretResourceInTx(
         })
             || recipients.length || teams.length || groups.length) return { ok: false, error: "account_mode_mismatch" };
     }
-    if (!await acceptNewHostedWorkerConsentsInTx(tx, input)) return { ok: false, error: 'terms_acceptance_required' };
+    const consentRefusal = await admitHostedWorkerConsentWriteInTx(tx, input);
+    if (consentRefusal) return { ok: false, error: consentRefusal };
     const envelopeRecipients = [...new Set(
         requestedEnvelopes.map((envelope) => envelope.recipientAccountId),
     )];
@@ -2427,8 +2522,9 @@ export async function updateSavedSecretResourceInTx(
     if (!transition) {
         const backupRefusal = await readSavedSecretBackupReplacementRefusalInTx(tx, input);
         if (backupRefusal) return backupRefusal;
-        if (!await acceptNewHostedWorkerConsentsInTx(tx, input,
-            readStoredContent(input.resourceId, resource.storedContent))) return { ok: false, error: 'terms_acceptance_required' };
+        const consentRefusal = await admitHostedWorkerConsentWriteInTx(tx, input,
+            readStoredContent(input.resourceId, resource.storedContent));
+        if (consentRefusal) return { ok: false, error: consentRefusal };
     }
     const updated = await tx.savedSecretResource.updateMany({
         where: { id: input.resourceId, ownerAccountId: input.accountId, revision: input.expectedRevision },

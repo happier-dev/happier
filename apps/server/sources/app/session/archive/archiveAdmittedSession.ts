@@ -3,7 +3,7 @@ import { resolveSessionAccessForOperation, type SessionAccessOperationInput } fr
 import { markSessionProjectionRecipientsChanged } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { prepareSessionAccountCursorLocks } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { clearSessionRuntimeActivityProjectionInTx } from "@/app/session/sessionWriteService";
-import { readRetainedCommittedSessionInputMachineTarget } from "@/app/session/messages/sessionInputAdmission";
+import { readRetainedSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
 import { transitionSessionArchiveStateInTx } from "@/app/session/archive/transitionSessionArchiveStateInTx";
 import { prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
 import { isAutomationOriginRunPublisherTx } from "@/app/automations/automationTriggerCauseChain";
@@ -63,7 +63,7 @@ export async function archiveAdmittedSession(input: Readonly<{
         }
         // Presence can lag either way when the daemon goes offline. A committed Machine
         // placement lets us record Archive while leaving physical Stop to re-adoption.
-        const target = readRetainedCommittedSessionInputMachineTarget(session);
+        const target = readRetainedSessionMachineBinding(session);
         const machine = target ? await tx.machine.findFirst({
             where: { id: target.machineId, installationId: target.installationId },
             select: { active: true, revokedAt: true, replacedByMachineId: true },

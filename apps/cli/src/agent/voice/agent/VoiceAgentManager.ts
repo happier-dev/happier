@@ -58,7 +58,7 @@ import { normalizeVoiceAgentTurnError } from './voiceAgentTurnError';
 import { runVoiceAgentTurn } from './voiceAgentTurnRecovery';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { SessionFollowPreparedContext } from '@/agent/runtime/session/follow/sessionFollowContextReconciler';
-import { isSessionProviderInputOutcomeTerminal } from '@/agent/runtime/session/input/providerInputOutcome';
+import { isSessionProviderInputOutcomeTerminal } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 
 export type {

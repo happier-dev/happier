@@ -1,3 +1,4 @@
+import { readDeclaredNativeRuntimeIssueSource } from '@happier-dev/agent-session-host/nativeRuntimeDiagnostic';
 import { memoizeActionSpecValue } from '@happier-dev/protocol/actions/lazyActionSpecValue';
 import { projectProviderSessionFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type {
@@ -15,7 +16,7 @@ import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creati
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { HomeTargetResolutionError } from '@happier-dev/cli-common/homeTarget';
 import { isWithdrawnTeamTurnPublication } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
-import { AGENT_STARTUP_FAILURE_PREVIEWS, readAgentStartupFailureCode, readSessionPreparationFailureCode, SESSION_PREPARATION_FAILURE_PREVIEWS, SessionRuntimeIssueSourceV1Schema, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { AGENT_STARTUP_FAILURE_PREVIEWS, readAgentStartupFailureCode, readSessionPreparationFailureCode, SESSION_PREPARATION_FAILURE_PREVIEWS, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { hasConnectedServiceRuntimeAuthRecoveryContext } from './connectedServiceRuntimeAuthRecoveryContext';
 import { presentNativeSessionSignInPreview, presentSessionTeamCredentialRefusalPreview, SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from './sessionRuntimeIssuePreview';
@@ -182,13 +183,6 @@ function extractErrorTextParts(error: unknown): string[] {
 function extractErrorText(error: unknown): string {
   return extractErrorTextParts(error)
     .join(' ');
-}
-
-function readDeclaredRuntimeIssueSource(error: unknown): SessionRuntimeIssueSourceV1 | null {
-  const details = readRecord(readRecord(error)?.details);
-  if (details?.v !== 1) return null;
-  const parsed = SessionRuntimeIssueSourceV1Schema.safeParse(details.source);
-  return parsed.success ? parsed.data : null;
 }
 
 function readProviderLimitCategory(error: unknown) {
@@ -608,7 +602,7 @@ export function classifyPrimarySessionRuntimeIssue(
   const runtimeAuthClassification = readConnectedServiceRuntimeFailureFromDiagnostic(input.error);
   const runtimeAuthSource = refineRuntimeAuthClassificationSource(runtimeAuthClassification);
   const declaredSource = input.cause === 'session_error'
-    ? readDeclaredRuntimeIssueSource(input.error)
+    ? readDeclaredNativeRuntimeIssueSource(readRecord(input.error)?.details)
     : null;
   const unclassifiedFailureCause = !failureCause.success
     || failureCause.data.failureReason === 'unknown'

@@ -1,25 +1,19 @@
+import { buildAcpTranscriptAgentEnvelope } from '@happier-dev/agent-session-host/transcriptPort';
+
 export function buildAcpAgentMessageEnvelope(opts: {
   provider: string;
   body: unknown;
   meta?: Record<string, unknown>;
-}): {
-  role: 'agent';
-  content: { type: 'acp'; agentId: string; data: unknown };
-  meta: Record<string, unknown>;
-} {
-  return {
-    role: 'agent',
-    content: {
-      type: 'acp',
-      agentId: opts.provider,
-      data: opts.body,
-    },
+}) {
+  return buildAcpTranscriptAgentEnvelope({
+    provider: opts.provider,
+    body: opts.body,
     meta: {
       sentFrom: 'cli',
       source: 'cli',
       ...(opts.meta && typeof opts.meta === 'object' ? opts.meta : {}),
     },
-  };
+  });
 }
 
 export function shouldTraceAcpMessageType(

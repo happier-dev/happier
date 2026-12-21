@@ -5630,6 +5630,12 @@ const setupFidelityCopy = Shared_connectedServicesSettingsTranslations.setupFide
 const en = Shared_connectedServicesSettingsTranslations.en;
 
 const zhHant: ConnectedServicesSettingsCopy = {
+    homeCloudConsentTitle: "雲端工作階段",
+    homeCloudConsentDisclosure: ({ home }: { home: string }) => `允許 ${home} 使用此已連結帳號執行雲端工作階段。你授予共享雲端工作階段編輯權限的人也可以使用這個帳號執行該工作階段。`,
+    homeCloudConsentGranted: ({ home }: { home: string }) => `${home} 可以使用此已連結帳號執行雲端工作階段。`,
+    homeCloudConsentEncrypted: "當 Happier 帳號啟用端對端加密時，雲端工作階段無法使用此已連結帳號。",
+    homeCloudConsentAllow: "允許",
+    homeCloudConsentWithdraw: "撤回授權",
     runtimeNotLoaded: "此服務尚未在機器上載入。請檢查外掛程式設定，然後重新整理。",
     identityConflict: "你的機器回報了此服務的衝突資訊。請在每台機器上更新外掛程式，然後重新整理。",
     ...setupFidelityCopy,

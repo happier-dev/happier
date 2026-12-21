@@ -6,7 +6,7 @@ import { listAccountSettingsSavedSecretReferences, listSavedSecretPersonalImport
     deriveSavedSecretImportResourceIdV1, readSavedSecretTransferSourceV1, type SavedSecretReferenceCatalogsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import type { AccountSettingsHistorySavedSecretTransferV1 } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, sealSavedSecretResourceRecipientEnvelopesV1, prepareSavedSecretResourceUpdateContentV1, isHostedWorkerConsentAllowedOnE2eeAccount, type HostedWorkerSecretConsentV1, type SavedSecretExternalSourceV1, type SavedSecretResourceSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, sealSavedSecretResourceRecipientEnvelopesV1, prepareSavedSecretResourceUpdateContentV1, isHostedWorkerConsentAllowedOnE2eeAccount, type HostedWorkerSecretConsentV1, type SavedSecretExternalSourceV1, type SavedSecretResourceContentV1, type SavedSecretResourceSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SavedSecretBackupRekeyRequiredV1Schema, type SavedSecretBackupRekeyRequiredV1, SavedSecretResourceActionErrorCodeV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretMutationOutputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SharedSavedSecretPromoteOutputV1Schema, type SharedSavedSecretUpdateInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
@@ -496,11 +496,13 @@ async function sweepOwedSavedSecretResourceEnvelopes(params: Parameters<typeof r
  * On an end-to-end encrypted Account the Home admits only the consents the shared allowlist names, so any other is
  * refused here with the Home's own code before the value leaves the device. No other secret is ever stored plain here.
  */
+type ConnectedAccountSavedSecret = Extract<SavedSecretResourceContentV1, { v: 3 }>;
+
 export async function prepareSavedSecretResourceCreateInContext(
     context: Pick<ProfileAccountContext, 'resolveAccountEncryption' | 'assertCurrent' | 'accountId'>
         & Partial<Pick<ProfileAccountContext, 'request' | 'serverIdentityId'>>,
     accountMode: 'plain' | 'e2ee',
-    input: Readonly<{ resourceId: string; displayName: string; kind: SavedSecret['kind']; value?: string; source?: SavedSecretResourceSourceV1;
+    input: Readonly<{ resourceId: string; displayName: string; kind: SavedSecret['kind']; value?: string; source?: SavedSecretResourceSourceV1 | ConnectedAccountSavedSecret['source'];
         accountGrants: readonly string[]; teamGrants: readonly string[]; groupGrants: readonly string[];
         hostedWorkerConsents?: readonly HostedWorkerSecretConsentV1[] }>,
 ): Promise<Readonly<{ input: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>;
@@ -516,10 +518,14 @@ export async function prepareSavedSecretResourceCreateInContext(
     if (mode === 'e2ee' && !encryption) throw new Error('saved_secret_encryption_unavailable');
     const resourceDataKey = mode === 'e2ee' ? getRandomBytes(32) : null;
     try {
-        const content = SavedSecretResourceContentV1Schema.parse(input.source
-            ? { v: 2 as const, name: input.displayName, kind: input.kind, source: input.source }
-            : { v: 1 as const, name: input.displayName, kind: input.kind, value: input.value!,
-                ...(hostedWorkerConsents ? { hostedWorkerConsents } : {}) });
+        const name = input.displayName;
+        const kind = input.kind;
+        const source = input.source;
+        const content = SavedSecretResourceContentV1Schema.parse(source?.kind === 'qualified-connected-account'
+            ? { v: 3, name, kind, source, hostedWorkerConsents }
+            : source
+                ? { v: 2, name, kind, source }
+                : { v: 1, name, kind, value: input.value, ...(hostedWorkerConsents ? { hostedWorkerConsents } : {}) });
         const storedContent = resourceDataKey
             ? sealSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode: 'e2ee', resourceDataKey, content, randomBytes: getRandomBytes })
             : sealSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode: 'plain', content });
@@ -715,18 +721,23 @@ export type SavedSecretResourceCreationDraft = SavedSecret | Readonly<{
     id: string; name: string; kind: SavedSecret['kind']; source: SavedSecretExternalSourceV1;
 }>;
 
+type ConnectedAccountSavedSecretDraft = Readonly<Pick<ConnectedAccountSavedSecret, 'name' | 'kind' | 'source'>
+    & { id: string; hostedWorkerConsents: readonly HostedWorkerSecretConsentV1[] }>;
+
 type SavedSecretStandaloneResourceCreationParams = Readonly<{
     scope: ServerAccountScope;
-    resources: readonly SavedSecretResourceCreationDraft[];
+    resources: readonly (SavedSecretResourceCreationDraft | ConnectedAccountSavedSecretDraft)[];
     referenceScope: 'resources';
+    termsAcceptance?: HostedTermsAcceptance;
     executeAdmittedMutation?: SavedSecretAdmittedMutationExecute;
 }>;
 
 async function prepareCreationDraftInContext(context: ProfileAccountContext, accountMode: 'plain' | 'e2ee',
-    resource: SavedSecretResourceCreationDraft) {
+    resource: SavedSecretResourceCreationDraft | ConnectedAccountSavedSecretDraft) {
     return prepareSavedSecretResourceCreateInContext(context, accountMode, {
         resourceId: resource.id, displayName: resource.name, kind: resource.kind,
         ...('source' in resource ? { source: resource.source } : { value: resource.encryptedValue.value }),
+        ...('hostedWorkerConsents' in resource ? { hostedWorkerConsents: resource.hostedWorkerConsents } : {}),
         accountGrants: [], teamGrants: [], groupGrants: [],
     });
 }
@@ -853,8 +864,9 @@ export async function createSavedSecretResourcesWithCatalogMutationInContext(
             return await admitProfileAccount<SavedSecretCatalogResourceCreationResult>(context, async (_context, accountMode) => {
                 for (const resource of params.resources) prepared.push(await prepareCreationDraftInContext(context, accountMode, resource));
                 const [first, ...additional] = prepared;
-                const input = SharedSavedSecretPromoteInputV1Schema.parse({ ...first!.input,
-                    ...(additional.length ? { additionalSavedSecretResources: additional.map(resource => resource.input) } : {}),
+                const terms = params.termsAcceptance ? { termsAcceptance: params.termsAcceptance } : {};
+                const input = SharedSavedSecretPromoteInputV1Schema.parse({ ...first!.input, ...terms,
+                    ...(additional.length ? { additionalSavedSecretResources: additional.map(resource => ({ ...resource.input, ...terms })) } : {}),
                     nextSettings: null, profileMutations: [], referenceCensus: { scope: 'catalogs', accountMode, catalogs: {} } });
                 const execute = params.executeAdmittedMutation ?? runTeamAction;
                 const outcome = await execute({ scope: params.scope, actionId: 'secrets.shared.promote', input,
@@ -1903,6 +1915,7 @@ export async function updateSavedSecretResource(params: Readonly<{
     nextName?: string;
     nextValue?: string;
     nextSource?: SavedSecretExternalSourceV1;
+    withdrawHostedWorkerConsent?: HostedWorkerSecretConsentV1;
     executeAdmittedMutation?: SavedSecretAdmittedMutationExecute;
     /** Explicit owner directive; absent follows the shared Account write-mode policy. */
     toMode?: 'plain' | 'e2ee';
@@ -1926,6 +1939,7 @@ export async function updateSavedSecretResource(params: Readonly<{
 /** Already-admitted credential settlement borrows its captured Account and the same update owner. */
 type SavedSecretResourceUpdateDraft = Readonly<{
     resourceId: string; expectedRevision?: number; nextName?: string; nextValue?: string; nextSource?: SavedSecretExternalSourceV1;
+    withdrawHostedWorkerConsent?: HostedWorkerSecretConsentV1;
     toMode?: 'plain' | 'e2ee';
     decryptDataKeyEnvelope?: (encryptedDataKey: string) => Promise<Uint8Array | null>;
 }>;
@@ -1985,7 +1999,8 @@ export async function prepareSavedSecretResourceUpdateInContext(context: Profile
         }
         const prepared = prepareSavedSecretResourceUpdateContentV1({ resourceId: resource.resourceId,
             resourceMode: resource.encryptionMode, accountMode, storedContent: resource.storedContent,
-            resourceDataKey, nextName: params.nextName, nextValue: params.nextValue, nextSource: params.nextSource, toMode: params.toMode });
+            resourceDataKey, nextName: params.nextName, nextValue: params.nextValue, nextSource: params.nextSource,
+            withdrawHostedWorkerConsent: params.withdrawHostedWorkerConsent, toMode: params.toMode });
         if (!prepared) return { ok: false, reason: 'unavailable' };
         const { content, mode: nextMode } = prepared;
         const encryption = nextMode === 'e2ee' && resource.encryptionMode === 'plain'

@@ -96,6 +96,22 @@ describe('Session creation fork files', () => {
     expect(SessionSpawnNewResultV1Schema.parse({ type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }))
       .not.toHaveProperty('sessionId');
   });
+  it('returns a committed Home Cloud Start without inventing a daemon target', () => {
+    const homeResult = {
+      type: 'success',
+      disposition: 'created',
+      sessionId: 'session-cloud',
+      executionTarget: { kind: 'home', homeId: 'srv_home' },
+      organizationPlacement: { sectionId: null, tagIds: [] },
+      initialInput: { status: 'accepted', localId: 'home-input' },
+    };
+    expect(SessionSpawnNewResultV1Schema.safeParse(homeResult).success).toBe(false);
+    expect(SessionSpawnNewActionResultV1Schema.safeParse({
+      ...homeResult, executionTarget: { ...homeResult.executionTarget, machineId: 'other-machine' },
+    }).success).toBe(false);
+    expect(SessionSpawnNewActionResultV1Schema.safeParse(homeResult)).toEqual({ success: true, data: homeResult });
+  });
+
   it('projects the public Action section vocabulary and restores the internal placement', () => {
     const internal = SessionSpawnNewResultV1Schema.parse({
       type: 'success', disposition: 'created', sessionId: 'session-1',

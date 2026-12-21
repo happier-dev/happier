@@ -89,6 +89,11 @@ const workspacePackages = readHostWorkspacePackageSpecs(repoRoot, packageRoot, [
         packageName: '@happier-dev/sdk',
         packageSourceRoot: resolve('../../packages/sdk/src'),
     },
+    // App flow tests load CLI source through composed compatibility fixtures.
+    {
+        packageName: '@happier-dev/agent-session-host',
+        packageSourceRoot: resolve('../../packages/agent-session-host/src'),
+    },
     // Composed tests also run real Server owners, which import this unbuilt workspace.
     {
         packageName: 'privacy-kit',

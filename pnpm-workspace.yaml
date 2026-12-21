@@ -7,6 +7,7 @@ packages:
   - apps/stack
   - apps/website
   - apps/docs
+  - packages/agent-session-host
   - packages/agents
   - packages/analytics
   - packages/cli-common

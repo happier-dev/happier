@@ -1,7 +1,7 @@
 import type { ActionSessionAddressV1 } from '../../actions/sessionAddressV1.js';
 import type { ActionExecuteFailure, ActionApprovalRequestCreatedResult } from '../../actions/actionExecutionResult.js';
 import type { SessionAuthoringOpenResultV1 } from '../../plugins/ui/hostApiRequests.js';
-import { SessionSpawnNewActionInputV2Schema, type SessionSpawnNewActionAuthoringInputV2 } from '../creation/sessionSpawnNewInputV2.js';
+import { SessionSpawnNewMachineActionInputV2Schema, type SessionSpawnNewActionAuthoringInputV2 } from '../creation/sessionSpawnNewInputV2.js';
 import type { SessionSpawnNewActionResultV1 } from '../creation/sessionSpawnNewResultV1.js';
 import type { SessionMessageSendActionResultV1 } from './sessionInputAdmission.js';
 import type { SessionInputHandoffInputV1, SessionInputHandoffContentV1, SessionInputHandoffResultV1, SessionInputHandoffNewDestinationV1 } from './sessionInputHandoffV1.js';
@@ -55,6 +55,9 @@ export async function runSessionInputDestinationV1<TSession extends SessionInput
     const effect = settle(await deps.spawn(destination.spawn, signal), 'create');
     if (effect.kind !== 'settled') return effect;
     if (effect.result.type !== 'success') return { kind: 'creationResult', result: effect.result };
+    if (!('serverId' in effect.result.executionTarget)) {
+        return { kind: 'failed', phase: 'create', failure: { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' } };
+    }
     const session = { serverId: effect.result.executionTarget.serverId, sessionId: effect.result.sessionId };
     return { kind: 'completed', result: await deps.complete(session, effect.result) };
 }
@@ -145,7 +148,7 @@ export async function runSessionInputHandoffV1(input: SessionInputHandoffInputV1
         if (selected.destination.kind !== 'new' || selected.destination.spawn === undefined) {
             return { kind: 'selectionRequired', fields: ['placement'] };
         }
-        destination = { kind: 'new', spawn: SessionSpawnNewActionInputV2Schema.parse(selected.destination.spawn) };
+        destination = { kind: 'new', spawn: SessionSpawnNewMachineActionInputV2Schema.parse(selected.destination.spawn) };
     }
     const completed = await runSessionInputDestinationV1(destination, {
         spawn: deps.spawn,

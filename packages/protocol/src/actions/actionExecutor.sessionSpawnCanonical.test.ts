@@ -1,7 +1,5 @@
 import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it, vi } from 'vitest';
-import Ajv2020 from 'ajv/dist/2020.js';
-import addFormats from 'ajv-formats';
 import { z } from 'zod/mini';
 
 import { RPC_ERROR_CODES } from '../rpc/index.js';
@@ -14,6 +12,7 @@ import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ActionDefinitionV1Schema } from './actionDefinitionV1.js';
+import { compileActionInputJsonSchema } from './actionInputJsonSchemaValidation.js';
 import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from './actionSettings.js';
 import { allowsApiTokenContentDelegation } from '../auth/accountApiTokenCredentialV1.js';
 import { doesExternalActionConsumeRequesterAccountContentV1, PUBLIC_ACTION_INPUT_SCHEMAS, readExternalActionRequesterAccountContentDemandV1 } from './actionSpecs.js';
@@ -1521,34 +1520,6 @@ describe('session.spawn_new canonical execution', () => {
       limit: 1,
     }, context);
 
-    // Reused schema nodes may be local references after the trigger contract
-    // reaches this catalog. Assert the advertised directory shape, not Zod's
-    // choice to inline or reuse that shape.
-    const discovery = z.object({ result: z.object({ actionSpec: z.object({ inputSchema: z.object({
-      properties: z.object({ directory: z.record(z.string(), z.unknown()) }),
-      $defs: z.optional(z.record(z.string(), z.record(z.string(), z.unknown()))),
-      definitions: z.optional(z.record(z.string(), z.record(z.string(), z.unknown()))),
-    }) }) }) }).parse(getResult);
-    const advertisedSchema = discovery.result.actionSpec.inputSchema;
-    const reference = advertisedSchema.properties.directory.$ref;
-    if (typeof reference === 'string') expect(reference).toMatch(/^#\/(?:\$defs|definitions)\/[^/]+$/u);
-    const directorySchema = typeof reference === 'string'
-      ? reference.startsWith('#/$defs/')
-        ? advertisedSchema.$defs?.[reference.slice('#/$defs/'.length)]
-        : advertisedSchema.definitions?.[reference.slice('#/definitions/'.length)]
-      : advertisedSchema.properties.directory;
-    expect(directorySchema).toMatchObject({
-      oneOf: expect.arrayContaining([
-        expect.objectContaining({ type: 'object', properties: expect.objectContaining({
-          kind: expect.objectContaining({ const: 'path' }),
-          path: expect.objectContaining({ type: 'string', minLength: 1 }),
-        }) }),
-        expect.objectContaining({ type: 'object', properties: expect.objectContaining({
-          kind: expect.objectContaining({ const: 'managed' }),
-        }) }),
-      ]),
-    });
-
     expect(getResult, JSON.stringify(getResult)).toMatchObject({
       ok: true,
       result: {
@@ -1564,24 +1535,30 @@ describe('session.spawn_new canonical execution', () => {
     });
     if (!getResult.ok) throw new Error('Action discovery failed');
     const { actionSpec: definition } = z.object({ actionSpec: ActionDefinitionV1Schema }).parse(getResult.result);
-    const projectedInput = z.object({
-      properties: z.record(z.string(), z.unknown()),
-      $defs: z.optional(z.record(z.string(), z.unknown())),
-    }).parse(definition.inputSchema);
-    const ajv = new Ajv2020({ strict: false });
-    addFormats(ajv);
-    // Validate this field's advertised semantics whether Zod emits it inline or by reference.
-    const validate = ajv.compile({ ...directorySchema, $defs: projectedInput.$defs });
-    expect(validate(apiSpawnInput.directory)).toBe(true);
-    expect(validate({ kind: 'managed' })).toBe(true);
-    expect(validate({ kind: 'path', path: '' })).toBe(false);
-    expect(validate({ kind: 'unknown' })).toBe(false);
-    // Public projection retains an optional canonical target; API admission
-    // binds it to the stamped envelope rather than asking callers to select it.
-    expect(definition.inputSchema).toMatchObject({
-      properties: { executionTarget: expect.any(Object) },
-    });
-    expect(definition.inputSchema.required ?? []).not.toContain('executionTarget');
+    const validate = compileActionInputJsonSchema(definition.inputSchema);
+    expect(validate(apiSpawnInput)).toBe(true);
+    expect(validate({ ...apiSpawnInput, directory: { kind: 'managed' } })).toBe(true);
+    expect(validate({ ...apiSpawnInput, directory: { kind: 'path', path: '' } })).toBe(false);
+    expect(validate({ ...apiSpawnInput, directory: { kind: 'unknown' } })).toBe(false);
+    // Machine API callers may leave executionTarget for the stamp or supply the canonical shape.
+    expect(validate({ ...apiSpawnInput, executionTarget: canonicalInput.executionTarget })).toBe(true);
+    expect(validate({ ...apiSpawnInput, executionTarget: { serverId: 'server-1' } })).toBe(false);
+
+    const homeInput = {
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } },
+      directory: { kind: 'managed' },
+      sessionPlacement: { kind: 'home' },
+      configuration: {
+        mode: { value: null, updatedAtMs: 0 },
+        model: { value: null, updatedAtMs: 0 },
+        permissionIntent: { value: null, updatedAtMs: 0 },
+        options: {},
+        providerEnvironment: { selection: { savedEnvironmentId: 'repo-fixture' } },
+      },
+      initialInput: { text: 'Write a short README' },
+    };
+    expect(validate(homeInput)).toBe(true);
+    expect(validate({ ...homeInput, executionTarget: canonicalInput.executionTarget })).toBe(false);
     expect(getResult).not.toMatchObject({
       result: {
         actionSpec: {

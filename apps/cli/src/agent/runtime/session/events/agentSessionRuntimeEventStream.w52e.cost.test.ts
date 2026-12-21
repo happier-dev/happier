@@ -4,8 +4,8 @@ import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/ag
 import {
     createAgentSessionRuntimeEventStream,
     parseAgentSessionRuntimeEventFast,
-} from './agentSessionRuntimeEventStream';
-import { createAgentSessionTurnInvariant } from '../turn/agentSessionTurnInvariant';
+} from '@happier-dev/agent-session-host/agentSessionRuntimeEventStream';
+import { createAgentSessionTurnInvariant } from '@happier-dev/agent-session-host/agentSessionTurnInvariant';
 
 describe('W52-E Pillar 4 cost contracts: zero-Zod fast paths for high-frequency turn runtime events', () => {
     it('admits tool-call, tool-progress, tool-result, turn-progress, file-edit, and message-delta with 0 AgentSessionRuntimeEventSchema.safeParse calls', async () => {

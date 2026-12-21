@@ -22,6 +22,7 @@ import {
 } from '@/api/clientCompatibility/sessionSyncPendingInputServerContract';
 import type { SessionClientConnectionContractResult } from '../sessionClientConnectionContract';
 import { sessionRuntimeScheduledWakesEqual, SessionRuntimeActivityProjectionSchema, SessionRuntimeActivitySnapshotSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
+import type { RuntimeSessionTurnMutationV1 } from '@happier-dev/agent-session-host/sessionTurnPublication';
 import type { ExactSessionTurnEndMutationV1, SessionRuntimeActivityProjection, SessionRuntimeActivitySnapshot, SessionTurnMutationV1 } from '@happier-dev/protocol';
 
 import {
@@ -1112,7 +1113,7 @@ function createGenericSessionClientDurableMutationOutbox(
     };
 }
 
-export type RuntimeSessionTurnMutationV1 = Exclude<SessionTurnMutationV1, Readonly<{ action: 'end_session' }>>;
+export type { RuntimeSessionTurnMutationV1 } from '@happier-dev/agent-session-host/sessionTurnPublication';
 
 export type RuntimeSessionClientDurableMutationOutbox = Readonly<{
     enqueueAcceptedPendingSettlement(operation: AcceptedPendingSettlement): Promise<void>;

@@ -1,5 +1,5 @@
 import type { ACPProvider } from './sessionMessageTypes';
-import type { HolderReplayCommit } from '@/subprocess/supervision/sessionHolderReplayPosition';
+import type { HolderReplayCommit } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
 import type { CommittedHolderReplayRow } from './streamedTranscriptWriter/holderReplayCoverage';
 import type { CommittedTranscriptAdmission } from './transcriptPort';
 import {

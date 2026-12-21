@@ -1064,6 +1064,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
                 hasOtherNamedCollaborator,
                 effectiveAccess: admission.access,
                 omitViewer: input.ownerMetadataOnly,
+                includeRuntimePlacement: !input.ownerMetadataOnly,
             });
             if (input.ownerMetadataOnly) {
                 result.set(session.id, { kind: 'found', session: assembleSessionOwnerMetadataDetail(mapped), observationCursor });
@@ -1314,6 +1315,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                             ownerAccountMode: ownerModes.get(session.accountId),
                             discussionFacts, latestFailureSequences, ruleReadStates,
                             hasOtherNamedCollaborator: otherNamed?.get(session.id), effectiveAccess: admission.access, omitViewer,
+                            includeRuntimePlacement: !input.ownerMetadataOnly && !input.runtimeSnapshot,
                             ...(input.usageProjection ? { onMetadataDocumentProjection: descriptor =>
                                 input.onUsageStateAdmission?.(session.id, descriptor.agentStateDocument === 'omitted') } : {}) })];
                     } catch (error) { result.set(session.id, sessionDetailFailure(error)); return []; }

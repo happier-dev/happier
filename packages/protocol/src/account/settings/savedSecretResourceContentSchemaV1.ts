@@ -95,6 +95,7 @@ export const HostedWorkerSecretPurposeV1Schema = z.enum([
   'channel_status_notice',
   'telegram_automation_result',
   'cloud_machine_wake',
+  'cloud_session',
   'api_deploy',
   'data_view_query',
   'hosted_home_provision',
@@ -158,9 +159,18 @@ export const SavedSecretResourceContentV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ v: z.literal(3), name: SavedSecretSchema.shape.name,
     kind: z.literal('token'),
     source: z.strictObject({ kind: z.literal('qualified-connected-account'), ref: asProtocolZod(QualifiedConnectedAccountRefSchema) }),
-    hostedWorkerConsents: z.array(HostedWorkerSecretConsentV1Schema).check(z.minLength(1)),
+    hostedWorkerConsents: z.array(HostedWorkerSecretConsentV1Schema),
     createdByPlugin: CreatedByPluginSchema }),
 ]).check(z.superRefine((content, context) => {
+  if ((content.v === 1 || content.v === 3) && content.hostedWorkerConsents?.some(
+    grant => grant.purpose === 'cloud_session' && (content.v !== 3 || grant.service !== 'always_on'),
+  )) {
+    context.addIssue({
+      code: 'custom',
+      path: ['hostedWorkerConsents'],
+      message: 'Cloud Session consent requires an always-on qualified Connected Account',
+    });
+  }
   const issue = inspectAccountSettingValueBounds(
     content,
     SAVED_SECRET_RESOURCE_MAX_CONTENT_JSON_UTF8_BYTES_V1,

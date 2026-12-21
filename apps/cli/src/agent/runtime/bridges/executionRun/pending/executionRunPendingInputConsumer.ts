@@ -9,7 +9,7 @@ import type {
     DurableProviderInputAcceptanceV1,
     SessionProviderInputOutcome,
     SessionProviderInputRejectedBeforeEffectReason,
-} from '@/agent/runtime/session/input/providerInputOutcome';
+} from '@happier-dev/agent-session-host/providerInputOutcome';
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type { AgentSessionSendResult } from '@happier-dev/plugin-sdk/agents/runtime';
 import { logger } from '@/ui/logger';

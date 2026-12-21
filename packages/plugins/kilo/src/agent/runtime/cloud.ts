@@ -93,8 +93,9 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
   return {
     ...(request.runtimeDescriptorV1 ? { runtimeDescriptorV1: request.runtimeDescriptorV1 } : {}),
     ...turn.runtime,
-    async readCloudTranscript({ after, signal }) {
-      const observation = current;
+    async readCloudTranscript({ after, signal, retainedTurn }) {
+      const observation: Observation | undefined = current ?? (retainedTurn && taskId ? { turnId: retainedTurn.turnId,
+        receipt: { cloudAgentSessionId: taskId, messageId: retainedTurn.agentTurnId } } : undefined);
       if (!observation || observing || observation.receipt.messageId === after) return { status: 'replay', events: [], nextCursor: after };
       try {
         const result = observation.settled ?? await settle(await cli(turn.signalFor(signal)), observation);

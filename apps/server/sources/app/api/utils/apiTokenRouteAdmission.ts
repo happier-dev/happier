@@ -34,7 +34,7 @@ import {
 import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { readSessionMachineBindingStateInTx, readSessionMachineEnvelopeInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
-import { readStoredCommittedSessionInputMachineTarget } from "@/app/session/messages/sessionInputAdmission";
+import { readStoredSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
 import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1, readRestrictedSessionRuntimeCallV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { MANAGED_SESSION_BIRTH_HEADER_V1, readSessionLaunchHeaderV1,
     SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -361,7 +361,7 @@ export async function readRestrictedMachineSessionPlacementInTx(
             publisherGeneration: true, encryptionMode: true },
     });
     if (!session) return undefined;
-    const target = readStoredCommittedSessionInputMachineTarget(session);
+    const target = readStoredSessionMachineBinding(session);
     if (!target || target.homeId !== scope.homeId || target.machineId !== scope.machineId
         || target.installationId !== scope.installationId) return undefined;
     const bindingState = await readSessionMachineBindingStateInTx(tx, {

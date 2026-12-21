@@ -1,7 +1,7 @@
 import type { TranscriptRawAgentEventV1, WorkerUpdateV1 } from '@happier-dev/protocol';
 import type { WorkerUpdateFollowMatchV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
-import { getSessionCommittedTranscriptLocalIds } from '@/api/session/client/transcript/committedTranscriptLocalIdBaseline';
+import { getSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { commitRuntimeSessionEvent } from '../transcripts/publishRuntimeSessionEvent';
 
 type WorkerEvent = Readonly<{

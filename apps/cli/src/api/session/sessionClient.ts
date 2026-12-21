@@ -15,6 +15,7 @@ import { readProtectedSessionDataKeyScope } from '../client/openSessionDataEncry
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveUsageLimitRecoveryEnabled } from '@/features/usageLimitRecoveryFeatureGate';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createSessionTurnBeginPublication } from '@happier-dev/agent-session-host/sessionTurnPublication';
 import { SessionTurnPublicationRejectedError } from './client/transport/mutations/deliverSessionTurnMutation';
 import { logger } from '@/ui/logger'
 import { registerSessionQuestionAnswerDelivery } from '@/agent/permissions/sessionQuestionAnswerDelivery';
@@ -59,7 +60,7 @@ import { EventEmitter } from 'node:events'
 import { isDeepStrictEqual } from 'node:util';
 import { Socket } from 'socket.io-client'
 import { AgentState, ClientToServerEvents, Metadata, ServerToClientEvents, Session, Update, UserMessage } from '../types'
-import { AsyncLock } from '@/utils/lock';
+import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import { readSessionOwnerTupleBasis, shouldSyncSessionSnapshotOnConnect, type AppliedSessionOwnerTuple,
     type OpenedSessionStateSnapshot, type OpenedSessionStateVersions } from './snapshotSync';
@@ -184,7 +185,7 @@ import {
     type CommittedUserMessageSeqListener,
 } from './committedUserMessageSeqTracker';
 import { fetchCommittedTranscriptIdentitySnapshot, fetchCommittedTranscriptLocalIdBaseline, fetchEarliestCommittedUserMessageLocalId } from './transcriptQueries';
-import { getSessionCommittedTranscriptLocalIds } from './client/transcript/committedTranscriptLocalIdBaseline';
+import { getSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { readSidechainId } from './outbound/shared';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -235,7 +236,7 @@ import type { DiscussionAddressV1 } from '@happier-dev/protocol/discussions/refe
 import { SESSION_PUBLISHER_AUTHORITY_CHECK_EVENT, SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, SessionPublisherAuthorityCheckAckSchema, SessionPublisherAuthorityCheckRequestSchema, SessionRuntimeActivityCloseAckSchema, SessionRuntimeActivityCloseRequestSchema } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionActionConfirmationsV1Schema, SessionActionConfirmationResponseTargetV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
-import { SessionMessageAcceptedDeliveryFactsV1Schema, SessionMessageAcceptedDeliveryFactsV1StoredSchema, type SessionMessageAcceptedDeliveryContentV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
+import { SessionMessageAcceptedDeliveryFactsV1StoredSchema, type SessionMessageAcceptedDeliveryContentV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { SessionRuntimeActivitySnapshotSchema, SessionRuntimeScheduledWakeSchema, type SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, SESSION_FOLLOW_ACKNOWLEDGE_EVENT_V1, SessionFollowObservePendingRequestV1Schema, SessionFollowObservePendingResponseV1Schema, SessionFollowAcknowledgeRequestV1Schema, SessionFollowAcknowledgeResponseV1Schema, type SessionFollowObservePendingRequestV1, type SessionFollowObservePendingResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { ACCOUNT_VOICE_FOLLOW_OBSERVE_PENDING_EVENT_V1, ACCOUNT_VOICE_FOLLOW_ACKNOWLEDGE_EVENT_V1, AccountVoiceFollowObservePendingRequestV1Schema, AccountVoiceFollowObservePendingResponseV1Schema, AccountVoiceFollowAcknowledgeRequestV1Schema, AccountVoiceFollowAcknowledgeResponseV1Schema } from '@happier-dev/protocol/sessions/follow/accountVoiceFollowTransportV1';
@@ -341,7 +342,9 @@ import {
     isReversibleSessionProviderInputBlockReason,
     type DurableProviderInputAcceptanceV1,
     type SessionProviderInputOutcome,
-} from '@/agent/runtime/session/input/providerInputOutcome';
+    readSessionProviderAcceptedDeliveryFacts,
+    resolveSessionProviderInputBlockReason,
+} from '@happier-dev/agent-session-host/providerInputOutcome';
 import { updateMetadataBestEffort } from './sessionWritesBestEffort';
 import { readDurableProviderInputAcceptanceFailure } from './durableProviderInputAcceptanceFailure';
 import { runSupervisedRequest } from '@/api/connection/requestSupervision/runSupervisedRequest';
@@ -758,8 +761,7 @@ export class ApiSessionClient extends EventEmitter {
     private lastFinishedTurnId: string | null = null;
     private finishedTurnObservation: Readonly<{ turnId: string; onFinished: () => void }> | null = null;
     /** This runner's own Turn begins by Turn id: the readiness event an accepted settlement waits on. */
-    private readonly ownTurnBeginUpdates = new Map<string, Promise<void>>();
-    private readonly ownTurnBeginWaiters = new Map<string, Set<() => void>>();
+    private readonly ownTurnBegins = createSessionTurnBeginPublication();
     private readonly pendingTranscriptMessageUpdates = new Set<Promise<unknown>>();
     private readonly locallyAuthoredTranscriptObservationUserLocalIds = new Set<string>();
     private readonly pendingProviderInputSettlementWrites = new Set<Promise<void>>();
@@ -5127,9 +5129,7 @@ export class ApiSessionClient extends EventEmitter {
             });
         this.trackPendingUpdate(this.pendingSessionTurnMutationUpdates, update);
         if (mutation.action === 'begin') {
-            this.ownTurnBeginUpdates.set(mutation.turnId, publication!);
-            for (const wake of this.ownTurnBeginWaiters.get(mutation.turnId) ?? []) wake();
-            this.ownTurnBeginWaiters.delete(mutation.turnId);
+            this.ownTurnBegins.record(mutation.turnId, publication!);
         }
         return update;
     }
@@ -5152,22 +5152,9 @@ export class ApiSessionClient extends EventEmitter {
 
     private async waitForOwnTurnBeginPublication(turnId: string, signal: AbortSignal): Promise<void> {
         signal.throwIfAborted();
-        if (!this.ownTurnBeginUpdates.has(turnId)) {
-            await new Promise<void>((resolve) => {
-                const waiters = this.ownTurnBeginWaiters.get(turnId) ?? new Set<() => void>();
-                const done = () => {
-                    signal.removeEventListener('abort', done);
-                    waiters.delete(done);
-                    if (waiters.size === 0 && this.ownTurnBeginWaiters.get(turnId) === waiters) this.ownTurnBeginWaiters.delete(turnId);
-                    resolve();
-                };
-                waiters.add(done);
-                this.ownTurnBeginWaiters.set(turnId, waiters);
-                signal.addEventListener('abort', done, { once: true });
-            });
-        }
+        await this.ownTurnBegins.waitUntilOffered(turnId, signal);
         signal.throwIfAborted();
-        const begin = this.ownTurnBeginUpdates.get(turnId);
+        const begin = this.ownTurnBegins.read(turnId);
         if (!begin) throw new Error('Accepted Turn publication is unavailable');
         await begin;
         signal.throwIfAborted();
@@ -6632,8 +6619,7 @@ export class ApiSessionClient extends EventEmitter {
         signal: AbortSignal = this.socketAckAbortController.signal,
     ): Promise<boolean> {
         const localId = outcome.localId;
-        const reason = outcome.kind !== 'rejected_before_effect' ? 'delivery_outcome_uncertain'
-            : isPreDispatchInputRejectionCodeV1(outcome.reason) ? 'provider_rejected_before_acceptance' : outcome.reason;
+        const reason = resolveSessionProviderInputBlockReason(outcome);
         const runtimeIssueV1 = this.pendingProviderInputRuntimeIssue(outcome);
         const didRequeueConditionalSteer = await this.blockPendingProviderInputDeliveryByReason(localId, reason, executionRun, signal,
             runtimeIssueV1);
@@ -6677,24 +6663,20 @@ export class ApiSessionClient extends EventEmitter {
             };
             if (outcome.kind === 'accepted') {
                 if (!this.terminalPendingSettlementLocalIds.has(localId)) {
-                    const facts = SessionMessageAcceptedDeliveryFactsV1Schema.safeParse({
-                        v: 1,
-                        acceptedAtMs: outcome.acceptedAtMs,
-                        delivery: { kind: outcome.providerDeliveryKind, turnId: outcome.providerTurnId },
-                    });
+                    const facts = readSessionProviderAcceptedDeliveryFacts(outcome);
                     let acceptedDelivery: SessionMessageAcceptedDeliveryContentV1 | undefined;
-                    if (facts.success) {
-                        const payload = buildOutboundSessionMessagePayload(this.storedContentCrypto, facts.data);
+                    if (facts) {
+                        const payload = buildOutboundSessionMessagePayload(this.storedContentCrypto, facts);
                         acceptedDelivery = typeof payload === 'string'
                             ? { t: 'encrypted', c: payload }
-                            : { t: 'plain', v: facts.data };
+                            : { t: 'plain', v: facts };
                     }
                     this.terminalPendingSettlementLocalIds.set(localId, {
                         kind: 'accepted',
                         ...(acceptedDelivery === undefined ? {} : { acceptedDelivery }),
-                        ...(facts.success ? { acceptedTurn: facts.data.delivery } : {}),
-                        ...(facts.success ? { usageTimingV1: projectUsageSessionMessageTimingV1({ sessionId: this.sessionId,
-                            message: { id: localId, localId, acceptedDelivery: facts.data } }) } : {}),
+                        ...(facts ? { acceptedTurn: facts.delivery } : {}),
+                        ...(facts ? { usageTimingV1: projectUsageSessionMessageTimingV1({ sessionId: this.sessionId,
+                            message: { id: localId, localId, acceptedDelivery: facts } }) } : {}),
                     });
                 }
                 await this.trackPendingProviderInputSettlement(localId, authority);

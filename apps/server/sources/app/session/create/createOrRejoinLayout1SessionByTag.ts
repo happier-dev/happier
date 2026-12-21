@@ -1,4 +1,5 @@
 import { decodeSessionStoredContent } from '@/storage/sessionMachineStoredContent';
+import { readRetainedCommittedSessionInputMachineTarget } from "@/app/session/messages/sessionInputAdmission";
 import { SESSION_RECORD_ASSOCIATION_CONFLICT } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
@@ -80,6 +81,15 @@ async function resolveExistingLayout1SessionInTx(
             },
         }).then(decodeSessionStoredContent);
     if (!existing) return null;
+    if (prepared.hostedCloudHomeId !== undefined) {
+        const placement = readRetainedCommittedSessionInputMachineTarget(existing);
+        if (accountEncryptionMode !== "plain" || existing.encryptionMode !== "plain") {
+            return { kind: "rejected", rejection: { reason: "encryption_material_unavailable" } };
+        }
+        if (!placement || !("kind" in placement) || placement.homeId !== prepared.hostedCloudHomeId) {
+            return { kind: "rejected", rejection: { reason: "credential_scope_denied" } };
+        }
+    }
     if (prepared.restrictedSpawnBirth && existing.archivedAt) {
         return { kind: "rejected", rejection: { reason: "credential_scope_denied" } };
     }
@@ -350,6 +360,9 @@ async function rejoinAdmittedLayout1SessionByTagInTx(
     const currentness = await readSessionCreatorCurrentness(tx, prepared.accountId);
     if (currentness?.status === "inactive") {
         return { kind: "rejected", rejection: { reason: "account-disabled" } };
+    }
+    if (prepared.hostedCloudHomeId !== undefined && currentness?.status === "inconsistent") {
+        return { kind: "rejected", rejection: { reason: "encryption_material_unavailable" } };
     }
     if (currentness === null || currentness.status !== "ready") {
         return { kind: "rejected", rejection: { reason: "invalid-params" } };

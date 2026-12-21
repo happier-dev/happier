@@ -1,0 +1,66 @@
+import type { EphemeralSendFailureReason, EphemeralSendOutcome } from '../ephemeralSendOutcome.js';
+import type { ReadStreamEnvironment } from './env.js';
+import type { CommittedTranscriptAdmission, TranscriptSessionPort } from '../transcriptPort.js';
+import type { HolderReplayCommit } from '../sessionHolderReplayPosition.js';
+import type { StreamedTranscriptSegmentKind } from './segmentKey.js';
+import type { StreamedTranscriptSegmentState } from './segmentRuntime.js';
+
+export type StreamedTranscriptWriterSession = TranscriptSessionPort;
+
+export type StreamedTranscriptWriter = Readonly<{
+  appendAssistantDelta: (deltaText: string, opts?: { sidechainId?: string | null; meta?: Readonly<Record<string, unknown>>; holderReplay?: HolderReplayCommit }) => void;
+  appendThinkingDelta: (deltaText: string, opts?: { sidechainId?: string | null; holderReplay?: HolderReplayCommit }) => void;
+  overrideAssistantText: (text: string, opts?: { sidechainId?: string | null }) => boolean;
+  overrideThinkingText: (text: string, opts?: { sidechainId?: string | null }) => boolean;
+  enableDurableCommits: () => void;
+  discard: () => void;
+  hasPendingSegments: () => boolean;
+  finalizeSegment: (opts: {
+    kind: StreamedTranscriptSegmentKind;
+    sidechainId: string | null;
+    text: string;
+    sourceMessageId: string;
+    admission?: CommittedTranscriptAdmission;
+    /** Keep the acknowledged segment until its existing foreground boundary consumes it. */
+    retainForTurnEnd?: boolean;
+  }) => Promise<StreamedTranscriptFlushSummary | null>;
+  flushAll: (opts: {
+    reason: 'tool-call-boundary' | 'turn-end' | 'abort';
+    interruptedReason?: string;
+    admission?: CommittedTranscriptAdmission;
+    keepOpen?: boolean;
+  }) => Promise<StreamedTranscriptFlushSummary>;
+}>;
+
+export type StreamedTranscriptSegmentFlushSummary = Readonly<{
+  localId: string;
+  meta?: Readonly<Record<string, unknown>>;
+  kind: StreamedTranscriptSegmentKind;
+  sidechainId: string | null;
+  sawText: boolean;
+  didDurablyFlush: boolean;
+  /** The final snapshot reached Home, rather than only the local durable outbox. */
+  didDeliver: boolean;
+  /** Home's receipt for this exact snapshot; absent for journal-only custody. */
+  committedSequence?: number;
+  lastCommittedState: StreamedTranscriptSegmentState | null;
+}>;
+
+export type StreamedTranscriptFlushSummary = Readonly<{
+  assistant: Readonly<{ sawText: boolean; didDurablyFlush: boolean }>;
+  assistantRoot: Readonly<{ sawText: boolean; didDurablyFlush: boolean }>;
+  thinking: Readonly<{ sawText: boolean; didDurablyFlush: boolean }>;
+  thinkingRoot: Readonly<{ sawText: boolean; didDurablyFlush: boolean }>;
+  segments: ReadonlyArray<StreamedTranscriptSegmentFlushSummary>;
+}>;
+
+export type StreamedTranscriptWriterRuntime = Readonly<{
+  readEnvironment: ReadStreamEnvironment;
+  createEphemeralSendFailure: (reason: EphemeralSendFailureReason, epoch: unknown, error?: unknown) => Extract<EphemeralSendOutcome, { accepted: false }>;
+  normalizeEphemeralSendOutcome: (outcome: unknown, epoch: unknown) => EphemeralSendOutcome;
+  serializeError: (error: unknown) => Record<string, unknown>;
+  logger: Readonly<{
+    debug: (message: string, details: Record<string, unknown>) => void;
+    infoFile: (message: string, details: Record<string, unknown>) => void;
+  }>;
+}>;

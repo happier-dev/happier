@@ -2,7 +2,7 @@ import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionEx
 import { buildSessionSpawnNewArgs } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH,
   type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
@@ -19,7 +19,7 @@ export async function observeExternalSessionBirth(params: Readonly<{
 }>): Promise<SessionSpawnNewResultV1 | null> {
   const { credentials, context } = params;
   const binding = context.externalActionExecutionAuthorization?.binding;
-  const actionInput = SessionSpawnNewActionInputV2Schema.safeParse(params.actionInput);
+  const actionInput = SessionSpawnNewMachineActionInputV2Schema.safeParse(params.actionInput);
   if (binding?.actionId !== 'session.spawn_new' || binding.accountEncryptionMode === undefined || !actionInput.success) return null;
   const target = actionInput.data.executionTarget ?? { serverId: binding.serverIdentityId, machineId: binding.machineId };
   const args = buildSessionSpawnNewArgs({ ...actionInput.data, executionTarget: target }, context);

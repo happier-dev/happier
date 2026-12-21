@@ -32,7 +32,7 @@ vi.mock('@/persistence', async importOriginal => ({
 import { ApiSessionClient } from '@/api/session/sessionClient';
 import { createProviderCliAttachSurface, attachObservedNativeClient } from '@/session/attach/providerCliAttach';
 import type { HostProviderCliAttachSurface } from '@/session/attach/providerCliAttach';
-import type { RuntimeTurnOperations } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeTurnOperations } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { createNativeAgentProviderAttachModeBinding } from './providerCliAttachMode';
 import { withHerdrApi } from '@/integrations/herdr/herdrApi.testkit';
 import { configuration } from '@/configuration';

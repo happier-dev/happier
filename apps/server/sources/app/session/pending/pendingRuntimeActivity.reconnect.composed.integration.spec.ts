@@ -33,7 +33,7 @@ import { MessageQueue2 } from '../../../../../cli/src/agent/runtime/modeMessageQ
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '../../../../../cli/src/agent/runtime/permissions/queuedPrompt';
 import { registerPermissionModeMessageQueueBinding } from '../../../../../cli/src/agent/runtime/permissions/bindModeQueue';
 import { createNativeAgentSessionOperations } from '../../../../../cli/src/agent/runtime/registry/engineRegistry/nativeAgentSession';
-import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeBinding } from '../../../../../cli/src/agent/runtime/session/input/providerInputOutcome';
+import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeBinding } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { waitForNextPermissionModeMessage } from '../../../../../cli/src/agent/runtime/waitForNextPermissionModeMessage';
 import { createPlainSessionFixture } from '../../../../../cli/src/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '../../../../../cli/src/testkit/backends/sessionMetadata';

@@ -5748,6 +5748,12 @@ const setupFidelityCopy = Shared_connectedServicesSettingsTranslations.setupFide
 const en = Shared_connectedServicesSettingsTranslations.en;
 
 const fr: ConnectedServicesSettingsCopy = {
+    homeCloudConsentTitle: "Sessions dans le cloud",
+    homeCloudConsentDisclosure: ({ home }: { home: string }) => `Autoriser ${home} à utiliser ce compte connecté pour exécuter des sessions dans le cloud. Les personnes à qui vous donnez le droit de modifier une session cloud partagée peuvent aussi l’exécuter avec ce compte.`,
+    homeCloudConsentGranted: ({ home }: { home: string }) => `${home} peut utiliser ce compte connecté pour exécuter des sessions dans le cloud.`,
+    homeCloudConsentEncrypted: "Les sessions dans le cloud ne peuvent pas utiliser ce compte connecté tant que votre compte Happier est chiffré de bout en bout.",
+    homeCloudConsentAllow: "Autoriser",
+    homeCloudConsentWithdraw: "Retirer l’autorisation",
     runtimeNotLoaded: "Ce service n’a pas encore été chargé sur une machine. Vérifie les réglages de son plugin, puis actualise.",
     identityConflict: "Tes machines signalent des détails contradictoires pour ce service. Mets à jour son plugin sur chaque machine, puis actualise.",
     ...setupFidelityCopy,

@@ -767,6 +767,153 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     vi.clearAllMocks();
   });
 
+  it.each([
+    { title: 'submits no-Machine Cursor Start', receivesSession: false },
+    { title: 'opens the created Home Cursor Session', receivesSession: true },
+  ])('$title', async ({ receivesSession }) => {
+    const { useCreateNewSession, scope, storageState, additionalBoundary, machineRpcSpy, modalAlertSpy } =
+      await setupTaskHarness({ httpsHome: true });
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+    const { SESSION_SPAWN_NEW_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { ExternalActionRequestEnvelopeV1Schema, projectExternalActionResponseEnvelopeV1 } =
+      await import('@happier-dev/protocol/actions/externalActionApi');
+    const { SessionSpawnNewHomeActionInputV2Schema } =
+      await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+
+    storage.getState().applyMachines([], true, { sourceServerId: scope.serverId });
+    const prompt = 'Review the Cloud workspace';
+    const providerEnvironment = { selection: { savedEnvironmentId: 'selected-environment' } };
+    const agentTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.cursor } as const;
+    const starts: unknown[] = [];
+    const router = { push: vi.fn(), replace: vi.fn() };
+    const sessionId = 'created-home-cursor-session';
+    const onAfterCreatedSettled = vi.fn();
+    additionalBoundary.http = async (url, init) => {
+      if (url.pathname === '/v2/sessions/' + sessionId) return Response.json({
+        session: createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true }),
+      });
+      if (init?.method !== 'POST' || url.pathname !== '/v1/actions/' + SESSION_SPAWN_NEW_ACTION_ID_V1) return null;
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init.body)));
+      expect(envelope.target).toBeUndefined();
+      starts.push(SessionSpawnNewHomeActionInputV2Schema.parse(envelope.input));
+      return Response.json(projectExternalActionResponseEnvelopeV1({
+        v: 1, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: envelope.requestId,
+        execution: receivesSession ? { ok: true, result: {
+          type: 'success', disposition: 'created', sessionId,
+          executionTarget: { kind: 'home', homeId: 'target-home' },
+          organizationPlacement: { sectionId: null, tagIds: [] },
+          initialInput: { status: 'accepted', localId: 'home-cursor-first-prompt' },
+        } } : { ok: false, errorCode: 'cloud_credential_missing', error: 'cloud_credential_missing' },
+      }));
+    };
+    machineRpcSpy.mockClear();
+
+    const { useNewSessionAttachmentsController } = await import('../attachments/useNewSessionAttachmentsController');
+    const { useNewSessionComposerDocument } = await import('./screenModel/useNewSessionComposerDocument');
+    const draftId = 'home-cursor-start';
+    const promptStore = createNewSessionPromptStore(prompt);
+    const canSubmitRef = { current: true };
+    const composerAttachments = { persistedAttachments: [], composerAttachmentEntriesById: {} };
+    const homePlacement = { hostedByHome: true };
+    const hook = await renderHook(() => {
+      const [isCreating, setIsCreating] = React.useState(false);
+      const composerDocument = useNewSessionComposerDocument({
+        ...composerAttachments, draftId, draftScope: scope, promptStore,
+        scopeKey: draftId, canSubmitRef, isSubmitting: isCreating,
+      });
+      const creator = useCreateNewSession(createRetryParams(storageState.settings, {
+        router, draftId, draftScope: scope, targetServerId: scope.serverId, allowedTargetServerIds: [scope.serverId],
+        selectedMachineId: null, selectedMachine: null, selectedPath: '', directoryKind: 'managed',
+        agentType: 'cursor', permissionMode: 'yolo', promptStore, setIsCreating,
+        authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({
+          prompt, directory: '', directoryKind: 'managed', agentTarget, providerEnvironment, connectedServices: null,
+          permissionMode: 'yolo',
+          ...(receivesSession ? { transcriptStorage: 'persisted', capabilitySelection: {} } : {}),
+        }),
+      }));
+      return useNewSessionAttachmentsController({
+        ...homePlacement, isCreating, promptStore, composerDocument, selectedProfileId: null,
+        selectedMachineId: null, targetServerId: scope.serverId, textOnlyReason: 'Cloud accepts text only',
+        handleCreateSession: opts => creator.handleCreateSession({
+          ...opts,
+          onAfterCreatedSettled: outcome => {
+            opts?.onAfterCreatedSettled?.(outcome);
+            onAfterCreatedSettled(outcome);
+          },
+        }),
+      });
+    });
+    try {
+      await act(async () => {
+        hook.getCurrent().handleSend();
+        await flushHookEffects({ cycles: 8, turns: 4 });
+      });
+      await vi.waitFor(() => {
+        if (receivesSession) expect(onAfterCreatedSettled).toHaveBeenCalled();
+        else expect(modalAlertSpy).toHaveBeenCalled();
+      });
+      expect(starts, JSON.stringify(modalAlertSpy.mock.calls.at(-1)?.slice(0, 2))).toMatchObject([{
+        agentTarget, sessionPlacement: { kind: 'home' }, directory: { kind: 'managed' },
+        configuration: { providerEnvironment }, permissionMode: 'yolo', initialInput: { text: prompt },
+      }]);
+      expect(machineRpcSpy).not.toHaveBeenCalled();
+      if (receivesSession) {
+        expect(onAfterCreatedSettled).toHaveBeenCalledWith({ status: 'accepted', sessionId });
+        expect(router.replace).toHaveBeenCalledWith(`/session/${sessionId}?serverId=${scope.serverId}`, expect.anything());
+      } else {
+        expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain('cloud_credential_missing');
+        expect(router.replace).not.toHaveBeenCalled();
+      }
+    } finally { await hook.unmount(); }
+  });
+
+  it.each([
+    { title: 'stops a Home Cloud Session in the App', action: 'stop' },
+    { title: 'reopens a Home Cloud Session in the App', action: 'open' },
+    { title: 'messages a Home Cloud Session in the App', action: 'message' },
+  ] as const)('$title', async ({ action }) => {
+    const { scope, additionalBoundary, machineRpcSpy } = await setupTaskHarness({ httpsHome: true });
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1 } =
+      await import('@happier-dev/protocol/actions/actionIds');
+    const { ExternalActionRequestEnvelopeV1Schema, projectExternalActionResponseEnvelopeV1 } =
+      await import('@happier-dev/protocol/actions/externalActionApi');
+    const sessionId = 'retained-home-cursor-session';
+    const actionId = action === 'stop' ? SESSION_STOP_ACTION_ID_V1
+      : action === 'open' ? SESSION_OPEN_ACTION_ID_V1 : SESSION_MESSAGE_SEND_ACTION_ID_V1;
+    const input = action === 'stop' ? { sessionId }
+      : action === 'open' ? { sessionId, intent: 'resume' } : { sessionId, message: 'Keep going' };
+    const receipt = action === 'stop' ? { sessionId, stopped: true }
+      : action === 'open' ? { sessionId, status: 'opened' } : { status: 'accepted', localId: 'home-cursor-follow-up' };
+    const envelopes: unknown[] = [];
+    storage.getState().applyMachines([], true, { sourceServerId: scope.serverId });
+    const session = {
+      ...createPlainSessionCurrentProjectionRecordFixture({
+        id: sessionId, active: action !== 'open', metadata: { path: '', host: '' },
+      }),
+      runtimePlacement: { kind: 'home' } as const,
+    };
+    additionalBoundary.http = async (url, init) => {
+      if (url.pathname === '/v2/sessions/' + sessionId) return Response.json({ session });
+      if (init?.method !== 'POST' || url.pathname !== '/v1/actions/' + actionId) return null;
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init.body)));
+      envelopes.push(envelope);
+      return Response.json(projectExternalActionResponseEnvelopeV1({
+        v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result: receipt },
+      }));
+    };
+    machineRpcSpy.mockClear();
+
+    const result = await createDefaultActionExecutor().execute(actionId, input, {
+      surface: 'ui', authority: 'present_user', serverId: scope.serverId,
+    });
+    expect(envelopes, JSON.stringify(result)).toMatchObject([{ input }]);
+    expect(result).toMatchObject({ ok: true, result: receipt });
+    expect(machineRpcSpy).not.toHaveBeenCalled();
+  });
+
   it.each(['fresh', 'reopened-preset', 'prewarmed-without-child', 'delayed-retry'] as const)('reuses the managed child Session receipt without duplicate persisted Sessions (%s)', async mode => {
     const delayedRetry = mode === 'delayed-retry';
     const context = await setupCurrentAccountSessionActionHarness();

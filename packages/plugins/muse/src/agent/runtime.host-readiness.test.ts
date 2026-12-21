@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createNativeAgentSessionOperations, type NativeAgentNewTurnAdmissionWitness } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
-import { createSessionProviderInputOutcomeNormalizer, type SessionProviderInputOutcome } from '@/agent/runtime/session/input/providerInputOutcome';
+import { createSessionProviderInputOutcomeNormalizer, type SessionProviderInputOutcome } from '../../../../agent-session-host/src/providerInputOutcome.js';
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { createAdmittedMuseSessionFixture } from './testkit/admittedSession.test-support.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';

@@ -38,7 +38,7 @@ import { createClaudeNativeAgentSdkContext } from '../../nativeServices.js';
 import {
   computeClaudeSubscriptionAccessTokenFingerprint,
 } from '../../../auth/services/cloud/refreshBridge.js';
-import { createSessionProviderInputOutcomeNormalizer } from '../../../../../../../../apps/cli/src/agent/runtime/session/input/providerInputOutcome.js';
+import { createSessionProviderInputOutcomeNormalizer } from '../../../../../../../agent-session-host/src/providerInputOutcome.js';
 import { createNativeAgentSessionPublications } from '../../../../../../../../apps/cli/src/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications.js';
 import type { AgentState } from '../../../../../../../../apps/cli/src/api/types.js';
 import { readAgentSessionCapabilities } from '../../../../../../../../apps/cli/src/plugins/projection/registry/agentContributionDefinition.js';

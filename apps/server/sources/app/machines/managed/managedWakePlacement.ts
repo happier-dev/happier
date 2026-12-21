@@ -2,7 +2,7 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import type { Prisma, SessionPendingMessage } from '@prisma/client';
 import { ManagedWakeTargetV1Schema, type ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { areCurrentSessionInputMachineTargetsInTx, readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
+import { areCurrentSessionInputMachineTargetsInTx, readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import { readPendingSessionInputAdmission } from '@/app/session/pending/pendingInputAdmission';
 import { getDbProviderFromEnv } from '@/storage/db';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
@@ -169,7 +169,7 @@ export async function readSessionContextWakePlacementsInTx(tx: Tx, sessions: rea
         return scope.homeId === homeId && selectedId !== undefined && (managedId === undefined || managedId === selectedId);
     };
     const committed = sessions.flatMap(session => {
-        const target = readStoredCommittedSessionInputMachineTarget(session);
+        const target = readStoredSessionMachineBinding(session);
         return target && selected(target.homeId, target.machineId) ? [target] : [];
     });
     const currentness = await areCurrentSessionInputMachineTargetsInTx(tx, committed, {

@@ -1,5 +1,17 @@
 import {
-    COMPOSER_MEDIA_CONTENT_CAPABILITY_V1,
+    PLUGIN_SERVICE_DEFAULTS,
+    PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
+    PLUGIN_SERVICE_UNAVAILABLE_CODE,
+    type PluginServiceUnavailableDiagnostic,
+    unavailableMethod,
+} from '@happier-dev/agent-session-host/pluginServices';
+export {
+    PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
+    PLUGIN_SERVICE_UNAVAILABLE_CODE,
+    createUnavailableExternalSessionsAuthorService,
+    type PluginServiceUnavailableDiagnostic,
+} from '@happier-dev/agent-session-host/pluginServices';
+import {
     PluginError,
 } from '@happier-dev/plugin-sdk';
 import { createManifestTargetedContributionsService } from '@happier-dev/cli-common/plugins/registration';
@@ -34,11 +46,9 @@ import type {
 import type {
     SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import type {
-    DaemonDatabaseStorageScope,
-    StorageScopeService,
     StorageService,
 } from '@happier-dev/plugin-sdk/storage';
-import type { ScopedSettingsService, SettingsService } from '@happier-dev/plugin-sdk/settings';
+import type { SettingsService } from '@happier-dev/plugin-sdk/settings';
 import type { ExecSystemToolServiceV1 } from '@/plugins/runtime/exec/privateContract';
 import type { PluginStorePaths } from '@/plugins/store/paths';
 import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/runtimeLimitMeasurement';
@@ -70,7 +80,6 @@ import {
     type PluginInvocationSecretRedactor,
 } from './logger';
 import {
-    createUnavailableManagedServices,
     type ManagedServiceCredentialFileOwner,
     type ManagedProviderRuntimeOperationBinding,
     type ManagedServicesInvocationBindingContext,
@@ -101,77 +110,6 @@ import type {
     PluginInvocationServicesSeed,
     PluginProviderOperationsSource,
 } from './types';
-import {
-    createExternalSessionsUnavailableCapabilities,
-    type HostExternalSessionsAuthorService,
-} from '@/session/external/privateContract';
-
-export const PLUGIN_SERVICE_UNAVAILABLE_CODE = 'plugin_service_unavailable';
-export const PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE = 'plugin_host_access_resource_not_selected';
-
-export type PluginServiceUnavailableDiagnostic = Readonly<{
-    code?: string;
-    requiredInvocationPlacement?: 'daemon' | 'runner';
-}>;
-
-function unavailableMethod(
-    serviceId: PluginServiceId,
-    code: string = PLUGIN_SERVICE_UNAVAILABLE_CODE,
-    diagnostic?: PluginServiceUnavailableDiagnostic,
-): () => never {
-    return (): never => {
-        const message = code === PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE
-            ? `Plugin service '${serviceId}' requires a selected host resource`
-            : diagnostic?.requiredInvocationPlacement !== undefined
-                    ? `Plugin service '${serviceId}' requires a ${diagnostic.requiredInvocationPlacement} invocation host`
-                    : `Plugin service '${serviceId}' is unavailable in the current invocation host`;
-        throw new PluginError({
-            code,
-            message,
-            details: {
-                serviceId,
-                ...(diagnostic?.requiredInvocationPlacement === undefined
-                    ? {}
-                    : { requiredInvocationPlacement: diagnostic.requiredInvocationPlacement }),
-            },
-        });
-    };
-}
-
-export function createUnavailableExternalSessionsAuthorService(
-    code: string = PLUGIN_SERVICE_UNAVAILABLE_CODE,
-    diagnostic?: PluginServiceUnavailableDiagnostic,
-): HostExternalSessionsAuthorService {
-    const fail = unavailableMethod('sessions', code, diagnostic);
-    return Object.freeze({
-        capabilities: async () =>
-            createExternalSessionsUnavailableCapabilities(code),
-        list: fail,
-        closeList: fail,
-        attach: fail,
-        readTranscript: fail,
-        followTranscript: async () => Object.freeze({
-            status: 'unavailable' as const,
-            code,
-        }),
-        takeover: fail,
-    });
-}
-
-function storageScope(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): StorageScopeService {
-    const fail = unavailableMethod('storage', code, diagnostic);
-    return Object.freeze({ get: fail, set: fail, delete: fail, consistency: fail, list: fail, transaction: fail });
-}
-
-function daemonStorageScope(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): DaemonDatabaseStorageScope {
-    const scope = storageScope(code, diagnostic);
-    const fail = unavailableMethod('storage', code, diagnostic);
-    return Object.freeze({
-        ...scope,
-        getMany: fail,
-        database: fail,
-    });
-}
 
 type PluginServiceDescriptorMap = {
     readonly [ServiceId in PluginServiceId]: Readonly<{
@@ -366,52 +304,48 @@ function createAvailablePluginFileSystemService(
 export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
     databaseEngines: {
         id: 'databaseEngines', publicProperty: 'databaseEngines', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(): PluginServices['databaseEngines'] { return undefined; },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.databaseEngines,
         createAvailable({ seed }): PluginServices['databaseEngines'] | null { return seed.databaseEngines ?? null; },
     },
     localInference: {
         id: 'localInference', publicProperty: 'localInference', requiredInvocationPlacement: 'daemon',
         unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(): PluginServices['localInference'] { return undefined; },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.localInference,
         createAvailable({ seed }): PluginServices['localInference'] | null { return seed.localInference ?? null; },
     },
     worktreeEnvironment: {
         id: 'worktreeEnvironment', publicProperty: 'worktreeEnvironment', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(): PluginServices['worktreeEnvironment'] { return undefined; },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.worktreeEnvironment,
         createAvailable({ seed }): PluginServices['worktreeEnvironment'] | null { return seed.worktreeEnvironment ?? null; },
     },
     deploymentDatabases: {
         id: 'deploymentDatabases', publicProperty: 'deploymentDatabases', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(): PluginServices['deploymentDatabases'] { return undefined; },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.deploymentDatabases,
         createAvailable({ seed }): PluginServices['deploymentDatabases'] | null { return seed.deploymentDatabases ?? null; },
     },
     decideCanvasEditProposal: {
         id: 'decideCanvasEditProposal', publicProperty: 'decideCanvasEditProposal', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(): undefined { return undefined; },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.decideCanvasEditProposal,
         createAvailable(): null { return null; },
     },
     reportAutomationReplyDelivered: {
         id: 'reportAutomationReplyDelivered', publicProperty: 'reportAutomationReplyDelivered', requiredInvocationPlacement: 'daemon',
         unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(): undefined { return undefined; },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.reportAutomationReplyDelivered,
         createAvailable({ seed, params }): PluginServices['reportAutomationReplyDelivered'] | null {
             return seed.surface === 'background' ? params.reportAutomationReplyDelivered?.bind(seed.signal) ?? null : null;
         },
     },
     machineConnectorSecrets: {
         id: 'machineConnectorSecrets', publicProperty: 'machineConnectorSecrets', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(): PluginServices['machineConnectorSecrets'] {
-            return undefined;
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.machineConnectorSecrets,
         createAvailable({ seed }): PluginServices['machineConnectorSecrets'] | null {
             return seed.machineConnectorSecrets ?? null;
         },
     },
     backgroundServices: {
         id: 'backgroundServices', publicProperty: 'backgroundServices', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): PluginServices['backgroundServices'] {
-            return Object.freeze({ demand: unavailableMethod('backgroundServices', code, diagnostic) });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.backgroundServices,
         createAvailable({ seed, binding }): PluginServices['backgroundServices'] | null {
             if (!seed.demandBackgroundService) return null;
             const demandBackgroundService = seed.demandBackgroundService;
@@ -428,10 +362,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
     },
     logger: {
         id: 'logger', publicProperty: 'logger', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): PluginLoggerService {
-            const fail = unavailableMethod('logger', code, diagnostic);
-            return Object.freeze({ debug: fail, info: fail, warn: fail, error: fail, diagnostic: fail });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.logger,
         createAvailable({ seed, params }): PluginLoggerService {
             return params.resolveLogger?.(seed) ?? createPluginInvocationLogger({
                 seed,
@@ -443,13 +374,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
     },
     storage: {
         id: 'storage', publicProperty: 'storage', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): StorageService {
-            return Object.freeze({
-                ephemeral: storageScope(code, diagnostic),
-                daemonSession: storageScope(code, diagnostic),
-                daemon: daemonStorageScope(code, diagnostic),
-            });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.storage,
         createAvailable({ seed, binding, params }): StorageService | null {
             if (params.storagePaths === undefined) return null;
             return createStablePluginStorageService({
@@ -484,29 +409,14 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
     },
     settings: {
         id: 'settings', publicProperty: 'settings', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): SettingsService {
-            const fail = unavailableMethod('settings', code, diagnostic);
-            const reject = async () => fail();
-            const scoped: ScopedSettingsService = Object.freeze({
-                snapshot: reject,
-                get: reject,
-                set: reject,
-                reset: reject,
-                describe: fail,
-                watch: fail,
-            });
-            return Object.freeze({ forScope: () => scoped });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.settings,
         createAvailable({ seed, binding, params }): SettingsService | null {
             return params.settings?.bind(seed) ?? null;
         },
     },
     secrets: {
         id: 'secrets', publicProperty: 'secrets', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): SecretsService {
-            const fail = unavailableMethod('secrets', code, diagnostic);
-            return Object.freeze({ status: fail, get: fail, set: fail, delete: fail, saveShared: fail, readSavedSecret: fail });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.secrets,
         createAvailable({ seed, params }): SecretsService | null {
             if (!params.secrets || !params.secretRedactor) return null;
             return params.secrets.bind({
@@ -525,13 +435,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
     },
     events: {
         id: 'events', publicProperty: 'events', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): EventsService {
-            const fail = unavailableMethod('events', code, diagnostic);
-            return Object.freeze({
-                plugin: Object.freeze({ emit: fail, subscribe: fail }),
-                host: Object.freeze({ subscribe: fail }),
-            });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.events,
         createAvailable({ seed, params }): EventsService | null {
             if (!params.events) return null;
             return Object.freeze({
@@ -545,23 +449,14 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
     },
     http: {
         id: 'http', publicProperty: 'http', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable: (code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): HttpService => Object.freeze({
-            request: unavailableMethod('http', code, diagnostic),
-            requestStream: unavailableMethod('http', code, diagnostic),
-            prepareRead: unavailableMethod('http', code, diagnostic),
-            openWebSocket: unavailableMethod('http', code, diagnostic),
-        }),
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.http,
         createAvailable({ seed, binding, params }): HttpService | null {
             return params.http?.bind(seed, binding) ?? null;
         },
     },
     healthChecks: {
         id: 'healthChecks', publicProperty: 'healthChecks', requiredInvocationPlacement: 'daemon', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): PluginServices['healthChecks'] {
-            return Object.freeze({ read: unavailableMethod('healthChecks', code, diagnostic), setup: unavailableMethod('healthChecks', code, diagnostic),
-                readSource: unavailableMethod('healthChecks', code, diagnostic), listKinds: unavailableMethod('healthChecks', code, diagnostic),
-                manageHeartbeat: unavailableMethod('healthChecks', code, diagnostic) });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.healthChecks,
         createAvailable(context: PluginInvocationServiceDescriptorContext): PluginServices['healthChecks'] | null {
             if (!context.params.healthChecks) return null;
             const actions = PLUGIN_SERVICE_DESCRIPTORS.actions.createAvailable(context);
@@ -573,10 +468,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
     },
     fs: {
         id: 'fs', publicProperty: 'fs', requiredInvocationPlacement: 'daemon', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): FileSystemService {
-            const fail = unavailableMethod('fs', code, diagnostic);
-            return Object.freeze({ getPluginDataDirectory: fail, observeMachinePath: fail, prepareDownload: fail, readFile: fail, writeFile: fail, stat: fail, list: fail, remove: fail });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.fs,
         createAvailable({ fileSystem, seed }): FileSystemService | null {
             if (!fileSystem && !seed.fileDownload && !seed.fileUpload) return null;
             const base = fileSystem ?? PLUGIN_SERVICE_DESCRIPTORS.fs.createUnavailable();
@@ -600,48 +492,14 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
     },
     exec: {
         id: 'exec', publicProperty: 'exec', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): ExecService {
-            const fail = unavailableMethod('exec', code, diagnostic);
-            return Object.freeze({
-                agentCli: Object.freeze({ checkReadiness: fail }),
-                systemTools: Object.freeze({ resolve: fail }),
-                readEnvironment: fail,
-                withSpawnAdmission: fail,
-                prepareNativeSocketDirectory: fail,
-                run: fail,
-                spawn: fail,
-                clients: Object.freeze({ spawn: fail, connectJsonRpc: fail }),
-            });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.exec,
         createAvailable({ binding, exec, execAvailable }): ExecService | null {
             return execAvailable ? exec : null;
         },
     },
     providers: {
         id: 'providers', publicProperty: 'providers', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): PluginServices['providers'] {
-            const fail = unavailableMethod('providers', code, diagnostic);
-            return Object.freeze({
-                connections: Object.freeze({
-                    describe: fail,
-                    mutate: fail,
-                    bindingStatus: fail,
-                }),
-                catalog: Object.freeze({
-                    probe: fail,
-                    listModels: fail,
-                    setModelLoad: fail,
-                    projectModels: fail,
-                    mutateModelSettings: fail,
-                }),
-                usage: Object.freeze({ refresh: fail }),
-                migrations: Object.freeze({
-                    preview: fail,
-                    confirm: fail,
-                    confirmConflict: fail,
-                }),
-            });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.providers,
         createAvailable({ seed, params }): PluginServices['providers'] | null {
             return params.providers?.bind({
                 signal: seed.signal,
@@ -651,41 +509,25 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
     },
     deploymentSource: {
         id: 'deploymentSource', publicProperty: 'deploymentSource', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): PluginServices['deploymentSource'] {
-            return Object.freeze({ materialize: unavailableMethod('deploymentSource', code, diagnostic) });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.deploymentSource,
         createAvailable({ deploymentSource }): PluginServices['deploymentSource'] | null { return deploymentSource; },
     },
     deploymentExecEnv: {
         id: 'deploymentExecEnv', publicProperty: 'deploymentExecEnv', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): PluginServices['deploymentExecEnv'] {
-            return Object.freeze({ prepare: unavailableMethod('deploymentExecEnv', code, diagnostic) });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.deploymentExecEnv,
         createAvailable({ deploymentExecEnv }): PluginServices['deploymentExecEnv'] | null { return deploymentExecEnv; },
     },
     deploymentTelemetry: {
         id: 'deploymentTelemetry', publicProperty: 'deploymentTelemetry', requiredInvocationPlacement: 'daemon',
         unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): PluginServices['deploymentTelemetry'] {
-            const fail = unavailableMethod('deploymentTelemetry', code, diagnostic);
-            return Object.freeze({ readAssignments: fail, subscribeAssignmentsChanged: fail, exposeEndpoint: fail });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.deploymentTelemetry,
         createAvailable({ seed, params }): PluginServices['deploymentTelemetry'] | null {
             return params.deploymentTelemetry?.bind(seed.signal) ?? null;
         },
     },
     machineProvisioners: {
         id: 'machineProvisioners', publicProperty: 'machineProvisioners', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): PluginServices['machineProvisioners'] {
-            return Object.freeze({
-                materializeNativeCredentialHeaders: async () => ({ ok: false as const, code: 'native_credential_binding_unavailable' as const }),
-                establishSshHostTrust: unavailableMethod('machineProvisioners', code, diagnostic),
-                waitForNativeObservation: unavailableMethod('machineProvisioners', code, diagnostic),
-                materializeGuestHostCredential: unavailableMethod('machineProvisioners', code, diagnostic),
-                materializeBootstrapCredential: unavailableMethod('machineProvisioners', code, diagnostic),
-                withBootstrapCredentialFile: unavailableMethod('machineProvisioners', code, diagnostic),
-            });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.machineProvisioners,
         createAvailable({ seed, params }): PluginServices['machineProvisioners'] | null {
             return createMachineProvisionersInvocationService({
                 seed,
@@ -702,9 +544,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
     },
     managedServices: {
         id: 'managedServices', publicProperty: 'managedServices', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(_code?: string, _diagnostic?: PluginServiceUnavailableDiagnostic): PluginServices['managedServices'] {
-            return createUnavailableManagedServices();
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.managedServices,
         createAvailable({ seed, binding, params, exec, connectedAccounts, managedProviderRuntime }): PluginServices['managedServices'] | null {
             return params.managedServices !== undefined
                 && (managedProviderRuntime !== null || params.managedServices.isAvailable({
@@ -733,15 +573,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
     },
     sessions: {
         id: 'sessions', publicProperty: 'sessions', requiredInvocationPlacement: 'daemon', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): PluginServices['sessions'] {
-            const fail = unavailableMethod('sessions', code, diagnostic);
-            return Object.freeze({
-                current: null,
-                list: fail, get: fail, watch: fail,
-                subagents: Object.freeze({ list: fail, get: fail, watch: fail }),
-                external: createUnavailableExternalSessionsAuthorService(code, diagnostic),
-            });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.sessions,
         createAvailable({ seed, binding, params, interactions }): PluginServices['sessions'] | null {
             if (params.sessions === undefined) {
                 return null;
@@ -768,10 +600,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
     },
     resources: {
         id: 'resources', publicProperty: 'resources', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): PluginResourcesService {
-            const fail = unavailableMethod('resources', code, diagnostic);
-            return Object.freeze({ describe: fail, read: fail, invokeDemand: fail, notifyDemands: fail, async watch() { return fail(); } });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.resources,
         createAvailable({ seed, binding, params }): PluginResourcesService | null {
             if (
                 params.resources === undefined
@@ -789,14 +618,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
     },
     mcp: {
         id: 'mcp', publicProperty: 'mcp', requiredInvocationPlacement: 'daemon', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): PluginMcpService {
-            const fail = unavailableMethod('mcp', code, diagnostic);
-            return Object.freeze({
-                list: async () => fail(),
-                connect: async () => fail(),
-                discover: async () => fail(),
-            });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.mcp,
         createAvailable({ seed, binding, params }): PluginMcpService | null {
             return params.mcp !== undefined
                 ? params.mcp.bind(seed)
@@ -805,10 +627,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
     },
     notifications: {
         id: 'notifications', publicProperty: 'notifications', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): PluginNotificationsService {
-            const fail = unavailableMethod('notifications', code, diagnostic);
-            return Object.freeze({ send: fail, listChannels: fail, listCategories: fail, preferences: fail, watchPreferences: fail });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.notifications,
         createAvailable({ seed, binding, params }): PluginNotificationsService | null {
             return params.notifications !== undefined
                 ? params.notifications.bind(seed)
@@ -817,35 +636,14 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
     },
     connectedAccounts: {
         id: 'connectedAccounts', publicProperty: 'connectedAccounts', requiredInvocationPlacement: 'daemon', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): ConnectedAccountsService {
-            const fail = unavailableMethod('connectedAccounts', code, diagnostic);
-            return Object.freeze({
-                getBinding: fail,
-                resolveSelection: fail,
-                requestSelection: fail,
-                materialize: fail,
-                listAccounts: fail,
-                materializeListedAccount: fail,
-                watch: fail,
-            });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.connectedAccounts,
         createAvailable({ connectedAccounts }): ConnectedAccountsService | null {
             return connectedAccounts;
         },
     },
     actions: {
         id: 'actions', publicProperty: 'actions', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): ActionsService {
-            const fail = unavailableMethod('actions', code, diagnostic);
-            return Object.freeze({
-                execute: fail,
-                observe: fail,
-                executeAdmittedTargetedOperation: fail,
-                observeAdmittedTargetedOperation: fail,
-                executeWithExecutionOrigin: fail,
-                executeAdmittedTargetedOperationWithExecutionOrigin: fail,
-            }) as ActionsService;
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.actions,
         createAvailable({ seed, params, admittedSavedHealthCheck }): ActionsService | null {
             if (params.invokeContributedAction === undefined) return null;
             const unavailable = PLUGIN_SERVICE_DESCRIPTORS.actions.createUnavailable();
@@ -934,10 +732,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
     },
     targetedContributions: {
         id: 'targetedContributions', publicProperty: 'targetedContributions', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code?: string, diagnostic?: PluginServiceUnavailableDiagnostic): TargetedContributionsService {
-            const fail = unavailableMethod('targetedContributions', code, diagnostic);
-            return Object.freeze({ observeForSelf: fail });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.targetedContributions,
         createAvailable({ seed, params }): TargetedContributionsService | null {
             const owner = seed.readCurrentTargetedDeclarations ? createManifestTargetedContributionsService({
                 readCurrentDeclarations: seed.readCurrentTargetedDeclarations,
@@ -952,20 +747,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
     },
     composerContent: {
         id: 'composerContent', publicProperty: 'composerContent', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(code: string = PLUGIN_SERVICE_UNAVAILABLE_CODE, diagnostic?: PluginServiceUnavailableDiagnostic): ComposerContentService {
-            const fail = unavailableMethod('composerContent', code, diagnostic);
-            return Object.freeze({
-                capabilities: () => Object.freeze({
-                    [COMPOSER_MEDIA_CONTENT_CAPABILITY_V1]: Object.freeze({
-                        status: code === PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE
-                            ? 'denied' as const
-                            : 'unavailable' as const,
-                        code,
-                    }),
-                }),
-                stageMedia: fail,
-            });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.composerContent,
         createAvailable({ seed, params, fileSystem }): ComposerContentService | null {
             return fileSystem ? params.composerContent?.bind({ seed, fileSystem }) ?? null : null;
         },
@@ -977,21 +759,14 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
     },
     growthPlacement: {
         id: 'growthPlacement', publicProperty: 'growthPlacement', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(): undefined { return undefined; },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.growthPlacement,
         createAvailable({ seed }): PluginServices['growthPlacement'] | null {
             return bindGrowthPlacement(seed) ?? null;
         },
     },
     interactions: {
         id: 'interactions', publicProperty: 'interactions', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-        createUnavailable(_code?: string): InteractionsService {
-            const controller = new AbortController();
-            return createPluginInteractionsService({
-                currentSession: null,
-                signal: controller.signal,
-                isOccurrenceCurrent: () => true,
-            });
-        },
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.interactions,
         createAvailable({ interactions }): InteractionsService {
             return interactions;
         },
@@ -1013,36 +788,7 @@ export function createPluginInvocationServiceBinding(
     });
 }
 
-export function createUnavailablePluginServices(params?: Readonly<{
-    deniedServiceIds?: readonly PluginServiceId[];
-    unavailableDiagnostics?: Readonly<Partial<Record<PluginServiceId, PluginServiceUnavailableDiagnostic>>>;
-}>): PluginServices {
-    const deniedServiceIds = new Set(params?.deniedServiceIds ?? []);
-    const unavailableDiagnostics: Readonly<Partial<Record<PluginServiceId, PluginServiceUnavailableDiagnostic>>> =
-        params?.unavailableDiagnostics ?? Object.freeze({});
-    const services = Object.fromEntries(PLUGIN_SERVICE_IDS.map((serviceId) => [
-        PLUGIN_SERVICE_DESCRIPTORS[serviceId].publicProperty,
-        PLUGIN_SERVICE_DESCRIPTORS[serviceId].createUnavailable(
-            deniedServiceIds.has(serviceId)
-                ? PLUGIN_SERVICE_DESCRIPTORS[serviceId].deniedCode
-                : unavailableDiagnostics[serviceId]?.code,
-            deniedServiceIds.has(serviceId) ? undefined : unavailableDiagnostics[serviceId],
-        ),
-    ])) as Omit<PluginServices, 'availability'>;
-    return Object.freeze({
-        availability: (serviceId: PluginServiceId) => deniedServiceIds.has(serviceId)
-            ? Object.freeze({
-                status: 'denied' as const,
-                code: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
-            })
-            : Object.freeze({
-                status: 'unavailable' as const,
-                code: unavailableDiagnostics[serviceId]?.code
-                    ?? PLUGIN_SERVICE_UNAVAILABLE_CODE,
-            }),
-        ...services,
-    });
-}
+export { createUnavailablePluginServices } from '@happier-dev/agent-session-host/pluginServices';
 
 export function createPluginInvocationServicesFromDescriptors(
     seed: PluginInvocationServicesSeed,

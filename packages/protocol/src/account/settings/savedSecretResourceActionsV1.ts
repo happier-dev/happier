@@ -256,6 +256,7 @@ export const SharedHostedCredentialListOutputV1Schema = lazyZodSchema(() => z.st
     displayName: z.string(),
     source: z.enum(['standalone', 'qualified_connected_account']),
   })),
+  cloudSelection: z.optional(z.literal('ambiguous')),
 }));
 export type SharedHostedCredentialListInputV1 = z.infer<typeof SharedHostedCredentialListInputV1Schema>;
 /** Person disclosure is client-owned; neither its input nor result can carry material. */

@@ -2,7 +2,7 @@ import type { Readable, Writable } from 'node:stream';
 import { createWriteStream, type WriteStream } from 'node:fs';
 import { join } from 'node:path';
 import { logger } from '@/ui/logger';
-import { getHolderReplayRange, setHolderReplayRange } from '@/subprocess/supervision/sessionHolderReplayPosition';
+import { getHolderReplayRange, setHolderReplayRange } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
 
 const STREAM_DESTROYED_RE = /stream was destroyed/i;
 

@@ -219,21 +219,7 @@ export interface PluginExternalSessionsDomainAuthorService {
 
 /** Current-global author projection, derived from the public SDK owner. */
 export type HostExternalSessionsAuthorService = SessionsService['external'];
-export function createExternalSessionsUnavailableCapabilities(
-  code: string,
-): Awaited<ReturnType<HostExternalSessionsAuthorService['capabilities']>> {
-  const unavailable = Object.freeze({
-    status: 'unavailable' as const,
-    code,
-  });
-  return Object.freeze({
-    list: unavailable,
-    attach: unavailable,
-    takeover: unavailable,
-    transcript: unavailable,
-    follow: unavailable,
-  });
-}
+export { createExternalSessionsUnavailableCapabilities } from '@happier-dev/agent-session-host/pluginServices';
 export type HostExternalSessionsAuthorTranscriptFollowEvent = Parameters<
   Parameters<HostExternalSessionsAuthorService['followTranscript']>[2]
 >[0];

@@ -9,13 +9,13 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
 import { isMachineTerminalStreamActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, type SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectConnectedServiceSessionGrantContentV1, projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
     readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamDirectSelectionV1,
@@ -31,7 +31,7 @@ import { getActionSpec, isActionAboutSessionV1, projectExternalActionMachineRunt
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readSavedHealthWatcherKeyPinV1, readTelemetryCollectorKeyPinsV1, type TelemetryCollectorKeyPinPortsV1 } from '@happier-dev/deployments/telemetry';
-import { ExternalActionAccountAuthenticationV1Schema, ExternalActionHttpErrorSchema, ExternalActionMachineBootstrapV1Schema,
+import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticationV1Schema, ExternalActionHttpErrorSchema, ExternalActionMachineBootstrapV1Schema,
     ExternalActionRequestEnvelopeV1Schema, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1, projectExternalActionHttpFailureV1, ExternalActionExecutionAuthorizationV1Schema,
     ExternalActionExecutionAuthorizationRequestV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1,
     isExternalActionSubmittedUnknownHttpResponse, projectExternalActionManagedAdmissionV1, projectExternalActionWorkflowPreparationTargetV1,
@@ -657,6 +657,71 @@ const ACTION_MINT_ORIGIN = {
     callSite: 'sync/api/externalActionAccountTransport.ts#executeOriginalAccountActionTransportWithAdmission',
 } satisfies RequestOriginDeclaration;
 
+function readPlainResponse(payload: unknown, actionId: string, requestId: string | undefined, invalid: string): ActionExecuteResult {
+    const parsed = parseExternalActionResponseEnvelopeV1(payload);
+    return parsed && parsed.actionId === actionId && parsed.requestId === requestId
+        ? readExternalActionResponseExecutionV1(parsed) : failure(invalid);
+}
+
+/** A person sends a Cloud Action to the addressed Home with the original Account authority. */
+export async function executeAccountHomeCloudAction(params: Readonly<{
+    account: LazyActionAccountContext;
+    requestId: string;
+    context?: ActionExecutorContext;
+    signal?: AbortSignal;
+}> & (
+    | { actionId: typeof SESSION_SPAWN_NEW_ACTION_ID_V1;
+        input: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionSpawnNewHomeActionInputV2 }
+    | { actionId: typeof SESSION_MESSAGE_SEND_ACTION_ID_V1 | typeof SESSION_OPEN_ACTION_ID_V1 | typeof SESSION_STOP_ACTION_ID_V1;
+        input: Readonly<{ sessionId: string }>; sessionEncryptionMode: 'plain' | 'e2ee' | undefined }
+)): Promise<ActionExecuteResult> {
+    const { account, actionId, context, requestId, signal } = params;
+    account.assertCurrent();
+    signal?.throwIfAborted();
+    const target = context?.externalActionTarget;
+    if (account.credentialAuthorityKind !== 'account' || context?.authority === 'account_automation'
+        || context?.actionCaller && context.actionCaller.kind !== 'host'
+        || context?.externalActionExecutionAuthorization || context?.actionRequestAttributionV1
+        || context?.admittedMachineTarget || target && (target.kind !== 'session'
+            || !('sessionId' in params.input) || target.sessionId !== params.input.sessionId)) {
+        return { ...failure('admission_unavailable'), effectAttempted: false };
+    }
+    let issued = false;
+    try {
+        // Home Cloud has no independently enrolled Broker key for encrypted Session content.
+        const mode = params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+            ? await account.resolveAccountMode(signal) : params.sessionEncryptionMode;
+        if (mode !== 'plain') {
+            return { ...failure('encryption_material_unavailable'), effectAttempted: false };
+        }
+        // The authored input can contain native optional fields. Use the same
+        // JSON projection as the Machine Action carrier before strict parsing.
+        const input = projectNativeJsonValueForTransport(params.input);
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, input });
+        return await account.requestEffectReceipt(`${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(envelope), signal,
+        }, { includeAuth: true, retry: 'none', requestOrigin: ACTION_REQUEST_ORIGIN, requestTraceId: requestId,
+            onIssued: () => { issued = true; context?.onTransportIssued?.(); },
+        }, async response => {
+            const payload: unknown = await response.json();
+            if (response.ok) return readPlainResponse(payload, actionId, requestId, 'outcome_unknown');
+            const refusal = ExternalActionHttpErrorSchema.safeParse(payload);
+            if (!refusal.success || 'requestId' in refusal.data && refusal.data.requestId !== undefined
+                && refusal.data.requestId !== requestId) return failure('outcome_unknown');
+            const result = projectExternalActionHttpFailureV1(refusal.data);
+            return isActionOutcomeUnknownErrorCodeV1(result.errorCode) ? result : { ...result, effectAttempted: false };
+        });
+    } catch (error) {
+        if (issued) return failure('outcome_unknown');
+        const refusal = parseActionExecuteFailure(error);
+        if (refusal) return { ...refusal, effectAttempted: false };
+        signal?.throwIfAborted();
+        const code = readServerUnreachableFetchCode(error);
+        if (code) return { ...failure(code), effectAttempted: false };
+        throw error;
+    }
+}
+
 async function executeOriginalAccountActionTransportWithAdmission(params: OriginalAccountActionTransportParams,
     admitted?: Readonly<{ spawnInput?: SessionSpawnNewActionAuthoringInputV2 }>): Promise<ActionExecuteResult> {
     const { account, binding } = params;
@@ -729,7 +794,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ...(params.machineServiceLogsGeneration ? { machineServiceLogsGeneration: params.machineServiceLogsGeneration } : {}),
     };
     let spawnInput = binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && binding.target.kind === 'machine'
-        ? admitSessionSpawnNewTargetedAuthoringInputV2(admitted?.spawnInput ?? projectSessionSpawnHome(SessionSpawnNewActionInputV2Schema.parse(input),
+        ? admitSessionSpawnNewTargetedAuthoringInputV2(admitted?.spawnInput ?? projectSessionSpawnHome(SessionSpawnNewMachineActionInputV2Schema.parse(input),
             { serverId: binding.serverIdentityId, machineId: binding.target.machineId })) : null;
     let restrictedStartValues: RestrictedSessionStartValuesV1 | undefined;
     if (foreignSessionSpawn && spawnInput) {
@@ -1371,9 +1436,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
 
     function readSuccessfulResponse(payload: unknown): ActionExecuteResult {
         if (envelope.v === 2 && material) return openExternalActionResponseV2({ envelope: payload, binding, material, request: envelope }) ?? failure(invalid);
-        const parsed = parseExternalActionResponseEnvelopeV1(payload);
-        return parsed && parsed.actionId === binding.actionId && parsed.requestId === envelope.requestId
-            ? readExternalActionResponseExecutionV1(parsed) : failure(invalid);
+        return readPlainResponse(payload, binding.actionId, envelope.requestId, invalid);
     }
 }
 
@@ -1525,7 +1588,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     // Runtime demand, finite placement and requester invocations still prove
     // their exact Home identity freshly before selecting private custody.
     const sessionInput = params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-        ? params.invocation?.surface === 'ui' ? SessionSpawnNewActionInputV2Schema.parse(params.input)
+        ? params.invocation?.surface === 'ui' ? SessionSpawnNewMachineActionInputV2Schema.parse(params.input)
             : projectSessionSpawnNewApiRequest(params.input).input
         : null;
     const preset = sessionInput?.sessionPlacement?.kind === 'preset' ? params.invocation?.sessionCreationDefaults : undefined;

@@ -181,21 +181,4 @@ export type ManagedServicesInvocationOwner = Readonly<{
     }>): Promise<ManagedProviderEndpointAccessProjection | null>;
 }>;
 
-export function createUnavailableManagedServices(): PluginServices['managedServices'] {
-    const unavailable = async (): Promise<never> => {
-        throw managedServiceUnavailable('managed_service_owner_unavailable', 'The canonical managed-service owner is unavailable');
-    };
-    return Object.freeze({
-        dependencies: Object.freeze({
-            status: unavailable,
-            ensure: unavailable,
-            update: unavailable,
-            remove: unavailable,
-        }),
-        async supervise(spec: ManagedServiceSpec) {
-            throw managedServiceUnavailable('managed_service_owner_unavailable', 'The canonical managed-service owner is unavailable',
-                { serviceId: spec.id });
-        },
-        observeWorkload: async () => ({ kind: 'unavailable' as const, reason: 'admission_unavailable' as const }),
-    });
-}
+export { createUnavailableManagedServices } from '@happier-dev/agent-session-host/pluginServices';

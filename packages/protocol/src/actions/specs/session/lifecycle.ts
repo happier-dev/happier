@@ -4,7 +4,7 @@ import { SESSION_WORKSPACE_RETURN_ACTION_SPECS_V1 } from './projectFilesReturn.j
 import { sessionProjectFilesConsumeRequesterAccountContentV1 } from '../../../sessions/creation/sessionProjectFilesOpenV1.js';
 import { selectTeamCredentialSourcesForApproval } from '../teamCredentialApproval.js';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, hasSessionSpawnFirstInputV1, projectSessionSpawnNewActionInputV2 } from '../../../sessions/creation/sessionSpawnNewInputV2.js';
-import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '../../../sessions/creation/sessionSpawnNewResultV1.js';
+import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '../../../sessions/creation/sessionSpawnNewResultV1.js';
 import type { ActionSpecProjectionMetadata, ActionSpecSurfaceBindings, ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
 import { actionInputServerId } from '../definition.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
@@ -16,7 +16,16 @@ import { isHeadlessSessionOpenResumeInputV1, SessionOpenDestinationSchema } from
 import { type ActionInputHints } from '../../metadata.js';
 import type { ExternalActionTargetV1 } from '../../externalActionApi.js';
 import { type ActionInputOption } from '../../actionInputHints.js';
-import { SessionSpawnNewInputV2Schema, SessionSpawnNewActionInputV2Schema, SessionSpawnNewActionInputV2BaseSchema, SessionSpawnNewActionVoiceInputV2Schema } from '../../../sessions/creation/sessionSpawnNewInputV2.js';
+import {
+  isSessionSpawnNewHomeActionInputV2,
+  SessionSpawnNewInputV2Schema,
+  SessionSpawnNewActionInputV2Schema,
+  SessionSpawnNewActionInputV2BaseSchema,
+  SessionSpawnNewActionVoiceInputV2Schema,
+  SessionSpawnNewHomeActionInputV2Schema,
+  SessionSpawnNewHomePlacementV1Schema,
+  SessionSpawnNewMachineActionInputV2Schema,
+} from '../../../sessions/creation/sessionSpawnNewInputV2.js';
 import { refineSessionDirectoryIntentCheckoutV1 } from '../../../sessions/creation/sessionDirectoryIntentV1.js';
 import { AGENT_PERMISSION_INTENTS_V1 } from '../../../runtime/permissionIntentV1.js';
 import { SessionCreationKeyV1Schema } from '../../../sessions/creation/sessionCreationIdentityV1.js';
@@ -165,13 +174,15 @@ export const SessionSpawnNewTerminalInputSchema = lazyZodSchema(() => z.omit(Ses
 export const SessionSpawnNewSignedTerminalInputSchema = lazyZodSchema(() => z.omit(SessionSpawnNewActionInputV2BaseSchema, {
   spokenModelName: true,
 }).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1)));
-export const SessionSpawnNewApiInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.partial(z.omit(SessionSpawnNewActionInputV2BaseSchema, {
+const SessionSpawnNewMachineApiInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.partial(z.omit(SessionSpawnNewActionInputV2BaseSchema, {
   observeSessionCommit: true,
   spokenModelName: true,
 }), { executionTarget: true })).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1)));
+export const SessionSpawnNewApiInputSchema = lazyZodSchema(() =>
+  z.union([SessionSpawnNewHomeActionInputV2Schema, SessionSpawnNewMachineApiInputSchema]));
 export const SessionSpawnNewInputHints = {
   title: 'Create a new session',
-  description: 'Start a session with an agent on one of your machines.',
+  description: 'Start a Session on a Machine, or start a Cloud Agent on the receiving Home.',
   fields: [
     { path: 'creationKey', title: 'Creation key', widget: 'text' },
     { path: 'executionTarget.serverId', title: 'Server id', widget: 'text', required: true, optionsSourceId: 'sessions.spawn.servers.available' },
@@ -224,7 +235,7 @@ export function projectSessionSpawnNewApiRequest(
   input: z.input<typeof SessionSpawnNewTerminalInputSchema>;
   target: Extract<ExternalActionTargetV1, { kind: 'machine' }>;
 }> {
-  const canonicalInput = SessionSpawnNewActionInputV2Schema.parse(value);
+  const canonicalInput = SessionSpawnNewMachineActionInputV2Schema.parse(value);
   const { executionTarget } = admitSessionSpawnNewTargetedAuthoringInputV2(canonicalInput);
   const { observeSessionCommit: _observer, ...input } = canonicalInput;
   return {
@@ -248,6 +259,12 @@ export function bindApiSessionSpawnNewInput(
   context: ActionSurfaceBindingContext,
 ): unknown {
   const input = SessionSpawnNewApiInputSchema.parse(value);
+  if (isSessionSpawnNewHomeActionInputV2(input)) {
+    if (context.caller.kind !== 'host' || context.externalActionTarget !== undefined) {
+      throw new Error('Home Session Start requires the authenticated receiving Home');
+    }
+    return input;
+  }
   const placement = input.sessionPlacement;
   // In-place placement addresses a retained Workspace on the verified Home.
   const usesVerifiedHome = placement?.kind === 'in_place'
@@ -779,9 +796,13 @@ type SessionSpawnActionSpec = ActionSpecProjectionMetadata & Readonly<{
 function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
   return Object.freeze([
   {
-    id: 'session.spawn_new', executionPlacement: 'machine', originalExecution: { accountRoot: 'allowed', terminalRoot: 'host', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
+    id: 'session.spawn_new', executionPlacement: 'machine', executionPlacements: ['machine', 'account'],
+    executionPlacementForInput: input =>
+      SessionSpawnNewHomePlacementV1Schema.safeParse(readRecord(input).sessionPlacement).success ? 'account' : 'machine',
+    originalExecution: { accountRoot: 'allowed', terminalRoot: 'host', machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     requesterAccountContentDemandForInput: input => {
       const parsed = SessionSpawnNewInputSchema.parse(input);
+      if (isSessionSpawnNewHomeActionInputV2(parsed)) return false;
       // In-place placement resolves the requester's accepted Project Workspace.
       if (parsed.sessionPlacement?.kind === 'in_place'
         || Boolean(parsed.machineSetupPlanInput)
@@ -811,7 +832,9 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
       },
     },
     hostReviewedChildren: normalizedInput => {
-      const parsed = admitSessionSpawnNewTargetedAuthoringInputV2(SessionSpawnNewInputSchema.parse(normalizedInput));
+      const input = SessionSpawnNewInputSchema.parse(normalizedInput);
+      if (isSessionSpawnNewHomeActionInputV2(input)) return [];
+      const parsed = admitSessionSpawnNewTargetedAuthoringInputV2(input);
       const setup = parsed.machineSetupPlanInput;
       if (!setup) return [];
       return [
@@ -886,7 +909,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
         inputSchema: SessionSpawnNewRpcInputSchema,
         decodeInput: value => projectSessionSpawnNewActionInputV2(SessionSpawnNewRpcInputSchema.parse(value)),
         outputSchema: SessionSpawnNewResultV1Schema,
-        encodeOutput: value => readSessionSpawnNewActionResultV1(SessionSpawnNewActionResultV1Schema.parse(value)),
+        encodeOutput: value => readSessionSpawnNewActionResultV1(SessionSpawnNewMachineActionResultV1Schema.parse(value)),
       },
     },
     examples: {
@@ -905,7 +928,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
       signedWholeInputSchema: SessionSpawnNewSignedTerminalInputSchema },
     outputSchema: SessionSpawnNewActionResultV1Schema,
     inputSchema: SessionSpawnNewInputSchema,
-    invocationServerIdForInput: actionInputServerId(SessionSpawnNewActionInputV2Schema, input => input.executionTarget?.serverId),
+    invocationServerIdForInput: actionInputServerId(SessionSpawnNewMachineActionInputV2Schema, input => input.executionTarget?.serverId),
   } satisfies PreNormalizedActionSpec,
 ] as const);
 }

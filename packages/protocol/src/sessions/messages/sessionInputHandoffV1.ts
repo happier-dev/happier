@@ -6,7 +6,7 @@ import { asProtocolZod, projectZodProtocolSchema } from '../../plugins/actions/i
 import { defineProtocolLiteral, defineProtocolObject } from '../../plugins/actions/protocolComposableSchema.js';
 import { PluginUiNewSessionSeedV1Schema, SessionAuthoringOpenResultV1Schema,
     type SessionAuthoringOpenResultV1 } from '../../plugins/ui/hostApiRequests.js';
-import { SessionSpawnNewActionInputV2Schema } from '../creation/sessionSpawnNewInputV2.js';
+import { SessionSpawnNewMachineActionInputV2Schema } from '../creation/sessionSpawnNewInputV2.js';
 import { SessionSpawnNewActionResultV1Schema, type SessionSpawnNewActionResultV1 } from '../creation/sessionSpawnNewResultV1.js';
 import { PluginSessionInputAttachmentsV1Schema, requireSessionInputContent, type PluginSessionInputAttachmentAuthoringV1 } from './sessionInputAuthoringV1.js';
 import { SessionInputForgeEvidenceV1Schema, type SessionInputForgeEvidenceV1 } from './sessionInputForgeEvidenceV1.js';
@@ -48,7 +48,7 @@ export const SessionInputHandoffSessionChoiceV1ProtocolSchema = projectZodProtoc
 export const SessionInputHandoffDeliveryChoiceV1ProtocolSchema = projectZodProtocolSchema(SessionInputHandoffDeliveryChoiceV1Schema);
 export const SessionInputHandoffCompositionResultV1ProtocolSchema = projectZodProtocolSchema(SessionInputHandoffCompositionResultV1Schema);
 
-const handoffSpawn = lazyZodSchema(() => z.safeExtend(SessionSpawnNewActionInputV2Schema, {
+const handoffSpawn = lazyZodSchema(() => z.safeExtend(SessionSpawnNewMachineActionInputV2Schema, {
     // The handoff admits its content separately after Session creation.
     initialInput: z.optional(z.never()),
 }));

@@ -27,12 +27,7 @@ export type BeginPluginInvocationDiagnosticScope = (
     secretInputPaths: readonly string[],
 ) => void;
 
-export type AgentInvocationTurnAdmissionWitness =
-    import('@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness').AgentRuntimeDaemonServiceTurnWitnessInputV1
-    & Readonly<{
-        /** Exact host admission lifetime, distinct from the containing runtime. */
-        signal?: AbortSignal;
-    }>;
+export type { AgentInvocationTurnAdmissionWitness } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
 
 /** Exact host Run controller's Workflow identity and existing terminal failure sink. */
 export type WorkflowAgentActionContext = Readonly<{

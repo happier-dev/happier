@@ -24,7 +24,7 @@ import { auth } from '@/app/auth/auth';
 import { verifyCurrentExternalActionPrincipalInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { eventRouter } from '@/app/events/eventRouter';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
+import { readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import { validateSessionDirectTeamCredentialGrantInTx, writeSessionTeamCredentialBindingsInTx } from '@/app/teams/credentials/sessionBinding';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -93,7 +93,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         let signedPublication = false;
         let credentialGrants = admission.custodianAccountId === actorAccountId;
         if (publicationProof && admission.custodianAccountId !== actorAccountId && session.runtimeMachineTarget != null) {
-            const placement = readStoredCommittedSessionInputMachineTarget(session);
+            const placement = readStoredSessionMachineBinding(session);
             const binding = placement && await auth.verifyExternalActionExecutionAuthorization(publicationProof);
             if (placement && binding && 'authentication' in binding && binding.authentication.kind === 'account'
                 && (machine?.accessClass === 'restricted' || binding.restrictedTarget === true)

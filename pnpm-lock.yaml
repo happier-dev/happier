@@ -389,6 +389,9 @@ importers:
       '@fastify/websocket':
         specifier: ^11.3.8
         version: 11.3.8
+      '@happier-dev/agent-session-host':
+        specifier: 0.0.0
+        version: link:../../packages/agent-session-host
       '@happier-dev/agents':
         specifier: 0.0.0
         version: link:../../packages/agents
@@ -1094,6 +1097,9 @@ importers:
       '@fastify/swagger':
         specifier: 9.9.6
         version: 9.9.6(supports-color@8.1.1)
+      '@happier-dev/agent-session-host':
+        specifier: 0.0.0
+        version: link:../../packages/agent-session-host
       '@happier-dev/agents':
         specifier: 0.0.0
         version: link:../../packages/agents
@@ -1145,6 +1151,9 @@ importers:
       '@happier-dev/plugins-channels':
         specifier: 0.0.0
         version: link:../../packages/plugins/channels
+      '@happier-dev/plugins-cursor':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/cursor
       '@happier-dev/plugins-deploy-cloudflare':
         specifier: 0.0.0
         version: link:../../packages/plugins/deploy-cloudflare
@@ -1157,6 +1166,12 @@ importers:
       '@happier-dev/plugins-design':
         specifier: 0.0.0
         version: link:../../packages/plugins/design
+      '@happier-dev/plugins-devin':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/devin
+      '@happier-dev/plugins-droid':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/droid
       '@happier-dev/plugins-klipy':
         specifier: 0.0.0
         version: link:../../packages/plugins/klipy
@@ -2411,6 +2426,28 @@ importers:
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@24.13.3)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.1))
+
+  packages/agent-session-host:
+    dependencies:
+      '@happier-dev/agents':
+        specifier: 0.0.0
+        version: link:../agents
+      '@happier-dev/cli-common':
+        specifier: 0.0.0
+        version: link:../cli-common
+      '@happier-dev/plugin-sdk':
+        specifier: 0.0.0
+        version: link:../plugin-sdk
+      '@happier-dev/protocol':
+        specifier: 0.0.0
+        version: link:../protocol
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: ^22.15.3
+        version: 22.20.5
 
   packages/agents:
     dependencies:

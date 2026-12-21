@@ -41,7 +41,7 @@ import { installEmptyProjectAccountRowsHttpBoundary } from '../../../../cli/src/
 import { createHostScmCommandRunner } from '../../../../cli/src/scm/runtime';
 import { pluginReloadController } from '../../../../cli/src/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '../../../../cli/src/plugins/testkit/admittedRuntime';
-import { createSessionProviderInputOutcomeBinding } from '../../../../cli/src/agent/runtime/session/input/providerInputOutcome';
+import { createSessionProviderInputOutcomeBinding } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { createNotificationAccountSnapshotFixture } from '../../../../cli/src/testkit/notificationAccountSnapshot';
 import { resolveAccountSettingsScopeKey } from '../../../../cli/src/settings/accountSettings/accountSettingsScopeKey';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '../../../../cli/src/settings/accountSettings/activeAccountSettingsSnapshot';

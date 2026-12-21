@@ -228,7 +228,7 @@ export async function invokeHostedGscCredential(input: Readonly<{
     authenticationModeId: string;
     credentialValues: Readonly<Record<string, string | null>>;
     configurationValues: Readonly<Record<string, string | null>>;
-    http: PluginInvocationContext['services']['http'];
+    http: Pick<PluginInvocationContext['services']['http'], 'request'>;
     signal: AbortSignal;
     stagedCredentials?: (key: string, value: string) => Promise<void>;
     exchangeConfidentialOAuth?: NonNullable<ConnectedAccountRuntimeConfiguration['exchangeConfidentialOAuth']>;

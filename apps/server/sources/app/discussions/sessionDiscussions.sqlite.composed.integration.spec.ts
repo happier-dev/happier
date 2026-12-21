@@ -84,7 +84,7 @@ import { createKeyedStreamedTranscriptBridge } from '../../../../cli/src/api/ses
 import { projectRuntimeTranscriptEvent, type RuntimeTranscriptProjectionSession } from '../../../../cli/src/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { createSessionTurnLifecycle } from '../../../../cli/src/agent/runtime/session/turn/lifecycle';
 import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
-import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeBinding } from '../../../../cli/src/agent/runtime/session/input/providerInputOutcome';
+import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeBinding } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { MessageBuffer } from '../../../../cli/src/ui/ink/messageBuffer';
 import { createInitialHostRuntimeActivityMutation } from '../../../../cli/src/agent/runtime/session/activity/createHostRuntimeActivityProjection';
 import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';

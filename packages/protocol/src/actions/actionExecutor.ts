@@ -177,7 +177,7 @@ import type { SessionMessagePinsInputSchema } from './sessionMessagePinActionSpe
 import { QualifiedConnectedAccountPurposeV1Schema } from '../connect/connectedAccountPurposeIdentity.js';
 import { QualifiedConnectedAccountPurposeTeamResourceSelectionV1Schema } from '../connect/connectedAccountPurposeBindings.js';
 import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1, RawIngressStructuredInputV1Schema } from '../runtime/input/structuredInputV1.js';
-import { SessionSpawnNewActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '../sessions/creation/sessionSpawnNewResultV1.js';
+import { SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '../sessions/creation/sessionSpawnNewResultV1.js';
 import { SessionArchiveResultSchema, SessionArchiveActionInputV1Schema, SessionArchiveActionResultV1Schema, type SessionArchiveReportOutcomeV1 } from '../sessions/control/contract.js';
 import { readSessionManagerSessionIdV1 } from '../sessions/follow/sessionManagerV1.js';
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '../sessions/listing/query.js';
@@ -656,7 +656,8 @@ import { SessionForkRpcParamsSchema } from '../sessions/fork.js';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '../rpc/errors.js';
 import {
   SessionSpawnNewInputV2Schema,
-  SessionSpawnNewActionInputV2Schema,
+  SessionSpawnNewMachineActionInputV2Schema,
+  SessionSpawnNewHomeActionInputV2Schema,
   SessionSpawnNewActionAgentAuthoringInputV2Schema,
   admitSessionSpawnNewActionInputV2,
   projectSessionSpawnNewActionInputV2,
@@ -3160,7 +3161,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const includesSessionStart = directSessionStart || profileId !== undefined && !reservesWorkflowParticipant;
     const readStartInput = () => discussionStart
       ? projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse(parsedStart))
-      : SessionSpawnNewActionInputV2Schema.parse(parsedStart);
+      : SessionSpawnNewMachineActionInputV2Schema.parse(parsedStart);
     const admittedAgentStart = readAdmittedAgentStartV1(actionId, ctx, readRecord(input));
     const carriesWorkflowSessionStart = ctx.actionCaller?.kind === 'workflowRun' && admittedAgentStart
       && parsedStart.agentTarget && parsedStart.executionTarget;
@@ -3241,7 +3242,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           }
         }
         if (spokenModelName) {
-          const named = await prepareVoiceNamedModelSpawn(SessionSpawnNewActionInputV2Schema.parse(preparedInput), spokenModelName,
+          const named = await prepareVoiceNamedModelSpawn(SessionSpawnNewMachineActionInputV2Schema.parse(preparedInput), spokenModelName,
             ctx, prepare && ((input, context) => prepare(input, context, startDocuments)), (input, context) => executeHostChild('action.options.resolve', input, context));
           if (!named.ok) return named;
           preparedInput = named.input;
@@ -3730,7 +3731,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     let preparedSessionStart: ActionExecutorContext['agentStartContext'];
     let sessionStartCaller: Extract<ReturnType<typeof resolveAgentEffectivePermission>, { ok: true }> | undefined;
     let freshSessionSelection: Extract<Awaited<ReturnType<typeof prepareSessionStart>>, { ok: true }>['freshSessionSelection'];
-    const startOperand = !existingAdmission ? readSessionStartOperandV1(actionId, parsed.data) : undefined;
+    const homeSpawn = directSessionStart ? SessionSpawnNewHomeActionInputV2Schema.safeParse(parsed.data) : undefined;
+    const startOperand = !existingAdmission && !homeSpawn?.success ? readSessionStartOperandV1(actionId, parsed.data) : undefined;
     if (startOperand) {
       const prepared = await prepareSessionStart(actionId, parsed.data, ctx, startOperand, executeHostChild,
         { hostInternal, approvalReplay: options?.approvalReplay === true });
@@ -3744,7 +3746,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const discussionParticipantLaunch = existingAdmission?.discussionParticipantLaunch
       ?? (directSessionStart && hostInternal ? ctx.reservedDiscussionParticipantLaunch : undefined)
       ?? (actionId === 'session.spawn_new' && readRecord(parsed.data).discussionParticipant !== undefined
-        ? projectDiscussionModelParticipantLaunchV1(admitSessionSpawnNewActionInputV2(parsed.data as z.infer<typeof SessionSpawnNewActionInputV2Schema>)) : undefined);
+        ? projectDiscussionModelParticipantLaunchV1(admitSessionSpawnNewActionInputV2(parsed.data as z.infer<typeof SessionSpawnNewMachineActionInputV2Schema>)) : undefined);
     admittedInput = redactMemoryActionInput(actionId, parsed.data);
     if (actionId === 'doc.edit.propose' && !existingAdmission) {
       const proposal = await prepareDocEditProposalInputV1(admittedInput, ctx, deps,
@@ -4354,10 +4356,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     let requiredDirectoryApproval: SessionCreationDirectoryApprovalV1 | null = null;
     let requiredHandoffTargetApproval: HandoffTargetReplacementApprovalV1 | null = null;
-    if (!existingAdmission && actionId === 'session.spawn_new' && deps.sessionSpawnNewDirectoryApprovalPreflight) {
+    if (!existingAdmission && actionId === 'session.spawn_new' && !homeSpawn?.success && deps.sessionSpawnNewDirectoryApprovalPreflight) {
       const spawnInput = admittedInput === parsed.data
-        ? { success: true as const, data: parsed.data as z.infer<typeof SessionSpawnNewActionInputV2Schema> }
-        : SessionSpawnNewActionInputV2Schema.safeParse(admittedInput);
+        ? { success: true as const, data: parsed.data as z.infer<typeof SessionSpawnNewMachineActionInputV2Schema> }
+        : SessionSpawnNewMachineActionInputV2Schema.safeParse(admittedInput);
       if (!spawnInput.success) {
         return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       }
@@ -7069,7 +7071,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               initialTriggers: [],
             })), { ...ctx, reservedDiscussionParticipantLaunch: modelParticipant.launch });
             if (!started.ok || isDeferredApprovalResult(started)) return started;
-            const sessionStart = SessionSpawnNewActionResultV1Schema.safeParse(started.result);
+            const sessionStart = SessionSpawnNewMachineActionResultV1Schema.safeParse(started.result);
             if (!sessionStart.success || (sessionStart.data.type === 'success' && modelParticipant.sessionId !== null
               && modelParticipant.sessionId !== sessionStart.data.sessionId)) {
               return invalidActionOutputFailure(sessionStart.success ? undefined : sessionStart.error);
@@ -8286,7 +8288,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (dispatchWorkspaceSyncResult !== null) return dispatchWorkspaceSyncResult;
 
         if (actionId === 'session.spawn_new') {
-          const admittedSpawnInput = admitSessionSpawnNewActionInputV2(parsed.data as z.infer<typeof SessionSpawnNewActionInputV2Schema>);
+          if (homeSpawn?.success) {
+            if (!deps.sessionSpawnNewHome) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+            return await deps.sessionSpawnNewHome(admitSessionSpawnNewActionInputV2(homeSpawn.data), ctx);
+          }
+          const admittedSpawnInput = admitSessionSpawnNewActionInputV2(parsed.data as z.infer<typeof SessionSpawnNewMachineActionInputV2Schema>);
           if (admittedSpawnInput.initialVoiceConversation
             && (ctx.authority !== 'present_user' || isAgentCaller(ctx))) {
             return { ok: false, errorCode: 'permission_denied', error: 'permission_denied' };

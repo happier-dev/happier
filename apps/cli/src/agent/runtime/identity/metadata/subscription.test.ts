@@ -8,7 +8,7 @@ import { createSessionOwnerMetadataV1, SessionOwnerMetadataV1Schema } from '@hap
 import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtimeDescriptorV1';
 import { readSessionCapabilityAgentFactsV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 import { createCliRuntimeSessionStateBridge } from '@/agent/runtime/state/bridge';
-import { createAgentSessionRuntimeEventStream } from '@/agent/runtime/session/events/agentSessionRuntimeEventStream';
+import { createAgentSessionRuntimeEventStream } from '@happier-dev/agent-session-host/agentSessionRuntimeEventStream';
 
 import { applySessionOwnerRuntimeFacts, SessionOwnerRuntimeFactsSchema, type SessionOwnerRuntimeFacts } from './ownerRuntimeFacts';
 import { subscribeSessionRuntimePublicationToMetadata } from './subscription';

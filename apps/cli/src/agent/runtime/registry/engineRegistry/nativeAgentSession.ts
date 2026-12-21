@@ -1,36 +1,50 @@
-import { createNativeAgentInputRequest, isNativeAgentTurnTerminal, isProviderAttachTerminalHost, matchesNativeAgentInput } from '@happier-dev/agents';
+import {
+    composeNativeAgentSessionRuntimeContext as composePortableNativeAgentSessionRuntimeContext,
+    openNativeAgentSessionUntilAbort,
+} from '@happier-dev/agent-session-host';
+import {
+    createNativeAgentSessionControlContext,
+    createNativeAgentSessionOperations as createPortableOperations,
+    isNativeAgentSessionModeUnavailable,
+    type NativeAgentSessionDirectFacets as PortableSessionDirectFacets,
+    type NativeAgentSessionInteractionLifecycle as PortableSessionInteractionLifecycle,
+    type NativeAgentToolExecutionLifecycleObserver,
+} from '@happier-dev/agent-session-host/nativeSessionOperations';
+import { isProviderAttachTerminalHost } from '@happier-dev/agents';
 import { agentSessionMcpStreamableHttp } from '@happier-dev/plugin-sdk/agents/runtime';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { projectNativeProviderReplacementEnvironment } from './nativeProviderReplacementEnvironment';
 import { createSessionHolderAdoptedTurnReader, hasSessionHolderAdoptToken } from '@/subprocess/supervision/sessionHolder';
 import { resolveSessionAgentPath, resolveSessionAgentSkills } from '@/subprocess/supervision/sessionTargetRelay';
-import { SessionGoalControlFailureV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { bindToHostedSessionScope, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { readSessionGoalControlDiagnosticDetails } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
-import { resolveNativeAgentSessionGoals } from './nativeAgentSessionGoals';
-import { isSessionModeSelectionUnavailable } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { isForegroundTurnRuntimeTranscriptEvent } from '@/agent/runtime/session/events/runtimeTranscriptScope';
+import {
+    resolveNativeAgentSessionCancellation,
+    resolveNativeAgentSessionCompaction,
+    resolveNativeAgentSessionConfiguration,
+    resolveNativeAgentSessionGoals,
+    type NativeAgentSessionCancellation,
+    type NativeAgentSessionCompaction,
+    type NativeAgentSessionConfiguration,
+} from '@happier-dev/agent-session-host/nativeSessionCapabilities';
 import { readRegistryCatalogHook } from '@/agent/catalog/runtimeEntry';
-import { projectNativeVendorPluginCatalog } from '@/session/catalogControls/nativeVendorPluginCatalog';
-import { projectNativeSkillCatalog } from '@/session/catalogControls/nativeSkillCatalog';
 import { createHmac, randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
 import { isDeepStrictEqual } from 'node:util';
 import { nativeIdleCompactionOpenPreference, resolveSessionIdleCompactionSeed } from '@/settings/agents/idleCompactionSeed';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
-import { AsyncLock } from '@/utils/lock';
 import { unwrapTerminalHostCreationError } from '@/integrations/terminal/host/errors';
 import { PluginExecClientError } from '@/plugins/runtime/exec/errors';
 import { probeMcpStdioServerTools } from '@/mcp/servers/probeMcpStdioServerTools';
 import { isToolAllowedForSession } from '@/agent/permissions/permissionToolIdentifier';
-import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { realpath } from 'node:fs/promises';
 import { resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 import { isAbsolute, join, relative, sep } from 'node:path';
 
-import { AgentRuntimeJsonValueV1Schema, AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
+import {
+    type NativeAgentNewTurnAdmissionOptions,
+    type NativeAgentNewTurnAdmissionWitness,
+} from '@happier-dev/agent-session-host/nativeSessionInput';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { readProtectedSessionDataKeyScope } from '@/api/client/openSessionDataEncryptionKey';
 import { readMachineAllowedPermissionIntents } from '@/agent/runtime/permissions/modeCanonical';
@@ -44,15 +58,9 @@ import { repositoryCheckpointPhaseUnavailable, runRepositoryCheckpointPhase, typ
 import { AgentSessionStartupInstructionsV1Schema } from '@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { AgentSessionStartupInstructionsV1 } from '@happier-dev/protocol/runtime';
-import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
-import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { UsageRequestAttributionSchema, type UsageRequestAttribution } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { DiscussionAddressingV1Schema, type DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/participants';
 import { projectAgentSessionProviderBindingV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { ExternalSessionsAgentIdSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
-import { materializeSessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { readLeadingSlashCommandName } from '@happier-dev/protocol/sessions/slashCommands';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { supportsAgentWorkspaceWriteDenial } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
@@ -60,14 +68,15 @@ import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/conte
 import { isSessionTerminalPermanentlyAbsent } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { SessionActivityHeadlineBundleV1Schema } from '@happier-dev/protocol/sessions/work/sessionActivityHeadlineBundleV1';
-import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueSourceV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import type { ExternalSessionsSource, SessionEnvOverlayV1, SessionRuntimeIssueV1, SessionInputCausalPermissionAuthorityV1, PluginMachineMaterializationRefV1, PluginSourceCustodyV1, AgentStartSessionCallerV1, CodingPromptBehaviorV1 } from '@happier-dev/protocol';
-import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import type { ExternalSessionsSource, SessionEnvOverlayV1, SessionRuntimeIssueV1, PluginMachineMaterializationRefV1, PluginSourceCustodyV1, CodingPromptBehaviorV1 } from '@happier-dev/protocol';
+import {
+    applyNativeAgentConfigurationUpdate,
+    projectNativeAgentProviderBindingConfiguration,
+} from '@happier-dev/agent-session-host/nativeSessionConfiguration';
 import {
     getAgentLocalControlCapability,
     getAgentCatalogDefinition,
     normalizeBundledAgentRoutingId,
-    readEffectiveAgentSessionCompactionCapability,
     parsePermissionIntentAlias,
     resolvePermissionIntentFromSessionMetadata,
     type TerminalHostHandle,
@@ -89,13 +98,7 @@ import type {
     AgentAccountUsageAdoptProvisionalRecordInput,
     AgentAccountUsageRecordSnapshotInput,
     AgentAccountUsageSourceContextInput,
-    AgentSessionCatalogControl,
-    AgentSessionModelsSnapshot,
-    AgentSessionControlContext,
     AgentSessionGoalControl,
-    AgentSessionGoalControlContext,
-    AgentSessionGoalMutation,
-    AgentSessionGoalMutationResult,
     AgentSessionHookPluginDirCreateRequest,
     AgentSessionHookServerStartRequest,
     AgentSessionMcpLaunchConfig,
@@ -105,11 +108,9 @@ import type {
     AgentSessionProviderTranscriptPublishRequest,
     AgentSessionRuntimeContext,
     AgentSessionConfigurationSnapshot,
-    AgentSessionConfigurationUpdate,
     AgentSessionOpenRequest,
     AgentSessionRuntime,
     AgentSessionRuntimeEvent,
-    AgentSessionUsageLimitRecoveryControl,
     AgentTerminalHostDisposeIntent,
     AgentTranscriptFileFollowInput,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -118,7 +119,6 @@ import {
     isPluginError,
     type PluginServices,
 } from '@happier-dev/plugin-sdk';
-import { assertAgentSessionRealtimeRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
     installAgentChildLaunchEnvironmentTransformerForTerminalHost,
     createDefaultPreparedTerminalHostOwner,
@@ -126,7 +126,6 @@ import {
 import { resolveSessionStartupTimeoutMs } from '@/daemon/spawn/waitForSessionWebhook';
 import { configuration as happierConfiguration } from '@/configuration';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
-import { readTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { buildActiveTerminalHostHandleFromMetadata } from '@/terminal/runtime/terminalMetadata';
 import type { SessionRuntimeControls } from '@/rpc/handlers/sessionControls';
 import { createManagedSessionHookControl } from '@/session/actions/externalSessions/pluginSessionHookManagementHost';
@@ -139,7 +138,6 @@ import { resolveConnectedServiceNativeHomeRoot } from '@/daemon/connectedService
 import {
     createHostSessionPresentationOwner,
     type HostCurrentSessionUiServices,
-    type HostPluginServices,
 } from '@/agent/runtime/state/currentSessionUiTypes';
 import { readPluginSessionsSubagentObservation } from '@/session/services/pluginSessionsInventory';
 import type { AgentRuntimeRegistrationLease } from '@/plugins/runtime/lifecycle/contributions/targetAgents';
@@ -149,7 +147,6 @@ import {
     readAgentSessionCapabilities,
     type AgentSessionCapabilities,
 } from '@/plugins/projection/registry/agentContributionDefinition';
-import { resolveAgentContributionQualifiedId } from '@/plugins/projection/registry/agentRoutingIdentity';
 import type {
     BackendExecutionSurfaces,
     EngineResolutionAgent,
@@ -162,7 +159,6 @@ import {
 } from '@/plugins/runtime/runtimeCore/plugin/session';
 import type {
     PluginRuntimeHookOperations,
-    PluginRuntimePromptDeliveryOutcome,
 } from '@/plugins/runtime/runtimeCore/plugin/sessionRuntimeHooks';
 import type { PluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import type { HostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
@@ -182,15 +178,6 @@ import {
     registerRunnerManagedServicesCustodyRpcHandler,
     type RunnerManagedServicesCustodyPortV1,
 } from '@/agent/runtime/session/process/runnerManagedServicesCustody';
-import type {
-    RuntimeTurnCompletionOptions,
-    RuntimeTurnConfigUpdate,
-    RuntimeConfigUpdateOutcomeV1,
-    RuntimeRollbackBoundaryObservation,
-    RuntimeTurnOperations,
-    RuntimeTurnPromptMeta,
-} from '@/agent/runtime/turns/runtimeTurnOperations';
-import { createRuntimeTurnFailureAlreadySurfacedError } from '@/agent/runtime/turns/runtimeTurnOperations';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { fetchAccountProfile } from '@/api/accountProfile';
@@ -210,7 +197,7 @@ import {
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveNativeAgentSessionStateSharingPolicy } from './stateSharingPolicy';
 import { createNativeAgentSessionOpenPhaseRecorder } from './nativeAgentSessionOpenPhases';
-import { resolveAgentSessionRollbackControl } from './agentSessionRollbackControl';
+import { resolveAgentSessionRollbackControl } from '@happier-dev/agent-session-host/agentSessionRollbackControl';
 import {
     bindNativeAgentSessionServices,
     createNativeAgentCurrentSessionUiServices,
@@ -218,11 +205,8 @@ import {
     type NativeAgentSessionInteractionParams,
 } from './nativeAgentSessionInteractions';
 import type { ExternalSessionHostOperationPort } from '@/session/external/hostOperationOwner';
-import type { RuntimeExactProviderInputOutcome } from '@/agent/runtime/session/input/providerInputOutcome';
 import { SessionStartupInputRefusalError } from '@/agent/runtime/session/input/sessionStartupInputRefusal';
-import { createAgentSessionTurnInvariant } from '@/agent/runtime/session/turn/agentSessionTurnInvariant';
 import {
-    normalizeAvailableCommands,
     publishSlashCommandsToMetadata,
 } from '@/agent/acp/commands/publishSlashCommands';
 import { publishSessionControlsMetadataBestEffort } from '@/agent/runtime/controls/publishSessionControlsMetadataBestEffort';
@@ -242,10 +226,8 @@ import { createNativeAgentSessionWorkStateService } from './nativeAgentSessionWo
 import { recoverNativeSessionRollbackRanges } from './nativeAgentSessionRollbackRanges';
 import { createPluginInvocationPresentation } from '@/plugins/runtime/invocation/services/interactions';
 import { createPluginSessionMediaHostAdapter } from './nativeAgentSessionMedia';
-import type { McpServerConfig } from '@/agent/core/AgentTypes';
 import type { SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import { SessionTurnProviderCheckpointV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
-import type { SessionRollbackRpcParams, SessionRollbackRpcResult } from '@happier-dev/protocol';
 import { PluginTerminalHostError } from '@/plugins/runtime/context/terminalHost';
 import { registerCurrentSessionUiBinding } from '@/session/presentation/currentSessionUiBindings';
 import { readStoredCredentials } from '@/persistence';
@@ -265,7 +247,7 @@ import {
     type NativeAgentSessionPublications,
 } from './nativeAgentSessionPublications';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
-import { nativePendingVerifiedPresentOwner, type Metadata } from '@/api/types';
+import type { Metadata } from '@/api/types';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import {
     assertProviderBindingHandoffMatchesSelection,
@@ -280,13 +262,12 @@ import { beginSessionLaunchSecretRedaction } from '@/plugins/runtime/providerBin
 import type { NativeAgentSessionHostServiceOwners } from './nativeAgentSessionHostServiceOwners';
 import { createAgentInputFilesService } from '@/session/attachments/createAgentInputFilesService';
 import { createTerminalRuntimeHostOrchestration } from '@/agent/runtime/session/terminal/orchestration';
-import { createAgentRuntimeSwitchState } from '@/agent/runtime/mode/switching/createSwitchState';
 import { createTerminalRuntimeProjectionHostService } from '@/agent/runtime/session/terminal/projection';
 import { createHostTerminalTranscriptFollowService } from '@/agent/runtime/session/terminal/transcriptFollow';
 import {
     projectRuntimeTranscriptEvent,
 } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
-import { createCloudTranscriptObservation } from '@/agent/runtime/session/transcripts/cloudTranscriptObservation';
+import { createCloudTranscriptObservation, prepareCloudTranscriptProjection } from '@/agent/runtime/session/transcripts/cloudTranscriptObservation';
 import { consumeRuntimeTranscriptSourceFact } from '@/agent/runtime/session/transcripts/consumeRuntimeTranscriptSourceFact';
 import { publishRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import { createExternalSessionTerminalFollowProjector } from '@/session/external/terminalFollowProjection';
@@ -1369,79 +1350,7 @@ function buildNativeAgentSessionOpenInputs(
 
 /** Runtime configuration uses the admitted Provider descriptor; native selection
  * names remain the user's durable intent and may use an Agent-specific prefix. */
-export function projectNativeAgentProviderBindingConfiguration(
-    configuration: AgentSessionConfigurationSnapshot,
-    providerBinding: AgentSessionOpenRequest['providerBinding'],
-): AgentSessionConfigurationSnapshot {
-    return providerBinding
-        ? { ...configuration, model: { ...configuration.model, value: providerBinding.model.id } }
-        : configuration;
-}
-
-export function applyNativeAgentConfigurationUpdate(
-    current: AgentSessionConfigurationSnapshot,
-    update: RuntimeTurnConfigUpdate,
-    getWorkspaceWrites?: () => 'allow' | 'deny' | undefined,
-    currentProviderBinding?: AgentSessionOpenRequest['providerBinding'],
-): Readonly<{
-    snapshot: AgentSessionConfigurationSnapshot;
-    request: AgentSessionConfigurationUpdate;
-}> {
-    const updatedAtMs = Date.now();
-    const configOption = update.configOption;
-    const configOptionId = configOption && typeof configOption.id === 'string'
-        ? configOption.id.trim()
-        : '';
-    const configOptionValue = configOption?.value;
-    const hasConfigOptionValue = configOptionId.length > 0 && (
-        configOptionValue === null
-        || typeof configOptionValue === 'string'
-        || typeof configOptionValue === 'number'
-        || typeof configOptionValue === 'boolean'
-    );
-    const workspaceWrites = update.workspaceWrites ?? (getWorkspaceWrites ? getWorkspaceWrites() : current.workspaceWrites);
-    const snapshot = projectNativeAgentProviderBindingConfiguration(AgentSessionConfigurationSnapshotV1Schema.parse({
-        ...(current.allowedTools === undefined ? {} : { allowedTools: current.allowedTools }),
-        ...(current.unlistedTools === undefined ? {} : { unlistedTools: current.unlistedTools }),
-        ...(current.nativeSandbox === undefined ? {} : { nativeSandbox: current.nativeSandbox }),
-        ...(workspaceWrites !== undefined ? { workspaceWrites } : {}),
-        mode: typeof update.modeId === 'string'
-            ? { value: update.modeId, updatedAtMs }
-            : current.mode,
-        model: typeof update.modelId === 'string'
-            ? { value: update.modelId, updatedAtMs, selectionSource: update.modelSelectionSource ?? 'inherited' }
-            : current.model,
-        permissionIntent: typeof update.permissionMode === 'string'
-            ? { value: parsePermissionIntentAlias(update.permissionMode), updatedAtMs }
-            : current.permissionIntent,
-        options: hasConfigOptionValue
-            ? {
-                ...current.options,
-                [configOptionId]: { value: configOptionValue, updatedAtMs },
-            }
-            : current.options,
-    }), update.providerBinding ?? currentProviderBinding);
-    return {
-        snapshot,
-        request: {
-            ...snapshot,
-            ...(update.providerBinding ? { providerBinding: update.providerBinding } : {}),
-            ...(update.mcpToolPolicy ? { mcpToolPolicy: update.mcpToolPolicy } : {}),
-        },
-    };
-}
-
-function isNativeAgentSessionModeUnavailable(
-    configuration: AgentSessionConfigurationSnapshot | undefined,
-    publications: NativeAgentSessionPublications | undefined,
-): boolean {
-    const modeId = configuration?.mode.value;
-    if (!modeId || !publications) return false;
-    const snapshot = publications.modesSource.read();
-    return isSessionModeSelectionUnavailable(modeId, {
-        availableModes: snapshot.modes, currentModeId: snapshot.currentModeId,
-    });
-}
+export { applyNativeAgentConfigurationUpdate, projectNativeAgentProviderBindingConfiguration } from '@happier-dev/agent-session-host/nativeSessionConfiguration';
 
 export function assertNativeAgentSessionModeAvailable(
     configuration: AgentSessionConfigurationSnapshot | undefined,
@@ -1453,35 +1362,6 @@ export function assertNativeAgentSessionModeAvailable(
             message: 'The selected native Agent mode is not available in this Session.',
         });
     }
-}
-
-function toHostConfigurationOutcome(
-    result: Awaited<ReturnType<NonNullable<AgentSessionRuntime['updateConfiguration']>>>,
-): RuntimeConfigUpdateOutcomeV1 {
-    if ('diagnostic' in result && result.diagnostic.details
-        && isJsonObject(result.diagnostic.details)
-        && result.diagnostic.details.status === 'requires_restart') {
-        return { status: 'requires_restart', diagnostic: result.diagnostic };
-    }
-    if ('diagnostic' in result && result.diagnostic.code === 'role_policy_restart_required') {
-        return { status: 'requires_restart', reason: result.diagnostic.code, diagnostic: result.diagnostic };
-    }
-    if ('diagnostic' in result && result.diagnostic.code === 'role_policy_unenforceable') {
-        return { status: 'failed', reason: result.diagnostic.code, diagnostic: result.diagnostic };
-    }
-    if (result.status === 'applied') {
-        return { status: 'applied', timing: 'current_window' };
-    }
-    if (result.status === 'deferred') {
-        return { status: 'applied', timing: 'before_next_prompt' };
-    }
-    return {
-        status: result.status === 'unsupported' ? 'unsupported' : 'failed',
-        ...('diagnostic' in result ? { diagnostic: result.diagnostic } : {}),
-        reason: diagnosticMessage('diagnostic' in result ? result.diagnostic : {
-            code: 'agent_session_configuration_failed',
-        }),
-    };
 }
 
 export type NativeAgentSessionUsagePublisher = Readonly<{
@@ -1658,230 +1538,23 @@ export function createNativeAgentUsageAccountingWitnessResolver(input: {
 
 type NativeTranscriptSource = NonNullable<ReturnType<NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']>>>;
 
-type NativeAgentSessionDirectFacets = Readonly<{
+type NativeAgentSessionDirectFacets = Omit<PortableSessionDirectFacets, 'createCloudTranscriptProjection'> & Readonly<{
     cloudTranscriptProjection?: Omit<Parameters<typeof createCloudTranscriptObservation>[0],
         'lifetime' | 'readCloudTranscript' | 'observeTerminalTurn'>;
     readExecutionRunRolePolicy?: SessionRuntimeControls['readExecutionRunRolePolicy'];
     scmCommandRunner?: ScmCommandRunner;
     scmCheckpointPhaseRunner?: RepositoryCheckpointPhaseRunner;
     managedProviderRunServices?: SessionRuntimeControls['managedProviderRunServices'];
-    readAppliedTeamCredentialModel?: () => import('@happier-dev/protocol').TeamCredentialProviderModelSelectionV1 | null | undefined;
-    openedWithoutConnectedServices?: () => boolean;
-    providerBinding?: AgentSessionOpenRequest['providerBinding'];
-    projectModelId?: (modelId: AgentSessionModelsSnapshot['currentModelId']) => AgentSessionModelsSnapshot['currentModelId'];
-    getWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
-    resolveMcpToolPolicy?: HostSessionRuntimeFactoryParams['resolveMcpToolPolicy'];
     prepareRunTeamCredentialProviderBinding?: SessionRuntimeControls['prepareRunTeamCredentialProviderBinding'];
-    goals?: AgentSessionGoalControl;
-    prepareNativeGoalOwner?: HostSessionRuntimeFactoryParams['prepareNativeGoalOwner'];
-    catalog?: AgentSessionCatalogControl;
-    usageLimitRecovery?: AgentSessionUsageLimitRecoveryControl;
-    context: AgentSessionRuntimeContext;
-    cwd: string;
-    connectedAccounts: NonNullable<AgentSessionOpenRequest['connectedAccounts']>;
-    launchEnvironment?: AgentSessionOpenRequest['launchEnvironment'];
-    capabilities: AgentSessionCapabilities;
-    rollback?: ReturnType<typeof resolveAgentSessionRollbackControl>;
-    cancellation: NativeAgentSessionCancellation;
-    configuration: NativeAgentSessionConfiguration;
-    compaction: NativeAgentSessionCompaction;
-    /** Host observer of every native session id the runtime reports. */
-    observeProviderSessionId?: (providerSessionId: string, nativeSessionLogPath: string | null) => void;
-    observeProviderSessionIdOnStartup?: boolean;
 }>;
 
-type NativeAgentSessionCancellation =
-    | Readonly<{ declared: false; explicitCancellationUnsupported?: true }>
-    | Readonly<{
-        declared: true;
-        cancel: NonNullable<AgentSessionRuntime['cancel']>;
-    }>;
-
-function resolveNativeAgentSessionCancellation(
-    agentId: string,
-    capabilities: AgentSessionCapabilities,
-    session: AgentSessionRuntime,
-): NativeAgentSessionCancellation {
-    if (session.explicitTurnCancellationSupported === false) return { declared: false, explicitCancellationUnsupported: true };
-    if (capabilities.cancel !== true) return { declared: false };
-    const cancel = session.cancel;
-    if (typeof cancel !== 'function') {
-        throw new PluginError({
-            code: 'agent_session_cancellation_contract_mismatch',
-            message: `Native Agent '${agentId}' declares sessions.cancel but its session runtime does not implement cancel`,
-        });
-    }
-    return {
-        declared: true,
-        cancel: (request, options) => cancel.call(session, request, options),
-    };
-}
-
-type NativeAgentSessionConfiguration =
-    | Readonly<{ declared: false }>
-    | Readonly<{
-        declared: true;
-        updateConfiguration: NonNullable<AgentSessionRuntime['updateConfiguration']>;
-    }>;
-
-function resolveNativeAgentSessionConfiguration(
-    agentId: string,
-    capabilities: AgentSessionCapabilities,
-    session: AgentSessionRuntime,
-): NativeAgentSessionConfiguration {
-    if (capabilities.configuration !== true) return { declared: false };
-    const updateConfiguration = session.updateConfiguration;
-    if (typeof updateConfiguration !== 'function') {
-        throw new PluginError({
-            code: 'agent_session_configuration_contract_mismatch',
-            message: `Native Agent '${agentId}' declares sessions.configuration but its session runtime does not implement updateConfiguration`,
-        });
-    }
-    return {
-        declared: true,
-        updateConfiguration: (request) => updateConfiguration.call(session, request),
-    };
-}
-
-type NativeAgentSessionCompaction = Readonly<{
-    capability: import('@happier-dev/protocol/plugins/agents').AgentSessionCompactionCapability | null;
-    compact?: NonNullable<AgentSessionRuntime['compact']>;
-}>;
-
-function resolveNativeAgentSessionCompaction(
-    agentId: string,
-    capabilities: AgentSessionCapabilities,
-    session: AgentSessionRuntime,
-): NativeAgentSessionCompaction {
-    const capability = readEffectiveAgentSessionCompactionCapability({
-        declaredCapability: capabilities.compaction,
-        publishedSessionCapabilities: session.runtimeCapabilities?.sessionCapabilities,
-    });
-    if (capability?.manual !== true && capability?.idle?.mode !== 'host') return { capability };
-    const compact = session.compact;
-    if (typeof compact !== 'function') {
-        throw new PluginError({
-            code: 'agent_session_manual_compaction_contract_mismatch',
-            message: `Native Agent '${agentId}' publishes ${capability.manual ? 'manual' : 'host idle'} compaction support but its session runtime does not implement compact`,
-        });
-    }
-    return { capability, compact: (request, options) => options === undefined
-        ? compact.call(session, request)
-        : compact.call(session, request, options) };
-}
-
-type NativeAgentSessionInteractionLifecycle = Readonly<{
-    onTurnTerminal(
-        event: Extract<
-            AgentSessionRuntimeEvent,
-            { kind: 'turn-complete' | 'turn-failed' | 'turn-cancelled' }
-        >,
-        admissionWitness:
-            NativeAgentNewTurnAdmissionWitness | null,
-    ): void | Promise<void>;
-    subscribeCommittedUserMessageSeq?(
-        listener: (observation: Readonly<{ localId: string; seq: number }>) => void,
-    ): () => void;
-    subscribePendingProviderInputRetirement?(listener: (localId: string) => void): () => void;
-    getCommittedUserMessageSeq?(localId: string): number | null;
-    getLastObservedMessageSeq?(): number;
+type NativeAgentSessionInteractionLifecycle = Omit<PortableSessionInteractionLifecycle,
+    'publishControlsMetadata' | 'publishAvailableCommands'> & Readonly<{
     updateMetadata?(updater: (metadata: Metadata) => Metadata): Promise<void> | void;
     canWriteOwnerMetadata?(): boolean;
     hasOwnerMetadataAuthority?(): boolean;
     publishOwnerRuntimeFacts?: PublishSessionOwnerRuntimeFacts;
-    /** Records the ranges a rollback removed, through the daemon when this runner can't write owner metadata. */
-    publishRollbackRanges?(ranges: readonly SessionRollbackRangeV1[]): ReturnType<typeof writeSessionOwnerRuntimeFacts>;
-    onRollbackBoundary?(input: RuntimeRollbackBoundaryObservation): void | Promise<void>;
-    onRollbackApplied?(input: Readonly<{
-        turnId: string;
-        restoredToTurnId: string;
-        observedAtMs: number;
-        agentTurnId?: string;
-        agentRollbackOrdinal?: number;
-    }>): void | Promise<void>;
 }>;
-
-type NativeAgentSessionDirectHostControls = Readonly<{
-    readExecutionRunRolePolicy?: SessionRuntimeControls['readExecutionRunRolePolicy'];
-    runScmCommand?: ScmCommandRunner;
-    runScmCheckpointPhase?: RepositoryCheckpointPhaseRunner;
-    managedProviderRunServices?: SessionRuntimeControls['managedProviderRunServices'];
-    readAppliedTeamCredentialModel?: () => import('@happier-dev/protocol').TeamCredentialProviderModelSelectionV1 | null | undefined;
-    openedWithoutConnectedServices?: () => boolean;
-    prepareRunTeamCredentialProviderBinding?: SessionRuntimeControls['prepareRunTeamCredentialProviderBinding'];
-    rollbackConversation?: (request: SessionRollbackRpcParams) => Promise<SessionRollbackRpcResult>;
-    refreshGoal?: () => Promise<unknown>;
-    setGoal?: (
-        objective: string | undefined,
-        options?: Readonly<{ status?: string; tokenBudget?: number | null }>,
-    ) => Promise<unknown>;
-    clearGoal?: () => Promise<unknown>;
-    listVendorPlugins?: () => Promise<unknown>;
-    listSkills?: () => Promise<unknown>;
-    checkUsageLimitRecoveryNow?: (request: Readonly<{
-        sessionId: string;
-        agentId?: string;
-        resumePromptMode?: 'standard' | 'off' | 'custom';
-    }>) => Promise<unknown>;
-    consumeUsageLimitResetCredit?: (request: Readonly<{
-        sessionId: string;
-        agentId?: string;
-        issueFingerprint?: string;
-        resumePromptMode?: 'standard' | 'off' | 'custom';
-    }>) => Promise<unknown>;
-}>;
-
-function createNativeAgentSessionControlContext(params: Readonly<{
-    context: AgentSessionRuntimeContext;
-    cwd: string;
-    activity: 'active' | 'inactive';
-    connectedAccounts: NonNullable<AgentSessionOpenRequest['connectedAccounts']>;
-    providerSessionId?: string;
-    launchEnvironment?: AgentSessionOpenRequest['launchEnvironment'];
-}>): AgentSessionControlContext {
-    return Object.freeze({
-        plugin: params.context.plugin,
-        contribution: params.context.contribution,
-        surface: params.context.surface,
-        invokedAtMs: params.context.invokedAtMs,
-        signal: params.context.signal,
-        services: params.context.services,
-        ui: params.context.ui,
-        agent: params.context.agent,
-        protocols: params.context.protocols,
-        session: Object.freeze({
-            id: params.context.session.id,
-            cwd: params.cwd,
-            activity: params.activity,
-            ...(params.launchEnvironment ? { launchEnvironment: params.launchEnvironment } : {}),
-            // Controls reach the Session's native store only as its own launch identity
-            // (a separated member UID); the daemon UID cannot read that home.
-            ...(params.context.session.services.nativeLaunch
-                ? { nativeLaunch: params.context.session.services.nativeLaunch } : {}),
-            ...(params.providerSessionId ? { providerSessionId: params.providerSessionId } : {}),
-            connectedAccounts: Object.freeze([...params.connectedAccounts]),
-        }),
-    });
-}
-
-function directControlFailureResult(
-    result: Readonly<{ status: string; diagnostic?: Readonly<{ code: string; message?: string; details?: unknown }>; goalControlFailure?: unknown }>,
-) {
-    const errorCode = result.diagnostic?.code ?? `agent_session_control_${result.status}`;
-    const failure = SessionGoalControlFailureV1Schema.safeParse(result.goalControlFailure);
-    const details = readSessionGoalControlDiagnosticDetails(result.diagnostic?.details);
-    return Object.freeze({
-        ok: false,
-        errorCode,
-        error: result.diagnostic?.message ?? errorCode,
-        ...(details ? { details } : {}),
-        ...(failure.success ? { goalControlFailure: failure.data } : {}),
-    });
-}
-
-function diagnosticMessage(diagnostic: Readonly<{ code: string; message?: string }>): string {
-    return diagnostic.message ?? diagnostic.code;
-}
 
 function buildNativeAgentSessionRuntimeIssue(
     event: Readonly<{
@@ -1896,120 +1569,12 @@ function buildNativeAgentSessionRuntimeIssue(
     });
 }
 
-type NativeAgentRuntimeDiagnostic = Extract<
-    AgentSessionRuntimeEvent,
-    { kind: 'turn-failed' }
->['diagnostic'];
-
-function projectPublicNativeAgentRuntimeDiagnostic(
-    diagnostic: NativeAgentRuntimeDiagnostic,
-): NativeAgentRuntimeDiagnostic {
-    const source = readPublicNativeAgentRuntimeDiagnosticSource(diagnostic.details);
-    const details = diagnostic.details && typeof diagnostic.details === 'object' && !Array.isArray(diagnostic.details)
-        ? diagnostic.details as Readonly<Record<string, unknown>> : null;
-    const failureCause = SessionRuntimeFailureCauseV1Schema.safeParse(details?.failureCause);
-    const classification = sanitizeConnectedServiceRuntimeFailureClassification(details?.runtimeAuthClassification);
-    const measuredQuota = SessionRuntimeUsageLimitDetailsV1Schema.safeParse(details?.usageLimit).data;
-    // Public lifecycle listeners need selected-account recovery facts, never private token evidence.
-    const publicClassification = classification
-        ? (({ failingAccessTokenFingerprint: _fingerprint, sourceProviderOrganizationId: _organization, rateLimits: _raw, ...safe }) => safe)(classification)
-        : null;
-    return {
-        code: diagnostic.code,
-        severity: diagnostic.severity,
-        ...(diagnostic.message !== undefined ? { message: diagnostic.message } : {}),
-        ...(diagnostic.remediation !== undefined ? { remediation: diagnostic.remediation } : {}),
-        ...(source || failureCause.success ? { details: {
-            v: 1,
-            ...(source ? { source } : {}),
-            ...(failureCause.success ? { failureCause: failureCause.data } : {}),
-            ...(source && publicClassification ? { runtimeAuthClassification: publicClassification } : {}),
-            // The Session turn owner gets the Agent's measurements. Account identity and
-            // recovery action continue to come from the sanitized auth classification.
-            ...(measuredQuota ? { usageLimit: {
-                v: measuredQuota.v,
-                resetAtMs: measuredQuota.resetAtMs,
-                retryAfterMs: measuredQuota.retryAfterMs,
-                quotaScope: measuredQuota.quotaScope,
-                recoverability: 'wait',
-                ...(measuredQuota.providerLimitId === undefined ? {} : { providerLimitId: measuredQuota.providerLimitId }),
-                ...(measuredQuota.limitCategory === undefined ? {} : { limitCategory: measuredQuota.limitCategory }),
-                ...(measuredQuota.utilization === undefined ? {} : { utilization: measuredQuota.utilization }),
-                ...(measuredQuota.effectiveMeterId === undefined ? {} : { effectiveMeterId: measuredQuota.effectiveMeterId }),
-                ...(measuredQuota.effectiveRemainingPct === undefined ? {} : { effectiveRemainingPct: measuredQuota.effectiveRemainingPct }),
-                ...(measuredQuota.allWindows === undefined ? {} : { allWindows: measuredQuota.allWindows }),
-            } } : {}),
-        } } : {}),
-    };
-}
-
-function readPublicNativeAgentRuntimeDiagnosticSource(
-    details: NativeAgentRuntimeDiagnostic['details'],
-) {
-    if (!details || typeof details !== 'object' || Array.isArray(details)) return null;
-    const candidate = details as Readonly<Record<string, unknown>>;
-    if (candidate.v !== 1) return null;
-    const source = SessionRuntimeIssueSourceV1Schema.safeParse(candidate.source);
-    return source.success ? source.data : null;
-}
-
-function projectPublicNativeAgentRuntimeEvent(
-    event: AgentSessionRuntimeEvent,
-): AgentSessionRuntimeEvent {
-    switch (event.kind) {
-        case 'input-rejected':
-            return {
-                ...event,
-                diagnostic: projectPublicNativeAgentRuntimeDiagnostic(event.diagnostic),
-            };
-        case 'input-custody-unknown':
-        case 'input-delivery-failed':
-            return {
-                ...event,
-                issue: projectPublicNativeAgentRuntimeDiagnostic(event.issue),
-            };
-        case 'turn-failed':
-            return {
-                ...event,
-                diagnostic: projectPublicNativeAgentRuntimeDiagnostic(event.diagnostic),
-            };
-        case 'turn-cancelled':
-        case 'runtime-ended':
-            return event.diagnostic
-                ? {
-                    ...event,
-                    diagnostic: projectPublicNativeAgentRuntimeDiagnostic(event.diagnostic),
-                }
-                : event;
-        case 'context-compaction':
-            if (event.phase === 'failed' || event.phase === 'outcomeUnknown') {
-                return {
-                    ...event,
-                    diagnostic: projectPublicNativeAgentRuntimeDiagnostic(event.diagnostic),
-                };
-            }
-            if (event.phase === 'cancelled' && event.diagnostic) {
-                return {
-                    ...event,
-                    diagnostic: projectPublicNativeAgentRuntimeDiagnostic(event.diagnostic),
-                };
-            }
-            return event;
-        default:
-            return event;
-    }
-}
-
-const NATIVE_AGENT_RUNTIME_ENDED_CODE = 'native_agent_runtime_ended';
-
-function createNativeAgentRuntimeEndedError(issue: SessionRuntimeIssueV1 | null): Error {
-    const preview = issue?.sanitizedPreview?.trim();
-    return Object.assign(new Error(issue
-        ? `Native Agent runtime ended (${issue.code})${preview ? `: ${preview}` : ''}`
-        : 'Native Agent runtime is ended, disposing, or disposed'), {
-        code: issue?.code ?? NATIVE_AGENT_RUNTIME_ENDED_CODE,
-        ...(issue?.failureCause ? { failureCause: issue.failureCause } : {}),
-    });
+function projectPublicNativeAgentRuntimeAuthClassification(value: unknown) {
+    const classification = sanitizeConnectedServiceRuntimeFailureClassification(value);
+    if (!classification) return null;
+    // Keep only the selected account's public recovery facts.
+    const { failingAccessTokenFingerprint: _fingerprint, sourceProviderOrganizationId: _organization, rateLimits: _raw, ...safe } = classification;
+    return safe;
 }
 
 export function readConfiguredExternalSessionProviderOps(
@@ -2075,189 +1640,7 @@ function hasConnectedServiceProfileSourceInstances(agent: EngineResolutionAgent)
 
 export { toNativeAgentUsageObservation } from '@/usage/nativeAgentUsageObservation';
 
-type NativeInputCorrelation = Readonly<{
-    discussionAddressing?: DiscussionAddressingV1;
-    actionRequestAttributionV1?: ActionRequestAttributionV1;
-    inputId: string;
-    turnId: string;
-    deliveryKind: 'newTurn' | 'steer';
-    userMessageSeq: number | null;
-    userMessageSeqs?: readonly number[];
-    causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
-    authorityInputId?: string;
-    admissionAbortController?: AbortController;
-    agentStartCaller?: AgentStartSessionCallerV1;
-    requestAttribution?: UsageRequestAttribution;
-}>;
-
-export type NativeAgentNewTurnAdmissionWitness =
-    import('@/plugins/runtime/invocation/services/types').AgentInvocationTurnAdmissionWitness;
-
-type NativeTurnAuthority = Readonly<{
-    admitted: NativeAgentNewTurnAdmissionWitness;
-    source?: NativeInputCorrelation;
-    admittedAuthorityInputId?: string;
-}>;
-
-function resolveNativeSteerAuthority(
-    admitted: NativeAgentNewTurnAdmissionWitness | null,
-    steer: NativeInputCorrelation,
-    admittedAuthorityInputId?: string,
-): Readonly<{ permissionAuthority: SessionInputCausalPermissionAuthorityV1 | undefined; inputId: string }> | null {
-    if (steer.actionRequestAttributionV1) {
-        const previous = admitted?.actionRequestAttributionV1?.requester;
-        const requested = steer.actionRequestAttributionV1.requester;
-        if (previous?.serverId !== requested?.serverId || previous?.accountId !== requested?.accountId) return null;
-        if (!admitted) return null;
-    }
-    const turnAuthority = admitted?.causalPermissionAuthority;
-    const requested = steer.causalPermissionAuthority;
-    const inheritedInputId = admittedAuthorityInputId ?? admitted?.inputId ?? steer.inputId;
-    if (!requested) return { permissionAuthority: turnAuthority, inputId: inheritedInputId };
-    const mode = resolveEffectivePermissionMode({
-        currentMode: requested.admittedPermissionCeiling,
-        admittedPermissionCeiling: turnAuthority?.admittedPermissionCeiling,
-    });
-    if (!mode.ok || mode.effectiveMode !== requested.admittedPermissionCeiling) return null;
-
-    const turnSource = turnAuthority?.sourceAuthority;
-    const steerSource = requested.sourceAuthority;
-    if (steerSource && (
-        turnSource
-            ? steerSource.mediatorPluginId !== turnSource.mediatorPluginId
-                || steerSource.sourceRef !== turnSource.sourceRef
-                || steerSource.sourceRevisionOrEpoch !== turnSource.sourceRevisionOrEpoch
-                || (steerSource.remoteApprovalMaxScope !== 'off'
-                    && steerSource.remoteApprovalMaxScope !== turnSource.remoteApprovalMaxScope
-                    && turnSource.remoteApprovalMaxScope !== 'session')
-            : steerSource.remoteApprovalMaxScope !== 'off'
-    )) return null;
-    const sourceAuthority = steerSource ?? turnSource;
-    if (!sourceAuthority || steerSource) return { permissionAuthority: requested, inputId: steer.inputId };
-    return { inputId: inheritedInputId, permissionAuthority: materializeSessionInputCausalPermissionAuthorityV1({
-        ...requested,
-        sourceAuthority: { ...sourceAuthority, admittedPermissionCeiling: requested.admittedPermissionCeiling },
-    }) };
-}
-
-export type NativeAgentNewTurnAdmissionOptions = Readonly<{
-    signal: AbortSignal;
-}>;
-
-function copyCausalPermissionAuthorityForNativeRuntime(
-    authority: SessionInputCausalPermissionAuthorityV1,
-): SessionInputCausalPermissionAuthorityV1 {
-    return {
-        kind: 'admittedSessionInputV1',
-        admittedPermissionCeiling: authority.admittedPermissionCeiling,
-        ...(authority.sourceAuthority
-            ? { sourceAuthority: { ...authority.sourceAuthority } }
-            : {}),
-    };
-}
-
-function createNativeAgentTurnAdmissionWitness(
-    correlation: NativeInputCorrelation,
-): NativeAgentNewTurnAdmissionWitness {
-    const causalPermissionAuthority = correlation.causalPermissionAuthority
-        ? materializeSessionInputCausalPermissionAuthorityV1(
-            correlation.causalPermissionAuthority,
-        )
-        : null;
-    if (correlation.causalPermissionAuthority && !causalPermissionAuthority) {
-        throw new Error(
-            'Native Agent runtime delivery requires a valid causal permission authority',
-        );
-    }
-    return Object.freeze({
-        inputId: correlation.inputId,
-        ...(correlation.discussionAddressing ? { discussionAddressing: Object.freeze({ ...correlation.discussionAddressing }) } : {}),
-        ...(correlation.actionRequestAttributionV1 ? {
-            actionRequestAttributionV1: materializeActionRequestAttributionV1(correlation.actionRequestAttributionV1),
-        } : {}),
-        turnId: correlation.turnId,
-        userMessageSeq: correlation.userMessageSeq,
-        userMessageSeqs: Object.freeze([
-            ...(correlation.userMessageSeqs ?? []),
-        ]),
-        ...(causalPermissionAuthority
-            ? { causalPermissionAuthority }
-            : {}),
-        ...(correlation.agentStartCaller ? {
-            agentStartCaller: Object.freeze({ ...correlation.agentStartCaller }),
-        } : {}),
-    });
-}
-
-function resolveNativeInputCorrelation(
-    meta: RuntimeTurnPromptMeta | undefined,
-    deliveryKind: NativeInputCorrelation['deliveryKind'],
-    fallbackTurnId: string,
-    expectedSessionId: string,
-): NativeInputCorrelation | null {
-    const inputId = resolveSingleNativeInputId(meta);
-    if (!inputId) return null;
-    const hasCausalPermissionAuthority = meta !== undefined
-        && Object.hasOwn(meta, 'causalPermissionAuthority');
-    const causalPermissionAuthority = hasCausalPermissionAuthority
-        ? materializeSessionInputCausalPermissionAuthorityV1(
-            meta?.causalPermissionAuthority,
-        )
-        : null;
-    if (hasCausalPermissionAuthority && causalPermissionAuthority === null) {
-        throw new Error(
-            'Native Agent runtime delivery requires a valid causal permission authority',
-        );
-    }
-    const agentStartCaller = meta?.agentStartCaller === undefined
-        ? undefined : AgentStartSessionCallerV1Schema.parse(meta.agentStartCaller);
-    const discussionAddressing = meta?.discussionAddressing === undefined ? undefined : DiscussionAddressingV1Schema.parse(meta.discussionAddressing);
-    if (discussionAddressing && discussionAddressing.participantSessionId !== expectedSessionId) {
-        throw new Error('Discussion question input must belong to this receiver Session');
-    }
-    const actionRequestAttributionV1 = meta?.actionRequestAttributionV1
-        ? materializeActionRequestAttributionV1(meta.actionRequestAttributionV1) : undefined;
-    if (agentStartCaller && agentStartCaller.sessionId !== expectedSessionId) {
-        throw new Error('Native Agent runtime caller facts must belong to this Session');
-    }
-    return Object.freeze({
-        inputId,
-        ...(discussionAddressing ? { discussionAddressing: Object.freeze({ ...discussionAddressing }) } : {}),
-        ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
-        turnId: meta?.turnId || fallbackTurnId,
-        deliveryKind,
-        userMessageSeq: meta?.userMessageSeq ?? null,
-        ...(meta?.userMessageSeqs ? { userMessageSeqs: [...meta.userMessageSeqs] } : {}),
-        ...(causalPermissionAuthority
-            ? { causalPermissionAuthority }
-            : {}),
-        ...(agentStartCaller ? { agentStartCaller: Object.freeze(agentStartCaller) } : {}),
-    });
-}
-
-function resolveSingleNativeInputId(
-    meta: RuntimeTurnPromptMeta | undefined,
-): string | null {
-    const suppliedIds = [
-        ...(meta?.localId ? [meta.localId] : []),
-        ...(meta?.localIds ?? []),
-    ];
-    if (suppliedIds.some((value) => readNonBlankOpaqueIdentifier(value) === null)) return null;
-    const inputIds = [...new Set(suppliedIds)];
-    if (inputIds.length !== 1) return null;
-    const inputId = inputIds[0];
-    if (!inputId) return null;
-    return inputId;
-}
-
-function parseNativeStructuredInput(
-    meta: RuntimeTurnPromptMeta | undefined,
-) {
-    const structuredInput = meta?.structuredInput;
-    return structuredInput === undefined
-        ? undefined
-        : AgentRuntimeJsonValueV1Schema.parse(structuredInput);
-}
+export type { NativeAgentNewTurnAdmissionOptions, NativeAgentNewTurnAdmissionWitness } from '@happier-dev/agent-session-host/nativeSessionInput';
 
 function createAgentSessionContinuationUnreachableError(
     diagnostic: Extract<AgentSessionRuntimeEvent, { kind: 'input-rejected' }>['diagnostic'],
@@ -2266,21 +1649,6 @@ function createAgentSessionContinuationUnreachableError(
     error.name = AGENT_SESSION_CONTINUATION_UNREACHABLE_ERROR_NAME;
     return error;
 }
-
-type NativeAgentToolExecutionLifecycleObserver = Readonly<{
-    capability: NonNullable<AgentRuntime['toolExecution']>['capability'];
-    observeAfter(request: Readonly<{
-        turnId: string;
-        callId: string;
-        name: string;
-        input: Extract<AgentSessionRuntimeEvent, { kind: 'tool-call' }>['input'];
-        outcome: Readonly<
-            | { status: 'succeeded'; result: Extract<AgentSessionRuntimeEvent, { kind: 'tool-result' }>['output'] }
-            | { status: 'failed'; code: string }
-        >;
-        timestampMs: number;
-    }>): void | Promise<void>;
-}>;
 
 /**
  * Reuses the canonical native Session turn/custody/event controller for a
@@ -2308,59 +1676,21 @@ export async function resolveNativeAgentSessionNativeHomeService(params: Readonl
     });
 }
 
-export function composeNativeAgentSessionRuntimeContext(params: Readonly<{
-    identity: Readonly<{
-        pluginId: string;
-        pluginVersion: string;
-        agentId: string;
-    }>;
-    contributionId: string;
-    invokedAtMs: number;
-    sessionId: string;
-    signal: AbortSignal;
-    services: PluginServices;
-    refreshRuntimeAuthViaDaemon?: RuntimeAuthRefreshViaDaemon;
-    sessionServices: AgentSessionHostServices;
-    ui: AgentSessionRuntimeContext['ui'];
-    protocols: AgentSessionRuntimeContext['protocols'];
-    workState: AgentSessionRuntimeContext['workState'];
-}>): AgentSessionRuntimeContext {
-    // The native scope refreshes its own exact materialization without exposing
-    // unrelated Session operations or borrowing the parent's account selection.
-    const sessionServices = params.refreshRuntimeAuthViaDaemon
-        ? Object.freeze({
-            ...params.sessionServices,
-            auth: Object.freeze({ services: createDaemonRuntimeAuthRefreshService({
-                refreshViaDaemon: params.refreshRuntimeAuthViaDaemon,
-                signal: params.signal,
-            }) }),
-        })
-        : params.sessionServices;
-    return Object.freeze({
-        plugin: Object.freeze({
-            id: params.identity.pluginId,
-            version: params.identity.pluginVersion,
-        }),
-        contribution: Object.freeze({
-            id: params.contributionId,
-            qualifiedId: resolveAgentContributionQualifiedId({
-                pluginId: params.identity.pluginId,
-                localId: params.contributionId,
-            }),
-        }),
-        surface: 'agent' as const,
-        invokedAtMs: params.invokedAtMs,
-        session: Object.freeze({
-            id: params.sessionId,
-            services: sessionServices,
-        }),
-        signal: params.signal,
-        services: params.services,
-        ui: params.ui,
-        agent: Object.freeze({ id: params.identity.agentId }),
-        protocols: params.protocols,
-        workState: params.workState,
+export function composeNativeAgentSessionRuntimeContext(
+    params: Parameters<typeof composePortableNativeAgentSessionRuntimeContext>[0]
+        & Readonly<{ refreshRuntimeAuthViaDaemon?: RuntimeAuthRefreshViaDaemon }>,
+): AgentSessionRuntimeContext {
+    const { refreshRuntimeAuthViaDaemon, ...context } = params;
+    if (!refreshRuntimeAuthViaDaemon) return composePortableNativeAgentSessionRuntimeContext(context);
+    // CLI refreshes the exact daemon materialization owned by this Session.
+    const sessionServices = Object.freeze({
+        ...context.sessionServices,
+        auth: Object.freeze({ services: createDaemonRuntimeAuthRefreshService({
+            refreshViaDaemon: refreshRuntimeAuthViaDaemon,
+            signal: context.signal,
+        }) }),
     });
+    return composePortableNativeAgentSessionRuntimeContext({ ...context, sessionServices });
 }
 
 export function createNativeAgentSessionInteractionOperations(params: Readonly<{
@@ -2445,2226 +1775,87 @@ export function createNativeAgentSessionOperations(
     toolExecutionLifecycle?: NativeAgentToolExecutionLifecycleObserver,
     runtimeIncarnationId = randomUUID(),
 ): PluginRuntimeHookOperations {
-    if (!directFacets) {
-        throw new PluginError({
-            code: 'agent_session_capabilities_missing',
-            message: 'Native Agent session operations require declared session capabilities',
-        });
-    }
     const canWriteOwnerMetadata = interactionLifecycle?.canWriteOwnerMetadata ?? (() => true);
     const hasOwnerMetadataAuthority = interactionLifecycle?.hasOwnerMetadataAuthority ?? (() => true);
-    let disposeStarted = false;
-    let disposePromise: Promise<void> | null = null;
-    let disposeRuntimeScopePromise: Promise<void> | null = null;
-    const observeUsage = usagePublisher && createNativeAgentSessionUsageObserver(usagePublisher, () => !disposeStarted, runtimeIncarnationId);
-    const invariant = createAgentSessionTurnInvariant<Readonly<{
-        witness: NativeAgentNewTurnAdmissionWitness; authorityInputId: string;
-    }>>({
-        sessionId: expectedSessionId,
-        // A respawned runner's adopted Agent finishes the previous runner's turn.
-        takeAdoptedTurnId: createSessionHolderAdoptedTurnReader(),
-        ...(expectedProviderSessionId ? { expectedProviderSessionId } : {}),
-        ...(session.runtimeCapabilities?.providerContinuations?.supported === true ? {
-            providerContinuations: {
-                captureToolContext: (turnId: string) => {
-                    const witness = readActiveTurnAdmissionWitness();
-                    const authorityInput = readCurrentTurnAuthorityInput();
-                    return witness?.turnId === turnId && authorityInput
-                        ? { witness, authorityInputId: authorityInput.inputId } : null;
-                },
-            },
-        } : {}),
-    });
-    const declaredSteer = directFacets.capabilities.delivery.includes('steer');
-    const rollbackControl = directFacets.rollback ?? resolveAgentSessionRollbackControl(
-        session.conversationRollback, directFacets.capabilities.conversationRollback,
-    );
-    const runtimeSteerSupport = declaredSteer ? session.inFlightSteerSupported : undefined;
-    const readRuntimeSteerSupport = () => runtimeSteerSupport === true && !activeControlUnavailable();
-    const isRuntimeSteerAvailable = () => readRuntimeSteerSupport() && invariant.read().activeTurnId !== null;
-    const publishRuntimeSteerStatus = (observedAt: number | 'open') => {
-        if (runtimeSteerSupport === undefined) return;
-        publications?.publishRuntimeSteerStatus(readRuntimeSteerSupport(), isRuntimeSteerAvailable(), observedAt);
-    };
-    let lastProviderSessionEvent: Extract<AgentSessionRuntimeEvent, { kind: 'provider-session-id' }> | null = null;
-    let deliveryOutcomeHandler: ((outcome: PluginRuntimePromptDeliveryOutcome) => void) | null = null;
-    let providerNativeCommandNames = new Set<string>();
-    const inputCorrelations = new Map<string, NativeInputCorrelation>();
-    const acceptedInputIds = new Set<string>();
-    const rejectedInputIds = new Set<string>();
-    const uncertainInputIds = new Set<string>();
-    const pendingToolExecutions = new Map<string, Readonly<{
-        turnId: string;
-        callId: string;
-        name: string;
-        input: Extract<AgentSessionRuntimeEvent, { kind: 'tool-call' }>['input'];
-    }>>();
-    const toolExecutionKey = (turnId: string, callId: string): string =>
-        `${turnId.length}:${turnId}${callId}`;
-    let activeTurnAuthority: NativeTurnAuthority | null = null;
-    let nativeRealtimeInput: Readonly<{
-        admission: NonNullable<NativeAgentNewTurnAdmissionWitness['nativeRealtimeAdmission']>;
-        agentStartCaller: AgentStartSessionCallerV1;
-        signal: AbortSignal;
-        dispose(): void;
-    }> | null = null;
-    // Diagnostic timing only; custody and event admission remain with the invariant.
-    let firstAssistantTextTiming: Readonly<{ turnId: string; localId: string; startedAt: number }> | null = null;
-    let nativeTurnOrdinal = 0;
-    let runtimeEndedIssue: SessionRuntimeIssueV1 | null = null;
-    let configuration = initialConfiguration;
-    let providerBinding = directFacets.providerBinding;
-    const projectModelSnapshot = (snapshot: AgentSessionModelsSnapshot): AgentSessionModelsSnapshot => {
-        const projected = directFacets.projectModelId
-            ? { ...snapshot, currentModelId: directFacets.projectModelId(snapshot.currentModelId) }
-            : snapshot;
-        const model = providerBinding?.model;
-        const currentModelId = projected.currentModelId;
-        const contextWindowTokens = model?.contextWindowTokens;
-        if (providerBinding?.source?.kind !== 'team_resource' || !model
-            || snapshot.currentModelId !== model.id || !currentModelId || contextWindowTokens === undefined) {
-            return projected;
-        }
-
-        // Team bindings open inside this runtime, outside the host's Provider handoff.
-        // Carry the admitted window as a current-model fact even when native discovery is withheld.
-        const models = projected.models?.slice() ?? [];
-        const index = models.findIndex(candidate => candidate.id === currentModelId);
-        if (index === -1) {
-            models.push({ id: currentModelId, name: model.name, contextWindowTokens });
-        } else {
-            models[index] = { ...models[index]!, contextWindowTokens };
-        }
-        return { ...projected, models, ...(projected.models === null ? { observedAt: 0 } : {}) };
-    };
-    const rollbackTurns: Array<Readonly<{
-        turnId: string;
-        requestAttribution?: UsageRequestAttribution;
-        localId?: string;
-        userMessageSeq: number | null;
-        providerCheckpoint?: Extract<
-            AgentSessionRuntimeEvent,
-            { kind: 'turn-rollback-boundary' }
-        >['providerCheckpoint'];
-        rollbackBoundaryEvent?: Extract<
-            AgentSessionRuntimeEvent,
-            { kind: 'turn-rollback-boundary' }
-        >;
-        didPublishRollbackBoundary?: boolean;
-        didPublishTerminal?: boolean;
-        rollbackEligible?: boolean;
-    }>> = initialRollbackTurns.map((turn) => Object.freeze({ ...turn, requestAttribution: undefined }));
-    const pendingRollbackJoinByLocalId = new Map<string, Readonly<{ turnId: string }>>();
-    const readActiveTurnAuthority = (): NativeTurnAuthority | null => {
-        const turnId = invariant.read().activeTurnId ?? readPendingNewTurnId();
-        const record = activeTurnAuthority;
-        if (!record || record.admitted.turnId !== turnId
-            || rejectedInputIds.has(record.admitted.inputId)
-            || uncertainInputIds.has(record.admitted.inputId)
-            || record.admitted.signal?.aborted) return null;
-        return record;
-    };
-    const readCurrentTurnAuthorityInput = (): Readonly<{ turnId: string; inputId: string }> | null => {
-        const record = readActiveTurnAuthority();
-        return record ? {
-            turnId: record.admitted.turnId,
-            inputId: record.source?.authorityInputId ?? record.admittedAuthorityInputId ?? record.admitted.inputId,
-        } : null;
-    };
-    const readActiveTurnAdmissionWitness = (): NativeAgentNewTurnAdmissionWitness | null => {
-        const record = readActiveTurnAuthority();
-        if (!record) return null;
-        const { admitted, source } = record;
-        if (!source) return admitted;
-        const { discussionAddressing: _discussionAddressing, ...turn } = admitted;
-        return Object.freeze({
-            ...turn,
-            sourceInputId: source.inputId,
-            ...(source.discussionAddressing ? { discussionAddressing: source.discussionAddressing } : {}),
-            ...(source.actionRequestAttributionV1 ? { actionRequestAttributionV1: source.actionRequestAttributionV1 } : {}),
-            ...(source.causalPermissionAuthority ? { causalPermissionAuthority: source.causalPermissionAuthority } : {}),
-        });
-    };
-    bindActiveTurnAdmissionWitnessReader?.(readActiveTurnAdmissionWitness);
-    const prepareInputCorrelation = (inputId: string): void => {
-        // Definitive refusal ends this provider attempt. The durable Pending
-        // owner may retry the same user input; uncertain custody stays fenced.
-        if (rejectedInputIds.has(inputId) && !uncertainInputIds.has(inputId)) {
-            inputCorrelations.delete(inputId);
-            rejectedInputIds.delete(inputId);
-            pendingRollbackJoinByLocalId.delete(inputId);
-        }
-        if (inputCorrelations.has(inputId)) {
-            throw new Error('Native Agent runtime delivery cannot reuse an in-flight Queue localId');
-        }
-    };
-    const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
-    let pendingEventPublication: Promise<void> | null = null;
-    type NativeTurnTerminalEvent = Extract<
-        AgentSessionRuntimeEvent,
-        { kind: 'turn-complete' | 'turn-cancelled' | 'turn-failed' }
-    >;
-    type NativeTurnCompletion = {
-        readonly observedTurnIds: Set<string>;
-        settled: boolean;
-        error: Error | null;
-        readonly waiters: Set<{
-            resolve: () => void;
-            reject: (error: Error) => void;
-            cancelDeadline: (() => void) | null;
-        }>;
-    };
-    let turnCompletion: NativeTurnCompletion | null = null;
-    // New prompts and turn-neutral native controls share this dispatch boundary.
-    // A Goal queued during a turn must not race the next input out of Queue.
-    const inputDispatch = new AsyncLock();
-    const ensureTurnCompletion = (): NativeTurnCompletion => {
-        if (!turnCompletion || turnCompletion.settled) {
-            turnCompletion = {
-                observedTurnIds: new Set(),
-                settled: false,
-                error: null,
-                waiters: new Set(),
-            };
-        }
-        return turnCompletion;
-    };
-    const settleTurnCompletion = (event?: NativeTurnTerminalEvent, error?: Error): void => {
-        const completion = turnCompletion;
-        if (!completion || completion.settled) return;
-        if (event) {
-            const turnId = readNonBlankOpaqueIdentifier(event.turnId);
-            if (completion.observedTurnIds.size > 0 && (!turnId || !completion.observedTurnIds.has(turnId))) return;
-        }
-        completion.settled = true;
-        completion.error = error ?? (
-            event?.kind === 'turn-failed'
-                ? createRuntimeTurnFailureAlreadySurfacedError({
-                    message: `Native Agent session turn failed${
-                            event.diagnostic.message?.trim()
-                            ? `: ${event.diagnostic.message.trim()}`
-                            : ''
-                    }`,
-                    event,
-                })
-                : null
-        );
-        for (const waiter of Array.from(completion.waiters)) {
-            waiter.cancelDeadline?.();
-            if (completion.error) waiter.reject(completion.error);
-            else waiter.resolve();
-        }
-        completion.waiters.clear();
-    };
-    const observeTurnCompletion = (event: AgentSessionRuntimeEvent): void => {
-        const completion = turnCompletion;
-        if (!completion || completion.settled) return;
-        if (event.kind === 'runtime-ended') {
-            settleTurnCompletion(undefined, createNativeAgentRuntimeEndedError(runtimeEndedIssue));
-            return;
-        }
-        if (event.kind === 'turn-start') {
-            const turnId = readNonBlankOpaqueIdentifier(event.turnId);
-            if (turnId) completion.observedTurnIds.add(turnId);
-            return;
-        }
-        if (isNativeAgentTurnTerminal(event)) {
-            settleTurnCompletion(event);
-        }
-    };
-    const settleUnstartedTurn = (): void => {
-        if (!invariant.read().activeTurnId && !readPendingNewTurnId()) {
-            settleTurnCompletion();
-        }
-    };
-    let onRollbackBoundary = interactionLifecycle?.onRollbackBoundary;
-    let publishCanonicalEvent: ((event: AgentSessionRuntimeEvent) => void) | null = (event) => {
-        const publicEvent = projectPublicNativeAgentRuntimeEvent(event);
-        observeTurnCompletion(event);
-        for (const listener of listeners) {
-            try {
-                listener(publicEvent);
-            } catch {
-                logger.debug('[NativeAgentSession] failed to publish runtime event to subscriber (non-fatal)');
-            }
-        }
-        if (event.kind === 'turn-complete' || event.kind === 'turn-cancelled') {
-            const index = rollbackTurns.findIndex((turn) => turn.turnId === event.turnId);
-            if (index >= 0) {
-                const current = rollbackTurns[index]!;
-                rollbackTurns[index] = Object.freeze({ ...current, didPublishTerminal: true });
-                if (current.userMessageSeq !== null) publishCachedRollbackBoundary(index, current.userMessageSeq);
-            }
-        }
-    };
-    const publishCachedRollbackBoundary = (index: number, userMessageSeq: number): void => {
-        const current = rollbackTurns[index];
-        if (!current?.rollbackBoundaryEvent || current.didPublishRollbackBoundary === true
-            || !current.didPublishTerminal || !onRollbackBoundary) return;
-        rollbackTurns[index] = Object.freeze({
-            ...current,
-            userMessageSeq,
-            didPublishRollbackBoundary: true,
-        });
-        try {
-            void Promise.resolve(onRollbackBoundary({
-                event: current.rollbackBoundaryEvent,
-                startUserMessageSeq: userMessageSeq,
-            })).catch(() => {
-                logger.debug('[NativeAgentSession] failed to publish rollback boundary lifecycle (non-fatal)');
-            });
-        } catch {
-            logger.debug('[NativeAgentSession] failed to publish rollback boundary lifecycle (non-fatal)');
-        }
-    };
-    const observeCommittedUserMessageSeq = (
-        observation: Readonly<{ localId: string; seq: number }>,
-    ): void => {
-        if (disposeStarted) return;
-        const localId = readNonBlankOpaqueIdentifier(observation.localId);
-        if (localId === null
-            || !Number.isSafeInteger(observation.seq)
-            || observation.seq < 0) {
-            return;
-        }
-        const pendingJoin = pendingRollbackJoinByLocalId.get(localId);
-        if (!pendingJoin) return;
-        pendingRollbackJoinByLocalId.delete(localId);
-
-        const correlation = inputCorrelations.get(localId);
-        if (
-            correlation
-            && correlation.turnId === pendingJoin.turnId
-            && correlation.userMessageSeq === null
-        ) {
-            inputCorrelations.set(localId, Object.freeze({
-                ...correlation,
-                userMessageSeq: observation.seq,
-                userMessageSeqs: Object.freeze([observation.seq]),
-            }));
-        }
-
-        const index = rollbackTurns.findIndex(
-            (turn) => turn.turnId === pendingJoin.turnId && turn.localId === localId,
-        );
-        if (index < 0) return;
-        const current = rollbackTurns[index]!;
-        if (current.userMessageSeq !== null) return;
-        rollbackTurns[index] = Object.freeze({
-            ...current,
-            userMessageSeq: observation.seq,
-        });
-        publishCachedRollbackBoundary(index, observation.seq);
-    };
-    let unsubscribeCommittedUserMessageSeq: (() => void) | null = null;
-    if (interactionLifecycle?.subscribeCommittedUserMessageSeq) {
-        unsubscribeCommittedUserMessageSeq = interactionLifecycle.subscribeCommittedUserMessageSeq(
-            observeCommittedUserMessageSeq,
-        );
-    }
-    let unsubscribePendingProviderInputRetirement = interactionLifecycle?.subscribePendingProviderInputRetirement?.(
-        (inputId) => {
-            if (disposeStarted) return;
-            const correlation = inputCorrelations.get(inputId);
-            if (!correlation || acceptedInputIds.has(inputId)) return;
-            if (correlation.deliveryKind === 'newTurn' && invariant.read().activeTurnId === correlation.turnId) return;
-            inputCorrelations.delete(inputId);
-            rejectedInputIds.delete(inputId);
-            uncertainInputIds.delete(inputId);
-            pendingRollbackJoinByLocalId.delete(inputId);
-            if (activeTurnAuthority?.admitted.inputId === inputId) activeTurnAuthority = null;
-            correlation.admissionAbortController?.abort(new Error('Native Agent input retired before admission'));
-            try {
-                publications?.readActiveInputBinding()?.onInputRetired?.(inputId);
-            } finally {
-                settleUnstartedTurn();
-            }
+    const { operations, activeControlUnavailable } = createPortableOperations({
+        host: {
+            takeAdoptedTurnId: createSessionHolderAdoptedTurnReader(),
+            logger,
+            classifyRuntimeIssue: buildNativeAgentSessionRuntimeIssue,
+            classifyNativeAgentSessionEffectBoundaryError,
+            isStaleTeamEndpointAdmissionRefusal,
+            projectPublicAuthClassification: projectPublicNativeAgentRuntimeAuthClassification,
+            bindManagedSessionHooks: createManagedSessionHookControl,
         },
-    ) ?? null;
-    const emitDeliveryOutcome = (outcome: RuntimeExactProviderInputOutcome): void => {
-        try {
-            const { localInputId, ...rest } = outcome;
-            deliveryOutcomeHandler?.({
-                ...rest,
-                localId: localInputId,
-            });
-        } catch {
-            // Queue settlement owns retry/recovery. A consumer callback cannot corrupt runtime observation.
-        }
-    };
-    const retireUndispatchedInput = (correlation: NativeInputCorrelation, reason: Error): void => {
-        rejectedInputIds.add(correlation.inputId);
-        emitDeliveryOutcome({ type: 'input-rejected-before-provider', localInputId: correlation.inputId,
-            userMessageSeq: correlation.userMessageSeq,
-            ...(correlation.userMessageSeqs ? { userMessageSeqs: correlation.userMessageSeqs } : {}),
-            reason: 'host_retired_before_dispatch',
-            diagnostic: { code: 'host_retired_before_dispatch', severity: 'warning' },
-            retryable: true, retireLocalCustodyAfterDurableBlock: true });
-        correlation.admissionAbortController?.abort(reason);
-    };
-    const observeInputEvidence = (
-        event: Extract<AgentSessionRuntimeEvent, {
-            kind: 'input-accepted' | 'input-rejected' | 'input-custody-unknown' | 'input-delivery-failed';
-        }>,
-    ): void => {
-        if (expectedSessionId && event.sessionId !== expectedSessionId) return;
-        if (event.inputIds.length !== 1) return;
-        const inputId = event.inputIds[0];
-        const correlation = inputId ? inputCorrelations.get(inputId) : undefined;
-        if (!correlation || !matchesNativeAgentInput(correlation, event)) return;
-        if (acceptedInputIds.has(correlation.inputId) && event.kind !== 'input-delivery-failed') return;
-        if (rejectedInputIds.has(correlation.inputId) && event.kind !== 'input-rejected') return;
-        if (event.kind === 'input-custody-unknown' || event.kind === 'input-delivery-failed') {
-            uncertainInputIds.add(correlation.inputId);
-            if (
-                activeTurnAuthority?.admitted.inputId
-                === correlation.inputId
-            ) {
-                activeTurnAuthority = null;
-            }
-        }
-        if (event.kind === 'input-rejected') {
-            const alreadyRejected = rejectedInputIds.has(correlation.inputId);
-            rejectedInputIds.add(correlation.inputId);
-            uncertainInputIds.delete(correlation.inputId);
-            pendingRollbackJoinByLocalId.delete(correlation.inputId);
-            if (
-                activeTurnAuthority?.admitted.inputId
-                === correlation.inputId
-            ) {
-                activeTurnAuthority = null;
-            }
-            if (!alreadyRejected && correlation.deliveryKind === 'newTurn') settleUnstartedTurn();
-        } else if (event.kind === 'input-accepted' && correlation.deliveryKind === 'steer') {
-            const authority = readActiveTurnAuthority();
-            if (authority?.admitted.turnId === correlation.turnId) {
-                activeTurnAuthority = { admitted: authority.admitted, source: correlation,
-                    ...(authority.admittedAuthorityInputId ? { admittedAuthorityInputId: authority.admittedAuthorityInputId } : {}),
-                };
-            }
-            inputCorrelations.delete(correlation.inputId);
-            acceptedInputIds.delete(correlation.inputId);
-            uncertainInputIds.delete(correlation.inputId);
-        } else if (event.kind === 'input-accepted') {
-            acceptedInputIds.add(correlation.inputId);
-            uncertainInputIds.delete(correlation.inputId);
-            if (correlation.userMessageSeq === null) {
-                pendingRollbackJoinByLocalId.set(correlation.inputId, Object.freeze({
-                    turnId: correlation.turnId,
-                }));
-                const alreadyCommittedSeq = interactionLifecycle?.getCommittedUserMessageSeq?.(
-                    correlation.inputId,
-                ) ?? null;
-                if (alreadyCommittedSeq !== null) {
-                    observeCommittedUserMessageSeq({
-                        localId: correlation.inputId,
-                        seq: alreadyCommittedSeq,
-                    });
-                }
-            }
-        } else {
-            pendingRollbackJoinByLocalId.delete(correlation.inputId);
-        }
-        const identity = {
-            localInputId: correlation.inputId,
-            userMessageSeq: correlation.userMessageSeq,
-            ...(correlation.userMessageSeqs ? { userMessageSeqs: correlation.userMessageSeqs } : {}),
-        };
-        if (event.kind === 'input-accepted') {
-            emitDeliveryOutcome({
-                type: 'input-accepted',
-                ...identity,
-                delivery: event.delivery,
-                acceptedAtMs: event.emittedAtMs,
-            });
-            return;
-        }
-        if (event.kind === 'input-rejected') {
-            emitDeliveryOutcome({
-                type: 'input-rejected',
-                ...identity,
-                diagnostic: event.diagnostic,
-                retryable: event.retryable,
-            });
-            return;
-        }
-        if (event.kind === 'input-custody-unknown') {
-            emitDeliveryOutcome({
-                type: 'input-custody-unknown',
-                ...identity,
-                issue: event.issue,
-            });
-            return;
-        }
-        emitDeliveryOutcome({
-            type: 'input-delivery-failed',
-            ...identity,
-            delivery: event.delivery,
-            issue: event.issue,
-            duplicateRisk: event.duplicateRisk,
-        });
-    };
-    const observeNativeEvent = (input: AgentSessionRuntimeEvent): void => {
-        const terminalAdmissionWitness =
-            (
-                input.kind === 'turn-complete'
-                || input.kind === 'turn-failed'
-                || input.kind === 'turn-cancelled'
-            )
-            && activeTurnAuthority?.admitted.turnId
-                === input.turnId
-                ? activeTurnAuthority.admitted
-                : null;
-        if (
-            input.sessionId === expectedSessionId
-            && (
-                input.kind === 'input-accepted'
-                || input.kind === 'input-rejected'
-                || input.kind === 'input-custody-unknown'
-                || input.kind === 'input-delivery-failed'
-            )
-        ) {
-            const correlatedInputId = input.inputIds.length === 1 ? input.inputIds[0] : null;
-            const correlation = correlatedInputId ? inputCorrelations.get(correlatedInputId) : undefined;
-            if (!correlation || !matchesNativeAgentInput(correlation, input)) {
-                logger.warn('[NativeAgentSession] rejected conflicting Queue correlation evidence', {
-                    code: 'agent_runtime_input_correlation_conflict',
-                    eventKind: input.kind,
-                    sequence: input.sequence,
-                    ...(correlation ? { turnId: correlation.turnId } : {}),
-                });
-                return;
-            }
-        }
-        let runtimeEvent = input;
-        if (input.kind === 'turn-rollback-boundary' && input.inputId !== undefined) {
-            // Select the opening input before the invariant consumes the turn's boundary.
-            const { inputId, ...boundary } = input;
-            if (!rollbackTurns.some(turn => turn.turnId === boundary.turnId && turn.localId === inputId)) return;
-            runtimeEvent = boundary;
-        }
-        const observation = invariant.observe(runtimeEvent);
-        if (observation.status === 'rejected') {
-            logger.warn('[NativeAgentSession] rejected canonical runtime event', {
-                code: observation.diagnostic.code,
-                eventKind: observation.diagnostic.details.eventKind,
-                sequence: observation.diagnostic.details.sequence,
-                ...(observation.diagnostic.details.turnId
-                    ? { turnId: observation.diagnostic.details.turnId }
-                    : {}),
-            });
-            return;
-        }
-        if (observation.status === 'ignored') return;
-        const event = observation.event;
-        let canonicalEvent: AgentSessionRuntimeEvent = event;
-        if (event.kind === 'turn-start') {
-            const { startingInputId: suppliedStartingInputId, ...nativeStart } = event;
-            void suppliedStartingInputId;
-            canonicalEvent = Object.freeze(nativeStart);
-            if (!observation.providerContinuationContext) {
-                const correlation = [...inputCorrelations.values()].find(
-                    (candidate) => candidate.deliveryKind === 'newTurn' && candidate.turnId === event.turnId
-                        && acceptedInputIds.has(candidate.inputId)
-                        && !uncertainInputIds.has(candidate.inputId) && !rejectedInputIds.has(candidate.inputId),
-                );
-                // The person Start fact, not provider lifecycle evidence, grants
-                // authority. Bind it only to turns observed while that attempt lives.
-                if (!correlation && nativeRealtimeInput && !nativeRealtimeInput.signal.aborted) {
-                    activeTurnAuthority = { admitted: Object.freeze({
-                        inputId: nativeRealtimeInput.admission.admissionId,
-                        turnId: event.turnId,
-                        userMessageSeq: null,
-                        userMessageSeqs: Object.freeze([]),
-                        nativeRealtimeAdmission: nativeRealtimeInput.admission,
-                        agentStartCaller: nativeRealtimeInput.agentStartCaller,
-                        signal: nativeRealtimeInput.signal,
-                    }) };
-                }
-                // Only the host's admitted Queue correlation establishes the start
-                // input. Discard any Agent-supplied claim before public publication.
-                canonicalEvent = Object.freeze({ ...nativeStart,
-                    ...(correlation ? { startingInputId: correlation.inputId } : {}),
-                });
-                if (!rollbackTurns.some((turn) => turn.turnId === event.turnId)) {
-                    // Lifecycle subscribers read the immutable start witness during
-                    // publication, before input custody retires below.
-                    rollbackTurns.push(Object.freeze({
-                        turnId: event.turnId,
-                        ...(correlation?.requestAttribution ? { requestAttribution: correlation.requestAttribution } : {}),
-                        ...(correlation ? { localId: correlation.inputId } : {}),
-                        userMessageSeq: correlation?.userMessageSeq ?? null,
-                    }));
-                }
-            }
-            if (observation.providerContinuationContext) {
-                activeTurnAuthority = { admitted: Object.freeze({
-                    ...observation.providerContinuationContext.witness,
-                    turnId: event.turnId,
-                }), admittedAuthorityInputId: observation.providerContinuationContext.authorityInputId };
-            }
-        }
-        if (event.kind === 'provider-session-id') {
-            lastProviderSessionEvent = event;
-            directFacets?.observeProviderSessionId?.(event.providerSessionId, event.nativeSessionLogPath?.trim() || null);
-        }
-        if (firstAssistantTextTiming
-            && isForegroundTurnRuntimeTranscriptEvent(event)
-            && event.turnId === firstAssistantTextTiming.turnId
-            && ((event.kind === 'message-delta' && event.channel === 'assistant')
-                || (event.kind === 'transcript-message-committed' && event.role === 'assistant'))
-            && event.text.length > 0) {
-            logger.infoFile('[NativeAgentSession] Turn phase', {
-                phase: 'first_assistant_text', eventKind: event.kind, sessionId: expectedSessionId,
-                turnId: event.turnId, localId: firstAssistantTextTiming.localId,
-                durationMs: Math.round(performance.now() - firstAssistantTextTiming.startedAt),
-            });
-            firstAssistantTextTiming = null;
-        }
-        if (event.kind === 'config-options' && interactionLifecycle?.updateMetadata) {
-            const sessionConfigOptionsV1 = {
-                v: 1 as const, agentId: directFacets.context.agent.id, updatedAt: event.emittedAtMs,
-                ...(event.modelConfigOptionId === undefined ? {} : { modelConfigOptionId: event.modelConfigOptionId }),
-                configOptions: event.configOptions.map(({ options, groups, overridesWhenOn, ...option }) => ({ ...option,
-                    ...(overridesWhenOn === undefined ? {} : { overridesWhenOn: { ...overridesWhenOn, optionIds: [...overridesWhenOn.optionIds] } }),
-                    ...(options === undefined ? {} : { options: [...options] }),
-                    ...(groups === undefined ? {} : { groups: groups.map(group => ({ ...group, options: [...group.options] })) }),
-                })),
-            };
-            const updateMetadata = interactionLifecycle.updateMetadata;
-            void writeSessionOwnerRuntimeFacts({
-                session: { canWriteOwnerMetadata, hasOwnerMetadataAuthority },
-                facts: { catalog: { sessionConfigOptionsV1 } },
-                writeLocally: () => publishSessionControlsMetadataBestEffort({
-                    session: { updateMetadata }, sessionConfigOptionsState: sessionConfigOptionsV1,
-                }),
-                publishToDaemon: interactionLifecycle.publishOwnerRuntimeFacts,
-            }).catch(error => { logger.debug('[NativeAgentSession] Config catalog publication failed', error); });
-        }
-        if (event.kind === 'catalog-changed') publications?.observeCatalogChange(event, runtimeIncarnationId);
-        if (event.kind === 'available-commands') {
-            const details = normalizeAvailableCommands(event.commands);
-            providerNativeCommandNames = new Set(details.map((detail) => detail.command));
-            if (interactionLifecycle?.updateMetadata) {
-                publishSlashCommandsToMetadata({
-                    session: { updateMetadata: interactionLifecycle.updateMetadata,
-                        canWriteOwnerMetadata, hasOwnerMetadataAuthority },
-                    details,
-                    publishToDaemon: interactionLifecycle.publishOwnerRuntimeFacts,
-                }).catch(error => { logger.debug('[NativeAgentSession] Slash catalog publication failed', error); });
-            }
-        }
-        if (event.kind === 'runtime-ended') {
-            if (event.diagnostic) {
-                runtimeEndedIssue = buildNativeAgentSessionRuntimeIssue({
-                    diagnostic: event.diagnostic,
-                    emittedAtMs: event.emittedAtMs,
-                });
-            }
-            const reason = createNativeAgentRuntimeEndedError(runtimeEndedIssue);
-            for (const correlation of inputCorrelations.values()) {
-                if (correlation.admissionAbortController) retireUndispatchedInput(correlation, reason);
-            }
-            nativeRealtimeInput?.dispose();
-        }
-        if (toolExecutionLifecycle && event.kind === 'tool-call' && isForegroundTurnRuntimeTranscriptEvent(event)) {
-            pendingToolExecutions.set(
-                toolExecutionKey(event.turnId, event.toolCallId),
-                Object.freeze({
-                    turnId: event.turnId,
-                    callId: event.toolCallId,
-                    name: event.toolName,
-                    input: event.input,
-                }),
-            );
-        }
-        if (toolExecutionLifecycle && event.kind === 'tool-result' && isForegroundTurnRuntimeTranscriptEvent(event)) {
-            const key = toolExecutionKey(event.turnId, event.toolCallId);
-            const pending = pendingToolExecutions.get(key);
-            if (pending) {
-                pendingToolExecutions.delete(key);
-                try {
-                    void Promise.resolve(toolExecutionLifecycle.observeAfter({
-                        ...pending,
-                        outcome: event.isError === true
-                            ? { status: 'failed', code: 'agent_tool_execution_failed' }
-                            : { status: 'succeeded', result: event.output },
-                        timestampMs: event.emittedAtMs,
-                    })).catch(() => {
-                        logger.debug('[NativeAgentSession] failed to observe Agent tool execution (non-fatal)');
-                    });
-                } catch {
-                    logger.debug('[NativeAgentSession] failed to observe Agent tool execution (non-fatal)');
-                }
-            }
-        }
-        if (
-            event.kind === 'turn-complete'
-            || event.kind === 'turn-failed'
-            || event.kind === 'turn-cancelled'
-        ) {
-            for (const [key, pending] of pendingToolExecutions) {
-                if (pending.turnId === event.turnId) pendingToolExecutions.delete(key);
-            }
-        }
-        let terminalLifecycleSettlement:
-            Promise<void> | null = null;
-        if (
-            interactionLifecycle
-            && (
-                event.kind === 'turn-complete'
-                || event.kind === 'turn-failed'
-                || event.kind === 'turn-cancelled'
-            )
-        ) {
-            try {
-                terminalLifecycleSettlement =
-                    Promise.resolve(
-                        interactionLifecycle
-                            .onTurnTerminal(
-                                event,
-                                terminalAdmissionWitness,
-                            ),
-                    ).catch(() => {
-                        logger.debug('[NativeAgentSession] failed to settle turn-scoped interactions (non-fatal)');
-                    });
-            } catch {
-                logger.debug('[NativeAgentSession] failed to cancel turn-scoped interactions (non-fatal)');
-            }
-        }
-        if (
-            (
-                event.kind === 'turn-complete'
-                || event.kind === 'turn-failed'
-                || event.kind === 'turn-cancelled'
-            )
-            && activeTurnAuthority?.admitted.turnId
-                === event.turnId
-        ) {
-            activeTurnAuthority = null;
-        }
-        if (
-            event.kind === 'turn-start' || event.kind === 'turn-complete' || event.kind === 'turn-failed'
-            || event.kind === 'turn-cancelled' || event.kind === 'runtime-ended'
-        ) {
-            publishRuntimeSteerStatus(event.emittedAtMs);
-        }
-        // Commit accepted input authority before lifecycle subscribers consume this event.
-        if (
-            event.kind === 'input-accepted'
-            || event.kind === 'input-rejected'
-            || event.kind === 'input-custody-unknown'
-            || event.kind === 'input-delivery-failed'
-        ) {
-            observeInputEvidence(event);
-        }
-        if (pendingEventPublication || terminalLifecycleSettlement) {
-            // Native admission stays synchronous, but no later accepted event may
-            // overtake a terminal whose interaction cleanup is still settling.
-            const publication = (pendingEventPublication ?? Promise.resolve())
-                .then(() => terminalLifecycleSettlement)
-                .then(() => { publishCanonicalEvent?.(canonicalEvent); });
-            pendingEventPublication = publication;
-            void publication.then(() => {
-                if (pendingEventPublication === publication) pendingEventPublication = null;
-            });
-        } else {
-            publishCanonicalEvent?.(canonicalEvent);
-        }
-        if (event.kind === 'usage-observed' && usagePublisher) {
-            const latestTurn = rollbackTurns[rollbackTurns.length - 1];
-            const requestProof = [...inputCorrelations.values()].find(candidate => candidate.turnId === event.turnId)?.requestAttribution
-                ?? (latestTurn?.turnId === event.turnId ? latestTurn
-                    : rollbackTurns.find(turn => turn.turnId === event.turnId))?.requestAttribution;
-            const nativeProof = UsageRequestAttributionSchema.safeParse(event.attribution);
-            const suppliedSource = nativeProof.success && nativeProof.data.turnId === event.turnId
-                && nativeProof.data.source.kind === 'native' ? nativeProof.data.source : null;
-            const acceptedNativeSource = suppliedSource?.connectedAccount && directFacets?.connectedAccounts.some(selection =>
-                selection.account.service.pluginId === suppliedSource.connectedAccount?.service.pluginId
-                && selection.account.service.localId === suppliedSource.connectedAccount?.service.localId);
-            let attribution = event.scope === 'turn_delta'
-                ? requestProof?.source.kind === 'provider' ? requestProof
-                    : acceptedNativeSource && nativeProof.success ? nativeProof.data
-                        : requestProof?.source.kind === 'native'
-                            && (requestProof.source.connectedAccount === null || event.attribution === undefined) ? requestProof : undefined
-                : undefined;
-            // A native identity without a plan cannot erase dispatch's known
-            // workspace scope. Preserve the native identity when accepted, but
-            // never substitute a contradicted launch Account.
-            if (event.scope === 'turn_delta' && requestProof?.source.kind === 'native'
-                && requestProof.source.accountScope === 'workspace' && attribution?.source.kind !== 'provider'
-                && !(attribution?.source.kind === 'native' && attribution.source.accountScope !== undefined)) {
-                attribution = { v: 1, turnId: requestProof.turnId, source: { kind: 'native', accountScope: 'workspace',
-                    connectedAccount: attribution?.source.kind === 'native' ? attribution.source.connectedAccount : null } };
-            }
-            observeUsage?.(event, attribution);
-        }
-        if (
-            event.kind === 'input-accepted'
-            || event.kind === 'input-rejected'
-            || event.kind === 'input-custody-unknown'
-            || event.kind === 'input-delivery-failed'
-        ) {
-            return;
-        }
-        if (event.kind === 'turn-start') {
-            for (const [inputId, correlation] of inputCorrelations) {
-                if (correlation.turnId !== event.turnId) continue;
-                if (uncertainInputIds.has(inputId) || rejectedInputIds.has(inputId)) continue;
-                inputCorrelations.delete(inputId);
-                acceptedInputIds.delete(inputId);
-                uncertainInputIds.delete(inputId);
-            }
-        }
-        let rollbackStartUserMessageSeq: number | undefined;
-        if (event.kind === 'turn-rollback-boundary') {
-            const index = rollbackTurns.findIndex((turn) => turn.turnId === event.turnId);
-            if (index >= 0) {
-                const current = rollbackTurns[index]!;
-                rollbackStartUserMessageSeq = current.userMessageSeq ?? undefined;
-                rollbackTurns[index] = Object.freeze({
-                    ...current,
-                    rollbackBoundaryEvent: event,
-                    ...(event.providerCheckpoint !== undefined
-                        ? { providerCheckpoint: event.providerCheckpoint }
-                        : {}),
-                });
-            }
-            if (rollbackStartUserMessageSeq === undefined) return;
-            publishCachedRollbackBoundary(index, rollbackStartUserMessageSeq);
-        }
-        if (event.kind === 'turn-failed') {
-            for (const [localId, pendingJoin] of pendingRollbackJoinByLocalId) {
-                if (pendingJoin.turnId === event.turnId) {
-                    pendingRollbackJoinByLocalId.delete(localId);
-                }
-            }
-        }
-    };
-    let subscription: ReturnType<AgentSessionRuntime['watch']> | null = null;
-    const ensureSubscription = (): void => {
-        if (subscription) return;
-        let current = true;
-        const watch = session.watch((event) => {
-            if (current && !disposeStarted) observeNativeEvent(event);
-        });
-        subscription = {
-            dispose() {
-                current = false;
-                try {
-                    // SDK cleanup may reject asynchronously; fence immediately
-                    // and contain that failure without delaying runtime retirement.
-                    void Promise.resolve(watch.dispose()).catch(() => {
-                        logger.debug('[NativeAgentSession] failed to dispose native event watch (non-fatal)');
-                    });
-                } catch {
-                    logger.debug('[NativeAgentSession] failed to dispose native event watch (non-fatal)');
-                }
-            },
-        };
-    };
-    const readPendingNewTurnId = (): string | null => {
-        const pendingTurnIds = new Set(
-            [...inputCorrelations.values()]
-                .filter((correlation) => correlation.deliveryKind === 'newTurn'
-                    && !rejectedInputIds.has(correlation.inputId))
-                .map((correlation) => correlation.turnId),
-        );
-        return pendingTurnIds.size === 1 ? [...pendingTurnIds][0]! : null;
-    };
-    const createControlContext = (activity: 'active' | 'inactive'): AgentSessionControlContext => {
-        if (!directFacets) throw new Error('Native Agent direct-facet context is unavailable');
-        // Controls can be the first demand after Resume. Observe the admitted
-        // native identity before reading it, just as prompt dispatch does.
-        ensureSubscription();
-        const providerSessionId = invariant.read().providerSessionId ?? undefined;
-        return createNativeAgentSessionControlContext({
-            context: directFacets.context,
-            cwd: directFacets.cwd,
-            activity,
-            connectedAccounts: directFacets.connectedAccounts,
-            launchEnvironment: directFacets.launchEnvironment,
-            ...(providerSessionId ? { providerSessionId } : {}),
-        });
-    };
-    const activeControlUnavailable = (): boolean => disposeStarted
-        || invariant.read().runtimeEnded
-        || directFacets?.context.signal.aborted === true;
-    publishRuntimeSteerStatus('open');
-    const runGoalMutation = (effect: (context: AgentSessionGoalControlContext) => Promise<AgentSessionGoalMutationResult>): Promise<AgentSessionGoalMutationResult> => inputDispatch.inLock(async (): Promise<AgentSessionGoalMutationResult> => {
-        // Join the incumbent host turn's completion, including its ordered
-        // publications. A failed turn can still leave a usable native Session.
-        const completion = turnCompletion;
-        if (completion && !completion.settled
-            && (invariant.read().activeTurnId !== null || readPendingNewTurnId() !== null)) {
-            await new Promise<void>(resolve => {
-                completion.waiters.add({ resolve, reject: () => resolve(), cancelDeadline: null });
-            });
-        }
-        if (activeControlUnavailable()) {
-            return { status: 'unavailable', diagnostic: { code: 'native_goal_control_unavailable', severity: 'error' }, retryable: true,
-                goalControlFailure: { phase: 'native_effect' } };
-        }
-        const context = createControlContext('active');
-        try {
-            await directFacets?.prepareNativeGoalOwner?.(context.signal);
-        } catch (error) {
-            return { status: 'rejected', diagnostic: { code: readActionErrorCodeV1(error) ?? 'action_failed', severity: 'error' }, retryable: false };
-        }
-        const apply = () => effect(Object.freeze({
-            ...context,
-            goalSource: directFacets.context.workState.publisher(directFacets.capabilities.goals!.source),
-        }));
-        return await apply();
-    });
-    const liveGoals = directFacets?.goals;
-    const liveUsageLimitRecovery = session.usageLimitRecovery ?? directFacets?.usageLimitRecovery;
-    const directHostControls: NativeAgentSessionDirectHostControls = directFacets
-        ? Object.freeze({
-            async runScmCommand(input) {
-                if (activeControlUnavailable() || !directFacets.scmCommandRunner) {
-                    return { success: false, stdout: '', stderr: 'scm_exec_unavailable', exitCode: -1 };
-                }
-                return await directFacets.scmCommandRunner(input);
-            },
-            async runScmCheckpointPhase(request) {
-                if (activeControlUnavailable() || !directFacets.scmCommandRunner) return repositoryCheckpointPhaseUnavailable();
-                // A runner-hosted Session sends the whole phase to the daemon; a daemon-hosted one runs it here.
-                return await runRepositoryCheckpointPhase(request, { host: directFacets.scmCheckpointPhaseRunner,
-                    scmCommandRunner: directFacets.scmCommandRunner });
-            },
-            ...(directFacets.managedProviderRunServices ? { managedProviderRunServices: directFacets.managedProviderRunServices } : {}),
-            readAppliedTeamCredentialModel: () => activeControlUnavailable()
-                ? undefined
-                : directFacets.readAppliedTeamCredentialModel?.(),
-            openedWithoutConnectedServices: () => !activeControlUnavailable()
-                && (directFacets.openedWithoutConnectedServices?.() ?? false),
-            ...(directFacets.prepareRunTeamCredentialProviderBinding
-                ? { prepareRunTeamCredentialProviderBinding: directFacets.prepareRunTeamCredentialProviderBinding }
-                : {}),
-            ...(rollbackControl
-                ? {
-                    async rollbackConversation(request: SessionRollbackRpcParams): Promise<SessionRollbackRpcResult> {
-                        const snapshot = invariant.read();
-                        if (disposeStarted || snapshot.runtimeEnded || snapshot.activeTurnId !== null) {
-                            return {
-                                ok: false,
-                                errorCode: 'native_conversation_rollback_not_idle',
-                                errorMessage: 'Native Agent conversation rollback requires a live idle session.',
-                            };
-                        }
-                        const providerSessionId = snapshot.providerSessionId;
-                        if (!providerSessionId) {
-                            return {
-                                ok: false,
-                                errorCode: 'native_conversation_rollback_provider_session_unavailable',
-                                errorMessage: 'Native Agent conversation rollback requires a provider session identity.',
-                            };
-                        }
-                        const targetUserMessageSeq = request.target.type === 'before_user_message'
-                            ? request.target.userMessageSeq
-                            : null;
-                        const targetIndex = targetUserMessageSeq === null
-                            ? rollbackTurns.length - 1
-                            : rollbackTurns.findIndex(
-                                (turn) => turn.userMessageSeq === targetUserMessageSeq,
-                            );
-                        if (targetIndex < 0) {
-                            return {
-                                ok: false,
-                                errorCode: 'native_conversation_rollback_target_unavailable',
-                                errorMessage: 'Native Agent conversation rollback target is unavailable.',
-                            };
-                        }
-                        const targetTurn = rollbackTurns[targetIndex];
-                        const affectedTurns = rollbackTurns.slice(targetIndex).map((turn) => Object.freeze({
-                            turnId: turn.turnId,
-                            ...(turn.providerCheckpoint !== undefined
-                                ? { providerCheckpoint: turn.providerCheckpoint }
-                                : {}),
-                        }));
-                        if (!targetTurn || targetTurn.rollbackEligible === false || affectedTurns.length === 0) {
-                            return {
-                                ok: false,
-                                errorCode: 'native_conversation_rollback_target_unavailable',
-                                errorMessage: 'Native Agent conversation rollback target is unavailable.',
-                            };
-                        }
-                        const affectedTurnTuple: [
-                            (typeof affectedTurns)[number],
-                            ...(typeof affectedTurns)[number][],
-                        ] = [
-                            affectedTurns[0]!,
-                            ...affectedTurns.slice(1),
-                        ];
-                        const rollbackRange = (() => {
-                            const startSeqInclusive = targetTurn.userMessageSeq;
-                            const endSeqInclusive = interactionLifecycle?.getLastObservedMessageSeq?.();
-                            if (
-                                startSeqInclusive === null
-                                || !Number.isSafeInteger(startSeqInclusive)
-                                || startSeqInclusive < 0
-                                || typeof endSeqInclusive !== 'number'
-                                || !Number.isSafeInteger(endSeqInclusive)
-                                || endSeqInclusive < startSeqInclusive
-                            ) {
-                                return null;
-                            }
-                            return Object.freeze({
-                                startSeqInclusive,
-                                endSeqInclusive,
-                            });
-                        })();
-                        const nativeRequest = Object.freeze({
-                            operationId: randomUUID(),
-                            target: Object.freeze({ kind: 'beforeTurn' as const, turnId: targetTurn.turnId }),
-                            ...(request.mode ? { mode: request.mode } : {}),
-                            affectedTurns: affectedTurnTuple,
-                            providerSessionId,
-                            runtimeIncarnationId,
-                        });
-                        const context = createControlContext('active');
-                        const options = Object.freeze({ signal: context.signal });
-                        const result = await rollbackControl.rollback(
-                            nativeRequest,
-                            options,
-                        );
-                        let effects = result.status === 'applied' ? result.effects : undefined;
-                        if (result.status === 'outcomeUnknown') {
-                            const reconciled = await rollbackControl.reconcile(
-                                nativeRequest,
-                                options,
-                            );
-                            if (reconciled.status === 'applied') {
-                                effects = reconciled.effects;
-                            } else {
-                                if (reconciled.status === 'notApplied') {
-                                    return {
-                                        ok: false,
-                                        errorCode: 'native_conversation_rollback_not_applied',
-                                        errorMessage: 'Native Agent conversation rollback was not applied.',
-                                    };
-                                }
-                                if (!('diagnostic' in reconciled)) {
-                                    return {
-                                        ok: false,
-                                        errorCode: 'native_conversation_rollback_reconciliation_invalid',
-                                        errorMessage: 'Native Agent conversation rollback reconciliation was inconclusive.',
-                                    };
-                                }
-                                const code = reconciled.diagnostic.code;
-                                return {
-                                    ok: false,
-                                    errorCode: code,
-                                    errorMessage: reconciled.diagnostic.message ?? code,
-                                };
-                            }
-                        } else if (result.status !== 'applied') {
-                            return {
-                                ok: false,
-                                errorCode: result.diagnostic.code,
-                                errorMessage: result.diagnostic.message ?? result.diagnostic.code,
-                            };
-                        }
-                        const receipt = {
-                            ok: true as const,
-                            target: request.target,
-                            threadId: providerSessionId,
-                            ...(effects ? { effects } : {}),
-                        };
-                        const restoredConversation = effects?.restoredScopes.includes('conversation') ?? request.mode !== 'workspace_only';
-                        if (!restoredConversation) return receipt;
-                        // The range and the turn marks share one time, so a reopen can rebuild a range
-                        // that was not recorded from the marks the turn store kept.
-                        const observedAtMs = Date.now();
-                        let publicationFailed = !rollbackRange
-                            || !interactionLifecycle?.publishRollbackRanges
-                            || !interactionLifecycle?.onRollbackApplied;
-                        if (rollbackRange && interactionLifecycle?.publishRollbackRanges) {
-                            try {
-                                const retention = await interactionLifecycle.publishRollbackRanges([{
-                                    target: request.target,
-                                    ...rollbackRange,
-                                    rolledBackAt: observedAtMs,
-                                }]);
-                                if (retention === 'not_kept') publicationFailed = true;
-                            } catch (error) {
-                                publicationFailed = true;
-                                logger.debug('[NativeAgentSession] failed to publish conversation rollback range metadata', error);
-                            }
-                        }
-                        const removedTurns = rollbackTurns.splice(targetIndex);
-                        const restoredToTurnId = removedTurns[0]!.turnId;
-                        for (const removedTurn of removedTurns) {
-                            const boundary = removedTurn.rollbackBoundaryEvent;
-                            try {
-                                await interactionLifecycle?.onRollbackApplied?.({
-                                    turnId: removedTurn.turnId,
-                                    restoredToTurnId,
-                                    observedAtMs,
-                                    ...(boundary?.agentTurnId
-                                        ? { agentTurnId: boundary.agentTurnId }
-                                        : {}),
-                                    ...(typeof boundary?.agentRollbackOrdinal === 'number'
-                                        ? { agentRollbackOrdinal: boundary.agentRollbackOrdinal }
-                                        : {}),
-                                });
-                            } catch {
-                                publicationFailed = true;
-                                logger.debug('[NativeAgentSession] failed to publish applied rollback lifecycle');
-                            }
-                        }
-                        for (const removedTurn of removedTurns) {
-                            if (removedTurn.localId) {
-                                pendingRollbackJoinByLocalId.delete(removedTurn.localId);
-                            }
-                        }
-                        return publicationFailed ? {
-                            ...receipt,
-                            rangePublicationFailure: { code: 'session_rollback_range_not_recorded' as const },
-                        } : receipt;
-                    },
-                }
-                : {}),
-            ...(directFacets?.readExecutionRunRolePolicy ? {
-                readExecutionRunRolePolicy: (request: Parameters<NonNullable<SessionRuntimeControls['readExecutionRunRolePolicy']>>[0]) =>
-                    activeControlUnavailable() ? { status: 'undecidable' as const } : directFacets.readExecutionRunRolePolicy!(request),
+        session,
+        expectedSessionId,
+        disposeRuntimeScope,
+        expectedProviderSessionId,
+        usagePublisher: usagePublisher && {
+            captureRequestAttribution: usagePublisher.captureRequestAttribution?.bind(usagePublisher),
+            observe: (isCurrent, incarnationId) => createNativeAgentSessionUsageObserver(usagePublisher, isCurrent, incarnationId),
+        },
+        initialConfiguration,
+        abortSessionScope,
+        directFacets: directFacets && {
+            ...directFacets,
+            ...(directFacets.cloudTranscriptProjection ? {
+                createCloudTranscriptProjection: () => prepareCloudTranscriptProjection(directFacets.cloudTranscriptProjection!),
             } : {}),
-            ...(liveGoals
-                ? {
-                    async refreshGoal() {
-                        if (activeControlUnavailable()) {
-                            return directControlFailureResult({
-                                status: 'unavailable',
-                                diagnostic: { code: 'native_goal_control_unavailable' },
-                                goalControlFailure: { phase: 'native_effect' },
-                            });
-                        }
-                        const context = createControlContext('active');
-                        const goalContext = Object.freeze({
-                            ...context,
-                            goalSource: directFacets.context.workState.publisher(
-                                directFacets.capabilities.goals!.source,
-                            ),
-                        });
-                        const result = await liveGoals.get(goalContext, { signal: context.signal });
-                        return result.status === 'applied' || result.status === 'unchanged' || result.status === 'pending'
-                            ? result
-                            : directControlFailureResult(result);
-                    },
-                    async setGoal(
-                        objective: string | undefined,
-                        options?: Readonly<{ status?: string; tokenBudget?: number | null }>,
-                    ) {
-                        if (activeControlUnavailable()) {
-                            return directControlFailureResult({
-                                status: 'unavailable',
-                                diagnostic: { code: 'native_goal_control_unavailable' },
-                                goalControlFailure: { phase: 'native_effect' },
-                            });
-                        }
-                        const status = options?.status;
-                        if (status !== undefined && status !== 'active' && status !== 'paused' && status !== 'complete') {
-                            return directControlFailureResult({
-                                status: 'rejected',
-                                diagnostic: { code: 'native_goal_status_unsupported' },
-                            });
-                        }
-                        const hasTokenBudget = options !== undefined
-                            && Object.prototype.hasOwnProperty.call(options, 'tokenBudget');
-                        let mutation: AgentSessionGoalMutation;
-                        if (objective !== undefined) {
-                            mutation = Object.freeze({
-                                objective,
-                                ...(status === undefined ? {} : { status }),
-                                ...(hasTokenBudget ? { tokenBudget: options?.tokenBudget ?? null } : {}),
-                            });
-                        } else if (status !== undefined) {
-                            mutation = Object.freeze({
-                                status,
-                                ...(hasTokenBudget ? { tokenBudget: options?.tokenBudget ?? null } : {}),
-                            });
-                        } else if (hasTokenBudget) {
-                            mutation = Object.freeze({ tokenBudget: options?.tokenBudget ?? null });
-                        } else {
-                            return directControlFailureResult({
-                                status: 'rejected',
-                                diagnostic: { code: 'native_goal_mutation_required' },
-                            });
-                        }
-                        const result = await runGoalMutation(async context => liveGoals.set(mutation, context, { signal: context.signal }));
-                        return result.status === 'applied'
-                            || result.status === 'unchanged'
-                            || result.status === 'pending'
-                            || result.status === 'scheduledForResume'
-                            ? result
-                            : directControlFailureResult(result);
-                    },
-                    async clearGoal() {
-                        if (activeControlUnavailable()) {
-                            return directControlFailureResult({
-                                status: 'unavailable',
-                                diagnostic: { code: 'native_goal_control_unavailable' },
-                                goalControlFailure: { phase: 'native_effect' },
-                            });
-                        }
-                        const result = await runGoalMutation(async context => liveGoals.clear(context, { signal: context.signal }));
-                        return result.status === 'applied'
-                            || result.status === 'unchanged'
-                            || result.status === 'pending'
-                            || result.status === 'scheduledForResume'
-                            ? result
-                            : directControlFailureResult(result);
-                    },
-                }
-                : {}),
-            ...(directFacets.capabilities.catalog?.active && directFacets.catalog
-                ? {
-                    ...(directFacets.capabilities.catalog.active.includes('vendorPlugins')
-                        ? {
-                            async listVendorPlugins() {
-                                if (activeControlUnavailable()) {
-                                    return {
-                                        unsupported: true,
-                                        vendorPlugins: [],
-                                        diagnostic: 'native_vendor_plugin_catalog_unavailable',
-                                    };
-                                }
-                                const context = createControlContext('active');
-                                const result = await directFacets.catalog!.list(
-                                    { kind: 'vendorPlugins' },
-                                    context,
-                                    { signal: context.signal },
-                                );
-                                return projectNativeVendorPluginCatalog(context.agent.id, result);
-                            },
-                        }
-                        : {}),
-                    ...(directFacets.capabilities.catalog.active.includes('skills')
-                        ? {
-                            async listSkills() {
-                                if (activeControlUnavailable()) {
-                                    return {
-                                        unsupported: true,
-                                        skills: [],
-                                        diagnostic: 'native_skill_catalog_unavailable',
-                                    };
-                                }
-                                const context = createControlContext('active');
-                                const result = await directFacets.catalog!.list(
-                                    { kind: 'skills' },
-                                    context,
-                                    { signal: context.signal },
-                                );
-                                return projectNativeSkillCatalog(context.agent.id, result);
-                            },
-                        }
-                        : {}),
-                }
-                : {}),
-            ...(directFacets.capabilities.usageLimitRecovery?.active && liveUsageLimitRecovery
-                ? {
-                    ...(directFacets.capabilities.usageLimitRecovery.active.includes('checkNow')
-                        ? {
-                            async checkUsageLimitRecoveryNow(request: Readonly<{
-                                sessionId: string;
-                                agentId?: string;
-                                resumePromptMode?: 'standard' | 'off' | 'custom';
-                            }>) {
-                                if (activeControlUnavailable()) {
-                                    return {
-                                        status: 'unavailable' as const,
-                                        diagnostic: {
-                                            code: 'native_usage_limit_recovery_unavailable',
-                                            severity: 'error' as const,
-                                        },
-                                        retryable: true,
-                                    };
-                                }
-                                const context = createControlContext('active');
-                                return await liveUsageLimitRecovery.execute({
-                                    kind: 'checkNow',
-                                    ...(request.resumePromptMode
-                                        ? { resumePromptMode: request.resumePromptMode }
-                                        : {}),
-                                }, context, { signal: context.signal });
-                            },
-                        }
-                        : {}),
-                    ...(directFacets.capabilities.usageLimitRecovery.active.includes('consumeResetCredit')
-                        ? {
-                            async consumeUsageLimitResetCredit(request: Readonly<{
-                                sessionId: string;
-                                agentId?: string;
-                                issueFingerprint?: string;
-                                resumePromptMode?: 'standard' | 'off' | 'custom';
-                            }>) {
-                                if (activeControlUnavailable()) {
-                                    return {
-                                        status: 'unavailable' as const,
-                                        diagnostic: {
-                                            code: 'native_usage_limit_recovery_unavailable',
-                                            severity: 'error' as const,
-                                        },
-                                        retryable: true,
-                                    };
-                                }
-                                const context = createControlContext('active');
-                                if (!request.issueFingerprint) {
-                                    return directControlFailureResult({
-                                        status: 'rejected',
-                                        diagnostic: { code: 'usage_limit_issue_fingerprint_required' },
-                                    });
-                                }
-                                return await liveUsageLimitRecovery.execute({
-                                    kind: 'consumeResetCredit',
-                                    issueFingerprint: request.issueFingerprint,
-                                }, context, { signal: context.signal });
-                            },
-                        }
-                        : {}),
-                }
-                : {}),
-        })
-        : Object.freeze({});
-    const compaction = directFacets.compaction;
-    const compact: AgentSessionRuntime['compact'] = compaction.compact
-        ? async (request, options) => {
-            if (disposeStarted || invariant.read().runtimeEnded) {
-                throw new Error('Native Agent runtime is ended, disposing, or disposed');
-            }
-            ensureSubscription();
-            return await compaction.compact!(request, options);
-        }
-        : undefined;
-    const manageHooks = session.managedSessionHooks && createManagedSessionHookControl({
-        sessionId: expectedSessionId,
-        operations: session.managedSessionHooks,
+        },
+        publications,
+        initialRollbackTurns,
+        interactionLifecycle: interactionLifecycle && {
+            ...interactionLifecycle,
+            ...(interactionLifecycle.updateMetadata ? {
+                publishControlsMetadata: async (projection) => {
+                    const updateMetadata = interactionLifecycle.updateMetadata!;
+                    await writeSessionOwnerRuntimeFacts({
+                        session: { canWriteOwnerMetadata, hasOwnerMetadataAuthority },
+                        facts: { catalog: { sessionConfigOptionsV1: projection.sessionConfigOptionsState } },
+                        writeLocally: () => publishSessionControlsMetadataBestEffort({ ...projection, session: { updateMetadata } }),
+                        publishToDaemon: interactionLifecycle.publishOwnerRuntimeFacts,
+                    });
+                },
+                publishAvailableCommands: (details) => {
+                    void publishSlashCommandsToMetadata({
+                        details,
+                        session: { updateMetadata: interactionLifecycle.updateMetadata!, canWriteOwnerMetadata, hasOwnerMetadataAuthority },
+                        publishToDaemon: interactionLifecycle.publishOwnerRuntimeFacts,
+                    }).catch(error => { logger.debug('[NativeAgentSession] Slash catalog publication failed', error); });
+                },
+            } : {}),
+        },
+        sanitizeDisposeError,
+        authorizeNewTurn,
+        bindActiveTurnAdmissionWitnessReader,
+        toolExecutionLifecycle,
+        runtimeIncarnationId,
     });
-    const manageSessionHooks: PluginRuntimeHookOperations['manageSessionHooks'] = manageHooks
-        ? async (request, options) => {
-            if (activeControlUnavailable()) return { ok: false, diagnostic: { code: 'session_unavailable', retryable: false } };
-            const signal = options?.signal
-                ? AbortSignal.any([options.signal, directFacets.context.signal])
-                : directFacets.context.signal;
-            return await manageHooks(request, { signal });
-        }
-        : undefined;
-    const controlNativeSubagent: PluginRuntimeHookOperations['controlNativeSubagent'] = session.controlNativeSubagent
-        ? async (request, options) => {
-            if (activeControlUnavailable()) return { status: 'unavailable' };
-            return await session.controlNativeSubagent!(request, options);
-        }
-        : undefined;
-    const observeCloudTranscript: PluginRuntimeHookOperations['observeCloudTranscript'] =
-        !directFacets?.cloudTranscriptProjection ? undefined
-            : session.readCloudTranscript ? createCloudTranscriptObservation({
-                ...directFacets.cloudTranscriptProjection,
-                lifetime: directFacets.context.signal,
-                readCloudTranscript: session.readCloudTranscript.bind(session),
-                observeTerminalTurn: (event) => {
-                    if (!activeControlUnavailable() && invariant.read().activeTurnId === event.turnId) {
-                        observeNativeEvent(event);
-                    }
-                },
-            }) : async () => ({ status: 'unsupported', code: 'unsupported_operation' });
-    const operations: PluginRuntimeHookOperations = Object.freeze({
-        ...directHostControls,
-        ...(observeCloudTranscript ? { observeCloudTranscript } : {}),
-        ...(manageSessionHooks ? { manageSessionHooks } : {}),
-        ...(controlNativeSubagent ? { controlNativeSubagent } : {}),
-        ...(session.runtimeAuth ? { runtimeAuth: session.runtimeAuth } : {}),
-        admitAgentSessionRealtimeInput(input) {
-            const caller = AgentStartSessionCallerV1Schema.safeParse(input.agentStartCaller);
-            if (activeControlUnavailable() || input.signal.aborted || nativeRealtimeInput
-                || !('realtimeConversation' in session) || session.realtimeConversation !== input.conversation
-                || !caller.success || caller.data.sessionId !== expectedSessionId || caller.data.turnDepth !== 0) return null;
-            const controller = new AbortController();
-            const signal = AbortSignal.any([input.signal, controller.signal, directFacets.context.signal]);
-            const admission = Object.freeze({ ...input.admission });
-            const dispose = () => {
-                if (nativeRealtimeInput?.admission === admission) {
-                    nativeRealtimeInput = null;
-                    if (activeTurnAuthority?.admitted.nativeRealtimeAdmission === admission) activeTurnAuthority = null;
-                }
-                input.signal.removeEventListener('abort', dispose);
-                controller.abort();
-            };
-            nativeRealtimeInput = Object.freeze({ admission, agentStartCaller: Object.freeze({ ...caller.data }), signal, dispose });
-            input.signal.addEventListener('abort', dispose, { once: true });
-            if (input.signal.aborted) dispose();
-            return Object.freeze({ signal, dispose });
-        },
-        readAgentSessionRealtimeConversation: () => {
-            if (activeControlUnavailable() || !('realtimeConversation' in session) || session.realtimeConversation == null) return null;
-            // Called only after Voice admits the matching contribution. Keep
-            // SDK validation here, where the actual native Session is owned.
-            return assertAgentSessionRealtimeRuntime(session).realtimeConversation;
-        },
-        isProviderNativeCommand(prompt: string) {
-            const commandName = readLeadingSlashCommandName(prompt);
-            return commandName !== null && providerNativeCommandNames.has(commandName);
-        },
-        ...(publications
-            ? {
-                models: Object.freeze({
-                    read: () => projectModelSnapshot(publications.modelsSource.read()),
-                    subscribe: (listener: (snapshot: AgentSessionModelsSnapshot) => void) =>
-                        publications.modelsSource.subscribe(snapshot => listener(projectModelSnapshot(snapshot))),
-                }),
-                modes: publications.modesSource,
-                supportsInFlightSteer: () => declaredSteer && (
-                    publications.readActiveInputBinding() !== null || readRuntimeSteerSupport()
-                ),
-                isTurnInFlight: () => {
-                    try {
-                        return publications.readActiveInputBinding()?.isTurnInFlight() ?? isRuntimeSteerAvailable();
-                    } catch {
-                        return false;
-                    }
-                },
-                canSteerPrompt: () => {
-                    try {
-                        return publications.readActiveInputBinding()?.canSteer() ?? isRuntimeSteerAvailable();
-                    } catch {
-                        return false;
-                    }
-                },
-                canInterruptForPendingInput: () => {
-                    try {
-                        return publications.readActiveInputBinding()?.canInterruptForPendingInput?.() !== false;
-                    } catch {
-                        return false;
-                    }
-                },
-                notifyPromptQueuedDuringTurn: () => {
-                    try {
-                        publications.readActiveInputBinding()?.onPromptQueued();
-                    } catch {
-                        // Queue ownership cannot be corrupted by a provider notification failure.
-                    }
-                },
-                async applyConfigDeltaInFlight(delta: Readonly<{ permissionMode: string }>) {
-                    const binding = publications.readActiveInputBinding();
-                    const permissionIntent = parsePermissionIntentAlias(delta.permissionMode);
-                    if (!binding || !permissionIntent) {
-                        return {
-                            status: 'unsupported' as const,
-                            reason: binding
-                                ? 'native_agent_permission_intent_invalid'
-                                : 'native_agent_active_input_unavailable',
-                        };
-                    }
-                    try {
-                        return await binding.applyPermissionIntentDuringTurn(permissionIntent);
-                    } catch (error) {
-                        return {
-                            status: 'failed' as const,
-                            reason: error instanceof Error ? error.message : 'native_agent_in_flight_configuration_failed',
-                        };
-                    }
-                },
-                async clearTerminalComposer(request: Readonly<{
-                    sessionId: string;
-                    expectedStateAtMs?: number;
-                }>) {
-                    const binding = publications.readActiveInputBinding();
-                    if (request.sessionId !== expectedSessionId || !binding) {
-                        return {
-                            ok: false as const,
-                            status: 'unsupported' as const,
-                            sessionId: expectedSessionId,
-                            errorCode: 'unsupported_session_runtime_method',
-                            error: request.sessionId !== expectedSessionId
-                                ? 'native_agent_terminal_composer_session_mismatch'
-                                : 'native_agent_active_input_unavailable',
-                        };
-                    }
-                    try {
-                        const result = await binding.clearTerminalComposer({
-                            ...(request.expectedStateAtMs === undefined
-                                ? {}
-                                : { expectedStateAtMs: request.expectedStateAtMs }),
-                        });
-                        return { ...result, sessionId: expectedSessionId };
-                    } catch (error) {
-                        return {
-                            ok: false as const,
-                            status: 'failed' as const,
-                            sessionId: expectedSessionId,
-                            errorCode: 'native_agent_terminal_composer_clear_failed',
-                            error: error instanceof Error ? error.message : 'native_agent_terminal_composer_clear_failed',
-                        };
-                    }
-                },
-                async interruptPendingInputAndRun(request: Readonly<{
-                    sessionId: string;
-                    localId: string;
-                    expectedStateAtMs?: number;
-                }>) {
-                    const binding = publications.readActiveInputBinding();
-                    if (request.sessionId !== expectedSessionId || !binding) {
-                        return {
-                            ok: false as const,
-                            status: 'unsupported' as const,
-                            sessionId: expectedSessionId,
-                            localId: request.localId,
-                            errorCode: 'unsupported_session_runtime_method',
-                            error: 'native_agent_active_input_unavailable',
-                        };
-                    }
-                    try {
-                        const result = await binding.interruptPendingInputAndRun({
-                            localId: request.localId,
-                            ...(request.expectedStateAtMs === undefined
-                                ? {}
-                                : { expectedStateAtMs: request.expectedStateAtMs }),
-                        });
-                        return { ...(result as Record<string, unknown>), sessionId: expectedSessionId, localId: request.localId };
-                    } catch (error) {
-                        return {
-                            ok: false as const,
-                            status: 'interrupt_failed' as const,
-                            sessionId: expectedSessionId,
-                            localId: request.localId,
-                            error: error instanceof Error ? error.message : 'native_agent_pending_input_interrupt_failed',
-                        };
-                    }
-                },
+    const placementControls: Pick<PluginRuntimeHookOperations, 'runScmCommand' | 'runScmCheckpointPhase'
+        | 'managedProviderRunServices' | 'prepareRunTeamCredentialProviderBinding' | 'readExecutionRunRolePolicy'> = directFacets ? {
+        async runScmCommand(input) {
+            if (activeControlUnavailable() || !directFacets.scmCommandRunner) {
+                return { success: false, stdout: '', stderr: 'scm_exec_unavailable', exitCode: -1 };
             }
+            return await directFacets.scmCommandRunner(input);
+        },
+        async runScmCheckpointPhase(request) {
+            if (activeControlUnavailable() || !directFacets.scmCommandRunner) return repositoryCheckpointPhaseUnavailable();
+            // A runner-hosted Session sends the whole phase to the daemon; a daemon-hosted one runs it here.
+            return await runRepositoryCheckpointPhase(request, { host: directFacets.scmCheckpointPhaseRunner,
+                scmCommandRunner: directFacets.scmCommandRunner });
+        },
+        ...(directFacets.managedProviderRunServices ? { managedProviderRunServices: directFacets.managedProviderRunServices } : {}),
+        ...(directFacets.prepareRunTeamCredentialProviderBinding
+            ? { prepareRunTeamCredentialProviderBinding: directFacets.prepareRunTeamCredentialProviderBinding }
             : {}),
-        beginTurnLifecycle() {
-            if (disposeStarted) return;
-            ensureTurnCompletion();
-        },
-        setOnRollbackBoundary(handler) {
-            onRollbackBoundary = handler ?? undefined;
-        },
-        readActiveTurnPermissionWitness() {
-            const witness = readActiveTurnAdmissionWitness();
-            return witness
-                ? Object.freeze({
-                    turnId: witness.turnId,
-                    ...(witness.causalPermissionAuthority
-                        ? { causalPermissionAuthority: witness.causalPermissionAuthority }
-                        : {}),
-                })
-                : null;
-        },
-        readActiveTurnInputId() {
-            return readActiveTurnAdmissionWitness()?.inputId ?? null;
-        },
-        readTurnStartingInputId(turnId: string) {
-            return rollbackTurns.find((turn) => turn.turnId === turnId)?.localId ?? null;
-        },
-        readActiveTurnAdmissionWitness,
-        readCurrentTurnAuthorityInput,
-        subscribeRuntimeEvents(handler) {
-            if (disposeStarted) return () => undefined;
-            const refreshCurrentSnapshot = listeners.size === 0 && subscription !== null;
-            const providerIdentity = refreshCurrentSnapshot ? lastProviderSessionEvent : null;
-            listeners.add(handler);
-            if (refreshCurrentSnapshot) {
-                subscription?.dispose();
-                subscription = null;
-            }
-            ensureSubscription();
-            // An earlier control may have demanded the initial identity with
-            // no transcript listener. Replay that accepted snapshot, without
-            // re-admitting it as a new native event or losing it on re-watch.
-            if (providerIdentity && providerIdentity === lastProviderSessionEvent) {
-                publishCanonicalEvent?.(providerIdentity);
-            }
-            return () => listeners.delete(handler);
-        },
-        async sendTurnPrompt(prompt: string, meta?: RuntimeTurnPromptMeta): Promise<void> {
-            const preparationStartedAt = performance.now();
-            const fallbackTurnId = meta?.turnId
-                || `native-turn-${runtimeIncarnationId}-${++nativeTurnOrdinal}`;
-            const correlation = resolveNativeInputCorrelation(meta, 'newTurn', fallbackTurnId, expectedSessionId);
-            if (!correlation) {
-                throw new Error('Native Agent runtime delivery requires exactly one Queue localId');
-            }
-            if (disposeStarted) {
-                throw new Error('Native Agent runtime is ended, disposing, or disposed');
-            }
-            if (invariant.read().runtimeEnded) {
-                const error = createNativeAgentRuntimeEndedError(runtimeEndedIssue);
-                ensureTurnCompletion();
-                settleTurnCompletion(undefined, error);
-                throw error;
-            }
-            const structuredInput = parseNativeStructuredInput(meta);
-            const admissionWitness = createNativeAgentTurnAdmissionWitness(correlation);
-            ensureTurnCompletion();
-            ensureSubscription();
-            prepareInputCorrelation(correlation.inputId);
-            const admissionAbortController = new AbortController();
-            const pendingCorrelation = Object.freeze({
-                ...correlation,
-                admissionAbortController,
-            });
-            inputCorrelations.set(
-                correlation.inputId,
-                pendingCorrelation,
-            );
-            return await inputDispatch.inLock(async () => {
-                const phaseIdentity = { sessionId: expectedSessionId, localId: correlation.inputId };
-                logger.infoFile('[NativeAgentSession] Turn phase', { ...phaseIdentity, phase: 'input_dispatch_lock_acquired' });
-                try {
-                    const binding = publications?.readActiveInputBinding();
-                    // A turn-neutral control may acknowledge before its native
-                    // query releases transport. Keep Queue custody in the host.
-                    if (!disposeStarted && !invariant.read().runtimeEnded
-                        && inputCorrelations.get(correlation.inputId) === pendingCorrelation
-                        && binding?.waitForInputReady) {
-                        const signal = admissionAbortController.signal;
-                        signal.throwIfAborted();
-                        const readiness = binding.waitForInputReady();
-                        await new Promise<void>((resolve, reject) => {
-                            const onAbort = () => {
-                                signal.removeEventListener('abort', onAbort);
-                                reject(signal.reason);
-                            };
-                            signal.addEventListener('abort', onAbort, { once: true });
-                            readiness.then(() => {
-                                signal.removeEventListener('abort', onAbort);
-                                resolve();
-                            }, error => {
-                                signal.removeEventListener('abort', onAbort);
-                                reject(error);
-                            });
-                            if (signal.aborted) onAbort();
-                        });
-                    }
-                    // Queue retirement and Stop must still find an input while a native
-                    // Goal holds dispatch. Recheck custody before authorization/effects.
-                    if (disposeStarted || invariant.read().runtimeEnded
-                        || inputCorrelations.get(correlation.inputId) !== pendingCorrelation) {
-                        throw admissionAbortController.signal.reason
-                            ?? new Error('Native Agent runtime delivery was retired before dispatch');
-                    }
-                    logger.infoFile('[NativeAgentSession] Turn phase', { ...phaseIdentity, phase: 'input_readiness_resolved' });
-                    ensureTurnCompletion();
-                    if (authorizeNewTurn) {
-                        const signal = admissionAbortController.signal;
-                        logger.infoFile('[NativeAgentSession] Turn phase', { ...phaseIdentity, phase: 'turn_authorization_requested' });
-                        try {
-                            const result = await authorizeNewTurn(
-                                admissionWitness,
-                                Object.freeze({ signal }),
-                            );
-                            signal.throwIfAborted();
-                            logger.infoFile('[NativeAgentSession] Turn phase', { ...phaseIdentity,
-                                phase: 'turn_authorization_settled', outcomeCode: result.status });
-                        } catch (error) {
-                            const cause = readSessionRuntimeFailureCause(error, 'turn_start');
-                            logger.infoFile('[NativeAgentSession] Turn phase', { ...phaseIdentity,
-                                phase: 'turn_authorization_settled', outcomeCode: cause?.code ?? cause?.actionCause?.errorCode
-                                    ?? readActionErrorCodeV1(error) ?? (signal.aborted ? 'aborted' : 'action_failed') });
-                            throw error;
-                        }
-                    }
-                    // A provider continuation can start while host authorization awaits.
-                    // Keep its admitted witness intact and leave this input retryable.
-                    if (invariant.read().activeTurnId !== null) {
-                        emitDeliveryOutcome({
-                            type: 'input-rejected',
-                            localInputId: correlation.inputId,
-                            userMessageSeq: correlation.userMessageSeq,
-                            ...(correlation.userMessageSeqs
-                                ? { userMessageSeqs: correlation.userMessageSeqs }
-                                : {}),
-                            diagnostic: { code: 'agent_runtime_turn_already_active', severity: 'warning' },
-                            retryable: true,
-                        });
-                        throw new Error('Native Agent runtime already has an active turn');
-                    }
-                } catch (error) {
-                    const resetBeforeEffect = isStaleTeamEndpointAdmissionRefusal(error);
-                    if (classifyNativeAgentSessionEffectBoundaryError(error) === 'authority_unavailable_before_effect'
-                        && !(meta?.hostReopensStaleTeamEndpoint && resetBeforeEffect)) {
-                        emitDeliveryOutcome({
-                            type: 'input-rejected-before-provider',
-                            localInputId: correlation.inputId,
-                            userMessageSeq: correlation.userMessageSeq,
-                            ...(correlation.userMessageSeqs
-                                ? { userMessageSeqs: correlation.userMessageSeqs }
-                                : {}),
-                            reason: resetBeforeEffect ? 'team_credential_binding_not_current' : 'provider_unavailable_before_acceptance',
-                            diagnostic: {
-                                code: resetBeforeEffect ? 'team_credential_binding_not_current' : 'daemon_turn_admission_unavailable',
-                                severity: 'error',
-                            },
-                            retryable: !resetBeforeEffect,
-                            retireLocalCustodyAfterDurableBlock: true,
-                        });
-                    }
-                    if (inputCorrelations.get(correlation.inputId) === pendingCorrelation) {
-                        inputCorrelations.delete(correlation.inputId);
-                    }
-                    settleUnstartedTurn();
-                    throw error;
-                }
-                if (
-                    inputCorrelations.get(correlation.inputId)
-                        !== pendingCorrelation
-                ) {
-                    throw admissionAbortController.signal.reason
-                        ?? new Error(
-                            'Native Agent runtime delivery was cancelled before admission',
-                        );
-                }
-                let requestAttribution = usagePublisher?.captureRequestAttribution?.(correlation.turnId);
-                // The service, not the Agent or Session metadata, classifies the
-                // actual admitted credential. Multiple possible upstream Accounts
-                // cannot establish which one served this turn.
-                const selections = directFacets?.connectedAccounts ?? [];
-                const selection = selections[0];
-                if (!requestAttribution && !directFacets?.readAppliedTeamCredentialModel?.()
-                    && selection?.usageAccountScope !== undefined
-                    && selections.every(candidate => candidate.account.service.pluginId === selection.account.service.pluginId
-                        && candidate.account.service.localId === selection.account.service.localId
-                        && candidate.account.accountId === selection.account.accountId
-                        && candidate.usageAccountScope === selection.usageAccountScope)) {
-                    requestAttribution = { v: 1, turnId: correlation.turnId, source: {
-                        kind: 'native', connectedAccount: { service: { ...selection.account.service }, accountId: selection.account.accountId },
-                        ...(selection.usageAccountScope === 'unknown' ? {} : { accountScope: selection.usageAccountScope }),
-                    } };
-                } else if (!requestAttribution && !directFacets?.readAppliedTeamCredentialModel?.()
-                    && selections.some(candidate => candidate.usageAccountScope === 'workspace')) {
-                    // Unknown selection among workspace candidates must remain
-                    // excluded; it cannot become unknown/countable public usage.
-                    requestAttribution = { v: 1, turnId: correlation.turnId,
-                        source: { kind: 'native', connectedAccount: null, accountScope: 'workspace' } };
-                }
-                inputCorrelations.set(correlation.inputId, { ...correlation, requestAttribution });
-                activeTurnAuthority = { admitted: admissionWitness };
-                const sendStartedAt = performance.now();
-                firstAssistantTextTiming = { turnId: correlation.turnId, localId: correlation.inputId,
-                    startedAt: sendStartedAt };
-                logger.infoFile('[NativeAgentSession] Turn phase', {
-                    phase: 'send_entered', sessionId: expectedSessionId,
-                    turnId: correlation.turnId, localId: correlation.inputId,
-                    durationMs: Math.round(sendStartedAt - preparationStartedAt),
-                });
-                let result: Awaited<ReturnType<AgentSessionRuntime['send']>>;
-                try {
-                    const request = createNativeAgentInputRequest(
-                        correlation,
-                        {
-                            text: prompt,
-                            ...(structuredInput === undefined ? {} : { structuredInput }),
-                            ...(meta?.outputSchema === undefined ? {} : { outputSchema: meta.outputSchema }),
-                        },
-                        { kind: 'newTurn', turnId: correlation.turnId },
-                        correlation.causalPermissionAuthority
-                            ? copyCausalPermissionAuthorityForNativeRuntime(correlation.causalPermissionAuthority)
-                            : undefined,
-                    );
-                    result = await session.send(meta?.[nativePendingVerifiedPresentOwner] === true
-                        ? { ...request, verifiedPresentOwner: true }
-                        : request);
-                    logger.infoFile('[NativeAgentSession] Turn phase', {
-                        phase: 'send_returned', sessionId: expectedSessionId,
-                        turnId: correlation.turnId, localId: correlation.inputId, status: result.status,
-                        ...(result.status !== 'admitted' ? {
-                            diagnosticCode: result.diagnostic.code,
-                            ...('retryable' in result ? { retryable: result.retryable } : {}),
-                        } : {}),
-                        durationMs: Math.round(performance.now() - sendStartedAt),
-                    });
-                } catch (error) {
-                    if (!acceptedInputIds.has(correlation.inputId) && !uncertainInputIds.has(correlation.inputId)) {
-                        uncertainInputIds.add(correlation.inputId);
-                        if (
-                            activeTurnAuthority?.admitted.inputId
-                            === correlation.inputId
-                        ) {
-                            activeTurnAuthority = null;
-                        }
-                        emitDeliveryOutcome({
-                            type: 'input-custody-unknown',
-                            localInputId: correlation.inputId,
-                            userMessageSeq: correlation.userMessageSeq,
-                            ...(correlation.userMessageSeqs ? { userMessageSeqs: correlation.userMessageSeqs } : {}),
-                            issue: {
-                                code: 'native_send_outcome_unknown',
-                                severity: 'error',
-                            },
-                        });
-                    }
-                    throw error;
-                }
-                if (result.status !== 'admitted') {
-                    if (
-                        !acceptedInputIds.has(correlation.inputId)
-                        && !rejectedInputIds.has(correlation.inputId)
-                        && !uncertainInputIds.has(correlation.inputId)
-                    ) {
-                        rejectedInputIds.add(correlation.inputId);
-                        uncertainInputIds.delete(correlation.inputId);
-                        emitDeliveryOutcome({
-                            type: 'input-rejected',
-                            localInputId: correlation.inputId,
-                            userMessageSeq: correlation.userMessageSeq,
-                            ...(correlation.userMessageSeqs ? { userMessageSeqs: correlation.userMessageSeqs } : {}),
-                            diagnostic: result.diagnostic,
-                            retryable: result.retryable,
-                        });
-                        settleUnstartedTurn();
-                    }
-                }
-                if (result.status !== 'admitted') {
-                    if (
-                        activeTurnAuthority?.admitted.inputId
-                        === correlation.inputId
-                    ) {
-                        activeTurnAuthority = null;
-                    }
-                    throw new Error(
-                        `Native Agent runtime rejected prompt with status '${result.status}': ${
-                            diagnosticMessage(result.diagnostic)
-                        }`,
-                    );
-                }
-            });
-        },
-        async steerInFlightTurn(message: string, meta?: RuntimeTurnPromptMeta): Promise<void> {
-            const activeTurnId = invariant.read().activeTurnId ?? readPendingNewTurnId();
-            if (!activeTurnId) {
-                throw new Error('Native Agent runtime steer requires an active turn id');
-            }
-            const correlation = resolveNativeInputCorrelation(
-                meta ? { ...meta, turnId: activeTurnId } : { turnId: activeTurnId },
-                'steer',
-                activeTurnId,
-                expectedSessionId,
-            );
-            if (!correlation) {
-                throw new Error('Native Agent runtime delivery requires exactly one Queue localId');
-            }
-            if (disposeStarted || invariant.read().runtimeEnded) {
-                throw new Error('Native Agent runtime is ended, disposing, or disposed');
-            }
-            const structuredInput = parseNativeStructuredInput(meta);
-            ensureTurnCompletion();
-            ensureSubscription();
-            prepareInputCorrelation(correlation.inputId);
-            const admittedAuthority = readActiveTurnAuthority();
-            const resolved = resolveNativeSteerAuthority(admittedAuthority?.admitted ?? null, correlation,
-                admittedAuthority?.admittedAuthorityInputId);
-            if (resolved === null) {
-                emitDeliveryOutcome({
-                    type: 'input-rejected',
-                    localInputId: correlation.inputId,
-                    userMessageSeq: correlation.userMessageSeq,
-                    ...(correlation.userMessageSeqs ? { userMessageSeqs: correlation.userMessageSeqs } : {}),
-                    diagnostic: { code: 'native_steer_requires_turn_admission', severity: 'warning' },
-                    retryable: false,
-                });
-                throw new Error('Native Agent steer requires fresh turn admission');
-            }
-            const authority = resolved.permissionAuthority;
-            inputCorrelations.set(correlation.inputId, Object.freeze({
-                ...correlation, authorityInputId: resolved.inputId,
-                ...(authority ? { causalPermissionAuthority: authority } : {}),
-            }));
-            let result: Awaited<ReturnType<AgentSessionRuntime['send']>>;
-            try {
-                result = await session.send(createNativeAgentInputRequest(
-                    correlation,
-                    {
-                        text: message,
-                        ...(structuredInput === undefined ? {} : { structuredInput }),
-                        ...(meta?.outputSchema === undefined ? {} : { outputSchema: meta.outputSchema }),
-                    },
-                    { kind: 'steer', turnId: activeTurnId },
-                    authority ? copyCausalPermissionAuthorityForNativeRuntime(authority) : undefined,
-                ));
-            } catch (error) {
-                if (!acceptedInputIds.has(correlation.inputId) && !uncertainInputIds.has(correlation.inputId)) {
-                    uncertainInputIds.add(correlation.inputId);
-                    emitDeliveryOutcome({
-                        type: 'input-custody-unknown',
-                        localInputId: correlation.inputId,
-                        userMessageSeq: correlation.userMessageSeq,
-                        ...(correlation.userMessageSeqs ? { userMessageSeqs: correlation.userMessageSeqs } : {}),
-                        issue: {
-                            code: 'native_send_outcome_unknown',
-                            severity: 'error',
-                        },
-                    });
-                }
-                throw error;
-            }
-            if (result.status !== 'admitted') {
-                if (
-                    !acceptedInputIds.has(correlation.inputId)
-                    && !rejectedInputIds.has(correlation.inputId)
-                    && !uncertainInputIds.has(correlation.inputId)
-                ) {
-                    rejectedInputIds.add(correlation.inputId);
-                    emitDeliveryOutcome({
-                        type: 'input-rejected',
-                        localInputId: correlation.inputId,
-                        userMessageSeq: correlation.userMessageSeq,
-                        ...(correlation.userMessageSeqs ? { userMessageSeqs: correlation.userMessageSeqs } : {}),
-                        diagnostic: result.diagnostic,
-                        retryable: result.retryable,
-                    });
-                }
-                throw new Error(
-                    `Native Agent runtime rejected steer with status '${result.status}': ${
-                        diagnosticMessage(result.diagnostic)
-                    }`,
-                );
-            }
-        },
-        async waitForTurnCompletion(opts?: RuntimeTurnCompletionOptions): Promise<void> {
-            const completion = turnCompletion ?? ensureTurnCompletion();
-            if (completion.settled) {
-                if (completion.error) throw completion.error;
-                return;
-            }
-            const requestedTimeoutMs = opts?.timeoutMs;
-            const timeoutMs = requestedTimeoutMs === null
-                ? null
-                : (
-                    typeof requestedTimeoutMs === 'number' && Number.isFinite(requestedTimeoutMs)
-                        ? Math.max(0, Math.trunc(requestedTimeoutMs))
-                        : null
-                );
-            await new Promise<void>((resolve, reject) => {
-                const waiter = {
-                    resolve: () => {
-                        completion.waiters.delete(waiter);
-                        resolve();
-                    },
-                    reject: (error: Error) => {
-                        completion.waiters.delete(waiter);
-                        reject(error);
-                    },
-                    cancelDeadline: null as (() => void) | null,
-                };
-                completion.waiters.add(waiter);
-                if (timeoutMs !== null) {
-                    waiter.cancelDeadline = armDeadlineTimer(Date.now() + timeoutMs, () => {
-                        completion.waiters.delete(waiter);
-                        const turnIds = [...completion.observedTurnIds];
-                        reject(
-                            new Error(
-                                `Native Agent session turn did not complete within ${timeoutMs}ms${
-                                    turnIds.length > 0 ? ` (${turnIds.join(', ')})` : ''
-                                }`,
-                            ),
-                        );
-                    }, { unref: true });
-                }
-            });
-        },
-        ...(typeof session.prepareTerminalPresentation === 'function'
-            ? {
-                async prepareTerminalPresentation(request: Parameters<NonNullable<AgentSessionRuntime['prepareTerminalPresentation']>>[0]) {
-                    return await session.prepareTerminalPresentation!(request);
-                },
-            }
-            : {}),
-        ...(typeof session.observeTerminalExecution === 'function' ? {
-            async observeTerminalExecution(input: Parameters<NonNullable<AgentSessionRuntime['observeTerminalExecution']>>[0]) {
-                await session.observeTerminalExecution!(input);
-            },
+        ...(directFacets.readExecutionRunRolePolicy ? {
+            readExecutionRunRolePolicy: (request: Parameters<NonNullable<SessionRuntimeControls['readExecutionRunRolePolicy']>>[0]) =>
+                activeControlUnavailable() ? { status: 'undecidable' as const } : directFacets.readExecutionRunRolePolicy!(request),
         } : {}),
-        readSessionIdentity() {
-            return { sessionId: invariant.read().providerSessionId };
-        },
-        ...(session.describeExternalTranscriptSource && {
-            describeExternalTranscriptSource: (identity: Parameters<NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']>>[0]) =>
-                session.describeExternalTranscriptSource!(identity),
-        }),
-        canStartNewTurn() {
-            const state = invariant.read();
-            return directFacets.capabilities.delivery.includes('newTurn')
-                && !disposeStarted
-                && !directFacets.context.signal.aborted
-                && !state.runtimeEnded
-                && state.activeTurnId === null
-                && ![...inputCorrelations.values()].some((correlation) =>
-                    correlation.deliveryKind === 'newTurn'
-                    && !rejectedInputIds.has(correlation.inputId));
-        },
-        setOnPromptDeliveryOutcome(handler) {
-            deliveryOutcomeHandler = handler;
-        },
-        async updateSessionRuntimeConfig(update) {
-            const reportOutcome = (
-                outcome: RuntimeConfigUpdateOutcomeV1,
-                diagnosticCode?: string,
-                nativeStatus?: string,
-            ): RuntimeConfigUpdateOutcomeV1 => {
-                if (update.workspaceWrites !== undefined && outcome.status !== 'applied') {
-                    // Role preparation has a deliberately closed public refusal. Preserve
-                    // the native cause privately without its message or configuration values.
-                    logger.infoFile('[NativeAgentSession] Workspace policy preparation refused', {
-                        sessionId: expectedSessionId,
-                        workspaceWrites: update.workspaceWrites,
-                        status: nativeStatus ?? outcome.status,
-                        ...(diagnosticCode ? { diagnosticCode } : {}),
-                    });
-                }
-                return outcome;
-            };
-            if (disposeStarted || invariant.read().runtimeEnded) {
-                return reportOutcome({
-                    status: 'failed',
-                    reason: NATIVE_AGENT_RUNTIME_ENDED_CODE,
-                }, NATIVE_AGENT_RUNTIME_ENDED_CODE);
-            }
-            if (directFacets.configuration.declared === false || !configuration) {
-                const { permissionMode, ...otherUpdates } = update;
-                const permissionIntent = parsePermissionIntentAlias(permissionMode);
-                // The successful native open already received this permission intent.
-                if (configuration && permissionIntent !== null && configuration.permissionIntent.value === permissionIntent
-                    && Object.keys(otherUpdates).length === 0 && !directFacets.resolveMcpToolPolicy
-                    && (!directFacets.getWorkspaceWrites || directFacets.getWorkspaceWrites() === configuration.workspaceWrites)) {
-                    return reportOutcome({ status: 'applied', timing: 'current_window' });
-                }
-                return reportOutcome({
-                    status: 'unsupported',
-                    timing: 'not_applicable',
-                    reason: 'native_agent_configuration_unsupported',
-                }, 'native_agent_configuration_unsupported');
-            }
-            const mcpToolPolicy = typeof update.permissionMode === 'string' ? directFacets.resolveMcpToolPolicy?.(update.permissionMode) : undefined;
-            const nextConfiguration = applyNativeAgentConfigurationUpdate(configuration, {
-                ...update, ...(mcpToolPolicy ? { mcpToolPolicy } : {}),
-            }, directFacets.getWorkspaceWrites, providerBinding);
-            if (isNativeAgentSessionModeUnavailable(nextConfiguration.snapshot, publications)) {
-                return reportOutcome({ status: 'failed', reason: 'native_agent_session_mode_unavailable' }, 'native_agent_session_mode_unavailable');
-            }
-            if (nextConfiguration.snapshot.workspaceWrites === 'deny' && !supportsAgentWorkspaceWriteDenial(directFacets.capabilities)) {
-                return reportOutcome({ status: 'failed', reason: 'role_policy_unenforceable' }, 'role_policy_unenforceable');
-            }
-            const result = await directFacets.configuration.updateConfiguration(
-                nextConfiguration.request,
-            );
-            if (result.status === 'applied' || result.status === 'deferred') {
-                configuration = nextConfiguration.snapshot;
-                providerBinding = update.providerBinding ?? providerBinding;
-            }
-            return reportOutcome(toHostConfigurationOutcome(result), 'diagnostic' in result ? result.diagnostic.code : undefined, result.status);
-        },
-        ...(directFacets.cancellation.declared === false && directFacets.cancellation.explicitCancellationUnsupported
-            ? { explicitTurnCancellationSupported: false } : {}),
-        async cancelTurn(reason = 'user') {
-            if (disposeStarted || invariant.read().runtimeEnded) return;
-            ensureSubscription();
-            const turnId = invariant.read().activeTurnId ?? readPendingNewTurnId();
-            if (!turnId) return;
-            const pendingAdmission = [...inputCorrelations.values()]
-                .find((correlation) =>
-                    correlation.deliveryKind === 'newTurn'
-                    && correlation.turnId === turnId
-                    && correlation.admissionAbortController
-                );
-            if (pendingAdmission?.admissionAbortController) {
-                inputCorrelations.delete(pendingAdmission.inputId);
-                pendingAdmission.admissionAbortController.abort(
-                    new Error(
-                        'Native Agent runtime delivery was cancelled before admission',
-                    ),
-                );
-                settleUnstartedTurn();
-                return;
-            }
-            if (directFacets.cancellation.declared === false) return;
-            const result = await directFacets.cancellation.cancel({
-                turnId,
-                reason,
-            });
-            if (result.status === 'requested' || result.status === 'notRunning') return;
-            if (result.status === 'unsupported' && reason !== 'user') return;
-            if (result.diagnostic) {
-                throw new PluginError({
-                    code: result.diagnostic.code,
-                    message: diagnosticMessage(result.diagnostic),
-                });
-            }
-            throw new Error(`Native Agent runtime cancel is ${result.status}`);
-        },
-        readSessionCompactionCapability: () => compaction.capability,
-        ...(compact ? { compact } : {}),
-        ...(compaction.capability?.manual === true && compact
-            ? {
-                async compactContext(command: string) {
-                    const normalized = command.trim();
-                    const instructions = normalized.replace(/^\/compact(?:\s+|$)/u, '').trim();
-                    const result = await compact({
-                        compactionId: `host-compact-${randomUUID()}`,
-                        trigger: 'manual',
-                        ...(instructions ? { instructions } : {}),
-                    });
-                    if (result.status !== 'admitted') {
-                        throw new Error('diagnostic' in result
-                            ? diagnosticMessage(result.diagnostic)
-                            : 'Native Agent compaction is unavailable');
-                    }
-                },
-            }
-            : {}),
-        async resetOrDisposeRuntime(reason) {
-            disposeStarted = true;
-            nativeRealtimeInput?.dispose();
-            disposePromise ??= Promise.resolve().then(async () => {
-                // Native evidence is fenced as soon as retirement begins. Preserve
-                // exact unresolved custody before native cleanup can block or fail.
-                for (const correlation of inputCorrelations.values()) {
-                    if (acceptedInputIds.has(correlation.inputId)) continue;
-                    if (rejectedInputIds.has(correlation.inputId)) continue;
-                    if (uncertainInputIds.has(correlation.inputId)) continue;
-                    if (correlation.admissionAbortController) {
-                        retireUndispatchedInput(correlation,
-                            new Error('Native Agent runtime delivery was retired before dispatch'),
-                        );
-                        continue;
-                    }
-                    uncertainInputIds.add(correlation.inputId);
-                    emitDeliveryOutcome({
-                        type: 'input-custody-unknown',
-                        localInputId: correlation.inputId,
-                        userMessageSeq: correlation.userMessageSeq,
-                        ...(correlation.userMessageSeqs ? { userMessageSeqs: correlation.userMessageSeqs } : {}),
-                        issue: {
-                            code: 'native_runtime_disposed_with_input_in_flight',
-                            severity: 'warning',
-                        },
-                    });
-                }
-                try {
-                    abortSessionScope?.();
-                    try {
-                        await session.dispose(reason);
-                    } catch (error) {
-                        throw sanitizeDisposeError
-                            ? sanitizeDisposeError(error)
-                            : error;
-                    }
-                } finally {
-                    inputCorrelations.clear();
-                    acceptedInputIds.clear();
-                    rejectedInputIds.clear();
-                    uncertainInputIds.clear();
-                    pendingRollbackJoinByLocalId.clear();
-                    pendingToolExecutions.clear();
-                    unsubscribeCommittedUserMessageSeq?.();
-                    unsubscribeCommittedUserMessageSeq = null;
-                    unsubscribePendingProviderInputRetirement?.();
-                    unsubscribePendingProviderInputRetirement = null;
-                    invariant.fence();
-                    // Retirement abandons unsettled publication without waiting on
-                    // plugin cleanup or letting late settlement revive this scope.
-                    // Settle current and future waits without manufacturing a
-                    // provider terminal event or replacing an observed completion.
-                    if (!turnCompletion) ensureTurnCompletion();
-                    const disposedError = new Error('Native Agent session was disposed before turn completion');
-                    disposedError.name = 'AbortError';
-                    settleTurnCompletion(undefined, disposedError);
-                    publishCanonicalEvent = null;
-                    pendingEventPublication = null;
-                    deliveryOutcomeHandler = null;
-                    onRollbackBoundary = undefined;
-                    subscription?.dispose();
-                    subscription = null;
-                    listeners.clear();
-                }
-            });
-            const failures: unknown[] = [];
-            const disposingNativeSession = disposePromise;
-            try {
-                await disposingNativeSession;
-            } catch (error) {
-                // A later explicit reset must retry failed native cleanup before
-                // a successor can open, as runtime-scope cleanup already does.
-                if (disposePromise === disposingNativeSession) disposePromise = null;
-                failures.push(error);
-            }
-            if (!disposeRuntimeScopePromise) {
-                const attempt = Promise.resolve().then(async () => {
-                    await disposeRuntimeScope?.();
-                });
-                let trackedAttempt!: Promise<void>;
-                trackedAttempt = attempt.catch((error: unknown) => {
-                    if (disposeRuntimeScopePromise === trackedAttempt) {
-                        disposeRuntimeScopePromise = null;
-                    }
-                    throw error;
-                });
-                disposeRuntimeScopePromise = trackedAttempt;
-            }
-            try {
-                await disposeRuntimeScopePromise;
-            } catch (error) {
-                failures.push(error);
-            }
-            if (failures.length === 1) throw failures[0];
-            if (failures.length > 1) {
-                throw new AggregateError(
-                    failures,
-                    'Failed to dispose native Agent session',
-                );
-            }
-        },
-    });
-    if (directFacets.observeProviderSessionIdOnStartup) ensureSubscription();
-    return operations;
-}
-
-function openNativeAgentSessionUntilAbort(
-    open: () => AgentSessionRuntime | Promise<AgentSessionRuntime>,
-    signal: AbortSignal,
-): Promise<AgentSessionRuntime> {
-    if (signal.aborted) {
-        return Promise.reject(
-            signal.reason instanceof Error
-                ? signal.reason
-                : new Error('Native Agent session open was aborted'),
-        );
-    }
-    const opening = Promise.resolve().then(open);
-    return new Promise<AgentSessionRuntime>((resolve, reject) => {
-        let settled = false;
-        const removeAbortListener = () => signal.removeEventListener('abort', onAbort);
-        const onAbort = () => {
-            if (settled) return;
-            settled = true;
-            removeAbortListener();
-            reject(
-                signal.reason instanceof Error
-                    ? signal.reason
-                    : new Error('Native Agent session open was aborted'),
-            );
-            void opening.then(
-                async (lateSession) => await lateSession.dispose('runtime_recovery'),
-                () => undefined,
-            ).catch(() => undefined);
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
-        opening.then(
-            (session) => {
-                if (settled) return;
-                settled = true;
-                removeAbortListener();
-                resolve(session);
-            },
-            (error: unknown) => {
-                if (settled) return;
-                settled = true;
-                removeAbortListener();
-                reject(error);
-            },
-        );
-        if (signal.aborted) onAbort();
-    });
+    } : {};
+    return Object.freeze({ ...placementControls, ...operations });
 }
 
 export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
@@ -6661,6 +3852,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     ...(openRequest.runtimeDescriptorV1?.agent.source === 'cloud' ? {
                         cloudTranscriptProjection: {
                             session: hostRuntimeParams.session, provider: identity.agentId,
+                            ...(resumeId ? { readTurns: () => hostRuntimeParams.session.readSessionTurnsProjection() } : {}),
                             ...(fetchCommittedTranscriptLocalIdBaseline ? {
                                 loadCommittedLocalIds: fetchCommittedTranscriptLocalIdBaseline.bind(hostRuntimeParams.session),
                             } : {}),

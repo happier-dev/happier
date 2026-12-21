@@ -9,7 +9,7 @@ import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { resolveEffectiveSessionAccessForSessionsInTx } from '@/app/session/access/sessionAccess';
 import { evaluateCurrentSessionContextPairsInTx } from '@/app/session/access/sessionContextInjection';
-import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
+import { readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import { readCurrentSourceSessionFollowFrontier, readStoredSessionFollowFrontier,
     SESSION_FOLLOW_SOURCE_FRONTIER_SELECT } from '@/app/session/relations/sessionEdgeFrontier';
 import { observeDiscussionFollowSourcesInTx } from './discussionFollowSource';
@@ -97,7 +97,7 @@ export async function readPendingFollowReceiversInTx(tx: Tx, input: ReceiverScop
     for (const destinationSessionId of candidates) {
         const row = knownDestinations.get(destinationSessionId);
         if (!row) continue;
-        const target = readStoredCommittedSessionInputMachineTarget(row);
+        const target = readStoredSessionMachineBinding(row);
         if (target?.accountId === input.accountId
             && target.machineId === input.machineId
             && target.installationId === input.installationId) {

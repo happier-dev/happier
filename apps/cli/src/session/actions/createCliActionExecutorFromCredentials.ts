@@ -197,7 +197,7 @@ import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/acti
 import { getServerProfile } from '@/server/serverProfiles';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
-import { SessionSpawnNewActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewMachineActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1, createRequesterSettingsUnavailableError } from "@/settings/secrets/savedSecretOperationContext";
@@ -1751,7 +1751,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       // another selected Machine uses Home's named Session-start admission.
       // Both retain terminal policy and exact Machine admission.
       const pairedSessionCreation = actionId === 'session.spawn_new' && provenance?.provenance.kind === 'terminal'
-        ? SessionSpawnNewActionInputV2Schema.safeParse(input) : null;
+        ? SessionSpawnNewMachineActionInputV2Schema.safeParse(input) : null;
       // A standalone CLI has no UI reverse-dispatch connection. The own daemon
       // already owns client placement, Account binding and terminal policy.
       const settingsAction = isSettingsDeclarationActionIdV1(actionId);
@@ -1769,7 +1769,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       }
       if (originalCliCaller && actionId === 'session.spawn_new' && !context.sessionCreationDefaults
         && hasStoredSessionCredentialProvenance(credentials)) {
-        const authored = SessionSpawnNewActionInputV2Schema.safeParse(admittedInput);
+        const authored = SessionSpawnNewMachineActionInputV2Schema.safeParse(admittedInput);
         if (authored.success) {
           // Defaults and saved profiles belong to the requester. A signed Machine root
           // bypasses the local executor, so use its existing preparation owner

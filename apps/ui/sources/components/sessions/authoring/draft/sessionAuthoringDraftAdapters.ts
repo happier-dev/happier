@@ -18,17 +18,23 @@ import { countSessionStructuredInputAttachmentsV1 } from '@happier-dev/protocol/
 import { buildSessionConfigOptionOverridesFromServerStart } from '@happier-dev/protocol/workflows/workflowSessionAuthoringV1';
 import type { SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { SessionModelSelectionSchema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { areSessionCapabilitySelectionsEquivalentV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
+import { resolveHomeCloudBundledAgentId } from '@happier-dev/agents/runtime/identity/routing';
 import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import type { SessionSpawnSourceContextV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnSourceContextV1';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { MachinePoolSelectionOriginV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
-import type { SessionSpawnNewInitialInputV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import {
+    SessionSpawnNewHomeActionInputV2Schema,
+    type SessionSpawnNewHomeActionInputV2,
+    type SessionSpawnNewInitialInputV1,
+} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { PluginUiSessionPlacementCandidateV1, PluginUiSessionPlacementProjectQueryV1 } from '@happier-dev/protocol/plugins/ui';
 import {
     ConnectedServiceBindingsV2IngressSchema,
@@ -1406,6 +1412,47 @@ function resolveSessionAuthoringCreationInput(params: SessionSpawnNewInputFromAu
         ...(params.draft.access?.grants.length ? { initialAccess: params.draft.access } : {}),
         ...(params.draft.initialTriggers?.length ? { initialTriggers: params.draft.initialTriggers } : {}),
     };
+}
+
+/** Placement selected by ordinary, managed-directory Cloud authoring on the addressed Home. */
+export function selectsHomeCloudSession(params: Readonly<{
+    draft?: SessionAuthoringDraft | null;
+    selectedMachineId?: string | null;
+    managedMachineSelection?: unknown;
+    hostBoundMachineId?: string | null;
+}>): boolean {
+    const { draft } = params;
+    return !params.selectedMachineId && !params.managedMachineSelection && !params.hostBoundMachineId
+        && draft?.agentTarget?.kind === 'agent' && draft.directoryKind === 'managed'
+        && !draft.executionTarget && !draft.sessionPlacement
+        && resolveHomeCloudBundledAgentId(draft.agentTarget.identity) !== null
+        && Boolean(readAgentSessionCloudLaunchV1(draft));
+}
+
+export function buildHomeCloudSessionSpawnFromAuthoringDraft(
+    params: SessionSpawnNewInputFromAuthoringParams,
+): SessionSpawnNewHomeActionInputV2 | null {
+    const { draft } = params;
+    const {
+        sessionPlacement, directory, title, agentTarget, configuration, permissionMode, connectedServices,
+        organizationPlacement, agentModeId, modelSelection, checkoutCreationDraft, multiProviderPoolId,
+        transcriptStorage, capabilitySelection, approvalProfileId, ...otherAuthoring
+    } = resolveSessionAuthoringSpawnInput(params);
+    const { creationKey, initialInput, ...otherCreation } = resolveSessionAuthoringCreationInput(params);
+    if (sessionPlacement || organizationPlacement.folderId || organizationPlacement.tagIds.length
+        || checkoutCreationDraft || multiProviderPoolId || approvalProfileId
+        || transcriptStorage === 'direct' || !areSessionCapabilitySelectionsEquivalentV1(capabilitySelection, undefined)
+        || draft.automation?.enabled || draft.isolationOverride || Object.keys(draft.environmentVariables ?? {}).length
+        || draft.instructionsDraft || draft.runtimeDescriptorV1
+        || Object.values(otherAuthoring).some(value => value != null)
+        || Object.values(otherCreation).some(value => value != null)) {
+        return null;
+    }
+    const input = SessionSpawnNewHomeActionInputV2Schema.safeParse({
+        sessionPlacement: { kind: 'home' },
+        directory, agentTarget, configuration, permissionMode, connectedServices, title, creationKey, initialInput,
+    });
+    return input.success ? input.data : null;
 }
 
 type OrdinarySessionStartParams = SessionSpawnNewInputFromAuthoringParams & Pick<SessionSpawnNewInputV2, 'managedCreation'>

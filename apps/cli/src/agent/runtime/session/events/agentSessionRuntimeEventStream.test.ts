@@ -6,8 +6,8 @@ import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/ru
 import {
   createAgentSessionRuntimeEventStream,
   measureAgentSessionRuntimeEventJsonBytes,
-} from './agentSessionRuntimeEventStream';
-import type { AgentSessionRuntimeEventStreamFailure } from './agentSessionRuntimeEventStream';
+} from '@happier-dev/agent-session-host/agentSessionRuntimeEventStream';
+import type { AgentSessionRuntimeEventStreamFailure } from '@happier-dev/agent-session-host/agentSessionRuntimeEventStream';
 
 function progressEvent(sequence: number): AgentSessionRuntimeEvent {
   return {

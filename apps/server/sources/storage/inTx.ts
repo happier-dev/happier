@@ -74,7 +74,7 @@ export type InTxOptions = Readonly<{
 }>;
 
 /** A coherent read view, without certifying a serial ordering with writers. */
-export function inReadSnapshot<T>(read: (tx: Tx) => Promise<T>, options?: Pick<InTxOptions, "transactionClass" | "singleStatementRead">): Promise<T> {
+export function inReadSnapshot<T>(read: (tx: Tx) => Promise<T>, options?: Pick<InTxOptions, "transactionClass" | "singleStatementRead" | "signal">): Promise<T> {
     // A snapshot captures caller-owned data; only write transaction results
     // participate in terminal publication projection.
     const provider = getDbProviderFromEnv(process.env, "postgres");

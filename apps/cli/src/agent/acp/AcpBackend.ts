@@ -96,7 +96,7 @@ import type { AcpPermissionHandler } from './permissions/acpPermissionHandler';
 import { AcpReplayCapture, type AcpReplayEvent } from './history/acpReplayCapture';
 import { createAcpFilteredStdoutReadable, type DroppedStdoutLine } from './createAcpFilteredStdoutReadable';
 import { createAcpNdJsonStream } from './createAcpNdJsonStream';
-import { bindHolderReplayRecord, carryHolderReplayRange, getHolderReplayRange, getHolderReplayRecord } from '@/subprocess/supervision/sessionHolderReplayPosition';
+import { bindHolderReplayRecord, carryHolderReplayRange, getHolderReplayRange, getHolderReplayRecord } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
 import { createEventShapeLoggerForLog } from '@/diagnostics/eventShapeForLog';
 import { buildTokenCountAgentMessageFromUsageObservation } from '@/usage/legacy/legacyUsageTransport';
 import {

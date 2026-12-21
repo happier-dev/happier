@@ -12,8 +12,8 @@ import { createPermissionModeQueueState } from '@/agent/runtime/createPermission
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
 import { createRuntimeOverrideSynchronizers } from '@/agent/runtime/createRuntimeOverrideSynchronizers';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
-import type { RuntimeTurnOperations } from '@/agent/runtime/turns/runtimeTurnOperations';
-import { createSessionProviderInputOutcomeBinding, type SessionProviderInputOutcome } from '@/agent/runtime/session/input/providerInputOutcome';
+import type { RuntimeTurnOperations } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import { createSessionProviderInputOutcomeBinding, type SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { createScmBackendRegistry } from '@/scm/registry';

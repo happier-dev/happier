@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { readSessionPlacementLifecycleReason } from "@/app/session/messages/sessionInputAdmission";
+import { readRetainedCommittedSessionInputMachineTarget, readSessionPlacementLifecycleReason } from "@/app/session/messages/sessionInputAdmission";
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionAwarenessOriginV1Schema } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
@@ -390,6 +390,7 @@ type SessionRowMappingParams = Readonly<{
     latestFailureSequences?: ReadonlyMap<string, number>;
     ruleReadStates?: ReadonlyMap<string, SessionRuleReadStates>;
     hasOtherNamedCollaborator?: boolean;
+    includeRuntimePlacement?: boolean;
     effectiveAccess?: EffectiveSessionAccess;
     recipientReadiness?: AccountRecipientEnvelopeReadinessReadScope;
     /**
@@ -426,6 +427,9 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
     const hasLiveFacts = publicationProjection.hasLiveFacts;
     const lifecycleStateReason = hasLiveFacts && !row.active && "runtimeMachineTarget" in row
         ? readSessionPlacementLifecycleReason(row)
+        : undefined;
+    const placement = params.includeRuntimePlacement && "runtimeMachineTarget" in row
+        ? readRetainedCommittedSessionInputMachineTarget(row)
         : undefined;
     const pendingRequestObservedAt = hasLiveFacts
         ? readNullableDateField(row, "pendingRequestObservedAt")
@@ -519,6 +523,7 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
         archivedAt: row.archivedAt?.getTime() ?? null,
         ...(row.cloudCopyLeftAt == null ? {} : { cloudCopyLeftAt: row.cloudCopyLeftAt.getTime() }),
         encryptionMode,
+        ...(placement && "kind" in placement ? { runtimePlacement: { kind: placement.kind } } : {}),
         ...metadataProjection,
         effectiveAccess: projectSessionEffectiveAccessV1(effectiveAccess),
         ...(params.hasOtherNamedCollaborator !== undefined

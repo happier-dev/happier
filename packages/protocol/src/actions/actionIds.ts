@@ -272,6 +272,7 @@ export function isScopedSessionStartActionIdV1(actionId: string | undefined): bo
   return actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || actionId === REVIEW_START_ACTION_ID_V1;
 }
 export const SESSION_OPEN_ACTION_ID_V1 = 'session.open' as const;
+export const SESSION_STOP_ACTION_ID_V1 = 'session.stop' as const;
 export const SESSION_MODEL_SET_ACTION_ID_V1 = 'session.model.set' as const;
 export const SESSION_ROLLBACK_ACTION_ID_V1 = 'session.rollback' as const;
 export const SESSION_PENDING_EDIT_ACTION_ID_V1 = 'session.pending.edit' as const;
@@ -920,7 +921,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.pending.sendAsNew',
     SESSION_TURN_CANCEL_ACTION_ID_V1,
     'session.compact',
-    'session.stop',
+    SESSION_STOP_ACTION_ID_V1,
     'session.exchange.control',
     'session.runtime.refresh',
     'session.delete',

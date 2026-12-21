@@ -1,0 +1,324 @@
+{
+  "name": "@happier-dev/agent-session-host",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "happier-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./acpToolIdentity": {
+      "happier-source": "./src/acpToolIdentity.ts",
+      "types": "./dist/acpToolIdentity.d.ts",
+      "default": "./dist/acpToolIdentity.js"
+    },
+    "./agentSessionRollbackControl": {
+      "happier-source": "./src/agentSessionRollbackControl.ts",
+      "types": "./dist/agentSessionRollbackControl.d.ts",
+      "default": "./dist/agentSessionRollbackControl.js"
+    },
+    "./agentSessionRuntimeEventStream": {
+      "happier-source": "./src/agentSessionRuntimeEventStream.ts",
+      "types": "./dist/agentSessionRuntimeEventStream.d.ts",
+      "default": "./dist/agentSessionRuntimeEventStream.js"
+    },
+    "./agentSessionTurnInvariant": {
+      "happier-source": "./src/agentSessionTurnInvariant.ts",
+      "types": "./dist/agentSessionTurnInvariant.d.ts",
+      "default": "./dist/agentSessionTurnInvariant.js"
+    },
+    "./assistantTextSnapshot": {
+      "happier-source": "./src/assistantTextSnapshot.ts",
+      "types": "./dist/assistantTextSnapshot.d.ts",
+      "default": "./dist/assistantTextSnapshot.js"
+    },
+    "./asyncLock": {
+      "happier-source": "./src/asyncLock.ts",
+      "types": "./dist/asyncLock.d.ts",
+      "default": "./dist/asyncLock.js"
+    },
+    "./cloudTranscriptObservation": {
+      "happier-source": "./src/cloudTranscriptObservation.ts",
+      "types": "./dist/cloudTranscriptObservation.d.ts",
+      "default": "./dist/cloudTranscriptObservation.js"
+    },
+    "./committedTranscriptLocalIdBaseline": {
+      "happier-source": "./src/committedTranscriptLocalIdBaseline.ts",
+      "types": "./dist/committedTranscriptLocalIdBaseline.d.ts",
+      "default": "./dist/committedTranscriptLocalIdBaseline.js"
+    },
+    "./diff/boundTurnDiffFiles": {
+      "happier-source": "./src/diff/boundTurnDiffFiles.ts",
+      "types": "./dist/diff/boundTurnDiffFiles.d.ts",
+      "default": "./dist/diff/boundTurnDiffFiles.js"
+    },
+    "./diff/buildTurnChangeSetDiffInput": {
+      "happier-source": "./src/diff/buildTurnChangeSetDiffInput.ts",
+      "types": "./dist/diff/buildTurnChangeSetDiffInput.d.ts",
+      "default": "./dist/diff/buildTurnChangeSetDiffInput.js"
+    },
+    "./diff/canonicalTurnDiffIdentity": {
+      "happier-source": "./src/diff/canonicalTurnDiffIdentity.ts",
+      "types": "./dist/diff/canonicalTurnDiffIdentity.d.ts",
+      "default": "./dist/diff/canonicalTurnDiffIdentity.js"
+    },
+    "./diff/derivePendingNormalizedToolChange": {
+      "happier-source": "./src/diff/derivePendingNormalizedToolChange.ts",
+      "types": "./dist/diff/derivePendingNormalizedToolChange.d.ts",
+      "default": "./dist/diff/derivePendingNormalizedToolChange.js"
+    },
+    "./diff/emitCanonicalTurnDiffTool": {
+      "happier-source": "./src/diff/emitCanonicalTurnDiffTool.ts",
+      "types": "./dist/diff/emitCanonicalTurnDiffTool.d.ts",
+      "default": "./dist/diff/emitCanonicalTurnDiffTool.js"
+    },
+    "./diff/normalizedToolChangeTypes": {
+      "happier-source": "./src/diff/normalizedToolChangeTypes.ts",
+      "types": "./dist/diff/normalizedToolChangeTypes.d.ts",
+      "default": "./dist/diff/normalizedToolChangeTypes.js"
+    },
+    "./diff/normalizedToolTurnChangeTracker": {
+      "happier-source": "./src/diff/normalizedToolTurnChangeTracker.ts",
+      "types": "./dist/diff/normalizedToolTurnChangeTracker.d.ts",
+      "default": "./dist/diff/normalizedToolTurnChangeTracker.js"
+    },
+    "./diff/sessionChangeToolMetadata": {
+      "happier-source": "./src/diff/sessionChangeToolMetadata.ts",
+      "types": "./dist/diff/sessionChangeToolMetadata.d.ts",
+      "default": "./dist/diff/sessionChangeToolMetadata.js"
+    },
+    "./diff/turnChangeSetCollector": {
+      "happier-source": "./src/diff/turnChangeSetCollector.ts",
+      "types": "./dist/diff/turnChangeSetCollector.d.ts",
+      "default": "./dist/diff/turnChangeSetCollector.js"
+    },
+    "./diff/turnDiffEmitter": {
+      "happier-source": "./src/diff/turnDiffEmitter.ts",
+      "types": "./dist/diff/turnDiffEmitter.d.ts",
+      "default": "./dist/diff/turnDiffEmitter.js"
+    },
+    "./diff/turnDiffPayloadBudget": {
+      "happier-source": "./src/diff/turnDiffPayloadBudget.ts",
+      "types": "./dist/diff/turnDiffPayloadBudget.d.ts",
+      "default": "./dist/diff/turnDiffPayloadBudget.js"
+    },
+    "./ephemeralSendOutcome": {
+      "happier-source": "./src/ephemeralSendOutcome.ts",
+      "types": "./dist/ephemeralSendOutcome.d.ts",
+      "default": "./dist/ephemeralSendOutcome.js"
+    },
+    "./nativeAgentSessionPublications": {
+      "happier-source": "./src/nativeAgentSessionPublications.ts",
+      "types": "./dist/nativeAgentSessionPublications.d.ts",
+      "default": "./dist/nativeAgentSessionPublications.js"
+    },
+    "./nativeRuntimeDiagnostic": {
+      "happier-source": "./src/nativeRuntimeDiagnostic.ts",
+      "types": "./dist/nativeRuntimeDiagnostic.d.ts",
+      "default": "./dist/nativeRuntimeDiagnostic.js"
+    },
+    "./nativeSessionBoundaryError": {
+      "happier-source": "./src/nativeSessionBoundaryError.ts",
+      "types": "./dist/nativeSessionBoundaryError.d.ts",
+      "default": "./dist/nativeSessionBoundaryError.js"
+    },
+    "./nativeSessionCapabilities": {
+      "happier-source": "./src/nativeSessionCapabilities.ts",
+      "types": "./dist/nativeSessionCapabilities.d.ts",
+      "default": "./dist/nativeSessionCapabilities.js"
+    },
+    "./nativeSessionConfiguration": {
+      "happier-source": "./src/nativeSessionConfiguration.ts",
+      "types": "./dist/nativeSessionConfiguration.d.ts",
+      "default": "./dist/nativeSessionConfiguration.js"
+    },
+    "./nativeSessionInput": {
+      "happier-source": "./src/nativeSessionInput.ts",
+      "types": "./dist/nativeSessionInput.d.ts",
+      "default": "./dist/nativeSessionInput.js"
+    },
+    "./nativeSessionOperationTypes": {
+      "happier-source": "./src/nativeSessionOperationTypes.ts",
+      "types": "./dist/nativeSessionOperationTypes.d.ts",
+      "default": "./dist/nativeSessionOperationTypes.js"
+    },
+    "./nativeSessionOperations": {
+      "happier-source": "./src/nativeSessionOperations.ts",
+      "types": "./dist/nativeSessionOperations.d.ts",
+      "default": "./dist/nativeSessionOperations.js"
+    },
+    "./nativeSkillCatalog": {
+      "happier-source": "./src/nativeSkillCatalog.ts",
+      "types": "./dist/nativeSkillCatalog.d.ts",
+      "default": "./dist/nativeSkillCatalog.js"
+    },
+    "./nativeVendorPluginCatalog": {
+      "happier-source": "./src/nativeVendorPluginCatalog.ts",
+      "types": "./dist/nativeVendorPluginCatalog.d.ts",
+      "default": "./dist/nativeVendorPluginCatalog.js"
+    },
+    "./projectRuntimeCompactionEvent": {
+      "happier-source": "./src/projectRuntimeCompactionEvent.ts",
+      "types": "./dist/projectRuntimeCompactionEvent.d.ts",
+      "default": "./dist/projectRuntimeCompactionEvent.js"
+    },
+    "./projectRuntimeTranscriptEvent": {
+      "happier-source": "./src/projectRuntimeTranscriptEvent.ts",
+      "types": "./dist/projectRuntimeTranscriptEvent.d.ts",
+      "default": "./dist/projectRuntimeTranscriptEvent.js"
+    },
+    "./providerContinuations": {
+      "happier-source": "./src/providerContinuations.ts",
+      "types": "./dist/providerContinuations.d.ts",
+      "default": "./dist/providerContinuations.js"
+    },
+    "./pluginLogger": {
+      "happier-source": "./src/pluginLogger.ts",
+      "types": "./dist/pluginLogger.d.ts",
+      "default": "./dist/pluginLogger.js"
+    },
+    "./pluginServices": {
+      "happier-source": "./src/pluginServices.ts",
+      "types": "./dist/pluginServices.d.ts",
+      "default": "./dist/pluginServices.js"
+    },
+    "./providerInputOutcome": {
+      "happier-source": "./src/providerInputOutcome.ts",
+      "types": "./dist/providerInputOutcome.d.ts",
+      "default": "./dist/providerInputOutcome.js"
+    },
+    "./publishRuntimeSessionEvent": {
+      "happier-source": "./src/publishRuntimeSessionEvent.ts",
+      "types": "./dist/publishRuntimeSessionEvent.d.ts",
+      "default": "./dist/publishRuntimeSessionEvent.js"
+    },
+    "./runtimeTranscriptAdmissionError": {
+      "happier-source": "./src/runtimeTranscriptAdmissionError.ts",
+      "types": "./dist/runtimeTranscriptAdmissionError.d.ts",
+      "default": "./dist/runtimeTranscriptAdmissionError.js"
+    },
+    "./runtimeTranscriptCommit": {
+      "happier-source": "./src/runtimeTranscriptCommit.ts",
+      "types": "./dist/runtimeTranscriptCommit.d.ts",
+      "default": "./dist/runtimeTranscriptCommit.js"
+    },
+    "./runtimeTranscriptProjectionResult": {
+      "happier-source": "./src/runtimeTranscriptProjectionResult.ts",
+      "types": "./dist/runtimeTranscriptProjectionResult.d.ts",
+      "default": "./dist/runtimeTranscriptProjectionResult.js"
+    },
+    "./runtimeTranscriptScope": {
+      "happier-source": "./src/runtimeTranscriptScope.ts",
+      "types": "./dist/runtimeTranscriptScope.d.ts",
+      "default": "./dist/runtimeTranscriptScope.js"
+    },
+    "./runtimeTurnAdmissionWitness": {
+      "happier-source": "./src/runtimeTurnAdmissionWitness.ts",
+      "types": "./dist/runtimeTurnAdmissionWitness.d.ts",
+      "default": "./dist/runtimeTurnAdmissionWitness.js"
+    },
+    "./sessionInputPermission": {
+      "happier-source": "./src/sessionInputPermission.ts",
+      "types": "./dist/sessionInputPermission.d.ts",
+      "default": "./dist/sessionInputPermission.js"
+    },
+    "./runtimeTurnOperations": {
+      "happier-source": "./src/runtimeTurnOperations.ts",
+      "types": "./dist/runtimeTurnOperations.d.ts",
+      "default": "./dist/runtimeTurnOperations.js"
+    },
+    "./runtimeUsageObservation": {
+      "happier-source": "./src/runtimeUsageObservation.ts",
+      "types": "./dist/runtimeUsageObservation.d.ts",
+      "default": "./dist/runtimeUsageObservation.js"
+    },
+    "./sessionControlsMetadata": {
+      "happier-source": "./src/sessionControlsMetadata.ts",
+      "types": "./dist/sessionControlsMetadata.d.ts",
+      "default": "./dist/sessionControlsMetadata.js"
+    },
+    "./sessionHolderReplayPosition": {
+      "happier-source": "./src/sessionHolderReplayPosition.ts",
+      "types": "./dist/sessionHolderReplayPosition.d.ts",
+      "default": "./dist/sessionHolderReplayPosition.js"
+    },
+    "./sessionMessageTypes": {
+      "happier-source": "./src/sessionMessageTypes.ts",
+      "types": "./dist/sessionMessageTypes.d.ts",
+      "default": "./dist/sessionMessageTypes.js"
+    },
+    "./sessionTurnLifecycle": {
+      "happier-source": "./src/sessionTurnLifecycle.ts",
+      "types": "./dist/sessionTurnLifecycle.d.ts",
+      "default": "./dist/sessionTurnLifecycle.js"
+    },
+    "./sessionTurnPublication": {
+      "happier-source": "./src/sessionTurnPublication.ts",
+      "types": "./dist/sessionTurnPublication.d.ts",
+      "default": "./dist/sessionTurnPublication.js"
+    },
+    "./slashCommands": {
+      "happier-source": "./src/slashCommands.ts",
+      "types": "./dist/slashCommands.d.ts",
+      "default": "./dist/slashCommands.js"
+    },
+    "./streamedTranscriptSourceMessageId": {
+      "happier-source": "./src/streamedTranscriptSourceMessageId.ts",
+      "types": "./dist/streamedTranscriptSourceMessageId.d.ts",
+      "default": "./dist/streamedTranscriptSourceMessageId.js"
+    },
+    "./streamedTranscriptWriter": {
+      "happier-source": "./src/streamedTranscriptWriter/index.ts",
+      "types": "./dist/streamedTranscriptWriter/index.d.ts",
+      "default": "./dist/streamedTranscriptWriter/index.js"
+    },
+    "./streamedTranscriptWriter/holderReplayCoverage": {
+      "happier-source": "./src/streamedTranscriptWriter/holderReplayCoverage.ts",
+      "types": "./dist/streamedTranscriptWriter/holderReplayCoverage.d.ts",
+      "default": "./dist/streamedTranscriptWriter/holderReplayCoverage.js"
+    },
+    "./streamedTranscriptWriter/liveDeliveryState": {
+      "happier-source": "./src/streamedTranscriptWriter/liveDeliveryState.ts",
+      "types": "./dist/streamedTranscriptWriter/liveDeliveryState.d.ts",
+      "default": "./dist/streamedTranscriptWriter/liveDeliveryState.js"
+    },
+    "./streamedTranscriptWriter/types": {
+      "happier-source": "./src/streamedTranscriptWriter/types.ts",
+      "types": "./dist/streamedTranscriptWriter/types.d.ts",
+      "default": "./dist/streamedTranscriptWriter/types.js"
+    },
+    "./transcriptContentProtection": {
+      "happier-source": "./src/transcriptContentProtection.ts",
+      "types": "./dist/transcriptContentProtection.d.ts",
+      "default": "./dist/transcriptContentProtection.js"
+    },
+    "./transcriptPort": {
+      "happier-source": "./src/transcriptPort.ts",
+      "types": "./dist/transcriptPort.d.ts",
+      "default": "./dist/transcriptPort.js"
+    }
+  },
+  "files": [
+    "dist",
+    "package.json"
+  ],
+  "scripts": {
+    "build": "node ../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
+    "typecheck": "../../apps/stack/bin/hstack-exec --script=typecheck:local",
+    "typecheck:local": "node ../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@happier-dev/agents": "0.0.0",
+    "@happier-dev/cli-common": "0.0.0",
+    "@happier-dev/plugin-sdk": "0.0.0",
+    "@happier-dev/protocol": "0.0.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.3"
+  }
+}

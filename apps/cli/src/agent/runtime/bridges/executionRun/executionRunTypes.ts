@@ -26,7 +26,7 @@ import type {
 } from '@happier-dev/protocol';
 import type { PermissionIntent } from '@happier-dev/agents';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
-import type { DurableProviderInputAcceptanceV1 } from '@/agent/runtime/session/input/providerInputOutcome';
+import type { DurableProviderInputAcceptanceV1 } from '@happier-dev/agent-session-host/providerInputOutcome';
 import type {
   ExecutionRunStructuredMeta,
   ExecutionRunStructuredOutputRecovery,

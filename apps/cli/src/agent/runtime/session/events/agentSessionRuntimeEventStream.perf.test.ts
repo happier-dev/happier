@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { createAgentSessionRuntimeEventStream } from './agentSessionRuntimeEventStream';
-import { createAgentSessionTurnInvariant } from '../turn/agentSessionTurnInvariant';
+import { createAgentSessionRuntimeEventStream } from '@happier-dev/agent-session-host/agentSessionRuntimeEventStream';
+import { createAgentSessionTurnInvariant } from '@happier-dev/agent-session-host/agentSessionTurnInvariant';
 
 describe('W20-L perf contract: agentSessionRuntimeEventStream + turnInvariant streaming hot path', () => {
   it('admits and validates streamed message-delta bursts without invoking full Zod union safeParse per token or O(N^2) Array.shift', async () => {

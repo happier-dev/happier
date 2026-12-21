@@ -9,7 +9,7 @@ import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/orga
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { prepareSessionSpawnStartV1, readSessionStartSetupConnectedAccountsV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
-import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2, type SessionSpawnNewActionAuthoringInputV2,
+import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2, type SessionSpawnNewActionAuthoringInputV2,
   captureSessionSpawnMultiProviderPoolV1, couldUseMultiProviderPoolOnSessionSpawnV2, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import { resolveConnectedServicesLaunchAuthWithInventory } from '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1';
@@ -58,7 +58,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
   readMachineAgentProjection?: ReadMachineAgentProjection;
 }>): NonNullable<ActionExecutorDeps['prepareSessionSpawnNewInput']> {
   return async (rawInput, context, documents) => {
-    const input = SessionSpawnNewActionInputV2Schema.parse(rawInput);
+    const input = SessionSpawnNewMachineActionInputV2Schema.parse(rawInput);
     if (context.sessionCreationDefaults) {
       // The signed originating Action can supply prepared placement with
       // no authored Agent. The effect admits the actual mapped pool Agent.

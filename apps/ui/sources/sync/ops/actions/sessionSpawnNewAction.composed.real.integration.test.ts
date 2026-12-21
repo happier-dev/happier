@@ -18,7 +18,7 @@ import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionDaemonDispatchReque
     computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
 import { projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { readSessionSpawnNewActionResultV1, SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { readSessionSpawnNewActionResultV1, SessionSpawnNewMachineActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { decodeBase64} from '@happier-dev/protocol/crypto/base64';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER} from '@happier-dev/protocol/machines/machineStoredContent';
@@ -2340,7 +2340,7 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                 const childId = (raw: unknown) => {
                     const execution = UiActionDispatchResultV1Schema.parse({ v: 1, execution: raw }).execution;
                     if (!execution.ok) throw new Error(`Native spawn failed: ${execution.errorCode}`);
-                    const result = SessionSpawnNewActionResultV1Schema.parse(execution.result);
+                    const result = SessionSpawnNewMachineActionResultV1Schema.parse(execution.result);
                     if (result.type !== 'success') throw new Error('Native spawn did not create a Session');
                     return result.sessionId;
                 };
@@ -2483,7 +2483,7 @@ describe('shared Machine spawn through the real UI, Home, daemon and SQLite owne
                         actionId: 'session.spawn_new', requestId, machineId: machine.id,
                         input: projectSessionSpawnNewActionInputV2(input), authority: 'present_user' });
                     return execution.ok ? { ok: true as const,
-                        result: readSessionSpawnNewActionResultV1(SessionSpawnNewActionResultV1Schema.parse(execution.result)) } : execution;
+                        result: readSessionSpawnNewActionResultV1(SessionSpawnNewMachineActionResultV1Schema.parse(execution.result)) } : execution;
                 } finally { account.dispose(); }
             })()]) : await executeSessionSpawnNewAction(input, actionContext, observerExecutor ?? createDefaultActionExecutor(), observe);
             if (disconnectAgentRegistration) {

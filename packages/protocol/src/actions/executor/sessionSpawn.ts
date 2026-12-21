@@ -1,7 +1,7 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { deriveSessionCreationTagV1, deriveWorkflowSessionCreationTag, PRESENT_USER_SESSION_CREATION_NAMESPACE, resolveSessionSpawnCreationKeyV1 } from '../../sessions/creation/sessionCreationIdentityV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { SessionSpawnNewInputV2Schema, SessionSpawnNewActionInputV2BaseSchema, SessionSpawnNewActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { SessionSpawnNewInputV2Schema, SessionSpawnNewActionInputV2BaseSchema, SessionSpawnNewMachineActionInputV2Schema, type SessionSpawnNewActionInputV2 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
@@ -93,7 +93,7 @@ function materializeSessionSpawnApprovalInput(
   input: unknown,
   ctx: ActionExecutorContext,
 ): unknown {
-  const canonical = SessionSpawnNewActionInputV2Schema.safeParse(input);
+  const canonical = SessionSpawnNewMachineActionInputV2Schema.safeParse(input);
   if (!canonical.success) return input;
   const creationKey = resolveSessionSpawnCreationKeyV1(canonical.data.creationKey, ctx.actionRequestId);
   return creationKey
@@ -120,15 +120,12 @@ function resolveSessionSpawnSourceKind(ctx: ActionExecutorContext): SessionOrigi
   return resolveAutomationRunSourceKindV1(cause);
 }
 
-export function buildSessionSpawnNewArgs(
-  data: Readonly<Record<string, unknown>> & Pick<SessionSpawnNewActionInputV2,
-    'approvalProfileId' | 'configuration' | 'projectContext' | 'sourceContext'>,
+/** Decide one creation identity for the admitted caller before either host begins Session birth. */
+export function resolveSessionSpawnCreationIdentity(
+  data: Readonly<Record<string, unknown>>,
   ctx: ActionExecutorContext,
-  legacyMetadataLabel?: string,
-  discussionParticipantLaunch?: DiscussionModelParticipantLaunchV1,
-): Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0] | null {
-  const participant = SessionDiscussionParticipantV1Schema.safeParse(data.discussionParticipant);
-  const discussionParticipant = participant.success ? participant.data : null;
+  discussionParticipant?: z.infer<typeof SessionDiscussionParticipantV1Schema> | null,
+) {
   const creationKey = discussionParticipant?.participantSlotId ?? resolveSessionSpawnCreationKeyV1(data.creationKey, ctx.actionRequestId);
   if (!creationKey) return null;
 
@@ -182,7 +179,21 @@ export function buildSessionSpawnNewArgs(
     ? binding.verifiedPresentSessionSpawnCreationTag : undefined;
   const sessionCreationTag = ctx.managedContinuationSessionCreationTag ?? prepareIdentity?.sessionCreationTag ?? workflowCreationTag
     ?? verifiedStartTag ?? (callerCreationNamespace ? deriveSessionCreationTagV1({ callerCreationNamespace, creationKey }) : null);
-  if (!sessionCreationTag) return null;
+  return sessionCreationTag ? { creationKey, sessionCreationTag } : null;
+}
+
+export function buildSessionSpawnNewArgs(
+  data: Readonly<Record<string, unknown>> & Pick<SessionSpawnNewActionInputV2,
+    'approvalProfileId' | 'configuration' | 'projectContext' | 'sourceContext'>,
+  ctx: ActionExecutorContext,
+  legacyMetadataLabel?: string,
+  discussionParticipantLaunch?: DiscussionModelParticipantLaunchV1,
+): Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0] | null {
+  const participant = SessionDiscussionParticipantV1Schema.safeParse(data.discussionParticipant);
+  const discussionParticipant = participant.success ? participant.data : null;
+  const identity = resolveSessionSpawnCreationIdentity(data, ctx, discussionParticipant);
+  if (!identity) return null;
+  const { creationKey, sessionCreationTag } = identity;
   const selectsNewProject = selectsNewSessionProject(data);
   const birthDefault = ctx.actionCaller?.kind === 'workflowRun'
     ? ctx.newSessionApprovalProfileId

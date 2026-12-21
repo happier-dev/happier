@@ -60,6 +60,7 @@ export interface Session {
      * Session content encryption mode. Missing means legacy/unknown and should be treated as `e2ee`.
      */
     encryptionMode?: 'e2ee' | 'plain',
+    runtimePlacement?: V2SessionRecord['runtimePlacement'],
     createdAt: number,
     updatedAt: number,
     meaningfulActivityAt?: number | null,

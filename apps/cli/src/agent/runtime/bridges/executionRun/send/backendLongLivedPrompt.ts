@@ -39,7 +39,7 @@ import { projectExecutionRunWorkflowInputAcceptance, projectExecutionRunWorkflow
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { publishExecutionRunTurn } from '../publishExecutionRunTurn';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
-import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@/agent/runtime/turns/runtimeTurnOperations';
+import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
 import { redactExecutionRunResultValue } from '@/agent/executionRuns/profiles/shared/redactExecutionRunResultValue';

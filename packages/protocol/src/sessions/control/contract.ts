@@ -470,6 +470,8 @@ export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
     lastRuntimeIssue: z.optional(z.nullable(SessionRuntimeIssueV1Schema)),
     runtimeActivityState: z.optional(SessionRuntimeActivityStateSchema),
     lifecycleStateReason: z.optional(MachineDeletedSessionLifecycleReasonSchema),
+    /** Execution location projected from the committed placement by the admitted detail reader. */
+    runtimePlacement: z.optional(z.strictObject({ kind: z.literal('home') })),
     runtimeActivityScheduledWake: z.optional(SessionRuntimeScheduledWakeSchema),
     runtimeActivityActiveCount: z.optional(z.number().check(z.int(), z.nonnegative())),
     runtimeActivityObservedAt: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),

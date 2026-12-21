@@ -1,0 +1,53 @@
+import type { SessionTurnLifecycleMutationPort } from '@happier-dev/agent-session-host/sessionTurnLifecycle';
+import { PluginError } from '@happier-dev/plugin-sdk';
+
+import { readExactCurrentPublisherSessionInTx, type HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
+import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
+import { publishSessionTurnMutationAfterCommit } from '@/app/session/turns/publishSessionTurnMutationUpdate';
+import { parseStoredSessionTurn } from '@/app/session/turns/parseSessionTurnState';
+import { inReadSnapshot } from '@/storage/inTx';
+
+import type { HomeCloudRequester } from './homeCloudRequester';
+
+/** Fulfill the shared lifecycle's Turn publication on the active Home generation. */
+export function createHomeCloudTurnPort(
+    homePublisher: HomeSessionPublisherAuthority,
+    readAdmittedRequester: () => HomeCloudRequester | undefined,
+) {
+    const { sessionId, accountId } = homePublisher;
+    return {
+        sessionId,
+        async enqueueSessionTurnMutation(mutation) {
+            const applyStartedAtMs = Date.now();
+            const homeTurnRequester = mutation.action === 'begin' ? readAdmittedRequester() : undefined;
+            const result = await applySessionTurnMutation({ homePublisher, mutation, homeTurnRequester });
+            if (!result.ok) {
+                throw new PluginError({ code: 'code' in result && result.code ? result.code : result.error, effectAttempted: false });
+            }
+            void publishSessionTurnMutationAfterCommit({
+                sessionId, actorUserId: accountId, result, action: mutation.action,
+                applyStartedAtMs, committedAtMs: Date.now(),
+            });
+        },
+    } satisfies SessionTurnLifecycleMutationPort;
+}
+
+/** On reopen, load the Session's exact current Turn under the publisher fence. */
+export async function readHomeCloudRecoveryTurn(publisher: HomeSessionPublisherAuthority, signal: AbortSignal) {
+    const { sessionId, accountId } = publisher;
+    return await inReadSnapshot(async tx => {
+        if (!await readExactCurrentPublisherSessionInTx(tx, publisher, accountId, sessionId,
+            undefined, { admittedWork: true })) return null;
+        const session = await tx.session.findUniqueOrThrow({
+            where: { id: sessionId }, select: { latestTurnId: true },
+        });
+        if (!session.latestTurnId) return { turns: [] };
+        const latestTurnId = session.latestTurnId;
+        const row = await tx.sessionTurn.findUnique({
+            where: { sessionId_turnId: { sessionId, turnId: latestTurnId } },
+            select: { turnId: true, agentTurnId: true, status: true, startedAt: true, updatedAt: true },
+        });
+        const turn = row ? parseStoredSessionTurn(row) : null;
+        return { latestTurnId, turns: turn ? [turn] : [] };
+    }, { signal, transactionClass: 'home-cloud-transcript-recovery-turn' });
+}

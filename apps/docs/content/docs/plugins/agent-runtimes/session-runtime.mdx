@@ -54,13 +54,15 @@ Agent's Cloud placement contribution and the runtime's HTTP operations. The
 controller uses its ordinary Connected Account admission for the selected
 requester. Native Cloud launches continue to qualify the native Agent.
 
-An opened Cloud runtime can implement `readCloudTranscript({ after, signal })`
+An opened Cloud runtime can implement `readCloudTranscript({ after, signal, retainedTurn })`
 for ordinary Session open and transcript refresh while the Runner still owns
 the Session. The method uses the exact admitted vendor Session and requester
 already supplied at open. Return committed messages or completed tool events
 with stable native IDs, plus the vendor resume cursor, or a typed unavailable
 or unsupported result. Use the same event identities in live output and in
-history, and honor the observer's cancellation signal. The host writes through
+history, and honor the observer's cancellation signal. `retainedTurn` names the
+latest unfinished Turn and its vendor ID when the Session reopens. Read that
+exact Turn, and never send its message again. The host writes through
 the Session's normal transcript writer and advances the cursor after delivery.
 
 When the provider proves completion or failure for the active Host Turn, include

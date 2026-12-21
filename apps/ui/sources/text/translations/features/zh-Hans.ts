@@ -5609,6 +5609,12 @@ const setupFidelityCopy = Shared_connectedServicesSettingsTranslations.setupFide
 const en = Shared_connectedServicesSettingsTranslations.en;
 
 const zhHans: ConnectedServicesSettingsCopy = {
+    homeCloudConsentTitle: "云会话",
+    homeCloudConsentDisclosure: ({ home }: { home: string }) => `允许 ${home} 使用此已连接账号运行云会话。你授予共享云会话编辑权限的人也可以使用此账号运行该会话。`,
+    homeCloudConsentGranted: ({ home }: { home: string }) => `${home} 可以使用此已连接账号运行云会话。`,
+    homeCloudConsentEncrypted: "当 Happier 账号启用了端到端加密时，云会话无法使用此已连接账号。",
+    homeCloudConsentAllow: "允许",
+    homeCloudConsentWithdraw: "撤回授权",
     runtimeNotLoaded: "此服务尚未在机器上加载。请检查插件设置，然后刷新。",
     identityConflict: "你的机器报告了此服务的冲突信息。请在每台机器上更新插件，然后刷新。",
     ...setupFidelityCopy,

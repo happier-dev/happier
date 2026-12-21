@@ -9,7 +9,7 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecr
 import type { AdmittedWorkflowApprovalRequester } from '../externalActions/daemonExternalActionTargetResolver';
 import type { StoredCredentials } from '@/persistence';
 import { removeProtectedLocalStateAtomicScratchSiblings } from '@/utils/fs/protectedLocalState';
-import { AsyncLock } from '@/utils/lock';
+import { AsyncLock } from '@happier-dev/agent-session-host/asyncLock';
 import { z } from 'zod/mini';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getAutomationDefinition } from '@/api/automations';

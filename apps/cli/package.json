@@ -106,6 +106,7 @@
     "package.json"
   ],
   "bundledDependencies": [
+    "@happier-dev/agent-session-host",
     "@happier-dev/agents",
     "@happier-dev/analytics",
     "@happier-dev/brand",
@@ -310,6 +311,7 @@
     "@agentclientprotocol/sdk": "2.13.2",
     "@fastify/swagger": "9.9.6",
     "@fastify/websocket": "^11.3.8",
+    "@happier-dev/agent-session-host": "0.0.0",
     "@happier-dev/agents": "0.0.0",
     "@happier-dev/analytics": "0.1.0",
     "@happier-dev/brand": "0.0.0",

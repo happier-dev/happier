@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AgentSessionRuntimeEventSchema, type AgentSessionRuntimeContext, type AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
-import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeBinding, type SessionProviderInputOutcome } from '@/agent/runtime/session/input/providerInputOutcome';
+import { bindSessionProviderInputOutcome, createSessionProviderInputOutcomeBinding, type SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createManagedServiceProcessSupervisorHost } from './managedProcessSupervisor';
 import { createManagedServicesOwner } from './managedServicesOwner';

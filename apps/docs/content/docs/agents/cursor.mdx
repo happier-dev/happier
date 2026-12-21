@@ -67,18 +67,21 @@ The full matrix is on [Agent capabilities](/agents/capabilities).
 
 Connect a Cursor **API key** in [Connected Accounts](/accounts/connected-services).
 Use a key that can start a Cloud Agent in the saved Cursor environment you plan
-to use. In **New Session**, select Cursor and an online paired Machine, then
-choose **In Cursor Cloud** under **Where**. Enter the **Saved environment ID**.
-You can choose a model available to your Cursor API key in the Session model
-picker before sending your first text message. Choose **Plan** in the mode picker
-to ask Cursor to draft a plan before it edits code. Choose **Agent** for a later
-message to switch to implementation. The paired Machine relays the
-session while Cursor runs the work in the saved environment.
+to use. In **New Session**, select Cursor, choose **In Cursor Cloud** under
+**Where**, and enter the **Saved environment ID**. With a plaintext Account you
+can start through Home without a paired Machine. Allow Home to use the saved
+Cursor credential for Cloud Sessions. Cursor runs in the selected environment.
 
-Send another message from the same Happier Session to continue with the same
-Cursor Agent. Use **Stop** in Happier to cancel the active run started by that
-Session. Use **Open in Cursor** to steer the Agent or check its status and full
-history if live updates pause. Review any pull request links in the transcript.
+You can choose a model available to your Cursor API key before sending your
+first text message. Choose **Plan** in the mode picker to ask Cursor to draft
+a plan before it edits code. Choose **Agent** for a later message to switch
+to implementation.
+
+Send another message in the same Happier Session to continue with the same
+Cursor Agent. Use **Stop** to request cancellation and **Open** to resume the
+same Agent. The turn records cancellation when Cursor confirms it. Use
+**Open in Cursor** to steer the Agent or check its history. Review pull
+request links in the Happier transcript.
 
 ## Browse Cursor conversations (0.3 development)
 

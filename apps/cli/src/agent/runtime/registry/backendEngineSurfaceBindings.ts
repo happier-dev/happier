@@ -1,3 +1,4 @@
+import { resolveNativeCloudSessionSource } from '@happier-dev/agent-session-host';
 import type { SessionHandle } from '@happier-dev/plugin-sdk/sessions';
 import { isHostProviderCliAttachSurface, type HostProviderCliAttachSurface } from '@/session/attach/providerCliAttach';
 import type {
@@ -676,14 +677,7 @@ export function resolveBackendExecutionSurfacesFromNativeAgentRuntime(params: Re
     const cloudSourceBinding: Pick<BackendExecutionSurfaces, 'resolveCloudSource'> = sessions?.resolveCloudSourceDescriptor
         ? { resolveCloudSource(selection) {
             assertCurrentNativeAgentSurfaceGeneration(params);
-            const descriptor = sessions.resolveCloudSourceDescriptor?.(selection);
-            if (!descriptor) return null;
-            return { descriptor,
-                ...(descriptor.agent.source === 'cloud' && sessions.cloudCredentialPurpose
-                    ? { cloudCredentialPurpose: sessions.cloudCredentialPurpose } : {}),
-                ...(descriptor.agent.source === 'cloud' && sessions.cloudCliCredentialPurpose
-                    ? { cloudCliCredentialPurpose: sessions.cloudCliCredentialPurpose } : {}),
-            };
+            return resolveNativeCloudSessionSource(sessions, selection);
         } }
         : {};
     const terminalSurfaceAvailable = Boolean(

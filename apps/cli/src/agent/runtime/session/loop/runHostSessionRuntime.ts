@@ -124,7 +124,7 @@ import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '@/d
 import { createPreparedDeferredStartupBootstrap } from '@/agent/runtime/startup/createPreparedDeferredStartupBootstrap';
 import { adaptAgentSessionRuntimeAuthControl } from './runtimeAuthControlAdapter';
 import type { DeferredStartupBootstrapResult } from '@/agent/runtime/startup/deferredStartupTypes';
-import type { RuntimeTurnPromptMeta } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { InFlightSteerController } from '@/agent/runtime/permissions/bindModeQueue';
 import {
   runPermissionModePromptLoop,
@@ -233,7 +233,7 @@ import {
   bindSessionProviderInputOutcome,
   createSessionProviderInputOutcomeBinding,
   type SessionProviderInputOutcomePort,
-} from '@/agent/runtime/session/input/providerInputOutcome';
+} from '@happier-dev/agent-session-host/providerInputOutcome';
 import { createSessionRunnerRestartAdmission, registerSessionProviderInputAdmissionRpc } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { clearSessionGuardStateOnRunnerStart, type SessionGuardNoticeOwner } from '@/agent/runtime/session/input/sessionGuardNoticeRpc';
 import { dispatchActivityNotificationAsync } from '@/notifications/activity/dispatchActivityNotification';
@@ -245,7 +245,7 @@ import { resolveInitialHostSessionModelSelection } from '@/agent/runtime/session
 import { resolveModelSelectionSource } from '@/providers/sessions/resolveModelSelectionSource';
 import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
 import { applySessionRuntimeModes, createSessionRuntimeModesPublisher } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
-import type { RuntimeTurnOperations } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeTurnOperations } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { HostCurrentSessionPresentationService } from '@/agent/runtime/state/currentSessionUiTypes';
 import { createCurrentSessionPresentationHost, type CurrentSessionPresentationHost } from '@/session/presentation/currentSessionPresentationService';
 import {
@@ -4515,6 +4515,9 @@ async function runHostedSessionRuntime(
         : {}),
       ...(typeof nativeRuntime.readTurnStartingInputId === 'function'
         ? { readTurnStartingInputId: nativeRuntime.readTurnStartingInputId.bind(nativeRuntime) }
+        : {}),
+      ...(typeof nativeRuntime.readCurrentTurnAuthorityInput === 'function'
+        ? { readCurrentTurnAuthorityInput: nativeRuntime.readCurrentTurnAuthorityInput.bind(nativeRuntime) }
         : {}),
       ...(nativeRuntime.explicitTurnCancellationSupported === false ? {} : {
         cancelActiveTurn: async (options?: Readonly<{ intent: 'stop' }>) => {

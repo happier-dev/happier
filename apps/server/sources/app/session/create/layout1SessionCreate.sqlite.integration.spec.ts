@@ -71,6 +71,7 @@ import { createDiscussion } from "@/app/discussions/mutations";
 import { inviteDiscussionParticipant } from "@/app/discussions/accessService";
 import { buildDiscussionMutationRequestBodyV1 } from "@happier-dev/protocol/discussions/api";
 import { resolveEffectiveSessionAccess } from "@/app/session/access/sessionAccess";
+import { readRetainedCommittedSessionInputMachineTarget } from "@/app/session/messages/sessionInputAdmission";
 import { readSessionDataKeyEnvelopePage, applySessionDataKeyEnvelopes } from "@/app/session/encryption/sessionDataKeyEnvelopeService";
 import {
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
@@ -520,6 +521,42 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         expect(rejoined.session.id).toBe(preparedFinalSessionId);
         expect(await db.automation.count({ where: { accountId: owner.id } })).toBe(1);
         expect(await db.automationRun.count({ where: { accountId: owner.id } })).toBe(1);
+    });
+
+    it("commits an admitted Home placement at ordinary birth and retains it on a same-Home retry", async () => {
+        const owner = await createPlainAccount(`pk-home-cloud-birth-${randomUUID()}`);
+        const homeId = randomUUID();
+        const birth = { ...prepared({ accountId: owner.id, tag: "home-cloud-birth" }), hostedCloudHomeId: homeId };
+
+        const created = await createOrRejoinLayout1SessionByTag(birth, TEST_AUTHENTICATION);
+        if (created.kind !== "created") throw new Error("Session was not created");
+        const placement = { kind: "home", homeId, accountId: owner.id, sessionId: created.session.id };
+        const readRetainedPlacement = async () => readRetainedCommittedSessionInputMachineTarget(
+            await db.session.findUniqueOrThrow({ where: { id: created.session.id } }),
+        );
+        expect(await readRetainedPlacement()).toEqual(placement);
+
+        const retry = await createOrRejoinLayout1SessionByTag(birth, TEST_AUTHENTICATION);
+        expect(retry).toMatchObject({ kind: "rejoined", session: { id: created.session.id } });
+        const differentHome = await createOrRejoinLayout1SessionByTag(
+            { ...birth, hostedCloudHomeId: randomUUID() }, TEST_AUTHENTICATION,
+        );
+        expect(differentHome).toMatchObject({ kind: "rejected" });
+        expect(await readRetainedPlacement()).toEqual(placement);
+        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(1);
+    });
+
+    it("refuses Home birth if the Account becomes E2EE before the row can be written", async () => {
+        const owner = await createPlainAccount(`pk-home-cloud-birth-mode-${randomUUID()}`);
+        const birth = {
+            ...prepared({ accountId: owner.id, tag: "home-cloud-birth" }),
+            hostedCloudHomeId: randomUUID(),
+        };
+        await db.account.update({ where: { id: owner.id }, data: { encryptionMode: "e2ee" } });
+
+        const result = await createOrRejoinLayout1SessionByTag(birth, TEST_AUTHENTICATION);
+        expect(result).toEqual({ kind: "rejected", rejection: { reason: "encryption_material_unavailable" } });
+        expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
     });
 
     it("refuses a prepared final identity held by another tag or Account without rejoining or rewriting it", async () => {

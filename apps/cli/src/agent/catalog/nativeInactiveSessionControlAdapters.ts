@@ -31,8 +31,8 @@ import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { resolveAgentContributionQualifiedId } from '@/plugins/projection/registry/agentRoutingIdentity';
 import type { SessionCatalogControlAdapterParams } from '@/session/catalogControls/sessionCatalogControlTypes';
-import { projectNativeVendorPluginCatalog } from '@/session/catalogControls/nativeVendorPluginCatalog';
-import { projectNativeSkillCatalog } from '@/session/catalogControls/nativeSkillCatalog';
+import { projectNativeVendorPluginCatalog } from '@happier-dev/agent-session-host/nativeVendorPluginCatalog';
+import { projectNativeSkillCatalog } from '@happier-dev/agent-session-host/nativeSkillCatalog';
 import type {
   SessionGoalControlAdapter,
   SessionGoalControlAdapterParams,

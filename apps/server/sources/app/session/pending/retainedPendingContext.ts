@@ -1,4 +1,5 @@
 import type { CurrentSessionPublisherAuthority } from '@/app/presence/sessionPublisherPresence';
+import type { HomeSessionPublisherAuthority } from './hasExactCurrentPublisherAuthorityInTx';
 import { isSessionInputTargetCurrentForPublisherInTx, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import type { SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { Tx } from '@/storage/inTx';
@@ -49,7 +50,7 @@ export async function isRetainedPendingContextForPublisherInTx(
         inputAdmissionReceipt: unknown;
         autonomousExchangeCause: string | null;
     }>,
-    publisher: CurrentSessionPublisherAuthority,
+    publisher: CurrentSessionPublisherAuthority | HomeSessionPublisherAuthority,
     followWakeSource?: string,
 ): Promise<boolean> {
     const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);

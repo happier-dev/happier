@@ -19,6 +19,7 @@ import { ActionFailureCauseV1Schema, projectActionFailureCauseV1, type ActionFai
 import type { ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionAuthorizationRefusalPhase';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { ScmWorkEvidenceAuthorizationSelectorSchema, type ScmWorkEvidenceAdmission } from '@happier-dev/protocol/scm';
 import { readStructuredMessageActionRoutingV1 } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { StructuredMessageActionRoutingV1Schema, type StructuredMessageActionRoutingV1 } from '@happier-dev/protocol/socketRpc';
@@ -90,11 +91,13 @@ import { observeRpcCall, recordRpcCallFailure, recordRpcRegistration, recordRpcU
 import { classifyMachineAvailabilityState, readMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { mintWorkspaceSyncSeedCarrier } from '@/app/machines/peer/mediation/mintWorkspaceSyncSeedCarrier';
 import { resolveSessionAccessForOperation, type SessionAccessOperationDecision } from "@/app/session/access/sessionAccess";
+import type { HomeCloudRequester } from '@/app/session/cloud/homeCloudRequester';
 import { readSessionAccessAuthenticationFromSocket } from "@/app/session/access/sessionAccessAuthentication";
 import {
     isCurrentSessionInputMachineTargetInTx,
     readCurrentCommittedSessionInputMachineTargetForSessionInTx,
     readCurrentCommittedSessionInputMachineTargetInTx,
+    type HomeSessionRuntimePlacement,
 } from '@/app/session/messages/sessionInputAdmission';
 import { db } from "@/storage/db";
 import { readMachineAdmissionFactsInTx, resolveMachineAdmission, resolveMachineAdmissionFromFactsInTx } from "@/app/machines/machineAccess";
@@ -884,6 +887,12 @@ async function hydrateMachineScopedRpcAvailabilityForSocket(params: Readonly<{
     }
 }
 
+export type AdmittedHomeCloudRefresh = Readonly<{
+    placement: HomeSessionRuntimePlacement;
+    requester: HomeCloudRequester;
+    signal?: AbortSignal;
+}>;
+
 export function registerSocketRpcHandlers(params: Readonly<{
     userId: string;
     socket: Socket;
@@ -891,6 +900,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
     sessionPublisherPresence?: SessionPublisherPresenceForRpc;
     forwardExternalActionToMachine?: ExternalActionDaemonDispatcher;
     ephemeralRunnerAdmission?: RestrictedSocketAdmission | null;
+    observeHomeCloudTranscript?: (request: AdmittedHomeCloudRefresh) => Promise<SessionCloudTranscriptObservationResultV1>;
 }>): void {
     const ownedMethods = new Set<string>();
     const pendingRegistrations = new Map<string | null, symbol>();
@@ -2060,6 +2070,26 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         ? buildForbiddenRpcResponse(decision.refusal, "rpc.admission.session_credential")
                         : buildSessionAccessRpcRefusal(decision.status, sessionAuthorization.method === RPC_METHODS.STOP_SESSION
                             ? "rpc.admission.session_access" : undefined));
+                    return;
+                }
+                if (decision.homeCloudRefreshPlacement) {
+                    const result = callParams !== null && typeof callParams === 'object'
+                        && !Array.isArray(callParams) && Object.keys(callParams).length === 0
+                        ? await params.observeHomeCloudTranscript?.({
+                            placement: decision.homeCloudRefreshPlacement,
+                            requester: {
+                                accountId: actorAccountId,
+                                requestId: callerTraceId ?? randomUUID(),
+                                authentication: sessionRequestAuthentication,
+                                sessionActionOrigin,
+                            },
+                            signal: cancellation?.controller.signal,
+                        }) ?? { status: 'unavailable', code: 'target_unavailable' } as const
+                        : { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+                    observeRpcCall({
+                        method, durationMs: Date.now() - startedAt, result: 'ok',
+                    });
+                    callback?.({ ok: true, result });
                     return;
                 }
                 if (sessionAuthorization.routeToSessionOwnerDaemon) {

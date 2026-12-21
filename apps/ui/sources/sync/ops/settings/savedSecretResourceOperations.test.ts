@@ -17,13 +17,14 @@ import { tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/s
 import { StoredApprovalRequestSchema,
     ApprovalRequestV2Schema, type ApprovalRequestV2} from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretListOutputV1Schema,
     SharedSavedSecretUpdateInputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretDeleteInputV1Schema,
     SavedSecretResourceEnvelopeRepairInputV1Schema, SavedSecretResourceMaterialSelectionV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
-import { SavedSecretResourceMaterialsResponseV1Schema, formatSavedSecretCatalogFingerprintV1, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { SavedSecretResourceMaterialsResponseV1Schema, formatSavedSecretCatalogFingerprintV1, formatSavedSecretCatalogReferenceV1, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, sealProfileRecordContentV1, type ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -67,6 +68,7 @@ import { prepareConnectedAccountCatalogMutationInContext, readConnectedAccountCa
 import { ConnectedAccountCatalogRowMutationV1Schema, type ConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { renderHook, renderScreen, standardCleanup, createDeferred, waitForTestEvent, flushHookEffects } from '@/dev/testkit';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
+import { QualifiedAccountDetail } from '@/components/settings/connectedServices/account/QualifiedAccountDetail';
 import { AccountSettingsV2UpdateRequestSchema, AccountSettingsV2HistoryListResponseSchema,
     AccountSettingsV2HistoryDetailResponseSchema, AccountSettingsV2HistoryMutationRequestSchema,
     AccountSettingsV2HistoryMutationResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
@@ -136,6 +138,9 @@ function PrivateSavedSecretCreateHarness(props: Readonly<{ scope: ServerAccountS
     });
 }
 
+vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
+    splitStreamingRevealTextParts: () => { throw new Error('Unexpected streaming Markdown in account detail'); },
+}));
 // Expo's native UUID adapter is absent in the host runner; use the real OS randomness boundary.
 vi.mock('expo-crypto', async importOriginal => ({ ...await importOriginal<typeof import('expo-crypto')>(),
     randomUUID: (await import('node:crypto')).randomUUID }));
@@ -776,6 +781,156 @@ describe('Saved Secret operations through their real Account and Action owners',
         // The same code the Home answers with, so every caller reads one refusal.
         expect(created).toMatchObject({ ok: false, failure: { code: 'account_mode_mismatch', actionFailure: { effectAttempted: false } } });
         expect(account.writes).toEqual([]);
+    });
+
+    it.each([
+        { title: 'promotes exact Home Cloud consent', mode: 'plain' },
+        { title: 'refuses encrypted Cloud promotion', mode: 'e2ee' },
+    ] as const)('$title', async ({ mode }) => {
+        const account = await openAccount(mode);
+        const id = 'home-cloud-consent';
+        const source = { kind: 'qualified-connected-account', ref: {
+            service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' },
+            accountId: 'selected-cloud-account',
+        } } as const;
+        const hostedWorkerConsents = [{ service: 'always_on', purpose: 'cloud_session' }] as const;
+        const termsAcceptance = { version: HAPPIER_CLOUD_TERMS_VERSION };
+        account.setEffect(() => Response.json({ resourceId: id, settingsVersion: 7 }));
+        const context = await captureLazyActionAccountContext(account.scope.serverId);
+        try {
+            const { createSavedSecretResourcesWithCatalogMutationInContext } = await import('./savedSecretResourceOperations');
+            const promoted = await createSavedSecretResourcesWithCatalogMutationInContext(context, {
+                scope: account.scope, referenceScope: 'resources',
+                resources: [{ id, name: 'Cloud Sessions', kind: 'token', source, hostedWorkerConsents }],
+                termsAcceptance,
+            });
+            if (mode === 'e2ee') {
+                expect(promoted).toMatchObject({ ok: false, failure: { code: 'account_mode_mismatch',
+                    actionFailure: { effectAttempted: false } } });
+                expect(account.writes).toEqual([]);
+            } else {
+                expect(account.writes.map(write => write.path)).toEqual([SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']]);
+                const input = SharedSavedSecretPromoteInputV1Schema.parse(account.writes[0]?.body);
+                expect(input).toMatchObject({ encryptionMode: 'plain', accountGrants: [], teamGrants: [], groupGrants: [],
+                    storedContent: { t: 'plain', storage: { kind: 'connectedAccount' },
+                        v: { v: 3, name: 'Cloud Sessions', kind: 'token', source, hostedWorkerConsents } },
+                    termsAcceptance });
+                expect(input.keyEnvelopes).toBeUndefined();
+                expect(input.connectedAccountCredentialMutation).toBeUndefined();
+                expect(promoted).toMatchObject({ ok: true, resourceRefs: new Map([[id, `happier:shared-secret:v1:${id}`]]) });
+            }
+        } finally { context.dispose(); }
+    });
+
+    it('grants and withdraws Home Cloud consent from Connected Account detail', async () => {
+        const account = await openAccount();
+        const { Modal } = await import('@/modal');
+        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+        const { module: modalHost } = createModalModuleMock({ renderCustomModals: true });
+        vi.spyOn(Modal, 'show').mockImplementation(modalHost.Modal.show);
+        vi.spyOn(Modal, 'hide').mockImplementation(modalHost.Modal.hide);
+        const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' },
+            accountId: 'selected-cloud-account' };
+        let eligible: { resourceId: string; revision: number; displayName: string; source: 'qualified_connected_account' } | undefined;
+        const promotions: ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>[] = [];
+        account.setEffect((path, body) => {
+            if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list']) {
+                return Response.json({ resources: eligible ? [eligible] : [] });
+            }
+            if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) {
+                const input = SharedSavedSecretPromoteInputV1Schema.parse(body);
+                promotions.push(input);
+                if (!input.termsAcceptance) return Response.json({ error: 'terms_acceptance_required' }, { status: 403 });
+                eligible = { resourceId: input.resourceId, revision: 1, displayName: input.displayName,
+                    source: 'qualified_connected_account' };
+                account.materialRow(input.resourceId, 'plain', input.storedContent, 1);
+                return Response.json({ resourceId: input.resourceId, settingsVersion: 7 });
+            }
+            if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update']) {
+                const input = SharedSavedSecretUpdateInputV1Schema.parse(body);
+                eligible = undefined;
+                account.materialRow(input.resourceId, 'plain', input.storedContent, 2);
+                return Response.json({ resourceId: input.resourceId, revision: 2 });
+            }
+            return Response.json({ error: 'unsupported_action' }, { status: 404 });
+        });
+        const screen = await renderScreen(React.createElement(modalHost.ModalProvider, null, React.createElement(QualifiedAccountDetail, {
+            serverId: account.scope.serverId, account: ref, serviceLabel: 'Cursor', legacyServiceId: null,
+            identity: { email: null, accountId: null }, status: 'connected', machineId: null,
+            presentation: { primaryLabel: 'Cursor Cloud', secondaryLabel: 'Cursor', accessibilityLabel: 'Cursor Cloud' },
+        })));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('qualified-account-detail:home-cloud-consent:allow')).toBeTruthy());
+        await screen.pressByTestIdAsync('qualified-account-detail:home-cloud-consent:allow');
+        await waitForHomeGovernance(() => expect(promotions).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-terms-accept')).toBeTruthy());
+        expect(account.resources.size).toBe(0);
+        await screen.pressByTestIdAsync('hosted-terms-accept');
+        await screen.pressByTestIdAsync('hosted-terms-continue');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('qualified-account-detail:home-cloud-consent:withdraw')).toBeTruthy());
+        expect(account.writes.find(write => write.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list'])?.body)
+            .toEqual({ purpose: 'cloud_session', ref });
+        expect(promotions).toHaveLength(2);
+        const [draft, promoted] = promotions;
+        expect(promoted).toEqual({ ...draft, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } });
+        expect(promoted).toMatchObject({ accountGrants: [], teamGrants: [], groupGrants: [],
+            storedContent: { t: 'plain', v: { v: 3, source: { ref },
+                hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }] } } });
+        expect(promoted?.connectedAccountCredentialMutation).toBeUndefined();
+        await screen.pressByTestIdAsync('qualified-account-detail:home-cloud-consent:withdraw');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('qualified-account-detail:home-cloud-consent:allow')).toBeTruthy());
+        const withdrawal = account.writes.find(write => write.path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update']);
+        expect(SharedSavedSecretUpdateInputV1Schema.parse(withdrawal?.body)).toMatchObject({
+            resourceId: promoted?.resourceId, expectedRevision: 1, storedContent: { t: 'plain', v: {
+                v: 3, source: { ref }, hostedWorkerConsents: [],
+            } },
+        });
+    });
+
+    it('offers withdrawal for ambiguous Home Cloud consent without showing it as available', async () => {
+        const account = await openAccount();
+        const { ModalProvider } = await import('@/modal');
+        const { t } = await import('@/text');
+        const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' },
+            accountId: 'legacy-cloud-account' };
+        const content = { t: 'plain' as const, v: {
+            v: 3 as const, name: 'Cursor connection', kind: 'token' as const,
+            source: { kind: 'qualified-connected-account' as const, ref },
+            hostedWorkerConsents: [{ service: 'always_on' as const, purpose: 'cloud_session' as const }],
+        } };
+        const pins = [
+            { resourceId: 'cloud-grant-first', revision: 3, displayName: content.v.name, source: 'qualified_connected_account' },
+            { resourceId: 'cloud-grant-second', revision: 7, displayName: content.v.name, source: 'qualified_connected_account' },
+        ];
+        for (const pin of pins) account.materialRow(pin.resourceId, 'plain', content, pin.revision);
+        const withdrawn: ReturnType<typeof SharedSavedSecretUpdateInputV1Schema.parse>[] = [];
+        account.setEffect((path, body) => {
+            if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list']) {
+                return Response.json({ resources: pins, cloudSelection: 'ambiguous' });
+            }
+            if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update']) {
+                const input = SharedSavedSecretUpdateInputV1Schema.parse(body);
+                withdrawn.push(input);
+                return Response.json({ resourceId: input.resourceId, revision: input.expectedRevision + 1 });
+            }
+            return Response.json({ error: 'unsupported_action' }, { status: 404 });
+        });
+        const screen = await renderScreen(React.createElement(ModalProvider, null, React.createElement(QualifiedAccountDetail, {
+            serverId: account.scope.serverId, account: ref, serviceLabel: 'Cursor', legacyServiceId: null,
+            identity: { email: null, accountId: null }, status: 'connected', machineId: null,
+            presentation: { primaryLabel: 'Cursor Cloud', secondaryLabel: 'Cursor', accessibilityLabel: 'Cursor Cloud' },
+        })));
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('qualified-account-detail:home-cloud-consent:withdraw')).toBeTruthy();
+            expect(screen.findAllByProps({
+                testID: 'qualified-account-detail:home-cloud-consent', subtitle: t('common.unavailable'),
+            })).not.toHaveLength(0);
+        });
+        await screen.pressByTestIdAsync('qualified-account-detail:home-cloud-consent:withdraw');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('qualified-account-detail:home-cloud-consent:allow')).toBeTruthy());
+        expect(withdrawn).toMatchObject(pins.map(pin => ({
+            resourceId: pin.resourceId, expectedRevision: pin.revision,
+            storedContent: { t: 'plain', v: { source: { ref }, hostedWorkerConsents: [] } },
+        })));
     });
 
     it('keeps the closed create refusal through the full transaction', async () => {

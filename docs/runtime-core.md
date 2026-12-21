@@ -1274,6 +1274,32 @@ its own admission. Mediated and managed continuation Starts do not acquire a
 present-person proof. Cloud Session dispatch continues to consume the Pending
 sender decision and its existing permission policy.
 
+## Home-hosted Cloud Sessions
+
+In 0.3 development, the ordinary Session Start Action can place Cursor, Devin
+and Droid Cloud Sessions on the addressed Home. The person selects a saved
+vendor environment or workspace and a Connected Account. Home admits the
+original requester and commits the Session, its placement and its first
+Pending input. The retained placement is a Home arm of `runtimeMachineTarget`.
+The vendor services own execution in the selected workspace.
+
+The Home publisher and CLI host use the portable lifecycle in
+`packages/agent-session-host` with their own host and publication ports.
+Home's publisher registers a generation in the existing Session presence
+owner and writes through the existing Session transcript, Turn and Pending
+owners. Reopen admits the current requester and restores the retained vendor
+Session and workspace. Stop retires the publisher. A Turn is marked cancelled
+when the vendor reports cancellation.
+
+For plaintext Accounts, Home can materialize the Session owner's saved vendor
+credential when its use grant permits this Cloud Session. Actual execution
+uses the admitted requester context, including a signed agent Session
+requester. Persisted reads follow Session reader access. On-demand vendor
+refresh also requires `submitAgentInput` and an active publisher. Viewers and
+link recipients read committed transcript updates through their available
+Session read surfaces. This Home placement refuses E2EE before starting a
+Session or executing an effect.
+
 ## Native Agent seam
 
 In 0.3 development source, required Codex continuation verification carries

@@ -297,7 +297,7 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, REVIEW_IMPORT_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, REVIEW_IMPORT_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_DEFINITION_ACTION_IDS } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
@@ -2411,6 +2411,52 @@ describe("external Action execution authorization", () => {
             const defaultReach = await start();
             expect(defaultReach.statusCode).toBe(403);
             expect(defaultReach.json()).toMatchObject({ code: 'machine_reach_denied', details: { rule: { kind: 'own_machine' } } });
+        } finally { await app.close(); }
+    });
+
+    it('refuses a verified Restricted agent Open for explicit Home placement even if the carrier could host it', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const token = await auth.createToken(fixture.account.id, undefined, {
+            signIn: 'new', kind: 'terminal', authority: 'account_automation',
+        });
+        const signInId = (await auth.verifyToken(token))?.signIn?.id;
+        await db.machine.update({ where: { id: fixture.machine.id }, data: {
+            signInId, accessClass: 'restricted', driveReach: { kind: 'own_machine' },
+        } });
+        const source = { machineId: fixture.machine.id, installationId: fixture.machine.installationId! };
+        const homeId = await getOrCreateServerIdentityId();
+        const accountId = fixture.account.id;
+        const makeSession = (id: string, placement: { kind: 'home' } | typeof source) => db.session.create({
+            data: { id, accountId, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}',
+                runtimeMachineTarget: { homeId, sessionId: id, accountId, ...placement } },
+        });
+        const current = await makeSession(crypto.randomUUID(), source);
+        const hosted = await makeSession(crypto.randomUUID(), { kind: 'home' });
+        await db.accessKey.create({ data: { accountId, machineId: source.machineId, sessionId: current.id,
+            data: 'opaque-source-key' } });
+        const { app, dispatchedPrincipals } = await createApp(fixture.team.id, false, async () => source.machineId);
+        const actionId = SESSION_OPEN_ACTION_ID_V1;
+        const open = async (sessionId: string) => {
+            const origin = SessionActionRpcOriginV1Schema.parse({ v: 1,
+                caller: { kind: 'session', sessionId: current.id, starterDepth: 0, turnDepth: 0 },
+                sourceTurnId: 'source-turn', callerPermissionMode: 'default', requestId: crypto.randomUUID() });
+            const envelope = { v: 1, requestId: origin.requestId, target: { kind: 'machine', machineId: source.machineId },
+                input: { sessionId, intent: 'resume' } } satisfies ExternalActionRequestEnvelopeV1;
+            const installationProof = signMachineInstallationProof({ privateKey: fixture.keyPair.secretKey,
+                payload: { version: 1, accountId, ...source, externalActionOrigin: { homeId, actionId,
+                    requestId: origin.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } });
+            return app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, machineId: source.machineId, envelope, sessionActionOrigin: origin,
+                    sessionActionSource: source, installationProof } });
+        };
+        try {
+            const control = await open(current.id);
+            expect(dispatchedPrincipals, control.body).toMatchObject([{ accountId, authority: 'account_automation',
+                sessionActionOrigin: { caller: { sessionId: current.id } } }]);
+            const refusal = await open(hosted.id);
+            expect(refusal.statusCode, refusal.body).toBe(403);
+            expect(refusal.json(), refusal.body).toMatchObject({ code: 'machine_reach_denied', details: { rule: { kind: 'own_machine' } } });
+            expect(dispatchedPrincipals).toHaveLength(1);
         } finally { await app.close(); }
     });
 

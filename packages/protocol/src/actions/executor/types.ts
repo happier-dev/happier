@@ -2485,6 +2485,8 @@ export type ActionExecutorDeps = Readonly<{
   prepareSessionSpawnProjectFilesReview?: (input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewTargetedAuthoringInputV2,
     context: ActionExecutorContext) =>
     Promise<Pick<HostReviewedChildrenPreparationV1, 'children' | 'prepareExecutionContext'>>;
+  sessionSpawnNewHome?: (input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewHomeActionInputV2,
+    context: ActionExecutorContext) => Promise<ActionExecuteResult>;
   sessionSpawnNew?: (args: SessionSpawnNewInputV2 & SessionCreateOriginFieldsV1 & Readonly<{
     /** Exact admitted public intent for requester transport, before host launch expansion; never a wire field. */
     admittedInput?: SessionSpawnNewInputV2;

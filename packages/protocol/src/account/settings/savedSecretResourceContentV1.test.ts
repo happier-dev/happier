@@ -109,6 +109,25 @@ describe('savedSecretResourceContentV1', () => {
     })).resolves.toEqual([]);
   });
 
+  it.each([false, true])('withdraws Cloud consent in place with another purpose present %s', anotherPurpose => {
+    const resourceId = 'owned-connected-account';
+    const cloud = { service: 'always_on', purpose: 'cloud_session' } as const;
+    const social = { service: 'always_on', purpose: 'growth_x_publish' } as const;
+    const remaining = anotherPurpose ? [social] : [];
+    const resource = {
+      v: 3 as const, name: 'Owner connection', kind: 'token' as const,
+      source: { kind: 'qualified-connected-account' as const,
+        ref: { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'connection' } },
+    };
+    const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+      content: { ...resource, hostedWorkerConsents: [cloud, ...remaining] } });
+    const request = { resourceId, resourceMode: 'plain' as const, accountMode: 'plain' as const,
+      storedContent, withdrawHostedWorkerConsent: cloud };
+    expect(prepareSavedSecretResourceUpdateContentV1(request)).toEqual({
+      mode: 'plain', content: { ...resource, hostedWorkerConsents: remaining },
+    });
+  });
+
   it('stores a consented Connected Account reference without a rotating token copy', () => {
     const referenced = {
       v: 3 as const, name: 'Cloud Social', kind: 'token' as const,

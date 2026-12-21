@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createAgentSessionTurnInvariant } from './agentSessionTurnInvariant';
+import { createAgentSessionTurnInvariant } from '@happier-dev/agent-session-host/agentSessionTurnInvariant';
 
 describe('createAgentSessionTurnInvariant', () => {
     it('maps an adopted Agent\'s provider-started turn onto the Session turn the crashed runner admitted, once', () => {

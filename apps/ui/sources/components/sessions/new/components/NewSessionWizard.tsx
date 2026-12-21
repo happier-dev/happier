@@ -254,6 +254,7 @@ export interface NewSessionWizardMachineProps {
 
 export interface NewSessionWizardFooterProps {
     textOnlyReason?: string;
+    hostedByHome?: boolean;
     isTemporaryComputer?: boolean;
     machineName?: string;
     promptStore: NewSessionPromptStore;
@@ -425,6 +426,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
     } = useNewSessionAttachmentsController({
         flowId: props.footer.attachmentFlowId,
         textOnlyReason: props.footer.textOnlyReason,
+        hostedByHome: props.footer.hostedByHome,
         isCreating: props.footer.isCreating,
         promptStore: props.footer.promptStore,
         handleCreateSession: props.footer.handleCreateSession,

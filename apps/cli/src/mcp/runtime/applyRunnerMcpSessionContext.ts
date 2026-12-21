@@ -3,7 +3,7 @@ import type { AgentCompositionToolSelection } from '@/plugins/runtime/hooks/exec
 import type {
   PersistedBackendTargetRefV2,
 } from '@happier-dev/protocol';
-import type { RuntimeActiveTurnPermissionWitness } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeActiveTurnPermissionWitness } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { ResolvedRolesSnapshotV1 } from '@happier-dev/protocol';
 import type { RoleSourceReader } from '@/session/roles/roleSources';
 import type { SessionSkillReadItemV1 } from '@happier-dev/protocol/prompts/library/skills/skillReadV1';

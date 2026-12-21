@@ -4,7 +4,7 @@ import { setImmediate } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 
 import { SessionHolderChild, SessionHolderStreamProcess } from './sessionHolder';
-import { getHolderReplayRange, type HolderReplayRange } from './sessionHolderReplayPosition';
+import { getHolderReplayRange, type HolderReplayRange } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
 
 it('creates holder proxies without allocating local process handles', () => {
     // The holder owns the OS process. Allocating a never-spawned PROCESSWRAP in

@@ -1,3 +1,4 @@
+import type { SessionPersonalFollowCommit } from '@happier-dev/agent-session-host/runtimeTranscriptCommit';
 import type { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import type { RpcHandlerManagerLike } from '@/api/rpc/types';
 import type { QuestionSessionSnapshot } from '@/agent/permissions/sessionQuestionManager';
@@ -26,12 +27,10 @@ import type {
   PendingMaterializationDeliveryTiming,
 } from './pendingQueueV2Transport';
 import type { CommittedUserMessageSeqListener } from './committedUserMessageSeqTracker';
-import type { CommittedTranscriptLocalIdBaseline } from './client/transcript/committedTranscriptLocalIdBaseline';
+import type { CommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import type { SessionActivityChangedResult } from '@/daemon/sessions/sessionActivityChangedContract';
 
-/** Source-local notification continuation; the outbox still owns commit and cancellation. */
-export type SessionPersonalFollowCommit = Readonly<{ localId: string; committedSequence: number;
-  personalFollow?: SessionActivityChangedResult['personalFollow'] }>;
+export type { SessionPersonalFollowCommit } from '@happier-dev/agent-session-host/runtimeTranscriptCommit';
 
 export type SessionProviderInputConsumer = ((message: UserMessage) => boolean | void) & Readonly<{
   /** Must read the live queue: collected/dispatched inputs are not retained context. */

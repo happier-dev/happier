@@ -25,7 +25,15 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { bindToHostedSessionScope, readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { NativePermissionChoicesV1Schema, type NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import {
+    readExecPolicyCommand,
+    redactPermissionGrantFields,
+    redactTranscriptContent,
+    redactTranscriptContentExcept,
+    redactTranscriptPermissionChoiceOffer,
+    type PermissionGrantFields,
+    type TranscriptTextMask,
+} from '@happier-dev/agent-session-host/transcriptContentProtection';
 
 const processSecrets = new Map<string, number>();
 let processSecretsVersion = 0;
@@ -168,55 +176,6 @@ function redactString(value: string, matcher: SecretMatcher): string {
     return value.replace(matcher.regex, TRANSCRIPT_SECRET_REDACTED);
 }
 
-function mapArray(value: readonly unknown[], project: (entry: unknown) => unknown): readonly unknown[] {
-    let next: unknown[] | null = null;
-    for (let index = 0; index < value.length; index += 1) {
-        const entry = value[index];
-        const projected = project(entry);
-        if (next !== null) {
-            next[index] = projected;
-        } else if (projected !== entry) {
-            next = value.slice(0, index);
-            next.push(projected);
-        }
-    }
-    return next ?? value;
-}
-
-function mapRecordValues(
-    value: object,
-    project: (key: string, entry: unknown) => unknown,
-): unknown {
-    const prototype = Object.getPrototypeOf(value);
-    if (prototype !== Object.prototype && prototype !== null) return value;
-    const record = value as Record<string, unknown>;
-    let next: Record<string, unknown> | null = null;
-    for (const key in record) {
-        if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
-        const entry = record[key];
-        const nextEntry = project(key, entry);
-        if (next !== null) {
-            next[key] = nextEntry;
-        } else if (nextEntry !== entry) {
-            next = {};
-            for (const priorKey in record) {
-                if (!Object.prototype.hasOwnProperty.call(record, priorKey)) continue;
-                if (priorKey === key) break;
-                next[priorKey] = record[priorKey];
-            }
-            next[key] = nextEntry;
-        }
-    }
-    return next ?? value;
-}
-
-function redactValue(value: unknown, matcher: SecretMatcher): unknown {
-    if (typeof value === 'string') return redactString(value, matcher);
-    if (Array.isArray(value)) return mapArray(value, entry => redactValue(entry, matcher));
-    if (value === null || typeof value !== 'object') return value;
-    return mapRecordValues(value, (_key, entry) => redactValue(entry, matcher));
-}
-
 function readActiveSecretMatcher(): SecretMatcher | null {
     const scoped = readOwnScopeSecrets(false);
     if (!scoped || scoped.size === 0) {
@@ -248,27 +207,9 @@ function readActiveSecretMatcher(): SecretMatcher | null {
     return matcher;
 }
 
-type PermissionGrantFields = Readonly<{ allowedTools?: unknown; updatedPermissions?: unknown; execPolicyAmendment?: unknown }>;
-
-function readExecPolicyCommand(amendment: unknown): readonly unknown[] | undefined {
-    if (amendment === null || typeof amendment !== 'object' || Array.isArray(amendment)) return undefined;
-    const command = (amendment as Readonly<Record<string, unknown>>).command;
-    return Array.isArray(command) ? command : undefined;
-}
-
-function redactPermissionGrantFields<T extends PermissionGrantFields>(record: T, matcher: SecretMatcher): T {
-    const allowedTools = Array.isArray(record.allowedTools)
-        ? mapArray(record.allowedTools, tool => typeof tool === 'string' ? redactString(tool, matcher) : tool) : record.allowedTools;
-    const updatedPermissions = record.updatedPermissions === undefined ? undefined : redactValue(record.updatedPermissions, matcher);
-    const command = readExecPolicyCommand(record.execPolicyAmendment);
-    const maskedCommand = command && mapArray(command, part => typeof part === 'string' ? redactString(part, matcher) : part);
-    if (allowedTools === record.allowedTools && updatedPermissions === record.updatedPermissions && maskedCommand === command) return record;
-    return {
-        ...record,
-        ...(allowedTools !== record.allowedTools ? { allowedTools } : {}),
-        ...(updatedPermissions !== record.updatedPermissions ? { updatedPermissions } : {}),
-        ...(maskedCommand !== command ? { execPolicyAmendment: { ...record.execPolicyAmendment as object, command: maskedCommand } } : {}),
-    };
+export function readTranscriptTextMask(): TranscriptTextMask | undefined {
+    const matcher = readActiveSecretMatcher();
+    return matcher ? value => redactString(value, matcher) : undefined;
 }
 
 /**
@@ -280,7 +221,7 @@ function redactPermissionGrantFields<T extends PermissionGrantFields>(record: T,
  */
 export function redactPermissionGrants<T extends PermissionGrantFields>(record: T): T {
     const matcher = readActiveSecretMatcher();
-    return matcher ? redactPermissionGrantFields(record, matcher) : record;
+    return matcher ? redactPermissionGrantFields(record, value => redactString(value, matcher)) : record;
 }
 
 /** Whether a stored grant (see `redactPermissionGrants`) carries the mask, so it cannot be delivered as a grant. */
@@ -299,24 +240,8 @@ export function containsPermissionGrantMask(record: PermissionGrantFields): bool
  * writer.
  */
 export function redactAgentStatePermissionChoiceOffer(value: unknown): unknown {
-    if (value == null) return value;
-    const matcher = readActiveSecretMatcher();
-    if (!matcher) return value;
-    const offer = NativePermissionChoicesV1Schema.safeParse(value);
-    if (!offer.success) return redactValue(value, matcher);
-    const prose = (text: string) => redactString(text, matcher);
-    const { origin, choices } = offer.data;
-    return {
-        ...offer.data,
-        ...(origin?.subagentLabel !== undefined ? { origin: { ...origin, subagentLabel: prose(origin.subagentLabel) } } : {}),
-        choices: choices.map(choice => ({
-            ...choice,
-            label: prose(choice.label),
-            ...(choice.rulePreview !== undefined ? { rulePreview: prose(choice.rulePreview) } : {}),
-            response: redactPermissionGrantFields(choice.response.reason !== undefined
-                ? { ...choice.response, reason: prose(choice.response.reason) } : choice.response, matcher),
-        })),
-    } satisfies NativePermissionChoicesV1;
+    const mask = readTranscriptTextMask();
+    return mask ? redactTranscriptPermissionChoiceOffer(value, mask) : value;
 }
 
 /**
@@ -327,7 +252,7 @@ export function redactAgentStatePermissionChoiceOffer(value: unknown): unknown {
  */
 export function redactTranscriptSecrets<T>(content: T): T {
     const matcher = readActiveSecretMatcher();
-    return matcher ? redactValue(content, matcher) as T : content;
+    return matcher ? redactTranscriptContent(content, value => redactString(value, matcher)) : content;
 }
 
 /**
@@ -337,6 +262,5 @@ export function redactTranscriptSecrets<T>(content: T): T {
 export function redactTranscriptSecretsExcept<T extends object>(record: T, references: readonly (keyof T & string)[]): T {
     const matcher = readActiveSecretMatcher();
     if (!matcher) return record;
-    return mapRecordValues(record, (key, entry) => ((references as readonly string[]).includes(key)
-        ? entry : redactValue(entry, matcher))) as T;
+    return redactTranscriptContentExcept(record, references, value => redactString(value, matcher));
 }

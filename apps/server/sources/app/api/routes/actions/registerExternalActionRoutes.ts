@@ -5,8 +5,24 @@ import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/mac
 import { MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1, MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1, isManagedEnrollmentRecoveryChildV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
+import { isSessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionStopInputSchema } from '@happier-dev/protocol/actions/specs/session/control';
+import { buildSessionStopHoldV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { SessionOpenInputSchema, SessionSpawnNewApiInputSchema } from '@happier-dev/protocol/actions/specs/session/lifecycle';
+import { isHeadlessSessionOpenResumeInputV1 } from '@happier-dev/protocol/actions/sessionOpenDestination';
+import { SessionSendMessagePublicInputSchema } from '@happier-dev/protocol/actions/specs/session/messages';
+import { executeAdmittedHomeCloudSend } from '@/app/session/cloud/executeAdmittedHomeCloudSend';
+import { readRetainedHomeCloudAction } from '@/app/session/cloud/readRetainedHomeCloudAction';
+import { reopenAdmittedHomeCloudSession } from '@/app/session/cloud/reopenAdmittedHomeCloudSession';
+import { readEncryptionFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
+import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
+import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { startAdmittedHomeCloudSession } from '@/app/session/cloud/commitAdmittedHomeCloudStart';
+import { captureHomeCloudActionRequester, projectHomeCloudActionContext } from '@/app/session/cloud/homeCloudRequester';
+import { isPluginError } from '@happier-dev/protocol/plugins/errors';
+import { resolveEffectiveLayout1SessionEncryptionMode } from '@/app/session/create/prepareLayout1SessionCreate';
 import { admitHeadlessAction } from './headlessActionAdmission';
 import { executeAdmittedHomeDomainAction, executeAdmittedWorkflowRunCancelAction } from './executeAdmittedHomeDomainAction';
 import { executeHomeAccountRead, resolveHomeAccountRead } from './executeHomeAccountRead';
@@ -1638,6 +1654,188 @@ export function registerExternalActionRoutes(
             if (!isExternalActionRequestWithinLimit(envelope)) {
                 return sendExternalActionHttpError(reply, "request_too_large");
             }
+            if (wrapped.success && wrapped.data.sessionActionOrigin
+                && envelope.target?.kind === 'machine' && envelope.target.machineId !== wrapped.data.machineId) {
+                return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.requestId);
+            }
+
+            if (!admittedRoot && !continuation && !workflowAdmission) {
+                const callerMachineId = readMachineDriveCallerId(request,
+                    'sessionActionOrigin' in principal && wrapped.success ? wrapped.data.sessionActionSource?.machineId : undefined);
+                const driveTarget = callerMachineId === undefined ? null : readExternalActionMachineReachTargetV1(actionId.data, envelope);
+                if (driveTarget && callerMachineId !== undefined) {
+                    const accountId = principal.accountId;
+                    const denied = await inReadSnapshot(tx => driveTarget.kind === 'session'
+                        ? readSessionMachineDriveRefusalInTx(tx, {
+                            accountId, sessionId: driveTarget.sessionId, callerMachineId,
+                            resolveCurrentSessionMachine: app.resolveCurrentSessionMachine,
+                        })
+                        : readMachineDriveRefusalInTx(tx, {
+                            callerMachineId, targetMachineId: driveTarget.kind === 'machine' ? driveTarget.machineId : null,
+                        }));
+                    if (denied) return sendExternalActionJson(reply, 403,
+                        projectExternalActionMachineReachDeniedV1(denied.details, envelope.requestId));
+                }
+            }
+
+            const canUseHomeSession = envelope.v === 1 && !admittedRoot && !continuation && !workflowAdmission
+                && !linkedSessionMachineId && !envelope.pluginInvocation && !envelope.handoffAdmission
+                && (rawEnvelope?.success || 'sessionActionOrigin' in principal);
+            const signedSessionCarrier = 'sessionActionOrigin' in principal && wrapped.success
+                && envelope.target?.kind === 'machine' && wrapped.data.sessionActionSource?.machineId === envelope.target.machineId;
+            const reportHomeCloudCleanupFailure = (error: unknown) => logUnexpectedRequestError(error, {
+                module: 'external-action-error', httpRequestId: request.id,
+                requestId: envelope.requestId, actionId: actionId.data, phase: 'action_request',
+            });
+            const homeCloudFailure = (error: unknown): ActionExecuteResult => {
+                if (!isPluginError(error)) throw error;
+                return { ok: false, errorCode: error.code, error: error.code,
+                    ...(error.data.failureCause ? { failureCause: error.data.failureCause } : {}),
+                };
+            };
+            const open = canUseHomeSession && actionId.data === SESSION_OPEN_ACTION_ID_V1
+                && isHeadlessSessionOpenResumeInputV1(envelope.input) ? SessionOpenInputSchema.safeParse(envelope.input) : undefined;
+            const send = canUseHomeSession && actionId.data === SESSION_MESSAGE_SEND_ACTION_ID_V1
+                ? SessionSendMessagePublicInputSchema.safeParse(envelope.input) : undefined;
+            const stop = canUseHomeSession && actionId.data === SESSION_STOP_ACTION_ID_V1
+                ? SessionStopInputSchema.safeParse(envelope.input) : undefined;
+            const homeInput = open?.success
+                ? { input: open.data, operation: { kind: 'open', actionId: SESSION_OPEN_ACTION_ID_V1 } } as const
+                : send?.success
+                    ? { input: send.data, operation: { kind: 'send', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1 } } as const
+                    : stop?.success
+                        ? { input: stop.data, operation: { kind: 'stop', actionId: SESSION_STOP_ACTION_ID_V1 } } as const
+                        : undefined;
+            if (homeInput && typeof homeInput.input.sessionId === 'string'
+                && (!envelope.target || signedSessionCarrier
+                    || (envelope.target.kind === 'session' && envelope.target.sessionId === homeInput.input.sessionId))) {
+                const requester = captureHomeCloudActionRequester(request, principal, envelope.requestId);
+                const retained = await readRetainedHomeCloudAction({
+                    sessionId: homeInput.input.sessionId, requester, operation: homeInput.operation,
+                });
+                if (retained.kind === 'denied') {
+                    const { decision } = retained;
+                    const code = decision.status === 'unavailable' ? 'session_access_session_not_found'
+                        : decision.status === 'authentication_required' ? 'team_authentication_required'
+                        : decision.status === 'authentication_unavailable' ? 'team_authentication_unavailable' : decision.status;
+                    return sendHomeRead({ ok: false, errorCode: code, error: code,
+                        ...(decision.status === 'authentication_required' ? { details: { signInTeamId: decision.signInTeamId } } : {}),
+                    }, envelope.requestId);
+                }
+                if (retained.kind === 'scope-denied') {
+                    return sendHomeRead({ ok: false, errorCode: 'unsupported_action',
+                        error: `unsupported_action:${homeInput.operation.actionId}`, details: { cause: 'action_scope_restricted' },
+                    }, envelope.requestId);
+                }
+                if (retained.kind === 'unavailable') {
+                    return sendHomeRead({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }, envelope.requestId);
+                }
+                if (retained.kind === 'execute' || retained.kind === 'queue') {
+                    const requestedHome = 'serverId' in homeInput.input ? homeInput.input.serverId : undefined;
+                    if (requestedHome && requestedHome !== retained.placement.homeId) {
+                        return sendHomeRead({ ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' }, envelope.requestId);
+                    }
+                    const admission = await admitHeadlessAction({
+                        actionId: homeInput.operation.actionId, actionInput: homeInput.input, principal, surface: 'api',
+                    });
+                    if (!admission.ok) return sendHomeRead({ ok: false,
+                        errorCode: admission.errorCode, error: admission.errorCode }, envelope.requestId);
+                    const context = { ...admission.context, serverId: retained.placement.homeId,
+                        actionRequestId: requester.requestId, signal: lifetime.signal };
+                    try {
+                        if (retained.kind === 'queue' && send?.success) {
+                            dispatchedRequests.add(request);
+                            return sendHomeRead(await executeAdmittedHomeCloudSend({
+                                ...retained, input: send.data, context, reportPublicationFailure: reportHomeCloudCleanupFailure,
+                            }), envelope.requestId);
+                        }
+                        if (retained.kind === 'execute' && stop?.success) {
+                            const hold = buildSessionStopHoldV1({
+                                rawSession: { id: retained.placement.sessionId },
+                                stopIntent: stop.data.stopIntent ?? 'explicit_stop',
+                                requestId: requester.requestId, requestedAtMs: Date.now(),
+                                actionContext: projectHomeCloudActionContext(requester, context),
+                                admittedSessionCaller: requester.sessionActionOrigin?.caller,
+                            });
+                            if (hold.kind === 'refused') return sendHomeRead({ ok: false,
+                                errorCode: hold.reason, error: hold.reason }, envelope.requestId);
+                            dispatchedRequests.add(request);
+                            const result = await app.stopHomeCloudPublisher({
+                                ...retained, signal: lifetime.signal,
+                                ...(hold.kind === 'hold' ? { stop: hold.stop } : {}),
+                            });
+                            return sendHomeRead({ ok: true, result }, envelope.requestId);
+                        }
+                        if (retained.kind === 'execute' && open?.success) {
+                            return sendHomeRead(await reopenAdmittedHomeCloudSession({
+                                ...retained, signal: lifetime.signal, context,
+                                openPublisher(input) {
+                                    dispatchedRequests.add(request);
+                                    return app.openHomeCloudPublisher(input);
+                                },
+                                reportCleanupFailure: reportHomeCloudCleanupFailure,
+                            }), envelope.requestId);
+                        }
+                    } catch (error) {
+                        return sendHomeRead(homeCloudFailure(error), envelope.requestId);
+                    }
+                }
+            }
+
+            const start = canUseHomeSession && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1
+                ? SessionSpawnNewApiInputSchema.safeParse(envelope.input) : undefined;
+            if (start?.success && isSessionSpawnNewHomeActionInputV2(start.data)
+                && resolveActionExecutionPlacementForInput(getActionSpec(SESSION_SPAWN_NEW_ACTION_ID_V1), start.data, undefined, 'api') === 'account') {
+                if (envelope.target && !signedSessionCarrier) {
+                    return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.requestId);
+                }
+                const admission = await admitHeadlessAction({
+                    actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, actionInput: start.data, principal, surface: 'api',
+                });
+                if (!admission.ok) return sendHomeRead({
+                    ok: false, errorCode: admission.errorCode, error: admission.errorCode,
+                }, envelope.requestId);
+                const homeEnv = await readRequestHomeEnv(request);
+                const policy = readEncryptionFeatureEnv(homeEnv);
+                // At fresh birth the admitted requester owns the new Session. The
+                // owner-mode envelope must be plain even on a plaintext-only Home.
+                const mode = resolveEffectiveLayout1SessionEncryptionMode({
+                    storagePolicy: policy.storagePolicy,
+                    defaultAccountMode: policy.defaultAccountMode,
+                    requestedEncryptionMode: undefined,
+                    accountEncryptionMode: admission.encryptionMode,
+                });
+                if (admission.encryptionMode !== 'plain' || mode !== 'plain') {
+                    return sendHomeRead({
+                        ok: false, errorCode: 'encryption_material_unavailable', error: 'encryption_material_unavailable',
+                    }, envelope.requestId);
+                }
+                if (readDeploymentCredentialCustody() !== 'home') {
+                    return sendHomeRead({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }, envelope.requestId);
+                }
+                const homeId = await getOrCreateServerIdentityId();
+                const requester = captureHomeCloudActionRequester(request, principal, envelope.requestId);
+                try {
+                    const started = await startAdmittedHomeCloudSession({
+                        homeId, requester, input: start.data, encryptionPolicy: policy, signal: lifetime.signal,
+                        context: { ...admission.context, serverId: homeId, actionRequestId: envelope.requestId },
+                        openPublisher(input) {
+                            dispatchedRequests.add(request);
+                            return app.openHomeCloudPublisher(input);
+                        },
+                        reportCleanupFailure: reportHomeCloudCleanupFailure,
+                    });
+                    if (started.kind === 'rejected') {
+                        const reason = started.rejection.reason;
+                        const errorCode = reason === 'encryption-mode-not-allowed' ? started.rejection.code : reason;
+                        return sendHomeRead({ ok: false, errorCode, error: errorCode, effectAttempted: false }, envelope.requestId);
+                    }
+                    return sendHomeRead({ ok: true, result: started.result }, envelope.requestId);
+                } catch (error) {
+                    return sendHomeRead(homeCloudFailure(error), envelope.requestId);
+                }
+            }
+
             if (rawEnvelope?.success && envelope.v === 1 && !envelope.target) {
                 const publicAction = PublicActionIdSchema.safeParse(actionId.data);
                 const spec = publicAction.success ? getActionSpec(publicAction.data) : undefined;
@@ -1678,11 +1876,6 @@ export function registerExternalActionRoutes(
                     if (execution) return sendHomeRead(execution, envelope.requestId);
                 }
             }
-            if (wrapped.success && wrapped.data.sessionActionOrigin
-                && envelope.target?.kind === 'machine' && envelope.target.machineId !== wrapped.data.machineId) {
-                return sendExternalActionHttpError(reply, 'invalid_envelope', envelope.requestId);
-            }
-
             if (!admittedRoot && actionId.data === 'machines.managed.credentials.install') {
                 let native: ReturnType<typeof readExternalActionManagedRecoveryAdmission>;
                 try { native = readExternalActionManagedRecoveryAdmission(actionId.data, envelope); }
@@ -1698,25 +1891,6 @@ export function registerExternalActionRoutes(
                         ...(wrapped.success && wrapped.data.sessionActionSource ? { sessionActionSource: wrapped.data.sessionActionSource } : {}),
                         ...('sessionActionOrigin' in principal ? { sessionActionOrigin: principal.sessionActionOrigin } : {}),
                     })) return sendExternalActionHttpError(reply, 'target_unavailable', envelope.requestId);
-            }
-
-            if (!admittedRoot && !continuation && !workflowAdmission) {
-                const callerMachineId = readMachineDriveCallerId(request,
-                    'sessionActionOrigin' in principal && wrapped.success ? wrapped.data.sessionActionSource?.machineId : undefined);
-                const driveTarget = callerMachineId === undefined ? null : readExternalActionMachineReachTargetV1(actionId.data, envelope);
-                if (driveTarget && callerMachineId !== undefined) {
-                    const accountId = principal.accountId;
-                    const denied = await inReadSnapshot(tx => driveTarget.kind === 'session'
-                        ? readSessionMachineDriveRefusalInTx(tx, {
-                            accountId, sessionId: driveTarget.sessionId, callerMachineId,
-                            resolveCurrentSessionMachine: app.resolveCurrentSessionMachine,
-                        })
-                        : readMachineDriveRefusalInTx(tx, {
-                            callerMachineId, targetMachineId: driveTarget.kind === 'machine' ? driveTarget.machineId : null,
-                        }));
-                    if (denied) return sendExternalActionJson(reply, 403,
-                        projectExternalActionMachineReachDeniedV1(denied.details, envelope.requestId));
-                }
             }
 
             dispatchedRequests.add(request);

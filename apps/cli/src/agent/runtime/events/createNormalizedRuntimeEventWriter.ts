@@ -4,25 +4,14 @@ import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata
 import { readAgentRuntimeFacetsV1 } from '@happier-dev/protocol/sessions/metadata/agentRuntimeFacetsV1';
 import type { AgentRuntimeFacetsV1, RuntimeDescriptorV1 } from '@happier-dev/protocol';
 
+import type { NormalizedRuntimeIdentityPublicationV1 } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+export type { NormalizedRuntimeIdentityPublicationV1 };
+
 export type NormalizedRuntimeEventPublication = Readonly<{
   runtimeDescriptor: RuntimeDescriptorV1 | null;
   runtimeCapabilities: unknown;
   runtimeFacets: unknown;
 }>;
-
-/**
- * One typed host-private publication result per host-owned runtime fact.
- *
- * Host identity/capability/facet publication is not part of any Agent-authored
- * event union: the strict canonical `AgentSessionRuntimeEvent` family stays
- * exactly what an Agent may emit, and host-owned facts travel this typed
- * channel instead of a `{ type: 'event', name: 'runtime.*' }` pseudo-event
- * grafted beside it.
- */
-export type NormalizedRuntimeIdentityPublicationV1 =
-  | Readonly<{ fact: 'runtimeDescriptor'; value: RuntimeDescriptorV1 }>
-  | Readonly<{ fact: 'runtimeCapabilities'; value: unknown }>
-  | Readonly<{ fact: 'runtimeFacets'; value: AgentRuntimeFacetsV1 }>;
 
 export type NormalizedRuntimeIdentityPublicationFact =
   NormalizedRuntimeIdentityPublicationV1['fact'];

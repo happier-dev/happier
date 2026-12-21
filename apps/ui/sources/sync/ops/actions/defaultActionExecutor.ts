@@ -16,7 +16,7 @@ import { resolveAmbientTeamCredentialModelForModelIntent } from '@happier-dev/ag
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { readActionOutputDiagnostic, withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { logPluginSurfaceDiagnostic } from '@/components/plugins/shared/pluginSurfaceDiagnosticLog';
-import { isSessionSpawnNewActionIdV1, keepsReviewedRequestOnConfirmV1, REVIEW_START_ACTION_ID_V1, SESSION_GOAL_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { isSessionSpawnNewActionIdV1, keepsReviewedRequestOnConfirmV1, REVIEW_START_ACTION_ID_V1, SESSION_GOAL_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, PROJECT_SERVICE_RELOCATE_ACTION_ID_V1, EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import { readLocalServiceControlActionRequest, resolveLocalServiceDomainActionRpcBinding } from '@happier-dev/protocol/actions/specs/localServices';
@@ -143,10 +143,10 @@ import { HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/data
 import { HostedDataViewRemoveInputV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { createUiProviderActionExecuteV1 } from './providerActionDeps';
 import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
-import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { materializeSessionCreationActionInput } from '@happier-dev/protocol/actions/executor/sessionSpawn';
-import { SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1, readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewMachineActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1, readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createUiSessionCapabilityActionDeps } from './sessionCapabilityActionDeps';
 import { createUiMachineRecipesRead } from './machineRecipeActionDeps';
 import { setSessionCapabilityV1 } from '@happier-dev/protocol/actions/executor/sessionCapabilities';
@@ -266,7 +266,7 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { completeUiProjectOpenResult } from './projectOpenResult';
 import { ROLLBACK_RESPONSE_UNAVAILABLE } from './actionResult';
 import { executeOriginalAccountActionTransport, executeOriginalAccountMachineAction, projectPortableActionHomeInput, projectSessionSpawnHome,
-  readOriginalAccountActionAuthentication, type UiActionResponseRecovery } from '@/sync/api/externalActionAccountTransport';
+  readOriginalAccountActionAuthentication, executeAccountHomeCloudAction, type UiActionResponseRecovery } from '@/sync/api/externalActionAccountTransport';
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { createUiLanguageIntelligenceApplyAction, createUiWorkspaceFileReplaceAction } from './workspaceFileReplaceAction';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spawn/spawnSessionRpcTimeout';
@@ -1126,7 +1126,7 @@ function deferActionPort<T>(create: () => T): () => T {
   });
   const readForwardedSpawnResult = (value: unknown) => {
     const approval = ActionApprovalRequestCreatedResultSchema.safeParse(value);
-    return approval.success ? approval.data : readSessionSpawnNewActionResultV1(SessionSpawnNewActionResultV1Schema.parse(value));
+    return approval.success ? approval.data : readSessionSpawnNewActionResultV1(SessionSpawnNewMachineActionResultV1Schema.parse(value));
   };
   // Public selections are forwarded unchanged to the sole receiving admission owner.
   // Prepared private birth continuations keep their existing host-owned path.
@@ -1277,7 +1277,7 @@ function deferActionPort<T>(create: () => T): () => T {
       code: 'target_unavailable' as const, retryable: false as const,
       failureCause: { phase: 'session.multi_provider_pool', errorClass: 'Error',
         errorCode: 'multi_provider_pool_launch_admission_unavailable', httpStatus: null } };
-    const rpcInput = SessionSpawnNewActionInputV2Schema.parse(materializeSessionCreationActionInput(
+    const rpcInput = SessionSpawnNewMachineActionInputV2Schema.parse(materializeSessionCreationActionInput(
       'session.spawn_new', wireInput, context,
     ));
     const result = await dispatchSessionSpawnNewWithManagerPreparation({
@@ -1478,7 +1478,7 @@ function deferActionPort<T>(create: () => T): () => T {
     const address = sessionTarget ?? (externalTarget && !(sessionId && externalTarget.kind === 'session')
       ? externalTarget : { kind: 'machine' as const, machineId });
     const addressedContext = { ...args.context, externalActionTarget: address };
-    const spawnInput = isSessionSpawnNewActionIdV1(args.actionId) ? SessionSpawnNewActionInputV2Schema.safeParse(args.input) : null;
+    const spawnInput = isSessionSpawnNewActionIdV1(args.actionId) ? SessionSpawnNewMachineActionInputV2Schema.safeParse(args.input) : null;
     if (spawnInput && !spawnInput.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
     if (spawnInput && !spawnInput.data.machineSetupPlanInput) {
       const result = completeSpawnActionResult(await forwardSessionSpawnNew(
@@ -2159,7 +2159,7 @@ function deferActionPort<T>(create: () => T): () => T {
             summary: [defaultPreview.summary, requesterDisclosureSummary].join('\n\n') };
         } catch (error) { return normalizeWorkflowActionThrownError(error, undefined, true); }
       }
-      const parsed = SessionSpawnNewActionInputV2Schema.safeParse(input);
+      const parsed = SessionSpawnNewMachineActionInputV2Schema.safeParse(input);
       if (!parsed.success || !parsed.data.executionTarget || !parsed.data.agentTarget
         || !areServerProfileIdentifiersEquivalent(parsed.data.executionTarget.serverId, accountContext.serverId)) return defaultPreview;
       const machineId = parsed.data.executionTarget.machineId;
@@ -3496,6 +3496,17 @@ function deferActionPort<T>(create: () => T): () => T {
           || admittedTarget.serverId && !areServerProfileIdentifiersEquivalent(admittedTarget.serverId, accountContext.serverId))) {
           return { ok: false, errorCode: 'machine_target_mismatch', error: 'machine_target_mismatch' };
         }
+        if (session.runtimePlacement?.kind === 'home') {
+          if (resumeRequest || approvedNewDirectoryCreation) {
+            return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.open' };
+          }
+          const input = { sessionId, intent: 'resume' };
+          const execution = await executeAccountHomeCloudAction({
+            account: accountContext, actionId: SESSION_OPEN_ACTION_ID_V1, input,
+            sessionEncryptionMode: session.encryptionMode, requestId: actionRequestId ?? randomUUID(), context, signal,
+          });
+          return execution.ok ? execution.result : execution;
+        }
         if (session.archivedAt != null) {
           const restored = await sessionUnarchiveWithServerScope(sessionId, {
             authority: { scope: accountContext.accountLifetime.scope, request: accountContext.request },
@@ -3638,7 +3649,7 @@ function deferActionPort<T>(create: () => T): () => T {
       try {
         const result = await withAccountLifetime(signal, signal => sessionStopWithServerScope(sessionId, { serverId, stopIntent, signal, actionContext: context,
           ...(accountContext ? { scope: accountContext.accountLifetime.scope,
-            isCurrent: accountContext.accountLifetime.isCurrent } : {}) }));
+            isCurrent: accountContext.accountLifetime.isCurrent, account: accountContext } : {}) }));
         if (!result.success && operation) finishOwnedSessionArchive(operation);
         if (result.holdRecorded === false && result.holdFailure) {
           if (result.ok === false) {
@@ -4110,6 +4121,10 @@ function deferActionPort<T>(create: () => T): () => T {
       },
     }) } : {}),
     sessionSpawnNewDirectoryApprovalPreflight: createUiSessionSpawnNewDirectoryApprovalPreflight(accountContext ?? null),
+    ...(accountContext ? { sessionSpawnNewHome: (input, context) => executeAccountHomeCloudAction({
+      account: accountContext, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, input, requestId: context.actionRequestId ?? randomUUID(),
+      context, signal: context.signal,
+    }) } : {}),
     sessionSpawnNew: async (args, continuation) => {
       const {
         context,
@@ -6234,7 +6249,7 @@ function deferActionPort<T>(create: () => T): () => T {
       // Settle omissions once; a carried review reuses these same captured facts.
       if (!reviewDigest && isSessionSpawnNewActionIdV1(actionId)) {
         try {
-          const authoring = SessionSpawnNewActionInputV2Schema.parse(actionInput);
+          const authoring = SessionSpawnNewMachineActionInputV2Schema.parse(actionInput);
           const prepare = deps.prepareSessionSpawnNewInput;
           const opened = prepare && isPresentUserHostInvocation(context) && (authoring.profileId || authoring.roleId)
             ? await openPersonSessionStartV1(authoring, deps, context) : undefined;

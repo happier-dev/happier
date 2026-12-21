@@ -9,55 +9,16 @@ import { ExactSessionTurnEndMutationV1Schema, isExactSessionTurnMutationPositive
 import { SessionTurnMutationReceiptV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { ExactSessionTurnEndMutationV1, SessionTurnMutationDecisionV1, SessionTurnMutationV1 } from '@happier-dev/protocol';
 
-import { SessionTeamCredentialBindingRejectionV1Schema, type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
-import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import {
+    readRejectionDiagnostic,
+    SessionTurnPublicationRejectedError,
+    type SessionTurnMutationRejectionDiagnostic,
+} from '@happier-dev/agent-session-host/sessionTurnPublication';
 
 import type { SessionClientDurableMutationSocket } from './sessionClientDurableMutationTypes';
 import { projectRuntimeIssueForServer } from './projectRuntimeIssueForServer';
 
-type SessionTurnMutationRejectionDiagnostic = Readonly<{
-    code: 'session_team_credential_binding_rejected';
-    reason?: SessionTeamCredentialBindingRejectionV1;
-}> | Readonly<{ code: 'concurrent_interactive_runs_limit' }>;
-
-function readRejectionDiagnostic(value: unknown): SessionTurnMutationRejectionDiagnostic | undefined {
-    if (!value || typeof value !== 'object') return undefined;
-    const record = value as Record<string, unknown>;
-    if (record.code === 'concurrent_interactive_runs_limit') return { code: record.code };
-    if (record.code !== 'session_team_credential_binding_rejected') return undefined;
-    const reason = SessionTeamCredentialBindingRejectionV1Schema.safeParse(record.reason);
-    return { code: record.code, ...(reason.success ? { reason: reason.data } : {}) };
-}
-
-/** Reads the archived/withdrawn binding reason carried by Home's Turn publication refusal. */
-export function isWithdrawnTeamTurnPublication(cause: SessionRuntimeIssueV1['failureCause']): boolean {
-    return cause?.phase === 'turn_start' && cause.code === 'session_team_credential_binding_rejected'
-        && cause.providerErrorCode === 'access_removed';
-}
-
-/** Home's final refusal ends publication; it is not a retryable missing acknowledgement. */
-export class SessionTurnPublicationRejectedError extends Error {
-    readonly failureCause: NonNullable<SessionRuntimeIssueV1['failureCause']> & Readonly<{ code: string }>;
-
-    constructor(diagnostic?: unknown) {
-        const rejection = readRejectionDiagnostic(diagnostic);
-        const accessRemoved = rejection?.code === 'session_team_credential_binding_rejected'
-            && rejection.reason === 'access_removed';
-        super(accessRemoved ? 'Team access was withdrawn.'
-            : rejection?.code === 'concurrent_interactive_runs_limit' ? 'Concurrent interactive run limit reached.'
-            : rejection ? 'Home refused this Session’s Team credential access.' : 'Home rejected Turn publication.');
-        this.name = 'SessionTurnPublicationRejectedError';
-        this.failureCause = {
-            code: rejection?.code ?? 'session_turn_mutation_rejected',
-            phase: 'turn_start',
-            failureReason: accessRemoved ? 'permission_denied'
-                : rejection?.code === 'concurrent_interactive_runs_limit' ? 'usage_limit' : 'unknown',
-            retryable: false,
-            ...(rejection?.code === 'session_team_credential_binding_rejected' && rejection.reason
-                ? { providerErrorCode: rejection.reason } : {}),
-        };
-    }
-}
+export { isWithdrawnTeamTurnPublication, SessionTurnPublicationRejectedError } from '@happier-dev/agent-session-host/sessionTurnPublication';
 
 function isSuccessAck(value: unknown): boolean {
     if (!value || typeof value !== 'object') return false;

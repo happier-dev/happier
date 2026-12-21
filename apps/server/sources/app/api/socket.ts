@@ -124,6 +124,7 @@ import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, type PeerTcpTunnelRelayEnvelope } f
 import { EXTERNAL_SESSION_OPERATION_SOCKET_MAX_BATCH_ITEMS_V1, resolveExternalSessionOperationSocketBatchLimitsV1, type ExternalSessionOperationSocketBatchLimitResolutionV1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
 import { resolvePeerRouteFeatureId } from '@happier-dev/protocol/machines/peer/mediation/routeFeature';
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
+import { startHomeCloudPublisherHost } from '@/app/session/cloud/startHomeCloudPublisherHost';
 import { createExecutionRunBrokerCurrentnessResolver } from "@/app/teams/credentials/executionRunBrokerAuthorityResolver";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
@@ -411,6 +412,7 @@ export function startSocket(app: Fastify, options: Readonly<{
     });
     app.forwardAutomationReplyHandoffToMachine =
         createAutomationReplyHandoffDaemonDispatcher({ io });
+    const homeCloudPublisherHost = startHomeCloudPublisherHost(app, sessionPublisherPresence);
     app.forwardExternalActionToMachine = createExternalActionDaemonDispatcher({
         io,
         sessionPublisherPresence,
@@ -1266,6 +1268,7 @@ export function startSocket(app: Fastify, options: Readonly<{
             io,
             forwardExternalActionToMachine: app.forwardExternalActionToMachine,
             sessionPublisherPresence,
+            observeHomeCloudTranscript: homeCloudPublisherHost.observeAdmittedTranscript,
             ephemeralRunnerAdmission,
         });
 
@@ -1439,6 +1442,7 @@ export function startSocket(app: Fastify, options: Readonly<{
             );
         }
         humanPresence.close();
+        await homeCloudPublisherHost.close();
         await io.close();
         // Socket closure starts asynchronous presence writes. Finish them
         // before the later database shutdown disconnects their transaction.

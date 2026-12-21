@@ -146,6 +146,7 @@ import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import {
     buildNewSessionAuthoringDraftFromPersistedDraft,
     buildNewSessionAuthoringDraftFromTempData,
+    selectsHomeCloudSession,
 } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { useNewSessionServerTargetState } from '@/components/sessions/new/hooks/serverTarget/useNewSessionServerTargetState';
 import { useNewSessionActiveServerSource } from '@/components/sessions/new/hooks/serverTarget/useNewSessionActiveServerSource';
@@ -3634,6 +3635,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             onChangeBranch: projectFilesPlacement.selectCloudBranch,
             onSelectNoFolder: () => { projectFilesPlacement.selectCloudNoFolder(); selectNoFolder(); },
         } : undefined;
+    const cloudUsesHome = selectsHomeCloudSession({
+        draft: effectiveCurrentAuthoringDraft, selectedMachineId, managedMachineSelection, hostBoundMachineId,
+    });
     const cloudControllerName = selectedMachineSentenceName ?? managedPlacementPresetRecord.state.value?.name ?? null;
     const openCloudControllerSetup = React.useCallback(() => {
         if (!selectedMachineId || !targetServerId) return;
@@ -3643,6 +3647,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const cloudScope = targetAccountScopeResolution.kind === 'bound' ? targetAccountScopeResolution.scope : null;
     const awaitingCloudController = Boolean(managedMachineSelection || managedPlacementPreset) && !selectedMachineId;
     const cloudControllerProps = React.useMemo<AgentCloudControllerProps>(() => ({
+        hostedByHome: cloudUsesHome,
         machineId: selectedMachineId,
         machineName: cloudControllerName,
         scope: cloudScope,
@@ -3651,7 +3656,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         awaitingWake: Boolean(managedWake),
         awaitingPreparation: awaitingCloudController,
         openAgentSetup: openCloudControllerSetup,
-    }), [awaitingCloudController, cloudControllerName, cloudScope, managedWake, openCloudControllerSetup, selectedBackendTargetKey,
+    }), [awaitingCloudController, cloudControllerName, cloudScope, cloudUsesHome, managedWake, openCloudControllerSetup, selectedBackendTargetKey,
         selectedMachineId, selectedMachineSpawnReadiness?.status]);
     const cloudObjectEnvironment = cloudUi?.environment.selection.kind === 'object';
     const cloudFieldsInlineInRemoteWorkspace = supportsDefaultCloudEnvironment || cloudObjectEnvironment;
@@ -3701,7 +3706,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const cloudWhere = React.useMemo<CloudWhereChoice | undefined>(() => cloudOffered ? {
         selected: cloudSelected,
         title: cloudTitle,
-        listSubtitle: !cloudControllerName ? t('newSession.cloudWhere.controllerRequired')
+        listSubtitle: !cloudControllerName && !cloudUsesHome ? t('newSession.cloudWhere.controllerRequired')
             : cloudSelected && cloudRepositoryName
                 ? t('newSession.cloudWhere.startedFromRepository', { machine: cloudControllerName, repository: cloudRepositoryName })
                 : t('newSession.cloudWhere.runsInCloud', { agent: agentLabel }),
@@ -3721,7 +3726,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             {cloudFieldsInlineInRemoteWorkspace ? cloudEnvironmentField : null}
         </View>,
     } : undefined, [agentLabel, cloudOffered, cloudUi, cloudSelected, cloudControllerName, cloudControllerProps, cloudEnvironmentField,
-        cloudFieldsInlineInRemoteWorkspace, cloudPayerLabel, cloudReadiness, cloudRepositoryName, cloudTitle, cloudUnavailableLabel, cloudWhereInlineStyle, selectCloudMode,
+        cloudFieldsInlineInRemoteWorkspace, cloudPayerLabel, cloudReadiness, cloudRepositoryName, cloudTitle, cloudUnavailableLabel, cloudUsesHome, cloudWhereInlineStyle, selectCloudMode,
         selectedBackendEntry?.agentId, translateCloud]);
     const remoteWorkspaceCloudEnvironmentPopover = React.useMemo<Parameters<typeof useNewSessionInputPopovers>[0]['cloudEnvironment']>(() =>
         remoteWorkspacePlacement.popover && cloudSelected && cloudEnvironmentField && !cloudFieldsInlineInRemoteWorkspace ? {
@@ -5644,7 +5649,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         spaceMembership: organizationPlacementState.spaceMembership,
         setSpaceMembership: organizationPlacementState.setSpaceMembership,
         sessionIsolation: { snapshot: isolationSnapshot, proposedOutcome: proposedIsolationOutcome,
-            sharedMachine: requesterDisclosure, worktree,
+            sharedMachine: requesterDisclosure, worktree, hostedByHome: cloudUsesHome,
             agentEnvironment: cloudSelected && cloudOutcomeLabel ? {
                 text: cloudOutcomeLabel, textOnlyReason: cloudUi?.textOnlyKey ? translateCloud(cloudUi.textOnlyKey) : undefined,
             } : undefined,

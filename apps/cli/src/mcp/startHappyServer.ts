@@ -27,7 +27,7 @@ import type {
     ActionExecutorDeps,
     PersistedBackendTargetRefV2,
 } from '@happier-dev/protocol';
-import type { RuntimeActiveTurnPermissionWitness } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { RuntimeActiveTurnPermissionWitness } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import {
     createMcpActionSettingsProvider,
 } from '@/mcp/server/createMcpActionEnablement';

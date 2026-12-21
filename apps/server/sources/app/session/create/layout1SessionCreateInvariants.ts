@@ -78,6 +78,9 @@ export async function ensureLayout1SessionCreateInvariantsInTx(
     if (currentness?.status === "inactive") {
         return { ok: false, rejection: { reason: "account-disabled" } };
     }
+    if (prepared.hostedCloudHomeId !== undefined && currentness?.status === "inconsistent") {
+        return { ok: false, rejection: { reason: "encryption_material_unavailable" } };
+    }
     if (currentness === null || currentness.status !== "ready") {
         return { ok: false, rejection: { reason: "invalid-params" } };
     }
@@ -89,6 +92,15 @@ export async function ensureLayout1SessionCreateInvariantsInTx(
         requestedEncryptionMode: prepared.requestedEncryptionMode,
         accountEncryptionMode,
     });
+
+    if (prepared.hostedCloudHomeId !== undefined) {
+        if (accountEncryptionMode !== "plain" || effectiveEncryptionMode !== "plain") {
+            return { ok: false, rejection: { reason: "encryption_material_unavailable" } };
+        }
+        if (prepared.restrictedSpawnBirth || prepared.requestedStorageState === "machine_only") {
+            return { ok: false, rejection: { reason: "invalid-params" } };
+        }
+    }
 
     if (!validateLayout1SessionStoredContentForMode({
         accountEncryptionMode,

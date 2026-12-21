@@ -1,3 +1,4 @@
+export { projectSessionActionOriginContextV1, resolveSessionMessageSendAdmission } from './executor/callerContext.js';
 export * from './invocationAuthority.js';
 export * from './browserExtensionActions.js';
 export { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CANCEL_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1,
@@ -522,6 +523,8 @@ export {
   type ExplicitSessionSpawnMachineTargetResolution,
   type SessionSpawnMachineTargetCandidate,
 } from './sessionSpawnMachineTarget.js';
+
+export { resolveSessionSpawnCreationIdentity } from './executor/sessionSpawn.js';
 
 export {
   readActionSecretInputPaths,

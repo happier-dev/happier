@@ -184,8 +184,10 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         return { status: 'unavailable', diagnostic: diagnostic(error, unconfirmed) };
       }
     },
-    async readCloudTranscript({ after, signal }) {
-      const run = latestRun;
+    async readCloudTranscript({ after, signal, retainedTurn }) {
+      const run = latestRun ?? (retainedTurn && providerId ? { id: retainedTurn.agentTurnId, turnId: retainedTurn.turnId,
+        path: cursorCloudAgentPath(providerId) + '/runs/' + encodeURIComponent(retainedTurn.agentTurnId),
+        agentId: providerId, complete: false, recovered: false } : undefined);
       if (!run || run.complete) return { status: 'replay', events: [], nextCursor: after };
       if (run.recovered) return { status: 'unavailable', diagnostic: problem('cursor_cloud_observation_gap',
         'Some Cursor Cloud updates are unavailable. Open the Agent in Cursor for its full history.') };
@@ -200,7 +202,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         // An exact GET recovers the final reply without claiming a vendor replay cursor.
         // Leave the record repeatable for the host's durable, message-ID keyed replay.
         return { status: 'replay', events: [stamp({ kind: 'transcript-message-committed', role: 'assistant',
-          messageId: run.id, text: current.result, turnId: run.turnId, agentTurnId: run.id } as const)], nextCursor: after };
+          messageId: run.id, text: current.result } as const)], nextCursor: after };
       } catch (error) {
         return { status: 'unavailable', diagnostic: diagnostic(error, unavailable().diagnostic) };
       }
@@ -272,7 +274,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
         emit({ kind: 'turn-start', startedBy: 'host', ...scope });
         const vendorLink = readVendorLink(createdAgent?.url);
         if (vendorLink) emit({ kind: 'transcript-message-committed', role: 'assistant',
-          messageId: run.id + ':agent-link', text: vendorLink, ...scope });
+          messageId: run.id + ':agent-link', text: vendorLink, turnId });
 
         let text = '';
         let cursor: string | undefined;
@@ -322,10 +324,10 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
           return { status: 'admitted' };
         }
         const result = terminal.text ?? text;
-        if (result) emit({ kind: 'transcript-message-committed', role: 'assistant', text: result, messageId: run.id, ...scope });
+        if (result) emit({ kind: 'transcript-message-committed', role: 'assistant', text: result, messageId: run.id, turnId });
         const pullRequests = readPullRequests(terminal.git);
         if (pullRequests.length) emit({ kind: 'transcript-message-committed', role: 'assistant',
-          messageId: run.id + ':pull-requests', text: ['Agent pull requests', ...pullRequests].join('\n'), ...scope });
+          messageId: run.id + ':pull-requests', text: ['Agent pull requests', ...pullRequests].join('\n'), turnId });
         observation.complete = !historyGap;
         observation.recovered = historyGap;
         if (historyGap) emit({ kind: 'turn-failed', diagnostic: gap, ...scope });

@@ -449,6 +449,39 @@ describe("canonical transcript sequence writer on SQLite", () => {
         expect(result.deliveryAccess.get(owner.id)).toMatchObject({ id: session.id, accountId: owner.id, metadataLayoutVersion: 1 });
     });
 
+    it("refuses a stopped Home publisher's transcript writes before and after a different generation opens", async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const sessionId = randomUUID();
+        const placement = { kind: 'home', homeId: 'srv_home-transcript-fixture', accountId: owner.id, sessionId } as const;
+        const first = { ...placement, publisherGeneration: 7n };
+        const lastActiveAt = new Date();
+        await db.session.create({ data: {
+            id: sessionId, accountId: owner.id, tag: randomUUID(), encryptionMode: "plain",
+            metadata: STORED_SHARED_METADATA, metadataLayoutVersion: 1,
+            ownerMetadata: STORED_PLAIN_OWNER_METADATA_ENVELOPE,
+            active: true, runtimeMachineTarget: placement,
+            publisherGeneration: first.publisherGeneration, lastActiveAt, publisherGenerationLastActiveAt: lastActiveAt,
+        } });
+        const publish = (publisherAuthority: typeof first, text: string) => createSessionMessage({
+            inputAdmission: "transcriptOnly", actorUserId: owner.id, sessionId, localId: text, messageRole: "agent",
+            publisherAuthority,
+            content: { t: "plain", v: { role: "agent", content: { type: "text", text } } },
+        });
+        await expect(publish(first, 'first reply')).resolves.toMatchObject({ ok: true, didWrite: true });
+        await db.session.update({ where: { id: sessionId }, data: { active: false, publisherGenerationLastActiveAt: null } });
+        const refused = { ok: false, error: 'forbidden', code: 'session_publisher_authority_lost' };
+        await expect(publish(first, 'late after Stop')).resolves.toEqual(refused);
+
+        const reopened = { ...first, publisherGeneration: 8n };
+        await db.session.update({ where: { id: sessionId }, data: {
+            active: true, publisherGeneration: reopened.publisherGeneration, publisherGenerationLastActiveAt: lastActiveAt,
+        } });
+        await expect(publish(first, 'late after Open')).resolves.toEqual(refused);
+        await expect(publish(reopened, 'reopened reply')).resolves.toMatchObject({ ok: true, didWrite: true });
+        await expect(db.sessionMessage.findMany({ where: { sessionId }, orderBy: { seq: 'asc' }, select: { localId: true } }))
+            .resolves.toEqual([{ localId: 'first reply' }, { localId: 'reopened reply' }]);
+    });
+
     it("carries the committed row revision in the durable message-update change hint", async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const session = await db.session.create({ data: {

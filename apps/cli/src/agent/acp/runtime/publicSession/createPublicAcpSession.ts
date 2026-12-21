@@ -78,8 +78,8 @@ import {
 import type { AgentMessage } from '@/agent/core/AgentMessage';
 import { DefaultTransport } from '@/agent/transport';
 import { DEFAULT_IDLE_TIMEOUT_MS } from '@/agent/acp/sessionUpdateHandlers';
-import { carryHolderReplayRange, getHolderReplayRecord, setHolderReplayCommit, type HolderReplayCommit } from '@/subprocess/supervision/sessionHolderReplayPosition';
-import { createAgentSessionRuntimeEventStream } from '@/agent/runtime/session/events/agentSessionRuntimeEventStream';
+import { carryHolderReplayRange, getHolderReplayRecord, setHolderReplayCommit, type HolderReplayCommit } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
+import { createAgentSessionRuntimeEventStream } from '@happier-dev/agent-session-host/agentSessionRuntimeEventStream';
 import type { AcpReplayHistorySessionClient, AcpReplaySidechainSessionClient } from '@/agent/acp/sessionClient';
 import { createAcpTransportHandlerFromDefinition } from '@/agent/acp/runtime/definition/transport';
 import { appendAcpPermissionModeArgs } from '@/agent/acp/runtime/definition/launch';
@@ -102,7 +102,7 @@ import { buildAcpToolNameResolverInput, createAcpToolIdentity } from '@/agent/ac
 import { canonicalizeToolNameV2 } from '@/agent/tools/normalization';
 import { importAcpReplayHistoryV1 } from '@/agent/acp/history/importAcpReplayHistory';
 import { createAcpRewindControl } from '@/agent/acp/history/createAcpRewindControl';
-import { resolveAgentSessionRollbackControl } from '@/agent/runtime/registry/engineRegistry/agentSessionRollbackControl';
+import { resolveAgentSessionRollbackControl } from '@happier-dev/agent-session-host/agentSessionRollbackControl';
 import {
   isNamespacedAcpExtensionMethod,
   requestAcpHistoryExtension,

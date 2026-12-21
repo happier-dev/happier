@@ -82,6 +82,9 @@ export function AgentCloudReadiness({ declaration, controllerProps, payerLabel, 
         />;
     }
 
+    if (controllerProps.hostedByHome) return payerLabel ? <View style={styles.section}>
+        <Text variant="meta" style={styles.copy}>{payerLabel}</Text>
+    </View> : null;
     if (!credential || awaitingPreparation || awaitingWake) return null;
     if (controller === 'missing') return <View style={styles.section}>
         <Text variant="meta" style={styles.copy}>{t('newSession.cloudWhere.controllerRequired')}</Text>

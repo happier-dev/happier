@@ -3,7 +3,7 @@ import type { ChildProcess } from 'node:child_process';
 import { logger } from '@/ui/logger';
 
 import { SessionHolderChild, type SessionHolderRole } from './sessionHolder';
-import { getHolderReplayRange, type HolderReplayRange } from './sessionHolderReplayPosition';
+import { getHolderReplayRange, type HolderReplayRange } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
 
 /**
  * The one adopt contract for request/response Agents held by a per-Session holder.

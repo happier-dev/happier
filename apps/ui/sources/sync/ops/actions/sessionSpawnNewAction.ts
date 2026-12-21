@@ -3,9 +3,10 @@ import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creat
 import { SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, readSessionSpawnNewActionResultV1,
+import { SessionSpawnNewResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1,
+    SessionSpawnNewHomeActionSuccessV1Schema, type SessionSpawnNewHomeActionSuccessV1,
     type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { projectSessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { isSessionSpawnNewHomeActionInputV2, projectSessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { supportsMachineSessionSpawnProtocolVersionV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { projectSessionFollowSourceKeyPreparationAfterSetV1, type SessionFollowSourceKeyPreparationResultV1, SessionFollowSourceKeyPreparationResultV1Schema, SESSION_FOLLOW_SOURCE_KEY_PREPARATION_WAITING_ACTION_ERROR_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -215,13 +216,29 @@ export async function captureManualSessionLaunchLifetime(serverId: string, signa
  * transport, trusted caller stamping, approvals, cancellation, and typed
  * method-unavailable results; callers supply only strict V2 authored input.
  */
-export async function executeSessionSpawnNewAction(
+export function executeSessionSpawnNewAction(
+    input: SessionSpawnNewHomeActionInputV2,
+    context: UiActionExecutorContext,
+    executor?: Parameters<typeof createFrontDoorActionExecute>[0],
+): Promise<Readonly<{ ok: true; result: SessionSpawnNewHomeActionSuccessV1 }> | Extract<ActionExecuteResult, Readonly<{ ok: false }>>>;
+export function executeSessionSpawnNewAction(
     input: StrictSessionSpawnNewInput,
     context: UiActionExecutorContext,
     executor?: Parameters<typeof createFrontDoorActionExecute>[0],
     observation?: SessionSpawnNewActionObservation,
-): Promise<SessionSpawnNewActionResult> {
+): Promise<SessionSpawnNewActionResult>;
+export async function executeSessionSpawnNewAction(
+    input: StrictSessionSpawnNewInput | SessionSpawnNewHomeActionInputV2,
+    context: UiActionExecutorContext,
+    executor?: Parameters<typeof createFrontDoorActionExecute>[0],
+    observation?: SessionSpawnNewActionObservation,
+): Promise<SessionSpawnNewActionResult | Readonly<{ ok: true; result: SessionSpawnNewHomeActionSuccessV1 }>> {
     const execute = createFrontDoorActionExecute(executor);
+    if (isSessionSpawnNewHomeActionInputV2(input)) {
+        const result = await execute('session.spawn_new', input, context);
+        if (!result.ok) return result;
+        return { ok: true, result: SessionSpawnNewHomeActionSuccessV1Schema.parse(result.result) };
+    }
     // Observation belongs to this caller, never a retained recipe or another
     // observer. Strict older daemons must never receive an unnegotiated field.
     const { observeSessionCommit: _previousObservation, ...terminalInput } = input;
@@ -234,7 +251,7 @@ export async function executeSessionSpawnNewAction(
     }), context);
     if (!result.ok) return qualifySessionSpawnNewActionResult(result, input.executionTarget);
     requireActionSuccess(result);
-    const spawn = readSessionSpawnNewActionResultV1(SessionSpawnNewActionResultV1Schema.parse(result.result));
+    const spawn = readSessionSpawnNewActionResultV1(SessionSpawnNewMachineActionResultV1Schema.parse(result.result));
     const unavailable = (): SessionSpawnNewActionResult => ({ ok: false,
         errorCode: 'action_operation_result_unavailable', error: 'action_operation_result_unavailable' });
     if (spawn.type === 'pending' && spawn.operation
@@ -418,7 +435,7 @@ export function projectManualSessionSpawnOperationResult(
 ): SessionSpawnNewActionResult {
     if (operation.state === 'succeeded' || operation.state === 'failed' && operation.result !== undefined) {
         return qualifySessionSpawnNewActionResult({ ok: true,
-            result: readSessionSpawnNewActionResultV1(SessionSpawnNewActionResultV1Schema.parse(operation.result)) }, executionTarget);
+            result: readSessionSpawnNewActionResultV1(SessionSpawnNewMachineActionResultV1Schema.parse(operation.result)) }, executionTarget);
     }
     if (operation.state === 'failed') {
         const terminal = readActionOperationTerminalResultV1(operation);

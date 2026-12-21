@@ -1,4 +1,5 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionExecuteFailureSchema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { supportsSessionMessageInputJsonSchema } from '@happier-dev/protocol/actions/actionInputJsonSchemaValidation';
@@ -23,6 +24,8 @@ import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverSco
 import { projectServerScopedSessionSendMessageResult, sendSessionMessageWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
+import { executeAccountHomeCloudAction } from '@/sync/api/externalActionAccountTransport';
+import { randomUUID } from '@/platform/randomUUID';
 import { createUiAccountAction } from './accountActionDeps';
 import { readSessionMessageInputSchema } from './sessionMessageInputSchema';
 
@@ -38,7 +41,7 @@ export function projectSessionMessageTarget({ session, target }: Awaited<ReturnT
   // The person can't know a folder that another person's Machine makes for their Session; a message needs only the Machine.
   const machineId = target?.machineId
     ?? (metadata?.sessionDirectoryV1 && !metadata.path ? resolveSessionMachineId(metadata) : null);
-  return { sessionId: session.id, machineId, archived: session.archivedAt != null,
+  return { sessionId: session.id, machineId, runtimePlacement: session.runtimePlacement, encryptionMode: session.encryptionMode, archived: session.archivedAt != null,
     stopped: session.active === false,
     stoppedByPerson: session.active === false && isSessionHeldByPersonStop(session),
     isRecipient: isSessionAccessRecipient(session.access, session.accessLevel),
@@ -134,6 +137,17 @@ export function createSessionMessageDelivery(params: Readonly<{
         throw error;
       }
       if (target.archived) return buildUnavailableSessionInputTargetFailureV1();
+      if (target.runtimePlacement?.kind === 'home') {
+        if (args.sessionInputSource || composerSubmission?.legacyAttachments) {
+          return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.message.send' };
+        }
+        const execution = await executeAccountHomeCloudAction({
+          account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: { ...args.authoredInput, sessionId },
+          sessionEncryptionMode: target.encryptionMode, requestId: actionContext.actionRequestId ?? randomUUID(),
+          context: { ...actionContext, actionCaller: args.actionCaller ?? actionContext.actionCaller }, signal,
+        });
+        return execution.ok ? execution.result : execution;
+      }
       const { machineId, isRecipient, hostOccurrence } = target;
       const machine = !isRecipient && machineId !== null
         ? resolveServerScopedMachine(storage.getState(), account.serverId, machineId) : null;

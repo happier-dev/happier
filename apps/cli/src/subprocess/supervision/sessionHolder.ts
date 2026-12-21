@@ -28,7 +28,7 @@ import { readManagedWorkspaceFailureCode } from '@/workspaces/source/managedWork
 import { resolveHolderWorkspaceCommand } from '@/workspaces/source/holderWorkspaceCommand';
 import { PROCESS_OWNER_ENV_KEY, parseProcessOwnerTag } from '@/processes/ownerTag';
 import { createWindowsJobCustodyName, parseProcessCustodyHandshakeLine, resolveProcessCustodySupportExecutable, terminateProcessCustodyByJob } from './processCustody';
-import { setHolderReplayRange, type HolderReplayRange } from './sessionHolderReplayPosition';
+import { setHolderReplayRange, type HolderReplayRange } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
 
 /**
  * Client side of the per-Session holder (`happier-session-holder`, built and

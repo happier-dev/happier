@@ -422,8 +422,11 @@ export async function createProtectedFirstInputHomeHarness() {
                     return { status: response.statusCode, data: response.json() };
                 }
                 if (pathname === `/v1/sessions/${sessionId}/turns/mutations`) {
-                    const response = await injectJson(pendingApp, { method: 'POST', url: pathname, headers: authHeaders, payload });
-                    if (response.statusCode !== 200) throw new Error(`Turn publication HTTP ${response.statusCode}: ${response.body}`);
+                    const response = await injectJson(pendingApp, { method: 'POST', url: pathname,
+                        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authHeaders }, payload });
+                    if (response.statusCode !== 200) throw Object.assign(new Error(`Turn HTTP ${pathname} failed: ${response.statusCode}`), {
+                        isAxiosError: true, response: { status: response.statusCode, data: response.json() },
+                    });
                     return { status: response.statusCode, data: response.json() };
                 }
                 if (!priorPost) throw new Error(`Unexpected Pending POST ${pathname}`);
@@ -445,6 +448,11 @@ export async function createProtectedFirstInputHomeHarness() {
                         ownerMetadata: row.ownerMetadata === null ? null : SessionOwnerMetadataEnvelopeV1Schema.parse(JSON.parse(row.ownerMetadata)),
                         agentState: row.agentState, agentStateVersion: row.agentStateVersion, share: null, seq: row.seq,
                         pendingCount: row.pendingCount, pendingBlockedCount: row.pendingBlockedCount, pendingVersion: row.pendingVersion }) } };
+                }
+                if (pathname === `/v1/sessions/${sessionId}/turns`) {
+                    const response = await pendingApp.inject({ method: 'GET', url: pathname,
+                        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authHeaders } });
+                    return { status: response.statusCode, data: response.json() };
                 }
                 if (pathname.startsWith('/v1/account/encryption') || pathname === `/v1/sessions/${sessionId}/messages` || pathname.startsWith(`/v2/sessions/${sessionId}/messages/`)) {
                     const response = await pendingApp.inject({ method: 'GET', url: pathname,

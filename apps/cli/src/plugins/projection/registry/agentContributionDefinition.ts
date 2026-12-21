@@ -1,3 +1,4 @@
+import type { AgentSessionCapabilities } from '@happier-dev/agent-session-host/nativeSessionCapabilities';
 import type { PluginAgentContributionV2 } from '@happier-dev/protocol';
 
 export type PrimaryAgentContributionDefinition = Extract<
@@ -5,19 +6,12 @@ export type PrimaryAgentContributionDefinition = Extract<
     Readonly<{ primary: 'sessions' | 'executionRuns' }>
 >;
 
-type SessionPrimaryAgentContributionDefinition = Extract<
-    PrimaryAgentContributionDefinition,
-    Readonly<{ primary: 'sessions' }>
->;
-
 type ExecutionPrimaryAgentContributionDefinition = Extract<
     PrimaryAgentContributionDefinition,
     Readonly<{ primary: 'executionRuns' }>
 >;
 
-export type AgentSessionCapabilities = NonNullable<
-    SessionPrimaryAgentContributionDefinition['capabilities']['sessions']
->;
+export type { AgentSessionCapabilities } from '@happier-dev/agent-session-host/nativeSessionCapabilities';
 
 export type AgentExecutionRunCapabilities = NonNullable<
     ExecutionPrimaryAgentContributionDefinition['capabilities']['executionRuns']

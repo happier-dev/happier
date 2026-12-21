@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import type { NativePendingPresentOwner } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { MachineInstallationBindingV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { z } from 'zod/mini'
@@ -566,9 +567,7 @@ export const UserMessageSchema = lazyZodSchema(() => z.looseObject({
   meta: z.optional(MessageMetaSchema)
 }))
 
-// Host-only proof from the native Pending materialize reply. Message content cannot supply it.
-export const nativePendingVerifiedPresentOwner = Symbol('nativePendingVerifiedPresentOwner');
-export type NativePendingPresentOwner = Readonly<{ [nativePendingVerifiedPresentOwner]?: true }>;
+export { nativePendingVerifiedPresentOwner, type NativePendingPresentOwner } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 export type UserMessage = z.infer<typeof UserMessageSchema> & NativePendingPresentOwner;
 
 export const AgentMessageSchema = lazyZodSchema(() => z.looseObject({

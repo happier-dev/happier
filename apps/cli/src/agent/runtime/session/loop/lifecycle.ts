@@ -3,7 +3,7 @@ import { applySessionLifecycleExit, writeSessionOwnerRuntimeFacts, type PublishS
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isForegroundTurnRuntimeTranscriptEvent, isSessionScopedRuntimeTranscriptEvent } from '../events/runtimeTranscriptScope';
+import { isForegroundTurnRuntimeTranscriptEvent, isSessionScopedRuntimeTranscriptEvent } from '@happier-dev/agent-session-host/runtimeTranscriptScope';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -23,7 +23,7 @@ import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/
 import type { RuntimeSessionTurnMutationV1 } from '@/api/session/client/transport/mutations/createRuntimeSessionClientDurableMutationOutbox';
 import { createRegisteredSessionStateFieldMutation } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
-import type { RegisterProviderAcceptedEffect } from '@/agent/runtime/session/input/providerInputOutcome';
+import type { RegisterProviderAcceptedEffect } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { createKeyedStreamedTranscriptBridge } from '@/api/session/createKeyedStreamedTranscriptBridge';
 import { acceptHeldSessionTerminalTurn, hasExitingHeldSessionTranscript } from '@/subprocess/supervision/sessionHolder';
 import { HOLDER_REPLAY_METADATA_KEY, type CommittedHolderReplayRow } from '@/api/session/streamedTranscriptWriter/holderReplayCoverage';
@@ -125,7 +125,7 @@ import type {
   RuntimeTurnCancelReason,
   RuntimeTurnDisposeReason,
   RuntimeTurnOperations,
-} from '@/agent/runtime/turns/runtimeTurnOperations';
+} from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { RemoteOnlyTerminalDisplayProps } from './display/types';
 import { resolveStartingMode } from './resolveStartingMode';
 import { runTerminalRemoteSessionModeLoop, type TerminalRemoteSessionMode } from './runTerminalRemoteSessionModeLoop';

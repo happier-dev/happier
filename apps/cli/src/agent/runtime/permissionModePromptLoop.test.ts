@@ -18,7 +18,7 @@ import { formatProviderPromptErrorMessage } from './formatProviderPromptErrorMes
 import {
   createRuntimeTurnFailureAlreadySurfacedError,
   type RuntimeTurnOperations,
-} from '@/agent/runtime/turns/runtimeTurnOperations';
+} from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { StructuredInputComposerReferenceResolver } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { createDeferred } from '@/testkit/async/deferred';
 import { applyAcpConfigOptionIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';

@@ -8,7 +8,7 @@ import type {
     AgentLaunchEnvironment,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
-import { readAgentSessionProviderIdentityConflict } from '@/agent/runtime/session/turn/agentSessionTurnInvariant';
+import { readAgentSessionProviderIdentityConflict } from '@happier-dev/agent-session-host/agentSessionTurnInvariant';
 import type { ExecutionRunHostRuntimeEvent } from '../executionRunHostRuntime';
 import { logger } from '@/ui/logger';
 

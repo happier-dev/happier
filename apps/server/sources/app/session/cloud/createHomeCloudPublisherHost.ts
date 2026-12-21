@@ -1,0 +1,132 @@
+import { PluginError } from '@happier-dev/plugin-sdk';
+import type { SessionStopResult } from '@happier-dev/protocol/sessions/control/contract';
+import type { SessionExplicitStopV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { isFeatureId } from '@happier-dev/protocol/features/catalog';
+import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+
+import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
+import type { HomeSessionRuntimePlacement } from '@/app/session/messages/sessionInputAdmission';
+import { hasExactCurrentPublisherAuthorityInTx } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
+import { subscribeToCommittedPendingChanges } from '@/app/session/pending/publishPendingMutation';
+import { inReadSnapshot } from '@/storage/inTx';
+
+import { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
+import type { HomeCloudRequester } from './homeCloudRequester';
+import { registerAdmittedHomeCloudPublisher, type OpenHomeCloudPublisher } from './registerAdmittedHomeCloudPublisher';
+
+type RegistrationOptions = Parameters<typeof registerAdmittedHomeCloudPublisher>[0];
+type Publisher = Awaited<ReturnType<typeof registerAdmittedHomeCloudPublisher>>;
+
+/** Hold the native operations for the publishers this process successfully registers. */
+export function createHomeCloudPublisherHost(params: Pick<RegistrationOptions,
+    'presence' | 'operations' | 'logSink' | 'classifyTurnFailure' | 'reportCleanupFailure'>) {
+    const lifetime = new AbortController();
+    const active = new Map<string, Publisher>();
+    const opening = new Set<Promise<void>>();
+    const unsubscribePending = subscribeToCommittedPendingChanges(sessionId => {
+        active.get(sessionId)?.wakePending();
+    });
+
+    async function release(publisher: Publisher, mutationId: string,
+        reason: Parameters<Publisher['close']>[0] = 'runtime_recovery') {
+        try {
+            return await publisher.close(reason, mutationId);
+        } finally {
+            const { sessionId } = publisher.authority;
+            if (active.get(sessionId) === publisher) active.delete(sessionId);
+        }
+    }
+
+    async function open(input: Parameters<OpenHomeCloudPublisher>[0]) {
+        const { sessionId, accountId: ownerAccountId } = input.placement;
+        let adopted = false;
+        try {
+            const [metadata, env] = await Promise.all([
+                input.metadata ?? readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId }),
+                readHomeEffectiveEnv(),
+            ]);
+            adopted = true;
+            const registration = registerAdmittedHomeCloudPublisher({
+                ...params,
+                ...input,
+                metadata,
+                features: { isEnabled: featureId => isFeatureId(featureId) && isServerFeatureEnabledForRequest(featureId, env) },
+                signal: lifetime.signal,
+                onRuntimeEnded() {
+                    void registration.then(async publisher => {
+                        await publisher.opened.publication.drain().catch(params.reportCleanupFailure);
+                        await release(publisher, input.requester.requestId);
+                    }, () => undefined).catch(params.reportCleanupFailure);
+                },
+            });
+            active.set(sessionId, await registration);
+        } finally {
+            if (!adopted) await input.prepared.agent.dispose().catch(params.reportCleanupFailure);
+        }
+    }
+
+    const openPublisher: OpenHomeCloudPublisher = input => {
+        const pending = open(input);
+        opening.add(pending);
+        return pending.finally(() => opening.delete(pending));
+    };
+
+    async function readActive(placement: HomeSessionRuntimePlacement, signal?: AbortSignal): Promise<Publisher | undefined> {
+        const publisher = active.get(placement.sessionId);
+        if (!publisher || publisher.signal.aborted || signal?.aborted || publisher.authority.homeId !== placement.homeId
+            || publisher.authority.accountId !== placement.accountId) return undefined;
+        const current = await inReadSnapshot(tx => hasExactCurrentPublisherAuthorityInTx(
+            tx, publisher.authority, placement.accountId, placement.sessionId, undefined, { admittedWork: true },
+        ), { signal, transactionClass: 'home-cloud-active-publisher' });
+        return current && !publisher.signal.aborted ? publisher : undefined;
+    }
+
+    return {
+        openPublisher,
+        async stopPublisher(input: Readonly<{
+            placement: HomeSessionRuntimePlacement;
+            requester: HomeCloudRequester;
+            stop?: SessionExplicitStopV1;
+            signal: AbortSignal;
+        }>): Promise<SessionStopResult> {
+            const { placement, requester, signal, stop } = input;
+            const { sessionId } = placement;
+            signal.throwIfAborted();
+            const publisher = await readActive(placement, signal);
+            if (!publisher) {
+                const metadata = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: placement.accountId });
+                if (metadata.active) throw new PluginError({ code: 'target_unavailable', effectAttempted: false });
+                return { sessionId, stopped: false, stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } };
+            }
+            // Stop's accepted requester owns the effect. A cancellation request does
+            // not settle the Turn. Only the vendor event can publish that terminal state.
+            if (stop) await publisher.opened.recordStopHold(stop);
+            await publisher.opened.runAdmittedEffect(requester, signal, () => publisher.opened.runtime.cancelTurn('user'));
+            await publisher.opened.publication.drain().catch(params.reportCleanupFailure);
+            const closed = await release(publisher, requester.requestId, 'session_closed');
+            if (closed.status === 'closed' || closed.status === 'closed_replay') return { sessionId, stopped: true };
+            if (closed.status === 'already_inactive') {
+                return { sessionId, stopped: false, stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } };
+            }
+            return { sessionId, stopped: false, stopOutcome: {
+                status: 'stopped_projection_unconfirmed', reason: 'relay_inactive_not_observed',
+            } };
+        },
+        async observeAdmittedTranscript(input: Readonly<{
+            placement: HomeSessionRuntimePlacement;
+            requester: HomeCloudRequester;
+            signal?: AbortSignal;
+        }>): Promise<SessionCloudTranscriptObservationResultV1> {
+            const publisher = await readActive(input.placement, input.signal);
+            if (!publisher) return { status: 'unavailable', code: 'target_unavailable' };
+            return await publisher.opened.observeAdmittedTranscript(input.requester, input.signal ?? publisher.signal);
+        },
+        async close() {
+            unsubscribePending();
+            lifetime.abort();
+            await Promise.allSettled(opening);
+            await Promise.all([...active.values()].map(publisher =>
+                release(publisher, publisher.authority.publisherGeneration.toString()).catch(params.reportCleanupFailure)));
+        },
+    };
+}

@@ -364,7 +364,14 @@ export async function insertLayout1SessionRowInTx(
             ...(prepared.primaryTeamId !== undefined ? { primaryTeamId: prepared.primaryTeamId } : {}),
         }),
     }).then(decodeSessionStoredContent);
-    if (prepared.restrictedSpawnBirth) {
+    if (prepared.hostedCloudHomeId !== undefined) {
+        const runtimeMachineTarget = {
+            kind: 'home', homeId: prepared.hostedCloudHomeId, accountId: session.accountId, sessionId: session.id,
+        } as const;
+        const placed = await writeSessionRuntimeMachineTargetInTx(tx, { id: session.id }, runtimeMachineTarget);
+        if (!placed) throw new Error('Could not commit the Home Session birth placement');
+        session.runtimeMachineTarget = runtimeMachineTarget;
+    } else if (prepared.restrictedSpawnBirth) {
         // The native birth ingress admitted this exact installation under the signed spawn.
         if (!authorization || 'binding' in authorization) throw new ApiTokenOperationError('invalid_token');
         const runtimeMachineTarget = {

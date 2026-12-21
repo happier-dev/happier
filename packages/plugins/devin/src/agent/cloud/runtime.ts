@@ -85,17 +85,26 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
             const turn = createCloudTurnRuntime(request, context.signal);
             const account = request.connectedAccounts?.find(selection => selection.purpose === DEVIN_REST_PURPOSE)?.account;
             if (!account) throw new PluginError({ code: 'credential_unavailable', message: 'Connect a Devin Cloud service-user key for this Session.' });
-            const material = await context.services.connectedAccounts.materialize(DEVIN_REST_PURPOSE, {
-                kind: 'httpHeaders', origin: DEVIN_REST_ORIGIN, headerNames: ['authorization'],
-            }, { expectedAccount: account, signal: context.signal });
-            if (material.kind !== 'httpHeaders' || !material.headers.authorization) {
-                throw new PluginError({ code: 'credential_unavailable', message: 'The admitted Devin Cloud credential is unavailable.' });
+            const organizationId = environment.organizationId;
+            async function acquireHeaders(signal: AbortSignal) {
+                const material = await context.services.connectedAccounts.materialize(DEVIN_REST_PURPOSE, {
+                    kind: 'httpHeaders', origin: DEVIN_REST_ORIGIN, headerNames: ['authorization'],
+                }, { expectedAccount: account, signal });
+                if (material.kind !== 'httpHeaders' || !material.headers.authorization) {
+                    throw new PluginError({ code: 'credential_unavailable', message: 'The admitted Devin Cloud credential is unavailable.', effectAttempted: false });
+                }
+                if (material.facts?.organizationId !== organizationId) {
+                    throw new PluginError({ code: 'devin_cloud_organization_mismatch', message: 'The selected Devin Cloud key belongs to a different organization.', effectAttempted: false });
+                }
+                return material.headers;
             }
-            if (material.facts?.organizationId !== environment.organizationId) {
-                throw new PluginError({ code: 'devin_cloud_organization_mismatch', message: 'The selected Devin Cloud key belongs to a different organization.' });
-            }
+            await acquireHeaders(context.signal);
 
-            const client = createDevinRestSessionClient({ orgId: environment.organizationId, http: context.services.http, headers: material.headers });
+            // The Open check leaves no credential in the long-lived Session.
+            async function clientForEffect(signal: AbortSignal) {
+                const headers = await acquireHeaders(signal);
+                return createDevinRestSessionClient({ orgId: organizationId, http: context.services.http, headers });
+            }
             const { emit } = turn;
             let providerSessionId = request.kind === 'resume' ? request.providerSessionId : null;
             let activeTurn: ActiveTurn | null = null;
@@ -110,6 +119,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         issue('provider_request_rejected', 'Devin Cloud requires a text message in the admitted Session.'));
                     if (refusal) return reject(refusal);
                     try {
+                        const client = await clientForEffect(signal);
                         const submittedAt = Math.floor(Date.now() / 1000);
                         const session = providerSessionId
                             ? await client.send(providerSessionId, input.input.text, signal)
@@ -128,7 +138,8 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         };
                         if (activeTurn) emit({ kind: 'turn-start', startedBy: 'host', turnId: activeTurn.id });
                     } catch (error) {
-                        if (isPluginError(error) && (error.code === 'credential_unavailable' || error.code === 'permission_denied')) {
+                        if (isPluginError(error) && (error.data.effectAttempted === false
+                            || error.code === 'credential_unavailable' || error.code === 'permission_denied')) {
                             return reject(providerFailure(error));
                         }
                         publishAgentSessionInputCustody(input, {
@@ -143,6 +154,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                     const observedTurn = activeTurn;
                     const signal = turn.signalFor(demand);
                     try {
+                        const client = await clientForEffect(signal);
                         const [session, page] = await Promise.all([
                             client.read(sessionId, signal),
                             client.readMessages(sessionId, after ?? undefined, signal),

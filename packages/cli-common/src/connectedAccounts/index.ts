@@ -26,3 +26,4 @@ export * from './credentialReplacement.js';
 export * from './producerResultSnapshot.js';
 export * from './establishedRuntimeDispatcher.js';
 export * from './hostAccessScopes.js';
+export * from './sessionPurposeBindingProjection.js';

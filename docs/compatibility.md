@@ -3825,6 +3825,14 @@ Matching Home, Protocol, UI and CLI development readers reload together under
 the 0.3 direct cut. The inspected 0.2 frontier `f3ec856b1a` predates the qualified
 credential path. There is no database migration or provenance backfill.
 
+Withdrawing the last hosted purpose retains the same qualified Connected Account
+Saved Secret with an empty consent list. Every hosted use still requires a
+matching consent. Use matching 0.3 Home, Protocol, App and CLI readers for this
+cut because older 0.3 development readers require at least one entry.
+The Home Cloud credential chooser also reports an ambiguous legacy selection
+to the matching App. It retains the matching pins so their Cloud purposes can
+be withdrawn in place.
+
 ## Explicit Saved Secret repair (unreleased 0.3)
 
 `secrets.shared.repair` adds a client-placed Action with closed resource-id and

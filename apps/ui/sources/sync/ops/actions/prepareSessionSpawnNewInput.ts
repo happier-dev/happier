@@ -8,7 +8,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { isManagedPresetAcquireInputV1, type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedControllerAccessV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2, captureSessionSpawnMultiProviderPoolV1, projectSessionSpawnNewActionInputV2,
+import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2, captureSessionSpawnMultiProviderPoolV1, projectSessionSpawnNewActionInputV2,
     type SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { prepareSessionSpawnStartV1, readSessionStartSetupConnectedAccountsV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
 import type { SessionSetupConnectedAccountsV1, SessionStartConnectedServiceFactsV1, SessionStartConnectedServiceOverridesV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
@@ -16,7 +16,7 @@ import { readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organi
 import { projectAccountManagedSessionDefaults } from '@/sync/ops/teams/managedSessionDefaults';
 import type { Settings } from '@/sync/domains/settings/settings';
 
-type AuthoringInput = ReturnType<typeof SessionSpawnNewActionInputV2Schema.parse>;
+type AuthoringInput = ReturnType<typeof SessionSpawnNewMachineActionInputV2Schema.parse>;
 type PreparationPorts = Readonly<{
     createLoader(context: ActionExecutorContext): ManagedSessionDefaultsContextLoaderV1;
     readSettings(): Promise<Settings>;
@@ -39,7 +39,7 @@ function unavailable(reason: string): never {
 /** Settle authoring omissions before the existing native Machine/Agent admission. */
 export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): NonNullable<ActionExecutorDeps['prepareSessionSpawnNewInput']> {
     return async (rawInput, context, documents) => {
-        const input = SessionSpawnNewActionInputV2Schema.parse(rawInput);
+        const input = SessionSpawnNewMachineActionInputV2Schema.parse(rawInput);
         const captured = context.sessionCreationDefaults;
         const retained = readSessionSpawnConfigurationSource(input) === 'retained';
         const settings = captured || retained ? null : await ports.readSettings();

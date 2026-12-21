@@ -25,7 +25,7 @@ import { readSessionExplicitStopRefusal, type SessionExplicitStopRefusal, type S
 import { createRpcCallError, isRpcSessionMachineControlUnavailableError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { readMachineControlTargetForSession, shouldFallbackFromMachineRpc } from './sessionMachineTarget';
 import { log } from '@/log';
-import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 
 type SessionKillRequest = Record<string, never>;
@@ -50,6 +50,7 @@ export type DaemonMachineSessionStopAttempt =
     | Readonly<SessionStopFailureDiagnostics & { type: 'failed'; message: string; errorCode?: string }>;
 
 export type SessionStopStrategyOutcome =
+    | Readonly<{ homeAction: ActionExecuteResult }>
     | Readonly<{ success: true; effect: 'process_stopped'; method: 'daemon_machine_rpc' | 'session_rpc';
         stopOutcome?: Extract<SessionStopOutcome, { status: 'already_stopped' }> }>
     | Readonly<{ success: false; reason: 'refused'; refusal: SessionExplicitStopRefusal }>
@@ -383,6 +384,7 @@ export async function stopSessionUsingCanonicalStrategy(params: Readonly<{
     serverId?: string | null;
     stopIntent: SessionStopIntent;
     recordStopHold?: () => Promise<void>;
+    stopAtHome?: (session: NonNullable<Awaited<ReturnType<typeof readSessionSnapshotForAuthority>>['session']>) => Promise<ActionExecuteResult>;
     /** The original admitted Account; legacy Home-only callers do not recapture it. */
     scope?: ServerAccountScope;
     isCurrent?: () => boolean;
@@ -430,12 +432,16 @@ export async function stopSessionUsingCanonicalStrategy(params: Readonly<{
     let machineTarget = readMachineControlTargetForSession(target);
     try {
         assertCurrent();
-        let freshSession: Awaited<ReturnType<typeof readFreshSession>> | undefined;
+        const freshSession = serverId && params.scope && !machineTarget ? await readFreshSession() : undefined;
+        if (freshSession?.runtimePlacement?.kind === 'home') {
+            if (!params.stopAtHome) throw createRpcCallError({ error: 'admission_unavailable', errorCode: 'admission_unavailable' });
+            return { homeAction: await params.stopAtHome(freshSession) };
+        }
         if (params.stopIntent === 'explicit_stop') {
             let ownerMetadata = readSessionTargetOwnerMetadataFromState(storage.getState(), target);
             if (!ownerMetadata && serverId && params.scope) {
-                freshSession = await readFreshSession();
-                if (freshSession) ownerMetadata = readSessionOwnerMetadataView(freshSession);
+                const session = freshSession === undefined ? await readFreshSession() : freshSession;
+                if (session) ownerMetadata = readSessionOwnerMetadataView(session);
             }
             const refusal = readSessionExplicitStopRefusal(ownerMetadata);
             if (refusal) return { success: false, reason: 'refused', refusal };
@@ -444,10 +450,9 @@ export async function stopSessionUsingCanonicalStrategy(params: Readonly<{
         if (!machineTarget && serverId && params.scope) {
             // A route Home need not have published its private Session into the focused store.
             // Read through the existing exact-Account authority and keep this projection local.
-            const session = freshSession === undefined ? await readFreshSession() : freshSession;
-            if (session) {
+            if (freshSession) {
                 machineTarget = resolveMachineControlTargetForSessionFromState({
-                    ...storage.getState(), sessions: { [params.sessionId]: session }, sessionListRowsByServerId: {},
+                    ...storage.getState(), sessions: { [params.sessionId]: freshSession }, sessionListRowsByServerId: {},
                 }, { ...params.scope, sessionId: params.sessionId });
             }
         }

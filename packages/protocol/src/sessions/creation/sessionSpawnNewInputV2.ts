@@ -25,7 +25,7 @@ import { SessionSpawnSourceContextV1Schema } from './sessionSpawnSourceContextV1
 import { SessionInitialAccessDraftV1Schema } from '../access/sessionInitialAccessDraftV1.js';
 import { SessionRecordAssociationKeyV1Schema } from '../listing/recordHistory.js';
 import { SessionManagerV1Schema } from '../follow/sessionManagerV1.js';
-import { refineSessionDirectoryIntentCheckoutV1 } from './sessionDirectoryIntentV1.js';
+import { refineSessionDirectoryIntentCheckoutV1, ManagedSessionDirectoryIntentV1Schema } from './sessionDirectoryIntentV1.js';
 import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { SessionIdentityAdditionsV1Schema } from '../identity/sessionBotV1.js';
 import { readFirstMessageTitle } from '../metadata/sessionTitle.js';
@@ -224,7 +224,13 @@ export function refineCloudSessionSpawn(
   const selection = readAgentSessionCloudLaunchV1(input.configuration);
   if (!selection) return;
   refineCloudSessionPlacement(input, context, selection);
-  const first = input.initialInput;
+  refineCloudSessionFirstInput(input.initialInput, context);
+}
+
+function refineCloudSessionFirstInput(
+  first: SessionSpawnNewInitialInputV1 | undefined,
+  context: z.core.$RefinementCtx,
+): void {
   if (!first?.text?.trim() || first.attachments || first.structuredInput || first.reviewComments) {
     context.addIssue({ code: 'custom', path: ['initialInput'], message: 'Cloud Sessions require a first text message in the same Action' });
   }
@@ -266,11 +272,48 @@ export const SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => z.stri
   connectedServicesAuthIntent: z.optional(ConnectedServicesLaunchAuthIntentV1Schema),
   organizationPlacement: z.optional(SessionSectionPlacementV1Schema),
 }));
-export const SessionSpawnNewActionInputV2Schema: typeof SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => SessionSpawnNewActionInputV2BaseSchema.check(
+export const SessionSpawnNewMachineActionInputV2Schema: typeof SessionSpawnNewActionInputV2BaseSchema = lazyZodSchema(() => SessionSpawnNewActionInputV2BaseSchema.check(
   z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn),
   z.superRefine((input, context) => refineCloudSessionSpawn(applyFirstMessageTitle(input), context)),
 ));
-export type SessionSpawnNewActionAuthoringInputV2 = z.infer<typeof SessionSpawnNewActionInputV2Schema>;
+export type SessionSpawnNewActionAuthoringInputV2 = z.infer<typeof SessionSpawnNewMachineActionInputV2Schema>;
+
+/** The receiving Home supplies its own identity when it admits Cloud execution. */
+export const SessionSpawnNewHomePlacementV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('home') }));
+export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
+  const {
+    agentTarget, configuration, creationKey, connectedServices, title, initialInput,
+    permissionMode, allowedTools, unlistedTools,
+  } = SessionSpawnNewInputV2BaseSchema.shape;
+  return z.strictObject({
+    agentTarget,
+    configuration,
+    creationKey,
+    connectedServices,
+    title,
+    initialInput,
+    permissionMode,
+    allowedTools,
+    unlistedTools,
+    directory: ManagedSessionDirectoryIntentV1Schema,
+    sessionPlacement: SessionSpawnNewHomePlacementV1Schema,
+  }).check(z.superRefine((input, context) => {
+    if (!readAgentSessionCloudLaunchV1(input.configuration)) {
+      context.addIssue({ code: 'custom', path: ['configuration'], message: 'Home execution requires a Cloud Agent selection' });
+    }
+    refineCloudSessionFirstInput(applyFirstMessageTitle(input).initialInput, context);
+  }));
+});
+export type SessionSpawnNewHomeActionInputV2 = z.infer<typeof SessionSpawnNewHomeActionInputV2Schema>;
+
+export const SessionSpawnNewActionInputV2Schema = lazyZodSchema(() =>
+  z.union([SessionSpawnNewHomeActionInputV2Schema, SessionSpawnNewMachineActionInputV2Schema]));
+
+export function isSessionSpawnNewHomeActionInputV2(
+  input: Readonly<{ sessionPlacement?: { kind: string } }>,
+): input is SessionSpawnNewHomeActionInputV2 {
+  return input.sessionPlacement?.kind === 'home';
+}
 
 /** Whether this authoring can use a pool before the destination Account's preference is opened. */
 export function couldUseMultiProviderPoolOnSessionSpawnV2(input: SessionSpawnNewActionAuthoringInputV2): boolean {
@@ -302,7 +345,7 @@ export type SessionSpawnNewActionInputV2 = Omit<SessionSpawnNewInputV2, 'organiz
 };
 
 /** Voice preserves authoring omissions for the canonical creation preparation owner. */
-export const SessionSpawnNewActionVoiceInputV2Schema: typeof SessionSpawnNewActionInputV2Schema = SessionSpawnNewActionInputV2Schema;
+export const SessionSpawnNewActionVoiceInputV2Schema: typeof SessionSpawnNewMachineActionInputV2Schema = SessionSpawnNewMachineActionInputV2Schema;
 
 type FirstMessageTitleInput = Pick<SessionSpawnNewActionAuthoringInputV2, 'title' | 'initialInput'>;
 
@@ -340,7 +383,11 @@ function projectSessionSpawnNewActionSelectionV2(input: SessionSpawnNewActionAut
   } } : {}) };
 }
 
-export function admitSessionSpawnNewActionInputV2(input: SessionSpawnNewActionAuthoringInputV2): SessionSpawnNewInputV2 {
+export function admitSessionSpawnNewActionInputV2(input: SessionSpawnNewActionAuthoringInputV2): SessionSpawnNewInputV2;
+export function admitSessionSpawnNewActionInputV2(input: SessionSpawnNewHomeActionInputV2): SessionSpawnNewHomeActionInputV2;
+export function admitSessionSpawnNewActionInputV2(input: SessionSpawnNewActionAuthoringInputV2 | SessionSpawnNewHomeActionInputV2): SessionSpawnNewInputV2 | SessionSpawnNewHomeActionInputV2;
+export function admitSessionSpawnNewActionInputV2(input: SessionSpawnNewActionAuthoringInputV2 | SessionSpawnNewHomeActionInputV2): SessionSpawnNewInputV2 | SessionSpawnNewHomeActionInputV2 {
+  if (isSessionSpawnNewHomeActionInputV2(input)) return applyFirstMessageTitle(input);
   return SessionSpawnNewInputV2Schema.parse(projectSessionSpawnNewActionSelectionV2(input));
 }
 
@@ -353,7 +400,7 @@ export function projectSessionSpawnNewActionAuthoringInputV2(input: Omit<Session
   executionTarget?: SessionSpawnNewInputV2['executionTarget'];
 }): SessionSpawnNewActionAuthoringInputV2 {
   const { organizationPlacement, ...selection } = input;
-  return SessionSpawnNewActionInputV2Schema.parse({ ...selection, ...(organizationPlacement ? { organizationPlacement: {
+  return SessionSpawnNewMachineActionInputV2Schema.parse({ ...selection, ...(organizationPlacement ? { organizationPlacement: {
     sectionId: organizationPlacement.folderId, tagIds: organizationPlacement.tagIds,
   } } : {}) });
 }

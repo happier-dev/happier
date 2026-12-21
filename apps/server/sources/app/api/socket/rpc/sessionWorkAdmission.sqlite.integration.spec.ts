@@ -32,6 +32,42 @@ describe('Session work admission after Machine grant withdrawal', () => {
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
+    it('requires edit access for demand observation on a stopped Home-hosted Session', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const sessionId = randomUUID();
+        await db.session.create({ data: {
+            id: sessionId, accountId: owner.id, tag: randomUUID(), active: false, encryptionMode: 'plain', metadata: '{}',
+            runtimeMachineTarget: { kind: 'home', homeId: 'srv_session-work-admission', accountId: owner.id, sessionId },
+        } });
+        await db.sessionGrant.createMany({ data: [
+            { principalKind: 'account', sessionId, createdByAccountId: owner.id, accountId: editor.id, accessLevel: 'edit' },
+            { principalKind: 'account', sessionId, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: 'view' },
+        ] });
+        const io = new Server();
+        const presence = createSessionPublisherPresence();
+        const refresh = async (accountId: string) => {
+            const token = await createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' });
+            const caller = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+                clientType: 'user-scoped', accountStoredContentCompatibility,
+            } }), { handshake: { auth: { token } } });
+            registerSocketRpcHandlers({ userId: accountId, socket: caller as unknown as Socket, io, sessionPublisherPresence: presence });
+            const callback = vi.fn();
+            await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, {
+                method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1}`, params: {},
+            }, callback);
+            expect(callback).toHaveBeenCalledOnce();
+            return callback.mock.calls[0]![0];
+        };
+        try {
+            expect(await refresh(viewer.id)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
+            expect(await refresh(editor.id)).toMatchObject({
+                ok: true, result: { status: 'unavailable', code: 'target_unavailable' },
+            });
+        } finally { io.sockets.sockets.clear(); }
+    });
+
     // Attachments require Use; headerless filesystem transfers require Manage.
     // Both enter the real protected receiver guard after Session admission.
     it.each(['attachment', 'raw'] as const)('refuses new work on the retained publisher while preserving Stop, cancel and reads (%s)', async transferCarrier => {

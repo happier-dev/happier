@@ -4,7 +4,7 @@ import type {
   HostExternalTranscriptFollowEvent,
   HostExternalTranscriptFollowResult,
 } from '@/session/external/privateContract';
-import type { CommittedTranscriptLocalIdBaseline } from '@/api/session/client/transcript/committedTranscriptLocalIdBaseline';
+import type { CommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import {
     invokeBoundedExternalSessionsOperation,
 } from '@/session/external/agentExternalSessionsInvocation';

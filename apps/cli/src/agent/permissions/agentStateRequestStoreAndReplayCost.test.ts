@@ -10,7 +10,7 @@ import {
     mergeLocallyConsumedUserMessageSeqsV1,
     readLocallyConsumedUserMessageSeqsV1,
 } from '@/api/session/deliveredUserMessageSeq';
-import type { HolderReplayRange } from '@/subprocess/supervision/sessionHolderReplayPosition';
+import type { HolderReplayRange } from '@happier-dev/agent-session-host/sessionHolderReplayPosition';
 
 afterEach(() => {
     vi.restoreAllMocks();

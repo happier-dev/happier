@@ -1,0 +1,49 @@
+import { randomUUID } from 'node:crypto';
+
+import {
+    projectSessionActionOriginContextV1,
+    type ActionExecutorContext,
+} from '@happier-dev/protocol/actions';
+import type { ExternalActionServerPrincipalV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { FastifyRequest } from 'fastify';
+import type { SessionActionRpcOriginV1 } from '@happier-dev/protocol/rpc/socketWorkspaceSyncRoutingV1';
+
+import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+
+/** The admitted actor. The retained target and the credential owner are separate. */
+export type HomeCloudRequester = Readonly<{
+    accountId: string;
+    requestId: string;
+    authentication: SessionAccessAuthentication;
+    sessionActionOrigin?: SessionActionRpcOriginV1;
+}>;
+
+/** Capture the already verified Action caller for Session admission and subsequent effects. */
+export function captureHomeCloudActionRequester(
+    request: FastifyRequest,
+    principal: ExternalActionServerPrincipalV1,
+    requestId?: string,
+): HomeCloudRequester {
+    return {
+        accountId: principal.accountId,
+        requestId: requestId ?? randomUUID(),
+        authentication: readSessionAccessAuthenticationFromRequest(request, principal),
+        ...('sessionActionOrigin' in principal ? { sessionActionOrigin: principal.sessionActionOrigin } : {}),
+    };
+}
+
+/** Carry the admitted requester into shared Action decisions. */
+export function projectHomeCloudActionContext(
+    requester: HomeCloudRequester,
+    context: ActionExecutorContext,
+): ActionExecutorContext {
+    const origin = requester.sessionActionOrigin;
+    return {
+        ...context,
+        runtimeAccountId: requester.accountId,
+        authority: requester.authentication.authority,
+        ...(origin
+            ? { surface: 'agent', actionCaller: origin.caller, ...projectSessionActionOriginContextV1(origin) }
+            : { actionCaller: { kind: 'host' } }),
+    };
+}

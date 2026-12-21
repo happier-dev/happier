@@ -231,8 +231,8 @@ import { createPermissionModeQueueState } from '@/agent/runtime/createPermission
 import { AgentPermissionIntentV1Schema } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { publishSessionFollowWakeInvalidation, readSessionFollowWakeInvalidationGeneration, waitForSessionFollowWakeInvalidation } from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
-import type { HostProviderInputOutcomeEvidence } from '@/agent/runtime/session/input/providerInputOutcome';
-import type { RuntimeConfigUpdateOutcomeV1, RuntimeTurnConfigUpdate, RuntimeTurnSessionOpenIntent } from '@/agent/runtime/turns/runtimeTurnOperations';
+import type { HostProviderInputOutcomeEvidence } from '@happier-dev/agent-session-host/providerInputOutcome';
+import type { RuntimeConfigUpdateOutcomeV1, RuntimeTurnConfigUpdate, RuntimeTurnSessionOpenIntent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import {
   CONNECTED_SERVICE_APPLIED_PARENT_SELECTION_PATH,
   ConnectedServiceAppliedParentSelectionRequestSchema,
@@ -1717,7 +1717,7 @@ describe('runHostSessionRuntime', () => {
     const pending = new Set<string>();
     harness.session.hasPendingProviderInput = (localId?: string) => localId === undefined ? pending.size > 0 : pending.has(localId);
     const rejected: unknown[] = [];
-    harness.session.observeProviderInputSettlement = async (outcome: import('@/agent/runtime/session/input/providerInputOutcome').SessionProviderInputOutcome) => {
+    harness.session.observeProviderInputSettlement = async (outcome: import('@happier-dev/agent-session-host/providerInputOutcome').SessionProviderInputOutcome) => {
       rejected.push(outcome);
       if (outcome.kind === 'rejected_before_effect' && !outcome.retryable) pending.delete(outcome.localId);
       return false;
@@ -9723,7 +9723,7 @@ describe('runHostSessionRuntime', () => {
     if (code === 'team_credential_provider_selection_not_current') pending.add('undeliverable-original');
     harness.session.hasPendingProviderInput = (localId?: string) => localId === undefined ? pending.size > 0 : pending.has(localId);
     const rejected: unknown[] = [];
-    harness.session.observeProviderInputSettlement = async (outcome: import('@/agent/runtime/session/input/providerInputOutcome').SessionProviderInputOutcome) => {
+    harness.session.observeProviderInputSettlement = async (outcome: import('@happier-dev/agent-session-host/providerInputOutcome').SessionProviderInputOutcome) => {
       rejected.push(outcome);
       if (outcome.kind === 'rejected_before_effect' && !outcome.retryable) pending.delete(outcome.localId);
       return false;

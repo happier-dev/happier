@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { consumeRuntimeTranscriptSourceFact } from './consumeRuntimeTranscriptSourceFact';
 import { createMuseEventProjection } from '../../../../../../../packages/plugins/muse/src/agent/events';
-import { loadCommittedTranscriptLocalIdBaseline, getSessionCommittedTranscriptLocalIds } from '@/api/session/client/transcript/committedTranscriptLocalIdBaseline';
+import { loadCommittedTranscriptLocalIdBaseline, getSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { createPlainSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol';
 import { db } from '../../../../../../server/sources/storage/db';
 import { createLightSqliteHarness } from '../../../../../../server/sources/testkit/lightSqliteHarness';

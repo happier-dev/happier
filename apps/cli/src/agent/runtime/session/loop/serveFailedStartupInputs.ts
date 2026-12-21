@@ -1,7 +1,7 @@
 import type { PermissionModeQueuedPrompt, PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
 import { normalizePermissionModeQueuedPromptLocalIds } from '@/agent/runtime/permissions/queuedPrompt';
 import type { SessionProviderInputConsumer } from '@/agent/runtime/session/input/_types';
-import type { HostProviderInputOutcomeEvidence } from '@/agent/runtime/session/input/providerInputOutcome';
+import type { HostProviderInputOutcomeEvidence } from '@happier-dev/agent-session-host/providerInputOutcome';
 
 /** Keep the host's existing custody available when native startup preceded input. */
 export async function serveFailedStartupInputs(params: Readonly<{

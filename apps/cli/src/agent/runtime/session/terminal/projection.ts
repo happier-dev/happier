@@ -111,7 +111,7 @@ async function publishProviderSessionId(
             hasOwnerMetadataAuthority: () => session.hasOwnerMetadataAuthority?.() !== false },
         facts: { nativeResumeIdentity: { providerSessionId } },
         writeLocally: async () => {
-            published = await writeSessionStateFieldWithMetadataPort({
+            published = await writeSessionStateFieldWithMetadataPort<'identity.providerSessionId', Metadata>({
                 sessionId: session.sessionId,
                 fieldId: 'identity.providerSessionId',
                 value: {

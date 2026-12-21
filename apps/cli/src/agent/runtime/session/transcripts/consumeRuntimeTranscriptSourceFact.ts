@@ -1,4 +1,4 @@
-import { getSessionCommittedTranscriptLocalIds } from '@/api/session/client/transcript/committedTranscriptLocalIdBaseline';
+import { getSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { commitRequiredRuntimeTranscriptMessage, type RuntimeTranscriptProjectionSession } from './projectRuntimeTranscriptEvent';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 

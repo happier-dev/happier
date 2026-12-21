@@ -5744,6 +5744,12 @@ const setupFidelityCopy = Shared_connectedServicesSettingsTranslations.setupFide
 const en = Shared_connectedServicesSettingsTranslations.en;
 
 const ru: ConnectedServicesSettingsCopy = {
+    homeCloudConsentTitle: "Облачные сеансы",
+    homeCloudConsentDisclosure: ({ home }: { home: string }) => `Разрешите ${home} использовать этот подключённый аккаунт для запуска облачных сеансов. Люди, которым вы разрешите редактировать общий облачный сеанс, также смогут запускать его с этого аккаунта.`,
+    homeCloudConsentGranted: ({ home }: { home: string }) => `${home} может использовать этот подключённый аккаунт для запуска облачных сеансов.`,
+    homeCloudConsentEncrypted: "Облачные сеансы не могут использовать этот подключённый аккаунт, пока для вашего аккаунта Happier включено сквозное шифрование.",
+    homeCloudConsentAllow: "Разрешить",
+    homeCloudConsentWithdraw: "Отозвать",
     runtimeNotLoaded: "Этот сервис ещё не загружен на машине. Проверьте настройки его плагина и обновите страницу.",
     identityConflict: "Машины сообщают противоречивые сведения об этом сервисе. Обновите его плагин на каждой машине и обновите страницу.",
     ...setupFidelityCopy,

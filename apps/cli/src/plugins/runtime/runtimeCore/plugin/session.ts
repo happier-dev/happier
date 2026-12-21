@@ -24,7 +24,7 @@ import type {
     RuntimeTurnPromptMeta,
     RuntimeTurnSessionOpenIntent,
     RuntimeRollbackBoundaryObservation,
-} from '@/agent/runtime/turns/runtimeTurnOperations';
+} from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import {
     normalizeBuiltInAgentId,
     resolveContributionCatalogAgentId,

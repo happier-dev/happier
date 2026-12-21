@@ -1,3 +1,5 @@
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
 import type {
     HostedWorkerSecretPurposeV1,
     HostedWorkerSecretServiceV1,
@@ -61,10 +63,48 @@ export type AdmittedDeploymentTargetCheckSecretUse = Omit<AdmittedSecretUse<'alw
     readonly domainOwner: 'deployment_target_check';
 };
 
-export function isAdmittedSecretUse(value: unknown): value is AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse {
+export type AdmittedHomeCloudSecretUse = Omit<AdmittedSecretUse<'always_on', 'cloud_session'>, 'expiresAt' | 'domainOwner'> & {
+    readonly domainOwner: 'home_cloud_session';
+    readonly transaction: Tx;
+    readonly ownerAccountId: string;
+    readonly ref: QualifiedConnectedAccountRef;
+};
+
+export function isAdmittedSecretUse(value: unknown): value is AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse | AdmittedHomeCloudSecretUse {
     return typeof value === 'object'
         && value !== null
         && (value as Record<PropertyKey, unknown>)[ADMITTED_SECRET_USE_BRAND] === true;
+}
+
+/** The requester has already been admitted to this effect. Only the publisher can spend its retained credential. */
+export async function mintHomeCloudSecretUseInTx(tx: Tx, input: Readonly<{
+    publisher: HomeSessionPublisherAuthority;
+    requesterAccountId: string;
+    requestId: string;
+    selection: Readonly<{ resourceId: string; revision: number; ref: QualifiedConnectedAccountRef }>;
+}>): Promise<Readonly<{ ok: true; value: AdmittedHomeCloudSecretUse }>
+    | Readonly<{ ok: false; error: 'session_publisher_authority_lost' }>> {
+    const { publisher, selection } = input;
+    const { fenceExactCurrentPublisherAuthorityInTx } = await import('@/app/session/pending/hasExactCurrentPublisherAuthorityInTx');
+    if (!await fenceExactCurrentPublisherAuthorityInTx(tx, publisher, publisher.accountId, publisher.sessionId, { admittedWork: true })) {
+        return { ok: false, error: 'session_publisher_authority_lost' };
+    }
+    const value: AdmittedHomeCloudSecretUse = Object.freeze({
+        [ADMITTED_SECRET_USE_BRAND]: true as const,
+        domainOwner: 'home_cloud_session',
+        transaction: tx,
+        service: 'always_on',
+        purpose: 'cloud_session',
+        workerIdentity: 'home_cloud_session_publisher',
+        jobId: input.requestId,
+        bindingId: publisher.sessionId,
+        ownerAccountId: publisher.accountId,
+        requesterAccountId: input.requesterAccountId,
+        resourceId: selection.resourceId,
+        expectedRevision: selection.revision,
+        ref: selection.ref,
+    });
+    return { ok: true, value };
 }
 
 type HostedTargetCheckScope = Readonly<{

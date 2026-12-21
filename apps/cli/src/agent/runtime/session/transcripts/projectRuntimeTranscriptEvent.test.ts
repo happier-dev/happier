@@ -134,7 +134,7 @@ describe('projectRuntimeTranscriptEvent', () => {
 
   it('validates a tool payload once at ingress across transcript, turn and terminal consumers', async () => {
     const { AgentSessionRuntimeEventSchema } = await import('@happier-dev/protocol/runtime/agentSessionV1');
-    const { createAgentSessionTurnInvariant } = await import('../turn/agentSessionTurnInvariant');
+    const { createAgentSessionTurnInvariant } = await import('@happier-dev/agent-session-host/agentSessionTurnInvariant');
     const { createSessionTurnLifecycle } = await import('../turn/lifecycle');
     const { mapRuntimeMessageToTerminalLifecycleObservation } = await import('../../terminal/runtimeMessageObservationAdapter');
     const { createRuntimeTranscriptProjector } = await import('./projectRuntimeTranscriptEvent');

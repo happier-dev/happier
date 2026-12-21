@@ -5724,6 +5724,12 @@ const setupFidelityCopy = Shared_connectedServicesSettingsTranslations.setupFide
 const en = Shared_connectedServicesSettingsTranslations.en;
 
 const de: ConnectedServicesSettingsCopy = {
+    homeCloudConsentTitle: "Cloud-Sitzungen",
+    homeCloudConsentDisclosure: ({ home }: { home: string }) => `Erlaube ${home}, dieses verbundene Konto für Cloud-Sitzungen zu verwenden. Personen, denen du Bearbeitungszugriff auf eine geteilte Cloud-Sitzung gibst, können sie ebenfalls mit diesem Konto ausführen.`,
+    homeCloudConsentGranted: ({ home }: { home: string }) => `${home} darf dieses verbundene Konto für Cloud-Sitzungen verwenden.`,
+    homeCloudConsentEncrypted: "Cloud-Sitzungen können dieses verbundene Konto nicht verwenden, solange dein Happier-Konto Ende-zu-Ende-verschlüsselt ist.",
+    homeCloudConsentAllow: "Erlauben",
+    homeCloudConsentWithdraw: "Widerrufen",
     runtimeNotLoaded: "Dieser Dienst wurde auf keinem Rechner geladen. Prüfe die Plugin-Einstellungen und aktualisiere die Seite.",
     identityConflict: "Deine Rechner melden unterschiedliche Angaben zu diesem Dienst. Aktualisiere das Plugin auf jedem Rechner und dann die Seite.",
     ...setupFidelityCopy,

@@ -3,7 +3,7 @@ import type { CliActionDepsParams } from '../cliActionDeps/types';
 import type { logger } from '@/ui/logger';
 import { ManagedDeleteInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
-import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { readAdmittedRequesterAccessClassV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectRequesterSessionCredentialDisclosure } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
@@ -47,7 +47,7 @@ buildApprovalPreview: async ({ actionId, input, context, defaultPreview, machine
       // signed binding; no requester Account carrier is needed and the daemon decides neither fact.
       const admitted = context.externalActionExecutionAuthorization?.binding;
       if (actionId === 'session.spawn_new' && admitted?.actionId === actionId && admitted.accountId !== admitted.custodianAccountId) {
-        const parsed = SessionSpawnNewActionInputV2Schema.safeParse(input);
+        const parsed = SessionSpawnNewMachineActionInputV2Schema.safeParse(input);
         if (parsed.success && parsed.data.executionTarget?.machineId === admitted.machineId) {
           return { ...defaultPreview, requesterCredentialDisclosure: {
             ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester', accountId: admitted.accountId,
@@ -59,7 +59,7 @@ buildApprovalPreview: async ({ actionId, input, context, defaultPreview, machine
       if (actionId === 'session.spawn_new' && params.requesterSessionBootstrap
         && await params.requesterSessionBootstrap.isCurrent()) {
         const bootstrap = params.requesterSessionBootstrap;
-        const parsed = SessionSpawnNewActionInputV2Schema.safeParse(input);
+        const parsed = SessionSpawnNewMachineActionInputV2Schema.safeParse(input);
         if (parsed.success && parsed.data.executionTarget?.serverId === bootstrap.attribution.serverId
           && parsed.data.executionTarget.machineId === bootstrap.attribution.machineId) {
           return { ...defaultPreview, requesterCredentialDisclosure: projectRequesterSessionCredentialDisclosure({

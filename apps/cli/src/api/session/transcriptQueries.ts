@@ -13,8 +13,8 @@ import { SessionMessageContentSchema, type PermissionMode, type SessionMessageCo
 import { extractSemanticTranscriptItemFromDecryptedPayload } from '@/session/services/transcript/extractSemanticTranscriptItem';
 import { openSessionMessageContent, SessionMessageContentError } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchEncryptedTranscriptMessagesPage, MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE } from '@/session/replay/fetchEncryptedTranscriptMessages';
-import { loadCommittedTranscriptLocalIdBaseline, type CommittedTranscriptLocalIdBaseline } from './client/transcript/committedTranscriptLocalIdBaseline';
-import { readStreamedTranscriptSourceMessageId } from './streamedTranscriptWriter/buildStreamedTranscriptSegmentSnapshot';
+import { loadCommittedTranscriptLocalIdBaseline, type CommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
+import { readStreamedTranscriptSourceMessageId } from '@happier-dev/agent-session-host/streamedTranscriptSourceMessageId';
 import { decodeTranscriptBody } from '@/session/services/transcript/transcriptBodyDecoder';
 import {
   createSessionTranscriptStoredContentUnavailableError,

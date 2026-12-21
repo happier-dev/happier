@@ -2,19 +2,24 @@ import type { Server } from 'socket.io';
 import type { SocketRpcSessionWriteClassificationV1 } from '@happier-dev/protocol/socketRpc';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isSignedSideQuestionSessionRpc } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { hasAgentMachineDriveActionV1, isAgentMachineDriveRpcMethodV1, isAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import type { VerifiedExternalActionExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
 import type { VerifiedApiTokenPrincipal } from '@/app/auth/auth';
 import { admitApiTokenSessionOperation } from '@/app/api/utils/apiTokenRouteAdmission';
 import { isPresentUserAuthTokenKind, PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/requirePresentUser';
-import { readSessionMachineDriveRefusalInTx, resolveSessionAccessForOperation, type SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
+import { readSessionAccessProjectionRowInTx, readSessionMachineDriveRefusalInTx, resolveSessionAccessForOperation,
+    type SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
+import { readStoredCommittedSessionInputMachineTarget, type HomeSessionRuntimePlacement } from '@/app/session/messages/sessionInputAdmission';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { db } from '@/storage/db';
 import { resolveCurrentSessionMachineFromServer } from '../externalActionDispatcher';
 
 /** A Session-access decision, or a typed refusal naming the missing person credential. */
-export type SessionRpcAdmissionDecision = SessionAccessOperationDecision
+export type SessionRpcAdmissionDecision = Exclude<SessionAccessOperationDecision, { status: 'allowed' }>
+    | (Extract<SessionAccessOperationDecision, { status: 'allowed' }>
+        & Readonly<{ homeCloudRefreshPlacement?: HomeSessionRuntimePlacement }>)
     | Readonly<{ status: 'unavailable'; refusal: typeof PRESENT_USER_REQUIRED_ERROR }>
     | Readonly<{ status: 'unavailable'; machineReachDenied: MachineReachDenialDetailsV1 }>;
 
@@ -110,24 +115,34 @@ export async function admitSessionRpc(input: Readonly<{
             ? { status: 'unavailable' }
             : decision;
     }
+    const row = rule.method === SESSION_RPC_METHODS.SESSION_CLOUD_TRANSCRIPT_OBSERVE_V1
+        ? await readSessionAccessProjectionRowInTx(db, sessionId, input.actorAccountId, true)
+        : undefined;
+    const placement = row && row.archivedAt !== undefined ? readStoredCommittedSessionInputMachineTarget({
+        id: row.id, accountId: row.accountId, archivedAt: row.archivedAt, runtimeMachineTarget: row.runtimeMachineTarget,
+    }) : undefined;
+    if (placement === null) return { status: 'unavailable' };
+    const homeCloudRefreshPlacement = placement && 'kind' in placement ? placement : undefined;
+    const capability = homeCloudRefreshPlacement ? 'submitAgentInput'
+        : rule.authority === 'sessionOwner' ? undefined : rule.authority;
+    const resolveAccess = () => resolveSessionAccessForOperation(db, {
+        accountId: input.actorAccountId, sessionId, row, capability,
+        authentication: input.authentication, routing,
+    });
+    if (homeCloudRefreshPlacement) {
+        if (!input.verifiedExternalAction && driveCallerMachineId !== undefined) {
+            const denied = await readMachineDriveRefusal();
+            if (denied) return { status: 'unavailable', machineReachDenied: denied.details };
+        }
+        const decision = await resolveAccess();
+        return decision.status === 'allowed' ? { ...decision, homeCloudRefreshPlacement } : decision;
+    }
     const [denied, decision] = needsMachineDriveCheck
-        ? await Promise.all([
-            readMachineDriveRefusal(),
-            resolveSessionAccessForOperation(db, {
-                accountId: input.actorAccountId,
-                sessionId,
-                authentication: input.authentication, routing,
-                ...(rule.authority === 'sessionOwner' ? {} : { capability: rule.authority }),
-            }),
-        ])
-        : [null, await resolveSessionAccessForOperation(db, {
-            accountId: input.actorAccountId,
-            sessionId,
-            authentication: input.authentication, routing,
-            ...(rule.authority === 'sessionOwner' ? {} : { capability: rule.authority }),
-        })];
+        ? await Promise.all([readMachineDriveRefusal(), resolveAccess()])
+        : [null, await resolveAccess()];
     if (denied) return { status: 'unavailable', machineReachDenied: denied.details };
-    return decision.status === 'allowed' && rule.authority === 'sessionOwner' && decision.access.level !== 'owner'
+    if (decision.status !== 'allowed') return decision;
+    return rule.authority === 'sessionOwner' && decision.access.level !== 'owner'
         ? { status: 'unavailable' }
         : decision;
 }

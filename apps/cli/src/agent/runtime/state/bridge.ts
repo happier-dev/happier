@@ -8,7 +8,7 @@ import type { MetadataUpdatePort, RuntimeFacetCtx, SessionStateApplyReason, Sess
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { StoredCredentials } from '@/persistence';
 import { createCliSessionStateMetadataUpdatePort } from './metadataUpdatePort';
-import { mergeHostSessionStateCapabilities } from './sessionStateMetadataCapabilities';
+import { mergeHostSessionStateCapabilities } from '@happier-dev/agent-session-host';
 import { enqueueDurableRegisteredSessionStateFieldWrite } from './registeredFieldDurability';
 
 export type CliRuntimeSessionStateBridge = Readonly<{

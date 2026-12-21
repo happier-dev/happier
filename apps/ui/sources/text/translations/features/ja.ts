@@ -5669,6 +5669,12 @@ const setupFidelityCopy = Shared_connectedServicesSettingsTranslations.setupFide
 const en = Shared_connectedServicesSettingsTranslations.en;
 
 const ja: ConnectedServicesSettingsCopy = {
+    homeCloudConsentTitle: "クラウドセッション",
+    homeCloudConsentDisclosure: ({ home }: { home: string }) => `${home} がこの接続済みアカウントを使ってクラウドセッションを実行することを許可します。共有クラウドセッションの編集を許可した相手も、このアカウントでそのセッションを実行できます。`,
+    homeCloudConsentGranted: ({ home }: { home: string }) => `${home} はこの接続済みアカウントを使ってクラウドセッションを実行できます。`,
+    homeCloudConsentEncrypted: "Happier アカウントがエンドツーエンド暗号化されている間、クラウドセッションはこの接続済みアカウントを使用できません。",
+    homeCloudConsentAllow: "許可",
+    homeCloudConsentWithdraw: "許可を取り消す",
     runtimeNotLoaded: "このサービスはまだマシンに読み込まれていません。プラグインの設定を確認してから更新してください。",
     identityConflict: "マシン間でこのサービスの情報が一致していません。各マシンのプラグインを更新してからページを更新してください。",
     ...setupFidelityCopy,

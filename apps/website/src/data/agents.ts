@@ -346,7 +346,7 @@ export function setupLinkFor(agent: AgentRecord): string | null {
 export const UNLISTED_AGENTS: Record<string, string> = {
     gemini: 'Happier features Google’s coding agent through Antigravity, which has its own card in the agent directory.',
     devin:
-        'Devin CLI is in the current Happier build. It has a setup and troubleshooting guide in the Happier docs, but no separate marketing page here yet; use happier devin on the agent machine.',
+        'The Happier docs cover Devin CLI and 0.3 development Cloud Sessions. A plaintext Account can host a Devin Cloud Session on Home without a paired Machine.',
     customAcp:
         'Custom ACP is not a vendor integration, it is the door for the ones we have not built: any CLI that speaks the Agent Client Protocol can be added as a backend of your own. There is no page because what it can do is whatever your CLI implements, and a page about that would be a page about your code. The Happier docs cover the configuration.',
     agy:
@@ -354,7 +354,7 @@ export const UNLISTED_AGENTS: Record<string, string> = {
     fx:
         'FX CLI is available experimentally through happier fx. Its Happier docs guide covers installation, authentication, ACP sessions, and current limits; this site does not have a dedicated marketing page for it yet.',
     droid:
-        'Factory Droid is available experimentally through happier droid. The Happier docs explain its ACP session and authentication setup; this site does not have a dedicated marketing page for it yet.',
+        'The Happier docs cover Factory Droid ACP and 0.3 development Cloud Sessions. A plaintext Account can host a Factory Cloud Session on Home without a paired Machine.',
     codebuddy:
         'CodeBuddy Code is available experimentally through happier codebuddy. The Happier docs explain its ACP session, models and permission modes; this site does not have a dedicated marketing page for it yet.',
 };
@@ -641,7 +641,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             'Cursor’s command-line agent is a separate binary from the editor: `cursor-agent`, which drives a repository from a terminal and therefore runs perfectly well on a box with no GUI. `happier cursor` starts it under your own Cursor account.',
             'If the reason you are here is "I pay for Cursor and I am not at my desk", that is the whole feature. The agent runs where your repository is; you read it, approve it and steer it from whichever device you are holding.',
             'Open External Sessions and select a Cursor API-key Connected Account to find and read the cloud conversations that account can access.',
-            'In 0.3 development builds, use a Cursor API-key Connected Account and a saved Cursor environment to start a Cursor Cloud Session from a paired Machine. Choose a Cloud model available to that key and choose Plan to draft a plan before editing code. Continue with the same Agent, stop its active run in Happier, or open the Agent in Cursor.',
+            'In 0.3 development builds, start a Cursor Cloud Session with a Cursor API-key Connected Account and a saved Cursor environment. A plaintext Account can host the Session on Home without a paired Machine. Choose a Cloud model available to that key and choose Plan to draft a plan before editing code. Send follow-ups, stop its active run in Happier, and reopen the same Cursor Agent.',
         ],
         faq: [
             {

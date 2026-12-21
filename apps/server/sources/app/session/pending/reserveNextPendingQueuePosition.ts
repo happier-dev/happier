@@ -5,13 +5,13 @@ import { inTx, TransactionReplayRequiredError, type ResolvedTransactionResult, t
 import { assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication } from "@/app/changes/markAccountChanged";
 import { acquireSessionAccountCursorLocksInTx, sessionAccountCursorLocksHoldSessionRows } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { readPendingActivationControllerAccountIdsInTx } from "./pendingActivationAuthorization";
-import { readStoredCommittedSessionInputMachineTarget } from "@/app/session/messages/sessionInputAdmission";
+import { readStoredSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
 
 /** The lock audience comes from stored placement alone: controllers grant no authority, so Machine admission is decided once, under the lock. */
 async function readStoredPlacementMachineIdInTx(tx: Tx, sessionId: string): Promise<string | undefined> {
     const session = await tx.session.findUnique({ where: { id: sessionId },
         select: { accountId: true, archivedAt: true, runtimeMachineTarget: true } });
-    return session ? readStoredCommittedSessionInputMachineTarget({ ...session, id: sessionId })?.machineId : undefined;
+    return session ? readStoredSessionMachineBinding({ ...session, id: sessionId })?.machineId : undefined;
 }
 
 export async function inPendingQueuePositionTx<T>(

@@ -5,7 +5,7 @@ import { SessionAgentTitleUpdateDenied } from '@/agent/permissions/codingPromptT
 import { createSessionStateSyncEngine } from '@happier-dev/agents/session/state/syncEngine';
 import type { SessionStateFieldWriteValue } from '@happier-dev/agents';
 import type { SessionStateCapabilitiesV1, SessionStateFieldId, SessionStateFieldValue } from '@happier-dev/protocol';
-import { HOST_SESSION_STATE_METADATA_CAPABILITIES } from '@/agent/runtime/state/sessionStateMetadataCapabilities';
+import { HOST_SESSION_STATE_METADATA_CAPABILITIES } from '@happier-dev/agent-session-host';
 import {
   assertSessionMetadataMutationCurrentness,
   type SessionMetadataMutationCurrentness,

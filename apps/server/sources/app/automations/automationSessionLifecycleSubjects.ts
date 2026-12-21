@@ -7,7 +7,7 @@ import {
     type AutomationSubjectContextV1,
 } from '@happier-dev/protocol/automations/automationSubjectV1';
 
-import { readRetainedCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
+import { readRetainedSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import { db } from '@/storage/db';
 import { getTransactionContext, type Tx } from '@/storage/inTx';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -48,7 +48,7 @@ function projectSessionLifecycleContexts(
     session: Omit<AutomationSessionLifecycleSourceFacts, 'id'> & { id?: string },
 ): readonly AutomationSubjectContextV1[] {
     const placement = session.birthMachineId === undefined && session.id !== undefined
-        ? readRetainedCommittedSessionInputMachineTarget({ ...session, id: session.id }) : undefined;
+        ? readRetainedSessionMachineBinding({ ...session, id: session.id }) : undefined;
     const machineId = session.birthMachineId ?? (placement?.homeId === serverId ? placement?.machineId : undefined);
     return serverId === null ? [] : [
         ...(session.id === undefined ? [] : [{ role: 'operand' as const,

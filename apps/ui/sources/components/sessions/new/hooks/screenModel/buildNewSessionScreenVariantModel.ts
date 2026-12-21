@@ -122,6 +122,7 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
             footer: {
                 ...params.wizardFooterProps,
                 textOnlyReason: params.sessionIsolation?.agentEnvironment?.textOnlyReason,
+                hostedByHome: params.sessionIsolation?.hostedByHome,
                 creationReviewSummary,
                 onReviewCredentialVisibility: params.creationReview?.onReviewCredentialVisibility,
                 requesterIsolation: params.requesterIsolation,

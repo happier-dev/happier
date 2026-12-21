@@ -1469,3 +1469,51 @@ export function withSessionInputAuthority(
     [SESSION_INPUT_AUTHORITY_META_KEY]: SessionInputAuthoritySchema.parse(authority),
   };
 }
+
+/** Settle the protected request using its own protocol version. */
+export function settleSessionInputRequest(params: Readonly<{
+  request: SessionInputRequest;
+  currentSessionPermissionCeiling: unknown;
+  inputAdmissionReceipt: unknown;
+}>): SessionInputAuthority {
+  const { request } = params;
+  return request.v === 1
+    ? settleSessionInputRequestV1({ ...params, request })
+    : settleSessionInputRequestV2({ ...params, request });
+}
+
+/** Replace the protected request with the corresponding authority and receipt-backed provenance. */
+export function projectSettledSessionInputMeta(params: Readonly<{
+  meta: Record<string, unknown> | null | undefined;
+  request: SessionInputRequest;
+  authority: SessionInputAuthority;
+  inputAdmissionReceipt: unknown;
+}>): Record<string, unknown> {
+  const { meta, request, authority, inputAdmissionReceipt } = params;
+  const requestedProvenance = readSessionMessageProvenance(meta, 'stored');
+  const provenance = request.v === 1
+    ? settleSessionMessageProvenanceV1({ request, requestedProvenance, inputAdmissionReceipt })
+    : settleSessionMessageProvenanceV2({ request, requestedProvenance, inputAdmissionReceipt });
+  return { ...withSessionInputAuthority(meta, authority), [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance };
+}
+
+/** Read a Pending request or recover its original intent from an exact, previously settled authority. */
+export function readProtectedPendingInputAdmission(meta: unknown, inputAdmissionReceipt: unknown): Readonly<{
+    request: SessionInputRequest;
+    settledAuthority?: SessionInputAuthority;
+}> | null {
+    const request = readSessionInputRequest(meta, 'stored');
+    if (request) return { request };
+    const authority = readSessionInputAuthority(meta, 'stored');
+    if (!authority) return null;
+    try {
+        assertSessionInputAdmissionReceiptForAuthorityV1({ authority, inputAdmissionReceipt });
+        // Materialization replaces the request with immutable authority. Recover
+        // its request-shaped facts only for the same receiver revalidation;
+        // never persist the request again or replace the original authority.
+        const { admittedPermissionCeiling: _ceiling, ...permission } = authority.permission;
+        return { request: SessionInputRequestSchema.parse({ ...authority, permission }), settledAuthority: authority };
+    } catch {
+        return null;
+    }
+}

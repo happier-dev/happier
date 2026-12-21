@@ -10,9 +10,9 @@ import { BotTemplateCandidatesV1Schema, BotTemplateContentV1Schema, BotTemplateC
   BotTemplatePreviewResultV1Schema } from './botTemplateV1.js';
 export { BotTemplateArtifactPresentationV1Schema, type BotTemplateArtifactPresentationV1,
   BotTemplatePreviewResultV1Schema, type BotTemplatePreviewResultV1 } from './botTemplateV1.js';
-import { SessionSpawnNewActionInputV2Schema, SessionSpawnNewActionAgentAuthoringInputV2Schema, projectSessionServerStartSpawnDraftV1,
+import { SessionSpawnNewMachineActionInputV2Schema, SessionSpawnNewActionAgentAuthoringInputV2Schema, projectSessionServerStartSpawnDraftV1,
   admitSessionSpawnNewActionInputV2, type SessionServerStartSpawnDraftV1 } from '../../sessions/creation/sessionSpawnNewInputV2.js';
-import { SessionSpawnNewActionResultV1Schema } from '../../sessions/creation/sessionSpawnNewResultV1.js';
+import { SessionSpawnNewMachineActionResultV1Schema } from '../../sessions/creation/sessionSpawnNewResultV1.js';
 import { SessionBotFaceV1AuthoringSchema } from '../../sessions/identity/sessionBotFaceV1.js';
 import { BotTemplateSetupSelectionsV1Schema } from './templateSetupSelectionsV1.js';
 export { BotTemplateSetupSelectionsV1Schema, projectBotTemplateSetupSelectionsForReviewV1,
@@ -56,7 +56,7 @@ export type BotTemplateExportFileResultV1 = z.infer<typeof BotTemplateExportFile
 /** Uses the existing ordinary creation vocabulary; the owner replaces first input and Bot identity. */
 export const BotTemplateInstantiateInputV1Schema = lazyZodSchema(() => z.strictObject({
   source: BotTemplateReleaseSourceV2Schema, expectedVersion: BotTemplateVersionV1Schema,
-  expectedRevision: z.optional(ArtifactRevisionV1Schema), creation: SessionSpawnNewActionInputV2Schema,
+  expectedRevision: z.optional(ArtifactRevisionV1Schema), creation: SessionSpawnNewMachineActionInputV2Schema,
   name: z.optional(z.string().check(z.trim(), z.minLength(1))), face: z.optional(SessionBotFaceV1AuthoringSchema),
   setup: z.optional(BotTemplateSetupSelectionsV1Schema),
 }));
@@ -99,8 +99,8 @@ export const BotTemplateActionInputSchemasV1 = {
 export const BotTemplatePetOutcomeV1Schema: typeof PetImportOutcomeV1Schema = PetImportOutcomeV1Schema;
 export type BotTemplatePetOutcomeV1 = z.infer<typeof BotTemplatePetOutcomeV1Schema>;
 export const BotTemplateInstantiateResultV1Schema = lazyZodSchema(() => z.union([
-  z.extend(SessionSpawnNewActionResultV1Schema.def.options[0], { petOutcome: z.optional(BotTemplatePetOutcomeV1Schema) }),
-  ...SessionSpawnNewActionResultV1Schema.def.options.slice(1),
+  z.extend(SessionSpawnNewMachineActionResultV1Schema.def.options[0], { petOutcome: z.optional(BotTemplatePetOutcomeV1Schema) }),
+  ...SessionSpawnNewMachineActionResultV1Schema.def.options.slice(1),
 ]));
 export const BotTemplateActionOutputSchemasV1 = {
   'template.draft': BotTemplateDraftResultV1Schema,

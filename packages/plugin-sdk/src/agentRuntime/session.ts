@@ -955,6 +955,8 @@ export interface AgentSessionRuntime extends Disposable {
   /** Fetch catch-up history for this admitted Cloud Session on current user demand. */
   readCloudTranscript?(input: Readonly<{
     after: string | null;
+    /** The latest unfinished host Turn and the vendor ID it was accepted under, for a runtime opened after it. */
+    retainedTurn?: Readonly<{ turnId: string; agentTurnId: string }>;
     signal: AbortSignal;
   }>): Promise<
     | Readonly<{

@@ -82,6 +82,11 @@ Presence itself is not persisted in Redis: a disconnect, restart, or unavailable
 backplane makes current viewer evidence unknown until connected clients declare
 their visible Sessions again.
 
+Home-run Cloud sessions for plaintext Accounts require a single API process
+in 0.3 development. Run the publisher and session presence expiry in that
+same process. The API process marks the session inactive when the publisher
+exits.
+
 The Redis adapter upgrade and two-node recovery/ACL gates described here are
 development deployment requirements, not stable or preview availability claims.
 Use [Environment variables](/self-hosting/env) for configuration, and do not mix

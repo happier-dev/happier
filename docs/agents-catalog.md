@@ -3420,11 +3420,17 @@ selected checkout supplies it and returns the vendor's continuation for another
 page. A refused or unreachable list returns its diagnostic so the picker can
 offer ID entry.
 
-The runtime's per-run SSE uses the runner PluginServices HTTP bridge. The daemon owns the credential
-and the stream, and the runner draws one chunk at a time for the active turn.
-Explicit Stop uses the run ID from the accepted turn's Cursor receipt, and the
-run stream reports the cancellation outcome. Cursor steering can queue a later
-run, so Happier keeps in-turn steering unavailable for Cursor Cloud.
+The runtime's per-run SSE uses PluginServices HTTP with the selected host's
+credential and stream custody. A paired Machine supplies its daemon HTTP
+bridge. With a plaintext Home and a saved vendor environment, Cursor, Devin
+and Droid can use the Home publisher and the same portable Session lifecycle.
+The selected connected credential needs a Home use grant for that Cloud
+Session. See [Home-hosted Cloud Sessions](runtime-core.md#home-hosted-cloud-sessions)
+for admission, transcript writes and reopen.
+
+Explicit Cursor Stop uses the run ID from the accepted turn's receipt.
+The run stream reports the cancellation outcome. Cursor steering can queue
+a later run, so Happier keeps in-turn steering unavailable for Cursor Cloud.
 
 Codex Cloud's environment options use the same Action and the selected ChatGPT
 Connected Account. The Codex plugin reads the vendor's personal and workspace

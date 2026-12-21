@@ -1434,7 +1434,9 @@ export async function readSessionMachineDriveRefusalInTx(
         where: { id: input.sessionId },
         select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true },
     });
-    const target = session && readStoredCommittedSessionInputMachineTarget(session);
-    const targetMachineId = target?.machineId ?? await input.resolveCurrentSessionMachine?.(input) ?? input.targetMachineId ?? null;
+    const target = session ? readStoredCommittedSessionInputMachineTarget(session) : undefined;
+    const targetMachineId = target === undefined
+        ? await input.resolveCurrentSessionMachine?.(input) ?? input.targetMachineId ?? null
+        : target && 'machineId' in target ? target.machineId : null;
     return readMachineDriveRefusalInTx(reader, { callerMachineId: input.callerMachineId, targetMachineId, policy });
 }

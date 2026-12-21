@@ -5711,6 +5711,12 @@ const setupFidelityCopy = Shared_connectedServicesSettingsTranslations.setupFide
 const en = Shared_connectedServicesSettingsTranslations.en;
 
 const ca: ConnectedServicesSettingsCopy = {
+    homeCloudConsentTitle: "Sessions al núvol",
+    homeCloudConsentDisclosure: ({ home }: { home: string }) => `Permet a ${home} utilitzar aquest compte connectat per executar sessions al núvol. Les persones a qui dones permís per editar una sessió al núvol compartida també la poden executar amb aquest compte.`,
+    homeCloudConsentGranted: ({ home }: { home: string }) => `${home} pot utilitzar aquest compte connectat per executar sessions al núvol.`,
+    homeCloudConsentEncrypted: "Les sessions al núvol no poden utilitzar aquest compte connectat mentre el compte de Happier tingui xifratge d’extrem a extrem.",
+    homeCloudConsentAllow: "Permet",
+    homeCloudConsentWithdraw: "Retira el permís",
     runtimeNotLoaded: "Aquest servei encara no s’ha carregat en cap màquina. Revisa els ajustos del seu connector i actualitza.",
     identityConflict: "Les teves màquines indiquen dades contradictòries d’aquest servei. Actualitza el seu connector a cada màquina i torna a carregar.",
     ...setupFidelityCopy,

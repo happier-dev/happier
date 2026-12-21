@@ -21,7 +21,7 @@ import { deleteRetiredAccountSessionTreesInTx, deleteSessionTree, SessionDeleteC
 import { applyManagedCreationScopeEndInTx } from '@/app/machines/managed/managedCreationBirth';
 import { emitSessionDeletedUpdate } from './emitSessionDeletedUpdate';
 import { loadSessionDeleteRecipients } from './loadSessionDeleteRecipients';
-import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
+import { readStoredSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import { readMachineOnlineAvailabilityDiagnostic } from '@/app/machines/machineStateGuards';
 
 /**
@@ -166,7 +166,7 @@ export async function deleteSessionWithRecipientsInTx(
         // A stopped daemon cannot perform native cleanup. The Session's runner
         // may still publish as active; explicit owner deletion may retire that
         // history while its managed folder stays on the offline Machine.
-        const target = readStoredCommittedSessionInputMachineTarget(session);
+        const target = readStoredSessionMachineBinding(session);
         const machine = target ? await tx.machine.findUnique({ where: { id: target.machineId },
             select: { active: true } }) : null;
         if (!machine || !readMachineOnlineAvailabilityDiagnostic(machine, true)) {

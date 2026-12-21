@@ -68,6 +68,7 @@ import { sessionUpdateHandler } from "@/app/api/socket/sessionUpdateHandler";
 import { eventRouter } from "@/app/events/eventRouter";
 import { activityCache } from "@/app/presence/sessionCache";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
+import { homeCloudPendingRequester } from './homeCloudPendingRequester';
 import { reconcileSessionPendingQueueStateInTx } from "./reconcileSessionPendingQueueState";
 import { inTx } from "@/storage/inTx";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -112,7 +113,7 @@ import { encodeBase64, encrypt } from '../../../../../cli/src/api/encryption';
 import { MessageQueue2 } from '../../../../../cli/src/agent/runtime/modeMessageQueue';
 import { registerPermissionModeMessageQueueBinding } from '../../../../../cli/src/agent/runtime/permissions/bindModeQueue';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '../../../../../cli/src/agent/runtime/permissions/queuedPrompt';
-import { createSessionProviderInputOutcomeBinding } from '../../../../../cli/src/agent/runtime/session/input/providerInputOutcome';
+import { createSessionProviderInputOutcomeBinding } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { sendSessionMessage, waitForSessionInputResult } from '../../../../../cli/src/session/services/sendSessionMessage';
 import { createManagedSessionDirectories } from '../../../../../cli/src/session/creation/managedSessionDirectories';
 import { buildSessionStopHoldV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -724,6 +725,104 @@ describe("pendingMessageService (shared sessions)", () => {
             publisherAuthority: await publisherAuthority,
         });
     };
+
+    it("keeps a Home Cloud editor's Pending input across Stop and gives it to the reopened publisher", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const editor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const unrelated = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const session = await createSession(owner.id);
+        const homeId = await getOrCreateServerIdentityId();
+        const placement = { kind: "home", homeId, accountId: owner.id, sessionId: session.id } as const;
+        await db.session.update({ where: { id: session.id }, data: {
+            encryptionMode: "plain", active: false, runtimeMachineTarget: placement,
+            publisherGeneration: 3n,
+        } });
+        await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: editor.id, accessLevel: "edit" });
+
+        const content = { t: "plain" as const, v: {
+            role: "user", content: { type: "text", text: "editor's follow-up during Stop" },
+        } };
+        const localId = "editor-follow-up";
+        const pending = { sessionId: session.id, localId, content };
+        await expect(enqueuePendingMessage({ ...pending, actorUserId: unrelated.id, localId: "unrelated" }))
+            .resolves.toMatchObject({ ok: false });
+        await expect(db.sessionPendingMessage.count({ where: { sessionId: session.id } })).resolves.toBe(0);
+        const agentSession = await createSession(editor.id);
+        const sessionActionOrigin = {
+            v: 1, caller: { kind: 'session', sessionId: agentSession.id, starterDepth: 0, turnDepth: 0 },
+            sourceTurnId: 'earlier-agent-turn', callerPermissionMode: 'default', requestId: randomUUID(),
+        } as const;
+        await expect(enqueuePendingMessageWithAction({
+            ...pending, actorUserId: editor.id, sessionActionOrigin,
+            requestedAction: { v: 1, kind: 'enqueue' },
+            authentication: { ...authentication, authority: 'account_automation' },
+        })).resolves.toMatchObject({ ok: true, didWrite: true });
+
+        const claim = (publisherGeneration: bigint) => materializeNextPendingMessageWithAuthority({
+            actorUserId: owner.id, sessionId: session.id, deliveryState: "provider",
+            deliveryTiming: "after_foreground_ready", foregroundState: "ready",
+            publisherAuthority: { ...placement, publisherGeneration },
+        });
+        await expect(claim(3n)).resolves.toMatchObject({ ok: false, error: "forbidden" });
+        await expect(db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: session.id, localId } },
+        })).resolves.toMatchObject({ deliveryState: null, inputAdmissionReceipt: { actorAccountId: editor.id } });
+
+        const reopenedAt = new Date(4_000);
+        await db.session.update({ where: { id: session.id }, data: {
+            active: true, lastActiveAt: reopenedAt, publisherGeneration: 4n,
+            publisherGenerationLastActiveAt: reopenedAt,
+        } });
+        await expect(claim(3n)).resolves.toMatchObject({ ok: false, error: "forbidden" });
+        const claimed = await claim(4n);
+        expect(claimed).toMatchObject({
+            ok: true, didMaterialize: true, message: { localId, content, inputAdmissionReceipt: {
+                actorAccountId: editor.id, sessionRelationship: "sharedEditor",
+            } },
+        });
+        expect(claimed[homeCloudPendingRequester]).toMatchObject({
+            accountId: editor.id, sessionActionOrigin, authentication: { authority: 'account_automation' },
+        });
+        expect(JSON.stringify(claimed)).not.toContain(sessionActionOrigin.requestId);
+        const settle = (publisherGeneration: bigint) => {
+            const publisherAuthority = { ...placement, publisherGeneration };
+            return settlePendingInputAdmission({
+                actorUserId: owner.id, sessionId: session.id, localId,
+                publisherAuthority,
+                decision: { kind: "admit", finalContent: content },
+            });
+        };
+        await expect(settle(3n)).resolves.toMatchObject({ ok: false, error: "forbidden" });
+        await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId } })).resolves.toBe(0);
+        await expect(settle(4n)).resolves.toMatchObject({
+            ok: true, result: { status: "accepted", localId },
+            message: { content, inputAdmissionReceipt: { actorAccountId: editor.id } },
+        });
+        await expect(settle(4n)).resolves.toMatchObject({ ok: true, result: { status: "alreadyAccepted", localId } });
+        await expect(db.sessionMessage.count({ where: { sessionId: session.id, localId } })).resolves.toBe(1);
+        await expect(db.machine.count({ where: { accountId: { in: [owner.id, editor.id] } } })).resolves.toBe(0);
+    });
+
+    it("refuses Home Pending input when the retained Session owner's Account now requires E2EE", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" });
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const editor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const session = await createSession(owner.id);
+        const homeId = await getOrCreateServerIdentityId();
+        await db.session.update({ where: { id: session.id }, data: {
+            encryptionMode: "plain", active: false,
+            runtimeMachineTarget: { kind: "home", homeId, accountId: owner.id, sessionId: session.id },
+        } });
+        await shareSession({ sessionId: session.id, ownerId: owner.id, participantId: editor.id, accessLevel: "edit" });
+        await db.account.update({ where: { id: owner.id }, data: { encryptionMode: "e2ee" } });
+
+        await expect(enqueuePendingMessage({
+            actorUserId: editor.id, sessionId: session.id, localId: "after-owner-mode-change",
+            content: { t: "plain", v: { role: "user", content: { type: "text", text: "follow-up" } } },
+        })).resolves.toMatchObject({ ok: false, code: "encryption_material_unavailable" });
+        await expect(db.sessionPendingMessage.count({ where: { sessionId: session.id } })).resolves.toBe(0);
+    });
 
     it("limits Pending permission modes for editors without permission-approval delegation", async () => {
         const owner = await createAccount("permission-ceiling-owner");
