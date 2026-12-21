@@ -11,8 +11,7 @@ import { readUsagePageCostProjectionBasis } from '../usageCostFacts.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { selectUsageWorkPermissions } from '../usageWorkIntervals.js';
 import { resolveUsageMeasuredTokens } from '../usageAggregation.js';
-import { hasMeasuredUsageInputTokenCategories, hasMeasuredUsageTokenCategories, readUsagePricingTokenCategories,
-    type MeasuredUsageTokenCategories } from '../usageTokenCategories.js';
+import { hasMeasuredUsageInputTokenCategories, readUsagePricingTokenCategories } from '../usageTokenCategories.js';
 import { UsageCoachPreferencesV1Schema, type UsageCoachPreferencesV1 } from '../../account/settings/usageCoachPreferencesV1.js';
 import { readEffectiveUsageCoachSnooze, USAGE_COACH_DETECTOR_IDS, USAGE_COACH_REQUIRED_EVIDENCE, type UsageCoachCapability, type UsageCoachEvaluation,
     type UsageCoachEvaluationInput, type UsageCoachConceptEvaluation, type UsageCoachDetectorId, type UsageCoachFinding,
@@ -684,10 +683,14 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
                     && pricedRows.every(({ row }) => row.eventCount === 1 && !!row.turnId && hasMeasuredUsageInputTokenCategories(row.tokenCategories)));
             }
             case 'cache_economics': {
-                if (!accountingRows?.length || accountingRows.some(row => !hasMeasuredUsageTokenCategories(row.tokenCategories))) return insufficient(id, capability);
-                const categoryRows = accountingRows.map(row => ({ ...row, tokenCategories: row.tokenCategories as MeasuredUsageTokenCategories }));
-                const totals = categoryRows.reduce((sum, row) => ({ input: sum.input + row.tokenCategories.input,
-                    read: sum.read + row.tokenCategories.cacheRead, write: sum.write + row.tokenCategories.cacheWrite }), { input: 0, read: 0, write: 0 });
+                if (!accountingRows?.length) return insufficient(id, capability);
+                const categoryRows = accountingRows.flatMap(row => {
+                    const tokens = row.tokenCategories;
+                    return hasMeasuredUsageInputTokenCategories(tokens) ? [{ id: row.id, observedAtMs: row.observedAtMs, tokens }] : [];
+                });
+                if (categoryRows.length !== accountingRows.length) return insufficient(id, capability);
+                const totals = categoryRows.reduce((sum, { tokens }) => ({ input: sum.input + tokens.input,
+                    read: sum.read + tokens.cacheRead, write: sum.write + tokens.cacheWrite }), { input: 0, read: 0, write: 0 });
                 const denominator = totals.input + totals.read + totals.write;
                 if (denominator === 0) return negative(id, capability, input.accounting?.coverage?.status === 'complete');
                 const measurements: UsageCoachFinding['measurements'] = [
@@ -714,7 +717,7 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
                 share !== null && share >= facts.costs.behaviorFlagShare ? 'cost_linked' : 'informational', { cacheCauses,
                     evidenceSeries: (['input_tokens', 'cache_read_tokens', 'cache_write_tokens'] as const).map(metric => series(metric, 'tokens',
                         categoryRows.map(row => ({ evidenceId: row.id, observedAtMs: row.observedAtMs, value: metric === 'input_tokens'
-                            ? row.tokenCategories!.input : metric === 'cache_read_tokens' ? row.tokenCategories!.cacheRead : row.tokenCategories!.cacheWrite })))),
+                            ? row.tokens.input : metric === 'cache_read_tokens' ? row.tokens.cacheRead : row.tokens.cacheWrite })))),
                 });
             }
             case 'effort_audit': {

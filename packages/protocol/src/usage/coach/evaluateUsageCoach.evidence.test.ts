@@ -34,6 +34,24 @@ const accounting = (reads: number[]) => {
 };
 
 describe('research-grounded Coach rules', () => {
+    it('reports measured cache inputs from Claude when reasoning usage is unknown', () => {
+        const source = accounting([3]);
+        const claudeTokens = { input: 10, output: 5, cacheRead: 3, cacheWrite: 2, reasoning: null, total: 20 };
+        source.contributions = source.contributions!.map(row => ({ ...row, tokens: claudeTokens, tokenCategories: claudeTokens }));
+
+        expect(read({ accounting: source }, 'cache_economics')).toMatchObject({ status: 'finding', finding: {
+            classification: 'informational', measurements: [
+                { metric: 'input_tokens', value: 10, unit: 'tokens' },
+                { metric: 'cache_read_tokens', value: 3, unit: 'tokens' },
+                { metric: 'cache_write_tokens', value: 2, unit: 'tokens' },
+                { metric: 'cache_hit_ratio', value: 0.2, unit: 'count' },
+            ],
+        } });
+
+        source.contributions = source.contributions.map(row => ({ ...row, tokenCategories: { ...claudeTokens, cacheWrite: null } }));
+        expect(read({ accounting: source }, 'cache_economics')).toMatchObject({ status: 'insufficient_evidence' });
+    });
+
     it('does not price accounting when no observed cache cause or request growth consumes money', () => {
         const value = accounting(Array.from({ length: 128 }, () => 100));
         let lookups = 0;
