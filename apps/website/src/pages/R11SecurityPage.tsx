@@ -653,8 +653,8 @@ export function R11SecurityPage() {
                                 </summary>
                                 <div className="ed-qa__a">
                                     <p>
-                                        Yes. You can deploy the relay on your own hardware so even session identifiers, timestamps,
-                                        and traffic metadata stay inside your infrastructure. See{' '}
+                                        Yes. You can keep the relay’s Session identifiers, timestamps and traffic records on your own
+                                        hardware. External services you use can still receive the data sent to them. See{' '}
                                         <a href="/features/self-hosting" style={{ color: 'var(--fg)', textDecoration: 'underline' }}>
                                             Self-hosting
                                         </a>{' '}

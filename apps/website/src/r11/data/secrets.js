@@ -779,7 +779,7 @@ export default {
         },
         {
           title: 'Recovery secret never leaves your device',
-          text: 'Starting a session on a shared machine sends only the keys that session needs, and only after that machine proves it is the one you meant.',
+          text: 'When you start an end-to-end encrypted Session on a shared Machine, your Home vouches for the Machine’s identity. Your device sends the keys needed for that Session.',
         },
       ],
     },

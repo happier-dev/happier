@@ -272,13 +272,13 @@ export const SECURITY_STORAGE: ReadonlyArray<string> = [
  * rather than a clause.
  */
 export const SECURITY_NOTIFICATIONS: ReadonlyArray<string> = [
-    'A push notification is the one thing that leaves the model behind, because it has to arrive at a phone that has nothing open. Happier’s answer is that your own computer sends them. The server stores your push tokens; the CLI on your own computer reads them back and sends the notification itself, which keeps the relay out of a path it would otherwise have to be told the contents of.',
-    'What the payload carries is deliberately thin: the tool or request type, and a short hint where one helps: a file such as src/file.ts, a command name, a count like "3 questions". Raw tool input is not put into it. Enough to decide whether to reach for the phone, on a screen anyone standing behind you can read.',
+    'Your CLI and Home can send mobile alerts through Expo to Apple or Google. Home alerts about Sessions and Machines carry generic text and routing details. Your device can add a preview if it has access and your settings allow it.',
+    'On compatible builds and with previews enabled, the CLI can send preview details your device decrypts. If a suitable key is unavailable, the CLI can send readable preview text when your settings allow it. Turn on “Only send encrypted notification content” to use generic text in that case. Delivery services can read routing metadata and any unencrypted text they receive.',
 ];
 
 /** The self-host paragraph, and the single link to /enterprise. */
 export const SECURITY_SELF_HOST: ReadonlyArray<string> = [
-    'All of this holds on a relay you do not run. The reason to run your own is the row above about identifiers and shape: encryption does not hide who is talking to whom, or how often, and on your own relay that ledger is yours too. One command puts the relay on hardware you own, and the path becomes your device, your relay, your computer, with nothing in it you have not deployed.',
+    'Running the relay yourself lets you keep the identifiers, timestamps and connection data it stores on infrastructure you control. External services you use, such as push delivery and connected model providers, still receive the data sent to them.',
 ];
 
 /**

@@ -682,7 +682,7 @@ const STORE: Route = {
         'Discover plugins, MCP servers, Bot templates, and workspace skills for Claude Code, Codex, Slack, GitHub, 1Password, Postgres, and Cloudflare.',
     ogTitle: 'Happier Store — Plugins, MCP servers, Bots and skills',
     ogDescription:
-        'Extend every coding agent in one click with audited, workspace-scoped plugins and MCP integrations.',
+        'Browse plugins, Actions and MCP integrations for supported coding agents.',
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [webPage('/store', 'webpage', 'Happier plugin and Bot store')],

@@ -117,13 +117,13 @@ Bug reports go to our report service at `reports.happier.dev`. Nothing is sent u
 
 ### Push notifications
 
-There are two kinds of push notification, and they are not handled the same way:
+Happier delivers mobile push notifications through Expo, which forwards them to Apple or Google.
 
-- **From your computer.** When an agent finishes or needs your approval, the Happier CLI on your computer sends the notification through Expo's push service, which hands it to Apple or Google. **Push notification payloads are not end-to-end encrypted.** By default, Happier sends status-only notifications without session titles, message previews, tool details, or private self-hosted server addresses. If you explicitly opt into rich previews in notification settings, the notification can include the session title, a short preview of the agent's last message, or approval details (with secrets redacted before sending), and Expo, Apple and Google can see that text.
-- **From Happier Cloud.** Our server sends badge updates (the number on your app icon) and short account notices: a new sign-in to your account, Backup Vault billing and deletion warnings, and general alerts such as "A machine you follow went offline". These never include session titles, message text or other session content, but Expo, Apple and Google can read the notice text.
+- **From your computer.** The Happier CLI can send an alert when an agent finishes or needs your input. Alerts show status only by default. If you enable previews, they can include a Session title, a short message preview, or approval details. On compatible builds, when the CLI can encrypt a preview, it sends generic text with encrypted details your device can open if its settings allow them. If a suitable key is unavailable, the CLI can send readable preview text when your settings allow it. Turn on **Only send encrypted notification content** to use generic text in that case.
+- **From your Home.** Your Home sends badge updates and generic Session and Machine alerts with routing details, such as the event and the Session or Machine identifier. Your device can add a preview if it has access and your settings allow it. Happier servers also send Account notices, such as a new sign-in or a Backup Vault deletion warning. These can carry readable notice text.
 - **Live Activities (iPhone).** If you turn on lock-screen updates while Happier is closed, your server passes each session's status to Apple, through Happier's relay when your server uses it. When previews are allowed for Live Activities, the update also carries the session title and a short preview, and the relay and Apple can read it. With previews off, it carries only the status. These updates stop when you sign that phone out.
 
-We store your device's push token so notifications can reach you. Expo, Apple and Google see that token.
+We store a push token for your app installation so Expo can route notifications to the platform's delivery service. Expo and the relevant platform delivery service can read routing metadata and any unencrypted text they receive.
 
 ### Purchases and Supporter Pack
 

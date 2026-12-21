@@ -1363,8 +1363,8 @@ export default {
       type: 'seat',
       id: 'encryption',
       eyebrow: 'End-to-end encrypted Teams',
-      title: 'The Home runs the Team. It cannot read the Team’s work.',
-      lede: 'Home admins govern membership, identity, and policies without ever holding decryption keys for your Sessions.',
+      title: 'The Home runs the Team. Encrypted Session content stays private.',
+      lede: 'Home admins manage membership, identity and policies. For end-to-end encrypted Sessions, decryption keys stay with the people and Machines granted access. The Home can read content stored in plaintext mode.',
       people: [
         { kind: 'person', id: 'you@happier', label: 'You', sub: 'Keyholder' },
         { kind: 'person', id: 'maya@northstar', label: 'Maya', sub: 'Team Owner' },
