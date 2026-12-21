@@ -1899,4 +1899,70 @@ describe('deployment scoped read transport', () => {
         expect(fallbackRequests.filter(request => request.path === '/v1/artifacts/read')).toHaveLength(1);
         expect(fallbackRequests).toHaveLength(2);
     });
+
+    it('retries readEnvironment without includeArtifacts when an older Home rejects it with 400 deployment_invalid, and never retries 403/404/500', async () => {
+        const serverId = await homes.addHome({ name: 'Older Home env fallback', serverUrl: 'https://older-home-env.test',
+            accountId: 'account-older-home', accountEncryptionMode: 'plain' });
+        const scope = { serverId, accountId: 'account-older-home' };
+        const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const detail = createDeploymentEnvironmentDetailV1({
+            environment: createDeploymentEnvironmentHeaderV1({ id: 'env-older-home', serverId, contentArtifactId: 'artifact-env-older-home' }),
+            targetLinks: [],
+        });
+        const actionAccountContext = await import('@/sync/ops/actions/actionAccountContext');
+        const writer = await actionAccountContext.captureLazyActionAccountContext(serverId);
+        try {
+            await writer.createArtifactDocument({
+                artifactId: detail.environment.contentArtifactId,
+                header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name },
+                body: JSON.stringify(detail.content),
+            });
+        } finally { writer.dispose(); }
+        const transport = createDeploymentReadTransport(lifetime);
+        const options = { signal: new AbortController().signal };
+        const envPath = `/v1/deployments/environments/${detail.environment.id}`;
+        const isDeploymentOrArtifact = (request: Readonly<{ path: string }>) =>
+            request.path.startsWith('/v1/deployments/') || request.path.startsWith('/v1/artifacts');
+
+        // 1) Older Home rejects ?includeArtifacts=true with 400 deployment_invalid (unrecognized_keys) -> retries once without includeArtifacts and opens artifact via /v1/artifacts/read.
+        homes.answer(serverId, envPath, { select: (_input, request) => {
+            if (new URL(request.url).searchParams.get('includeArtifacts') === 'true') {
+                return {
+                    status: 400,
+                    body: {
+                        ok: false,
+                        error: 'deployment_invalid',
+                        diagnostic: { step: 'target_link.environment_read', field: '$input', rule: 'unrecognized_keys' },
+                    },
+                };
+            }
+            return { body: { ok: true, environment: detail.environment, targetLinks: [] } };
+        } });
+        const beforeRetry = homes.requests.length;
+        const retried = await transport.readEnvironment(scope, detail.environment.id, options);
+        expect(retried).toEqual({ ok: true, value: {
+            environment: detail.environment,
+            content: detail.content,
+            targetLinks: [],
+        } });
+        const retryRequests = homes.requests.slice(beforeRetry).filter(isDeploymentOrArtifact);
+        const envGets = retryRequests.filter(request => request.path.startsWith(envPath));
+        expect(envGets.map(request => new URL(request.path, 'https://older-home-env.test').searchParams.get('includeArtifacts')))
+            .toEqual(['true', null]);
+        expect(retryRequests.filter(request => request.path === '/v1/artifacts/read')).toHaveLength(1);
+
+        // 2) Non-deployment_invalid failures (403, 404, 500) must NEVER retry and must preserve the typed failure.
+        for (const [status, error, expectedCode] of [
+            [403, 'deployment_access_denied', 'deployment_access_denied'],
+            [404, 'deployment_unavailable', 'deployment_unavailable'],
+            [500, 'internal_error', 'home_unknown'],
+        ] as const) {
+            homes.answer(serverId, envPath, { status, body: { ok: false, error } });
+            const beforeError = homes.requests.length;
+            const failed = await transport.readEnvironment(scope, detail.environment.id, options);
+            expect(failed).toMatchObject({ ok: false, failure: { code: expectedCode } });
+            const errorGets = homes.requests.slice(beforeError).filter(request => request.path.startsWith(envPath));
+            expect(errorGets).toHaveLength(1);
+        }
+    });
 });

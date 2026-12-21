@@ -344,8 +344,25 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                 return { ...result, value: page };
             })
             : deliverGetArtifacts
-                ? await requestHomeDomain({ ...request, schema: DeploymentEnvironmentGetWithArtifactsResultV1Schema }).then(result => {
-                    if (!result.ok || !result.value.ok) return result;
+                ? await requestHomeDomain({ ...request, schema: DeploymentEnvironmentGetWithArtifactsResultV1Schema }).then(async result => {
+                    if (!result.ok) {
+                        if (result.failure.httpStatus === 400 && result.failure.code === 'deployment_invalid') {
+                            const fallbackBound = bindHomeDomainHttpRequestV1({
+                                transport: spec.serverTransport!,
+                                inputSchema: DeploymentActionInputSchemasV1[actionId],
+                                input: { ...input, serverId: account.serverIdentityId ?? account.serverId },
+                            });
+                            return requestHomeDomain<DeploymentActionOutputV1, string>({
+                                ...request,
+                                path: fallbackBound.path,
+                                method: fallbackBound.method,
+                                input: fallbackBound.body,
+                                schema: DeploymentActionOutputSchemasV1[actionId],
+                            });
+                        }
+                        return result;
+                    }
+                    if (!result.value.ok) return result;
                     const { artifacts, ...detail } = result.value;
                     if (artifacts !== undefined) deliverGetArtifacts(artifacts);
                     return { ...result, value: detail };
