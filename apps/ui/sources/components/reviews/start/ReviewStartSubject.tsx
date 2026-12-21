@@ -2,8 +2,10 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { formatHappierDiffStat, HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ReviewChangeType } from '@happier-dev/protocol/reviews/reviewStart';
 
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { FlowSelectField } from '@/components/ui/forms/dropdown/FlowSelectField';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -37,6 +39,7 @@ const SUBJECT_COPY = {
  * comparison already captured in Changes.
  */
 export type ReviewStartSubjectValue = ReviewChangeType | 'branch' | 'commit' | 'captured';
+type SubjectItem = DropdownMenuItem & Readonly<{ id: ReviewStartSubjectValue }>;
 
 /** What one change area holds now: its changed files and lines. */
 export type ReviewStartSubjectChanges = Readonly<{ files: number; added: number; removed: number }>;
@@ -80,14 +83,14 @@ export function ReviewStartSubject(props: ReviewStartSubjectProps) {
   const offersCommit = props.commit === true;
   const branchHead = props.branch?.head ?? null;
   const captured = props.captured ?? null;
-  const items = React.useMemo<readonly DropdownMenuItem[]>(() => captured ? [{
+  const items = React.useMemo<readonly SubjectItem[]>(() => captured ? [{
     id: 'captured',
     testID: 'review-start-subject:captured',
     title: captured.label,
     icon: <Icon name="git-diff" size={ICON_SIZE.sm} />,
     checked: props.value === 'captured',
   }] : [
-    ...props.options.map((value): DropdownMenuItem => {
+    ...props.options.map((value): SubjectItem => {
       const fact = formatChanges(changes?.[value]);
       return {
         id: value,
@@ -100,7 +103,7 @@ export function ReviewStartSubject(props: ReviewStartSubjectProps) {
       };
     }),
     ...(offersBranch ? [{
-      id: 'branch',
+      id: 'branch' as const,
       testID: 'review-start-subject:branch',
       title: t('reviewWalkthrough.start.subjectBranch'),
       subtitle: props.value === 'branch' && branchHead ? branchHead : t('reviewWalkthrough.start.subjectBranchLine'),
@@ -108,7 +111,7 @@ export function ReviewStartSubject(props: ReviewStartSubjectProps) {
       checked: props.value === 'branch',
     }] : []),
     ...(offersCommit ? [{
-      id: 'commit',
+      id: 'commit' as const,
       testID: 'review-start-subject:commit',
       title: t('reviewWalkthrough.start.subjectBaseCommit'),
       subtitle: t('reviewWalkthrough.start.subjectBaseCommitLine'),
@@ -118,9 +121,17 @@ export function ReviewStartSubject(props: ReviewStartSubjectProps) {
   ], [branchHead, captured, changes, offersBranch, offersCommit, props.options, props.value]);
   const chosen = items.find(item => item.id === props.value);
   const select = React.useCallback((id: string) => {
-    const area = id === 'branch' || id === 'commit' || id === 'captured' ? id : props.options.find(option => option === id);
-    if (area) onChange(area);
-  }, [onChange, props.options]);
+    const item = items.find(option => option.id === id);
+    if (!item || item.id === 'captured') return false;
+    onChange(item.id);
+    return true;
+  }, [items, onChange]);
+  useCurrentUiContextLocalCommands(props.disabled || captured ? [] : [{
+    key: 'review.start.comparison.subject',
+    title: t('agentStart.chips.scope'),
+    description: 'review.start.comparison.subject — Choose an offered comparison with {value: string}.',
+    invoke: input => isJsonObject(input) && typeof input.value === 'string' && select(input.value),
+  }]);
   return (
     <View testID="review-start-subject" style={styles.root}>
       <FlowSelectField

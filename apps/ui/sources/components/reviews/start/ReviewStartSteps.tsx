@@ -259,7 +259,20 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
     [index, onRemove, onUpdate],
   );
   const commandPrefix = `review.start.step.${index}`;
+  const onExpandedChange = React.useCallback(
+    (next: boolean) => onToggle(index, next),
+    [index, onToggle],
+  );
   const commands = useCurrentUiContextLocalCommands(props.disabled ? [] : [
+    {
+      key: `${commandPrefix}.expanded`,
+      title: t('reviewWalkthrough.start.stepOptions', { n: index + 1 }),
+      description: `${commandPrefix}.expanded — Expand or collapse this step with {value: boolean}.`,
+      invoke: input => {
+        if (!isJsonObject(input) || typeof input.value !== 'boolean') return false;
+        onExpandedChange(input.value);
+      },
+    },
     {
       key: `${commandPrefix}.focus`,
       title: t('reviewWalkthrough.start.focus'),
@@ -301,10 +314,6 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
       },
     })),
   ], { unbound: 'local' });
-  const onExpandedChange = React.useCallback(
-    (next: boolean) => onToggle(index, next),
-    [index, onToggle],
-  );
 
   const instruction = verifies ? (
     <View style={styles.instruction}>

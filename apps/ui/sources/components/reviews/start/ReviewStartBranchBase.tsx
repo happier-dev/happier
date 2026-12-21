@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ReviewChangeType } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ScmBranchListEntry } from '@happier-dev/protocol/scm/branches';
 
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -83,7 +85,7 @@ export function ReviewStartBranchBase(
       disabled?: boolean;
     }>,
 ) {
-  const { sessionId, serverId, workspace } = props;
+  const { sessionId, serverId, workspace, onChange } = props;
   const readCached = React.useCallback(
     () =>
       sessionId
@@ -126,6 +128,17 @@ export function ReviewStartBranchBase(
       if (!branch.isCurrent && branch.name !== props.head) names.add(branch.name);
     return Array.from(names, (name) => ({ id: name, title: name }));
   }, [list.branches, props.head, props.value]);
+  const select = React.useCallback((id: string) => {
+    if (!items.some(item => item.id === id)) return false;
+    onChange(id);
+    return true;
+  }, [items, onChange]);
+  useCurrentUiContextLocalCommands(props.disabled ? [] : [{
+    key: 'review.start.comparison.base_branch',
+    title: t('reviewWalkthrough.start.compareWith'),
+    description: 'review.start.comparison.base_branch — Choose an offered base branch with {value: string}.',
+    invoke: input => isJsonObject(input) && typeof input.value === 'string' && select(input.value),
+  }]);
   return (
     <View testID="review-start-branch-base" style={styles.row}>
       <Text style={styles.label}>
@@ -139,7 +152,7 @@ export function ReviewStartBranchBase(
         placeholder={t('reviewWalkthrough.start.chooseBranch')}
         searchPlaceholder={t('reviewWalkthrough.start.chooseBranch')}
         emptyLabel={list.phase === 'idle' ? undefined : t('common.loading')}
-        onSelect={props.onChange}
+        onSelect={select}
         disabled={props.disabled}
       />
     </View>
