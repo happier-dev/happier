@@ -296,8 +296,16 @@ async function exactRevisionInstalls({ repo, red, green, baseline }) {
       },
     });
     if (tree === green) for (const path of paths) greenInputs.add(path);
-    const identity = architecture => dependencyInputsIdentity({ ...dependencyIdentity, platform: 'linux', architecture }, inputSnapshot);
-    installs[tree] = { nodeAbi: dependencyIdentity.nodeAbi, x64: identity('x64'), arm64: identity('arm64') };
+    const keysFor = nodeAbi => {
+      const identity = architecture => dependencyInputsIdentity({ ...dependencyIdentity, nodeAbi, platform: 'linux', architecture }, inputSnapshot);
+      return { x64: identity('x64'), arm64: identity('arm64') };
+    };
+    // Keep the controller's keys at the top level for existing clients. The
+    // Linux pool also runs ABI 137 (nl1/nl3) and 147 (nl2) as of 2026-12-21.
+    const { nodeAbi } = dependencyIdentity;
+    const byNodeAbi = {};
+    for (const abi of ['137', '147']) if (abi !== nodeAbi) byNodeAbi[abi] = keysFor(abi);
+    installs[tree] = { nodeAbi, ...keysFor(nodeAbi), byNodeAbi };
   }
   return installs;
 }

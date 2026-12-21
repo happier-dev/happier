@@ -8,6 +8,7 @@ import { dirname, join, relative } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { INSTALL_MARKER, basisTreesRoot, estimateBasisInstallDisk, revisionInstallDir } from '../../apps/stack/scripts/build/source_revision_install_disk.mjs';
 import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
 import { resolveHeavyweightMemoryFloorKiB } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { assertValidationPackagesAvailable } from '../../apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs';
@@ -94,6 +95,32 @@ test('exact admission uses selected Git dependency inputs across paired trees, i
     '--red', '--patch', changedPatch, '--test', 'test.test.ts']);
   assert.equal(pair.revisionInstalls[pair.green][process.arch], changed.installIdentity);
   assert.equal(pair.revisionInstalls[pair.red][process.arch], expected.installIdentity);
+});
+
+test('a different worker Node ABI reuses only its own published exact install across a mixed rollout', async t => {
+  const component = 'apps/cli';
+  const { repo, baseTree } = fixture(t, { component });
+  const env = { HAPPIER_STACK_STORAGE_DIR: repo, HAPPIER_STACK_PM_CACHE_BASE_DIR: repo };
+  t.mock.property(process.versions, 'modules', '147');
+  const request = await prepareExactTreeRequest(repo, ['--base', baseTree, '--component', component, '--', 'node', '--test', 'test.mjs']);
+  const { revisionInstall } = await projectExactAdmission({ repoDir: repo, request, phase: 'GREEN' });
+  const { nodeAbi, x64, arm64 } = revisionInstall;
+  const legacy = { nodeAbi, x64, arm64 };
+  const current = await inspectDependencyInputs({ installDir: repo, runtimeIdentity: { platform: 'linux' } });
+  assert.equal(legacy.nodeAbi, '147');
+  assert.equal(legacy[process.arch], current.installIdentity);
+  t.mock.restoreAll();
+
+  t.mock.property(process.versions, 'modules', '137');
+  const { installIdentity } = await inspectDependencyInputs({ installDir: repo, runtimeIdentity: { platform: 'linux' } });
+  const dir = revisionInstallDir(basisTreesRoot(env), installIdentity);
+  mkdirSync(join(dir, 'node_modules'), { recursive: true });
+  writeFileSync(join(dir, INSTALL_MARKER), JSON.stringify({ installIdentity, binPaths: [] }));
+  assert.ok(await estimateBasisInstallDisk(legacy, env), 'older request has no key for the worker');
+  assert.equal(await estimateBasisInstallDisk(revisionInstall, env), undefined);
+  t.mock.restoreAll();
+  t.mock.property(process.versions, 'modules', '999');
+  assert.ok(await estimateBasisInstallDisk(revisionInstall, env), 'unknown ABI must reserve a cold install');
 });
 
 test('an explicit Windows run keeps the selected CLI tree and refuses paired Linux-only work', t => {

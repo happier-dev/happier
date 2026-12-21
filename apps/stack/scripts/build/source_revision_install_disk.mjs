@@ -43,7 +43,9 @@ export async function hasPublishedBasisInstall({ identity, scratchRoot }) {
 }
 
 export async function estimateBasisInstallDisk(identities, env) {
-  const candidate = identities?.nodeAbi === process.versions.modules ? identities[process.arch] : undefined;
+  const abi = process.versions.modules;
+  const keys = identities?.nodeAbi === abi ? identities : identities?.byNodeAbi?.[abi];
+  const candidate = keys?.[process.arch];
   const identity = typeof candidate === 'string' ? candidate : undefined;
   const install = { ...revisionInstallDiskDemand(basisTreesRoot(env), env), identity };
   return await hasPublishedBasisInstall(install) ? undefined : install;
