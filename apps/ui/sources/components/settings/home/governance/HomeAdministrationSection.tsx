@@ -27,7 +27,7 @@ import { isApprovalRequestV2InFlightStatus } from '@happier-dev/protocol/approva
  * content instead, with an explanation attached. The page header stays above it.
  */
 const HomeAdministrationStateCard = React.memo(function HomeAdministrationStateCard(props: Readonly<{
-    kind: 'loading' | 'unavailable' | 'error';
+    kind: 'loading' | 'unavailable' | 'denied' | 'error';
     title: string;
     body?: string;
     action?: Readonly<{ label: string; onPress: () => void }>;
@@ -257,7 +257,7 @@ export const HomeAdministrationSection = React.memo(function HomeAdministrationS
         const unsupported = state.error.kind === 'unsupported';
         return conditionPage(
             <HomeAdministrationStateCard
-                kind={denied || unsupported ? 'unavailable' : 'error'}
+                kind={denied ? 'denied' : unsupported ? 'unavailable' : 'error'}
                 title={denied ? t('homeGovernance.forbiddenTitle') : t('homeGovernance.unavailableTitle')}
                 body={denied
                     ? props.forbiddenBody ?? t('homeGovernance.forbiddenBody')
