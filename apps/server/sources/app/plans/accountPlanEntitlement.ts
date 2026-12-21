@@ -30,7 +30,7 @@ import {
 import { lockAlwaysOnCapacityInTx, readAccountPlanAddOnsInTx } from './accountPlanAddOns';
 import { readPendingAlwaysOnAddOnChangesInTx } from './alwaysOnAddOnChange';
 import { formatUtcUsagePeriod, formatUtcUsageWindow, MAX_HOSTED_USAGE_BUCKET_UNITS, readHostedUsageEffectiveLimitInTx,
-    reserveHostedUsageBucketInTx, type HostedUsageBucketMetric } from './hostedUsageBucket';
+    readHostedUsageGrantAmountsInTx, reserveHostedUsageBucketInTx, type HostedUsageBucketMetric } from './hostedUsageBucket';
 import { readAlwaysOnMonthlyOffer } from './plansConfig';
 import { SEATED_TEAM_ROLE_WHERE } from '@/app/teams/memberships/effectiveMembership';
 import { countTeamRegisteredMachinesInTx, paidTeamGraceCutoff, readAccountEntitlementSqlRowsInTx,
@@ -669,13 +669,12 @@ export async function readTeamLimitsInTx(
     return readTeamLimitsFromTableInTx(tx, teamId, table, now);
 }
 
-async function readTeamLimitsFromTableInTx(tx: Tx, teamId: string, table: ResolvedLimitTable, now: Date):
-    Promise<ResolvedTeamLimits | null> {
-    const team = await tx.team.findUnique({
-        where: { id: teamId },
-        select: { id: true, archivedAt: true, paidSeats: true, planEndsAt: true },
-    });
-    if (!team || team.archivedAt !== null) return null;
+function resolveTeamLimitsFromRow(
+    team: Readonly<{ id: string; archivedAt: Date | null; paidSeats: number; planEndsAt: Date | null }>,
+    table: ResolvedLimitTable,
+    now: Date,
+): ResolvedTeamLimits | null {
+    if (team.archivedAt !== null) return null;
     const selfHosted = table.plans.size === 0;
     const resolved = team.paidSeats > 0 ? resolveTeamPlanLimits(table, team.planEndsAt, now) : null;
     if (!resolved?.plan) {
@@ -705,6 +704,15 @@ async function readTeamLimitsFromTableInTx(tx: Tx, teamId: string, table: Resolv
         allowances: resolveAccountAllowances(teamLimits, { selfHosted }),
         pooledAllowances: resolveAccountAllowances(pooledLimits, { selfHosted }),
     };
+}
+
+async function readTeamLimitsFromTableInTx(tx: Tx, teamId: string, table: ResolvedLimitTable, now: Date):
+    Promise<ResolvedTeamLimits | null> {
+    const team = await tx.team.findUnique({
+        where: { id: teamId },
+        select: { id: true, archivedAt: true, paidSeats: true, planEndsAt: true },
+    });
+    return team ? resolveTeamLimitsFromRow(team, table, now) : null;
 }
 
 export type HostedTeamLimitsResult =
@@ -1148,6 +1156,133 @@ export async function reserveHostedGrowthUsageInTx(tx: Tx, input: Readonly<{
     return reserveHostedUsageBucketInTx(tx, { ownerKind: hosted.ownerKind, ownerId: hosted.ownerId,
         accountId: input.accountId,
         metric: input.metric, delta: input.units, limit, now: input.now });
+}
+
+function hostedAnalyticsOwnerKey(owner: string | Readonly<{ teamId: string }>): string {
+    return typeof owner === 'string' ? `account:${owner}` : `team:${owner.teamId}`;
+}
+
+function evaluateHostedAnalyticsEventAllowance(
+    base: ResolvedAllowance,
+    grantAmount: number,
+    currentMonthEvents: number,
+    requestedEvents: number,
+): HostedCapAdmissionResult {
+    const baseLimit = base.kind === 'limited' ? base.value : base.kind === 'unlimited' ? Infinity : 0;
+    const effectiveLimit = Math.min(MAX_HOSTED_USAGE_BUCKET_UNITS, Math.max(0, Math.floor(baseLimit)) + grantAmount);
+    const allowance = base.kind === 'unlimited' ? base : { kind: 'limited' as const, value: effectiveLimit };
+    const admission = checkFiniteAllowance(
+        allowance,
+        currentMonthEvents,
+        Math.max(1, requestedEvents),
+        'hosted_analytics_events_limit',
+    );
+    return admission.ok ? { ok: true as const, allowance: base } : admission;
+}
+
+/** Batched canonical `hostedAnalyticsEventsPerMonth` admission owner for multi-owner pages. */
+export async function admitHostedAnalyticsEventsBatchInTx(
+    tx: Tx,
+    owners: readonly (string | Readonly<{ teamId: string }>)[],
+    currentMonthEvents: number,
+    requestedEvents: number,
+    env: NodeJS.ProcessEnv,
+    now = new Date(),
+): Promise<Map<string, HostedCapAdmissionResult>> {
+    const results = new Map<string, HostedCapAdmissionResult>();
+    if (owners.length === 0) return results;
+    const table = resolveLimitTable(env, now);
+    if (!table.ok) {
+        for (const owner of owners) results.set(hostedAnalyticsOwnerKey(owner), { ok: false, error: 'plan_config_unavailable' });
+        return results;
+    }
+    if (table.plans.size === 0) {
+        const unlimited: HostedCapAdmissionResult = { ok: true, allowance: { kind: 'unlimited' } };
+        for (const owner of owners) results.set(hostedAnalyticsOwnerKey(owner), unlimited);
+        return results;
+    }
+    const accountIds = [...new Set(owners.filter((owner): owner is string => typeof owner === 'string'))];
+    const teamIds = [...new Set(owners.filter((owner): owner is Readonly<{ teamId: string }> => typeof owner !== 'string').map((owner) => owner.teamId))];
+    const period = formatUtcUsagePeriod(now);
+
+    if (accountIds.length > 0) {
+        const entitlements = await readAccountPlanEntitlementsInTx(tx, accountIds, table, now, { includeVoiceBilling: false });
+        const baseByAccountId = new Map<string, ResolvedAllowance>();
+        const grantAccountIds: string[] = [];
+        for (const accountId of accountIds) {
+            const key = hostedAnalyticsOwnerKey(accountId);
+            const entitlement = entitlements.get(accountId);
+            if (!entitlement) {
+                results.set(key, { ok: false, error: 'account_not_found' });
+                continue;
+            }
+            const hosted = resolveHostedAccountLimits(table, entitlement, null);
+            if (!hosted.ok) {
+                results.set(key, hosted);
+                continue;
+            }
+            const base = hosted.allowances.hostedAnalyticsEventsPerMonth;
+            baseByAccountId.set(accountId, base);
+            if (base.kind !== 'unlimited') grantAccountIds.push(accountId);
+        }
+        const grants = grantAccountIds.length > 0
+            ? await readHostedUsageGrantAmountsInTx(tx, {
+                ownerKind: 'account',
+                ownerIds: grantAccountIds,
+                period,
+                metric: 'analytics_events',
+            }, now)
+            : new Map<string, number>();
+        for (const [accountId, base] of baseByAccountId) {
+            results.set(
+                hostedAnalyticsOwnerKey(accountId),
+                evaluateHostedAnalyticsEventAllowance(base, grants.get(accountId) ?? 0, currentMonthEvents, requestedEvents),
+            );
+        }
+    }
+
+    if (teamIds.length > 0) {
+        const teamById = new Map<string, ResolvedTeamLimits>();
+        for (const chunk of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const rows = await tx.team.findMany({
+                where: { id: { in: [...chunk] } },
+                select: { id: true, archivedAt: true, paidSeats: true, planEndsAt: true },
+            });
+            for (const row of rows) {
+                const resolved = resolveTeamLimitsFromRow(row, table, now);
+                if (resolved) teamById.set(row.id, resolved);
+            }
+        }
+        const baseByTeamId = new Map<string, ResolvedAllowance>();
+        const grantTeamIds: string[] = [];
+        for (const teamId of teamIds) {
+            const key = hostedAnalyticsOwnerKey({ teamId });
+            const resolved = teamById.get(teamId);
+            if (!resolved) {
+                results.set(key, { ok: false, error: 'team_not_found' });
+                continue;
+            }
+            const base = resolved.pooledAllowances.hostedAnalyticsEventsPerMonth;
+            baseByTeamId.set(teamId, base);
+            if (base.kind !== 'unlimited') grantTeamIds.push(teamId);
+        }
+        const grants = grantTeamIds.length > 0
+            ? await readHostedUsageGrantAmountsInTx(tx, {
+                ownerKind: 'team',
+                ownerIds: grantTeamIds,
+                period,
+                metric: 'analytics_events',
+            }, now)
+            : new Map<string, number>();
+        for (const [teamId, base] of baseByTeamId) {
+            results.set(
+                hostedAnalyticsOwnerKey({ teamId }),
+                evaluateHostedAnalyticsEventAllowance(base, grants.get(teamId) ?? 0, currentMonthEvents, requestedEvents),
+            );
+        }
+    }
+
+    return results;
 }
 
 /** Canonical `hostedAnalyticsEventsPerMonth` admission owner. */

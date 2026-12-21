@@ -1,4 +1,5 @@
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { storageSql } from '@/storage/storageSql';
 
 export const MAX_HOSTED_USAGE_BUCKET_UNITS = 2_147_483_647;
@@ -21,16 +22,49 @@ export function utcUsagePeriodExpiresAt(now: Date): Date {
     return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
 }
 
+/** Current-period grant amounts for a set of owners under one meter and period. */
+export async function readHostedUsageGrantAmountsInTx(
+    tx: Tx,
+    input: Readonly<{ ownerKind: 'account' | 'team'; ownerIds: readonly string[]; period: string; metric: HostedUsageBucketMetric }>,
+    now: Date,
+): Promise<Map<string, number>> {
+    const amounts = new Map<string, number>();
+    const uniqueOwnerIds = [...new Set(input.ownerIds)];
+    if (uniqueOwnerIds.length === 0
+        || input.metric === 'server_monitor_probes'
+        || input.metric === 'growth_speed_crux_requests'
+        || input.metric === 'growth_speed_psi_requests') {
+        return amounts;
+    }
+    for (const chunk of portableQueryChunks({ values: uniqueOwnerIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+        const grouped = await tx.usageGrant.groupBy({
+            by: ['ownerId'],
+            where: {
+                ownerKind: input.ownerKind,
+                ownerId: { in: [...chunk] },
+                meter: input.metric,
+                period: input.period,
+                status: { in: ['applied', 'redeemed'] },
+                expiresAt: { gt: now },
+            },
+            _sum: { amount: true },
+        });
+        for (const row of grouped) {
+            amounts.set(row.ownerId, row._sum.amount ?? 0);
+        }
+    }
+    return amounts;
+}
+
 /** Current-period grant amount for the bucket and entitlement preflight. */
 export async function readHostedUsageGrantAmountInTx(tx: Tx, key: HostedUsageBucketKey, now: Date): Promise<number> {
-    if (key.metric === 'server_monitor_probes'
-        || key.metric === 'growth_speed_crux_requests' || key.metric === 'growth_speed_psi_requests') return 0;
-    const grant = await tx.usageGrant.aggregate({
-        where: { ownerKind: key.ownerKind, ownerId: key.ownerId, meter: key.metric, period: key.period,
-            status: { in: ['applied', 'redeemed'] }, expiresAt: { gt: now } },
-        _sum: { amount: true },
-    });
-    return grant._sum.amount ?? 0;
+    const amounts = await readHostedUsageGrantAmountsInTx(tx, {
+        ownerKind: key.ownerKind,
+        ownerIds: [key.ownerId],
+        period: key.period,
+        metric: key.metric,
+    }, now);
+    return amounts.get(key.ownerId) ?? 0;
 }
 
 export async function readHostedUsageEffectiveLimitInTx(tx: Tx, key: HostedUsageBucketKey,

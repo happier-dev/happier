@@ -34,7 +34,7 @@ import {
     hostedAnalyticsQuiescencePrefix,
 } from './hostedAnalyticsPartitionReads';
 import { admitHostedAnalyticsReadInTx } from './hostedAnalyticsReadAdmission';
-import { readHostedAnalyticsInclusionInTx } from './hostedAnalyticsAdmission';
+import { hostedAnalyticsInclusionOwnerKey, readHostedAnalyticsInclusionsInTx } from './hostedAnalyticsAdmission';
 
 const unavailable = refuse(503, 'hosted_analytics_not_configured');
 const storeUnavailable = refuse(503, 'analytics_store_unavailable');
@@ -672,18 +672,13 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
     async function admitInsightsPageInTx(tx: Tx, items: readonly DeploymentEnvironmentHeaderV1[]) {
         const partitions = new Map<string, string>();
         if (!store) return partitions;
-        const byOwner = new Map<string, boolean>();
-        for (const item of items) {
-            // The inventory projection already redacts placement for link-only readers.
-            if (item.telemetryPlacement !== 'hosted' || item.deletedAtMs !== undefined) continue;
-            const owner = item.owner;
-            const key = owner.kind === 'account' ? `account:${owner.accountId}` : `team:${owner.teamId}`;
-            let included = byOwner.get(key);
-            if (included === undefined) {
-                included = (await readHostedAnalyticsInclusionInTx(tx, owner, env)).ok;
-                byOwner.set(key, included);
+        const hostedItems = items.filter((item) => item.telemetryPlacement === 'hosted' && item.deletedAtMs === undefined);
+        if (hostedItems.length === 0) return partitions;
+        const inclusions = await readHostedAnalyticsInclusionsInTx(tx, hostedItems.map((item) => item.owner), env);
+        for (const item of hostedItems) {
+            if (inclusions.get(hostedAnalyticsInclusionOwnerKey(item.owner))?.ok) {
+                partitions.set(item.id, hostedAnalyticsPartition(item.projectSourceId, item.id));
             }
-            if (included) partitions.set(item.id, hostedAnalyticsPartition(item.projectSourceId, item.id));
         }
         return partitions;
     }
