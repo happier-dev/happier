@@ -61,6 +61,7 @@ export function takeStaleArrival(id, repo, request) {
 
 const options = {
   base: { type: 'string' },
+  repo: { type: 'string' },
   component: { type: 'string' },
   'windows-target': { type: 'string' },
   class: { type: 'string' },
@@ -229,7 +230,7 @@ export function prepareExactTreeInput(cwd, argv) {
   }
   const windowsTarget = values['windows-target'];
   if (windowsTarget !== undefined && (!windowsTarget || component !== 'apps/cli' || !command.length
-    || tokens.some(token => !['base', 'component', 'patch', 'windows-target'].includes(token.name)))) {
+    || tokens.some(token => !['base', 'repo', 'component', 'patch', 'windows-target'].includes(token.name)))) {
     throw Object.assign(new Error('Windows exact execution takes one apps/cli tree and a raw command after --'),
       { code: 'exact-tree-invalid-windows-request' });
   }
@@ -240,7 +241,7 @@ export function prepareExactTreeInput(cwd, argv) {
       { code: 'exact-tree-invalid-measurement' });
   }
   const env = exactGitEnv();
-  const repo = exactGitAt(cwd, env)(['rev-parse', '--show-toplevel']);
+  const repo = exactGitAt(resolve(cwd, values.repo ?? '.'), env)(['rev-parse', '--show-toplevel']);
   const git = exactGitAt(repo, env);
   const redPatches = values['red-patch'];
   const expectedRedErrors = values['expect-red-error'].length ? parseRedErrorExpectations({

@@ -566,10 +566,10 @@ if (process.argv[1] && resolve(process.argv[1]) === entry) {
     const separator = argv.indexOf('--');
     const launcherArgs = separator === -1 ? argv : argv.slice(0, separator);
     if (!['--worker', '--admitted'].includes(argv[0]) && launcherArgs.includes('--help')) {
-      console.log('Usage: node scripts/testing/runExactTree.mjs --base <revision> --component <path> '
+      console.log('Usage: node scripts/testing/runExactTree.mjs [--repo <checkout>] --base <revision> --component <path> '
         + '[--red | --red-patch <patch>] [--patch <patch>] [--class <class>] [--expect-red-error <json>] '
         + '(--test <file>... | -- <command> [args...])');
-      console.log('       node scripts/testing/runExactTree.mjs --base <revision> --component apps/cli '
+      console.log('       node scripts/testing/runExactTree.mjs [--repo <checkout>] --base <revision> --component apps/cli '
         + '--windows-target <name> [--patch <patch>] -- <command> [args...]');
     } else if (!foreground && !agentService && shouldSubmitExactTreeService(argv[0])) {
       await submitExactTreeService(entry, argv, stop.signal);

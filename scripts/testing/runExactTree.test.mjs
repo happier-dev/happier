@@ -68,6 +68,17 @@ function fixture(t, { component = 'component', setupSource, changeLayout = true 
 
 const command = ['--', 'node', '-e', 'process.exitCode = 0'];
 
+test('an explicit repository selects the named checkout and its patched tree from another checkout', t => {
+  const caller = fixture(t);
+  const selected = fixture(t, { component: 'selected' });
+  const request = prepareExactTreeInput(caller.repo, [
+    `--repo=${relative(caller.repo, selected.repo)}`, '--base', selected.base, '--component', 'selected',
+    '--patch', relative(caller.repo, selected.greenPatch), ...command,
+  ]);
+  assert.equal(request.repo, selected.repo);
+  assert.equal(request.green, selected.expectedGreen);
+});
+
 test('exact admission uses selected Git dependency inputs across paired trees, independent of the dirty checkout', async t => {
   const component = 'packages/fixture';
   const { repo, git, baseTree, patch, greenPatch } = fixture(t, { component, setupSource(root) {
