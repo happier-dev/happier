@@ -145,6 +145,8 @@ export async function approveRemoteMachinePairing(params: Readonly<{
     homeServerIdentityId: string;
     pairing?: unknown;
     supportsTokenOnly?: boolean;
+    /** Home relayed this pairing instead of the approver reading it over its own SSH channel. */
+    relayedByHome?: true;
     /** An admitted Account operation retains its captured credentials through ordinary pairing. */
     credentials?: AuthCredentials;
     signal?: AbortSignal;
@@ -185,6 +187,7 @@ export async function approveRemoteMachinePairing(params: Readonly<{
             pairingContext: pairing,
             targetCredentials: credentials,
             supportsTokenOnly: params.supportsTokenOnly === true,
+            ...(params.relayedByHome ? { relayedByHome: true } : {}),
             ...(params.signal ? { signal: params.signal } : {}),
         });
     } finally {

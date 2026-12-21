@@ -49,7 +49,7 @@ export function createUiManagedHostedSsh(account: LazyActionAccountContext, sign
                         if (event.homeServerIdentityId !== target.homeServerIdentityId) {
                             throw new ManagedMachineControllerError('enrollment_retired');
                         }
-                        await approveRemoteMachinePairing({ ...event,
+                        await approveRemoteMachinePairing({ ...event, relayedByHome: true,
                             parsed: { homeTarget: target, relay: { relayUrl: target.canonicalAuthUrl } },
                             credentials: account.credentials, signal,
                         });

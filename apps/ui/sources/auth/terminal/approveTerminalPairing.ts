@@ -9,7 +9,7 @@ import {
 import { isLegacyAuthCredentials, readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { parseToken } from '@/utils/auth/parseToken';
-import { authApproveWithTransport, type AdmittedTerminalAuthRequest, type AuthApproveOutcome, type AuthApproveResult } from '@/auth/flows/approve';
+import { authApproveWithTransport, TerminalApprovalRefusal, type AdmittedTerminalAuthRequest, type AuthApproveOutcome, type AuthApproveResult } from '@/auth/flows/approve';
 import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
@@ -78,6 +78,8 @@ type ApproveTerminalPairingParams = Readonly<{
     pairingContext: Readonly<{ secret: Uint8Array; createdAtMs: number; expiresAtMs: number }>;
     targetCredentials: AuthCredentials;
     supportsTokenOnly: boolean;
+    /** Home relayed the terminal key and pairing secret, so Home could have chosen them. */
+    relayedByHome?: true;
     signal?: AbortSignal;
 }>;
 
@@ -93,6 +95,11 @@ export async function approveTerminalPairing(params: ApproveTerminalPairingParam
     params.signal?.throwIfAborted();
     const currentness = params.admittedRequest ? params.currentness : await resolveTerminalPairingCurrentness(params);
     const material = await resolveTerminalProvisioningMaterial(params.targetCredentials, currentness);
+    // Encrypted Account material is sealed only to a key the approver received without Home in between.
+    if (params.relayedByHome && material.type !== 'tokenOnly') {
+        if (material.type === 'rotatedContent') material.contentRoot.fill(0);
+        throw new TerminalApprovalRefusal('account_mode_mismatch');
+    }
     if (material.type === 'tokenOnly') {
         if (!params.supportsTokenOnly) {
             throw new Error('Token-only terminal pairing requires an authenticated compatible reader');
