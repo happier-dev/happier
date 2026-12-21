@@ -905,9 +905,10 @@ export function copyDirDereferenceContainedSync({
 export function collectRuntimeDependencyEdges({ packageJson, resolveFromPackageJsonPath, dereferenceRootDir }) {
   const dependencies = collectExternalRuntimeDependencies(packageJson);
   let commonResolveFromPackageJsonPath;
-  // Transformers 3.8.1's Node ESM entrypoint imports Common without declaring
-  // it. Match its Node runtime's declared Common, not the incompatible Web copy.
-  if (packageJson.name === '@huggingface/transformers' && packageJson.version === '3.8.1'
+  // These Transformers Node ESM entrypoints import Common without declaring it.
+  // Resolve it from the Node runtime's dependencies to preserve its version.
+  if (packageJson.name === '@huggingface/transformers'
+    && (packageJson.version === '3.8.1' || packageJson.version === '4.3.2')
     && !dependencies.some((dependency) => dependency.name === 'onnxruntime-common')) {
     const nodeRuntime = resolveInstalledRuntimePackage({
       packageName: 'onnxruntime-node', resolveFromPackageJsonPath, dereferenceRootDir,

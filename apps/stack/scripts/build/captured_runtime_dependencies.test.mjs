@@ -188,7 +188,7 @@ test('retains dynamically selected native PTY providers without emitted imports'
   for (const id of ids) assert.equal(require(id).backend, id);
 });
 
-test('retains Transformers Node Common separately from its Web Common after capture', async t => {
+for (const transformersVersion of ['3.8.1', '4.3.2']) test(`retains Transformers ${transformersVersion} Node Common separately from its Web Common after capture`, async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-transformers-common-capture-' });
   const repo = fixture.path('repo');
   const cli = join(repo, 'apps/cli');
@@ -205,13 +205,13 @@ test('retains Transformers Node Common separately from its Web Common after capt
   await packageAt(node, { name: 'onnxruntime-node', version: '1.21.0', dependencies: { 'onnxruntime-common': '1.21.0' } }, 'module.exports = require("onnxruntime-common");');
   await packageAt(web, { name: 'onnxruntime-web', version: '1.22.0', dependencies: { 'onnxruntime-common': '1.22.0' } }, 'module.exports = require("onnxruntime-common");');
   await mkdir(join(transformers, 'dist'));
-  await writeFile(join(transformers, 'package.json'), JSON.stringify({ name: '@huggingface/transformers', version: '3.8.1', type: 'module', dependencies: {
+  await writeFile(join(transformers, 'package.json'), JSON.stringify({ name: '@huggingface/transformers', version: transformersVersion, type: 'module', dependencies: {
     'onnxruntime-node': '1.21.0', 'onnxruntime-web': '1.22.0',
   } }));
-  // The real 3.8.1 Node entry imports Common without declaring it; the existing
-  // vendoring rule chooses Node's declared Common rather than Web's version.
+  // Both Node entries import Common without declaring it. Keep the two
+  // runtime versions distinct even after the original install is removed.
   await writeFile(join(transformers, 'dist/transformers.node.mjs'), 'import common from "onnxruntime-common"; import web from "onnxruntime-web"; export const runtimes = [common.runtime, web.runtime];');
-  await writeFile(join(cli, 'package.json'), JSON.stringify({ dependencies: { '@huggingface/transformers': '3.8.1' } }));
+  await writeFile(join(cli, 'package.json'), JSON.stringify({ dependencies: { '@huggingface/transformers': transformersVersion } }));
   const outputDir = fixture.path('capture');
   await captureRuntimeDependencies({ imports: [], outputDir, sourceRepoDir: repo });
   await rm(repo, { recursive: true });
