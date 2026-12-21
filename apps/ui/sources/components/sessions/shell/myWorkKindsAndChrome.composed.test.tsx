@@ -181,6 +181,39 @@ it('opens and reloads a fresh phone My work with all four kinds selected by defa
     } finally { await screen.unmount(); restore(); }
 });
 
+// FO-FR-2: a cold My work drew one skeleton per Discussion and Review source while their first answers were pending.
+it('answers a cold My work with the list\'s one loading scene while Discussions and Reviews start, then settles empty', async () => {
+    const { home, restore } = await prepareMyWork({ fresh: true });
+    // A new Account's Sessions and Workflow Runs answer at once, with none; only Discussions and Reviews are still starting.
+    const { isDataReady, sessionListIndexByServerId, sessionListRowsByServerId } = storage.getState();
+    storage.getState().applyServerScopedSessionListRows(home, [], { source: 'ordinary', mode: 'replace' });
+    storage.setState({ isDataReady: true });
+    homes.answer(home, '/v3/automations/runs/workflow-storage', { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+    let release!: () => void;
+    const answered = new Promise<void>(resolve => { release = resolve; });
+    homes.answer(home, `GET ${DISCUSSION_HTTP_PATHS_V1.collection}`, { respondAfter: answered,
+        body: DiscussionListResponseV1Schema.parse({ discussions: [], nextCursor: null }) });
+    homes.answer(home, 'POST /v1/reviews/list', { respondAfter: answered,
+        body: ReviewListResponseV1Schema.parse({ items: [], cursor: null }) });
+    const screen = await renderScreenWithHappierUi(<MyWork />);
+    try {
+        // The real repositories start from idle and ask their Home; nothing has answered yet.
+        await waitForHomeGovernance(() => {
+            expect(homes.requests.filter(({ path }) => path.split('?')[0] === DISCUSSION_HTTP_PATHS_V1.collection).length).toBeGreaterThan(0);
+            expect(homes.requestsFor('/v1/reviews/list').length).toBeGreaterThan(0);
+        });
+        expect(screen.findAllHostsByTestId('session-list-skeleton')).toHaveLength(1);
+        await act(async () => release());
+        await waitForHomeGovernance(() => expect(screen.findAllHostsByTestId('session-list-skeleton')).toHaveLength(0));
+        expect(screen.findByTestId(`my-work-source:discussions:${home}`)).toBeNull();
+        expect(screen.findByTestId(`my-work-source:reviews:${home}`)).toBeNull();
+    } finally {
+        await screen.unmount();
+        restore();
+        storage.setState({ isDataReady, sessionListIndexByServerId, sessionListRowsByServerId });
+    }
+});
+
 const countMenuLayout = {
     wrapper: CorePluginUiPresentationScope,
     createNodeMock: () => ({

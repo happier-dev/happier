@@ -797,6 +797,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                     : t('teams.join.joinAction', { team: teamName }),
             onPress: () => { void runAction(TEAM_JOIN_ACTION_ID, () => acceptInvitation(projection)); },
             disabled: effectivePendingActionId !== null,
+            loading: joining,
             iconName: null,
         } : undefined;
         notNowAction = joinable && props.onBack ? {

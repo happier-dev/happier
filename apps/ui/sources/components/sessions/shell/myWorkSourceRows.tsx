@@ -95,6 +95,11 @@ const ReviewWorkRow = React.memo(function ReviewWorkRow({ review, run, showKindM
     </WorkspaceDestinationRow>;
 });
 
+/** Whether a mixed source has not yet given its first answer: the list then shows its one loading scene. */
+export function isMyWorkFirstAnswerPending(sources: readonly MyWorkSourceState[]): boolean {
+    return sources.some(state => sourcePresentation(state).kind === 'initial_loading');
+}
+
 function sourcePresentation(state: MyWorkSourceState): SessionListQueryPresentation {
     const snapshot = state.snapshot;
     if (snapshot.status === 'idle' || snapshot.status === 'loading') {
@@ -227,8 +232,10 @@ export function projectMyWorkSourceStatuses(input: Readonly<{
     for (const state of input.sources) {
         const presentation = sourcePresentation(state);
         const count = state.snapshot.items?.length ?? 0;
-        // A kind with nothing to show and nothing to do draws no line: the Sessions skeleton, then the one empty
-        // scene, speak for the list. A line stays only where it names a next step or a change over retained rows.
+        // A kind with nothing to show and nothing to do draws no line: the list's one loading scene, then its one
+        // empty scene, speak for it (a first answer still pending is that loading scene, never a skeleton per kind).
+        // A line stays only where it names a next step or a change over retained rows.
+        if (presentation.kind === 'initial_loading') continue;
         if (presentation.kind === 'ready' && presentation.complete) continue;
         if (presentation.kind === 'refreshing' && count === 0) continue;
         const { binding, retry, loadMore } = state.source;

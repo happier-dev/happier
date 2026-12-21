@@ -210,6 +210,8 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
             invalid={error !== null}
             secureTextEntry={!revealed}
             autoFocus={props.autoFocus !== false}
+            // Standalone, the field's line stands on the key's own left edge, not centred under the wider column.
+            footer={onPrimaryChange ? undefined : helpLine}
         />
     );
     // One slot: the clipboard while the key is empty, then the choice to show what was entered.
@@ -241,7 +243,7 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
         <View style={styles.root}>
             {/* The key stands in the step's field column, like every other signed-out field, and lays itself out by it. */}
             <StepForm>{keyCells}</StepForm>
-            {helpLine ? <View style={styles.help}>{helpLine}{createAccountAction}</View> : null}
+            {createAccountAction ? <View style={styles.help}>{createAccountAction}</View> : null}
             <View style={styles.actions}>
                 <WelcomeActionCard
                     testID={clipboardOrReveal.testID}

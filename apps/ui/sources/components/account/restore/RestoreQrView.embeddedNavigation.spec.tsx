@@ -19,6 +19,7 @@ import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppR
 import { createServerAccountConnectionProbeHttpResponse } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
 import { t } from '@/text';
+import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 
 installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('restore_requester_navigation', { preserveGenerations: true });
@@ -345,6 +346,9 @@ describe('RestoreQrView known-target requester QR', () => {
         await act(async () => details?.props.onPress());
         expect(screen.getTextContent()).toContain(t('connect.pairingLinkSecurityWarning'));
         expect(screen.findByTestId('restore-requester-link-value')?.props.value).toBe(link);
+        // PQ row 58: the step column runs over the planet, so the opened link stands on the column's glass.
+        expect(screen.findAllByType(GlassSurface).some((surface) =>
+            surface.findAll((node) => node.props.testID === 'restore-requester-link').length > 0)).toBe(true);
         await screen.pressByTestIdAsync('restore-requester-link-copy');
         expect(boundary.copy).toHaveBeenCalledWith(link);
     });

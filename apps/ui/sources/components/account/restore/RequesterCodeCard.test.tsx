@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 
 import { RequesterCodeCard } from './RequesterCodeCard';
+import { PAIRING_QR_PALETTE } from '@/components/auth/pairing/pairingQrPalette';
 
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } =
@@ -64,4 +65,30 @@ describe('RequesterCodeCard', () => {
     expect(screen.findHostByTestId('restore-requester-countdown')).toBeFalsy();
     expect(screen.findAllHostsByTestId('restore-requester-status')).toHaveLength(1);
   });
+
+  it('draws the Approved check with at least 3:1 contrast against its disc', async () => {
+    const screen = await renderScreen(
+      <RequesterCodeCard link={LINK} qrAvailable expiresAtMs={null} approved />,
+    );
+    const check = screen.findHostByTestId('restore-requester-approved-check');
+    const disc = check?.findAll((node) => typeof node.type === 'string'
+      && typeof flattenStyle(node.props.style)?.backgroundColor === 'string')[0];
+    const discColor = flattenStyle(disc?.props.style)?.backgroundColor as string;
+    expect(contrastRatio(discColor, PAIRING_QR_PALETTE.paper)).toBeGreaterThanOrEqual(3);
+  });
 });
+
+function flattenStyle(style: unknown): Record<string, unknown> | undefined {
+  if (Array.isArray(style)) return Object.assign({}, ...style.map(flattenStyle));
+  return style && typeof style === 'object' ? style as Record<string, unknown> : undefined;
+}
+
+function contrastRatio(a: string, b: string): number {
+  const luminance = (hex: string) => {
+    const [r, g, bl] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}

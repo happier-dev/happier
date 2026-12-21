@@ -158,10 +158,11 @@ export const RequesterCodeCard = React.memo(function RequesterCodeCard(
       <View
         style={[
           styles.checkDisc,
-          { backgroundColor: theme.colors.state.success.border },
+          { backgroundColor: theme.colors.state.success.foreground },
         ]}
       >
-        {/* Drawn in the code's own paper white, so it reads the same over the softened code in both themes. */}
+        {/* Drawn in the code's own paper white, so it reads the same over the softened code in both themes. The disc
+            takes the scene's Approved ink (the status line's check), which holds 3:1 against that white in light. */}
         <Icon name="check" size={28} color={PAIRING_QR_PALETTE.paper} />
       </View>
     </Animated.View>

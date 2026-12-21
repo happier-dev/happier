@@ -26,6 +26,7 @@ import {
 import { usePreventRemove } from 'expo-router/build/react-navigation/native/index';
 import { RequesterCodeCard } from './RequesterCodeCard';
 import { PairingLinkDisclosure } from '@/components/auth/pairing/PairingLinkDisclosure';
+import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import type { HomeQrEntryIntent } from '@/auth/pairing/homeQrEntryIntent';
 import { openEnrolledHomeOrReturnToShell, type OpenEnrolledHomeResult } from '@/auth/pairing/openEnrolledHome';
 import { cancelFirstArrivalStep, holdFirstArrivalStep } from '@/components/ui/motion/stepMotion/StepMotionStage';
@@ -114,6 +115,11 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     embeddedRequesterCode: {
         alignItems: 'center',
+    },
+    embeddedLinkSurface: {
+        width: '100%',
+        borderWidth: StyleSheet.hairlineWidth,
+        borderRadius: theme.borderRadius.lg,
     },
     // The Home the code is for, one quiet line over the code (direction A keeps the step's heading as its title).
     embeddedTargetName: {
@@ -212,7 +218,7 @@ export type RestoreQrViewProps = Readonly<{
 }>;
 
 export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrViewProps) {
-    useUnistyles();
+    const { theme } = useUnistyles();
     const styles = stylesheet;
     const router = useRouter();
     const signInEntry = React.useContext(WizardAuthReturnRouteContext);
@@ -467,13 +473,17 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
                             />
                         </View>
                     ) : null}
-                    {pairing.phase === 'ready' && (!embedded || pairingLinkShown) ? (
-                        <PairingLinkDisclosure
-                            testIDPrefix="restore-requester-link"
-                            link={pairing.link}
-                            // Embedded, the link opens from its mark on the ways row (lab Approve has no Details block).
-                            open={embedded ? true : undefined}
-                        />
+                    {pairing.phase === 'ready' && !embedded ? (
+                        <PairingLinkDisclosure testIDPrefix="restore-requester-link" link={pairing.link} />
+                    ) : null}
+                    {/* Embedded, the link opens from its mark on the ways row (lab Approve has no Details block). The
+                        step column may run over the planet (owner 2026-11-27), so the opened link stands on the
+                        column's glass as its other Elements do. */}
+                    {pairing.phase === 'ready' && embedded && pairingLinkShown ? (
+                        <GlassSurface surfaceGroup="card" nested finishRole={null} solidColor={theme.colors.surface.base}
+                            style={[styles.embeddedLinkSurface, { borderColor: theme.colors.border.default }]}>
+                            <PairingLinkDisclosure testIDPrefix="restore-requester-link" link={pairing.link} open />
+                        </GlassSurface>
                     ) : null}
                 </View>}
 

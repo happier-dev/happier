@@ -10,7 +10,7 @@ import type { SessionListStorageFilter } from '@/sync/domains/session/sessionSto
 import { sessionListStyles } from './sessionListStyles';
 import { SessionListDropOverlay } from './drag/SessionListDropOverlay';
 import { SessionListVirtualizedContent } from './sessionListVirtualizedContent';
-import { projectMyWorkSourceEntries, projectMyWorkSourceStatuses, useMyWorkSourceProjection } from './myWorkSourceRows';
+import { isMyWorkFirstAnswerPending, projectMyWorkSourceEntries, projectMyWorkSourceStatuses, useMyWorkSourceProjection } from './myWorkSourceRows';
 import { useMyWorkSources } from './useMyWorkSources';
 import { joinMyWorkReviewsToRuns } from '@/sync/domains/sessionList/sessionListIndex';
 import { SessionListSearchChrome } from './search/SessionListSearchChrome';
@@ -371,6 +371,7 @@ function SessionsListViewContent(props: SessionsListViewContentProps) {
 }
 
 const NO_MY_WORK_HOMES: readonly string[] = Object.freeze([]);
+const MIXED_FIRST_ANSWER_PENDING = Object.freeze({ kind: 'initial_loading' } as const);
 
 function VisibleSessionsListViewContent(
     props: Omit<SessionsListViewContentProps, 'surfaceOwnership'> & Readonly<{
@@ -455,6 +456,8 @@ function VisibleSessionsListViewContent(
     }), [sources, unboundHomes, filters, defaultFilters, viewContext, includeInactive, resetFilters, setIncludeInactive, isDataActive]);
     const mixedRows = React.useMemo(() => ({ entries, statuses }), [entries, statuses]);
     const hasMixedRows = mixedRows.entries.length > 0 || mixedRows.statuses.length > 0;
+    // A mixed source's first answer, still pending over an empty list, is the list's own loading scene.
+    const mixedFirstAnswerPending = !hasMixedRows && isMyWorkFirstAnswerPending(sources);
     const viewState = useSessionListViewStateFromPaneState(props.storageKind, renderedPaneState, props.filterController, {
         pathname: props.pathname,
         surfaceOwnership,
@@ -596,8 +599,12 @@ function VisibleSessionsListViewContent(
         [props.filterController.queryHomes],
     );
     const queryPresentationState = React.useMemo(() => {
-        const presentation = props.paneState.queryPresentation;
-        if (!presentation || (!show.includes('sessions') && !show.includes('runs'))) return undefined;
+        const sessionsPresentation = show.includes('sessions') || show.includes('runs') ? props.paneState.queryPresentation : undefined;
+        // Sessions' own refusal or partial line keeps its words; otherwise a pending mixed source holds the loading scene.
+        const presentation = mixedFirstAnswerPending && queryVisibleSessionCount === 0
+            && sessionsPresentation?.kind !== 'error' && sessionsPresentation?.kind !== 'partial'
+            ? MIXED_FIRST_ANSWER_PENDING : sessionsPresentation;
+        if (!presentation) return undefined;
         return {
             presentation,
             visibleSessionCount: queryVisibleSessionCount,
@@ -621,6 +628,7 @@ function VisibleSessionsListViewContent(
         handleLoadMoreSessions,
         handleRetrySessions,
         handleShowInactive,
+        mixedFirstAnswerPending,
         props.filterController.defaultFilters,
         props.filterController.filters,
         props.filterController.includeInactive,
@@ -695,7 +703,7 @@ function VisibleSessionsListViewContent(
                     <SessionListVirtualizedContent
                         listRef={viewState.virtualizedListRef}
                         leading={listLeading}
-                        emptyBody={hasMixedRows ? undefined : props.emptyBody}
+                        emptyBody={hasMixedRows || mixedFirstAnswerPending ? undefined : props.emptyBody}
                         nodes={nodes}
                         rowDensity={viewState.rowDensity}
                         rowHeight={viewState.rowHeight}

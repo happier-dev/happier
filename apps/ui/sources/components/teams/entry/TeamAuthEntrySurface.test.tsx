@@ -1147,6 +1147,34 @@ describe('TeamAuthEntrySurface', () => {
         expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(0);
     });
 
+    // FO-FR-1: Join said "Joining" and refused presses, but its button never showed the shared busy state.
+    it('shows Join busy through the shared action while the Home answers', async () => {
+        entryScope = 'invitation';
+        let release!: () => void;
+        const answered = new Promise<void>((resolve) => { release = resolve; });
+        acceptHttpResponse.mockReturnValueOnce({
+            body: TeamInvitationAcceptResultV1Schema.parse({ outcome: 'joined', teamId: 'team-1' }),
+            respondAfter: answered,
+        });
+        const screen = await renderScreen(
+            <TeamAuthEntrySurface
+                invitation={{ token: 'J'.repeat(43), accountScope: { serverId: homeId, accountId: 'account-1' } }}
+                target={target}
+                onBack={() => {}}
+                onSelectAction={() => {}}
+                onAdmissionComplete={() => {}}
+            />,
+        );
+        await waitForTestId(screen, 'team-auth-entry-join');
+        await act(async () => {
+            screen.pressByTestId('team-auth-entry-join');
+            await Promise.resolve();
+        });
+        await vi.waitFor(() => expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(1));
+        expect(screen.findByTestId('team-auth-entry-join')?.props.accessibilityState).toMatchObject({ busy: true });
+        await act(async () => release());
+    });
+
     it('says only "Signed in" for a signed-in Account the Home gives no name', async () => {
         entryScope = 'invitation';
         authorityFetch.mockImplementation(async () => readyResponse('invitation', undefined, {

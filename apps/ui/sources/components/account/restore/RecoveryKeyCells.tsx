@@ -60,6 +60,8 @@ export type RecoveryKeyCellsProps = Readonly<{
   accessibilityLabel: string;
   accessibilityLabelledBy?: string;
   accessibilityDescribedBy?: string;
+  /** The field's line (its error or description), drawn under the cells within the key's own edges. */
+  footer?: React.ReactNode;
 }>;
 
 /**
@@ -105,86 +107,97 @@ export const RecoveryKeyCells = React.forwardRef<
     rows.push(groups.slice(index, index + grid.groupsPerRow));
   }
   const nextIndex = characters.length;
+  // The key's drawn width (its widest row is the first): the line under it keeps to the key's edges, not the column's.
+  const keyWidthPx = (rows[0] ?? []).reduce((width, group, index) => width
+    + group.length * grid.cellWidthPx + (group.length - 1) * CELL_GAP_PX + (index > 0 ? theme.space.s12 : 0), 0);
 
   return (
     <View ref={columnRef} style={styles.root} onLayout={onLayout}>
-      <View
-        style={[styles.grid, props.align === 'start' ? styles.gridStart : null]}
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-      >
-        {rows.map((row, rowIndex) => (
-          <View key={rowIndex} style={styles.row}>
-            {row.map((group, groupIndex) => (
-              <View key={groupIndex} style={styles.group}>
-                {group.map((cellIndex) => {
-                  const character = characters[cellIndex];
-                  const next = focused && cellIndex === nextIndex;
-                  return (
-                    <View
-                      key={cellIndex}
-                      style={[
-                        styles.cell,
-                        cellSize,
-                        {
-                          backgroundColor: theme.colors.surface.base,
-                          borderColor: next
-                            ? theme.colors.text.primary
-                            : props.invalid
-                              ? theme.colors.state.danger.textForeground
-                              : theme.colors.border.default,
-                        },
-                        next ? styles.cellNext : null,
-                      ]}
-                    >
-                      <Text
+      <View style={styles.key}>
+        <View
+          style={[styles.grid, props.align === 'start' ? styles.gridStart : null]}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+        >
+          {rows.map((row, rowIndex) => (
+            <View key={rowIndex} style={styles.row}>
+              {row.map((group, groupIndex) => (
+                <View key={groupIndex} style={styles.group}>
+                  {group.map((cellIndex) => {
+                    const character = characters[cellIndex];
+                    const next = focused && cellIndex === nextIndex;
+                    return (
+                      <View
+                        key={cellIndex}
                         style={[
-                          styles.character,
+                          styles.cell,
+                          cellSize,
                           {
-                            color: character
+                            backgroundColor: theme.colors.surface.base,
+                            borderColor: next
                               ? theme.colors.text.primary
-                              : theme.colors.text.disabled,
+                              : props.invalid
+                                ? theme.colors.state.danger.textForeground
+                                : theme.colors.border.default,
                           },
+                          next ? styles.cellNext : null,
                         ]}
                       >
-                        {character ?? BLANK}
-                      </Text>
-                    </View>
-                  );
-                })}
-              </View>
-            ))}
-          </View>
-        ))}
+                        <Text
+                          style={[
+                            styles.character,
+                            {
+                              color: character
+                                ? theme.colors.text.primary
+                                : theme.colors.text.disabled,
+                            },
+                          ]}
+                        >
+                          {character ?? BLANK}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              ))}
+            </View>
+          ))}
+        </View>
+        <TextInput
+          ref={ref}
+          testID={props.testID}
+          accessibilityLabel={props.accessibilityLabel}
+          accessibilityLabelledBy={props.accessibilityLabelledBy}
+          aria-describedby={
+            Platform.OS === 'web' ? props.accessibilityDescribedBy : undefined
+          }
+          aria-invalid={props.invalid || undefined}
+          value={props.value}
+          onChangeText={props.onChangeText}
+          onSubmitEditing={props.onSubmitEditing}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          autoFocus={props.autoFocus}
+          secureTextEntry={props.secureTextEntry}
+          multiline={false}
+          // Enter submits and keeps the key focused, so a refused key can be corrected at once.
+          blurOnSubmit={!props.onSubmitEditing}
+          autoCapitalize="characters"
+          autoComplete="off"
+          autoCorrect={false}
+          spellCheck={false}
+          returnKeyType="go"
+          caretHidden
+          contextMenuHidden={false}
+          style={styles.input}
+        />
       </View>
-      <TextInput
-        ref={ref}
-        testID={props.testID}
-        accessibilityLabel={props.accessibilityLabel}
-        accessibilityLabelledBy={props.accessibilityLabelledBy}
-        aria-describedby={
-          Platform.OS === 'web' ? props.accessibilityDescribedBy : undefined
-        }
-        aria-invalid={props.invalid || undefined}
-        value={props.value}
-        onChangeText={props.onChangeText}
-        onSubmitEditing={props.onSubmitEditing}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
-        autoFocus={props.autoFocus}
-        secureTextEntry={props.secureTextEntry}
-        multiline={false}
-        // Enter submits and keeps the key focused, so a refused key can be corrected at once.
-        blurOnSubmit={!props.onSubmitEditing}
-        autoCapitalize="characters"
-        autoComplete="off"
-        autoCorrect={false}
-        spellCheck={false}
-        returnKeyType="go"
-        caretHidden
-        contextMenuHidden={false}
-        style={styles.input}
-      />
+      {props.footer ? (
+        <View testID={props.testID ? `${props.testID}-footer` : undefined}
+          style={[styles.footer, props.align === 'start' ? styles.gridStart : null, { width: keyWidthPx }]}>
+          {props.footer}
+        </View>
+      ) : null}
     </View>
   );
 });
@@ -192,7 +205,14 @@ export const RecoveryKeyCells = React.forwardRef<
 const styles = StyleSheet.create((theme) => ({
   root: {
     width: '100%',
+  },
+  key: {
+    width: '100%',
     position: 'relative',
+  },
+  footer: {
+    alignSelf: 'center',
+    marginTop: theme.space.s8,
   },
   grid: {
     alignSelf: 'center',
