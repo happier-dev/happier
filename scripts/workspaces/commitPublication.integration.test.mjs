@@ -1777,6 +1777,9 @@ test('publication regenerates a conflicting website plugin schema from both auth
   commit(first, '1');
   const candidate = commit(schema, '[1,0]');
   const stale = commit(schema, '[9,9]');
+  assert.equal(await publicationRenderScope({
+    repo, base: candidate, tree: git('rev-parse', stale + '^{tree}'), paths: [schema],
+  }), 'scoped', 'a schema-only correction should not wait behind multi-plugin generation');
   commit(first, '0');
   commit(second, '2');
   const parent = commit(schema, '[0,2]');
