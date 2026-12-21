@@ -1,6 +1,7 @@
 import { resolveExecutionRunRuntimeBackendTarget } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { randomUUID } from 'node:crypto';
+import { realpath } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import {
@@ -14,6 +15,7 @@ import type { AgentRuntimeDaemonServiceRoutes } from '@/daemon/controlServer';
 import type { TrackedSession } from '@/daemon/types';
 import { resolveReviewScmScope } from '@/agent/reviews/scope/resolve';
 import { resolveDefaultScmBackendRegistry } from '@/scm/scmBackendCatalog';
+import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import { loadScmCommitMessageContext } from '@/agent/runtime/bridges/executionRun/kinds/scmCommitMessage/loadScmCommitMessageContext';
 import { captureScmComparisonCommitTarget } from '@/scm/comparisons/captureScmComparison';
 import { type ProviderErrorV1, ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
@@ -251,16 +253,25 @@ export function createRunnerExecutionRunSnapshots(input: Readonly<{ controller?:
         const retained = snapshotId ? read(snapshotId, context) : null;
         if (!retained || !context.trackedSession || !await context.isCurrent()) return unavailable();
         context.signal?.throwIfAborted();
+        // The control server supplies the tracked Session's invocation context.
+        // Match against that directory (or its physical spelling), and only give SCM the tracked path.
+        const cwd = context.invocationContext.cwd;
+        const requestedCwd = operation.kind === 'execution_run.commit_message_context.resolve_v1'
+          ? operation.workingDirectory : operation.cwd;
+        if (!canonicalAbsolutePathsEqual(cwd, requestedCwd)) {
+          const physicalCwd = await realpath(cwd).catch(() => null);
+          if (!physicalCwd || !canonicalAbsolutePathsEqual(physicalCwd, requestedCwd)) return unavailable();
+        }
         const registry = await resolveDefaultScmBackendRegistry({ pluginRuntimeRegistry: retained.snapshot.runtimeRegistry });
         const result = operation.kind === 'execution_run.review_scm_scope.resolve_v1'
           ? { kind: 'execution_run.review_scm_scope' as const,
-            scope: await resolveReviewScmScope({ cwd: operation.cwd, intentInput: operation.intentInput, registry }) }
+            scope: await resolveReviewScmScope({ cwd, intentInput: operation.intentInput, registry }) }
           : operation.kind === 'execution_run.commit_message_context.resolve_v1'
             ? { kind: 'execution_run.commit_message_context' as const,
-              context: await loadScmCommitMessageContext({ ...operation, registry }).then(context => context.ok
+              context: await loadScmCommitMessageContext({ ...operation, workingDirectory: cwd, registry }).then(context => context.ok
                 ? { ...context, diffsByPath: [...context.diffsByPath] } : context) }
             : { kind: 'execution_run.scm_commit_target' as const,
-              capture: await captureScmComparisonCommitTarget({ cwd: operation.cwd, registry }) };
+              capture: await captureScmComparisonCommitTarget({ cwd, registry }) };
         context.signal?.throwIfAborted();
         if (read(snapshotId!, context) !== retained || !await context.isCurrent()) return unavailable();
         return { ok: true as const, result };

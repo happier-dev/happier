@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { realpath, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1 } from '@happier-dev/protocol/plugins/events/hostV1';
@@ -80,12 +80,28 @@ it('serves live checkout facts to an attached finite Review Run requested by an 
     return preflightDeepSecReviewScope({ mode: 'current_diff', scope: reply.result.scope, signal: h.signal });
   };
   try {
+    const outsideSession = join(dirname(h.cwd), 'outside-session-workspace');
+    const commitContext = { kind: 'execution_run.commit_message_context.resolve_v1' as const,
+      workingDirectory: h.cwd, maxFiles: 20, maxTotalDiffChars: 60_000 };
+    const commitTarget = { kind: 'execution_run.scm_commit_target.capture_v1' as const, cwd: h.cwd };
+    for (const request of [{ ...operation, cwd: outsideSession }, { ...commitContext, workingDirectory: outsideSession },
+      { ...commitTarget, cwd: outsideSession }]) {
+      expect.soft(await h.dispatch(request, snapshotId), request.kind).toMatchObject({
+        ok: false, error: { code: 'execution_run_contribution_snapshot_unavailable' },
+      });
+    }
     await writeFile(join(cwd, 'untracked.txt'), 'outside the committed comparison\n');
     await expect(preflight()).resolves.toBe('current_diff');
     await writeFile(tracked, 'dirty tracked checkout\n');
     await expect(preflight()).rejects.toThrow('clean tracked checkout');
     git('add', 'review.txt');
     await expect(preflight()).rejects.toThrow('clean tracked checkout');
+    expect(await h.dispatch(commitContext, snapshotId)).toMatchObject({
+      ok: true, result: { kind: 'execution_run.commit_message_context', context: { ok: true } },
+    });
+    expect(await h.dispatch(commitTarget, snapshotId)).toMatchObject({
+      ok: true, result: { kind: 'execution_run.scm_commit_target', capture: { success: true } },
+    });
   } finally {
     await h.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId });
   }
