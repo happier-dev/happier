@@ -8,7 +8,7 @@ import type { PluginJsonSchemaV2 } from '../plugins/contributions/publicTypes.js
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { readWorkflowValuePathV1, type WorkflowTriggerEventReferenceV1, type WorkflowTriggerEventIdentityV1 } from './workflowReferenceV1.js';
-import type { WorkflowBlock, WorkflowDefinitionV1 } from './workflowV1.js';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from './workflowV1.js';
 import { rewriteWorkflowBlockReferences } from './workflowDefinitionEditV1.js';
 import { listWorkflowActionFieldReferencesV1 } from './workflowActionTextV1.js';
 
@@ -73,7 +73,8 @@ function visitWorkflowTriggerEventReferencesV1(
       },
     });
   };
-  for (const block of definition.blocks) visit(block);
+  for (const block of workflowDefinitionInvocationBlocksV1(definition)) visit(block);
+  if (definition.observationFingerprint?.kind === 'trigger_event') consume(definition.observationFingerprint, false);
 }
 
 /** Uses the definition owner's reference map, including nested control-flow operands. */

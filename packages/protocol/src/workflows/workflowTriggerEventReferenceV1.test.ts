@@ -97,6 +97,28 @@ describe('trigger Event value references', () => {
   });
 });
 
+it('retains the qualified Event fields demanded by authored root handlers', () => {
+  const handler = (id: string, field: string) => ({
+    kind: 'wait', id, document: { text: 'Follow up', references: [], attachments: [] },
+    onlyWhen: { kind: 'exists', value: { kind: 'trigger_event', event, path: [field] } },
+  });
+  const authored = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},
+    blocks: [{ kind: 'finish', id: 'check', outcome: 'no_work' }],
+    onRunFailure: [handler('on-failure', 'failureMessage')],
+    alwaysAtEnd: [handler('always-at-end', 'closingMessage')],
+  });
+  const triggerEvents = [{ event, payloadSchema: { type: 'object', properties: {
+    failureMessage: { type: 'string' }, closingMessage: { type: 'string' },
+  } } }];
+  expect(validateWorkflowDefinition(authored, { triggerEvents }).valid).toBe(true);
+  expect(sealWorkflowTriggerEventValuesV1([authored], { event, payload: {
+    failureMessage: 'try again', closingMessage: 'done', unselected: 'excluded',
+  } })).toEqual([
+    { event, path: ['failureMessage'], value: 'try again' },
+    { event, path: ['closingMessage'], value: 'done' },
+  ]);
+});
+
 it('seals only referenced leaves and leaves manual admission empty', async () => {
   const context = { source: { kind: 'inline' as const }, inputs: {}, machineId: 'machine', executionTarget: { kind: 'session' as const },
     workspaceTarget: { project: { machineId: 'machine', directory: '/project', checkoutRootPath: '/project' } },

@@ -1794,6 +1794,67 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(executedSteps).toEqual(['downstream']);
   });
 
+  it.each([true, false])('uses a root-only Event fingerprint for the selected Event (%s)', async (matching) => {
+    const event = { pluginId: 'example.events', localId: 'review-requested' };
+    const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+    const fingerprint = 'head-42';
+    const definition = {
+      version: 1,
+      inputs: [],
+      defaults: { agentTarget },
+      observationFingerprint: { kind: 'trigger_event', event, path: ['head'] },
+      blocks: [{
+        kind: 'step', id: 'review', input: [], result: { kind: 'text' },
+        document: { text: 'Review the new head.', references: [], attachments: [] },
+      }],
+    } satisfies WorkflowDefinitionV1;
+    const materialize = () => materializeWorkflowAcceptedSnapshotV1({ definition,
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: workspace.machineId,
+        executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
+        authorization: { principal: { kind: 'host' } } },
+      effects: { resolveTargetAvailability: async () => true },
+      admission: { kind: 'trigger', workDepth: 0,
+        eventOccurrence: { event: matching ? event : { ...event, localId: 'other-review' },
+          payload: { head: fingerprint, unselected: 'outside the reference' } },
+        admitLeaf: async () => ({ ok: true, stamped: { workDepth: 0 } }) },
+    });
+    const dispatched: string[] = [];
+    const reservations: string[] = [];
+    const createCoordinator = () => createTestWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(),
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async ({ step, beforeInputAdmission }) => {
+        await beforeInputAdmission();
+        dispatched.push(step.id);
+        return { kind: 'completed', result: 'reviewed' };
+      },
+    });
+    const acceptedFingerprints = new Set<string>();
+    const reserveObservation = async (value: string) => {
+      reservations.push(value);
+      if (acceptedFingerprints.has(value)) return false;
+      acceptedFingerprints.add(value);
+      return true;
+    };
+    const runOccurrence = async (runId: string) => {
+      const accepted = await materialize();
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      const result = await createCoordinator().run({ ...accepted.snapshot, runId, reserveObservation });
+      return { result, sealedValues: accepted.snapshot.triggerEventValues ?? [] };
+    };
+    const first = await runOccurrence('d1-root-event-first');
+    const repeat = await runOccurrence('d1-root-event-repeat');
+    expect(first.result).toMatchObject(matching ? { state: 'succeeded' } : { state: 'failed', reason: 'missing_reference' });
+    expect(repeat.result).toMatchObject(matching
+      ? { state: 'skipped', skippedReason: 'unchanged' }
+      : { state: 'failed', reason: 'missing_reference' });
+    expect(dispatched).toEqual(matching ? ['review'] : []);
+    expect(reservations).toEqual(matching ? [fingerprint, fingerprint] : []);
+    const expectedValues = matching ? [{ event, path: ['head'], value: fingerprint }] : [];
+    expect(first.sealedValues).toEqual(expectedValues);
+    expect(repeat.sealedValues).toEqual(expectedValues);
+  });
+
   it('D1-R5-BROKER: fails closed for foreign requester without live RequesterAccountActionContext (never falling back to installed Account)', async () => {
     const { openWorkflowCodeModeMcpBroker } = await import('./daemonRuntime');
     await expect(openWorkflowCodeModeMcpBroker({
