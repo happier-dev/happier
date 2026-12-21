@@ -252,26 +252,33 @@ test('managed browser waits for its browser-only grant and holds it through clea
   assert.ok(browser, 'the granted operation opened and closed the serving browser');
 });
 
-test('managed control loss cancels queued browser admission without opening Chromium', { timeout: 10_000 }, async t => {
-  const input = new PassThrough();
-  const signals = new EventEmitter();
-  let cancelled = false;
-  const completion = runQaBrowserWorker({ sessionName: 'queued-browser', input,
-    env: { ...process.env, HAPPIER_REMOTE_EXEC_CONTROL_STDIN: '1' },
-  }, {
-    signalSource: signals,
-    admit: async ({ signal }) => {
-      await new Promise((resolve, reject) => {
-        signal.addEventListener('abort', () => { cancelled = true; reject(signal.reason); }, { once: true });
-        input.end();
-      });
-    },
-    capture: async () => assert.fail('control loss during admission must not start a browser process'),
+for (const reason of ['control-eof', 'controller-close', 'SIGTERM']) {
+  test(`managed ${reason} identifies queued browser cancellation without opening Chromium`, { timeout: 10_000 }, async t => {
+    const input = new PassThrough();
+    const signals = new EventEmitter();
+    const diagnostics = [];
+    t.mock.method(console, 'error', line => diagnostics.push(line));
+    let cancelled = false;
+    const completion = runQaBrowserWorker({ sessionName: 'queued-browser', input,
+      env: { ...process.env, HAPPIER_REMOTE_EXEC_CONTROL_STDIN: '1' },
+    }, {
+      signalSource: signals,
+      admit: async ({ signal }) => {
+        await new Promise((resolve, reject) => {
+          signal.addEventListener('abort', () => { cancelled = true; reject(signal.reason); }, { once: true });
+          if (reason === 'control-eof') input.end();
+          else if (reason === 'controller-close') input.end('close\n');
+          else signals.emit(reason);
+        });
+      },
+      capture: async () => assert.fail('control loss during admission must not start a browser process'),
+    });
+    t.signal.addEventListener('abort', () => signals.emit('SIGTERM'), { once: true });
+    await completion;
+    assert.equal(cancelled, true);
+    assert.equal(diagnostics.filter(line => line.includes(reason)).length, 1);
   });
-  t.signal.addEventListener('abort', () => signals.emit('SIGTERM'), { once: true });
-  await completion;
-  assert.equal(cancelled, true);
-});
+}
 
 test('browser retirement does not admit or synchronize a source mirror', async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-browser-missing-mirror-' });

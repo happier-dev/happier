@@ -176,18 +176,20 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
   // it is neither a browser timeout nor a polling policy.
   const lifetime = setInterval(() => {}, 2_147_483_647);
   const lifetimeAbort = new AbortController();
-  const close = () => { resolveClosed(); lifetimeAbort.abort(); };
+  const close = reason => { resolveClosed(); lifetimeAbort.abort(new Error(reason)); };
+  const controlEnded = () => close('control-eof');
   let resolveAudio;
   const audio = fakeAudio === 'file' ? new Promise(resolve => { resolveAudio = resolve; }) : null;
   const control = createInterface({ input });
   // Managed custody forwards this control pipe. Its EOF means the owner is
   // gone; ordinary payload stdin can still be closed from the outset.
-  if (env.HAPPIER_REMOTE_EXEC_CONTROL_STDIN === '1') input.once('end', close);
+  if (env.HAPPIER_REMOTE_EXEC_CONTROL_STDIN === '1') input.once('end', controlEnded);
   control.on('line', line => {
-    if (line === 'close') close();
+    if (line === 'close') close('controller-close');
     else if (resolveAudio && line.startsWith('fake-audio:')) resolveAudio(Buffer.from(line.slice('fake-audio:'.length), 'base64'));
   });
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) signalSource.on(signal, close);
+  const stops = new Map(['SIGINT', 'SIGTERM', 'SIGHUP'].map(signal => [signal, () => close(signal)]));
+  for (const [signal, stop] of stops) signalSource.on(signal, stop);
   try {
     const open = browserEnv => runOwnedQaBrowser({ sessionName, proxy, trustSpki, fakeAudio, gpu, localOrigin, extensionPath,
       env: browserEnv, audio, closed, signal: lifetimeAbort.signal, writeReady, capture });
@@ -196,7 +198,11 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
     // Loss of the controller must leave the queue immediately. Once granted,
     // use the same control signal to close Chromium under the live reservation.
     const queued = new AbortController();
-    const cancelQueue = () => queued.abort(lifetimeAbort.signal.reason);
+    const cancelQueue = () => {
+      const reason = lifetimeAbort.signal.reason;
+      console.error(`[dev-targets] QA browser admission cancelled session=${sessionName} pid=${process.pid} reason=${reason.message}`);
+      queued.abort(reason);
+    };
     lifetimeAbort.signal.addEventListener('abort', cancelQueue, { once: true });
     try {
       await admit({ className: QA_BROWSER_ADMISSION_CLASS, env, signal: queued.signal, handleProcessSignals: false },
@@ -213,9 +219,9 @@ export async function runQaBrowserWorker({ sessionName, proxy = false, trustSpki
   } finally {
     clearInterval(lifetime);
     control.close();
-    input.off('end', close);
+    input.off('end', controlEnded);
     input.pause();
-    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) signalSource.off(signal, close);
+    for (const [signal, stop] of stops) signalSource.off(signal, stop);
   }
 }
 
