@@ -69,6 +69,14 @@ it.each([
     expect(readQuietWorkflowRunRowSubtitle({ ...summary, state: 'running' })).toBeNull();
 });
 
+it.each([0, 1, 2])('presents the observed agent turn count in quiet History (%s)', count => {
+    const summary = {
+        ...createWorkflowRunSummaryFixture({ state: 'skipped', skippedReason: 'no_work' }),
+        observedAgentTurns: count,
+    };
+    expect(readQuietWorkflowRunRowSubtitle(summary)).toBe(`Nothing to do · ${count} agent ${count === 1 ? 'turn' : 'turns'}`);
+});
+
 it.each(['discussion.invite', 'plugin:external/check'])('FIX250 presents each retained %s approval once, leaving publication custody in F2', actionId => {
     const waiting = ['first', 'second'].map(id => createWorkflowInvocationIndexFixture({ id, lifecycle: 'waiting_for_approval' }));
     const requests = ['approval-a', 'approval-b', 'publication'].map(artifactId => ({ artifactId,

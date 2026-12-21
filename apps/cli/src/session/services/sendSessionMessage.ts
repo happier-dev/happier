@@ -103,7 +103,7 @@ import {
     ASSISTANT_TURN_SCAN_PAGE_LIMIT, formatStructuredTurnFailureMessage, isAssistantTurnCompletionProof,
     formatBlockedPromptDeliveryFailure, projectBlockedInputResult, readSessionInputResult as readInputResult,
     readAssistantTurnFailure, readRuntimeIssueV1, readStructuredIssuePreview, resultFromAssistantTurnOutcome,
-    readAssistantTurnOutcomeAfterCurrentUserTurn as readAssistantTurnOutcome,
+    isWorkflowSessionTurnForInput, readAssistantTurnOutcomeAfterCurrentUserTurn as readAssistantTurnOutcome,
     scanAssistantTurnAfterCurrentUserTurn, type AssistantTurnFailure, type AssistantTurnOutcome, type AssistantTurnTranscriptReader,
 } from '@happier-dev/session-core/transcript';
 import { resolveSessionTransportContext } from './resolveSessionTransportContext';
@@ -225,6 +225,7 @@ export type WaitForSessionInputResultParams = Readonly<{
   beforeInputObservation?: () => Promise<void>;
   /** The input owner's committed transcript timestamp is the accepted fact. */
   onInputMaterialized?: (acceptedAtMs: number) => Promise<void>;
+  onObservedWorkflowTurn?: (turnId: string) => void;
   /** Live Session request attention while observing this admitted input. */
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
   /** Same-invocation transport target already resolved by `sendSessionMessage` for this exact Session. */
@@ -807,9 +808,10 @@ function assistantTurnTranscript(params: CliAssistantTurnTranscript): AssistantT
 }
 
 async function readAssistantTurnOutcomeAfterCurrentUserTurn(
-    params: Omit<Parameters<typeof readAssistantTurnOutcome>[0], 'transcript' | 'readTurns'> & CliAssistantTurnTranscript,
+    params: Omit<Parameters<typeof readAssistantTurnOutcome>[0], 'transcript'> & CliAssistantTurnTranscript,
 ): Promise<AssistantTurnOutcome> {
-    return readAssistantTurnOutcome({ ...params, transcript: assistantTurnTranscript(params), readTurns: () => fetchSessionTurnsProjection(params) });
+    return readAssistantTurnOutcome({ ...params, transcript: assistantTurnTranscript(params),
+      readTurns: params.readTurns ?? (() => fetchSessionTurnsProjection(params)) });
 }
 
 async function findAssistantFailureAfterCurrentUserTurn(params: Readonly<{
@@ -845,6 +847,7 @@ type AssistantCompletionObservationParams = Readonly<{
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
   events?: SessionEventSource;
+  readTurns?: Parameters<typeof readAssistantTurnOutcome>[0]['readTurns'];
 }>;
 type RunReplyRefusal = NonNullable<ReturnType<typeof readExecutionRunReplyRefusal>>;
 type ReplyObservation = Readonly<{
@@ -1339,6 +1342,21 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       ...(signal ? { signal } : {}),
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     };
+    const onObservedWorkflowTurn = params.onObservedWorkflowTurn;
+    let readWorkflowTurns = false;
+    const readTurns = onObservedWorkflowTurn ? async () => {
+      const projection = await fetchSessionTurnsProjection(deliveryParams);
+      readWorkflowTurns = projection !== null;
+      for (const turn of projection?.turns ?? []) {
+        if (isWorkflowSessionTurnForInput(turn, localId)) onObservedWorkflowTurn(turn.turnId);
+      }
+      return projection;
+    } : undefined;
+    // Some original replies settle without reading the turn projection. Use the
+    // same metadata read in that case, keeping the already-settled reply intact.
+    const observeSettledWorkflowTurn = async () => {
+      if (!readWorkflowTurns) await readTurns?.().catch(() => undefined);
+    };
     const promptDelivery = params.observeReply
       ? await waitForCurrentPromptDelivery({ ...deliveryParams, replyCredentials: params.credentials })
       : await waitForCurrentPromptDelivery(deliveryParams);
@@ -1346,6 +1364,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     if (params.signal?.aborted) return { ok: false, code: 'cancelled' };
     if (promptDelivery.kind === 'rejected') return { ok: false, code: promptDelivery.code };
     if (promptDelivery.kind === 'fulfilled') {
+      await observeSettledWorkflowTurn();
       return { ok: true, sessionId: sessionTarget.sessionId, localId,
         result: promptDelivery, replyOutcome: promptDelivery.outcome };
     }
@@ -1393,6 +1412,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       deadlineMs: acceptedDeadlineMs,
       scope: params.scope,
       events,
+      ...(readTurns ? { readTurns } : {}),
       serverFeaturesSnapshot: params.serverFeaturesSnapshot,
       ...(params.onAttentionRequired ? { initialSession: sessionTarget.rawSession,
         onAttentionRequired: params.onAttentionRequired } : {}),
@@ -1407,6 +1427,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
       : await waitForAssistantCompletionAfterCurrentUserTurn(completionParams);
     if (removed.signal.aborted) return { ok: false, code: 'session_not_found' };
     if ('ok' in outcome) return { ok: false, code: outcome.error };
+    if (outcome.kind !== 'missing') await observeSettledWorkflowTurn();
     const replyOutcome = originalReply?.status === 'available' ? originalReply.progress.outcome : undefined;
     if (outcome.kind === 'missing') {
       if (params.signal?.aborted) return { ok: false, code: 'cancelled' };

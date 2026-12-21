@@ -307,6 +307,13 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
   }
 }
 
+/** The Session host stamps the invocation that caused this native turn to start. */
+export function isWorkflowSessionTurnForInput(turn: SessionTurnV1, localId: string): boolean {
+  return Boolean(turn.workflowInvocation && deriveWorkflowSessionInputLocalIdV2({
+    purpose: 'invocation', ...turn.workflowInvocation,
+  }) === localId);
+}
+
 export async function readAssistantTurnOutcomeAfterCurrentUserTurn(params: Readonly<{
   transcript: AssistantTurnTranscriptReader;
   localId: string;
@@ -336,9 +343,7 @@ export async function readAssistantTurnOutcomeAfterCurrentUserTurn(params: Reado
   params.signal?.throwIfAborted();
   const inputAuthority = readSessionInputAuthority(input?.meta, 'stored');
   const workflowInput = inputAuthority?.producer === 'workflow';
-  const matchesWorkflowInput = (candidate: SessionTurnV1) => Boolean(candidate.workflowInvocation && deriveWorkflowSessionInputLocalIdV2({
-      purpose: 'invocation', ...candidate.workflowInvocation,
-    }) === params.localId);
+  const matchesWorkflowInput = (candidate: SessionTurnV1) => isWorkflowSessionTurnForInput(candidate, params.localId);
   const turn = params.hostTurn ?? projection?.turns.find(candidate => params.acceptedTurnId
     ? candidate.turnId === params.acceptedTurnId && (workflowInput || isSessionContextOnlyHostInput(input)
       ? matchesWorkflowInput(candidate) && (inputAuthority?.producer === 'workflow'

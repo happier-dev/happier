@@ -231,6 +231,33 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     }
   });
 
+  it.each([true, false])('uses an exact agent turn witness before a quiet settlement (observed = %s)', async (observed) => {
+    const coordinator = createTestWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(),
+      resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } }),
+      executeStep: async (params) => {
+        await params.beforeInputAdmission();
+        if (observed) {
+          params.onAgentTurnStarted?.('session-1', 'turn-1');
+          params.onAgentTurnStarted?.('session-1', 'turn-1');
+        }
+        return { kind: 'completed', result: 'checked' };
+      },
+    });
+    const run = await coordinator.run({
+      runId: 'd1-observed-agent-then-finish', observesRunFromStart: true, inputs: {}, executionTarget: { kind: 'session' },
+      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      definition: { version: 1, inputs: [], defaults: { agentTarget }, blocks: [
+        { kind: 'step', id: 'check', document: { text: 'Check pending changes', references: [], attachments: [] },
+          input: [], result: { kind: 'text' }, execution: { conversation: { kind: 'fresh' } } },
+        { kind: 'finish', id: 'finish', outcome: 'no_work' },
+      ] },
+    });
+    expect(run).toMatchObject({ state: 'skipped', skippedReason: 'no_work' });
+    if (observed) expect(run).toHaveProperty('observedAgentTurns', 1);
+    else expect(run).not.toHaveProperty('observedAgentTurns');
+  });
+
   it('D1-03: persists finish(no_work) disposition and summary so a worker restart replays no_work instead of running subsequent steps', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const executedSteps: string[] = [];
@@ -280,6 +307,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
 
     const firstOutcome = await firstWorker.run({
       runId: 'd1-03-finish-restart-run',
+      observesRunFromStart: true,
       inputs: {},
       definition,
       executionTarget: { kind: 'session' },
@@ -289,6 +317,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       state: 'skipped',
       skippedReason: 'no_work',
       skippedSummary: 'All checks green',
+      observedAgentTurns: 0,
     });
     expect(executedSteps).toEqual([]);
 
@@ -318,6 +347,7 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       skippedReason: 'no_work',
       skippedSummary: 'All checks green',
     });
+    expect(replayedOutcome).not.toHaveProperty('observedAgentTurns');
     expect(executedSteps).toEqual([]);
   });
 

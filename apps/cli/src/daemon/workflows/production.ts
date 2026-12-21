@@ -3743,7 +3743,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         }, claim.signal ? { signal: claim.signal } : {}));
         return reservation.reserved;
       };
+    let observedFromCreation = createdRoot !== undefined;
     const runCoordinator = async (): Promise<WorkflowCoordinatorResult> => {
+      const observesRunFromStart = observedFromCreation;
+      observedFromCreation = false;
       logger.infoFile('[WORKFLOW] Run phase', { event: 'workflow_run_phase', runId: claim.runId,
         phase: 'coordinator_dispatch', timestamp: new Date().toISOString() });
       const releaseActivity = claim.registerLiveWorkProducer?.(coordinator.liveWorkProducer);
@@ -3768,6 +3771,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(reserveObservation ? { reserveObservation } : {}),
           ...(workflowRevision !== undefined ? { workflowRevision } : {}),
           ...(bypassObservationDedupe ? { bypassObservationDedupe: true } : {}),
+          observesRunFromStart,
           ...(claim.signal ? { signal: claim.signal } : {}) }));
       } catch (error) {
         if (initial.run.hasCleanup === true && classifyWorkflowAbort(claim.signal) === 'cancelled') {
@@ -3967,6 +3971,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             lifecycle: 'skipped',
             ...(skippedErrorCode !== undefined ? { reason: skippedErrorCode } : {}),
             ...(result.skippedSummary !== undefined ? { reasonMessage: result.skippedSummary } : {}),
+            ...(result.observedAgentTurns !== undefined ? { observedAgentTurns: result.observedAgentTurns } : {}),
           });
         }
       }

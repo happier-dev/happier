@@ -1504,6 +1504,12 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 emitRunEvent({ kind: 'output-message-committed', channel: 'assistant', text: event.text, messageId: event.messageId });
                 return;
             case 'turn-start':
+                if (event.continuationId === undefined) {
+                    const evidence = { ...event, startingInputId: active.inputId, emittedAtMs: event.emittedAtMs ?? Date.now() };
+                    for (const listener of runtimeEventListeners) listener(evidence);
+                }
+                emitRunEvent({ kind: 'run-progress' });
+                return;
             case 'turn-progress':
                 emitRunEvent({ kind: 'run-progress' });
                 return;

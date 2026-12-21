@@ -1646,6 +1646,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                             {formatQuietSkippedRunRowSubtitle({
                                 skippedReason: props.run.skippedReason ?? props.run.errorCode,
                                 skippedSummary: resolvedSkippedSummary,
+                                observedAgentTurns: props.run.observedAgentTurns,
                                 sessionPlacement: props.sessionPlacement,
                                 machineLabel: props.machineName,
                             })}

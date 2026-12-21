@@ -23473,6 +23473,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         keptGoing: '続行しました',
         reviewed: 'レビュー済み',
         turns: ({ count }: { count: number }) => `${count} ターン`,
+        observedAgentTurns: ({ count }: { count: number }) => `エージェントのターン ${count} 回`,
         goalReached: '目標を達成',
         outOfBudget: '予算切れ',
         noProgress: ({ count }: { count: number }) => `${count} 回のチェックで進捗なし`,

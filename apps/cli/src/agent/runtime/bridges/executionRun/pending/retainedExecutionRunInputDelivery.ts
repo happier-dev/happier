@@ -15,7 +15,7 @@ import {
 } from '@/agent/runtime/session/input/providerInputOutcome';
 import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/admitSessionStructuredInputV1';
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
-import { projectExecutionRunWorkflowInputAcceptance } from '../executionRunWorkflowObservation';
+import { projectExecutionRunWorkflowInputAcceptance, projectExecutionRunWorkflowTurnStart } from '../executionRunWorkflowObservation';
 import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 import { createExecutionRunDiagnosticError, projectExecutionRunError } from '../errors';
 
@@ -130,6 +130,7 @@ export function createRetainedExecutionRunInputDelivery(
             beginTurn(event.delivery.turnId);
             options.onInputTurnUpdated?.();
         } else if (event.kind === 'turn-start') {
+            projectExecutionRunWorkflowTurnStart(controller, runId, event);
             beginTurn(event.turnId);
             options.onInputTurnUpdated?.();
         } else if (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled') {

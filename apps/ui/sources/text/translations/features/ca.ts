@@ -23555,6 +23555,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         keptGoing: 'Ha continuat',
         reviewed: 'Revisat',
         turns: ({ count }: { count: number }) => `${count} ${count === 1 ? 'torn' : 'torns'}`,
+        observedAgentTurns: ({ count }: { count: number }) => `${count} ${count === 1 ? 'torn' : 'torns'} de l’agent`,
         goalReached: 'Objectiu assolit',
         outOfBudget: 'Sense pressupost',
         noProgress: ({ count }: { count: number }) => `Sense progrés en ${count} ${count === 1 ? 'comprovació' : 'comprovacions'}`,

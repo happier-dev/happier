@@ -23413,6 +23413,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         keptGoing: '已继续',
         reviewed: '已审查',
         turns: ({ count }: { count: number }) => `${count} 轮对话`,
+        observedAgentTurns: ({ count }: { count: number }) => `${count} 个智能体轮次`,
         goalReached: '已达成目标',
         outOfBudget: '预算已用完',
         noProgress: ({ count }: { count: number }) => `${count} 次检查无进展`,

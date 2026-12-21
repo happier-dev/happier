@@ -396,6 +396,7 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
   observeReply?: boolean;
   beforeInputObservation?: () => Promise<void>;
   onInputMaterialized?: (acceptedAtMs: number) => Promise<void>;
+  onObservedWorkflowTurn?: (turnId: string) => void;
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
   signal?: AbortSignal;
 }>): Promise<WaitForSessionInputReplyResult> {
@@ -413,6 +414,7 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
     observation,
     ...(params.beforeInputObservation ? { beforeInputObservation: params.beforeInputObservation } : {}),
     ...(params.onInputMaterialized ? { onInputMaterialized: params.onInputMaterialized } : {}),
+    ...(params.onObservedWorkflowTurn ? { onObservedWorkflowTurn: params.onObservedWorkflowTurn } : {}),
     ...(params.onAttentionRequired ? { onAttentionRequired: params.onAttentionRequired } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
   });

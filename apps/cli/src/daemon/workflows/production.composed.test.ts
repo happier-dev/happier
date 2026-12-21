@@ -2666,6 +2666,51 @@ describe('production workflow coordinator', () => {
     expect(get.run.stepProgress).toEqual(run.stepProgress);
   });
 
+  it('carries zero observed turns from a fresh quiet Run through bodyless History and detail', async () => {
+    const authored: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+      { kind: 'action', id: 'check', actionId: 'machines.list', input: {} },
+      { kind: 'finish', id: 'quiet', outcome: 'no_work' },
+    ] };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: authored,
+      context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } });
+    if (!accepted.ok) throw new Error(accepted.error.code);
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted.snapshot,
+    }));
+    const boundary = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const executor = createActionExecutor({ machinesList: async () => ({ items: [] }) });
+    const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage: boundary,
+      execution: { ...productionExecution(), action: { executor,
+        buildContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+        observeRun: async () => { throw new Error('machines.list does not launch work'); } } },
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: { realizeWorktree: async () => { throw new Error('unexpected worktree'); },
+        inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+    });
+    await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
+      accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } })).resolves.toMatchObject({ state: 'skipped' });
+    const owner = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId,
+      storage: boundary, definitions: { get: async () => { throw new Error('unexpected definition read'); } },
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      normalizeAbsolutePath: directory => directory.startsWith('/') ? directory : null,
+      randomBytes: () => { throw new Error('plain account does not need keys'); },
+    });
+    const beforeList = boundary.calls.length;
+    const listed = WorkflowActionOutputSchemasV1['workflow.run.list'].parse(
+      await owner.execute({ actionId: 'workflow.run.list', input: {}, context: {} }));
+    expect(boundary.calls.slice(beforeList).map(call => call.operation)).toEqual(['list']);
+    expect(listed.runs[0]).toMatchObject({ state: 'skipped', observedAgentTurns: 0 });
+    const detail = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(
+      await owner.execute({ actionId: 'workflow.run.get', input: { runId }, context: {} }));
+    expect(detail.run.observedAgentTurns).toBe(0);
+  });
+
   it('settles and starts the next durable Session invocation without firing an interval or deadline', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const fakeTimeout = globalThis.setTimeout;

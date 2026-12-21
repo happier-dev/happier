@@ -129,6 +129,10 @@ async function actionContextFor(
               // does not. Reclaim observes the same input with its current
               // store. Cancellation still records late acceptance for cleanup.
               if (classifyWorkflowAbort(params.signal) === 'interrupted') return;
+              if (value.kind === 'turn_started') {
+                params.onAgentTurnStarted?.(value.runId, value.turnId);
+                return;
+              }
               if (value.kind === 'project_setup') {
                 const operation = value.operation;
                 const target = operation.domainRef;

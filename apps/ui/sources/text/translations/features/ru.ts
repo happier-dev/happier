@@ -23576,6 +23576,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         keptGoing: 'Продолжено',
         reviewed: 'Проверено',
         turns: ({ count }: { count: number }) => `${count} ${count % 10 === 1 && count % 100 !== 11 ? 'ход' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'хода' : 'ходов'}`,
+        observedAgentTurns: ({ count }: { count: number }) => `${count} ${count % 10 === 1 && count % 100 !== 11 ? 'ход' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'хода' : 'ходов'} агента`,
         goalReached: 'Цель достигнута',
         outOfBudget: 'Бюджет исчерпан',
         noProgress: ({ count }: { count: number }) => `Нет прогресса за проверок: ${count}`,

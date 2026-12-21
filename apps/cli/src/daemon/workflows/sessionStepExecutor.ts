@@ -737,6 +737,11 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     ...deps.sessionInput,
   };
   return async (params) => {
+    const onAgentTurnStarted = params.onAgentTurnStarted;
+    const observeSessionInput: typeof observeWorkflowSessionInputResult = onAgentTurnStarted
+      ? input => sessionInput.observe({ ...input,
+        onObservedWorkflowTurn: turnId => onAgentTurnStarted(input.sessionId, turnId) })
+      : sessionInput.observe;
     const observeAttention = (sessionId: string, localInputId: string) => (sessionInputAttention: SessionInputAttention) =>
       params.onExecutionObservation?.({ execution: { kind: 'session', sessionId, localInputId }, sessionInputAttention }) ?? Promise.resolve();
     const originInput = params.conversationBinding?.kind === 'origin_session'
@@ -747,7 +752,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     const observeOriginInput = async (sessionId: string, localId: string, signal: AbortSignal | undefined) => {
       const withdrawal = new AbortController();
       const observerSignal = signal ? AbortSignal.any([signal, withdrawal.signal]) : withdrawal.signal;
-      const observed = await sessionInput.observe({
+      const observed = await observeSessionInput({
         credentials: deps.credentials, sessionId, localId,
         ...(params.invocation.observationDeadline?.kind === 'at'
           ? { deadlineMs: Date.parse(params.invocation.observationDeadline.expiresAt) }
@@ -817,7 +822,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           // The stop response is not settlement. Observe the same input without
           // the cancelled claim signal, using its existing observation deadline.
           try {
-            const settled = await sessionInput.observe({
+            const settled = await observeSessionInput({
               credentials: deps.credentials, sessionId, localId,
               ...(authorizedTarget ? { resolvedSessionTarget: authorizedTarget } : {}),
               ...(params.invocation.observationDeadline?.kind === 'at'
@@ -877,7 +882,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         return { kind: 'failed', code: 'workflow_execution_target_mismatch' };
       }
       const observed = originInput ? await observeOriginInput(params.invocation.execution.sessionId, params.invocation.execution.localInputId, params.signal)
-        : await sessionInput.observe({
+        : await observeSessionInput({
         credentials: deps.credentials,
         sessionId: params.invocation.execution.sessionId,
         localId: params.invocation.execution.localInputId,
@@ -1054,7 +1059,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         invocationRecordId: params.invocationRecordId ?? params.invocation.logicalInvocationRecordId,
       });
       let materialized = false;
-      const observe = (snapshot: boolean) => sessionInput.observe({
+      const observe = (snapshot: boolean) => observeSessionInput({
         credentials: deps.credentials, sessionId: conversation.sessionId, localId,
         onAttentionRequired: observeAttention(conversation.sessionId, localId),
         ...(snapshot ? { deadlineMs: Date.now() } : params.invocation.observationDeadline?.kind === 'at'
@@ -1150,7 +1155,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     const deadlineMs = params.invocation.observationDeadline?.kind === 'at'
       ? Date.parse(params.invocation.observationDeadline.expiresAt)
       : undefined;
-    const observed = await sessionInput.observe({
+    const observed = await observeSessionInput({
       credentials: deps.credentials,
       sessionId: conversation.sessionId,
       localId: admission.localId,

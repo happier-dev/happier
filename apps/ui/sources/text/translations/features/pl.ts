@@ -23565,6 +23565,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         keptGoing: 'Kontynuowano',
         reviewed: 'Sprawdzono',
         turns: ({ count }: { count: number }) => `${count} ${count === 1 ? 'tura' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'tury' : 'tur'}`,
+        observedAgentTurns: ({ count }: { count: number }) => `${count} ${count === 1 ? 'tura' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'tury' : 'tur'} agenta`,
         goalReached: 'Cel osiągnięty',
         outOfBudget: 'Budżet wyczerpany',
         noProgress: ({ count }: { count: number }) => `Brak postępu w ${count} sprawdzeniach`,

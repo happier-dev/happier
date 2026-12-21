@@ -23477,6 +23477,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         keptGoing: 'Siguió',
         reviewed: 'Revisado',
         turns: ({ count }: { count: number }) => `${count} ${count === 1 ? 'turno' : 'turnos'}`,
+        observedAgentTurns: ({ count }: { count: number }) => `${count} ${count === 1 ? 'turno' : 'turnos'} del agente`,
         goalReached: 'Objetivo cumplido',
         outOfBudget: 'Sin presupuesto',
         noProgress: ({ count }: { count: number }) => `Sin progreso en ${count} ${count === 1 ? 'comprobación' : 'comprobaciones'}`,

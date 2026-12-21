@@ -1040,7 +1040,7 @@ export function isObservedCompletionTransition(params: Readonly<{
 }
 
 /** Use the Run summary to present a quiet outcome before its detail is opened. */
-export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummaryV1, 'state' | 'skippedReason' | 'skippedSummary' | 'where'> | null | undefined, machineLabel?: string | null): string | null {
+export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummaryV1, 'state' | 'skippedReason' | 'skippedSummary' | 'observedAgentTurns' | 'where'> | null | undefined, machineLabel?: string | null): string | null {
     return summary?.state === 'skipped' && summary.skippedReason != null
         ? formatQuietSkippedRunRowSubtitle({ ...summary,
             sessionPlacement: summary.where?.sessionPlacement, machineLabel })
@@ -1051,6 +1051,7 @@ export function readQuietWorkflowRunRowSubtitle(summary: Pick<WorkflowRunSummary
 export function formatQuietSkippedRunRowSubtitle(params: Readonly<{
     skippedReason?: string | null;
     skippedSummary?: string | null;
+    observedAgentTurns?: number;
     sessionPlacement?: NonNullable<WorkflowRunSummaryV1['where']>['sessionPlacement'] | null;
     machineLabel?: string | null;
 }>): string {
@@ -1063,6 +1064,10 @@ export function formatQuietSkippedRunRowSubtitle(params: Readonly<{
         case 'source_unavailable': outcome = 'Source unavailable · check connection'; break;
         case 'no_work':
         default: outcome = params.skippedSummary?.trim() || 'Nothing to do';
+    }
+    if (params.observedAgentTurns !== undefined) {
+        outcome = [outcome.replace(/\.\s*$/u, ''),
+            t('workflows.triggerRunFold.observedAgentTurns', { count: params.observedAgentTurns })].join(' · ');
     }
     if (isWorkflowSandboxSessionPlacement(params.sessionPlacement ?? undefined)) {
         return `${outcome.replace(/\.\s*$/u, '')} · ${t('workflows.run.stepIo.codeSandboxNote').replace(/\.\s*$/u, '')}`;

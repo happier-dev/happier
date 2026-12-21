@@ -23049,6 +23049,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         keptGoing: 'Weitergemacht',
         reviewed: 'Geprüft',
         turns: ({ count }: { count: number }) => `${count} ${count === 1 ? 'Zug' : 'Züge'}`,
+        observedAgentTurns: ({ count }: { count: number }) => `${count} ${count === 1 ? 'Agentenzug' : 'Agentenzüge'}`,
         goalReached: 'Ziel erreicht',
         outOfBudget: 'Budget aufgebraucht',
         noProgress: ({ count }: { count: number }) => `Kein Fortschritt in ${count} ${count === 1 ? 'Prüfung' : 'Prüfungen'}`,

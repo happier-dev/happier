@@ -22,6 +22,12 @@ export type ExecutionRunWorkflowObservation =
       acceptedAtMs: number;
     }>
   | Readonly<{
+      kind: 'turn_started';
+      runId: string;
+      localInputId: string;
+      turnId: string;
+    }>
+  | Readonly<{
       kind: 'provider_resume_identity';
       runId: string;
       localInputId: string;
@@ -64,6 +70,22 @@ export function projectExecutionRunWorkflowInputAcceptance(
     controller,
     () => binding.sink.commit({
       kind: 'input_accepted', runId, localInputId: binding.localInputId, acceptedAtMs: event.emittedAtMs,
+    }),
+  );
+}
+
+/** A steered or merely accepted input does not establish a new native turn. */
+export function projectExecutionRunWorkflowTurnStart(
+  controller: ExecutionRunBackendController,
+  runId: string,
+  event: Pick<Extract<AgentSessionRuntimeEvent, { kind: 'turn-start' }>, 'startingInputId' | 'turnId'>,
+): void {
+  const binding = controller.workflowObservation;
+  if (controller.cancelled || !binding || event.startingInputId !== binding.localInputId) return;
+  controller.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
+    controller,
+    () => binding.sink.commit({
+      kind: 'turn_started', runId, localInputId: binding.localInputId, turnId: event.turnId,
     }),
   );
 }

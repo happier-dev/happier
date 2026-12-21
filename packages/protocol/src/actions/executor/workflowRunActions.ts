@@ -1163,7 +1163,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     // not revoke an already-opened count; an observed invalid/unreadable root
     // below still explicitly projects null and fails closed.
     if (raw === undefined || raw === null) return {
-      stepProgress: undefined, stepProgressCurrentness: undefined, resultProvenance: undefined, startWaitReason: undefined,
+      stepProgress: undefined, stepProgressCurrentness: undefined, resultProvenance: undefined, startWaitReason: undefined, observedAgentTurns: undefined,
     };
     const root = record(raw ?? {});
     const parsed = WorkflowRunInvocationIndexV1Schema.safeParse(root.index);
@@ -1171,12 +1171,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     let stepProgressCurrentness: WorkflowRunSummaryV1['stepProgressCurrentness'] = null;
     let resultProvenance: WorkflowProgressEnvelopeV1['resultProvenance'];
     let startWaitReason: WorkflowRunSummaryV1['startWaitReason'] = null;
+    let observedAgentTurns: WorkflowRunSummaryV1['observedAgentTurns'];
     if (parsed.success) {
       const index = parsed.data;
       if (index.runId === runId && index.parentRecordId === null && index.sequence === '0'
         && index.memberOrdinal === '0' && index.attempt === '0') {
         stepProgressCurrentness = { recordId: index.id, attempt: index.attempt, contentRevision: index.contentRevision };
-        if (!enc) return { stepProgress, stepProgressCurrentness, resultProvenance, startWaitReason };
+        if (!enc) return { stepProgress, stepProgressCurrentness, resultProvenance, startWaitReason, observedAgentTurns };
         const opened = openWorkflowProgressSnapshotV1({ ...openMode(enc),
           destinationEnvelopes: root.destinationEnvelopes,
           binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: index.id,
@@ -1187,13 +1188,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         else if (opened.kind === 'available') {
           stepProgress = opened.content.stepProgress ?? null;
           resultProvenance = opened.content.resultProvenance;
+          observedAgentTurns = opened.content.observedAgentTurns;
           if (index.lifecycle === 'running' && opened.content.reason?.code === WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1) {
             startWaitReason = WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1;
           }
         }
       }
     }
-    return { stepProgress, stepProgressCurrentness, resultProvenance, startWaitReason };
+    return { stepProgress, stepProgressCurrentness, resultProvenance, startWaitReason, observedAgentTurns };
   };
 
   const assertWaitDoesNotOccupyTargetConversation = async (
@@ -3863,6 +3865,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             let stepProgress: WorkflowRunSummaryV1['stepProgress'] = null;
             let resultProvenance: WorkflowProgressEnvelopeV1['resultProvenance'];
             let startWaitReason: WorkflowRunSummaryV1['startWaitReason'] = null;
+            let observedAgentTurns: WorkflowRunSummaryV1['observedAgentTurns'];
             let stepProgressCurrentness = openRootProgress(run.id, rootProgressByRunId[run.id], undefined, run.ownerAccountId).stepProgressCurrentness;
             const hasHeldProjection = Object.hasOwn(heldProgressByRunId, run.id);
             let heldStep: WorkflowRunSummaryV1['heldStep'] = hasHeldProjection || args.input.attention === 'required' ? null : undefined;
@@ -3874,7 +3877,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               const resolved = await resolveWorkflowRunDataKeyV1({ encryption: readEncryption, census });
               if (resolved.kind !== 'available') throw workflowError(resolved.reason);
               await prepareRunRecipients(run.id, resolved.encryption, census, args.context.signal);
-              ({ stepProgress, stepProgressCurrentness, resultProvenance, startWaitReason } = openRootProgress(run.id,
+              ({ stepProgress, stepProgressCurrentness, resultProvenance, startWaitReason, observedAgentTurns } = openRootProgress(run.id,
                 rootProgressByRunId[run.id], resolved.encryption, census.ownerAccountId));
               const rawEnvelope = acceptedEnvelopesByRunId[run.id];
               const rawDisplay = displayEnvelopesByRunId[run.id];
@@ -3987,9 +3990,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
                 : { kind: 'unavailable', reason: reason.success ? reason.data : 'content_unavailable' };
             }
             if (!matchesResource || !matchesDestination || !matchesUnder) continue;
-            // Storage/control rows cannot author this private accepted-source fact.
-            const { sourceSavedBy: _unopenedSavedBy, ...publicRun } = run;
-            runs.push(activity ? run : { ...publicRun, origin, where, startedBy, stepProgress, stepProgressCurrentness, startWaitReason, heldStep,
+            // Storage/control rows cannot author private accepted-source or observed-turn facts.
+            const { observedAgentTurns: _unopenedTurns, ...activityRun } = run;
+            const { sourceSavedBy: _unopenedSavedBy, ...publicRun } = activityRun;
+            runs.push(activity ? activityRun : { ...publicRun, origin, where, startedBy, stepProgress, stepProgressCurrentness, startWaitReason, heldStep,
+              ...(run.state === 'skipped' && observedAgentTurns !== undefined ? { observedAgentTurns } : {}),
               ...(sourceSavedBy ? { sourceSavedBy } : {}) });
             if (projected) metadataByRunId[run.id] = projected;
           }
@@ -4115,7 +4120,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           : args.context.workflowRunUsageMode === 'summary_only'
             ? undefined
             : await readRunUsage(args.input.runId, { accountId, enc }, args.context.signal);
-      const { stepProgress, stepProgressCurrentness, startWaitReason } = openRootProgress(args.input.runId, snapshot.rootProgress, enc, accountId);
+      const { stepProgress, stepProgressCurrentness, startWaitReason, observedAgentTurns } = openRootProgress(args.input.runId, snapshot.rootProgress, enc, accountId);
       const heldStep = snapshot.heldProgress === undefined ? undefined
         : projectHeldStep(snapshot.heldProgress, args.input.runId, accountId, enc, path => authoredStepContext(accepted, path));
       const replaySeed = 'executionSeed' in accepted && accepted.executionSeed?.kind === 'replay'
@@ -4139,6 +4144,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           sourceRunId: replaySeed.source.seededFromRunId, reused,
         } }),
         run: { ...snapshot.run, origin: projectAcceptedOrigin('origin' in accepted ? accepted.origin : undefined, snapshot.run.origin), stepProgress, stepProgressCurrentness, startWaitReason,
+          observedAgentTurns: snapshot.run.state === 'skipped' ? observedAgentTurns : undefined,
           ...(heldStep === undefined ? {} : { heldStep }) },
         callerAccess: projectRunCallerAccess(snapshot.keyCensus),
         definition: accepted.definition,

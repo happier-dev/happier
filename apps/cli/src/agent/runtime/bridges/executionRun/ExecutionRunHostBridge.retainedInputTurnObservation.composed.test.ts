@@ -1155,6 +1155,8 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                     publish!({ kind: 'input-accepted', inputIds: input.inputIds,
                         delivery: { kind: 'steer', turnId: input.delivery.turnId }, emittedAtMs: 41 });
                     publish!({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery, emittedAtMs: 42 });
+                    publish!({ kind: 'turn-start', turnId: 'unrelated-native-turn', startedBy: 'host',
+                        startingInputId: input.inputIds[0] });
                     publish!({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
                     if (scenario !== 'cancel and continue' || nativeTurnIds.length !== 2) {
                         publish!({ kind: 'turn-complete', turnId: input.delivery.turnId });
@@ -1190,8 +1192,11 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                 const commit = vi.fn(async () => {});
                 await expect(manager.send('run-1', { message: 'Hold this turn', localInputId: 'cancel-me',
                     workflowObservationSink: { commit } })).resolves.toMatchObject({ ok: true });
-                expect(commit).toHaveBeenCalledExactlyOnceWith({ kind: 'input_accepted', runId: 'run-1',
-                    localInputId: 'cancel-me', acceptedAtMs: 42 });
+                await internals.controllers.get('run-1')!.pendingHostBarrier;
+                expect(commit.mock.calls).toEqual([
+                    [{ kind: 'input_accepted', runId: 'run-1', localInputId: 'cancel-me', acceptedAtMs: 42 }],
+                    [{ kind: 'turn_started', runId: 'run-1', localInputId: 'cancel-me', turnId: nativeTurnIds[1] }],
+                ]);
                 const addressed = manager.getPublic('run-1')!.inputTurns!;
                 const input = { runId: 'run-1', occurrenceId: addressed.occurrenceId, turnId: addressed.current!.turnId };
                 await expect(rpc.executionRunCancelTurn!(null, input, { requesterWorkAttributionV1: { ...requester, accountId: 'someone-else' } }))
@@ -2126,7 +2131,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         } finally { await attachment?.release(); }
     }));
 
-    it('projects the exact native acceptance timestamp for a retained Workflow input', async () => {
+    it('projects the exact acceptance and native start for a retained Workflow input', async () => {
         const { internals, attachment, emitRuntimeEvent } = composeRetainedRun();
         const controller = internals.controllers.get('run-1')!;
         const observations: unknown[] = [];
@@ -2139,9 +2144,15 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                 inputIds: ['unrelated-input'], delivery: { kind: 'newTurn', turnId: 'unrelated-turn' } });
             emitRuntimeEvent({ kind: 'input-accepted', sessionId: 'session-1', sequence: 2, emittedAtMs: 2_000,
                 inputIds: ['workflow-retained'], delivery: { kind: 'newTurn', turnId: 'workflow-turn' } });
+            emitRuntimeEvent({ kind: 'turn-start', sessionId: 'session-1', sequence: 3, emittedAtMs: 2_100,
+                turnId: 'unrelated-turn', startedBy: 'host', startingInputId: 'unrelated-input' });
+            emitRuntimeEvent({ kind: 'turn-start', sessionId: 'session-1', sequence: 4, emittedAtMs: 2_200,
+                turnId: 'workflow-turn', startedBy: 'host', startingInputId: 'workflow-retained' });
             await controller.pendingHostBarrier;
-            expect(observations).toEqual([{ kind: 'input_accepted', runId: 'run-1',
-                localInputId: 'workflow-retained', acceptedAtMs: 2_000 }]);
+            expect(observations).toEqual([
+                { kind: 'input_accepted', runId: 'run-1', localInputId: 'workflow-retained', acceptedAtMs: 2_000 },
+                { kind: 'turn_started', runId: 'run-1', localInputId: 'workflow-retained', turnId: 'workflow-turn' },
+            ]);
         } finally {
             await attachment?.release();
         }

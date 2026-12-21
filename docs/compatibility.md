@@ -2032,6 +2032,16 @@ checkpoint contract. Earlier development readers expected a numeric revision.
 The inspected 0.2 frontier at `925f6a1937210baf971b51d886704dd26099d0f9` has
 no Workflow checkpoint contract.
 
+Quiet settlements can include an optional `observedAgentTurns` count in
+Workflow root progress and Run summaries. The summary projects the admitted
+root progress through the existing account-scoped read. A count of zero means
+the executor observed the full Run and saw no native agent turn. Older rows
+and Runs with incomplete observation still open and omit the count. Load
+matching 0.3 daemon, Protocol, SDK and App readers because earlier development
+schemas are closed. The existing progress envelope and storage layout carry
+the field. The inspected 0.2 frontier at `c6732f52637f` has no corresponding
+Workflow progress contract.
+
 ## Simulator device Actions (unreleased 0.3)
 
 Simulator discovery optionally carries device state, runtime identity, AVD name,

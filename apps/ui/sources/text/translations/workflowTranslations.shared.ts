@@ -276,6 +276,7 @@ export const en = {
         keptGoing: 'Kept going',
         reviewed: 'Reviewed',
         turns: ({ count }: { count: number }) => `${count} ${count === 1 ? 'turn' : 'turns'}`,
+        observedAgentTurns: ({ count }: { count: number }) => `${count} agent ${count === 1 ? 'turn' : 'turns'}`,
         goalReached: 'Goal reached',
         outOfBudget: 'Out of budget',
         noProgress: ({ count }: { count: number }) => `No progress in ${count} ${count === 1 ? 'check' : 'checks'}`,

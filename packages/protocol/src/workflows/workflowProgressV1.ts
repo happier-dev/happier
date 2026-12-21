@@ -300,6 +300,7 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   skippedReason: z.optional(z.nullable(WorkflowSkippedReasonV1Schema)),
   /** Optional concise human-readable summary recorded alongside a quiet `skipped` settlement. */
   skippedSummary: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+  observedAgentTurns: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** Content-free refusal recorded by the existing Run terminal writer. */
   errorCode: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   revision: z.number().check(z.int(), z.nonnegative(), z.int()),
@@ -740,6 +741,8 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   execution: z.optional(WorkflowExecutionCorrespondenceV1Schema),
   /** Content-free observation from the admitted Session input. */
   sessionPermissionPending: z.optional(z.boolean()),
+  /** Exact count carried by the Workflow executor. Omission means incomplete observation. */
+  observedAgentTurns: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** Exact admitted leaf rows; conversation targets and workspace stay leaf-owned. */
   sharedConversationInvocationRecordId: z.optional(z.strictObject({
     session: zMini.optional(WorkflowInvocationRecordIdSchema),
@@ -760,6 +763,9 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   const isRoot = value.blockKind === 'root';
   if (value.loopProgress !== undefined && (value.blockKind !== 'loop' || value.frame?.ownerBlockId === value.invocationPath.blockId)) {
     context.addIssue({ code: "custom", path: ['loopProgress'], message: 'Loop progress belongs only to the loop container' });
+  }
+  if (value.observedAgentTurns !== undefined && !isRoot) {
+    context.addIssue({ code: 'custom', path: ['observedAgentTurns'], message: 'Agent turn count belongs to the root frame' });
   }
   if (value.resultProvenance !== undefined && !isRoot) {
     context.addIssue({ code: "custom", path: ['resultProvenance'],
@@ -928,6 +934,7 @@ export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject
   interaction: zMini.optional(StrictJsonValueSchema),
   reason: z.optional(z.string().check(z.minLength(1))),
   reasonMessage: z.optional(z.string()),
+  observedAgentTurns: z.optional(z.number().check(z.int(), z.nonnegative())),
   failureCause: z.optional(ActionFailureCauseV1Schema),
   reasonDetails: z.optional(WorkflowConversationUnavailableDetailsV1Schema),
   runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),

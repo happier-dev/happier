@@ -318,6 +318,11 @@ continues to an Agent. Replace the sample Code with your check. Return
 `outcome: "no_work"` when there is nothing to act on, or
 `outcome: "continue"` to take the Agent branch.
 
+In History, a quiet check shows the observed Agent turn count when the Run
+record covers the whole attempt. A check that finishes before starting an
+Agent shows **0 agent turns**. The count is left out if the Run resumes
+without the earlier turn observations.
+
 Check first uses the check's returned `fingerprint` to skip automatic runs when
 nothing has changed. Return this as text that changes whenever the work changes;
 the sample derives it from the current findings and requires you to configure a

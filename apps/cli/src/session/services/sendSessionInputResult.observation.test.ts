@@ -42,8 +42,12 @@ vi.mock('@/api/session/sockets', async (importOriginal) => ({
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
-it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare', 'provider-rate-limit', 'stored-provider-rate-limit'] as const)(
-  'retains a failed original reply diagnostic through the real Workflow Run attention (%s)', async scenario => {
+const failedOriginalReplyScenarios = ['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare', 'provider-rate-limit', 'stored-provider-rate-limit'] as const;
+
+async function runFailedOriginalWorkflowReply(
+  scenario: typeof failedOriginalReplyScenarios[number],
+  onAgentTurnStarted?: (sessionId: string, turnId: string) => void,
+) {
   const sessionId = 'c' + 'b'.repeat(24), runId = 'quota-reply-run', accountId = 'account', machineId = 'machine';
   const providerRateLimit = scenario === 'provider-rate-limit' || scenario === 'stored-provider-rate-limit';
   const storedProviderReply = scenario === 'stored-provider-rate-limit';
@@ -103,7 +107,7 @@ it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare', 'provider
   }));
   // Only the authenticated Home transport is substituted; exact-input lookup,
   // reply custody, turn decoding, step execution and durable Run projection stay real.
-  vi.spyOn(axios, 'get').mockImplementation(async url => {
+  const readHome = vi.spyOn(axios, 'get').mockImplementation(async url => {
     if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
       mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
@@ -140,10 +144,19 @@ it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare', 'provider
       localId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId });
       const execution = { kind: 'session' as const, sessionId, localInputId: localId };
       await params.onInputAccepted(execution);
-      return execute({ ...params, invocation: { ...params.invocation, execution } });
+      return execute({ ...params, ...(onAgentTurnStarted ? { onAgentTurnStarted } : {}),
+        invocation: { ...params.invocation, execution } });
     } });
   await expect(coordinator.run({ ...materialized.snapshot, runId, signal: new AbortController().signal }))
     .resolves.toMatchObject({ state: 'interrupted' });
+  return { stored, invocationRecordId, accountId, runId, issue, quota, providerRateLimit, replyOutcome,
+    sessionId, readHome, storedProviderReply };
+}
+
+it.each(failedOriginalReplyScenarios)(
+  'retains a failed original reply diagnostic through the real Workflow Run attention (%s)', async scenario => {
+  const { stored, invocationRecordId, accountId, runId, issue, quota, providerRateLimit, replyOutcome }
+    = await runFailedOriginalWorkflowReply(scenario);
   const attentionRequired = quota;
   expect(stored.run()).toMatchObject({ attentionRequired, invocationAttentionRequired: attentionRequired });
   const leaf = stored.rowById(invocationRecordId)!;
@@ -164,6 +177,15 @@ it.each(['weekly', 'unknown-reset', 'ordinary-failure', 'legacy-bare', 'provider
       ...(providerRateLimit ? { failureCause: { phase: 'turn', failureReason: 'rate_limit', httpStatus: 429 } } : {}),
     },
   });
+});
+
+it.each(['weekly', 'stored-provider-rate-limit'] as const)(
+  'observes exact Session agent turn witnesses from a failed original Workflow reply (%s)', async scenario => {
+  const observedTurn = vi.fn();
+  const { sessionId, readHome, storedProviderReply } = await runFailedOriginalWorkflowReply(scenario, observedTurn);
+  if (storedProviderReply) expect(observedTurn).not.toHaveBeenCalled();
+  else expect(observedTurn).toHaveBeenCalledExactlyOnceWith(sessionId, 'failed-turn');
+  expect(readHome.mock.calls.filter(([url]) => url.endsWith('/turns'))).toHaveLength(1);
 });
 
 it('pushes a native tool approval and its decision into the Workflow Run attention without duplicate publications', async () => {

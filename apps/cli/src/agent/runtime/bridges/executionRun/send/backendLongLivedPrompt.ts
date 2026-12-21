@@ -35,7 +35,7 @@ import { isExecutionRunTranscriptCustodyError } from '../executionRunTranscriptP
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from '../settleExecutionRunController';
 import { createExecutionRunDiagnosticError, projectExecutionRunError } from '../errors';
 import { buildExecutionRunResultContractPrompt, decodeExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
-import { projectExecutionRunWorkflowInputAcceptance, type ExecutionRunWorkflowObservationSink } from '../executionRunWorkflowObservation';
+import { projectExecutionRunWorkflowInputAcceptance, projectExecutionRunWorkflowTurnStart, type ExecutionRunWorkflowObservationSink } from '../executionRunWorkflowObservation';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { publishExecutionRunTurn } from '../publishExecutionRunTurn';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
@@ -395,6 +395,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     ? ctrl2.backend.subscribeRuntimeEvents?.((event) => {
       if (event.kind === 'input-accepted') {
         if (localInputId && event.inputIds.includes(localInputId)) projectExecutionRunWorkflowInputAcceptance(ctrl2, args.runId, event);
+      } else if (event.kind === 'turn-start') {
+        projectExecutionRunWorkflowTurnStart(ctrl2, args.runId, event);
       } else if ((event.kind === 'input-rejected' || event.kind === 'input-custody-unknown')
         && event.inputIds.includes(nativeInputId)) {
         observedInputFailure.current = { kind: event.kind, cause: createExecutionRunDiagnosticError(

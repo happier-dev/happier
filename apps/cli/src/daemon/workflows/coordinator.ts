@@ -202,6 +202,7 @@ export type WorkflowCoordinatorStore = Readonly<{
     sessionPermissionPending?: boolean;
     reason?: string;
     reasonMessage?: string;
+    observedAgentTurns?: number;
     reasonDetails?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['details'];
     failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause'];
     runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1'];
@@ -294,6 +295,8 @@ export type WorkflowStepExecutor = (params: Readonly<{
   readOriginInputControl?: () => Promise<'running' | 'pause_requested' | 'cancel_requested'>;
   /** Durable admission fence after preparation, immediately before releasing input. */
   beforeInputAdmission: (renderedText?: string) => Promise<void>;
+  /** A native start for this invocation, keyed in its actual conversation. */
+  onAgentTurnStarted?: (conversationId: string, turnId: string) => void;
   /** Exact pre-terminal Workflow fact emitted by its execution owner. */
   onExecutionObservation?: (observation: Readonly<{
     execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'detached_run' | 'action' }>;
@@ -404,6 +407,7 @@ export type WorkflowCoordinatorResult = Readonly<{
   reason?: string;
   skippedReason?: WorkflowSkippedReasonV1;
   skippedSummary?: string;
+  observedAgentTurns?: number;
   /** Resolved observation fingerprint to commit into the persistent checkpoint on accepted handoff. */
   observationFingerprint?: string;
 }>;
@@ -1092,6 +1096,8 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
     workflowRevision?: WorkflowArtifactRevisionV1;
     /** Bypasses observation fingerprint deduplication ("Run again anyway"). */
     bypassObservationDedupe?: boolean;
+    /** The executor owns this Run from creation, so no earlier turns are unobserved. */
+    observesRunFromStart?: boolean;
     signal?: AbortSignal;
   }>) => Promise<WorkflowCoordinatorResult>;
 }> {
@@ -1110,7 +1116,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
   return {
     liveWorkProducer,
     refreshReviewHolds: async () => { await activeHolds?.refresh(); },
-    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, executionTarget, materializedLeaves, frozenChildren, workDepth, authorization, originSessionId, origin, automationCause, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, signal }) => {
+    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, executionTarget, materializedLeaves, frozenChildren, workDepth, authorization, originSessionId, origin, automationCause, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal }) => {
       const rootOwnerKey = deps.rootInvocationRecordId ?? workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
       const holds = new WorkflowReviewHolds(runId, publishActivity);
       activeHolds = holds;
@@ -1124,6 +1130,9 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         },
       });
       holds.confirm = () => trackedStore.confirmReviewHolds({ runId, recordIds: [...holds.waiters.keys()] });
+      const turnObservation = { fromStart: observesRunFromStart === true, unresolvedLeaves: 0, ids: new Set<string>() };
+      const observedTurns = () => turnObservation.fromStart && turnObservation.unresolvedLeaves === 0
+        ? { observedAgentTurns: turnObservation.ids.size } : {};
       try {
         const seed = executionSeed ? await prepareWorkflowExecutionSeed({ executionSeed, runId, definition: authoredDefinition,
           frozenChildren, inputs, triggerEventValues, store: trackedStore, invocationKey: workflowInvocationKey }) : undefined;
@@ -1161,7 +1170,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
               holds.track(() => deps.onInvocationSettled!(input)) } : {}),
             ...(deps.onReviewEntered ? { onReviewEntered: (input: Parameters<NonNullable<typeof deps.onReviewEntered>>[0]) => holds.track(() => deps.onReviewEntered!(input)) } : {}),
             allocateInvocationRecordId: deps.allocateInvocationRecordId ?? randomUUID },
-          admissionGate: new KeyedAdmissionGate(), signal, holds,
+          admissionGate: new KeyedAdmissionGate(), signal, holds, turnObservation,
         } satisfies ExecutionContext, holds.controller.signal);
         // Failed/stopped containers may never revisit their children. Recover
         // those committed leaf publications before traversing the frontier.
@@ -1243,6 +1252,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
             reason: 'unchanged',
             skippedReason: 'unchanged',
             skippedSummary: 'Observation fingerprint unchanged since last accepted handoff',
+            ...observedTurns(),
           };
         }
         // A reclaimed pause drains already-owned input, then hands off paused
@@ -1275,6 +1285,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
             state: 'skipped',
             reason: error.skippedReason,
             skippedReason: error.skippedReason,
+            ...observedTurns(),
             ...(error.summary !== undefined ? { skippedSummary: error.summary } : {}),
           };
         }
@@ -1330,6 +1341,7 @@ type ExecutionContext = Readonly<{
   inCancelCleanup?: boolean;
   admissionGate: KeyedAdmissionGate;
   holds: WorkflowReviewHolds;
+  turnObservation: { fromStart: boolean; unresolvedLeaves: number; ids: Set<string> };
   deps: WorkflowCoordinatorDependencies & Readonly<{
     allocateInvocationRecordId: () => string;
   }>;
@@ -4106,7 +4118,17 @@ async function executeStepBlock(
     const reviewVerification = !admitted.execution && !rejoining
       ? await resolveWorkflowReviewVerification(step, createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext))
       : undefined;
+    // A refused, steered or interrupted input can settle without a provable new turn.
+    let awaitsTurn = context.turnObservation.fromStart && step.inputMode !== 'none';
+    if (awaitsTurn) context.turnObservation.unresolvedLeaves += 1;
     execution = await context.deps.executeStep({
+      ...(context.turnObservation.fromStart ? { onAgentTurnStarted: (conversationId: string, turnId: string) => {
+        if (awaitsTurn) {
+          awaitsTurn = false;
+          context.turnObservation.unresolvedLeaves -= 1;
+        }
+        context.turnObservation.ids.add(JSON.stringify([executionTarget.kind, conversationId, turnId]));
+      } } : {}),
       runId: context.runId,
       ...(reviewVerification ? { reviewVerification } : {}),
       source: context.source,

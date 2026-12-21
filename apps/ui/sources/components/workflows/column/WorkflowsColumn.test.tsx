@@ -733,6 +733,36 @@ describe('WorkflowsColumn', () => {
             await screen.unmount();
         }
     });
+    it.each([1, 2, 3] as const)('speaks the quiet Workflow outcome once at Lines %i', async (lines) => {
+        answerLists();
+        const answer = executeMock.getMockImplementation()!;
+        const skippedSummary = 'No changed checks';
+        const quiet = createWorkflowRunSummaryFixture({
+            id: 'quiet-column-run', state: 'skipped', ownerAccountId: 'account-a',
+            skippedReason: 'no_work', skippedSummary,
+        });
+        executeMock.mockImplementation(async (actionId: string, input: Record<string, unknown>) =>
+            actionId === 'workflow.run.list'
+                ? { ok: true, result: { runs: [quiet], metadataByRunId: {
+                    [quiet.id]: { kind: 'available', value: { title: 'Check the queue' } },
+                } } }
+                : answer(actionId, input));
+        const { settings } = storage.getState();
+        storage.setState({ settings: { ...settings, collectionDisplayPreferencesV1: {
+            ...settings.collectionDisplayPreferencesV1, workflowRun: { lines },
+        } } });
+        const screen = await renderScreen(<WorkflowsColumn />, { wrapper: TestAuth });
+        try {
+            await pressView(screen, 'runs');
+            const testID = `workflows-column:runs:row:${quiet.id}`;
+            await vi.waitFor(() => expect(screen.findHostByTestId(testID)).not.toBeNull());
+            const label = String(screen.findHostByTestId(testID)!.props.accessibilityLabel);
+            expect(label).toContain('Check the queue');
+            expect(label.split(skippedSummary)).toHaveLength(2);
+        } finally {
+            await screen.unmount();
+        }
+    });
     // B1 list review 2: Run rows read the Run display projection (Lines and Row details).
     it('draws a sidebar Run row at the Run Lines, with its Started by detail on Lines 3', async () => {
         answerLists();

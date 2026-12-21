@@ -23433,6 +23433,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         keptGoing: '已繼續',
         reviewed: '已審查',
         turns: ({ count }: { count: number }) => `${count} 輪對話`,
+        observedAgentTurns: ({ count }: { count: number }) => `${count} 個代理程式輪次`,
         goalReached: '已達成目標',
         outOfBudget: '預算已用完',
         noProgress: ({ count }: { count: number }) => `${count} 次檢查無進展`,
