@@ -439,6 +439,14 @@ export async function createProtectedLocalStateFileExclusive(
   // Cache writers admit their private directory before creating files.
   await ensureProtectedLocalStateFileParentDirectory(dirname(path),
     options.durability === 'cache' ? { ...options, createIfMissing: false } : options);
+  await createProtectedLocalStateFileInAdmittedParent(path, contents, options);
+}
+
+async function createProtectedLocalStateFileInAdmittedParent(
+  path: string,
+  contents: string | Uint8Array,
+  options: ProtectedLocalStateWriteOptions,
+): Promise<void> {
   const platform = resolvePlatform(options);
   const flags = platform === 'win32'
     ? 'wx'
@@ -639,7 +647,7 @@ export async function writeProtectedLocalStateFileAtomic(
     }
   }
   const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  await createProtectedLocalStateFileExclusive(temporaryPath, contents, options);
+  await createProtectedLocalStateFileInAdmittedParent(temporaryPath, contents, options);
   let published = false;
   try {
     await rename(temporaryPath, path);
@@ -669,7 +677,7 @@ export async function publishProtectedLocalStateFileIfAbsent(
 ): Promise<boolean> {
   await ensureProtectedLocalStateFileParentDirectory(dirname(path), options);
   const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  await createProtectedLocalStateFileExclusive(temporaryPath, contents, options);
+  await createProtectedLocalStateFileInAdmittedParent(temporaryPath, contents, options);
   try {
     try {
       await link(temporaryPath, path);

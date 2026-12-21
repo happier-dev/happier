@@ -243,6 +243,33 @@ describe('protected local state reads', () => {
 });
 
 describe('protected local state publication', () => {
+  it.each([
+    { name: 'atomic replacement', publish: writeProtectedLocalStateFileAtomic },
+    { name: 'hard-link publication', publish: publishProtectedLocalStateFileIfAbsent },
+  ])('admits the owned Windows parent once per $name', async ({ publish }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-protected-owned-publication-'));
+    roots.push(directory);
+    const path = join(directory, 'state.json');
+    let parentRepairs = 0;
+    let parentVerifications = 0;
+
+    await publish(path, 'saved', {
+      platform: 'win32',
+      authority: 'owned',
+      windowsAclBoundary: {
+        async applyAndVerify({ path: candidate }) {
+          if (candidate === directory) parentRepairs++;
+        },
+        async verify({ path: candidate }) {
+          if (candidate === directory) parentVerifications++;
+        },
+      },
+    });
+
+    await expect(readFile(path, 'utf8')).resolves.toBe('saved');
+    expect({ parentRepairs, parentVerifications }).toEqual({ parentRepairs: 1, parentVerifications: 1 });
+  });
+
   it.runIf(posixOnly).each([
     { name: 'exclusive create', publish: createProtectedLocalStateFileExclusive, result: undefined },
     { name: 'atomic replacement', publish: writeProtectedLocalStateFileAtomic, result: undefined },
