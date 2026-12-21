@@ -41,13 +41,61 @@ async function reconcileCheckout(cwd, env, commit, { exactTree } = {}) {
   const diff = (from, to, name) => runGit(cwd, env, ['diff', ...diffOptions, '--unified=0', '--no-indent-heuristic',
     '--inter-hunk-context=0', from, to, '--', name], { encoding: 'buffer' }).toString('latin1');
   const apply = (input, ...flags) => runGit(cwd, env, ['-c', 'apply.ignoreWhitespace=false', 'apply', '--whitespace=nowarn', ...flags], { input });
+  const headChanges = (...paths) => git('diff', ...diffOptions, '--name-only', '-z', commit, 'HEAD', '--', ...paths);
 
   const unresolved = [];
   const review = new Set();
+  const reconciled = new Set();
+  const advanceRegularPaths = () => {
+    // Attribute edits can change how paths later in the packet are checked out.
+    if (names.length < 2 || names.some(name => path.posix.basename(name) === '.gitattributes')) return;
+    const candidates = git('diff', '--name-only', '--no-renames', '--diff-filter=M', '-z', parent, commit)
+      .split('\0').filter(name => name && !isSdkActionDtoOutput(name)
+        && fs.lstatSync(path.join(cwd, name), { throwIfNoEntry: false })?.isFile());
+    if (candidates.length < 2) return;
+
+    git('read-tree', '--empty');
+    git('add', '--force', '--', ...candidates);
+    const differentFromIndex = (readGit, tree) => new Set(readGit('diff', '--cached', '--ita-invisible-in-index',
+      ...diffOptions, '--name-only', '-z', tree, '--', ...candidates).split('\0'));
+    const notLanded = differentFromIndex(git, commit);
+    for (const name of candidates) {
+      if (!notLanded.has(name)) reconciled.add(name);
+    }
+    const notParent = differentFromIndex(git, parent);
+    const staged = differentFromIndex(sharedGit, commit);
+    const pending = candidates.filter(name => notLanded.has(name) && !notParent.has(name) && !staged.has(name));
+    if (!pending.length) return;
+
+    const blobs = new Map(git('ls-files', '--stage', '-z').split('\0').filter(Boolean).map(entry => {
+      const tab = entry.indexOf('\t');
+      return [entry.slice(tab + 1), entry.slice(0, tab).split(' ')[1]];
+    }));
+    const raw = git('hash-object', '--no-filters', '--', ...pending).trim().split('\n');
+    const proven = pending.filter((name, index) => raw[index] === blobs.get(name));
+    if (!proven.length || headChanges(...proven)) return;
+
+    // Read the live checkout conversion settings after the snapshot and HEAD check.
+    if (git('config', '--default', 'false', '--get', 'core.autocrlf').trim() !== 'false') return;
+    const attributes = runGit(cwd, env, ['check-attr', '--all', '-z', '--stdin'],
+      { input: proven.join('\0') + '\0' }).split('\0');
+    const attributed = new Set(attributes.filter((_, index) => index % 3 === 0));
+    const unconverted = proven.filter(name => !attributed.has(name));
+    if (!unconverted.length) return;
+    // --index validates the live preimages against the private snapshot.
+    apply(patch(parent, commit, ...unconverted), '--index');
+    for (const name of unconverted) reconciled.add(name);
+  };
+  if (exactTree) {
+    try { advanceRegularPaths(); }
+    catch {
+      // Re-snapshot individual paths for the existing apply and hold diagnostics.
+    }
+  }
   // SDK shards import shared types from the same render. Installing just the
   // clean half of a change can leave either side with dangling type names.
   const sdk = names.filter(isSdkActionDtoOutput);
-  const groups = names.filter(name => !isSdkActionDtoOutput(name)).map(name => [name]);
+  const groups = names.filter(name => !reconciled.has(name) && !isSdkActionDtoOutput(name)).map(name => [name]);
   if (sdk.length) groups.push(sdk);
   for (const paths of groups) {
     const [name] = paths;
@@ -91,7 +139,7 @@ async function reconcileCheckout(cwd, env, commit, { exactTree } = {}) {
       };
       // Recheck the checkout preimage and the published path before installing any proven delta.
       const applyProvenUpdate = (update, target, pending = paths) => {
-        if (listPaths(git('diff', ...diffOptions, '--name-only', '-z', commit, 'HEAD', '--', ...scope)).length || before !== snapshot()) {
+        if (listPaths(headChanges(...scope)).length || before !== snapshot()) {
           warn('checkout-moved', 'HEAD or the checkout changed during reconciliation', missingHunks, { genuineMissingAddition: additions.length > 0 });
           return;
         }
