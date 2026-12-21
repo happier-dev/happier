@@ -1276,7 +1276,11 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
-  it.each([200, 503])('settles a hosted synthesis refusal in the mounted Voice dock after completion HTTP %s', async (completionStatus) => {
+  it.each([
+    { completionStatus: 200, code: 'voice_tts_provider_configuration_invalid', copy: 'settingsVoice.local.machineErrors.tts_failed' },
+    { completionStatus: 503, code: 'voice_tts_provider_configuration_invalid', copy: 'settingsVoice.local.machineErrors.tts_failed' },
+    { completionStatus: 200, code: 'voice_audio_buffer_limit', copy: 'settingsVoice.local.machineErrors.audio_buffer_limit' },
+  ] as const)('shows $code in the mounted Voice dock after completion HTTP $completionStatus', async ({ completionStatus, code, copy }) => {
     const { TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
     const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
     const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
@@ -1312,17 +1316,19 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await act(async () => { await lifecycle.toggle(null); });
       expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', hostedLeaseWarningMinutes: 1 });
 
-      const code = 'voice_tts_provider_configuration_invalid';
       await act(async () => {
         const socket = XaiVoiceWebSocket.instances.at(-1)!;
         socket.emit('message', { data: JSON.stringify({ type: 'session.created', event_id: 'accepted', session: { id: 'sess_hosted' } }) });
+        if (code === 'voice_audio_buffer_limit') {
+          socket.emit('message', { data: JSON.stringify({ type: 'error', event_id: 'bridge-stop', error: { code } }) });
+        }
         // A terminal control frame can be discarded when the SDK immediately reports the remote close.
         socket.emit('close', { code: 1008, reason: code });
         await vi.waitFor(() => expect(getVoiceSessionSnapshot()).toMatchObject({
           status: 'error', errorCode: code, errorMessage: code, errorRecoveryAction: 'none',
         }));
       });
-      expect(dock.findByType(VoiceGlance).props.model).toMatchObject({ subtitle: t('settingsVoice.local.machineErrors.tts_failed') });
+      expect(dock.findByType(VoiceGlance).props.model).toMatchObject({ subtitle: t(copy) });
       expect(dock.findByTestId('voice-glance-quota-low')).toBeNull();
       expect(mint).toHaveBeenCalledOnce();
       expect(complete).toHaveBeenCalledOnce();

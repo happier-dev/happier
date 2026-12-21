@@ -16970,6 +16970,7 @@ settingsSession: {
         mic_plateau: "マイク音声が止まりました。",
         transport_disconnect: "音声接続が切断されました。",
         provider_error: "音声プロバイダーでエラーが発生しました。",
+        audio_buffer_limit: "マイクの音声がたまりすぎました。新しい音声通話を開始して、もう一度お試しください。",
         provider_response_invalid: "音声プロバイダーがこのターンのエラーを報告しました。",
         provider_auth_invalid: "選択した音声プロバイダーの API キーを追加または更新してください。",
         audio_user_gesture_required: "「再試行」を選択して、このブラウザーで音声を開始してください。",

@@ -25,7 +25,7 @@ export type Tts = (text: string, signal: AbortSignal) => AsyncIterable<Uint8Arra
 export type TtsSession = { synthesize: Tts; close?(): void };
 export type SttEvent = { type: 'start' } | { type: 'partial' | 'final'; text: string } | { type: 'error' };
 export type Stt = (emit: (event: SttEvent) => void, options?: { detectTurns: boolean; finishOnCommit?: boolean }) =>
-  { append: (pcm: Buffer) => void; commit: () => void; close: () => void };
+  { append: (pcm: Buffer) => void; commit: () => void; close: () => void; bufferedBytes?: () => number };
 
 export const record = (value: unknown) =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -478,15 +478,20 @@ function streamingStt(url: string, authorization: string, commit: string, end: s
   return emit => {
     const socket = new WebSocket(url, { headers: { authorization } });
     const queued: Array<Buffer | string> = [];
+    let queuedBytes = 0;
     let closed = false;
     let finishing = false;
     let timer: ReturnType<typeof setInterval> | undefined;
     const send = (data: Buffer | string) => {
       if (socket.readyState === WebSocket.OPEN) socket.send(data);
-      else if (socket.readyState === WebSocket.CONNECTING) queued.push(data);
+      else if (socket.readyState === WebSocket.CONNECTING) {
+        queued.push(data);
+        queuedBytes += typeof data === 'string' ? Buffer.byteLength(data) : data.length;
+      }
     };
     socket.on('error', () => {}); // A transport error settles on close.
     socket.once('open', () => {
+      queuedBytes = 0;
       for (const data of queued.splice(0)) send(data);
       // Deepgram requires a KeepAlive every 3–5 s when no audio is being sent.
       if (keepAlive && !finishing) timer = setInterval(() => send(keepAlive), 4000);
@@ -505,6 +510,7 @@ function streamingStt(url: string, authorization: string, commit: string, end: s
     });
     return {
       append: send,
+      bufferedBytes: () => queuedBytes + socket.bufferedAmount,
       commit: () => {
         if (finishOnCommit) {
           finishing = true;
@@ -514,6 +520,8 @@ function streamingStt(url: string, authorization: string, commit: string, end: s
       },
       close: () => {
         closed = true;
+        queued.length = 0;
+        queuedBytes = 0;
         clearInterval(timer);
         if (!finishOnCommit && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: end }));
         socket.close();
@@ -542,7 +550,7 @@ export function createDeepgramStt(options: SttOptions & { keyterms?: readonly st
       const combined = [final, text].filter(Boolean).join(' ');
       if (!finishOnCommit && ((detectTurns && event.speech_final) || event.from_finalize)) {
         final = '';
-        return combined || event.from_finalize ? [{ type: 'final', text: combined }] : [];
+        return [{ type: 'final', text: combined }];
       }
       if (event.is_final || event.speech_final) final = combined;
       return text ? [{ type: 'partial', text: combined }] : [];

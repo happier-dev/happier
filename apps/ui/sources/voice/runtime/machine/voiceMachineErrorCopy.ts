@@ -54,6 +54,7 @@ export const VOICE_MACHINE_ERROR_TRANSLATION_KEYS = {
  */
 export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     ...HOSTED_VOICE_STOP_COPY,
+    voice_audio_buffer_limit: 'settingsVoice.local.machineErrors.audio_buffer_limit',
     voice_provider_token_limit: 'session.usageLimitRecovery.banner.title',
     voice_provider_dollar_limit: 'session.usageLimitRecovery.banner.title',
     voice_capture_recovered: 'voice.readiness.voice_capture_recovered',

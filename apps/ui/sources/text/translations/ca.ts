@@ -15772,6 +15772,7 @@ settingsSession: {
                 mic_plateau: 'L’àudio del micròfon s’ha estancat.',
                 transport_disconnect: 'La connexió de veu s’ha desconnectat.',
                 provider_error: 'El proveïdor de veu ha fallat.',
+                audio_buffer_limit: "S’ha acumulat massa àudio del micròfon. Inicia una nova trucada de veu per tornar-ho a provar.",
                 provider_response_invalid: "El proveïdor de veu ha notificat un error en aquest torn.",
                 provider_auth_invalid: 'Afegeix o actualitza la clau API del proveïdor de veu seleccionat.',
                 audio_user_gesture_required: "Selecciona Torna-ho a provar per iniciar l’àudio en aquest navegador.",

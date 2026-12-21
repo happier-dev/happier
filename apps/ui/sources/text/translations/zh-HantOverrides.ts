@@ -13651,6 +13651,7 @@ settingsSession: {
         mic_plateau: "麥克風音訊停止變化。",
         transport_disconnect: "語音連線已中斷。",
         provider_error: "語音提供者發生錯誤。",
+        audio_buffer_limit: "麥克風音訊累積過多。請開始新的語音通話再試一次。",
         provider_response_invalid: "語音提供者回報了這一輪對話的錯誤。",
         provider_auth_invalid: "請新增或更新所選語音提供者的 API 金鑰。",
         audio_user_gesture_required: "選擇「重試」以在此瀏覽器中啟動音訊。",

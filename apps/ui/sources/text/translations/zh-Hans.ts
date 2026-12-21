@@ -16202,6 +16202,7 @@ settingsSession: {
         mic_plateau: "麦克风音频停止变化。",
         transport_disconnect: "语音连接已断开。",
         provider_error: "语音提供方出错。",
+        audio_buffer_limit: "麦克风音频积压过多。请发起新的语音通话重试。",
         provider_response_invalid: "语音提供方报告了此轮对话的错误。",
         provider_auth_invalid: "请添加或更新所选语音提供方的 API 密钥。",
         audio_user_gesture_required: "选择“重试”以在此浏览器中启动音频。",

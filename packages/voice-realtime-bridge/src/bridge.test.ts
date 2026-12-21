@@ -48,7 +48,8 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
     transport: 'http' | 'cartesia_message' | 'cartesia_upgrade'; status: number; code?: string;
   }; interruptCartesia?: boolean; deadlineCause?: HostedVoiceDeadlineCause;
     textTail?: string; textFinishReason?: 'length'; partialTool?: boolean; holdToolSpeech?: boolean;
-    partialUsageEnd?: 'provider error' | 'provider EOF' | 'client disconnect' } = {}) {
+    partialUsageEnd?: 'provider error' | 'provider EOF' | 'client disconnect';
+    streamTurns?: boolean; stallSttUpgrade?: boolean } = {}) {
   const requests: Array<{ messages: unknown[]; tools?: unknown[]; max_tokens?: number }> = [];
   const synthesis: string[] = [];
   const closed = { llm: false, tts: false };
@@ -123,9 +124,14 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
     }
   });
   const stt = new WebSocketServer({ noServer: true });
+  let audioFrames = 0;
   upstream.on('upgrade', (request, socket, head) => {
     if (request.url === '/cartesia' && options.ttsFailure?.transport === 'cartesia_upgrade') {
       socket.end(`HTTP/1.1 ${options.ttsFailure.status} Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+      return;
+    }
+    if (options.stallSttUpgrade) {
+      cleanup.push(() => socket.destroy());
       return;
     }
     stt.handleUpgrade(request, socket, head, client => stt.emit('connection', client, request));
@@ -168,7 +174,15 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
         socket.send(JSON.stringify({ type: 'done', context_id }));
         return;
       }
-      if (binary && !silence) {
+      if (binary) audioFrames++;
+      if (binary && options.streamTurns) {
+        const marker = (message as Buffer)[0];
+        if (marker === 0) return; // A healthy provider can consume silence without emitting a result.
+        socket.send(JSON.stringify({ type: 'SpeechStarted' }));
+        if (marker !== 2) socket.send(JSON.stringify({
+          type: 'Results', is_final: true, speech_final: true, channel: { alternatives: [{ transcript: marker === 1 ? 'check vitest' : '' }] },
+        }));
+      } else if (binary && !silence) {
         socket.send(JSON.stringify({ type: 'SpeechStarted' }));
         for (const transcript of ['check', 'check vite']) {
           socket.send(JSON.stringify(alternateSpeech ? { type: 'Turn', transcript, end_of_turn: false } :
@@ -255,7 +269,8 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
         }, { interval: 5 }),
     };
   };
-  return { connect, endpoint, exp, requests, synthesis, cartesia, closed, closedLeases, mode: (value: typeof mode) => { mode = value; }, release: () => releaseText?.() };
+  return { connect, endpoint, exp, requests, synthesis, cartesia, closed, closedLeases,
+    audioFrames: () => audioFrames, mode: (value: typeof mode) => { mode = value; }, release: () => releaseText?.() };
 }
 
 const append = { type: 'input_audio_buffer.append', audio: Buffer.alloc(4800).toString('base64') };
@@ -791,6 +806,58 @@ it.each([
   await client.event('session.created');
   for (let i = 0; i < count; i++) client.send(event);
   expect((await client.event('error')).error.code).toBe(code);
+  expect(await client.closed).toBe(1008);
+});
+
+it('keeps processing multiple speech turns across a silent stretch longer than the audio-buffer budget', async () => {
+  const f = await fixture(10_000, false, { maxBufferedAudioBytes: 9600 }, false, undefined, undefined, false, {
+    streamTurns: true,
+  });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ type: 'session.update', session: { turn_detection: { create_response: false } } });
+  await client.event('session.updated');
+  const speech = { ...append, audio: Buffer.alloc(4800, 1).toString('base64') };
+  client.send(speech);
+  const first = await client.event('conversation.item.input_audio_transcription.completed');
+  async function sendSilence() {
+    const lastFrame = f.audioFrames() + 6;
+    for (let frame = f.audioFrames() + 1; frame <= lastFrame; frame++) {
+      client.send(append);
+      await vi.waitFor(() => expect(f.audioFrames() === frame || client.events.some(event => event.type === 'error')).toBe(true));
+      expect(client.events.find(event => event.type === 'error')).toBeUndefined();
+    }
+  }
+  await sendSilence();
+  client.send({ ...append, audio: Buffer.alloc(4800, 3).toString('base64') });
+  const empty = await client.event('conversation.item.input_audio_transcription.completed', event => event.item_id !== first.item_id);
+  expect(empty.transcript).toBe('');
+  await sendSilence();
+  client.send(speech);
+  const second = await client.event('conversation.item.input_audio_transcription.completed',
+    event => event.item_id !== first.item_id && event.item_id !== empty.item_id);
+  expect(second.transcript).toBe('check vitest');
+  expect(f.audioFrames()).toBe(15);
+});
+
+it.each(['stalled STT upgrade', 'uncommitted speech'] as const)('caps an audio burst with %s', async (scenario) => {
+  const f = await fixture(10_000, false, { maxBufferedAudioBytes: 9600 }, false, undefined, undefined, false, {
+    streamTurns: true, stallSttUpgrade: scenario === 'stalled STT upgrade',
+  });
+  const client = f.connect();
+  await client.event('session.created');
+  if (scenario === 'uncommitted speech') {
+    client.send({ ...append, audio: Buffer.alloc(4800, 2).toString('base64') });
+    await client.event('input_audio_buffer.speech_started');
+    client.send(append);
+    await vi.waitFor(() => expect(f.audioFrames()).toBe(2));
+  } else {
+    client.send(append);
+    client.send(append);
+  }
+  client.send(append);
+  client.send(append);
+  expect((await client.event('error')).error.code).toBe('voice_audio_buffer_limit');
   expect(await client.closed).toBe(1008);
 });
 

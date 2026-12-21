@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+    resolveVoiceMachineErrorTranslationKey,
     VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS,
     VOICE_MACHINE_ERROR_TRANSLATION_KEYS,
 } from '@/voice/runtime/machine/voiceMachineErrorCopy';
@@ -42,6 +43,11 @@ function readTranslation(root: unknown, path: string): unknown {
 }
 
 describe('voice machine error translations', () => {
+    it('uses the audio backlog caption for a typed hosted audio-buffer stop', () => {
+        const key = resolveVoiceMachineErrorTranslationKey('provider_error', 'voice_audio_buffer_limit');
+        expect(readTranslation(en, key)).toBe(en.settingsVoice.local.machineErrors.audio_buffer_limit);
+    });
+
     it('keeps machine error labels present in every supported locale', () => {
         for (const { code, root } of supportedLocales) {
             for (const [kind, translationKey] of Object.entries({

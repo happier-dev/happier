@@ -16520,6 +16520,7 @@ settingsSession: {
         mic_plateau: "Dźwięk z mikrofonu przestał napływać.",
         transport_disconnect: "Połączenie głosowe zostało rozłączone.",
         provider_error: "Usługa głosowa zakończyła się błędem.",
+        audio_buffer_limit: "Nagromadziło się zbyt dużo dźwięku z mikrofonu. Rozpocznij nowe połączenie głosowe, aby spróbować ponownie.",
         provider_response_invalid: "Dostawca głosu zgłosił błąd w tej turze.",
         provider_auth_invalid: "Dodaj lub zaktualizuj klucz API wybranego dostawcy głosu.",
         audio_user_gesture_required: "Wybierz Spróbuj ponownie, aby uruchomić dźwięk w tej przeglądarce.",

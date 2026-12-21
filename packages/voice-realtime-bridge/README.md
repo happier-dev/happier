@@ -89,7 +89,7 @@ send buffer budget.
 | `VOICE_BRIDGE_MAX_PAYLOAD_BYTES` | 262144 | WebSocket message size |
 | `VOICE_BRIDGE_MAX_CONTEXT_BYTES` | 262144 | Combined serialized instructions, tools, messages and tool results used for provider requests |
 | `VOICE_BRIDGE_MAX_AUDIO_BYTES_PER_SECOND` | 98304 | Decoded PCM ingress |
-| `VOICE_BRIDGE_MAX_BUFFERED_AUDIO_BYTES` | 5760000 | Decoded PCM per input turn |
+| `VOICE_BRIDGE_MAX_BUFFERED_AUDIO_BYTES` | 5760000 | Speech-recognition send backlog or PCM in one uncommitted input turn |
 | `VOICE_BRIDGE_MAX_MESSAGES_PER_SECOND` | 60 | Inbound data messages |
 | `VOICE_BRIDGE_MAX_LLM_OUTPUT_TOKENS` | 1024 | OpenAI-compatible `max_tokens` |
 | `VOICE_BRIDGE_MAX_TTS_CHARS_PER_TURN` | Unset | Optional UTF-16 code unit budget for each turn. Reaching it ends the reply as incomplete. |

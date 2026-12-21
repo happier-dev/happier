@@ -16686,6 +16686,7 @@ settingsSession: {
         mic_plateau: "El audio del micrófono dejó de cambiar.",
         transport_disconnect: "La conexión de voz se desconectó.",
         provider_error: "El proveedor de voz falló.",
+        audio_buffer_limit: "Se acumuló demasiado audio del micrófono. Inicia una nueva llamada de voz para volver a intentarlo.",
         provider_response_invalid: "El proveedor de voz ha notificado un error en este turno.",
         provider_auth_invalid: "Añade o actualiza la clave API del proveedor de voz seleccionado.",
         audio_user_gesture_required: "Selecciona Reintentar para iniciar el audio en este navegador.",

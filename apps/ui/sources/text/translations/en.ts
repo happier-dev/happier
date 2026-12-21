@@ -18835,6 +18835,7 @@ const enSettingsVoice = {
       mic_plateau: 'Microphone audio stalled.',
       transport_disconnect: 'Voice connection disconnected.',
       provider_error: 'Voice provider failed.',
+      audio_buffer_limit: "Too much microphone audio built up. Start a new Voice call to try again.",
       provider_response_invalid: "The Voice provider reported an error for this turn.",
       provider_auth_invalid:
         'Add or update the selected voice provider API key.',
