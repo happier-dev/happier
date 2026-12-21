@@ -15,7 +15,8 @@ import { acceptsHostedTelemetryReader, hostedKeyFlowEndpoint, hostedTelemetryPro
 // Run on a matched Home worker. Supply the bed and daemon attestation arguments
 // and the selected provider's scoped SQL reader file. On managed Home, pass the Team keeper's
 // exact receipt through stdin when prompted.
-const config = databaseWorkbenchConfiguration({ 'reader-file': { type: 'string' }, provider: { type: 'string' } });
+const config = databaseWorkbenchConfiguration({ 'reader-file': { type: 'string' }, provider: { type: 'string' },
+    'sampled-own-trend': { type: 'boolean' } });
 const report = (step, evidence = {}) => console.log(JSON.stringify({ step, revision: config.values['loaded-sha'], ...evidence }));
 const providerId = config.values.provider ?? 'neon';
 assert.ok(Object.hasOwn(hostedTelemetryProviders, providerId), 'Choose neon or supabase');
@@ -24,12 +25,14 @@ const checkName = `D42 shared ${provider.label} p95`;
 const id = (page, testId) => page.getByTestId(testId).filter({ visible: true }).last();
 const unwrap = reply => reply?.liveExecution?.result ?? reply?.execution?.result ?? reply?.result ?? reply;
 
-async function saveAndRun(page, open, sourceId, environmentId) {
+async function saveAndRun(page, open, sourceId, environmentId, {
+    name: nameForCheck = checkName, endpoint = hostedKeyFlowEndpoint, requireTrend = false,
+} = {}) {
     await open(`/deployments/${sourceId}`, { deploymentEnvironment: environmentId });
     await id(page, 'project-deployments.environment.tab:telemetry').click();
     await id(page, 'project-deployments.telemetry.tab:endpoints').click();
     await id(page, 'project-deployments.telemetry.window:day').click();
-    const route = `GET ${hostedKeyFlowEndpoint}`;
+    const route = `GET ${endpoint}`;
     await id(page, `telemetry.capture.endpoint.${route}`).hover();
     await page.getByLabel(`Actions for ${route}`, { exact: true }).last().click();
     await page.getByText(/Add (a )?check/iu).filter({ visible: true }).last().click();
@@ -38,7 +41,7 @@ async function saveAndRun(page, open, sourceId, environmentId) {
     const field = name => form.locator(`input[data-testid="${name}"], [data-testid="${name}"] input`).last();
     const name = field('health-setup-name');
     if (!await name.isVisible()) await id(page, 'health-setup-more.header').click();
-    await name.fill(checkName);
+    await name.fill(nameForCheck);
     await name.press('Tab');
     await field('health-setup-contributed-windowMs').fill('86400000');
     const threshold = field('health-setup-contributed-threshold-value');
@@ -52,11 +55,15 @@ async function saveAndRun(page, open, sourceId, environmentId) {
     if (await form.isVisible()) await approve.click();
     await form.waitFor({ state: 'hidden' });
     await open('/monitoring');
-    await page.getByRole('button', { name: new RegExp(`^${checkName},`, 'u') }).filter({ visible: true }).last().click();
+    await page.getByRole('button', { name: new RegExp(`^${nameForCheck},`, 'u') }).filter({ visible: true }).last().click();
     const openPage = id(page, 'services.checks.detailPane.openAsPage');
     const exactPage = page.waitForURL(/\/projects\/deployments\/check/u);
     if (await Promise.any([openPage.waitFor().then(() => true), exactPage.then(() => false)])) await openPage.click();
     await exactPage;
+    if (requireTrend) {
+        await id(page, 'services.check.keyFlow.latency').waitFor();
+        await id(page, 'services.check.keyFlow.routes').getByText(route, { exact: true }).waitFor();
+    }
     const checkId = new URL(page.url()).searchParams.get('check');
     assert.ok(checkId);
     const results = page.locator('[data-testid^="services.check.result."]:visible');
@@ -132,8 +139,27 @@ async function replay(fixture, databaseUrl) {
     });
 }
 
-assert.ok(isAbsolute(config.values['reader-file'] ?? ''), 'Pass the scoped SQL reader file');
+async function replaySampledOwnTrend(fixture) {
+    const endpoint = '/orders';
+    const name = 'DBW sampled Own Key Flow';
+    await withDatabaseWorkbenchTelemetryFixture(fixture, { label: 'Sampled Own Key Flow', report },
+        async ({ sourceId, environmentId, workload }) => {
+            for (let index = 0; index < 3; index++) {
+                const response = await fetch(new URL(endpoint + '?captureLog=1', workload));
+                assert(response.ok);
+                await response.arrayBuffer();
+            }
+            assert((await fetch(new URL('/flush', workload))).ok);
+            await fixture.browserStep(async (page, open) => {
+                const outcome = await saveAndRun(page, open, sourceId, environmentId, { name, endpoint, requireTrend: true });
+                report('Sampled Own Key Flow chart and fresh Check Now PASS', outcome);
+            });
+        });
+}
+
+if (!config.values['sampled-own-trend']) assert.ok(isAbsolute(config.values['reader-file'] ?? ''), 'Pass the scoped SQL reader file');
 if (config.values['check-config']) report('configuration-ok');
+else if (config.values['sampled-own-trend']) await withDatabaseWorkbenchAccount(config, replaySampledOwnTrend);
 else {
     const databaseUrl = (await readFile(config.values['reader-file'], 'utf8')).trim();
     assert.ok(acceptsHostedTelemetryReader(provider, databaseUrl),
