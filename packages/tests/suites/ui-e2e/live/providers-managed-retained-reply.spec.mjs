@@ -21,7 +21,7 @@ const { values } = parseArgs({ options: {
   resume: { type: 'boolean' }, replay: { type: 'boolean' }, 'mounted-first': { type: 'boolean' }, account: { type: 'string' }, 'confirm-home-alias': { type: 'boolean' },
   steer: { type: 'boolean' },
   'fx-controls': { type: 'boolean' }, 'fixture-directory': { type: 'string' },
-  'agent-mcp': { type: 'boolean' }, effort: { type: 'boolean' }, 'cursor-billing': { type: 'boolean' },
+  'agent-mcp': { type: 'boolean' }, 'agent-session': { type: 'string' }, effort: { type: 'boolean' }, 'cursor-billing': { type: 'boolean' },
 } });
 
 let stage = 'preflight';
@@ -59,12 +59,13 @@ async function runJourney() {
   const replay = values.replay === true;
   assert.ok(!replay || (mountedFirst && resume), 'Replay requires Mounted First and Resume');
   const agentMcp = values['agent-mcp'] === true;
+  const agentSessionId = values['agent-session'];
   const effort = values.effort === true;
   const steer = values.steer === true;
   const fxControls = values['fx-controls'] === true;
-  const mountedActionCount = [resume, agentMcp, effort, cursorBilling, fxControls, steer].filter(Boolean).length;
+  const mountedActionCount = [resume, agentMcp, agentSessionId, effort, cursorBilling, fxControls, steer].filter(Boolean).length;
   assert.ok(mountedActionCount <= 1, 'Choose one mounted action');
-  assert.ok(!mountedFirst || (!agentMcp && !effort && !cursorBilling && !fxControls && !steer), 'Mounted First runs with retained reply or Resume');
+  assert.ok(!mountedFirst || (!agentMcp && !agentSessionId && !effort && !cursorBilling && !fxControls && !steer), 'Mounted First runs with retained reply or Resume');
   if (mountedActionCount || mountedFirst) assert.match(values.account, /^[\w-]+$/u);
   const confirmedAlias = values['confirm-home-alias'] ? canonicalHome.origin : undefined;
   if (confirmedAlias) {
@@ -348,6 +349,71 @@ Wait for the person if permission is requested. Use no other tool. When the comm
     console.log(JSON.stringify({ journey: 'providers-managed-effort', appRevision: values['app-revision'],
       serverId, sessionId, machineId, modelId, replyId: reply.id, value: desired,
       requestIds: { transcript: transcript.requestId, statusBefore: active.requestId, status: current.requestId } }));
+    return;
+  }
+
+  if (agentSessionId) {
+    assert.notEqual(agentSessionId, sessionId);
+    const driver = { sessionId: agentSessionId };
+    const nativeEvents = () => action('session.events.get', { ...driver, limit: 80, format: 'raw', includeRaw: true,
+      includeStructuredPayload: true, includeMeta: true });
+    const callId = row => row.toolCallId ?? row.callId ?? row.meta?.toolCallId;
+    async function throughNativeTool(tool, args, expected) {
+      const prior = await nativeEvents();
+      const known = new Set((prior.data.items ?? prior.data.events ?? []).map(callId));
+      const prompt = `Use the Happier tools_call MCP tool once with ${JSON.stringify({ source: 'happier', tool, args })}. `
+        + 'Use no shell, HTTP client, or file tools. Report the typed result without retrying.';
+      const send = action('session.message.send', { ...driver, localId: randomUUID(), message: prompt, reply: 'wait', timeoutSeconds: 100 });
+      let settled = false;
+      const completion = send.then(() => { settled = true; }, () => { settled = true; });
+      while (!settled) {
+        const current = await action('session.status.get', { ...driver, live: true });
+        const permission = current.data.pendingRequests?.find(item => item.kind === 'permission' &&
+          JSON.stringify(item.arguments ?? {}).includes(sessionId) && JSON.stringify(item.arguments ?? {}).includes(tool));
+        if (permission?.requestId && permission?.turnId) {
+          await action('session.permission.respond', { ...driver, requestId: permission.requestId,
+            turnId: permission.turnId, decision: 'allow' });
+          break;
+        }
+        await Promise.race([completion, new Promise(resolve => setTimeout(resolve, 2000))]);
+      }
+      const sent = await send;
+      const events = await nativeEvents();
+      const rows = events.data.items ?? events.data.events ?? [];
+      const calls = rows.filter(row => row.kind === 'tool_call' && callId(row) && !known.has(callId(row)) &&
+        [sessionId, tool, args.localId].filter(Boolean).every(value => JSON.stringify(row).includes(value)));
+      const callsById = new Set(calls.map(callId));
+      assert.ok(callsById.size > 0, 'Expected a new native call for the exact target and action');
+      const results = rows.filter(row => row.kind === 'tool_result' && callsById.has(callId(row)));
+      const ids = new Set(results.map(callId));
+      assert.deepEqual(ids, callsById, 'Each native call must have its exact result');
+      assert.ok(results.some(row => JSON.stringify(row).includes(expected)), 'The native result must contain the saved reply');
+      return { toolCallIds: [...ids], inputRequest: sent.requestId, eventsRequest: events.requestId };
+    }
+    const empty = await history();
+    assert.equal(empty.data.items.length, 0, 'Native First requires an unused target Session');
+    const marker = `QANATIVE${randomUUID().replaceAll('-', '').slice(0, 9).toUpperCase()}`;
+    const expected = marker + '_27';
+    const localId = randomUUID();
+    const message = `Add an underscore and the number twenty-seven after ${marker}. Reply with only that combined string.`;
+    stage = 'native-agent-mcp-first-reply';
+    const first = await throughNativeTool('session.message.send', { ...session, localId, message, reply: 'wait', timeoutSeconds: 50 }, expected);
+    const [transcript, input] = await Promise.all([history(), action('session.input.result.get', { ...session, localId })]);
+    const reply = transcript.data.items.find(row => row.semanticRole === 'assistant' && row.text?.trim() === expected);
+    assert.ok(reply?.id);
+    assert.equal(transcript.data.items.filter(row => row.semanticRole === 'user' && row.text?.trim() === message).length, 1);
+    assert.equal(input.data.result?.messageRef?.messageId, reply.id);
+    assert.equal((await status()).data.observedControls?.model?.id, modelId);
+    const stop = await action('session.stop', session);
+    assert.equal((await status()).data.session?.active, false);
+    stage = 'native-agent-mcp-retained-reply';
+    const retained = await throughNativeTool('session.transcript.get', { ...session, roles: ['assistant'] }, expected);
+    const saved = await history();
+    assert.ok(saved.data.items.some(row => row.id === reply.id && row.text?.trim() === expected));
+    await withMountedSession(page => readMountedMarker(page, expected));
+    console.log(JSON.stringify({ journey: 'providers-managed-native-agent-first-retained', appRevision: values['app-revision'],
+      serverId, sessionId, agentSessionId, machineId, modelId, replyId: reply.id, first, retained,
+      requestIds: { transcript: transcript.requestId, input: input.requestId, stop: stop.requestId, saved: saved.requestId } }));
     return;
   }
 
