@@ -25,6 +25,8 @@ import { createSignedPluginInstallationPublisherHeader } from "@/testkit/pluginI
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerSessionCreateOrLoadRoute } from "@/app/api/routes/session/registerSessionCreateOrLoadRoute";
 import { registerSessionArchiveRoutes } from "@/app/api/routes/session/registerSessionArchiveRoutes";
+import { registerSessionPatchRoute } from "@/app/api/routes/session/registerSessionPatchRoute";
+import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
 import { deleteOwnedSession } from "@/app/session/delete/deleteOwnedSession";
 import { deleteWorkflowRun } from "@/app/workflows/workflowRunService";
@@ -273,6 +275,36 @@ describe("Session lifecycle Automation admission on SQLite", () => {
                 admittedPresetPlacement: { kind: 'controller', controllerMachineId: matchPool.controllerId },
             }]);
         } finally { stop(); }
+    });
+
+    it('places an Attention Run on the Pool controller when the native owner tuple PATCH publishes the request', async () => {
+        const current = await source();
+        const matching = await trigger({ ...current, workflow: true, events: ['userActionRequired'], policy: { kind: 'everyMatch' } });
+        const { controllerId, poolTransport } = await attachAccountPoolPreset(current.accountId, matching.automationId);
+        const ownerMetadata = createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 });
+        await db.session.update({ where: { id: current.sessionId },
+            data: { metadataLayoutVersion: 1, ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(ownerMetadata) } });
+        const requestId = `native-pool-${current.suffix}`;
+        await withAuthenticatedTestApp(app => {
+            app.decorate('machineDaemonPresence', poolTransport.io);
+            registerSessionPatchRoute(app);
+        }, async app => {
+            const response = await app.inject({ method: 'PATCH', url: `/v2/sessions/${current.sessionId}`,
+                headers: { 'x-test-user-id': current.accountId, 'x-happier-account-stored-content-protocol': '4' },
+                payload: { mode: 'owner', metadataLayoutVersion: 1, expectedOwnerMetadata: ownerMetadata, ownerMetadata,
+                    sharedMetadata: { ciphertext: '{"v":1}', expectedVersion: 0 },
+                    agentState: { ciphertext: JSON.stringify({ requests: { [requestId]: { tool: 'Write', arguments: {}, createdAt: 150 } } }),
+                        expectedVersion: 0 },
+                    activitySummaryV1: { pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0,
+                        pendingRequestNewestCreatedAt: 150, newUserActionRequiredOccurrences: [{
+                            sourceTurnId: current.turnId, requestId, requestKind: 'permission', occurredAt: 150,
+                            followEvent: { kind: 'needs_you', type: 'approval' } }] } } });
+            expect(response.statusCode, response.body).toBe(200);
+        });
+        await expect(db.automationRun.findMany({ where: { triggerId: matching.id },
+            select: { admittedPresetPlacement: true } })).resolves.toMatchObject([{
+            admittedPresetPlacement: { kind: 'controller', controllerMachineId: controllerId },
+        }]);
     });
 
     it.each([0, 2, 20])('admits one Session birth Run through a delegated Team pool with %i decoys', async decoys => {
