@@ -434,7 +434,7 @@ export async function runCliAccountServiceSetupEntry(
             : { kind: 'account_service_unavailable' };
         }
         selfTransport = acquired;
-        const snapshot = await fetchServerFeaturesSnapshot({
+        const snapshot = acquired.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
           serverUrl: acquired.runtime.runtimeOrigin,
           signal: input.signal,
           timeoutMs: input.timeoutMs,
@@ -877,7 +877,7 @@ export async function runCliAccountServiceSetupEntry(
               return { transport: acquired, authenticatedCredentialDestination: acquired.runtime.authenticatedCredentialDestination! };
             },
             observeHomeBeforeRedemption: async ({ transport, home }) => {
-              const observed = await fetchServerFeaturesSnapshot({ serverUrl: transport.runtime.runtimeOrigin, signal: operationSignal });
+              const observed = transport.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({ serverUrl: transport.runtime.runtimeOrigin, signal: operationSignal });
               if (observed.status !== 'ready' || !observed.features.homeConnectionDescriptor) throw new Error('Home observation unavailable');
               return {
                 homeServerIdentityId: observed.features.capabilities.serverIdentity.serverIdentityId!,
