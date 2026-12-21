@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { z } from '../zodRuntimePolicy.js';
 
 import {
   KeyChallengeAuthRequestSchema,
@@ -123,6 +124,25 @@ describe('auth/keyChallenge', () => {
     expect(KeyChallengeAuthRequestSchema.safeParse({
       ...request,
       admission: { kind: 'team_invitation', token: 'too-short' },
+    }).success).toBe(false);
+  });
+
+  it('encodes an issued challenge with its canonical Home audience', () => {
+    const audience = { origin: 'https://server.example.test', serverIdentityId: 'srv_home' };
+    const wire = {
+      challengeId: 'challenge-123',
+      nonce: 'nonce-abc',
+      issuedAt: '2026-08-22T12:00:00.000Z',
+      expiresAt: '2026-08-22T12:05:00.000Z',
+      audience,
+    };
+    const issued = KeyChallengeV2IssueResponseSchema.parse({
+      ...wire,
+      audience: { ...audience, serverIdentityId: ' srv_home ' },
+    });
+    expect(z.encode(KeyChallengeV2IssueResponseSchema, issued)).toEqual(wire);
+    expect(KeyChallengeV2IssueResponseSchema.safeParse({
+      ...wire, audience: { ...audience, serverIdentityId: 'not-a-home-id' },
     }).success).toBe(false);
   });
 

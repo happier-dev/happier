@@ -5,7 +5,7 @@ import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65.js';
 import { ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1 } from '../crypto/accountContentKeyBindingFormatV1.js';
 import { encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { normalizeServerIdentityIdCapability } from '../features/payload/capabilities/serverIdentityCapabilities.js';
+import { normalizeServerIdentityIdCapability, SERVER_IDENTITY_ID_PATTERN } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { TeamInvitationAccountAdmissionV1Schema } from './accountAdmission.js';
 import { HostedTermsAcceptanceSchema } from './hostedTermsAcceptance.js';
 
@@ -36,7 +36,14 @@ export function canonicalizeKeyChallengeV2AudienceOrigin(
 const KeyChallengeV2AudienceOriginSchema = lazyZodSchema(() => z
   .string().check(z.trim(), z.minLength(1), z.maxLength(191), z.refine((value) => canonicalizeKeyChallengeV2AudienceOrigin(value) === value, 'origin must be a canonical HTTP(S) origin')));
 
-const KeyChallengeV2ServerIdentityIdSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(normalizeServerIdentityIdCapability), z.optional(z.string())));
+const KeyChallengeV2ServerIdentityIdSchema = lazyZodSchema(() => z.optional(z.codec(
+  z.string(),
+  z.string().check(z.regex(SERVER_IDENTITY_ID_PATTERN)),
+  {
+    decode: (value) => normalizeServerIdentityIdCapability(value) ?? value,
+    encode: (value) => value,
+  },
+)));
 
 export const KeyChallengeV2AudienceSchema = lazyZodSchema(() => z.strictObject({
     origin: KeyChallengeV2AudienceOriginSchema,

@@ -5,6 +5,7 @@ describe('auth/keyChallenge module initialization', () => {
     const { KeyChallengeAuthRequestSchema } = await import('./keyChallenge.js');
     const request = {
       challengeId: 'challenge-123',
+      proofSuite: 'ed25519',
       publicKey: 'signing-public-key',
       signature: 'signature',
       admission: {
