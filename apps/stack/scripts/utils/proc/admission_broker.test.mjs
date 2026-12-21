@@ -1117,7 +1117,7 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
   const mustNotLaunch = () => assert.fail('compiler ran without a safe bounded scope');
   await assert.rejects(runAdmittedTask(options, mustNotLaunch), { code: 'HSTACK_COMPILER_MEMORY_LIMIT' });
   ownScope = scope;
-  hostAvailable = 44 * gib;
+  hostAvailable = admissionMemory.HOST_MEMORY_EMERGENCY_KIB + 18 * gib - 1;
   await assert.rejects(runAdmittedTask({ ...options, noWait: true }, mustNotLaunch), { code: 'HSTACK_MEMORY_BUSY' });
   hostAvailable = 49 * gib;
   assert.equal(await runAdmittedTask(options, async env => {
@@ -1130,12 +1130,12 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
   // hit the resulting 19.5 GiB scope limit before returning a verdict.
   await writeFile(limitFile, 'max');
   const home = { ...options, className: 'compilation-server', floorKiB: 16 * gib, noWait: true };
-  hostAvailable = 54 * gib - 1;
+  hostAvailable = admissionMemory.HOST_MEMORY_EMERGENCY_KIB + 24 * gib - 1;
   await assert.rejects(runAdmittedTask(home, mustNotLaunch), { code: 'HSTACK_MEMORY_BUSY' });
   hostAvailable += 1;
   assert.equal(await runAdmittedTask(home, async () => {
     assert.equal(Number(await readFile(limitFile, 'utf8')), 24 * gib * 1024);
-    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 24 * gib);
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 0, 'the running compiler no longer holds a pending launch reservation');
     return 0;
   }), 0);
   await writeFile(limitFile, String(10 * gib * 1024));
@@ -1499,7 +1499,7 @@ for (const learned of [true, false]) test(`a queued source bundle starts on quie
   const key = JSON.stringify(['cpu-millicores/validation', '.', entry, []]);
   if (learned) await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({ [key]: [1500] }));
   for (const pid of pids) {
-    const active = await (await acquire(root, 10, t, { className, component: '.', entry, pid })).admit();
+    const active = await (await acquire(root, 10, t, { className, component: '.', entry, pid })).start();
     assert.equal(active.admitted.workers, 3);
     cpu.setBusy(pid, 3);
   }
@@ -1521,28 +1521,17 @@ for (const learned of [true, false]) test(`a queued source bundle starts on quie
   hostBusy = 4;
   cpu.advance(cpuWindowMs);
   const checkCapacity = () => checkCpu(root, { className: 'source-bundle' });
-  if (!learned) {
-    await clock.tick();
-    assert.equal((await checkCapacity()).reason, 'HSTACK_CPU_BUSY', 'cold grants hold before the wait bound');
-    assert.equal(clock.active.size, 1, 'the existing catch-up stays armed while capacity is unavailable');
-    cpu.advance(headReservationDelayMs);
-  }
   const ready = await checkCapacity();
-  if (learned) {
-    assert.equal(ready.kind, 'admitted', `observed CPU should be available; broker says ${ready.reason}`);
-  } else {
-    assert.equal(ready.reservedCpuCores, 6, 'the quiet observed scopes have released CPU headroom');
-    assert.equal(ready.kind, 'refused');
-    assert.equal(ready.reason, 'HSTACK_CPU_BUSY', 'fresh work cannot take the overdue bundle’s turn');
-  }
+  assert.equal(ready.reservedCpuCores, 6, 'each measured scope charges one busy core and the missing scope keeps three');
+  assert.equal(ready.kind, 'admitted');
   await clock.tick();
   const started = await bundle.admit();
   assert.equal(started.admitted.workers, 2);
   const quieter = await requestAdmissionSample(root);
   assert.equal(quieter.activeCount, 5, 'no incumbent finished');
   assert.equal(quieter.waitingCount, 0);
-  assert.equal(quieter.reservedCpuCores, 3 + 3 * (learned ? 2 : 3) + 2,
-    'the missing scope keeps its grant and cold scopes stop lending once the overdue bundle starts');
+  assert.equal(quieter.reservedCpuCores, 3 + 3 + 2,
+    'only the missing scope and pending launch retain their grants');
   assert.equal(quieter.cpuPressureCores, 1, 'unattributable work stays charged as host use');
   assert.equal(clock.active.size, 0, 'admission withdraws the catch-up when no waiter remains');
 
@@ -1552,7 +1541,7 @@ for (const learned of [true, false]) test(`a queued source bundle starts on quie
     cpu.advance(cpuWindowMs);
     const busy = await checkCapacity();
     assert.equal(busy.reason, 'HSTACK_CPU_BUSY');
-    assert.equal(busy.reservedCpuCores, 13, 'a burst of busy cores must be counted even above the original grant');
+    assert.equal(busy.reservedCpuCores, 11, 'a burst of busy cores must be counted even above the original grant');
   }
 });
 
@@ -1564,7 +1553,7 @@ test('overrun compilation grants make room for a fifth compile when their scopes
   const classes = ['compilation-ui-tsrs', 'compilation-ui-tsrs', 'compilation-ui', 'compilation'];
   for (const [index, className] of classes.entries()) {
     await (await acquire(root, 10, t, { className, pid: pids[index],
-      p99DurationMs: 1000, durationClass: 'compilation' })).admit();
+      p99DurationMs: 1000, durationClass: 'compilation' })).start();
   }
   const fifth = await acquire(root, 10, t, { className: 'compilation' });
   const before = await requestAdmissionSample(root);
@@ -1580,13 +1569,13 @@ test('overrun compilation grants make room for a fifth compile when their scopes
   assert.equal(after.waitingCount, 0, 'both waiters must fit once the incumbent scopes are quiet');
   assert.equal((await fifth.admit()).admitted.cpuCores, 6);
   await trigger.admit();
-  assert.equal((await requestAdmissionSample(root)).reservedCpuCores, 16);
+  assert.equal((await requestAdmissionSample(root)).reservedCpuCores, 12);
 
   cpu.setBusy(pids[0], 32);
   hostBusy = 32;
   cpu.advance(cpuWindowMs);
   const busy = await checkCpu(root, { className: 'compilation' });
-  assert.equal(busy.reservedCpuCores, 47);
+  assert.equal(busy.reservedCpuCores, 44);
   assert.equal(busy.reason, 'HSTACK_CPU_BUSY', 'the observed burst must consume the available CPU budget');
 });
 
@@ -1757,7 +1746,8 @@ test('completed CPU usage sizes a queued identity and survives broker succession
 });
 
 test('the admission client reports payload-only CPU use from its dedicated cgroup', linux, async t => {
-  const { root } = await fixture(t);
+  let availableMemoryKiB = 100;
+  const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB, totalMemoryKiB: 100 }) });
   const uid = process.getuid();
   const scope = `/user.slice/user-${uid}.slice/user@${uid}.service/happier.slice/happier-jobs.slice/happier-jobs-${process.pid}-fixture.scope`;
   let usageUsec = 100_000_000;
@@ -1783,8 +1773,10 @@ test('the admission client reports payload-only CPU use from its dedicated cgrou
     return 0;
   });
   await started.promise;
+  availableMemoryKiB = 40;
   const queued = await acquire(root, 60, t, identity);
-  await requestAdmissionSample(root);
+  assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
+  availableMemoryKiB = 100;
   finish.resolve();
   assert.equal(await running, 0);
   assert.equal((await queued.admit()).admitted.cpuCores, 2, '1.2 payload cores with 50% headroom round up to two');

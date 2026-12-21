@@ -714,7 +714,7 @@ export function createAdmissionBroker({ root,
       unreservedMemoryKiB: admissionMemoryStalled() ? 0 : Math.max(0, availableKiB - pendingKiB) };
   }
   function canRepriceCpu(slot) {
-    return (slot.admitted || slot.recovered) && !slot.missingCpuCharge;
+    return hasSlotPayload(slot) && (slot.admitted || slot.recovered) && !slot.missingCpuCharge;
   }
   function readCpuForOffer() {
     hostLoad = readHostLoad();
@@ -729,30 +729,16 @@ export function createAdmissionBroker({ root,
       }
       const hardPids = new Set();
       const repriced = new Map();
-      const now = Date.now();
-      let budget;
-      const agedCpuWait = waiting.some(item => item.waitingForCpu && overdue(item, now)
-        && ordinaryCapacityWaiter(item, budget ??= slotResourceBudget()));
       for (const slot of slots.values()) {
         if (slot.floorKiB === 0 || !slot.admitted && !slot.recovered) continue;
-        let floor;
-        if (canRepriceCpu(slot)) {
-          const observed = recordedIdentityCpuMilliCores(slot.identityKey);
-          if (remainingSlotTimeMs(slot, now) <= 0) floor = 1;
-          else if (observed !== undefined) floor = Math.min(slot.cpuCores, Math.ceil(observed / 1000));
-          else if (agedCpuWait) floor = 1;
-        }
-        if (floor === undefined) hardPids.add(slot.pid);
-        else repriced.set(slot.pid, { slot, floor });
+        if (canRepriceCpu(slot)) repriced.set(slot.pid, slot);
+        else hardPids.add(slot.pid);
       }
-      // Grant headroom to the payload at launch. For admission accounting,
-      // keep its unpadded learned demand or observed busy cores, whichever
-      // is higher. Overruns and cold jobs holding up an aged waiter can lend
-      // down to their live use, retaining one core. Unmeasured scopes keep
-      // their grant. Read hard scopes first so a shared scope discounts at most once.
+      // A pending launch or unreadable scope keeps its grant. Read those
+      // scopes first so a shared scope discounts host use only once.
       const onScope = repriced.size ? (pid, cores) => {
-        const workload = repriced.get(pid);
-        if (workload && !hardPids.has(pid)) slotCharges.set(workload.slot, Math.max(workload.floor, cores));
+        const slot = repriced.get(pid);
+        if (slot && !hardPids.has(pid)) slotCharges.set(slot, cores);
       } : undefined;
       const admitted = readAdmittedCpuCores([...hardPids, ...repriced.keys()], onScope);
       return { pressure: Math.max(0, Math.round(busy - admitted)), slotCharges };
@@ -1393,7 +1379,7 @@ export function createAdmissionBroker({ root,
     const waiters = waiting.filter(item => !item.slot && !item.blocked && item.waitingForCpu);
     return waiters.some(item => item.waitReason?.check === 'cpu-load') || (waiters.length > 0
       && (cpu.pressure > 0 || [...slots.values()].some(slot =>
-        canRepriceCpu(slot) && (slot.cpuCores > 1 || cpu.slotCharges.get(slot) > 1))));
+        canRepriceCpu(slot) && (cpu.slotCharges.get(slot) ?? slot.cpuCores) > 0)));
   }
   const coherenceRunning = () => [...slots.values()].some(slot => slot.admitted && isCoherence(slot));
   const memoryWaiting = () => waiting.some(item => !item.slot && !item.blocked && item.waitingForMemory !== false);

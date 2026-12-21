@@ -1973,12 +1973,11 @@ single required resource with interchangeable slots. A cold worktree uses a
 separate dependency-install turn and releases that turn before joining the
 entry-load queue.
 For CPU, the worker grant includes headroom above the exact identity's
-successful-run history. A readable dedicated scope charges the larger of its
-rounded historical CPU demand and its busy cores over the last window, with the
-historical floor bounded by the grant. After a duration overrun, or when an
-aged CPU waiter is held up by a cold scope, that scope charges at least one core
-plus any busy demand above it. Offered work and unmeasurable scopes keep
-their grants. The existing capacity catch-up revisits blocked CPU requests.
+successful-run history. Once the payload starts, a readable dedicated scope
+charges its measured busy cores rounded up over the last complete window.
+An idle scope can release its entire CPU charge. Pending launches and
+unmeasurable scopes keep their grants. The existing capacity catch-up revisits
+blocked CPU requests.
 Source-workspace plugin packs, author checks and interactive daemon
 registration wait for compiler capacity when declared bundled author
 dependencies need rebuilding. The same package batch owns the reservation,
@@ -2152,7 +2151,7 @@ process references prevent removal and are reported. Each identity home's
 sweeps do not stop processes. They run in host maintenance and explicit
 invocations, never in ordinary test preparation or worker admission.
 
-Linux `dev-targets status NAME` consumes the broker's cached available, reserved and queued memory with active/waiting counts. CPU admission budgets held core grants and the host runnable count outside admitted scopes. The offer and check paths subtract runnable threads in active dedicated jobs scopes, including recovered holders. Unattributable threads remain in the host budget. Past a compilation slot’s recorded p99, the broker charges its dedicated scope’s current runnable count with a one-core minimum. The payload keeps its original worker limit. A scope without a usable observation keeps its original charge. Queued commands block on sockets and can be observed through status. Status does not walk admission owner records or take a second process sample. Service-memory diagnostics remain separate and never decide capacity. The
+Linux `dev-targets status NAME` consumes the broker's cached available, reserved and queued memory with active/waiting counts. CPU admission counts pending grants, measured busy cores in running dedicated scopes and busy cores outside those scopes. The payload keeps its original worker limit. A scope without a usable observation keeps its original charge. Queued commands block on sockets and can be observed through status. Status does not walk admission owner records or take a second process sample. Service-memory diagnostics remain separate and never decide capacity. The
 focused-test launcher uses the CPU-idle and learned-duration stop conditions
 described above.
 
