@@ -3,7 +3,7 @@ import { expect, replayReviewJourney, visible } from '../../../src/testkit/uiE2e
 import { createReviewTeam } from '../../../src/testkit/uiE2e/reviewTeamFixture.mjs';
 
 await replayReviewJourney('P02-F5', async owner => {
-  const { action, open, home, homeId, cwd } = owner;
+  const { action, open, home, cwd } = owner;
   const member = await owner.createAccount('member');
   const teamId = await createReviewTeam(owner, member);
   const named = { kind: 'account', accountId: member.accountId };
@@ -37,7 +37,10 @@ await replayReviewJourney('P02-F5', async owner => {
   const [{ artifactId: noticeId, header }] = notices;
   assert.equal(header.resolved, false);
   assert.equal(header.reviewAttention.requestedVerdict, true);
-  const row = page => visible(page, `inbox.item.notice:${homeId}:${noticeId}`);
+  // The mounted Inbox keys rows by its local Home profile. The signed artifact
+  // ID identifies the same notice across Home profile aliases.
+  const row = page => page.locator(`[data-testid^="inbox.item.notice:"][data-testid$=${JSON.stringify(`:${noticeId}`)}]`)
+    .filter({ visible: true }).last();
 
   async function submit(page, ordinal) {
     await row(page).click();
@@ -76,6 +79,7 @@ await replayReviewJourney('P02-F5', async owner => {
 
   await member.browser('open and approve the named Inbox request', async page => {
     await open(page, '/inbox');
+    await expect(visible(page, 'inbox.screen')).toBeVisible();
     await submit(page, 1);
   });
   await assertResolved(1);
