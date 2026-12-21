@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { normalizeBackendTargetKeyV2Input } from '../../backends/targets/backendTargetRefV2.js';
 
 import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from '../connections/v1.js';
 import { ProviderConnectionTombstoneV1Schema } from '../connections/tombstoneV1.js';
@@ -185,6 +186,12 @@ export function matchesProviderExperimentalConfirmationScopeV1(
   return confirmationModelId === modelId || (confirmationModelId === null && scope.kind === 'connection');
 }
 
+/** Resolve retained Agent keys for consent matching while preserving their stored representation. */
+export function normalizeProviderExperimentalConfirmationAgentTargetKeyV1(agentTargetKey: string): string {
+  const normalized = normalizeBackendTargetKeyV2Input(agentTargetKey);
+  return typeof normalized === 'string' ? normalized : agentTargetKey;
+}
+
 /** Exact consent match shared by Account projection and worker launch admission. */
 export function hasProviderExperimentalConfirmation(input: Readonly<{
   providerSettings: Pick<ProviderSettingsV1, 'experimentalBindingConfirmations'>;
@@ -197,10 +204,11 @@ export function hasProviderExperimentalConfirmation(input: Readonly<{
   confirmationScope: ProviderExperimentalConfirmationScopeV1;
 }>): boolean {
   const sourceKey = getProviderExperimentalConfirmationSourceKeyV1(input);
+  const agentTargetKey = normalizeProviderExperimentalConfirmationAgentTargetKeyV1(input.agentTargetKey);
   return input.providerSettings.experimentalBindingConfirmations.some((confirmation) =>
     confirmation.connectionId === input.connectionId
     && getProviderExperimentalConfirmationSourceKeyV1(confirmation) === sourceKey
-    && confirmation.agentTargetKey === input.agentTargetKey
+    && normalizeProviderExperimentalConfirmationAgentTargetKeyV1(confirmation.agentTargetKey) === agentTargetKey
     && confirmation.compatibilityFingerprint === input.compatibilityFingerprint
     && matchesProviderExperimentalConfirmationScopeV1(confirmation.modelId, input.modelId, input.confirmationScope));
 }

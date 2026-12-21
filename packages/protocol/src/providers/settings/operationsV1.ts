@@ -22,6 +22,7 @@ import {
   ProviderManualModelV1Schema,
   ProviderExperimentalBindingConfirmationV1Schema,
   getProviderExperimentalConfirmationSourceKeyV1,
+  normalizeProviderExperimentalConfirmationAgentTargetKeyV1,
   type SavedSecretSlotBindingsV1,
 } from './v1.js';
 
@@ -191,10 +192,11 @@ export function setProviderExperimentalConfirmationV1(
   if (!input.connectedAccountTarget && !input.catalogSourceKey) requireProviderConnection(parsed, input.connectionId);
   const confirmation = ProviderExperimentalBindingConfirmationV1Schema.parse({ v: 1, ...input });
   const sourceKey = getProviderExperimentalConfirmationSourceKeyV1(confirmation);
+  const agentTargetKey = normalizeProviderExperimentalConfirmationAgentTargetKeyV1(confirmation.agentTargetKey);
   // A connection-wide offer can cover a different set of models for each fingerprint.
   const remaining = parsed.experimentalBindingConfirmations.filter((candidate) => !(
     candidate.modelId === confirmation.modelId
-    && candidate.agentTargetKey === confirmation.agentTargetKey
+    && normalizeProviderExperimentalConfirmationAgentTargetKeyV1(candidate.agentTargetKey) === agentTargetKey
     && getProviderExperimentalConfirmationSourceKeyV1(candidate) === sourceKey
     && (confirmation.modelId !== null || candidate.compatibilityFingerprint === confirmation.compatibilityFingerprint)
   ));
