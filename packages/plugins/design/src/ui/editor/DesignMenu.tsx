@@ -50,12 +50,19 @@ export function DesignMenu({
     const from = placed.current;
     if (!open || !from || !menu.current) return;
     placed.current = null;
-    const { height } = menu.current.getBoundingClientRect();
-    const bottom = menu.current.ownerDocument.documentElement.clientHeight - GAP;
-    if (from.top + height <= bottom) return;
-    const above = from.trigger - 4 - height;
-    const top = !from.beside && above >= GAP ? above : Math.max(GAP, bottom - height);
-    setOpen((style) => (style ? { ...style, top } : style));
+    const { height, width } = menu.current.getBoundingClientRect();
+    const root = menu.current.ownerDocument.documentElement;
+    const bottom = root.clientHeight - GAP;
+    const next: CSSProperties = {};
+    if (from.top + height > bottom) {
+      const above = from.trigger - 4 - height;
+      next.top = !from.beside && above >= GAP ? above : Math.max(GAP, bottom - height);
+    }
+    // A menu wider than the room beside its trigger (a narrow Board widget) slides back inside the window.
+    const left = typeof open.left === 'number' ? open.left : typeof open.right === 'number' ? root.clientWidth - open.right - width : GAP;
+    if (left < GAP) Object.assign(next, { left: GAP, right: 'auto' });
+    else if (left + width > root.clientWidth - GAP) Object.assign(next, { left: 'auto', right: GAP });
+    if (Object.keys(next).length) setOpen((style) => (style ? { ...style, ...next } : style));
   }, [open]);
   useEffect(() => {
     if (!open) return;
@@ -121,8 +128,8 @@ export function DesignMenu({
           }
           placed.current = { top: edge.bottom + 4, trigger: edge.top, beside: false };
           setOpen(align === 'end'
-            ? { position: 'fixed', top: edge.bottom + 4, left: 'auto', right: Math.max(GAP, width - edge.right) }
-            : { position: 'fixed', top: edge.bottom + 4, left: Math.max(GAP, edge.left), right: 'auto' });
+            ? { position: 'fixed', top: edge.bottom + 4, left: 'auto', right: Math.max(GAP, width - edge.right), maxWidth: width - 2 * GAP }
+            : { position: 'fixed', top: edge.bottom + 4, left: Math.max(GAP, edge.left), right: 'auto', maxWidth: width - 2 * GAP });
         }}
       >
         {trigger}

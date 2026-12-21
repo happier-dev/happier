@@ -26,7 +26,7 @@ const rect = ({ left, top, width, height }: (typeof boxes)[string]) =>
     toJSON: () => ({}),
   }) as DOMRect;
 
-function mount(side?: 'below' | 'beside', inRoleDialog = false) {
+function mount(side?: 'below' | 'beside', inRoleDialog = false, windowWidth = 1440) {
   const host = document.createElement('div');
   host.innerHTML = inRoleDialog ? '<div class="dce-rail r" role="dialog"></div>' : '<div class="dce-rail r"></div>';
   document.body.append(host);
@@ -39,7 +39,7 @@ function mount(side?: 'below' | 'beside', inRoleDialog = false) {
     },
   );
   vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(
-    1440,
+    windowWidth,
   );
   vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(
     900,
@@ -120,6 +120,14 @@ describe('DesignMenu placement', () => {
     boxes['.m'] = { left: 0, top: 0, width: 248, height: 300 };
     const { menu, done } = mount('beside');
     expect(menu.style.top).toBe(`${900 - 8 - 300}px`);
+    done();
+  });
+
+  it('an end-aligned menu wider than the room left of its trigger slides back inside a narrow window', () => {
+    boxes['button.t'] = { left: 180, top: 300, width: 24, height: 24 };
+    boxes['.m'] = { left: 0, top: 0, width: 250, height: 120 };
+    const { menu, done } = mount('below', false, 322);
+    expect([menu.style.left, menu.style.right]).toEqual(['8px', 'auto']);
     done();
   });
 
