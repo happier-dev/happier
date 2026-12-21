@@ -9,6 +9,7 @@ import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentSetActionI
     PluginAvailabilityMaterializationsReadActionOutputV1Schema, PluginMachineMaterializationV1Schema,
     type PackageAssetArchiveDescriptorV1 } from '@happier-dev/protocol/plugins/availability';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { PluginAccountAdministrationActionOutputSchemas } from '@happier-dev/protocol/actions/pluginAccountAdministrationActionFamily';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { renderScreen } from '@/dev/testkit';
 import { createElement } from 'react';
@@ -188,15 +189,28 @@ describe('Account plugin administration admission through the production UI fron
             return { body: response };
         } });
         const controller = createPluginAccountReleaseSelectionController();
+        const parseOutput = vi.spyOn(PluginAccountAdministrationActionOutputSchemas['plugins.account.release.select'], 'parse');
         try {
             const result = await operations[0][1](controller);
             expect(result).toMatchObject({ kind: 'selected', intent: { desiredVersion: '2.0.0', revision: 'selected-1' } });
             expect(getActionSpec('plugins.account.release.select').outputSchema?.safeParse(result).success).toBe(true);
             expect(homes.requestsFor(intentPath)).toHaveLength(1);
+            expect(parseOutput).toHaveBeenCalledTimes(1);
             await waitForHomeGovernance(() => expect(readPluginAccountAvailability(lifetime.scope)
                 .readCurrentReleaseSelection({ pluginId: 'example.tasks' }))
                 .toMatchObject({ kind: 'available', intent: { desiredVersion: '2.0.0', revision: 'selected-1' } }));
-        } finally { controller.retire(); }
+        } finally { parseOutput.mockRestore(); controller.retire(); }
+    });
+    it('preserves the action-specific refusal before dispatch and after retirement', async () => {
+        await connection?.dispose();
+        connection = null;
+        expect(captureActiveServerAccountScopeLifetime()).toBeNull();
+        const controller = createPluginAccountReleaseSelectionController();
+        await expect(operations[0][1](controller)).resolves.toEqual({ kind: 'unavailable', code: 'target_release_unavailable' });
+        for (const [, run] of operations.slice(1)) await expect(run(controller)).resolves.toEqual({ kind: 'unavailable' });
+        controller.retire();
+        await expect(operations[0][1](controller)).resolves.toEqual({ kind: 'cancelled' });
+        for (const [, run] of operations.slice(1)) await expect(run(controller)).resolves.toEqual({ kind: 'unavailable' });
     });
     it.each(operations)('honors Off before any domain read or mutation (%s)', async (actionId, run) => {
         await setActionPolicy({ v: 1, actions: { [actionId]: { disabledSurfaces: ['ui'] } } });

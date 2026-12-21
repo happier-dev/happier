@@ -379,6 +379,13 @@ export function createPluginAccountReleaseAdministration(
 
 /** Present-user admission only. The executor invokes the unchanged domain
  * controller above after policy and approval settle; it never re-enters here. */
+type PluginAccountAdministrationOutput = {
+    [ActionId in PluginAccountAdministrationActionId]: ReturnType<(typeof outputs)[ActionId]['parse']>;
+};
+const parseActionOutput: {
+    [ActionId in PluginAccountAdministrationActionId]: { parse(value: unknown): PluginAccountAdministrationOutput[ActionId] };
+} = outputs;
+
 export function createPluginAccountReleaseSelectionController(options: Readonly<{
     onBlockingApprovalPending?: (input: Readonly<{
         artifactId: string;
@@ -389,15 +396,16 @@ export function createPluginAccountReleaseSelectionController(options: Readonly<
     const administration = createPluginAccountReleaseAdministration();
     let retired = false;
     let active: AbortController | null = null;
-    const execute = async (actionId: PluginAccountAdministrationActionId, input: unknown,
+    const execute = async <ActionId extends PluginAccountAdministrationActionId>(actionId: ActionId, input: unknown,
         intentIsCurrent: () => boolean = () => true,
-        readProjection?: () => PluginProjectionV2 | null): Promise<unknown> => {
-        const cancelled = () => actionId === 'plugins.account.release.select'
-            ? { kind: 'cancelled' as const } : { kind: 'unavailable' as const };
+        readProjection?: () => PluginProjectionV2 | null): Promise<PluginAccountAdministrationOutput[ActionId]> => {
+        const parser = parseActionOutput[actionId];
+        const cancelled = () => parser.parse(actionId === 'plugins.account.release.select'
+            ? { kind: 'cancelled' } : { kind: 'unavailable' });
         if (retired || active || !intentIsCurrent()) return cancelled();
         const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!lifetime?.isCurrent()) return actionId === 'plugins.account.release.select'
-            ? { kind: 'unavailable', code: 'target_release_unavailable' } : { kind: 'unavailable' };
+        if (!lifetime?.isCurrent()) return parser.parse(actionId === 'plugins.account.release.select'
+            ? { kind: 'unavailable', code: 'target_release_unavailable' } : { kind: 'unavailable' });
         const cancellation = new AbortController();
         active = cancellation;
         const current = () => !retired && active === cancellation && !cancellation.signal.aborted
@@ -420,26 +428,26 @@ export function createPluginAccountReleaseSelectionController(options: Readonly<
                 serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId, signal: cancellation.signal });
             if (!current()) return cancelled();
             requireActionSuccess(result);
-            return outputs[actionId].parse(result.result);
+            return parser.parse(result.result);
         } finally {
             retirement.dispose();
             if (active === cancellation) active = null;
         }
     };
     return Object.freeze({
-        select: async input => outputs['plugins.account.release.select'].parse(await execute('plugins.account.release.select', {
+        select: input => execute('plugins.account.release.select', {
             pluginId: input.pluginId, version: input.version, daemon: input.daemon,
-        }, input.isCurrent, () => input.projection)),
+        }, input.isCurrent, () => input.projection),
         readHostedArtifactStatus: administration.readHostedArtifactStatus,
-        setHostedArtifactsEnabled: async input => outputs['plugins.account.hosting.set'].parse(await execute('plugins.account.hosting.set', {
+        setHostedArtifactsEnabled: input => execute('plugins.account.hosting.set', {
             pluginId: input.pluginId, enabled: input.enabled,
-        })),
-        disableAndRemoveHostedArtifacts: async input => outputs['plugins.account.hosting.remove'].parse(await execute('plugins.account.hosting.remove', {
+        }),
+        disableAndRemoveHostedArtifacts: input => execute('plugins.account.hosting.remove', {
             pluginId: input.pluginId,
-        })),
-        clearHostedArtifactCache: async input => outputs['plugins.account.cache.clear'].parse(await execute('plugins.account.cache.clear', {
+        }),
+        clearHostedArtifactCache: input => execute('plugins.account.cache.clear', {
             pluginId: input.pluginId,
-        })),
+        }),
         retire: () => { retired = true; active?.abort(); administration.retire(); },
         isPending: () => active !== null,
     });
