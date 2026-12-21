@@ -665,6 +665,10 @@ their end-to-end readiness or expose a token through an Action result.
 
 ## Saved Secret recipient envelopes (0.3 development source)
 
+The recipient census reports when a Team peer needs to finish encryption
+setup. A Saved Secret grant can already deliver to ready peers. The existing
+repair flow delivers the pending envelope after enrollment.
+
 With the current-recipient writers enabled, the shared census sealer checks a
 client's own Account row against the X-Wing public key derived from its local
 content root. Saved Secret repairs, private labels and managed Machine preset
@@ -2239,8 +2243,10 @@ shared private-label content owner and Saved Secret Account recipient envelopes.
 Existing String/JSON carriers contain tagged Plain content or ciphertext.
 Encrypted labels include one wrapped data key per eligible E2EE Account. Plain
 Team members keep their Team and credential grants and receive no private-label
-key. An E2EE member with unavailable key material still blocks a new encrypted
-label revision. Account-owned reads and writes use
+key. An E2EE Team peer awaiting enrollment can receive the encrypted label after
+enrollment through the existing repair flow. A fresh label still requires an
+envelope for the author and every ready E2EE recipient. Inconsistent recipient
+key material refuses the write. Account-owned reads and writes use
 the captured persisted Account mode; Team resource reads retain the resource's
 privacy arm rather than comparing it with the viewing Account's mode. Plain
 Accounts do not fabricate Account encryption material.
@@ -2436,7 +2442,10 @@ against the host's Account mode. The UI collection writer uses the same decision
 If the modes differ, Save refuses `account_mode_mismatch` before sealing. For an
 E2EE Account, the host seals the draft before Save review with a fresh key for a
 new or formerly Plain row, or the incumbent-authenticating replacement for an
-E2EE row. The Save request then carries only the sealed carrier.
+E2EE row. The Save request then carries only the sealed carrier. Team preset
+saves can omit an unenrolled peer. Home still requires each ready recipient
+and the required author, Account owner and controller custodian for the
+applicable preset audience.
 
 In the 0.3 alpha, Happier Cloud requires a Plain preset to launch a Machine.
 Hosted admission returns `hosted_launch_requires_plain_preset` for an E2EE

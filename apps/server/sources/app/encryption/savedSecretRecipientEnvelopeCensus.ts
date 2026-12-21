@@ -295,14 +295,9 @@ export function isPrivateLabelEnvelopeRecipient(account: ResourceRecipientAccoun
     return account?.encryptionMode !== "plain";
 }
 
-export async function readPrivateLabelRecipientEnvelopeCensusInTx(tx: Tx, input: SavedSecretAudience, forSeal = false) {
+export async function readPrivateLabelRecipientEnvelopeCensusInTx(tx: Tx, input: SavedSecretAudience) {
     const { accountsById, recipients } = await readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, input);
-    return recipients.flatMap(recipient => {
-        const account = accountsById.get(recipient.account.accountId);
-        if (!isPrivateLabelEnvelopeRecipient(account)) return [];
-        const readiness = forSeal ? account?.sealRecipientRefusal : undefined;
-        return [readiness ? { ...recipient, readiness } : recipient];
-    });
+    return recipients.filter(recipient => isPrivateLabelEnvelopeRecipient(accountsById.get(recipient.account.accountId)));
 }
 
 export function readResourceRecipientEnvelopeBinding(account: ResourceRecipientAccountRow) {
@@ -373,20 +368,36 @@ export function readRequiredResourceRecipientEnvelopeRejectionV1(
 }
 
 export function readRequiredPrivateLabelRecipientEnvelopeRejectionV1(
-    input: Parameters<typeof readRequiredResourceRecipientEnvelopeRejectionV1>[0],
+    input: Parameters<typeof readRequiredResourceRecipientEnvelopeRejectionV1>[0] & Readonly<{
+        authorAccountId: string;
+    }>,
 ): RequiredResourceRecipientEnvelopeRejectionV1 | null {
-    return readRequiredResourceRecipientEnvelopeRejectionV1({
+    return readTeamResourceRecipientEnvelopeRejectionV1({
         ...input,
+        requiredAccountIds: [input.authorAccountId],
         expectedRecipientAccountIds: input.expectedRecipientAccountIds.filter(accountId =>
             isPrivateLabelEnvelopeRecipient(input.recipientsById.get(accountId))),
     });
+}
+
+/** An unenrolled Team peer can wait. Ready peers and custodians still need their current envelopes. */
+export function readTeamResourceRecipientEnvelopeRejectionV1(
+    input: Parameters<typeof readRequiredResourceRecipientEnvelopeRejectionV1>[0] & Readonly<{
+        requiredAccountIds: readonly string[];
+    }>,
+): RequiredResourceRecipientEnvelopeRejectionV1 | null {
+    const required = new Set(input.requiredAccountIds);
+    if (input.requiredAccountIds.some(id => !input.recipientsById.has(id))) return 'recipient_set_mismatch';
+    const expectedRecipientAccountIds = input.expectedRecipientAccountIds.filter(accountId =>
+        required.has(accountId) || input.recipientsById.get(accountId)?.sealRecipientRefusal?.reason !== 'encryption_setup_required');
+    return readRequiredResourceRecipientEnvelopeRejectionV1({ ...input, expectedRecipientAccountIds });
 }
 
 /** Project one captured Account binding, before expanding it across any resource audience. */
 export function projectResourceRecipientReadinessV1(
     account: ResourceRecipientAccountRow,
 ): Omit<SavedSecretResourceEnvelopeCensusRecipientV1, "envelopeStatus"> {
-    const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
+    const readiness = account.sealRecipientRefusal ?? deriveAccountRecipientEnvelopeReadinessFromRow(account);
     return {
         account: { kind: "account", accountId: account.id, ...projectAccountDisplayProfileV1(account) },
         readiness: readiness.status === "available"

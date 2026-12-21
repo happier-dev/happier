@@ -107,7 +107,7 @@ export async function prepareTeamGroupLabelsForHumanWriteInTx(params: Readonly<{
         for (const label of supplied) {
             const envelopes = toEnvelopeRows(label);
             if (envelopes === null || readRequiredPrivateLabelRecipientEnvelopeRejectionV1({
-                expectedRecipientAccountIds, envelopes, recipientsById,
+                expectedRecipientAccountIds, envelopes, recipientsById, authorAccountId: params.authorAccountId,
             }) !== null) return { kind: 'invalid_recipients' };
         }
     }

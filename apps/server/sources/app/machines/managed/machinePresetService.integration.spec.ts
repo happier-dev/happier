@@ -17,7 +17,7 @@ import { PluginManifestV2Schema } from "@happier-dev/protocol";
 import { ManagedMachinePresetRecipientCensusResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { MachineSetupSourcesApplyInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createManagedMachinePresetAcquireOverrideV1, createManagedMachinePresetResizeOverrideV1, createManagedMachinePresetSetupOverrideV1,
-    openManagedMachinePresetRecipientProjectionWithDataKeyV1, rewrapManagedMachinePresetRecipientsV1,
+    openManagedMachinePresetRecipientProjectionWithDataKeyV1, projectManagedMachinePresetForRecipientV1, rewrapManagedMachinePresetRecipientsV1,
     replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
@@ -485,6 +485,62 @@ describe("Machine preset relational owner", () => {
         expect(saved.json()).toMatchObject({ kind: 'saved', preset: {
             id, contentEncryptionMode: 'e2ee', recipients: [{ accountId: custodian }, { accountId: manager }],
         } });
+    });
+
+    it('admits a mixed Team preset, refuses missing ready peers, and repairs after enrollment', async () => {
+        const homeId = await getOrCreateServerIdentityId();
+        const author = 'preset-partial-author';
+        const ready = 'preset-partial-ready';
+        const pending = 'preset-partial-pending';
+        const team = await db.team.create({ data: { name: 'Mixed enrollment' } });
+        await db.account.createMany({ data: [author, ready, pending].map(id => ({
+            id, encryptionMode: 'e2ee',
+            ...createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey),
+        })) });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: author, role: 'owner' },
+            ...[ready, pending].map(accountId => ({ teamId: team.id, accountId, role: 'member' as const })),
+        ] });
+        const keys = await enrollPresetAccounts(author, ready);
+        const id = 'preset-mixed-enrollment';
+        const controller = await seedCurrentProvisioner(author, homeId);
+        const target = { homeId, owner: { kind: 'team' as const, teamId: team.id }, controller };
+        const before = await readReadyPresetRecipientCensus(author, target);
+        expect(before.recipients.map(row => row.account.accountId)).toEqual([author, pending, ready]);
+        // Submit only the available recipients to exercise Home admission independently of the client policy.
+        const content = { v: 1 as const, name: 'Mixed Team preset', launch };
+        const sealed = await sealManagedMachinePresetContentV1({
+            presetId: id, mode: 'e2ee', homeId, actor: null, content,
+            recipientCensus: before.recipients.filter(row => row.account.accountId !== pending), randomBytes: tweetnacl.randomBytes,
+        });
+        const create = { ...target, id, contentEncryptionMode: 'e2ee', content: sealed.content };
+        expect((await requestPreset(author, 'create', { ...create,
+            recipients: sealed.recipients.filter(row => row.accountId !== ready) })).json()).toMatchObject({
+            kind: 'refused', code: 'credential_unavailable',
+        });
+        const saved = await requestPreset(author, 'create', { ...create, recipients: sealed.recipients });
+        expect(saved.statusCode, saved.body).toBe(200);
+        const peerKeys = await enrollPresetAccounts(pending);
+        const after = await readReadyPresetRecipientCensus(author, { ...target, presetId: id });
+        const repaired = await rewrapManagedMachinePresetRecipientsV1({
+            accountId: author, homeId, recipients: sealed.recipients, recipientCensus: after.recipients,
+            openDataKey: bytes => keys.dataKey(author, bytes), readXWingPublicKey: async () => keys.publicKey(author),
+            randomBytes: tweetnacl.randomBytes,
+        });
+        expect(repaired?.map(row => row.accountId)).toEqual([author, pending, ready]);
+        expect((await requestPreset(author, 'update', { homeId, id, expectedRevision: 0,
+            patch: { recipients: repaired } })).json()).toMatchObject({
+            kind: 'saved', preset: { revision: 1 },
+        });
+        const reopened = await requestPreset(pending, 'get', { homeId, id });
+        expect(reopened.statusCode, reopened.body).toBe(200);
+        const { preset } = reopened.json();
+        await expect(openManagedMachinePresetRecipientProjectionWithDataKeyV1({
+            presetId: id, projection: projectManagedMachinePresetForRecipientV1({
+                content: preset.content, recipients: preset.recipients, recipientAccountId: pending,
+            }),
+            openDataKey: bytes => peerKeys.dataKey(pending, bytes),
+        })).resolves.toMatchObject(content);
     });
 
     it('seals a new Team preset revision to current principals after its author leaves', async () => {

@@ -20,6 +20,7 @@ import {
 import { openCliPrivateLabelForAccount } from '../../../../cli/src/api/privateLabels';
 import type { AccountEncryptionCredentials } from '../../../../cli/src/persistence';
 
+import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import {
   createLightSqliteHarness,
@@ -73,6 +74,33 @@ describe('Team label envelope repair for credential, external-key and Pool label
     });
     return { account, content };
   }
+
+  it('requires every ready Team reader when creating a label and admits a pending reader without an envelope', async () => {
+    const owner = await createRotatedE2eeAccount({ seed: 140 });
+    const ready = await createRotatedE2eeAccount({ seed: 141 });
+    const { account: pending } = await e2eeAccount();
+    const team = await db.team.create({ data: { name: 'Mixed enrollment labels', memberships: { create: [
+      { accountId: owner.accountId, role: 'owner' },
+      { accountId: ready.accountId, role: 'member' },
+      { accountId: pending.id, role: 'member' },
+    ] } } });
+    const binding = { entity: 'team_group', field: 'name', id: crypto.randomUUID() } as const;
+    const label = await prepareCurrentE2eePrivateLabelForAccount(owner.accountId, binding, 'Mixed label', {
+      accountIds: [ready.accountId],
+    });
+    const create = (name: PrivateLabelStoredV1) => app.inject({
+      method: 'POST', url: homeDomainActionPathForMethod('teams.groups.create', 'POST'),
+      headers: { 'x-test-user-id': owner.accountId },
+      payload: { v: 1, teamId: team.id, groupId: binding.id, requestKey: binding.id, name },
+    });
+    const incomplete = await create({ ...label, recipients: label.recipients.filter(row => row.accountId !== ready.accountId) });
+    expect(incomplete.statusCode, incomplete.body).toBe(400);
+    expect(incomplete.json()).toEqual({ error: 'invalid_team_input' });
+    const saved = await create(label);
+    expect(saved.statusCode, saved.body).toBe(200);
+    const persisted = await db.teamGroup.findUniqueOrThrow({ where: { id: binding.id } });
+    expect(parsePrivateLabelStoredV1(persisted.name)).toMatchObject({ kind: 'current', stored: label });
+  });
 
   it('repairs a Team label for ready readers and repairs the pending reader when they enroll', async () => {
     const owner = await createRotatedE2eeAccount({ seed: 130 });

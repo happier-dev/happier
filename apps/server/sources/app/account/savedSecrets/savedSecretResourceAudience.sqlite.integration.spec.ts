@@ -2,7 +2,11 @@ import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { createSavedSecretWriteRecipient } from "@/testkit/savedSecretWriteRecipient";
 import * as envelopeFormat from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import * as accountKeyBinding from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
-import { SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } from "@happier-dev/protocol/account/settings/savedSecretCatalogV1";
+import { SavedSecretResourceEnvelopeCensusResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } from "@happier-dev/protocol/account/settings/savedSecretCatalogV1";
+import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceRecipientEnvelopesV1, sealSavedSecretResourceStoredContentV1 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
+import { decodeBase64 } from "@happier-dev/protocol/crypto/base64";
+import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import tweetnacl from "tweetnacl";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -315,6 +319,89 @@ describe("Saved Secret resource audience lifecycle (SQLite integration)", () => 
         await db.account.update({ where: { id: guest.id }, data: { status: "suspended" } });
         await expect(recipientIds("group")).resolves.toEqual([owner.id, member.id].sort());
     });
+    it("delivers a mixed Team secret through its real census and repairs the pending peer on enrollment", async () => {
+        const owner = await createSavedSecretWriteRecipient(96);
+        const ready = await createSavedSecretWriteRecipient(97);
+        const pending = await db.account.create({ data: { encryptionMode: "e2ee",
+            ...createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey) } });
+        const team = await db.team.create({ data: { name: "Mixed secret audience", memberships: { create: [
+            { accountId: owner.id, role: "owner" },
+            { accountId: ready.id, role: "member" },
+            { accountId: pending.id, role: "member" },
+        ] } } });
+        const resourceId = "mixed_team_secret";
+        const dataKey = tweetnacl.randomBytes(32);
+        const content = { v: 1 as const, name: "Mixed secret", kind: "token" as const, value: "private-token" };
+        const ownerEnvelope = await owner.seal(dataKey);
+        const storedContent = sealSavedSecretResourceStoredContentV1({
+            resourceId, mode: "e2ee", content, resourceDataKey: dataKey, randomBytes: tweetnacl.randomBytes,
+        });
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+            accountId: owner.id, resourceId, displayName: content.name, kind: content.kind, encryptionMode: "e2ee",
+            storedContent, teamGrants: [team.id], keyEnvelopes: [ownerEnvelope],
+        }))).toMatchObject({ ok: true, value: { revision: 1 } });
+        const app = createAuthenticatedTestApp({ authentication: "real" });
+        registerSavedSecretResourceRoutes(app);
+        const authorizationHeaders = async (accountId: string) => ({
+            authorization: `Bearer ${await createAccountTokenForTests(accountId, { kind: "account", authority: "present_user" })}`,
+        });
+        try {
+            const headers = await authorizationHeaders(owner.id);
+            const readCensus = async () => {
+                const response = await app.inject({ method: "GET",
+                    url: `/v1/account/saved-secrets/resources/envelope-census?resourceId=${resourceId}`, headers });
+                expect(response.statusCode, response.body).toBe(200);
+                return SavedSecretResourceEnvelopeCensusResponseV1Schema.parse(response.json());
+            };
+            const repair = async (census: Awaited<ReturnType<typeof readCensus>>, accountId: string) => {
+                const keyEnvelopes = await sealSavedSecretResourceRecipientEnvelopesV1({
+                    recipients: census.recipients, resourceDataKey: dataKey, randomBytes: tweetnacl.randomBytes,
+                    purpose: "saved-secret", homeId: owner.homeId, actor: { accountId: owner.id },
+                });
+                expect(keyEnvelopes.map(envelope => envelope.recipientAccountId)).toEqual([accountId]);
+                const response = await app.inject({ method: "POST",
+                    url: "/v1/account/saved-secrets/resources/envelopes/repair", headers,
+                    payload: { resourceId, expectedRevision: census.revision, keyEnvelopes } });
+                expect(response.statusCode, response.body).toBe(200);
+            };
+            const reopen = async (peer: typeof ready) => {
+                if (!peer.rotated) throw new Error("Expected enrolled Saved Secret recipient");
+                const response = await app.inject({ method: "GET",
+                    url: `/v1/account/saved-secrets/resources/materials?resourceId=${resourceId}`,
+                    headers: await authorizationHeaders(peer.id) });
+                expect(response.statusCode, response.body).toBe(200);
+                const [row] = SavedSecretResourceMaterialsResponseV1Schema.parse(response.json()).resources;
+                if (!row || !("recipientEnvelope" in row) || !row.recipientEnvelope || !row.storedContent) {
+                    throw new Error("Expected complete Saved Secret material");
+                }
+                const key = envelopeFormat.openEncryptedDataKeyEnvelopeV1({
+                    envelope: decodeBase64(row.recipientEnvelope.encryptedDataKey, "base64"),
+                    recipient: peer.rotated.currentRecipient, purpose: "saved-secret", kem: await loadXWingDraft11(),
+                });
+                if (!key) throw new Error("Expected a readable Saved Secret envelope");
+                try {
+                    expect(openSavedSecretResourceStoredContentV1({ resourceId, mode: "e2ee",
+                        resourceDataKey: key, storedContent: row.storedContent })).toEqual(content);
+                } finally {
+                    key.fill(0);
+                }
+            };
+            const before = await readCensus();
+            expect(before.recipients.find(row => row.account.accountId === pending.id)).toMatchObject({
+                readiness: { status: "unavailable", reason: "encryption_setup_required" }, envelopeStatus: "missing",
+            });
+            await repair(before, ready.id);
+            await reopen(ready);
+            const late = await createSavedSecretWriteRecipient(98, pending.id);
+            await repair(await readCensus(), late.id);
+            await reopen(late);
+            expect((await readCensus()).recipients.every(row => row.envelopeStatus === "prepared")).toBe(true);
+        } finally {
+            dataKey.fill(0);
+            await app.close();
+        }
+    });
+
     // The Saved Secrets repair sweep asks once for everything this custodian owes, not once per resource.
     it("answers every owned E2EE resource's owed envelopes in one read, omitting resources that owe nothing", async () => {
         const owner = await createSavedSecretWriteRecipient(124);
