@@ -107,7 +107,9 @@ test('a withdrawn worker cannot acquire a queued exact phase and remaining peers
   const accepted = once(first.socket, 'data').then(() => 'accepted withdrawn worker');
   first.publish({ state: 'offer', attemptId: 'old', worker: 'nl1' });
   const second = await Promise.race([nextPeer(), accepted, result]);
-  assert.deepEqual(second.request, { ...first.request, workers: [{ name: 'nl2', connection: {
+  assert.deepEqual(second.request, { ...first.request,
+    placement: { ...first.request.placement, version: (await stat(path, { bigint: true })).ctimeNs.toString() },
+    workers: [{ name: 'nl2', connection: {
     alias: 'worker', config: '/config', cliHomeDir: '/home', remotePath: ['/bin'], executorRepoDir: '/repo',
   } }] });
   second.publish({ state: 'offer', attemptId: 'peer', worker: 'nl2' });
@@ -759,7 +761,7 @@ test('a live worker trace exposes only complete records and rejects malformed li
 });
 
 async function exerciseExactWorkerPool(t, {
-  outputOnly = false, ioPlacement = false, mixedOffersOnly = false, lostGrantOnly = false, retiredScopeOnly = false,
+  outputOnly = false, ioPlacement = false, writerPlacement = false, mixedOffersOnly = false, lostGrantOnly = false, retiredScopeOnly = false,
 } = {}) {
   const { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } =
     await import('../../testkit/core/native_admission_fixture.mjs');
@@ -984,7 +986,8 @@ export const createAdmissionBroker = options => {
     }
     return write.call(this, data, ...args);
   };
-  return create({ ...options, admitDisk: inspect, checkDisk: inspect });
+  return create({ ...options, admitDisk: inspect, checkDisk: inspect,
+    ...(${writerPlacement} ? { readRotationalDisk: () => options.root.endsWith('/nl3-broker') } : {}) });
 };
 `);
   const { installIdentity } = await inspectDependencyInputs({ installDir: fixture.root });
@@ -992,9 +995,11 @@ export const createAdmissionBroker = options => {
   const firstNomination = mixedOffersOnly ? Promise.withResolvers() : undefined;
   const workers = await Promise.all(['nl1', 'nl3'].map(async name => {
     const home = fixture.path('host', name);
+    if (writerPlacement) await mkdir(gates.path(name + '-broker'), { mode: 0o700 });
     // The scenario varies memory and disk on a simulated 16-core worker.
     // Real controller load would park UI requests on an unrelated CPU wake.
     const native = await installNativeAdmissionFixture({ root: home, totalCpuCores: 16, hostLoad: 0,
+      ...(writerPlacement ? { admissionRoot: gates.path(name + '-broker') } : {}),
       admissionBrokerSourcePath: diskBroker });
     const worker = { name, native, home, storage: join(home, 'storage') };
     if (name === 'nl1') await setAvailable(worker, blockedWorkerBudgetKiB, partiallyRecoveredHostKiB);
@@ -1260,7 +1265,7 @@ async function main() {
         ineligible, capacityReason, capacityWatchArmed, capacityWatchSequence, blockingOfferSlotId, retiredOfferSlotId,
         capacityHeadHeld, capacityOfferIds });
       else if (${outputOnly} && stream === 'stdout') record('scope-stdout', { attemptId, bytes: Buffer.byteLength(data, 'base64') });
-      if (kind === 'settled' && (capacityReason === 'disk' || blockingOfferSlotId) && !retiring) {
+      if (!${writerPlacement} && kind === 'settled' && (capacityReason === 'disk' || blockingOfferSlotId) && !retiring) {
         retiring = { attemptId, line, capacityReason, blockingOfferSlotId };
         continue;
       }
@@ -1643,8 +1648,22 @@ ${diagnostics.join('\n')}`);
 
     // Holding real granted phases keeps both carriers selectable before each
     // new submitter arrives. With no lower comparable sample, nl3 comes first.
-    const busy = await start(-21, 'nl3');
-    const idle = await start(-20, 'nl1');
+    const [busy, idle] = await Promise.all([start(-21, 'nl3'), start(-20, 'nl1')]);
+    if (writerPlacement) {
+      // The pinned payload has finished its checkout and released the writer.
+      const diskScratch = join(workers[1].home, 'holder-scratch');
+      await mkdir(diskScratch, { mode: 0o700 });
+      const holder = await startHolders(t, workers[1], { className: 'gate-entry-loads', floorKiB: 10,
+        noWait: true, diskScratch });
+      const placed = await finish(await start(-19, 'nl3 nl1'), 'nl3');
+      assert.match(placed, /ioDecision=free-writer/);
+      await assertPlacement(-19, 'nl1');
+      await holder.close();
+      await finish(busy);
+      await finish(idle);
+      await waitForScopesToClose();
+      return;
+    }
     const missing = await finish(await start(-19, 'nl3 nl1'));
     assert.match(missing, /ioDecision=no-comparison ioSamples=nl3:53\.48:0:front,nl1:missing:unchecked/);
     await assertPlacement(-19, 'nl3');
@@ -2570,6 +2589,9 @@ test('a stopped exact stdout bounds worker output while a sibling on its carrier
 test('interchangeable exact work prefers the less-stalled eligible worker before the grant',
   exactWorkerPoolOptions, t => exerciseExactWorkerPool(t, { ioPlacement: true }));
 
+test('a focused checkout goes directly to the peer with a free writer despite missing pressure data',
+  exactWorkerPoolOptions, t => exerciseExactWorkerPool(t, { ioPlacement: true, writerPlacement: true }));
+
 const incumbentController = process.env.HAPPIER_TEST_V3_CONTROLLER_PATH;
 for (const historical of [false, true]) test(historical
   ? 'a v3 incumbent keeps its ordinary callers while current exact work uses an independent resident'
@@ -2675,7 +2697,7 @@ test('edited contract', async () => {
   t.after(() => scope.destroy());
 
   const exactStatus = readStatus('--exact');
-  assert.match(exactStatus.socketPath, /\/v6-/u);
+  assert.match(exactStatus.socketPath, /\/v7-/u);
   assert.notEqual(exactStatus.pid, before.pid);
   assert.equal(exactStatus.pendingExact, 1);
   assert.equal(exactStatus.runningDispatches, 0);

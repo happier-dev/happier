@@ -15,7 +15,7 @@ import { createWorkspaceBuildResourceObservation, isWorkspaceBuildResourceReques
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { brokerAddress, HOST_ADMISSION_ROOT, readSlotAddress, slotAddress } from './admission_socket.mjs';
 import { APP_SEAT_BINDING_SUFFIX, appSeatAdmissionBinding, appSeatProducerLock, isAppSeatAdmissionUnit, readAppSeatAdmissionUnit, readRetainedAppSeatAdmissionUnit } from './admission_app_seat.mjs';
-import { createHostCpuObserver, createJobScopeCpuObserver, HOST_MEMORY_EMERGENCY_KIB, readLinuxAdmissionMemory, readLinuxFullPressureAvg10, readLinuxHostMemory, readLinuxRamDiskUsage, readProcessJobScopeCpuUsageUsec, readProcessJobScopeMemoryPeakBytes, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
+import { createHostCpuObserver, createJobScopeCpuObserver, hostMemoryEmergencyKiB, readLinuxAdmissionMemory, readLinuxFullPressureAvg10, readLinuxHostMemory, readLinuxRamDiskUsage, readProcessJobScopeCpuUsageUsec, readProcessJobScopeMemoryPeakBytes, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { STALL_CPU_SAMPLE_MS, STALL_CPU_USEC_PER_MS, STALL_CPU_WINDOW_MS } from './admission_stall_policy.mjs';
 export { brokerAddress } from './admission_socket.mjs';
 // An already-loaded placement caller may still resolve the projection here.
@@ -136,7 +136,7 @@ const retainsCompilerMemoryFloor = item =>
   isFullCoherence(item) || item.compilerMemoryMeasurement === true || Boolean(item.compilerBudget);
 
 // All admission routes share the same live Linux MemAvailable observation.
-const hostRoomKiB = memory => (memory.hostAvailableMemoryKiB ?? Infinity) - HOST_MEMORY_EMERGENCY_KIB;
+const hostRoomKiB = memory => (memory.hostAvailableMemoryKiB ?? Infinity) - hostMemoryEmergencyKiB(memory.hostTotalMemoryKiB);
 
 // A process can own an active slot and request another. Its existing
 // pages cannot pay for the new payload before that payload starts.
@@ -577,7 +577,7 @@ export function createAdmissionBroker({ root,
     const classFloorKiB = Math.max(item.requestedFloorKiB ?? item.floorKiB,
       HEAVYWEIGHT_COMMAND_RESOURCES[resourceClass].memoryKiB);
     const targetKiB = Math.max(reservationFloorKiB, roundPeak(Math.max(classFloorKiB, peak ?? 0) * COMPILER_PEAK_HEADROOM));
-    const hostLimitKiB = Math.min(sample.totalMemoryKiB, (sample.hostTotalMemoryKiB ?? Infinity) - HOST_MEMORY_EMERGENCY_KIB);
+    const hostLimitKiB = Math.min(sample.totalMemoryKiB, (sample.hostTotalMemoryKiB ?? Infinity) - hostMemoryEmergencyKiB(sample.hostTotalMemoryKiB));
     // Trim only the headroom on a smaller host. A host below the declared or
     // observed load still fails the existing capacity check.
     const minimumKiB = Math.max(classFloorKiB, roundPeak(peak ?? 0));
@@ -828,7 +828,7 @@ export function createAdmissionBroker({ root,
   function ordinaryCapacityWaiter(item, budget) {
     return !isCommitEntry(item) && !item.slot && !uiLoadBlocked(item) && canEnterServiceOrder(item) && hasMemoryForTurn(item, budget)
       && memoryCapacityFits(item) && minimumCpuCores(item) <= totalCpuCores
-      && minimumFloor(item) <= (sample.achievableHostAvailableMemoryKiB ?? Infinity) - HOST_MEMORY_EMERGENCY_KIB;
+      && minimumFloor(item) <= (sample.achievableHostAvailableMemoryKiB ?? Infinity) - hostMemoryEmergencyKiB(sample.hostTotalMemoryKiB);
   }
   // Admission can reclaim at most every admitted slot's memory. A floor above
   // that waits for memory outside admission to leave, so holding fitting work
@@ -862,7 +862,7 @@ export function createAdmissionBroker({ root,
   }
   function memoryCapacityFits(item) {
     const hostTotalMemoryKiB = sample.hostTotalMemoryKiB ?? Infinity;
-    return minimumFloor(item) <= Math.min(sample.totalMemoryKiB, hostTotalMemoryKiB - HOST_MEMORY_EMERGENCY_KIB);
+    return minimumFloor(item) <= Math.min(sample.totalMemoryKiB, hostTotalMemoryKiB - hostMemoryEmergencyKiB(sample.hostTotalMemoryKiB));
   }
   function protectedWaiter(now, budget, items = waiting) {
     // Keep ownership through the client's ready handshake. A workspace block
@@ -1235,6 +1235,12 @@ export function createAdmissionBroker({ root,
     }
   }
   let watchDiskCapacityChanged = false;
+  // Placement hints never grant a slot or wake a parked offer. Publish only
+  // transitions on the existing exact watch, independently of pressure samples.
+  function writerPlacement() {
+    return { writerBusy: rotationalDisk && [...slots.values()].some(holdsDiskWrite),
+      unreservedMemoryKiB: slotResourceBudget().unreservedMemoryKiB };
+  }
   function publishAdmissionStatus() {
     clearTimeout(overrunWake);
     overrunWake = undefined;
@@ -1246,7 +1252,16 @@ export function createAdmissionBroker({ root,
       nextOverrunAt: snapshot.nextOverrunAt, overruns: snapshot.overruns.map(({ ageMs, ...slot }) => slot),
       waitingCount: snapshot.overruns.length ? snapshot.waitingCount : 0,
       stalledSlotIds: snapshot.stalledJobs.map(slot => slot.slotId) });
+    let placement;
     for (const [socket, subscriber] of subscribers) {
+      if (subscriber.placement) {
+        placement ??= writerPlacement();
+        if (subscriber.placement.writerBusy !== placement.writerBusy
+          || subscriber.placement.unreservedMemoryKiB !== placement.unreservedMemoryKiB) {
+          subscriber.placement = placement;
+          send(socket, { kind: 'sample', capacityWatchId: subscriber.id, placement }, {});
+        }
+      }
       if (subscriber.capacity || subscriber.identity === identity) continue;
       subscriber.identity = identity;
       send(socket, { kind: 'sample' }, snapshot);
@@ -1637,8 +1652,7 @@ export function createAdmissionBroker({ root,
       return { diskGate: 'rotational-writer' };
     }
   }
-  async function observeDiskAtOffer(item) {
-    const ioWait = diskIoWait(item);
+  async function observeDiskAtOffer(item, ioWait = diskIoWait(item)) {
     if (ioWait) {
       const reason = ioWait.diskGate === 'io-pressure'
         ? `full I/O pressure ${ioWait.ioFullPressureAvg10}% avg10 reached ${IO_FULL_PRESSURE_LIMIT_AVG10}%`
@@ -2034,11 +2048,11 @@ export function createAdmissionBroker({ root,
     let observeFilesystem;
     let publicationWaitersByScope;
     let projectedDiskWriter = false;
-    const diskForTurn = async item => {
+    const diskForTurn = async (item, ioWait) => {
       let disk;
       try {
         if (item.cacheBaseDir) observeFilesystem ??= createWorkerFilesystemSweep();
-        disk = await observeDiskAtOffer({ ...item, observeFilesystem });
+        disk = await observeDiskAtOffer({ ...item, observeFilesystem }, ioWait);
       } catch (error) {
         recordFailure(error);
         refuse(item, 'HSTACK_ADMISSION_UNAVAILABLE', error.code ?? error.name);
@@ -2092,9 +2106,14 @@ export function createAdmissionBroker({ root,
       const offer = offerOrder(item, p99DurationMs);
       if (offer.protectedBlock) {
         if (placement) continue;
+        const ioWait = item.noWait && diskIoWait(item);
+        if (ioWait) {
+          await diskForTurn(item, ioWait);
+          continue;
+        }
         if (item.noWait) {
           item.waitReason = { check: 'protected-turn' };
-          refuse(item, offer.protectedBlock);
+          refuse(item, offer.protectedBlock, 'PROTECTED_TURN');
         } else item.waitHold = 'protected-turn';
         continue;
       }
@@ -2531,8 +2550,11 @@ export function createAdmissionBroker({ root,
         if (capacity) {
           subscriber.id = randomUUID();
           capacityWatches.set(subscriber.id, { id: subscriber.id, socket, sequence: 0, bounds: new Map(), heads: new Map() });
+          if (request.placement === true) {
+            subscriber.placement = writerPlacement();
+          }
           send(socket, { kind: 'sample', capacityWatchId: subscriber.id, capacityWatchSequence: 0,
-            capacityChanged: false, capacityHeadSupported: true }, {});
+            capacityChanged: false, capacityHeadSupported: true, placement: subscriber.placement }, {});
         }
         refreshResourceCatchUp();
         return;
@@ -2700,6 +2722,7 @@ export function createAdmissionBroker({ root,
           item.settled = true;
           removeWaiting(item);
           send(socket, { kind: 'admitted', slotId: item.slot.slotId, admittedAt: item.slot.admittedAt,
+            ...(item.compilerMemoryMeasurement ? { hostEmergencyKiB: hostMemoryEmergencyKiB(sample.hostTotalMemoryKiB) } : {}),
             ...(item.diskParent ? { diskParentSlot: item.diskParent.pid, diskParentFloorKiB: item.diskParent.floorKiB } : {}),
             floorKiB: item.slot.floorKiB, cpuCores: item.slot.cpuCores, workers: item.slot.workers,
             ...(checkHostMemoryFloor ? { hostMemoryFloorChecked: true } : {}) });
@@ -2781,7 +2804,11 @@ export function createAdmissionBroker({ root,
         || typeof request.capacityOfferId !== 'string' || !request.capacityOfferId)) {
         send(socket, { kind: 'refused', reason: 'HSTACK_INVALID_ADMISSION' }); socket.end(); return;
       }
-      dropCapacityHead(capacityWatches.get(request.capacityWatchId), request.capacityHeadId);
+      const watch = capacityWatches.get(request.capacityWatchId);
+      // Reconnecting at the back of a timestamp tie lets two ready heads
+      // displace one another forever. Retain the watched phase's FIFO turn.
+      const retained = watch?.heads.get(request.capacityHeadId);
+      dropCapacityHead(watch, request.capacityHeadId);
       const parentSlot = admittedAncestor(request.pid, request.inheritedDiskSlot);
       if (parentSlot && request.appSeatUnit) {
         send(socket, { kind: 'refused', reason: 'HSTACK_INVALID_ADMISSION' });
@@ -2801,7 +2828,8 @@ export function createAdmissionBroker({ root,
       item = { ...request, socket, queueFirst: request.queueFirst === true, judgment: queueJudgment(request.judgment),
         writeDevices: undefined,
         locks: request.locks ?? [], env: request.env ?? {}, settled: false, waitHold: undefined, requestedFloorKiB: request.floorKiB,
-        arrivedAt: request.arrivedAt ?? Date.now(), arrivalOrder: ++arrivalOrder, ownPriority: headPriorityRank(request),
+        arrivedAt: request.arrivedAt ?? Date.now(), arrivalOrder: retained?.arrivalOrder ?? ++arrivalOrder,
+        ownPriority: headPriorityRank(request),
         preparedPriority: preparedRank(request) };
       if (!parentSlot && (item.resourceClass ?? item.className) === 'runtime-build' && item.requiredAdditionalBytes > 0) {
         item.appSeatUnit ??= readRetainedAppSeatAdmissionUnit(item.pid);

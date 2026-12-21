@@ -156,6 +156,10 @@ test('seat placement leaves 10 GB of live host memory after the measured peak fo
     env.MEM_AVAILABLE = withEmergencyRoom(peakBytes);
     assert.equal(flow('placement', ...options).stdout.trim(), 'nl4');
   }
+  const guestKiB = 12 * 1024 * 1024;
+  const homeKiB = 4_211_683_328 / 1024;
+  env.MEM_AVAILABLE = `${homeKiB + Math.ceil(guestKiB * 0.15)} ${guestKiB}`;
+  assert.equal(flow('placement', '--only=home').stdout.trim(), 'nl4');
 });
 
 test('seat list and stop are scoped to the recorded owner and exact unit', t => {

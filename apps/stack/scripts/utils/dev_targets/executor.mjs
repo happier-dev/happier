@@ -185,6 +185,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
   let child;
   let endCode;
   let capacityWatchId;
+  let placement;
   let ioPressure;
   let ioObservedAt;
   function observeIo({ ioFullPressureAvg10 }) {
@@ -212,9 +213,14 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
     if (frame?.kind === 'baseline' && frame.offerVersion === 2 && !endCode
       && typeof frame.capacityWatchId === 'string' && frame.capacityWatchId && capacityWatchSequence === 0) {
       capacityWatchId = frame.capacityWatchId;
+      placement = frame.placement;
       observeIo(frame);
       ready.resolve(true);
       onCapacity?.({ kind: 'baseline', capacityWatchId, capacityWatchSequence });
+      return;
+    }
+    if (capacityWatchId && frame?.capacityWatchId === capacityWatchId && frame.kind === 'placement') {
+      placement = frame.placement;
       return;
     }
     if (capacityWatchId && frame?.capacityWatchId === capacityWatchId
@@ -315,6 +321,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
   });
   return {
     completion,
+    get placement() { return capacityWatchId ? placement : undefined; },
     get ioSample() {
       if (!capacityWatchId || ioPressure === undefined) return undefined;
       const ageMs = performance.now() - ioObservedAt;

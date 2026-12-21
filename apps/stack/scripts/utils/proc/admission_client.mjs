@@ -202,7 +202,7 @@ export async function setCommitAdmissionDiskIdle(env, idle) {
 
 /** The broker pushes admission/release and deadline crossings on the existing
  * control transport. Reconnection uses the same succession owner as samples. */
-export async function* watchAdmissionSamples(root, { signal, capacity = false, onCapacityHeadDrop } = {}) {
+export async function* watchAdmissionSamples(root, { signal, capacity = false, placement = false, onCapacityHeadDrop } = {}) {
   const address = brokerAddress(root);
   while (!signal?.aborted) {
     const previousEndpoint = readBrokerSocketIdentity(address);
@@ -214,7 +214,8 @@ export async function* watchAdmissionSamples(root, { signal, capacity = false, o
       if (capacity) onCapacityHeadDrop?.(capacityHeadId => {
         if (socket.writable) socket.write(JSON.stringify({ kind: 'drop-capacity-head', capacityHeadId }) + '\n');
       });
-      for await (const response of brokerResponses(socket, { kind: 'watch', ...(capacity ? { capacity: true } : {}) }, signal)) {
+      for await (const response of brokerResponses(socket, { kind: 'watch', ...(capacity ? { capacity: true } : {}),
+        ...(placement ? { placement: true } : {}) }, signal)) {
         if (response.kind === 'sample') {
           yield response;
           continue;
@@ -239,11 +240,11 @@ export async function* watchAdmissionSamples(root, { signal, capacity = false, o
   }
 }
 
-function failure(reason, failureId, cause, { refusal, exact, payloadStarted } = {}) {
+function failure(reason, failureId, cause, { refusal, exact, payloadStarted, className } = {}) {
   const label = { HSTACK_MEMORY_BUSY: 'BUSY', HSTACK_CPU_BUSY: 'BUSY', HSTACK_WORKSPACE_RESOURCE_BUSY: 'BUSY',
     HSTACK_HOST_MEMORY_FLOOR: 'BUSY',
     HSTACK_MEMORY_CAPACITY: 'CAPACITY', HSTACK_CPU_CAPACITY: 'CAPACITY', HSTACK_DISK_UNAVAILABLE: 'DISK' }[reason] ?? 'UNAVAILABLE';
-  console.error(`[preferred-execution] heavyweight admission refused (${reason}${cause ? `: ${cause}` : ''})`);
+  console.error(`[preferred-execution] ${exact ? className : 'heavyweight'} admission refused (${reason}${cause ? `: ${cause}` : ''})`);
   if (failureId && exact && !payloadStarted && refusal?.preGrant) {
     const { blockingOfferSlotId } = refusal;
     const blocker = blockingOfferSlotId ? `:blocker=${blockingOfferSlotId}` : '';
@@ -847,7 +848,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
                 const event = measureFullCoherenceMemory ? 'HSTACK_COHERENCE_MEMORY_MEASUREMENT' : 'HSTACK_COMPILER_MEMORY_MEASUREMENT';
                 console.error(event + ' ' + JSON.stringify({
                   unit: compilerScope.unit, capBytes: compilerScope.bytes, reservedKiB: selectedFloorKiB,
-                  hostRequiredKiB: HOST_MEMORY_EMERGENCY_KIB + selectedFloorKiB, treeIds, status: result, ...readOwnJobScopeMemoryMeasurement(),
+                  hostRequiredKiB: (response.hostEmergencyKiB ?? HOST_MEMORY_EMERGENCY_KIB) + selectedFloorKiB, treeIds, status: result, ...readOwnJobScopeMemoryMeasurement(),
                 }));
               }
               if (result === 134 && isTypeScriptCompilationClass(className)) {
@@ -1367,7 +1368,7 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       if (refusal.preGrant && !payloadStarted && runEnv.HAPPIER_REMOTE_EXEC_RESERVED_TEMP) {
         await rmdir(runEnv.HAPPIER_REMOTE_EXEC_RESERVED_TEMP).catch(() => {});
       }
-      return failure(refusal.code, options.failureId, refusal.cause, { refusal, exact: true, payloadStarted });
+      return failure(refusal.code, options.failureId, refusal.cause, { refusal, exact: true, payloadStarted, className: options.className });
     }
     if (refusal?.code === 'HSTACK_ADMISSION_INHERITANCE_REQUIRED') {
       console.error(`[preferred-execution] ${error.code}: nested command must inherit its parent’s admission grant`);
@@ -1383,7 +1384,7 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       console.error(`[preferred-execution] admission client failed (${error.code ?? error.name})`);
     }
     return failure(refusal?.code ?? 'unavailable', options.failureId, error.cause,
-      { refusal, exact: Boolean(exactAdmission), payloadStarted });
+      { refusal, exact: Boolean(exactAdmission), payloadStarted, className: options.className });
   }
 }
 

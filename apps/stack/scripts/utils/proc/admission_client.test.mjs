@@ -1612,6 +1612,7 @@ test('an exact admission offer carries the same identity and judgment without se
         { className: resourceClass });
       assert.deepEqual(await offered.closed, [75, null], offered.stderr());
       assert.match(offered.stderr(), /^HSTACK_ADMISSION_PRE_GRANT:restart-client:HSTACK_MEMORY_BUSY$/mu);
+      assert.ok(offered.stderr().includes(`[preferred-execution] ${resourceClass} admission refused (HSTACK_MEMORY_BUSY)`), offered.stderr());
       assert.doesNotMatch(offered.stderr(), /^HSTACK_ADMISSION_BUSY:/mu);
       const [legacy, offer] = requests.slice(-2).map(matchAcquire);
       assert.deepEqual(offer, legacy);

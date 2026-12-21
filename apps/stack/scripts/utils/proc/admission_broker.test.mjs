@@ -2249,7 +2249,7 @@ test('the live emergency level preserves an older turn without blocking fitting 
   const clock = captureRecoveryClock(t);
   let hostAvailableMemoryKiB = emergencyKiB + 10;
   const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: 20, totalMemoryKiB: 50,
-    hostAvailableMemoryKiB, hostTotalMemoryKiB: emergencyKiB + 101 }) });
+    hostAvailableMemoryKiB, hostTotalMemoryKiB: 100 * 1024 * 1024 }) });
   const older = await acquire(root, 11, t, { arrivedAt: Date.now() - headReservationDelayMs });
   const blocked = await requestAdmissionSample(root);
   assert.equal(blocked.activeCount, 0);
@@ -2304,7 +2304,7 @@ test('live emergency ignores the jobs slice ceiling but retains pressure and hos
 test('full memory pressure above ten percent stops new offers and clears at the boundary', linux, async t => {
   let memoryFullPressureAvg10 = 10.01;
   const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: 20, totalMemoryKiB: 50,
-    hostAvailableMemoryKiB: emergencyKiB + 20, hostTotalMemoryKiB: emergencyKiB + 100, memoryFullPressureAvg10 }) });
+    hostAvailableMemoryKiB: emergencyKiB + 20, hostTotalMemoryKiB: 100 * 1024 * 1024, memoryFullPressureAvg10 }) });
   assert.equal((await (await acquire(root, 1, t, { noWait: true })).next()).reason, 'HSTACK_MEMORY_BUSY');
   memoryFullPressureAvg10 = 10;
   await (await (await acquire(root, 1, t, { noWait: true })).admit()).release();
@@ -2316,7 +2316,7 @@ for (const cause of ['outside growth', 'full stall']) {
     let hostAvailableMemoryKiB = emergencyKiB + 10;
     let memoryFullPressureAvg10 = 0;
     const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: 20, totalMemoryKiB: 50,
-      hostAvailableMemoryKiB, hostTotalMemoryKiB: emergencyKiB + 100, memoryFullPressureAvg10 }) });
+      hostAvailableMemoryKiB, hostTotalMemoryKiB: 100 * 1024 * 1024, memoryFullPressureAvg10 }) });
     const pending = await acquire(root, 10, t);
     const { admitted: released } = await pending.admit(() => {
       if (cause === 'outside growth') hostAvailableMemoryKiB = emergencyKiB + 9;
@@ -2342,7 +2342,7 @@ for (const cause of ['outside growth', 'full stall']) {
     let memoryFullPressureAvg10 = 0;
     const { root } = await fixture(t, {
       readMemory: () => ({ availableMemoryKiB: 60, totalMemoryKiB: 80,
-        hostAvailableMemoryKiB, hostTotalMemoryKiB: emergencyKiB + 100, memoryFullPressureAvg10 }),
+        hostAvailableMemoryKiB, hostTotalMemoryKiB: 100 * 1024 * 1024, memoryFullPressureAvg10 }),
     });
     const holder = await (await acquire(root, 16, t, { pid: 23001 })).start();
     const watch = await request(root, { kind: 'watch', capacity: true });
@@ -3228,7 +3228,7 @@ test('status exposes symbolic reservation head and exact queue floor buckets', l
 
 test('a job reports the remaining live host room after pending grants', linux, async t => {
   const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: 90, totalMemoryKiB: 100,
-    hostAvailableMemoryKiB: emergencyKiB + 80, hostTotalMemoryKiB: emergencyKiB + 100 }) });
+    hostAvailableMemoryKiB: emergencyKiB + 80, hostTotalMemoryKiB: 100 * 1024 * 1024 }) });
   const held = await (await acquire(root, 40, t)).admit();
   await acquire(root, 45, t);
   const snapshot = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
@@ -3240,7 +3240,7 @@ test('a job reports the remaining live host room after pending grants', linux, a
 
 test('a head outside achievable host memory still reports its host threshold and available memory', linux, async t => {
   const { root } = await fixture(t, { readMemory: () => ({ availableMemoryKiB: 50, totalMemoryKiB: 100,
-    hostAvailableMemoryKiB: emergencyKiB + 19, hostTotalMemoryKiB: emergencyKiB + 100 }) });
+    hostAvailableMemoryKiB: emergencyKiB + 19, hostTotalMemoryKiB: 100 * 1024 * 1024 }) });
   await acquire(root, 20, t, { className: 'compilation', autoHostMemoryFloorKiB: 43 });
   const snapshot = await requestAdmissionSample(root);
   assert.equal(snapshot.head, null);
@@ -3692,7 +3692,7 @@ test('a recovered running slot uses live memory after a working-set dip', linux,
   workingSetKiB = 12;
   now += 100;
   const replacement = createAdmissionBroker({ root, ...memoryReaders, readSlotWorkingSetKiB,
-    readHostMemory: () => ({ hostTotalMemoryKiB: emergencyKiB + 100, hostAvailableMemoryKiB: emergencyKiB + 84 }),
+    readHostMemory: () => ({ hostTotalMemoryKiB: 100 * 1024 * 1024, hostAvailableMemoryKiB: emergencyKiB + 84 }),
     readSlotMemoryPeakBytes: () => 16 * 1024, readCpuCapacity: () => 128 });
   t.after(() => replacement.close());
   await replacement.start();
@@ -4346,7 +4346,7 @@ test('a missing slot settles its own request even when the following memory obse
   });
   let fail = false;
   const { root, broker } = await fixture(t, {
-    readHostMemory: () => ({ hostTotalMemoryKiB: emergencyKiB + 200, hostAvailableMemoryKiB: emergencyKiB + 91 }),
+    readHostMemory: () => ({ hostTotalMemoryKiB: 100 * 1024 * 1024, hostAvailableMemoryKiB: emergencyKiB + 91 }),
     readMemory: () => {
       if (fail) throw Object.assign(new Error('Memory read failed'), { code: 'EIO' });
       return { availableMemoryKiB: 100, totalMemoryKiB: 100 };
@@ -6284,6 +6284,22 @@ const inspectIoTestDisk = request => inspectWorkerDiskBudget({ ...request, comma
   observeFilesystem: () => ({ device: 'worker-scratch', totalBytes: 120_000_000_000, availableBytes: 90_000_000_000 }),
 });
 
+test('a protected install holds only its writer and reports the disk wait to focused checkouts', linux, async t => {
+  const { root } = await fixture(t, { cpuCores: 64, admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+    readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true });
+  const writer = await (await acquire(root, 10, t)).admit();
+  const head = await acquire(root, 10, t, { className: 'dependency-install', arrivedAt: Date.now() - headReservationDelayMs - 1 });
+  assert.equal((await requestAdmissionSample(root)).headWait.diskGate, 'rotational-writer');
+  const compute = await (await acquire(root, 10, t, { className: 'compilation', cpuCost: 1, noWait: true })).admit();
+  const checkout = await acquire(root, 10, t, { resourceClass: 'focused-validation', cpuCost: 1, noWait: true });
+  const refusal = await checkout.next();
+  assert.equal(refusal.reason, 'HSTACK_DISK_UNAVAILABLE');
+  assert.match(refusal.cause, /rotational disk/);
+  await writer.release();
+  await (await head.admit()).release();
+  await compute.release();
+});
+
 test('full I/O pressure gates checkout, materialization and install while compute can start', linux, async t => {
   let pressure = 52.11;
   const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
@@ -6298,6 +6314,34 @@ test('full I/O pressure gates checkout, materialization and install while comput
   await compute.release();
   pressure = 49.41;
   await (await acquire(root, 10, t)).admit();
+});
+
+test('a ready exact head retains its tie break when two phases arrived in the same millisecond', linux, async t => {
+  const { root } = await fixture(t, { readCpuPressure: () => 0 });
+  const holder = await (await acquire(root, 70, t)).admit();
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const arrivedAt = Date.now() - 2 * headReservationDelayMs;
+  const offer = capacityHeadId => acquire(root, 60, t, { noWait: true, capacityWatchId, capacityHeadId, arrivedAt });
+  for (const id of ['cli', 'ui']) assert.equal((await (await offer(id)).next()).capacityHeadHeld, true);
+  await holder.release();
+  assert.equal((await watch.next()).capacityChanged, true);
+  await (await (await offer('cli')).admit()).release();
+  assert.equal((await watch.next()).capacityChanged, true);
+  await (await (await offer('ui')).admit()).release();
+});
+
+for (const size of [12, 256]) test(`host emergency scales with MemTotal on a ${size} GiB host through READY`, linux, async t => {
+  const total = size * 1024 * 1024;
+  const available = total - 1024 * 1024;
+  const room = available - (size === 12 ? Math.ceil(total * 0.15) : emergencyKiB);
+  const host = { hostAvailableMemoryKiB: available, hostTotalMemoryKiB: total };
+  const { root } = await fixture(t, { readHostMemory: () => host, readCpuPressure: () => 0,
+    readMemory: () => ({ ...host, availableMemoryKiB: available, totalMemoryKiB: total }) });
+  assert.equal((await requestAdmissionSample(root)).unreservedMemoryKiB, room);
+  assert.equal((await (await acquire(root, room + 1, t, { noWait: true })).next()).reason, 'HSTACK_MEMORY_BUSY');
+  await (await (await acquire(root, room, t, { noWait: true })).admit()).release();
 });
 
 test('a protected capacity head stays on its watch when memory gives way to disk pressure',
@@ -6922,13 +6966,13 @@ test('a typecheck can use over half of host memory up to the emergency level', l
   const gib = 1024 * 1024;
   const { root } = await fixture(t, {
     readMemory: () => ({
-      availableMemoryKiB: 24 * gib, totalMemoryKiB: 24 * gib,
+      availableMemoryKiB: 32 * gib, totalMemoryKiB: 32 * gib,
       hostAvailableMemoryKiB: 32 * gib, hostTotalMemoryKiB: 32 * gib,
     }),
   });
   const options = { className: 'compilation', resourceClass: 'compilation', component: '.',
     entry: 'node combined1-tests/typecheck-packages.mjs' };
-  const roomKiB = 32 * gib - emergencyKiB;
+  const roomKiB = 32 * gib - Math.ceil(32 * gib * 0.15);
   const oversized = await acquire(root, roomKiB + 1, t, options);
   const result = await oversized.next();
   assert.equal(result.kind, 'refused');
@@ -8099,7 +8143,7 @@ for (const [tier, queueFirst, aged, availableGiB = 40] of [
 
 test('named compiler placement uses the same hard capacity as acquire and keeps a transient wait eligible', { ...linux, timeout: 10_000 }, async t => {
   const gib = 1024 * 1024;
-  let hostTotalMemoryKiB = emergencyKiB + 17 * gib - 1;
+  let hostTotalMemoryKiB = 20 * gib - 1;
   let availableKiB = 20 * gib;
   const { root } = await fixture(t, {
     readMemory: () => ({ availableMemoryKiB: availableKiB, totalMemoryKiB: 24 * gib,
@@ -8356,7 +8400,7 @@ test('a recovered exact duration informs placement without granting protected me
 test('the emergency level bounds physical capacity independently of a legacy floor', linux, async t => {
   const { root } = await fixture(t, {
     readMemory: () => ({ availableMemoryKiB: 45, totalMemoryKiB: 50,
-      hostAvailableMemoryKiB: emergencyKiB + 30, hostTotalMemoryKiB: emergencyKiB + 30 }),
+      hostAvailableMemoryKiB: 36, hostTotalMemoryKiB: 36 }),
     readCpuPressure: () => 0,
     admitDisk: () => ({ admitted: true }),
   });

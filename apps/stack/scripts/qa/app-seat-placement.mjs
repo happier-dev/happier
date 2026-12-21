@@ -5,7 +5,7 @@ import { dirname } from 'node:path';
 import { promisify } from 'node:util';
 import { loadDevTargetExecutionConfig } from '../utils/dev_targets/config.mjs';
 import { resolveDevTargetSshConfigFile } from '../utils/dev_targets/mutagen_runtime.mjs';
-import { HOST_MEMORY_EMERGENCY_KIB } from '../utils/proc/admission_memory.mjs';
+import { hostMemoryEmergencyKiB } from '../utils/proc/admission_memory.mjs';
 import { resolveRepoStackIdentity } from '../utils/stack/repo_stack_identity.mjs';
 
 const exec = promisify(execFile);
@@ -58,7 +58,7 @@ async function probe(target, requiredKiB) {
       'set -eo pipefail',
       'test "$(uname -s)" = Linux || { echo "QA seats require Linux" >&2; exit 1; }',
       'printf "linux\\n"',
-      "awk '/^MemAvailable:/{print $2}' /proc/meminfo",
+      "awk '/^MemTotal:/{total=$2} /^MemAvailable:/{available=$2} END{print available, total}' /proc/meminfo",
       'test -f /sys/fs/cgroup/cgroup.controllers || { echo "QA seats require cgroup v2" >&2; exit 1; }',
       'systemctl --user show -p Version >/dev/null',
       'sudo -n tailscale serve status >/dev/null',
@@ -69,15 +69,16 @@ async function probe(target, requiredKiB) {
       `awk -v cpus="$(nproc)" '{print $1/cpus}' /proc/loadavg`,
     ].join('\n')]);
     const [platform, availableField, dns, host, loadField] = stdout.trim().split('\n');
-    const availableKiB = Number(availableField);
+    const [availableKiB, totalKiB] = (availableField ?? '').trim().split(/\s+/u).map(Number);
     const load = Number(loadField);
     if (platform !== 'linux' || !availableField || !Number.isSafeInteger(availableKiB) || availableKiB < 0
       || !host || !Number.isFinite(load) || load < 0 || !/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(dns ?? '')) {
       throw new Error('ineligible host or invalid memory/load/DNS observation');
     }
-    const headroomKiB = availableKiB - HOST_MEMORY_EMERGENCY_KIB;
+    const emergencyKiB = hostMemoryEmergencyKiB(totalKiB);
+    const headroomKiB = availableKiB - emergencyKiB;
     if (headroomKiB < requiredKiB) {
-      throw new Error(`insufficient QA seat headroom (${availableKiB} KiB available, ${requiredKiB} KiB seat peak, ${HOST_MEMORY_EMERGENCY_KIB} KiB emergency reserve)`);
+      throw new Error(`insufficient QA seat headroom (${availableKiB} KiB available, ${requiredKiB} KiB seat peak, ${emergencyKiB} KiB emergency reserve)`);
     }
     return { target, onController: host === controllerHost, availableKiB, load, dns: dns.replace(/\.$/, '') };
   } catch (error) {

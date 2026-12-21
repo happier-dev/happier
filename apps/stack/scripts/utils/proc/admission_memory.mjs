@@ -176,6 +176,12 @@ export function readOwnJobScopeMemoryMeasurement(read = readFileSync) {
 // Host emergency level is 10 decimal GB. Linux MemAvailable is in KiB.
 export const HOST_MEMORY_EMERGENCY_KIB = 10_000_000_000 / 1024;
 
+export function hostMemoryEmergencyKiB(hostTotalMemoryKiB) {
+  return Number.isFinite(hostTotalMemoryKiB) && hostTotalMemoryKiB > 0
+    ? Math.min(HOST_MEMORY_EMERGENCY_KIB, Math.ceil(hostTotalMemoryKiB * 0.15))
+    : HOST_MEMORY_EMERGENCY_KIB;
+}
+
 export function readLinuxHostAvailableMemoryKiB(memory = readFileSync('/proc/meminfo', 'utf8')) {
   return Number(/^MemAvailable:\s+(\d+)/m.exec(memory)?.[1]);
 }

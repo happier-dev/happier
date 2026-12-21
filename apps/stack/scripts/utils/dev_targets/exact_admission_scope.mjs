@@ -23,7 +23,7 @@ async function observeCapacity(signal, watch) {
   let advertisedHeadSupport = false;
   try {
     const { root } = await resolveNativeHostAdmissionContext(process.env, signal);
-    for await (const sample of watchAdmissionSamples(root, { signal, capacity: true,
+    for await (const sample of watchAdmissionSamples(root, { signal, capacity: true, placement: true,
       onCapacityHeadDrop: drop => { watch.dropCapacityHead = drop; },
     })) {
       const { capacityWatchId, capacityWatchSequence, capacityReason, retiredOfferSlotId, capacityOfferIds } = sample;
@@ -41,8 +41,11 @@ async function observeCapacity(signal, watch) {
         }
         advertisedHeadSupport = supportsHead;
         watch.id = capacityWatchId;
-        sendCapacity({ kind: 'baseline', capacityWatchId, capacityWatchSequence, ...(supportsHead ? { offerVersion: 2 } : {}) });
+        sendCapacity({ kind: 'baseline', capacityWatchId, capacityWatchSequence, placement: sample.placement,
+          ...(supportsHead ? { offerVersion: 2 } : {}) });
         watch.started.resolve(true);
+      } else if (sample.placement && watch.id && capacityWatchId === watch.id) {
+        send({ kind: 'placement', capacityWatchId, placement: sample.placement });
       } else if (!watch.id) {
         send({ kind: 'unknown', code: 'worker-admission-capacity-watch-unsupported', terminal: true });
         return;

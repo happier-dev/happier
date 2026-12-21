@@ -8,7 +8,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { resolveReleasedSpawn } from '../proc/released_spawn.mjs';
-import { isAdmissionOverdue } from './command_resources.mjs';
+import { HEAVYWEIGHT_COMMAND_RESOURCES, isAdmissionOverdue } from './command_resources.mjs';
 
 const entry = fileURLToPath(import.meta.url);
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -18,7 +18,7 @@ const send = (socket, event, written) => socket.write(JSON.stringify(event) + '\
 // Leave ordinary groups on v3. Existing exact callers drain on v4/v5 while
 // new offers use the resident that observes placement changes while parked.
 export const controllerAddress = (repo, { exact = false } = {}) =>
-  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v6' : 'v3'}-${digest(realpathSync(repo))}.sock`;
+  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v7' : 'v3'}-${digest(realpathSync(repo))}.sock`;
 
 function readMessages(socket, consume) {
   let pending = '';
@@ -411,29 +411,45 @@ function createExactPendingQueue(onIdle) {
     return next;
   }
 
-  function preferLowerIoPressure(worker, call, attempt) {
+  function preferAvailableWorker(worker, call, attempt) {
     let preferred = worker;
     const first = worker.session.ioSample;
     const samples = [{ name: worker.endpoint.name, ...first, position: 'front' }];
     attempt.ioDecision = { reason: call.capacityHead ? 'protected-head' : 'no-comparison', samples };
-    if (call.capacityHead) {
-      const { worker: holder, session } = call.capacityHead;
-      if (holder !== worker) samples.push({ name: holder.endpoint.name, ...session.ioSample, position: 'protected' });
+    if (call.capacityHead?.worker === worker) {
       return worker;
     }
+    // Rank offers only. The broker owns identity-specific pricing and the grant.
+    const memoryKiB = HEAVYWEIGHT_COMMAND_RESOURCES[call.admission.className]?.memoryKiB;
+    const fits = placement => placement.unreservedMemoryKiB >= memoryKiB;
     let pressure = first?.pressure;
     for (const candidate of call.workers.keys()) {
       if (candidate === worker || !selectable(candidate)) continue;
       const peer = { name: candidate.endpoint.name, ...candidate.session.ioSample, position: 'unchecked' };
       samples.push(peer);
       const observed = peer.pressure;
-      if (pressure === undefined || observed === undefined || observed >= pressure) continue;
+      const current = preferred.session.placement;
+      const other = candidate.session.placement;
+      let reason;
+      if (current && other) {
+        if (fits(current) !== fits(other)) {
+          if (!fits(other)) continue;
+          reason = 'more-memory';
+        } else if (current.writerBusy !== other.writerBusy) {
+          if (other.writerBusy) continue;
+          reason = 'free-writer';
+        } else if (current.unreservedMemoryKiB !== other.unreservedMemoryKiB) {
+          if (other.unreservedMemoryKiB < current.unreservedMemoryKiB) continue;
+          reason = 'more-memory';
+        }
+      }
+      if (!reason && (pressure === undefined || observed === undefined || observed >= pressure)) continue;
       // Both workers must be able to select this request without passing
       // work already ahead of it. The broker still decides admission.
       const next = nextCall(candidate) === call;
       peer.position = next ? 'front' : 'not-next';
       if (!next) continue;
-      attempt.ioDecision.reason = 'lower-pressure';
+      attempt.ioDecision.reason = reason ?? 'lower-pressure';
       preferred = candidate;
       pressure = observed;
     }
@@ -451,7 +467,7 @@ function createExactPendingQueue(onIdle) {
       // use this worker while a compatible peer is deciding an older offer.
       if (!next) return;
       const attempt = { id: randomUUID(), accepted: Promise.withResolvers(), stop: new AbortController() };
-      const selected = preferLowerIoPressure(worker, next, attempt);
+      const selected = preferAvailableWorker(worker, next, attempt);
       if (selected !== worker) attempt.ioPreferredOver = worker.endpoint.name;
       selected.selecting = attempt;
       next.attempt = attempt;
