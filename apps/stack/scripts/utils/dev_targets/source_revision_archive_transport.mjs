@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { finished } from 'node:stream';
 import { promisify } from 'node:util';
+import { createHappierTempDir, removeHappierTempDirAsync } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
 import { assertControllerDiskFloor, COMMIT_GATE_DISK_LOW } from '../../../../../scripts/workspaces/commitGateDiskFloor.mjs';
 
 const runGit = promisify(execFile);
@@ -52,9 +53,11 @@ export async function createSourceRevisionArchive({ repoDir, revision }) {
   if (!/^[a-f0-9]{40,64}$/.test(revision ?? '')) throw new Error('invalid revision archive request');
   const scratch = tmpdir();
   assertControllerDiskFloor(scratch);
-  const directory = await mkdtemp(join(scratch, 'hstack-source-revision-archive-'));
+  const purpose = 'hstack-source-revision-archive';
+  const directory = process.platform === 'win32' ? await mkdtemp(join(scratch, `${purpose}-`))
+    : createHappierTempDir({ purpose, root: scratch, lifetime: 'process' });
   const close = async () => {
-    await rm(directory, { recursive: true, force: true }).catch(error =>
+    await removeHappierTempDirAsync(directory).catch(error =>
       console.error(`[source-tree] revision archive cleanup failed (${error.code ?? error.name})`));
   };
   try {

@@ -2412,6 +2412,9 @@ The controller's optional revision publisher checks its temporary filesystem
 before describing a revision. It removes the descriptor after its last consumer
 settles. On POSIX, the next descriptor allocation also reclaims inputs whose
 publisher process has exited. Placed upload cleanup remains on the worker.
+The controller revision archive transport also uses process-owned scratch on
+POSIX. It keeps the archive through upload settlement and reclaims an interrupted
+producer’s archive on the next archive allocation.
 A finalized Stack stop invokes the same owner after releasing source selections.
 Reload settlement does so after releasing its rollback incumbent, including
 reloads that adopt an already published product. Local dev daemon launch settlement
