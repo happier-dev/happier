@@ -63,6 +63,8 @@ export function WorkflowRepositoryTarget(props: Readonly<{
     testID: string;
     /** Closes a sheet this stands in, so the person lands on the page that adds a Machine. */
     onLeave?: () => void;
+    /** A page section states its checkout as a chip row, as page context reads; a sheet's form keeps the labelled field row. */
+    presentation?: 'field' | 'chips';
 }>) {
     const addMachine = useAddMachineAction(useRouter());
     const serverId = props.lifetime?.scope.serverId;
@@ -83,6 +85,14 @@ export function WorkflowRepositoryTarget(props: Readonly<{
             title={t('workflows.destination.repository.needsMachine')}
             action={{ label: addMachine.label, testID: `${props.testID}:needs-machine:action`,
                 onPress: () => { props.onLeave?.(); addMachine.onPress(); } }} />
+    </SectionContentRow>;
+    if (props.presentation === 'chips') return <SectionContentRow showDivider={false} testID={props.testID}>
+        <View style={styles.checkout}>
+            <WorkflowProjectTargetControl testIDPrefix={props.testID} presentation="chip" target={props.target}
+                machineName={machineName} machineHomeDir={machineHomeDir}
+                machineEditable={props.lifetime !== null} onChange={props.onChange} accountLifetime={props.lifetime} />
+            {subtitle ? <Text variant="meta" numberOfLines={1} style={styles.checkoutFacts}>{subtitle}</Text> : null}
+        </View>
     </SectionContentRow>;
     return <View testID={props.testID}>
         <WorkflowProjectTargetControl testIDPrefix={props.testID} presentation="field"
@@ -117,8 +127,8 @@ export function WorkflowRepositorySection(props: Readonly<{
     return <ItemGroup testID="workflows-home:repository" title={t('workflows.destination.repository.title')}
         action={project && !problem ? <RoundButton size="small" display="inverted" title={t('common.refresh')}
             onPress={catalog.retry} disabled={catalog.loading} /> : undefined}>
-        {/* The checkout is the section's own field row; what it holds (a state, the files) follows on the sheet. */}
-        <WorkflowRepositoryTarget testID="workflow-repository:choose" target={target} lifetime={props.lifetime}
+        {/* The checkout leads the section as its chip row; what it holds (a state, the files) follows on the sheet. */}
+        <WorkflowRepositoryTarget testID="workflow-repository:choose" presentation="chips" target={target} lifetime={props.lifetime}
             onChange={target => setSelection({ lifetime: props.lifetime, target })} />
         {problem || project || catalog.truncated ? <SectionContentRow>
             {problem ? <SurfaceStateCard size="line" kind="error" title={problem.title} reason={problem.message}
@@ -138,4 +148,6 @@ export function WorkflowRepositorySection(props: Readonly<{
 
 const styles = StyleSheet.create((theme) => ({
     truncated: { color: theme.colors.text.secondary },
+    checkout: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
+    checkoutFacts: { color: theme.colors.text.secondary, flexShrink: 1 },
 }));
