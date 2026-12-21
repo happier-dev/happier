@@ -16162,7 +16162,7 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
 
         // Now fail permissionReply AND have permissionList reject too: steering must stay false until authoritative list shows empty.
         client.permissionReply.mockRejectedValueOnce(new Error('network down'));
-        client.permissionList.mockRejectedValueOnce(new Error('still down'));
+        client.permissionList.mockRejectedValue(new Error('still down'));
         await client.__emit({
           directory: '/tmp',
           payload: {
@@ -16176,30 +16176,39 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
 
         // Once the connection recovers and OpenCode emits server.connected with an empty permission list,
         // steering availability recovers automatically.
-        client.permissionList.mockResolvedValueOnce([]);
+        client.permissionList.mockResolvedValue([]);
         await client.__emit({
           directory: '/tmp',
           payload: { type: 'server.connected', properties: {} },
         });
         await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
 
-        // Persistent permissionReply failure while permissionList still returns the request must NOT spin infinitely.
+        // Persistent permissionReply failure while permissionList still returns the request must NOT tight-loop:
+        // after the initial refresh retry fails, subsequent retries must wait on bounded backoff (250ms).
         const repliesBeforePersistentFail = client.permissionReply.mock.calls.length;
-        client.permissionReply.mockRejectedValue(new Error('persistent 500'));
-        client.permissionList.mockResolvedValue([
-          { id: 'perm_persistent', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], always: [], metadata: {} },
-        ]);
-        await client.__emit({
-          directory: '/tmp',
-          payload: {
-            type: 'permission.asked',
-            properties: { id: 'perm_persistent', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], always: [], metadata: {} },
-          },
-        });
-        await expect.poll(() => client.permissionReply.mock.calls.length).toBe(repliesBeforePersistentFail + 2);
-        await new Promise((resolve) => setTimeout(resolve, 40));
-        expect(client.permissionReply.mock.calls.length).toBe(repliesBeforePersistentFail + 2);
-        expect(runtime.canSteerPrompt()).toBe(false);
+        const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+        try {
+          client.permissionReply.mockRejectedValue(new Error('persistent 500'));
+          client.permissionList
+            .mockResolvedValueOnce([
+              { id: 'perm_persistent', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], always: [], metadata: {} },
+            ])
+            .mockImplementationOnce(() => new Promise(() => {}));
+          await client.__emit({
+            directory: '/tmp',
+            payload: {
+              type: 'permission.asked',
+              properties: { id: 'perm_persistent', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], always: [], metadata: {} },
+            },
+          });
+          await expect.poll(() => client.permissionReply.mock.calls.length).toBe(repliesBeforePersistentFail + 2);
+          await expect.poll(() => setTimeoutSpy.mock.calls.some(([, ms]) => ms === 250)).toBe(true);
+          await flushTranscriptCommitMicrotasks();
+          expect(client.permissionReply.mock.calls.length).toBe(repliesBeforePersistentFail + 2);
+          expect(runtime.canSteerPrompt()).toBe(false);
+        } finally {
+          setTimeoutSpy.mockRestore();
+        }
       } finally {
         await runtime.cancel().catch(() => {});
         await promptPromise?.catch(() => undefined);
@@ -16472,6 +16481,208 @@ describe('createOpenCodeServerRuntime V2 in-flight steer pump, availability gati
         await expect.poll(() => client.permissionReply.mock.calls.length).toBe(4);
         expect(client.permissionReply).toHaveBeenNthCalledWith(4, { requestId: 'perm_auto_tighten', reply: 'reject' });
         await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
+
+        // Parent permission and question blockers also schedule bounded exponential backoff recovery
+        // when inventory refresh fails transiently or a refreshed reply fails again.
+        currentPermissionMode = 'yolo';
+        const backoffSetTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+        try {
+          let releasePermBackoffAttempt2!: (rows: Array<Record<string, unknown>>) => void;
+          let releasePermBackoffAttempt3!: (rows: Array<Record<string, unknown>>) => void;
+          client.permissionReply
+            .mockRejectedValueOnce(new Error('lost HTTP response'))
+            .mockRejectedValueOnce(new Error('second lost HTTP response'));
+          client.permissionList
+            .mockRejectedValueOnce(new Error('transient permission list failure'))
+            .mockImplementationOnce(() => new Promise((resolve) => {
+              releasePermBackoffAttempt2 = resolve;
+            }))
+            .mockImplementationOnce(() => new Promise((resolve) => {
+              releasePermBackoffAttempt3 = resolve;
+            }));
+          const permListCallsBeforeParentBlocker = client.permissionList.mock.calls.length;
+          await client.__emit({
+            directory: '/tmp',
+            payload: {
+              type: 'permission.asked',
+              properties: { id: 'perm_parent_backoff', sessionID: 'ses_1', permission: 'bash', patterns: ['pwd'], always: [], metadata: {} },
+            },
+          });
+          // Attempt 1 fails permissionList -> schedules 250ms backoff -> triggers Attempt 2.
+          await expect.poll(() => client.permissionList.mock.calls.length, { timeout: 3000 }).toBe(permListCallsBeforeParentBlocker + 2);
+          expect(backoffSetTimeoutSpy.mock.calls.some(([, ms]) => ms === 250)).toBe(true);
+          expect(runtime.canSteerPrompt()).toBe(false);
+          // Attempt 2 returns the permission still active; retry reply fails again -> schedules 500ms backoff -> Attempt 3.
+          releasePermBackoffAttempt2([
+            { id: 'perm_parent_backoff', sessionID: 'ses_1', permission: 'bash', patterns: ['pwd'], always: [], metadata: {} },
+          ]);
+          await expect.poll(() => client.permissionList.mock.calls.length, { timeout: 3000 }).toBe(permListCallsBeforeParentBlocker + 3);
+          expect(backoffSetTimeoutSpy.mock.calls.some(([, ms]) => ms === 500)).toBe(true);
+          expect(runtime.canSteerPrompt()).toBe(false);
+          releasePermBackoffAttempt3([]);
+          await expect.poll(() => runtime.canSteerPrompt(), { timeout: 3000 }).toBe(true);
+
+          // Backoff attempt count resets once parent permission blocker clears; verify both
+          // transient questionList rejection (250ms) and refreshed questionReply re-failure (500ms).
+          backoffSetTimeoutSpy.mockClear();
+          let releaseQuestionBackoffAttempt2!: (rows: Array<Record<string, unknown>>) => void;
+          let releaseQuestionBackoffAttempt3!: (rows: Array<Record<string, unknown>>) => void;
+          client.questionReply
+            .mockRejectedValueOnce(new Error('lost question HTTP response'))
+            .mockRejectedValueOnce(new Error('second lost question HTTP response'));
+          client.questionList
+            .mockRejectedValueOnce(new Error('transient question list failure'))
+            .mockImplementationOnce(() => new Promise((resolve) => {
+              releaseQuestionBackoffAttempt2 = resolve;
+            }))
+            .mockImplementationOnce(() => new Promise((resolve) => {
+              releaseQuestionBackoffAttempt3 = resolve;
+            }));
+          const questionListCallsBeforeParentBlocker = client.questionList.mock.calls.length;
+          await client.__emit({
+            directory: '/tmp',
+            payload: {
+              type: 'question.asked',
+              properties: {
+                id: 'q_parent_backoff',
+                sessionID: 'ses_1',
+                questions: [{ question: 'Continue?', header: 'Confirm', options: [{ label: 'Yes', description: 'Continue' }] }],
+              },
+            },
+          });
+          await expect.poll(() => Object.keys(agentState.requests ?? {})).toContain('q_parent_backoff');
+          await respondToPermission({
+            id: 'q_parent_backoff',
+            approved: true,
+            decision: 'approved',
+            structuredAnswersV1: { 'Continue?': ['Yes'] },
+          });
+          await expect.poll(() => client.questionList.mock.calls.length, { timeout: 3000 }).toBe(questionListCallsBeforeParentBlocker + 2);
+          expect(backoffSetTimeoutSpy.mock.calls.some(([, ms]) => ms === 250)).toBe(true);
+          expect(runtime.canSteerPrompt()).toBe(false);
+          releaseQuestionBackoffAttempt2([
+            {
+              id: 'q_parent_backoff',
+              sessionID: 'ses_1',
+              questions: [{ question: 'Continue?', header: 'Confirm', options: [{ label: 'Yes', description: 'Continue' }] }],
+            },
+          ]);
+          await expect.poll(() => client.questionList.mock.calls.length, { timeout: 3000 }).toBe(questionListCallsBeforeParentBlocker + 3);
+          expect(backoffSetTimeoutSpy.mock.calls.some(([, ms]) => ms === 500)).toBe(true);
+          expect(runtime.canSteerPrompt()).toBe(false);
+          releaseQuestionBackoffAttempt3([]);
+          await expect.poll(() => runtime.canSteerPrompt(), { timeout: 3000 }).toBe(true);
+        } finally {
+          backoffSetTimeoutSpy.mockRestore();
+        }
+      } finally {
+        await runtime.cancel().catch(() => {});
+        await promptPromise?.catch(() => undefined);
+        await runtime.reset().catch(() => {});
+      }
+    } finally {
+      restoreEnv();
+    }
+  });
+
+  it('does not strand parent blockers across external turn-token flips and resets parent backoff on sendPromptWithMeta', async () => {
+    const restoreEnv = withEnvForTest({
+      HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+    });
+    const client = createFakeClient();
+    const session = createFakeSession();
+    const runtime = createOpenCodeServerRuntime({
+      directory: '/tmp',
+      session,
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+      getPermissionMode: () => 'yolo',
+      onThinkingChange: vi.fn(),
+    }, {
+      createClient: async () => client as unknown as OpenCodeServerRuntimeClient,
+    });
+
+    let promptPromise: Promise<void> | null = null;
+    try {
+      try {
+        await runtime.startOrLoad({ resumeId: 'ses_1', importHistory: false });
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'busy' } } },
+        });
+        await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
+
+        // External turn (!turnInFlight): permissionReply fails and permissionList is in-flight when
+        // session.idle flips currentTurnInstanceToken to null. Resolving permissionList empty must
+        // still clear the parent blocker rather than stranding it across future external turns.
+        let releaseExternalPermList!: (rows: Array<Record<string, unknown>>) => void;
+        client.permissionReply.mockRejectedValueOnce(new Error('lost HTTP response'));
+        client.permissionList.mockImplementationOnce(() => new Promise((resolve) => {
+          releaseExternalPermList = resolve;
+        }));
+        await client.__emit({
+          directory: '/tmp',
+          payload: {
+            type: 'permission.asked',
+            properties: { id: 'perm_ext_flip', sessionID: 'ses_1', permission: 'bash', patterns: ['pwd'], always: [], metadata: {} },
+          },
+        });
+        await expect.poll(() => client.permissionList.mock.calls.length).toBe(1);
+        expect(runtime.canSteerPrompt()).toBe(false);
+
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+        });
+        releaseExternalPermList([]);
+        await flushTranscriptCommitMicrotasks();
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'busy' } } },
+        });
+        await expect.poll(() => runtime.canSteerPrompt()).toBe(true);
+
+        // Next, arm an external parent blocker backoff (250ms -> attempt 1) and verify starting a new
+        // Happier turn via sendPromptWithMeta clears the stale timer and resets backoff to 250ms.
+        const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+        try {
+          client.permissionReply.mockRejectedValueOnce(new Error('ext fail'));
+          client.permissionList.mockRejectedValue(new Error('ext list fail'));
+          await client.__emit({
+            directory: '/tmp',
+            payload: {
+              type: 'permission.asked',
+              properties: { id: 'perm_ext_backoff', sessionID: 'ses_1', permission: 'bash', patterns: ['ls'], always: [], metadata: {} },
+            },
+          });
+          await expect.poll(() => setTimeoutSpy.mock.calls.some(([, ms]) => ms === 250)).toBe(true);
+
+          runtime.beginTurn();
+          promptPromise = (runtime as unknown as {
+            sendPromptWithMeta: (params: { text: string; localId: string }) => Promise<void>;
+          }).sendPromptWithMeta({ text: 'new turn', localId: 'local-reset-backoff-u1' });
+          void promptPromise.catch(() => undefined);
+          await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+
+          setTimeoutSpy.mockClear();
+          client.permissionReply.mockRejectedValueOnce(new Error('new turn fail'));
+          await client.__emit({
+            directory: '/tmp',
+            payload: {
+              type: 'permission.asked',
+              properties: { id: 'perm_new_turn', sessionID: 'ses_1', permission: 'bash', patterns: ['pwd'], always: [], metadata: {} },
+            },
+          });
+          await expect.poll(
+            () => setTimeoutSpy.mock.calls.some(([, ms]) => ms === 250 || ms === 500 || ms === 1000),
+            { timeout: 3000 },
+          ).toBe(true);
+          const firstBackoffAfterNewTurn = setTimeoutSpy.mock.calls.find(([, ms]) => ms === 250 || ms === 500 || ms === 1000);
+          expect(firstBackoffAfterNewTurn?.[1]).toBe(250);
+        } finally {
+          setTimeoutSpy.mockRestore();
+        }
       } finally {
         await runtime.cancel().catch(() => {});
         await promptPromise?.catch(() => undefined);
