@@ -93,7 +93,7 @@ async function compileFrame(content: RenderContent, requested: DesignRenderTarge
     const { viewport } = renderScene;
     if (operation.kind === 'screenshot') {
         const { compileDesignRasterExpression } = await import('../render/mountedDesignRender.js');
-        return { operation, viewport, rasterExpression: compileDesignRasterExpression(renderScene) };
+        return { operation: { kind: 'screenshot' }, viewport, rasterExpression: compileDesignRasterExpression(renderScene) };
     }
     const { compileDesignRenderDocument, compileDesignPrintDocument } = await import('../render/compileDesignRenderDocument.js');
     if (operation.kind === 'pdf' && pages?.length) {
@@ -132,6 +132,7 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
     const destination = 'destination' in parsed.data ? parsed.data.destination : undefined;
     const scale = 'scale' in parsed.data ? parsed.data.scale : undefined;
     const filledValues = 'filledValues' in parsed.data ? parsed.data.filledValues : undefined;
+    const reportUnavailable = 'reportUnavailable' in parsed.data && parsed.data.reportUnavailable === true;
     effects.signal.throwIfAborted();
     let content: RenderContent;
     if (parsed.data.source === 'artifact') {
@@ -149,12 +150,20 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
                 throw new PluginError({ code: mounted.errorCode, message: mounted.error ?? 'The mounted Design renderer did not complete the request.',
                     ...(mounted.details === undefined ? {} : { details: mounted.details }) });
             }
-            if (mounted.status === 'refused' || clientId) failure(mounted.reason, 'The selected Design renderer is unavailable.');
+            if (mounted.status === 'refused') failure(mounted.reason, 'The selected Design renderer refused the request.');
+            if (clientId) {
+                if (reportUnavailable && mounted.reason !== 'stale_renderer') return { unavailable: mounted.reason };
+                failure(mounted.reason, 'The selected Design renderer is unavailable.');
+            }
         }
 
         const snapshot = await effects.open(target);
         if (!snapshot) failure('design_content_unavailable', 'The exact Design snapshot is unavailable to this requester.');
         content = exactArtifactContent(snapshot, target);
+        if (operation.kind === 'screenshot' && operation.draftScene) {
+            resolveRenderFrame(content, target);
+            content = { ...content, work: operation.draftScene };
+        }
     } else {
         const { target } = parsed.data;
         content = await effects.openRepo(target.ref, target.repoSaveBasis);
@@ -174,8 +183,11 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
     const frame = await compileFrame(content, sceneTarget, operation, 'pages' in parsed.data ? parsed.data.pages : undefined);
     const rendered = await effects.render([frame]);
     if (!rendered.ok) {
-        if (operation.kind === 'pdf' && (rendered.errorCode === 'design_renderer_unavailable' || rendered.errorCode === 'adapter_unavailable')) {
-            failure('design_pdf_requires_chromium', 'Choose a connected Machine with managed Chromium to export PDF.', rendered.cleanupFailed);
+        if (rendered.errorCode === 'design_renderer_unavailable' || rendered.errorCode === 'adapter_unavailable') {
+            if (reportUnavailable) return { unavailable: rendered.errorCode, ...(rendered.cleanupFailed ? { cleanupFailed: true } : {}) };
+            if (operation.kind === 'pdf') {
+                failure('design_pdf_requires_chromium', 'Choose a connected Machine with managed Chromium to export PDF.', rendered.cleanupFailed);
+            }
         }
         failure(rendered.errorCode, rendered.message ?? 'Managed Chromium could not render the Design frame.', rendered.cleanupFailed);
     }

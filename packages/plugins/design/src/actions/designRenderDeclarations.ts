@@ -8,6 +8,7 @@ import { RenderStyleObservationV1Schema, type RenderTargetV1 } from '@happier-de
 import { DesignParameterBatchInputSchema } from '../artifacts/designParameters.js';
 import { DESIGN_RASTER_SCALES } from '../artifacts/designExport.js';
 import { designId } from '../artifacts/designMarkup.js';
+import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { designActionJsonSchema, designArtifactRef } from './designActions.js';
 import { DesignRepoRefSchema, DesignRepoSaveBasisSchema } from './designRepoContracts.js';
@@ -26,18 +27,21 @@ const lintInput = z.union([artifactInput.extend(lintFields), repoInput.extend(li
 const pdfPage = z.strictObject(scene);
 const captureFields = {
     format: z.enum(['png', 'pdf']).optional(), destination: z.literal('artifact').optional(),
-    pages: z.array(pdfPage).optional(), filledValues,
+    pages: z.array(pdfPage).optional(), filledValues, reportUnavailable: z.literal(true).optional(),
 };
-const captureInput = z.union([artifactInput.extend(captureFields), repoInput.extend(captureFields)])
+const captureInput = z.union([artifactInput.extend({ ...captureFields, draftScene: DesignWorkV1Schema.optional() }), repoInput.extend(captureFields)])
     .refine(input => input.pages === undefined || input.format === 'pdf')
-    .refine(input => input.filledValues === undefined || input.format !== 'pdf');
+    .refine(input => input.filledValues === undefined || input.format !== 'pdf')
+    .refine(input => input.reportUnavailable === undefined || (input.format !== 'pdf' && input.destination === 'artifact'))
+    .refine(input => !('draftScene' in input) || input.draftScene === undefined
+        || (input.format !== 'pdf' && input.filledValues === undefined));
 export type DesignPdfPage = z.output<typeof pdfPage>;
 export type RepoRenderTarget = z.output<typeof repoInput>;
 const stylesInput = artifactInput.extend({
     nodeIds: z.array(designId), properties: RenderStyleObservationV1Schema.shape.properties });
 
-function artifactTarget({ clientId, ref: { serverId, artifactId }, ...scene }: z.output<typeof artifactInput>) {
-    const target: RenderTargetV1 = { ...scene, ref: { serverId, artifactId } };
+function artifactTarget({ clientId, ref: { serverId, artifactId }, revision, frameId, frameRevision, viewportId, modeId }: z.output<typeof artifactInput>) {
+    const target: RenderTargetV1 = { ref: { serverId, artifactId }, revision, frameId, frameRevision, viewportId, modeId };
     return { source: 'artifact' as const, clientId, target };
 }
 
@@ -46,8 +50,11 @@ function workTarget(input: z.output<typeof renderTargetInput>) {
 }
 
 export const renderInput = {
-    [DESIGN_ACTION_IDS.screenshot]: captureInput.transform(({ format, destination, pages, filledValues, ...target }) =>
-        ({ ...workTarget(target), destination, pages, filledValues, operation: format === 'pdf' ? { kind: 'pdf' } as const : { kind: 'screenshot' } as const })),
+    [DESIGN_ACTION_IDS.screenshot]: captureInput.transform(({ format, destination, pages, filledValues, reportUnavailable, ...target }) => {
+        const draftScene = 'draftScene' in target ? target.draftScene : undefined;
+        return { ...workTarget(target), destination, pages, filledValues, reportUnavailable, operation: format === 'pdf'
+            ? { kind: 'pdf' } as const : { kind: 'screenshot', ...(draftScene ? { draftScene } : {}) } as const };
+    }),
     [DESIGN_ACTION_IDS.stylesRead]: stylesInput.transform(({ nodeIds, properties, ...target }) =>
         ({ ...artifactTarget(target), operation: { kind: 'styles', nodeIds, properties } as const })),
     [DESIGN_ACTION_IDS.lint]: lintInput.transform(({ scale, filledValues, ...target }) =>
@@ -72,6 +79,7 @@ export const designRenderActions = {
     [DESIGN_ACTION_IDS.screenshot]: {
         ...declaration('Capture a Design frame', ['screenshot'], captureInput),
         returnsContent: 'screen_capture',
+        resultSchema: { type: 'object', additionalProperties: true },
         readOnly: pdfRead, dangerLevel: 'writesRemote',
         confirmationWhen: { presentUserUi: false, default: { op: 'not', predicate: pdfRead }, cli: { op: 'not', predicate: pdfRead } },
         confirmation: { title: 'Save a Design screenshot?' },

@@ -10,7 +10,7 @@ import {
     type RenderTargetV1,
 } from '@happier-dev/plugin-sdk/ui/client';
 
-import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
 import { inspectDesignParameterBindings } from '../artifacts/designParameters.js';
@@ -142,8 +142,12 @@ async function observeMountedDesign(
 ): Promise<MountedRenderResponseV1> {
     const view = document.defaultView;
     const engine = view && renderEngine(view.navigator.userAgent);
-    if (!view || !engine || !view.CSS || (!media && work.assets.length > 0)) return unavailable;
-    const scene = resolveDesignRenderScene(work, request.target, projection);
+    const draft = request.operation.kind === 'screenshot' && request.operation.draftScene !== undefined
+        ? DesignWorkV1Schema.safeParse(request.operation.draftScene) : undefined;
+    if (draft && !draft.success) return { v: 1, status: 'refused', reason: 'invalid_request' };
+    const sceneWork = draft?.data ?? work;
+    if (!view || !engine || !view.CSS || (!media && sceneWork.assets.length > 0)) return unavailable;
+    const scene = resolveDesignRenderScene(sceneWork, request.target, projection);
     if (!scene.ok) return stale;
     const { frame, viewport, tokens } = scene;
     if (request.operation.kind === 'screenshot') {

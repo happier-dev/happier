@@ -4075,6 +4075,15 @@ policy still uses a positive count to limit new engines and `null` to clear the
 limit. The current CLI applies that decision to Browser opens and finite
 Design rendering.
 
+In unreleased 0.3, a mounted screenshot request can carry an optional transient
+`draftScene`. Design validates it with its existing Work schema. The request keeps
+the saved frame address and requester used for renderer selection. The mounted
+renderer uses that address to open the existing media and renders the draft
+without updating the Work. The daemon uses the same scene selection when it
+renders the draft. Earlier strict development readers require matching builds to
+parse the field. Omission retains saved-frame rendering. Screenshot results and
+stored Work keep their formats.
+
 ## Shared-Session managed Browser (unreleased 0.3)
 
 Session Browser reads and commands use the existing Session RPC selector. Home
