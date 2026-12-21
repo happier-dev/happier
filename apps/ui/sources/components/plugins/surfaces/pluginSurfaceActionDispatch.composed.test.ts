@@ -14827,6 +14827,69 @@ it('preserves GitHub Settings caller and admitted source for Account Triage crea
 });
 
 describe('mounted Design browser Account placement', () => {
+    it('settles an explicitly confirmed mounted Design proposal through the exact Home decision owner', async () => {
+        const { plugin } = await import('../../../../../../packages/plugins/design/src/manifest');
+        const { designProposalActions } = await import('../../../../../../packages/plugins/design/src/actions/designProposalActions');
+        const { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } = await import('../../../../../../packages/plugins/design/src/actions/designActionIds');
+        const { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1 } = await import('@happier-dev/protocol/artifacts/artifactCollaborationActionsV1');
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        await homes.reset();
+        const accountId = 'test-account';
+        const serverId = await homes.addHome({ name: 'Design proposal Home', serverUrl: 'https://design-proposal.test',
+            accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+        const lifetime = clientAccountLifetime(serverId);
+        const localId = DESIGN_ACTION_IDS.proposalsDecide;
+        const declaration = PluginActionContributionV2Schema.parse(plugin.manifest.contributes.actions.find(action => action.id === localId));
+        if (declaration.execution.target !== 'account' || declaration.personOnly !== true) throw new Error('Expected the person-only Account decision');
+        const target = declaration.execution.account;
+        const entry = `react-native/${target.artifactId}/entry.cjs.bundle`;
+        const activation = createClientActionActivation({ pluginId: DESIGN_PLUGIN_ID, pluginVersion: plugin.manifest.version,
+            localId, personOnly: declaration.personOnly, accountPlacement: true, accountLifetime: lifetime,
+            accountActionDeclaration: declaration, readOnly: declaration.readOnly, inputSchema: declaration.inputSchema,
+            dangerLevel: declaration.dangerLevel, accountHandler: designProposalActions[localId].run,
+            artifactGraph: PluginUiArtifactsManifestEntryV2Schema.parse({ ...CLIENT_ACTION_ARTIFACT_GRAPH,
+                artifactId: target.artifactId, executable: { exports: [target.exportName] }, entry,
+                files: CLIENT_ACTION_ARTIFACT_GRAPH.files.map(file => ({ ...file, relativePath: entry })),
+            }),
+        });
+        const proposalRef = { kind: 'discussion' as const, discussion: { serverId: lifetime.scope.serverId,
+            discussionId: 'original-discussion' }, messageId: 'selected-proposal' };
+        const result = { proposalRef, docEditProposalDispositionV1: { state: 'declined', decidedBy: { accountId, atMs: 20 } } };
+        const declinePath = CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.decline;
+        // The Home HTTP fixture records the effect. All mounted admission and canvas decision logic run unchanged.
+        homes.answer(serverId, `POST ${declinePath}`, { select: input => {
+            expect(input).toEqual({ proposalRef });
+            return { body: result };
+        } });
+        const requestSurface = { ...COMPOSED_SURFACE, pluginId: DESIGN_PLUGIN_ID, contributionId: 'design-studio' };
+        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
+            callerBinding: { pluginId: DESIGN_PLUGIN_ID, contributionLocalId: requestSurface.contributionId,
+                occurrenceId: activation.action.occurrenceId, pluginVersion: plugin.manifest.version },
+            actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction: resolveExactClientAction(activation.action),
+            hostAction: { execute: vi.fn(), context: { serverId, runtimeAccountId: accountId, authority: 'present_user' } },
+        });
+        try {
+            expect((await activation.composition.reconcile([activation.activation])).map(attempt => attempt.result))
+                .toEqual([{ ok: true }]);
+            const carrier = await physicalHostApiCarrier('hosted-web', host, lifetime.isCurrent, 'plain', requestSurface, true);
+            try {
+                const action = { pluginId: DESIGN_PLUGIN_ID, localId };
+                const input = { proposalRef, decision: 'decline' };
+                nestedActionConfirmation.onShow = (_confirm, cancel) => cancel();
+                expect(await settleComposed(carrier.api.executeAction(action, input))).toMatchObject({ settled: 'rejected' });
+                expect(homes.requestsFor(declinePath)).toHaveLength(0);
+                nestedActionConfirmation.onShow = confirm => confirm();
+                const outcome = await settleComposed(carrier.api.executeAction(action, input));
+                expect(outcome).toEqual({ settled: 'fulfilled', result });
+                expect(homes.requestsFor(declinePath)).toHaveLength(1);
+            } finally { await carrier.dispose(); }
+        } finally {
+            nestedActionConfirmation.onShow = null;
+            host.dispose?.(); await activation.composition.unload(); lifetime.retire(); await homes.reset();
+        }
+    });
+
     it.each(['no Machine', 'connected own Machine'] as const)(
         'creates a Work through the real Artifact owner with %s', async inventory => {
         const { plugin } = await import('../../../../../../packages/plugins/design/src/manifest');

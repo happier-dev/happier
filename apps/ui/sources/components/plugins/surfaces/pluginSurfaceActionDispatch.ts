@@ -1984,6 +1984,12 @@ async function executeClientContributedAction(
                 }
                 const hostContext = { ...input.hostAction?.context, surface: invocationSurface, authority: invocationAuthority };
                 const ownUiPress = invocationSurface === 'ui' && isPresentUserHostInvocation(hostContext);
+                // The mounted gate already accepted this exact decision. Preserve that person's
+                // authority only for the Canvas decision service, keeping ordinary nested calls as plugin calls.
+                const canvasDecisionContext = ownUiPress ? hostContext
+                    : activeOwnMountedUi && confirmedInvocation && current.action.personOnly === true
+                        && declarationAuthority === 'present_user'
+                        ? { ...hostContext, authority: declarationAuthority } : null;
                 const reviewedInput = confirmedInvocation?.input ?? (ownUiPress ? { action: identity, input: actionInput } : undefined);
                 const targets = hostContext.sessionTargetsV1?.targets;
                 const claimSend = (ownUiPress || invocationSurface === 'ui' && confirmedInvocation) && targets?.length === 1
@@ -2226,14 +2232,14 @@ async function executeClientContributedAction(
                             accountScope: accountLifetime!.scope,
                             ...(input.hostAction?.context?.sessionTargetsV1 ? { sessionTargetsV1: input.hostAction.context.sessionTargetsV1 } : {}),
                             ...(clientCapability ? { ui: clientCapability.ui } : {}),
-                            services: ownUiPress ? {
+                            services: canvasDecisionContext ? {
                                 ...accountCapability.services,
                                 decideCanvasEditProposal: async (request, prepare) => {
                                     const scope = accountLifetime!.scope;
                                     const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
                                     try {
                                         const { decideUiCanvasProposal } = await import('@/sync/ops/actions/canvasProposalDecision');
-                                        return await decideUiCanvasProposal(account, { ...hostContext, serverId: account.serverId, signal }, request, prepare);
+                                        return await decideUiCanvasProposal(account, { ...canvasDecisionContext, serverId: account.serverId, signal }, request, prepare);
                                     } finally { account.dispose(); }
                                 },
                             } : accountCapability.services,
