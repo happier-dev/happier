@@ -128,6 +128,7 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
             // Read at press time: the version being replaced is the current one.
             const expectedSettingsVersion = storage.getState().settingsVersion ?? 0;
             setRestoringVersion(historyVersion);
+            let refreshHistory = true;
             try {
                 const invocation = await action.execute('settings.invoke', {
                     anchor: ACCOUNT_SETTINGS.settings.settingsHistory.anchor,
@@ -135,7 +136,10 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
                 });
                 if (!isCurrent(credentials, expectedSettingsScope)) return;
                 if (!invocation.ok) {
-                    if (isActionApprovalDeclinedErrorCode(invocation.errorCode)) return;
+                    if (isActionApprovalDeclinedErrorCode(invocation.errorCode)) {
+                        refreshHistory = false;
+                        return;
+                    }
                     await Modal.alert(t('common.error'), resolveActionExecutionErrorMessage(
                         invocation, t('settingsAccount.history.unavailableBody'),
                     ));
@@ -152,6 +156,7 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
                     return;
                 }
                 const result = AccountSettingsHistoryRestoreResultSchema.parse(outcome.value);
+                refreshHistory = result.status !== 'unchanged';
                 if (result.status === 'conflict') {
                     await Modal.alert(
                         t('settingsAccount.history.conflictTitle'),
@@ -179,7 +184,7 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
                 if (isCurrent(credentials, expectedSettingsScope)) {
                     setRestoringVersion(null);
                     const controller = listRequest.current;
-                    if (controller) void refresh(credentials, expectedSettingsScope, controller.signal);
+                    if (refreshHistory && controller) void refresh(credentials, expectedSettingsScope, controller.signal);
                 }
             }
         })();
