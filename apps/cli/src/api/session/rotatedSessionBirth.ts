@@ -28,8 +28,12 @@ export async function resolveRotatedSessionBirthCredentials(params: Readonly<{
   return credentials;
 }
 
-export function createSessionContentRootUpgradePendingError(): Error {
-  return createHttpStatusError(409, 'The launch Machine is waiting for its Account content root', SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE);
+export function createSessionContentRootUpgradePendingError(reason?: 'local-registration-missing'): Error {
+  // Home uses the same refusal for an installation mismatch and a pending upgrade.
+  const message = reason === 'local-registration-missing'
+    ? "This computer isn't connected to Happier for this Account yet. Start Happier on this computer and try again."
+    : "Happier can't start this Session yet. Make sure Happier is running on the computer selected for this Session, open the Happier app signed in to this Account once, then try again.";
+  return createHttpStatusError(409, message, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE);
 }
 
 /** Home admits a current-format Session key only for the exact Machine installation that will open it. */
@@ -39,9 +43,14 @@ export async function resolveSessionLaunchInstallation(params: Readonly<{
   launchMachineId?: string;
   signal?: AbortSignal;
 }>): Promise<Readonly<{ launchMachineId: string; launchInstallationId: string }>> {
-  const localMachineId = await readRegisteredMachineId(params.serverId, readAccountIdFromToken(params.credentials.token));
+  const accountId = readAccountIdFromToken(params.credentials.token);
+  const localMachineId = await readRegisteredMachineId(params.serverId, accountId);
   const launchMachineId = params.launchMachineId ?? localMachineId;
-  if (!launchMachineId) throw createSessionContentRootUpgradePendingError();
+  if (!launchMachineId) {
+    throw createSessionContentRootUpgradePendingError(
+      accountId && params.launchMachineId === undefined ? 'local-registration-missing' : undefined,
+    );
+  }
   const launchInstallationId = launchMachineId === localMachineId
     ? readInstallationIdentityIfExistsSync()?.installationId
     : (await readPublishedMachineRow(launchMachineId, params.credentials, { signal: params.signal }))?.installationId;
