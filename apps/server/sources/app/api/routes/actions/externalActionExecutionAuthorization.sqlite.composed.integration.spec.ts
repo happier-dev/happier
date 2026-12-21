@@ -9980,7 +9980,12 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it('admits exact foreign Session model changes from the requester and their Agent', async () => {
+    it.each([
+        { actionId: 'session.model.set', method: SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION,
+            input: { modelId: 'fixture-deep', providerConnectionId: null } },
+        { actionId: SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow, method: SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW,
+            input: { operation: 'switch_account_now' } },
+    ])('admits $actionId for the exact foreign Session from the requester and their Agent', async ({ actionId, method: effectMethod, input }) => {
         const fixture = await createFixture({ qualifiedPat: false });
         const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
@@ -10015,16 +10020,15 @@ describe("external Action execution authorization", () => {
         const resolveCurrentSessionMachine = (input: Readonly<{ accountId: string; sessionId: string }>) =>
             resolveCurrentSessionMachineFromServer({ io, presence, ...input });
         const { app } = await createApp(fixture.team.id, false, resolveCurrentSessionMachine);
-        const actionId = 'session.model.set';
         const target = { kind: 'session' as const, sessionId: session.id };
         const source = { machineId: fixture.machine.id, installationId: fixture.machine.installationId! };
         const issue = async (actorAccountId: string, agent = false) => {
             const token = await auth.createToken(actorAccountId, undefined,
-                { signIn: { none: 'model-transition' }, kind: 'account', authority: 'present_user' });
+                { signIn: { none: 'session-control' }, kind: 'account', authority: 'present_user' });
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: crypto.randomUUID(), target,
-                input: { sessionId: session.id, modelId: 'fixture-deep', providerConnectionId: null } });
+                input: { sessionId: session.id, ...input } });
             const requestId = envelope.requestId!;
-            const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId, sourceTurnId: 'model-transition-turn',
+            const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId, sourceTurnId: 'session-control-turn',
                 callerPermissionMode: 'default', caller: { kind: 'session', sessionId: callerSession.id, starterDepth: 0, turnDepth: 0 } });
             const installationProof = agent ? signMachineInstallationProof({ privateKey: fixture.keyPair.secretKey,
                 payload: { version: 1, accountId: actorAccountId, ...source, externalActionOrigin: {
@@ -10037,6 +10041,7 @@ describe("external Action execution authorization", () => {
                     ...(agent ? { installationProof, sessionActionOrigin: origin, sessionActionSource: source } : {}) } });
         };
         try {
+            vi.stubEnv('HAPPIER_FEATURE_SESSIONS_USAGE_LIMIT_RECOVERY__ENABLED', '1');
             for (const agent of [false, true]) {
                 const issued = await issue(accountId, agent);
                 expect(issued.statusCode, issued.body).toBe(200);
@@ -10048,10 +10053,10 @@ describe("external Action execution authorization", () => {
                 expect(authorization.binding).not.toHaveProperty('verifiedPresentSessionInput');
                 const refusalPhases: string[] = [];
                 const verify = (sessionId: string) => {
-                    const method = `${sessionId}:${SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION}`;
+                    const method = `${sessionId}:${effectMethod}`;
                     const requestId = crypto.randomUUID();
                     // Only the Session publisher opens this ciphertext.
-                    const params = 'sealed-model-transition';
+                    const params = 'sealed-session-control';
                     const machineSignature = signExternalActionMachineRpcRequestV1({
                         authorizationToken: authorization.token, effectActionId: actionId, target, installationId: source.installationId,
                         event: SOCKET_RPC_EVENTS.CALL, method, requestId, params, privateKey: fixture.keyPair.secretKey,
@@ -10067,7 +10072,175 @@ describe("external Action execution authorization", () => {
             const denied = await issue(outsider.id);
             expect(denied.statusCode, denied.body).toBe(409);
             expect(denied.json()).toMatchObject({ code: 'target_unavailable' });
-        } finally { await app.close(); }
+        } finally { vi.unstubAllEnvs(); await app.close(); }
+    });
+
+    it('carries signed CLI quota Switch from an admitted Agent through the authenticated socket to the active Session', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const accountId = fixture.account.id;
+        const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const machineId = fixture.machine.id;
+        const installationId = fixture.machine.installationId!;
+        const homeId = await getOrCreateServerIdentityId();
+        await db.machine.update({ where: { id: machineId }, data: { accountId: custodian.id, active: true } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: custodian.id, machineId, principal: { kind: 'account', accountId }, level: 'view',
+        }))).toMatchObject({ kind: 'saved' });
+        const signIn = (id: string) => auth.createToken(id, undefined, {
+            signIn: { none: 'quota-switch' }, kind: 'account', authority: 'present_user',
+        });
+        const [requesterToken, installedToken, outsiderToken] = await Promise.all(
+            [accountId, custodian.id, outsider.id].map(signIn),
+        );
+        const credentials = { token: requesterToken, encryption: null } as const;
+        const fields = buildSessionMetadataEnvelopeCreateFields({
+            credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+            writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+            metadata: createTestMetadata({ machineId }), agentState: null,
+        });
+        const [session, callerSession] = await Promise.all([0, 1].map(() => db.session.create({
+            data: { accountId, tag: crypto.randomUUID(), encryptionMode: 'plain', active: true,
+                metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
+                ownerMetadata: JSON.stringify(fields.ownerMetadata), agentState: fields.agentState },
+        })));
+        await db.accessKey.createMany({ data: [session, callerSession].map(({ id: sessionId }) => ({
+            accountId, sessionId, machineId, data: 'plain-session-publisher',
+        })) });
+
+        const { readActionFailureEnvelope } = await import('@happier-dev/protocol/actions/executor/actionFailureEnvelope');
+        const { registerSessionControlHandlers } = await import('../../../../../../cli/src/rpc/handlers/sessionControls');
+        const { buildActionExecutorContextForRpc } = await import('../../../../../../cli/src/rpc/handlers/_actionDispatchAdapter');
+        const { callSessionRpc } = await import('../../../../../../cli/src/session/transport/rpc/sessionRpc');
+        const { createSessionRpcAuthorization } = await import('../../../../../../cli/src/api/session/client/sessionRpcAuthorization');
+        const { prepareRequesterAccountActionContext } = await import('../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection');
+        const { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT } = await import('@happier-dev/protocol/sessions/runtime/activity/transport');
+        const method = SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW;
+        const nativeSwitch = vi.fn(async () => ({ ok: true, status: 'ready' }));
+        let closeSocket: (() => Promise<void>) | undefined;
+        const sessionReadStatuses: number[] = [];
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, routes => {
+            closeSocket = startSocket(routes);
+            routes.addHook('onResponse', async (request, reply) => {
+                if (request.method === 'GET' && request.routeOptions.url === '/v2/sessions/:sessionId') {
+                    sessionReadStatuses.push(reply.statusCode);
+                }
+            });
+        });
+        const publishers: ReturnType<typeof connectSocket>[] = [];
+        vi.stubEnv('HAPPIER_FEATURE_SESSIONS_USAGE_LIMIT_RECOVERY__ENABLED', '1');
+        try {
+            const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const receiver = new RpcHandlerManager({
+                scopePrefix: session.id, scopeKind: 'session', localMachineId: machineId, encryptionMode: 'plain',
+                authorizeRequest: createSessionRpcAuthorization({ sessionId: session.id, localMachineId: machineId,
+                    serverUrl: serverHttpBaseUrl, readHomeServerIdentityId: () => homeId, isClosed: () => false }),
+                // The fixture owns the installation identity. As on a running Session,
+                // the receiver opens the Home-admitted packet for its exact RPC purpose.
+                prepareRequesterAccountContext: ({ authorization, purpose, signal }) => purpose
+                    ? prepareRequesterAccountActionContext({ authorization, purpose, signal, machineId, installationId,
+                        installationPrivateKey: fixture.keyPair.secretKey, serverId: homeId, serverIdentityId: homeId,
+                        serverHttpBaseUrl, ownCredentials: credentials, isCurrent: async () => !signal?.aborted,
+                        createExecutor: admitted => createCliActionExecutorFromCredentials({
+                            credentials: admitted.credentials, serverId: homeId, serverIdentityId: homeId,
+                            serverApiUrl: serverHttpBaseUrl, machineId,
+                            admittedAccountEncryptionMode: admitted.accountEncryptionCurrentness?.mode ?? 'unknown',
+                        }),
+                    }) : Promise.resolve(null),
+            });
+            registerSessionControlHandlers(receiver, {
+                isUsageLimitRecoveryEnabled: () => true,
+                // The Session handler reaches the native provider boundary without contacting a vendor.
+                sessionRuntimeControls: { checkUsageLimitRecoveryNow: nativeSwitch },
+            });
+            for (const { id: sessionId } of [session, callerSession]) {
+                const publisher = connectSocket(serverHttpBaseUrl, {
+                    path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false,
+                    auth: { token: requesterToken, clientType: 'session-scoped', sessionId, machineId,
+                        ...currentAccountStoredContentCompatibilitySocketAuth },
+                });
+                publishers.push(publisher);
+                if (sessionId === session.id) {
+                    publisher.on(SOCKET_RPC_EVENTS.REQUEST, (packet, acknowledge) => {
+                        void receiver.handleRequest(packet, undefined, 'authenticated_home_socket').then(acknowledge);
+                    });
+                    publisher.on('connect', () => receiver.onSocketConnect(publisher));
+                    publisher.on('disconnect', () => receiver.onSocketDisconnect());
+                }
+                await new Promise<void>((resolve, reject) => {
+                    publisher.once('connect', resolve);
+                    publisher.once('connect_error', reject);
+                    publisher.connect();
+                });
+                expect(await publisher.timeout(10_000).emitWithAck(SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, {
+                    sessionId, mutationId: crypto.randomUUID(), snapshot: { state: 'active', activeCount: 1 },
+                })).toMatchObject({ status: 'applied' });
+                const published = await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { runtimeMachineTarget: true } });
+                expect(published.runtimeMachineTarget, 'publisher commits the requester-owned Session placement').toEqual({
+                    accountId, homeId, installationId, machineId, sessionId,
+                });
+            }
+            expect(await receiver.waitForRegisteredHandlers([method], { timeoutMs: 10_000 })).toEqual({ status: 'ready' });
+            const actionId = SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow;
+            const target = { kind: 'session' as const, sessionId: session.id };
+            const input = { sessionId: session.id, operation: 'switch_account_now' as const };
+            const requestId = crypto.randomUUID();
+            const origin = SessionActionRpcOriginV1Schema.parse({
+                v: 1, requestId, caller: { kind: 'session', sessionId: callerSession.id, starterDepth: 0, turnDepth: 0 },
+                sourceTurnId: 'quota-switch-turn', callerPermissionMode: 'default',
+            });
+            const controller = new AbortController();
+            const authorization = await prepareExternalActionRequesterAccountAuthorization({
+                actionId, input, requestId, target, machineId, sourceMachineId: machineId,
+                accountId, accountEncryptionMode: 'plain', tokenEpochHint: fixture.account.tokenEpoch,
+                token: requesterToken, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl,
+                installationId, privateKey: fixture.keyPair.secretKey, sessionActionOrigin: origin,
+                signal: controller.signal, isCurrent: async () => true,
+            });
+            expect(authorization?.binding).toMatchObject({ accountId, custodianAccountId: custodian.id, target,
+                sessionActionOrigin: origin });
+            const admitted = await projectRequesterAccountActionAuthorization({
+                authorization: authorization!, serverIdentityId: homeId, signal: controller.signal,
+                bootstrap: { credentials, serverHttpBaseUrl, isCurrent: async () => true,
+                    attribution: { serverId: homeId, accountId, machineId, installationId },
+                    getBoundSessionId: () => callerSession.id },
+            });
+            expect(admitted).not.toBeNull();
+            const context = buildActionExecutorContextForRpc({
+                actionId, sessionActionOrigin: origin, callerInputAuthorization: admitted!, signal: controller.signal,
+            });
+            await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+                const deps = createCliActionDeps({
+                    token: installedToken, credentials: { token: installedToken, encryption: null },
+                    sessionId: callerSession.id, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl,
+                    mode: 'plain', ctx: null, isUsageLimitRecoveryEnabled: async () => true,
+                    externalActionMachineInstallationId: installationId,
+                    externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey,
+                });
+                const result = await deps.sessionUsageLimitSwitchAccountNow!({ sessionId: session.id, context });
+                const diagnostic = readActionFailureEnvelope(result);
+                const refusal = diagnostic ? JSON.stringify({
+                    errorCode: diagnostic.errorCode, sessionReadStatuses,
+                    phase: diagnostic.failureCause?.phase, reason: diagnostic.failureCause?.nativeErrorReason,
+                    effectAttempted: diagnostic.effectAttempted,
+                }) : undefined;
+                expect(result, refusal).toMatchObject({ ok: true, status: 'ready', sessionId: session.id });
+                expect(nativeSwitch).toHaveBeenCalledExactlyOnceWith({ sessionId: session.id });
+
+                // A valid signed effect presented on another person's authenticated connection is refused at Home.
+                await expect(callSessionRpc({
+                    token: outsiderToken, sessionId: session.id, method, request: input, mode: 'plain',
+                    externalAction: { context, effectActionId: actionId, installationId, privateKey: fixture.keyPair.secretKey },
+                })).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
+                    failureCause: { phase: 'rpc.admission.execution', nativeErrorReason: 'execution_sender' } });
+                expect(nativeSwitch).toHaveBeenCalledTimes(1);
+            });
+        } finally {
+            for (const publisher of publishers) publisher.disconnect();
+            await closeSocket?.();
+            await app.close();
+            vi.unstubAllEnvs();
+        }
     });
 
     it('executes a granted permission mode through the real signed writer without borrowing Account reads', async () => {

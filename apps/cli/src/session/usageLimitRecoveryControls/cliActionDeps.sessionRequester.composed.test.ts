@@ -1,15 +1,17 @@
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { createCliActionDeps, type MachineActionDirectTargetTransport } from '@/session/actions/createCliActionDeps';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import * as sessionRpc from '@/session/transport/rpc/sessionRpc';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -20,7 +22,8 @@ const credentials = { token: 'fixture', encryption: null } as const;
 const controls = [
   ['session.usageLimit.waitResume.enable', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, { issueFingerprint: 'issue' }],
   ['session.usageLimit.waitResume.cancel', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, { issueFingerprint: 'issue', armedAtMs: 1 }],
-  ['session.usageLimit.checkNow', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, {}],
+  [SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow, RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, {}],
+  [SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow, RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, { operation: 'switch_account_now' }],
   ['session.usageLimit.consumeResetCredit', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT, {}],
 ] as const;
 
@@ -41,18 +44,24 @@ function sessionRequesterContext(actionId: string): RpcActionExecutorContext {
   };
 }
 
-function createExecutor(invoke: MachineActionDirectTargetTransport['invoke']) {
-  return createActionExecutor({ ...createCliActionDeps({
+function createDeps(invoke: MachineActionDirectTargetTransport['invoke']) {
+  return createCliActionDeps({
     token: credentials.token, credentials, sessionId: 'caller-session', mode: 'plain', ctx: null,
     serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.example.test',
     isUsageLimitRecoveryEnabled: async () => true,
     externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: new Uint8Array(64),
     machineActionDirectTargetTransport: { machineId, invoke },
-  }), actionAutomations: createEmptyActionAutomationPort('owner') });
+  });
+}
+
+function createExecutor(invoke: MachineActionDirectTargetTransport['invoke']) {
+  return createActionExecutor({ ...createDeps(invoke), actionAutomations: createEmptyActionAutomationPort('owner') });
 }
 
 describe('usage-limit recovery controls requested by a Session Agent', () => {
+  let active: boolean;
   beforeEach(() => {
+    active = false;
     const tuple = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
       metadata: { machineId, path: '/repo' }, agentState: null });
@@ -62,7 +71,7 @@ describe('usage-limit recovery controls requested by a Session Agent', () => {
     // Home HTTP and the Machine socket are the boundaries; transport resolution and routing stay real.
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
-      if (String(url).includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: row } };
+      if (String(url).includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: { ...row, active } } };
       throw new Error(`Unexpected HTTP read: ${url}`);
     });
     vi.spyOn(machineRpc, 'callMachineRpc').mockRejectedValue(new Error('Lost the Session requester through self-RPC'));
@@ -87,6 +96,66 @@ describe('usage-limit recovery controls requested by a Session Agent', () => {
     // The executor's own target check stays signed as the requester. No read may go out as the installed Account.
     const sessionReads = vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).includes('/v2/sessions/'));
     expect(sessionReads.filter(([, config]) => !config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER])).toEqual([]);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('switches an active Session as its distinct admitted requester and preserves a crossed refusal', async () => {
+    active = true;
+    const actionId = SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow;
+    const context = sessionRequesterContext(actionId);
+    const wire = context.externalActionExecutionAuthorization!;
+    const target = { kind: 'session' as const, sessionId };
+    const authorization = await projectRequesterAccountActionAuthorization({
+      authorization: { ...wire, binding: { ...wire.binding, accountId: 'requester', target } },
+      serverIdentityId: 'home',
+      bootstrap: {
+        credentials: { token: 'requester-token', encryption: null },
+        attribution: { accountId: 'requester', serverId: 'home', machineId, installationId: 'installation' },
+        serverHttpBaseUrl: 'https://home.example.test', isCurrent: async () => true,
+      },
+    });
+    if (!authorization) throw new Error('Requester fixture did not admit its own custody');
+    const signal = new AbortController().signal;
+    const requesterContext: RpcActionExecutorContext = {
+      ...context,
+      machineAdmission: { ...context.machineAdmission!, actorAccountId: 'requester', role: 'use' },
+      externalActionExecutionAuthorization: authorization,
+      externalActionTarget: target,
+      expectedSessionAddress: { serverId: 'home', sessionId },
+      signal,
+    };
+    const failureCause = { phase: 'rpc.admission.execution', errorClass: 'RpcError',
+      errorCode: RPC_ERROR_CODES.FORBIDDEN, httpStatus: null, nativeErrorReason: 'execution_sender' } as const;
+    const refusal = Object.assign(new RpcError('Session write refused', RPC_ERROR_CODES.FORBIDDEN, failureCause),
+      { effectAttempted: false });
+    const liveRpc = vi.spyOn(sessionRpc, 'callSessionRpc')
+      .mockResolvedValueOnce({ ok: true, status: 'waiting', sessionId })
+      .mockRejectedValueOnce(refusal);
+    const invoke = vi.fn<MachineActionDirectTargetTransport['invoke']>();
+    // The dependency receives the address and caller custody already admitted at ingress.
+    const deps = createDeps(invoke);
+    const switchNow = () => deps.sessionUsageLimitSwitchAccountNow!({ sessionId, context: requesterContext });
+    const switched = await switchNow();
+    expect(liveRpc).toHaveBeenLastCalledWith(expect.objectContaining({
+      method: `${sessionId}:${SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW}`,
+      request: { sessionId, operation: 'switch_account_now' },
+      token: 'requester-token',
+      signal,
+      authorityCeiling: 'account_automation',
+      externalAction: expect.objectContaining({ effectActionId: actionId, context: expect.objectContaining({
+        expectedSessionAddress: requesterContext.expectedSessionAddress,
+        externalActionExecutionAuthorization: authorization,
+      }) }),
+    }));
+    const effectReads = vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).includes('/v2/sessions/'));
+    expect(effectReads.length).toBeGreaterThan(0);
+    expect(effectReads.every(([, config]) => config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]
+      && config.signal === signal)).toBe(true);
+    expect(switched).toMatchObject({ ok: true, status: 'waiting', sessionId });
+    await expect(switchNow()).resolves.toMatchObject({
+      ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false, failureCause,
+    });
+    expect(liveRpc).toHaveBeenCalledTimes(2);
     expect(invoke).not.toHaveBeenCalled();
   });
 

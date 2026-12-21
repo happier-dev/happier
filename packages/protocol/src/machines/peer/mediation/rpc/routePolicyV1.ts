@@ -10,7 +10,7 @@ import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from
 import { ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1, PROJECT_EXECUTION_OUTPUT_COPY_ACTION_ID_V1,
   PROJECT_EXECUTION_OUTPUT_READ_ACTION_ID_V1 } from '../../../../actions/operations/actionIdsV1.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '../../../../rpc/methods.js';
-import { isSignedSideQuestionSessionRpc, resolveSocketRpcSessionAuthorization } from '../../../../rpc/socketSessionAuthorization.js';
+import { isSignedSideQuestionSessionRpc, readSignedSessionRpcActionIdV1, resolveSocketRpcSessionAuthorization } from '../../../../rpc/socketSessionAuthorization.js';
 import { MachineLiveStreamRelayCapsV1Schema, type MachineLiveStreamRelayCaps } from '../stream/v1.js';
 import { MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1, resolveMachineRpcGovernance, type MachineRpcGovernanceClassification } from './governanceV1.js';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '../../../managed/actionIdsV1.js';
@@ -1382,10 +1382,9 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
     return method === RPC_METHODS.STOP_SESSION || method === RPC_METHODS.SPAWN_HAPPY_SESSION
       || method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE ? binding.actionId : null;
   }
-  const signedSessionRule = resolveSocketRpcSessionAuthorization(method);
-  if (signedSessionRule?.signedSessionEffect) {
-    return binding && binding.actionId === signedSessionRule.actionId && binding.target.kind === 'session'
-      ? binding.actionId : null;
+  const signedSessionActionId = readSignedSessionRpcActionIdV1(resolveSocketRpcSessionAuthorization(method));
+  if (signedSessionActionId !== undefined) {
+    return binding?.actionId === signedSessionActionId && binding.target.kind === 'session' ? binding.actionId : null;
   }
   if (binding?.handoffPreflight) {
     const admission = binding.handoffAdmission;

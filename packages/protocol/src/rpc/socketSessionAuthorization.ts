@@ -1,4 +1,4 @@
-import { MANAGED_SESSION_HOOKS_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, type ActionId } from '../actions/actionIds.js';
+import { MANAGED_SESSION_HOOKS_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SUBAGENTS_CONTROL_ACTION_ID, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1, type ActionId } from '../actions/actionIds.js';
 import type { SessionCapabilityV1 } from '../sessions/access/sessionEffectiveAccessV1.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from './methods.js';
 import type { SocketRpcSessionReadAuthorizationContext, SocketRpcSessionWriteAuthorizationContext } from './socket.js';
@@ -50,6 +50,8 @@ export type SocketRpcSessionWriteClassificationV1 = Readonly<{
   signedSessionEffect?: 'exact' | 'retained_custody';
   /** Token calls are admitted only when the canonical row declares an Action. */
   actionId?: ActionId;
+  /** Signed Action binding for a method without raw API-token admission. */
+  signedOnlyActionId?: ActionId;
   serverMintedContext?: 'session.read' | 'session.permission.respond' | 'session.presentation.origin' | 'session.mcpApp';
   /** Decoded request field bound to the server-admitted Session at the daemon. */
   sessionIdParam?: 'sourceSessionId' | 'parentSessionId';
@@ -71,7 +73,7 @@ type RpcMethodValue = (typeof RPC_METHODS)[keyof typeof RPC_METHODS]
   | Extract<(typeof import('./methods.js'))[keyof typeof import('./methods.js')], string>;
 type DeclaredSessionRpcMethod = (typeof SESSION_RPC_METHODS)[keyof typeof SESSION_RPC_METHODS];
 type DeclaredSessionRpcAuthority = SocketRpcSessionWriteAuthorityV1 | (
-  Pick<SocketRpcSessionWriteClassificationV1, 'authority' | 'actionId' | 'machineScope' | 'startsAgentWork' | 'serverMintedContext' | 'sessionIdParam' | 'signedSessionEffect'>
+  Pick<SocketRpcSessionWriteClassificationV1, 'authority' | 'actionId' | 'machineScope' | 'startsAgentWork' | 'serverMintedContext' | 'sessionIdParam' | 'signedSessionEffect' | 'signedOnlyActionId'>
   & Partial<Pick<SocketRpcSessionWriteClassificationV1, 'routeToSessionOwnerDaemon' | 'optionalSessionScope'>>
 ) | null;
 
@@ -122,9 +124,12 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   [SESSION_RPC_METHODS.SESSION_PENDING_QUEUE_MATERIALIZE_NEXT]: 'sessionOwner',
   [SESSION_RPC_METHODS.SESSION_PENDING_QUEUE_WAKE_CAPABILITY_GET_V1]: 'readTranscript',
   [SESSION_RPC_METHODS.SESSION_PENDING_QUEUE_WAKE_V1]: 'submitAgentInput',
-  [SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE]: { authority: 'submitAgentInput', startsAgentWork: true },
-  [SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL]: 'submitAgentInput',
-  [SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW]: { authority: 'submitAgentInput', startsAgentWork: true },
+  [SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE]: { authority: 'submitAgentInput', startsAgentWork: true,
+    signedSessionEffect: 'exact', signedOnlyActionId: SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeEnable },
+  [SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL]: { authority: 'submitAgentInput',
+    signedSessionEffect: 'exact', signedOnlyActionId: SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.waitResumeCancel },
+  [SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW]: { authority: 'submitAgentInput', startsAgentWork: true,
+    signedSessionEffect: 'exact', signedOnlyActionId: SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.checkNow },
   [SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CONSUME_RESET_CREDIT]: { authority: 'submitAgentInput', startsAgentWork: true },
   [SESSION_RPC_METHODS.SESSION_TERMINAL_COMPOSER_CLEAR]: 'submitAgentInput',
   // A raw terminal on the Agent (keystrokes reach its TUI, including its own prompts): the Session owner only.
@@ -341,9 +346,15 @@ export function resolveSocketRpcSessionAuthorization(
   return SOCKET_RPC_SESSION_WRITE_AUTHORIZATION.get(normalized) ?? null;
 }
 
+export function readSignedSessionRpcActionIdV1(rule: SocketRpcSessionWriteClassificationV1 | null): ActionId | undefined {
+  return rule?.signedSessionEffect === undefined ? undefined : rule.signedOnlyActionId ?? rule.actionId;
+}
+
 const signedSessionEffectsByActionId = new Map<string, SocketRpcSessionWriteClassificationV1>(
-  [...SOCKET_RPC_SESSION_WRITE_AUTHORIZATION.values()].flatMap(rule =>
-    rule.signedSessionEffect && rule.actionId ? [[rule.actionId, rule] as const] : []),
+  [...SOCKET_RPC_SESSION_WRITE_AUTHORIZATION.values()].flatMap(rule => {
+    const actionId = readSignedSessionRpcActionIdV1(rule);
+    return actionId === undefined ? [] : [[actionId, rule] as const];
+  }),
 );
 
 export function readSignedSessionActionRpcV1(actionId: string): SocketRpcSessionWriteClassificationV1 | undefined {

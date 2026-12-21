@@ -181,6 +181,7 @@ import { SOCKET_RPC_EVENTS, resolveSocketRpcSessionAuthorization, WorkspaceSyncS
     type WorkspaceSyncSourceExecutionV1, type WorkspaceSyncTargetRoutingV1, type WorkspaceSyncSeedRoutingV1 } from "@happier-dev/protocol/socketRpc";
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { readSignedSessionRpcActionIdV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { projectApiTokenSessionSpawnAdmissionV1, type ApiTokenSessionSpawnAdmissionV1, type ApiTokenGrantDenialReasonV1, API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, evaluateApiTokenGrantV1, hasApiTokenUsageAppCallsScopeV1, isApiTokenGrantWithinV1, isApiTokenGrantTargetMemberV1, isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { resolveCredentialActionAdmissionV1, computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { MachineSetupResolveInputV1Schema,
@@ -8149,7 +8150,7 @@ export async function verifyExternalActionMachineRpcExecution(
     // Session; the router admits that Session's access and current publisher.
     const sessionRule = resolveSocketRpcSessionAuthorization(request.method);
     if (sessionRule?.signedSessionEffect
-        && (sessionRule.actionId !== binding.actionId || binding.target.kind !== 'session' || request.method !== `${binding.target.sessionId}:${sessionRule.method}`
+        && (readSignedSessionRpcActionIdV1(sessionRule) !== binding.actionId || binding.target.kind !== 'session' || request.method !== `${binding.target.sessionId}:${sessionRule.method}`
             || execution.effectActionId !== binding.actionId
             || (request.event !== undefined && request.event !== SOCKET_RPC_EVENTS.CALL))) return refuse('resolved_target');
     // The source installation signs Abort. Home routes it to the target's current publisher.
