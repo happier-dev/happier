@@ -60,6 +60,7 @@ vi.mock('@/configuration', () => ({
   configuration: {
     activeServerId: 'plain-server',
     apiServerUrl: 'https://home.test',
+    organizationPolicy: { status: 'absent' },
     buildDefaultProfile: {},
     get happyHomeDir() { return settingsFixture.homeDir; },
     get serversDir() { return join(settingsFixture.homeDir, 'servers'); },

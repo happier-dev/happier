@@ -66,13 +66,16 @@ describe('server profiles', () => {
     await withTempDir('happier-cli-failed-sign-out-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
         HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
-      reloadConfiguration();
+      const current = await import('@/configuration');
+      current.reloadConfiguration();
       const { addServerProfile } = await import('./serverProfiles');
       const { signOutActiveHome } = await import('@/cli/commands/auth/retireActiveHomeSignIn');
+      const { hasDeliberateHomeSignOut } = await import('@/persistence');
       const serverUrl = 'https://sign-out.example.test';
       const profile = await addServerProfile({ name: 'sign-out', serverUrl, webappUrl: serverUrl, use: true });
-      reloadConfiguration();
-      mkdirSync(configuration.privateKeyFile);
+      current.reloadConfiguration();
+      expect(current.configuration.activeServerId).toBe(profile.id);
+      mkdirSync(current.configuration.privateKeyFile);
 
       await expect(signOutActiveHome(null)).rejects.toMatchObject({ code: expect.any(String) });
       await expect(hasDeliberateHomeSignOut(profile.id)).resolves.toBe(false);
