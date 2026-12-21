@@ -865,6 +865,47 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(outgoing).toEqual([]);
     });
 
+    it.each(['account-a', 'another-account'])('routes a live terminal target approval only for the original Account (%s)', async originAccountId => {
+        const { liveCliApprovalOriginScope, LIVE_CLI_APPROVAL_DECIDE_METHOD } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+        const artifactId = 'terminal-target-approval';
+        const requestId = 'terminal-target-request';
+        const originServerId = 'cli-only-profile';
+        const request = TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'cli' }, requestedSurface: 'cli',
+            qualifiedActionId: 'acme.account-actions/actions/write', input: { key: 'personal', value: 'reviewed' },
+            secretInputPaths: [], approvalInputCustody: 'live_only',
+            sourceCustody: { kind: 'account_release', pluginId: 'acme.account-actions', version: '1.0.0',
+                archiveDigestSha256: `sha256:${'a'.repeat(64)}` },
+            policyFingerprint: 'b'.repeat(64), subjectFingerprint: 'c'.repeat(64), summary: 'Write personal value',
+            executionOriginV1: {
+                v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+                serverId: originServerId, serverIdentityId: 'srv_approval_home', accountId: originAccountId,
+                actionId: 'action.invoke', requestId, machineId: 'installation-custodian-machine',
+            },
+        });
+        const seeded = await homes.artifacts(homeId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
+            id: artifactId, header: encodePlainArtifactStoredContent(buildTargetActionApprovalArtifactHeaderV1(request)),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(request) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        }) });
+        expect(seeded?.ok).toBe(true);
+        rpcResult = { ok: true, result: { status: 'approved' } };
+        const result = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+            { ...context(), authority: 'present_user', actionCaller: { kind: 'host' } });
+        if (originAccountId !== 'account-a') {
+            expect(result).toMatchObject({ ok: false, errorCode: 'approval_stale' });
+            expect(outgoing).toEqual([]);
+        } else {
+            expect(result).toEqual(rpcResult);
+            expect(outgoing).toHaveLength(1);
+            expect(outgoing[0]).toMatchObject({ method: `${liveCliApprovalOriginScope(requestId)}:${LIVE_CLI_APPROVAL_DECIDE_METHOD}` });
+            expect(outgoing[0]?.params).toEqual({
+                artifactId, decision: 'approve', serverIdentityId: 'srv_approval_home', originServerId,
+            });
+        }
+        expect(homes.artifacts(homeId).readPlainBody(artifactId)).toBe(JSON.stringify(request));
+    });
+
     it.each(['origin_profile', 'portable_home', 'independent_device'] as const)('executes unsigned deferred CLI Doc comments and proposals in the approving app without a daemon replay (%s)', async decidingProfile => {
         expect(homeId).not.toBe(connection.serverId);
         expect(connection.serverId).toBe('srv_approval_home');

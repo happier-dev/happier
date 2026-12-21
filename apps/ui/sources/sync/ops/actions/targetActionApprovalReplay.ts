@@ -6,6 +6,7 @@ import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAc
 import { randomUUID } from '@/platform/randomUUID';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import { resolveApprovalReplayRoute } from './approvalReplayRoute';
+import { replayLiveCliApproval } from './liveCliApprovalReplay';
 
 type DecisionDeps = Parameters<typeof createTargetActionApprovalDecision>[0];
 
@@ -35,6 +36,15 @@ export function createUiTargetActionApprovalReplay(params: Readonly<{
         const executor = resolveApprovalExecutor(request);
         if (executor.kind === 'live_invocation'
             && (!executor.daemonMachineId || params.hasLocalInvocation(args.artifactId))) {
+            if (!executor.daemonMachineId && (request.status === 'open' || request.status === 'approved')) {
+                const live = await replayLiveCliApproval({
+                    account: params.account, artifactId: args.artifactId, request,
+                    decision: args.decision, context: args.context ?? {},
+                    ...(args.triggerConsent ? { triggerConsent: args.triggerConsent } : {}),
+                    ...(args.signal ? { signal: args.signal } : {}),
+                });
+                if (live) return live;
+            }
             return local({ ...args, initialRead: { request } });
         }
         const machineId = executor.kind === 'daemon' ? executor.machineId

@@ -19,12 +19,17 @@ export async function replayLiveCliApproval(params: ReplayInput & Readonly<{
     account: LazyActionAccountContext | null;
 }>): Promise<ActionExecuteResult | null> {
     const { request, account, context } = params;
-    const originScope = request.v === 2 ? readLiveCliApprovalOriginScope(request) : null;
-    if (request.v !== 2 || params.decision === 'reject' || params.decision === 'cancel' || !originScope) return null;
+    const origin = request.executionOriginV1;
+    const originScope = readLiveCliApprovalOriginScope(request);
+    if (!origin || !originScope || params.decision === 'reject' || params.decision === 'cancel') return null;
+    const payload = {
+        artifactId: params.artifactId, decision: 'approve', serverIdentityId: origin.serverIdentityId,
+        originServerId: origin.serverId,
+        ...(params.triggerConsent ? { triggerConsent: params.triggerConsent } : {}),
+    };
     const local = dispatchDemoRpc<ActionExecuteResult>({
         target: { kind: 'machine', id: originScope }, method: LIVE_CLI_APPROVAL_DECIDE_METHOD,
-        payload: { artifactId: params.artifactId, decision: 'approve', serverIdentityId: request.executionOriginV1.serverIdentityId,
-            originServerId: request.executionOriginV1.serverId }, signal: params.signal, onIssued: params.onReplayDispatched,
+        payload, signal: params.signal, onIssued: params.onReplayDispatched,
     });
     if (local) return local;
     if (!account || account.credentialAuthorityKind !== 'account'
@@ -33,7 +38,6 @@ export async function replayLiveCliApproval(params: ReplayInput & Readonly<{
         || context.actionCaller && context.actionCaller.kind !== 'host') {
         return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
     }
-    const origin = request.executionOriginV1;
     if (origin.accountId !== account.accountId || origin.serverIdentityId !== account.serverIdentityId) {
         return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
     }
@@ -58,8 +62,7 @@ export async function replayLiveCliApproval(params: ReplayInput & Readonly<{
                 const raw = await callSocketRpc<unknown>({ origin: uiRequestOrigin(), socket, randomBytes: getRandomBytes,
                     target: { kind: 'machine', id: originScope },
                     method: LIVE_CLI_APPROVAL_DECIDE_METHOD,
-                    params: { artifactId: params.artifactId, decision: 'approve',
-                        serverIdentityId: origin.serverIdentityId, originServerId: origin.serverId },
+                    params: payload,
                     content: { mode: 'plain' }, timeoutMs: null, signal,
                     onIssued: () => { assertCurrent(); params.onReplayDispatched?.(); },
                 });
