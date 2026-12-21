@@ -301,7 +301,7 @@ async function openWithTrustedOpeningInput(page: Page, input: OpeningInput): Pro
     await page.exposeFunction('pressDuringOpening', (position: { x: number; y: number } | null) =>
         position ? page.mouse.click(position.x, position.y) : page.keyboard.press('Escape'));
     await page.addInitScript(({ input, openingSeenStorageKey }) => {
-        const browser = window as Window & {
+        const browser = window as typeof window & {
             pressDuringOpening: (position: { x: number; y: number } | null) => Promise<void>;
             readOpeningInput?: () => OpeningInputReceipt | 'retired';
         };
