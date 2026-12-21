@@ -479,7 +479,7 @@ async function publishFrozenCommit({
   const changedPaths = changedRows.map(({ path }) => path);
   const { isRollingGeneratedOutput, checkRollingGeneratedFreshness, mayCheckGeneratedFreshness, renderRuntimeGeneratedOutputs,
     runtimeGeneratedInputsChanged, recordedGeneratedInputsChanged, rollingGeneratedInputsChanged, protocolProjectionChanged,
-    isRollingDeferredProductOutput, isCommitRegenerableOutput, WEBSITE_PLUGIN_SCHEMA, publicationRenderScope,
+    isRollingDeferredProductOutput, isCommitRegenerableOutput, publicationRenderScope,
     isProductGeneratedOutput, renderRegisteredProductOutputs, renderBundledProductOutputs } = await import('./commitTreeEntryLoads.mjs');
   const rollingOutput = path => isRollingGeneratedOutput(path)
     || (rollingGeneratedInputs?.length > 0 && isRollingDeferredProductOutput(path));
@@ -533,7 +533,7 @@ async function publishFrozenCommit({
   let previousBundle;
   let releaseReplay;
   const regenerable = changedRows.filter(({ status, path }) => status === 'M'
-    && (path === WEBSITE_PLUGIN_SCHEMA || isCommitRegenerableOutput(path))
+    && isCommitRegenerableOutput(path)
     && suppliedProducts.includes(path)).map(({ path }) => path);
   const replayCandidate = (head, retainedOutputs, env) => {
     let tree = originalTree;

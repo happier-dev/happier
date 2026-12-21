@@ -1155,8 +1155,11 @@ match. When a full render has to repeat, the gate reserves the next full
 opening until publication settles or preparation waits for disk or dependency
 refresh. Already running renders and quick publications can continue.
 During a multi-plugin retry, new scoped plugin edits wait for its reservation
-to clear before borrowing a quick seat. Other scoped work can continue. A conflict returns
-`stale_base`. Refresh the patch and resubmit it.
+to clear before borrowing a quick seat. Other scoped work can continue.
+When both the patch and its new parent modify a generated file owned by a
+registered publication renderer, the gate can regenerate that file from the
+merged source. An unresolved conflict returns `stale_base`. Refresh the patch
+and resubmit it.
 The first corrected submission can reuse the refused packet's preparation
 position on v0.3. Keep the same Lane trailer, commit subject and authored
 paths when refreshing the patch. A refusal during preflight before admission

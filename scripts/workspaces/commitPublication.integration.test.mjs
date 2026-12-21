@@ -1757,36 +1757,42 @@ for (const [family, entry, input, outputs, dependencies] of standaloneProductFix
   });
 }
 
-test('publication regenerates a conflicting website plugin schema from both authors and preserves source conflicts', async t => {
+for (const [family, entry, output, first, second] of [
+  ['website plugin schema', 'apps/website/scripts/generate-plugin-manifest-schema.mjs',
+    'apps/website/public/schemas/plugin-manifest-v2.json', 'packages/protocol/src/plugins/manifest/first.ts',
+    'packages/protocol/src/plugins/manifest/second.ts'],
+  ['Settings English projection', 'apps/ui/scripts/generateSettingsDiscoveryEnglish.ts',
+    'packages/protocol/src/actions/settings/settingsDiscoveryEnglish.generated.ts',
+    'apps/ui/sources/text/translations/first.ts', 'apps/ui/sources/text/translations/second.ts'],
+]) test(`publication regenerates a conflicting ${family} from both authors and preserves source conflicts`, async t => {
   allowFixtureCapture(t);
-  const schema = 'apps/website/public/schemas/plugin-manifest-v2.json';
-  const first = 'packages/protocol/src/plugins/manifest/first.ts';
-  const second = 'packages/protocol/src/plugins/manifest/second.ts';
   const { repo, git, base, commit } = fixture(t, {
-    'apps/website/scripts/generate-plugin-manifest-schema.mjs': `
+    [entry]: `
       import { readFileSync, writeFileSync } from 'node:fs';
-      writeFileSync('${schema}', JSON.stringify(['${first}', '${second}'].map(path => Number(readFileSync(path, 'utf8')))));
+      writeFileSync('${output}', JSON.stringify(['${first}', '${second}'].map(path => Number(readFileSync(path, 'utf8')))));
     `,
     'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
     'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
     'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
     'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
-    [first]: '0', [second]: '0', [schema]: '[0,0]',
+    [first]: '0', [second]: '0', [output]: '[0,0]',
   });
   const ref = 'refs/heads/v0.3';
   commit(first, '1');
-  const candidate = commit(schema, '[1,0]');
-  const stale = commit(schema, '[9,9]');
+  const candidate = commit(output, '[1,0]');
+  const stale = commit(output, '[9,9]');
   assert.equal(await publicationRenderScope({
-    repo, base: candidate, tree: git('rev-parse', stale + '^{tree}'), paths: [schema],
-  }), 'scoped', 'a schema-only correction should not wait behind multi-plugin generation');
+    repo, base: candidate, tree: git('rev-parse', stale + '^{tree}'), paths: [output],
+  }), 'scoped', 'this output-only correction should not wait behind multi-plugin generation');
   commit(first, '0');
   commit(second, '2');
-  const parent = commit(schema, '[0,2]');
+  const parent = commit(output, '[0,2]');
   git('update-ref', ref, parent);
   const result = await finalizeFrozenCommit({ repo, candidate, ref });
   assert.ok(result.commit, JSON.stringify(result));
-  assert.equal(git('show', result.commit + ':' + schema), '[1,2]');
+  assert.equal(git('show', result.commit + ':' + first), '1');
+  assert.equal(git('show', result.commit + ':' + second), '2');
+  assert.equal(git('show', result.commit + ':' + output), '[1,2]');
   const conflict = commit(first, '3');
   const publication = {};
   t.after(() => publication.releasePreparation?.());
@@ -1800,6 +1806,15 @@ test('publication regenerates a conflicting website plugin schema from both auth
   assert.equal(publication.releasePreparation, undefined, 'an existing source conflict must not acquire a render seat');
   git('update-ref', ref, base);
   assert.equal((await finalizeFrozenCommit({ repo, candidate: stale, ref })).gate?.check, 'runtime generated outputs');
+
+  commit(first, '0');
+  git('rm', '--', entry);
+  const withoutRenderer = commit(output, '[0,2]');
+  git('update-ref', ref, withoutRenderer);
+  const unverified = await finalizeFrozenCommit({ repo, candidate, ref });
+  assert.equal(unverified.gate?.check, 'runtime generated outputs');
+  assert.deepEqual(unverified.gate.findings, [`${output}: no owning renderer verified this change`]);
+  assert.equal(git('rev-parse', ref), withoutRenderer);
 });
 
 test('Website i18n publication verifies the English catalogue and existing translated slices', async t => {

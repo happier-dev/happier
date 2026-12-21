@@ -1050,10 +1050,11 @@ const isPluginTranslationOutput = path => path === PLUGIN_TRANSLATION_KEYS || pa
 const isPluginProductOutput = path => BUNDLED_MANIFEST_ASSET.test(path)
   || isBundledProductEntry(path) || isPluginTranslationOutput(path);
 const isHostModuleProjection = path => /^packages\/protocol\/src\/plugins\/ui\/hostProvidedProtocol(?:ModuleLoaders|Modules|Subpaths)\.generated\.ts$/u.test(path);
+const isStandaloneProductOutput = path => standaloneProductProjections.some(({ outputs }) => outputs.includes(path));
 
 export function isProductGeneratedOutput(path) {
   return !isRollingGeneratedOutput(path) && (isRuntimeGeneratedOutput(path) || isActionDtoOutput(path)
-    || isPluginProductOutput(path) || standaloneProductProjections.some(({ outputs }) => outputs.includes(path))
+    || isPluginProductOutput(path) || isStandaloneProductOutput(path)
     || (!TEST_OR_DOC.test(path) && /(?:\.generated\.(?:(?:d\.)?[cm]?[jt]sx?|json)$|\/generated(?:\/|\.ts$))/u.test(path)));
 }
 
@@ -1065,7 +1066,7 @@ function generatedOutputProducer(path) {
 }
 
 export function isCommitRegenerableOutput(path) {
-  return generatedOutputProducer(path) !== undefined;
+  return generatedOutputProducer(path) !== undefined || isStandaloneProductOutput(path);
 }
 
 function sourceSnapshot(root) {
@@ -1320,11 +1321,9 @@ const websiteSliceRoot = `${websiteI18n}/generated/slices/`;
 const websiteOverlayRoot = `${websiteI18n}/messages/overlays/`;
 const overlayLocale = /^([a-z]{2,3}(?:-[A-Za-z0-9]+)*)\.json$/u;
 
-export const WEBSITE_PLUGIN_SCHEMA = 'apps/website/public/schemas/plugin-manifest-v2.json';
-
 const standaloneProductProjections = [
   { entry: 'apps/website/scripts/generate-plugin-manifest-schema.mjs', args: [],
-    outputs: [WEBSITE_PLUGIN_SCHEMA], requiresFeaturePolicies: true, scoped: true,
+    outputs: ['apps/website/public/schemas/plugin-manifest-v2.json'], requiresFeaturePolicies: true, scoped: true,
     inputs: ['packages/protocol/src/plugins/manifest', websiteWriteChangedFile], capture: ['apps/website/package.json'] },
   { ...SERVER_SCHEMA_SYNC, args: ['--quiet'] },
   { entry: 'packages/plugins/pi/scripts/generateNativeProviderAuthEnv.mjs', args: [],
