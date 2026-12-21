@@ -1807,7 +1807,6 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
         expect(publicAuthoringDefinitionSource).toContain('factory: createReviewAgentRuntime');
         expect(publicAuthoringDefinitionSource).toContain('runtime: speechToTextRuntime');
         expect(publicAuthoringDefinitionSource).toContain('runtime: textToSpeechRuntime');
-        expect(publicAuthoringDaemon).toContain("context.ui?.status.set('review-summary'");
         expect(publicAuthoringDaemon).not.toContain('api.actions.register');
         expect(publicAuthoringDaemon).not.toContain('api.hooks.register');
         expect(publicAuthoringDaemon).not.toContain('api.agents.register');
@@ -2276,6 +2275,23 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
         // `happier` command instead.
         expect(readme).toContain('hdev plugins create my-session-agent --template session-agent');
         expect(readme).not.toContain("copy this package's");
+    });
+
+    it('summarizes a review from Agent and MCP without a current Session presentation service', async () => {
+        const module = await import(pathToFileURL(join(examplesRoot, 'public-authoring', 'index.ts')).href) as Readonly<{
+            manifest: PluginManifest;
+            activate: DefinedPlugin['activate'];
+        }>;
+        const testkit = await createPluginTestkit({ manifest: module.manifest, module });
+        const transcript = 'The review identified one follow-up.';
+        try {
+            for (const surface of ['agent', 'mcp'] as const) {
+                await expect(testkit.invokeAction('review-summary', { transcript }, { surface }))
+                    .resolves.toEqual({ summary: transcript, bullets: [transcript] });
+            }
+        } finally {
+            await testkit.dispose();
+        }
     });
 
     it('declares each production reference\'s packed Action and packaged Resource contract', async () => {
