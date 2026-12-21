@@ -1081,7 +1081,9 @@ export async function setServerProfileEndpointsById(opts: Readonly<{
 export async function setServerProfileClientCertificate(opts: Readonly<{
   serverId: string;
   credential: Readonly<{ certificatePath: string; keyPath: string }> | null;
+  assertCurrent?: () => Promise<void>;
 }>): Promise<ServerProfile> {
+  await opts.assertCurrent?.();
   const profile = await getServerProfile(opts.serverId);
   const { resolveServerProfileApiUrl } = await import('@/configuration/serverSelection');
   const targetUrl = resolveServerProfileApiUrl(profile);
@@ -1106,7 +1108,8 @@ export async function setServerProfileClientCertificate(opts: Readonly<{
     }
   }
 
-  const settings = await updateSettings(current => {
+  const settings = await updateSettings(async current => {
+    await opts.assertCurrent?.();
     const raw = current.servers?.[profile.id];
     if (!raw) throw Object.assign(new Error('The saved profile is no longer available.'), { code: 'invalid_arguments' });
     const saved = requireProfileProjection(raw, profile.id);

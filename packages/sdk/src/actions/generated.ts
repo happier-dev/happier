@@ -464,6 +464,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "machines.guard.activity.undo",
   "machines.guard.idleStop.keepRunning",
   "machines.guard.sessionCeiling.set",
+  "machines.homeClientCertificate.set",
   "machines.isolation.set",
   "machines.local.service.autostart.set",
   "machines.local.service.cancel",
@@ -2589,6 +2590,9 @@ export type GeneratedActions = Readonly<{
       readonly sessionCeiling: Readonly<{
         readonly set: (input: PublicActionInputById["machines.guard.sessionCeiling.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.guard.sessionCeiling.set">>;
       }> ;
+    }> ;
+    readonly homeClientCertificate: Readonly<{
+      readonly set: (input: PublicActionInputById["machines.homeClientCertificate.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.homeClientCertificate.set">>;
     }> ;
     readonly isolation: Readonly<{
       readonly get: (input: PublicActionInputById["machines.isolation.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.isolation.get">>;
@@ -6254,6 +6258,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           sessionCeiling: {
             set: (input: PublicActionInputById["machines.guard.sessionCeiling.set"], options?: ActionExecutionOptions) => execute("machines.guard.sessionCeiling.set", input, options),
           },
+        },
+        homeClientCertificate: {
+          set: (input: PublicActionInputById["machines.homeClientCertificate.set"], options?: ActionExecutionOptions) => execute("machines.homeClientCertificate.set", input, options),
         },
         isolation: {
           get: (input: PublicActionInputById["machines.isolation.get"], options?: ActionExecutionOptions) => execute("machines.isolation.get", input, options),

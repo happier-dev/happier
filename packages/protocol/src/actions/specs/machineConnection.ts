@@ -1,6 +1,6 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { HOME_CONNECT_AND_FOCUS_ACTION_ID_V1, HOME_FORGET_ACTION_ID_V1, HOME_SWITCH_ACTION_ID_V1 } from './machineConnectionActionIdsV1.js';
-import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from './machineConnectionActionIdsV1.js';
+import { MACHINE_HOME_CLIENT_CERTIFICATE_SET_ACTION_ID_V1, MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from './machineConnectionActionIdsV1.js';
 import { MachineSecurityInspectInputV1Schema, MachineSecurityInspectResultV1Schema } from '../../machines/security/machineSecurityInspectV1.js';
 import { MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1, MACHINE_ADD_SSH_ACTION_IDS, MACHINE_PAGE_ACTION_IDS, MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, MACHINE_ACTIVITY_LIST_ACTION_ID, MACHINE_PAIRING_CANCEL_ACTION_ID_V1, PERSONAL_HOME_CREATE_ACTION_ID_V1 } from './machineConnectionActionIdsV1.js';
 export { MACHINE_ADD_SSH_ACTION_IDS, MACHINE_PAGE_ACTION_IDS, MACHINE_MANAGED_INSTALLATION_ACTION_IDS } from './machineConnectionActionIdsV1.js';
@@ -52,6 +52,12 @@ export const MachineMetadataUpdateInputSchema = lazyZodSchema(() => z.strictObje
     windowsRemoteSessionLaunchMode: z.optional(z.nullable(z.enum(['hidden', 'windows_terminal', 'console']))),
   }).check(z.refine(value => Object.keys(value).length > 0)),
 }));
+export const MachineHomeClientCertificateSetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...machineTarget,
+  credential: z.nullable(z.strictObject({ certificatePath: id, keyPath: id })),
+}));
+const MachineHomeClientCertificateSetOutputV1Schema = lazyZodSchema(() =>
+  z.strictObject({ status: z.enum(['bound', 'removed']) }));
 export const MachineStopDaemonInputSchema = lazyZodSchema(() => z.strictObject(machineTarget));
 export const MachineRunsListInputSchema = lazyZodSchema(() => z.strictObject(machineTarget));
 export const MachineRemoveInputSchema = lazyZodSchema(() => z.strictObject(machineTarget));
@@ -99,6 +105,7 @@ export const MACHINE_PAGE_ACTION_INPUT_SCHEMAS = {
   [MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1]: MachineCliUpdateRemoteInputV1Schema,
   [MACHINE_SECURITY_INSPECT_ACTION_ID_V1]: MachineSecurityInspectInputV1Schema,
   'machines.metadata.update': MachineMetadataUpdateInputSchema,
+  [MACHINE_HOME_CLIENT_CERTIFICATE_SET_ACTION_ID_V1]: MachineHomeClientCertificateSetInputV1Schema,
   'machines.daemon.stop': MachineStopDaemonInputSchema,
   'machines.remove': MachineRemoveInputSchema,
   'machines.runs.list': MachineRunsListInputSchema,
@@ -113,6 +120,7 @@ export const MACHINE_PAGE_ACTION_OUTPUT_SCHEMAS = {
   [MACHINE_SECURITY_INSPECT_ACTION_ID_V1]: MachineSecurityInspectResultV1Schema,
   'machines.runs.list': DaemonExecutionRunListResponseSchema,
   'machines.metadata.update': lazyZodSchema(() => z.strictObject({ version: z.number().check(z.int(), z.nonnegative()) })),
+  [MACHINE_HOME_CLIENT_CERTIFICATE_SET_ACTION_ID_V1]: MachineHomeClientCertificateSetOutputV1Schema,
   'machines.daemon.stop': lazyZodSchema(() => z.strictObject({ message: z.string() })),
   'machines.remove': lazyZodSchema(() => z.union([
     z.strictObject({ status: z.enum(machineRemovalRetirementStatuses) }),
@@ -320,6 +328,26 @@ function createMachineConnectionActionSpecs() {
     inputHints: { description: 'Change the machine name or Windows session launch mode through versioned Machine metadata.', fields: [
       { path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true },
       { path: 'expectedVersion', title: 'Metadata version', widget: 'text' }, { path: 'patch', title: 'Changes', widget: 'json', required: true },
+    ] },
+  },
+  {
+    id: MACHINE_HOME_CLIENT_CERTIFICATE_SET_ACTION_ID_V1,
+    title: 'Set machine Home certificate files',
+    description: 'Bind or remove a client certificate and private key file for the Home on the selected Machine.',
+    safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'machine', placements: [],
+    originalExecution: { daemonIngressSurfaces: ['ui', 'cli'], machineAdmission: 'custodian_only' },
+    approval: { result: 'required' }, approvalScope: 'machine', approvalPolicy: { uiConfirmation: 'policy' },
+    approvalInputCustody: 'live_only',
+    projectObservationInput: redactObservationInputPaths('credential.certificatePath', 'credential.keyPath'),
+    surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: false },
+    bindings: { mcpToolName: 'machines_home_client_certificate_set' },
+    toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
+    inputSchema: MachineHomeClientCertificateSetInputV1Schema, outputSchema: MachineHomeClientCertificateSetOutputV1Schema,
+    invocationServerIdForInput: actionInputServerId(MachineHomeClientCertificateSetInputV1Schema, input => input.serverId),
+    inputHints: { fields: [
+      { path: 'machineId', title: 'Machine ID', widget: 'text', required: true },
+      { path: 'credential', title: 'Local certificate and key file paths', widget: 'json', required: true,
+        description: 'Supply certificatePath and keyPath on this Machine, or null to remove the binding.' },
     ] },
   },
   {

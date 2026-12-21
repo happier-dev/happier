@@ -1043,6 +1043,11 @@ happier server set --server-id work --client-certificate ./replacement-chain.pem
 happier server set --server-id work --remove-client-certificate
 ```
 
+After sign-in, the `machines.homeClientCertificate.set` Action lets the
+Machine's custodian bind or remove the files on that Machine. Paths are local
+to the receiving daemon. The Action asks for approval by default and follows
+the custodian's Action approval settings.
+
 A failed replacement leaves the current association in place. Removing the
 association leaves the files on disk. Set up an alternate way to reach a
 certificate-required Home before removing its association.
