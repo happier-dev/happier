@@ -110,29 +110,28 @@ function useStoreListingEngagement(
     summary: RegistryItemV1['summary'] | null | undefined,
 ): StoreListingEngagementToggles {
     const { executeForPresentation, executeValue, ready } = useMountedActionExecution(scope);
-    const engagementIdentity = React.useMemo(() => scope && summary
-        ? JSON.stringify([scope.serverId, scope.accountId, summary.itemId, summary.publisher?.accountId ?? null])
-        : null, [scope, summary]);
+    const slug = summary?.itemId;
+    const creatorAccountId = summary?.publisher?.accountId;
+    const viewerAccountId = scope?.accountId;
+    const engagementIdentity = scope && slug
+        ? JSON.stringify([scope.serverId, scope.accountId, slug, creatorAccountId ?? null])
+        : null;
     const [engagement, setEngagement] = React.useState<StoreListingEngagement | null>(null);
     const engagementIdentityRef = React.useRef(engagementIdentity);
     engagementIdentityRef.current = engagementIdentity;
     const likeId = COMMUNITY_INDEX_ACTION_IDS_V1.like;
     const followId = COMMUNITY_INDEX_ACTION_IDS_V1.follow;
-    const engagementReadId = COMMUNITY_INDEX_ACTION_IDS_V1.engagementRead;
-    const readEngagement = React.useCallback(async () => {
-        if (!scope || !summary || !ready) return null;
-        return CommunityIndexEngagementV1Schema.parse(await executeValue(engagementReadId, { slug: summary.itemId }));
-    }, [engagementReadId, executeValue, ready, scope, summary]);
     React.useEffect(() => {
-        let active = true;
-        const identity = engagementIdentity;
         setEngagement(null);
-        void readEngagement().then(
-            next => { if (active) setEngagement(next && identity ? { identity, value: next } : null); },
-            () => { if (active) setEngagement(null); },
-        );
+        if (!ready || !slug || !engagementIdentity) return;
+        let active = true;
+        void executeValue(COMMUNITY_INDEX_ACTION_IDS_V1.engagementRead, { slug }).then(
+            next => {
+                if (active) setEngagement({ identity: engagementIdentity, value: CommunityIndexEngagementV1Schema.parse(next) });
+            },
+        ).catch(() => { if (active) setEngagement(null); });
         return () => { active = false; };
-    }, [readEngagement]);
+    }, [engagementIdentity, executeValue, ready, slug]);
     // Each press returns its mutation's promise to its own button, whose pressable holds it pending; Like and Follow
     // never share a pending slot.
     const run = React.useCallback(async (mutation: StoreListingEngagementMutation) => {
@@ -156,17 +155,16 @@ function useStoreListingEngagement(
         }
     }, [engagementIdentity, executeForPresentation, ready]);
     return React.useMemo(() => {
-        if (!scope || !summary || !engagement || engagement.identity !== engagementIdentity) return NO_ENGAGEMENT;
+        if (!viewerAccountId || !slug || !engagement || engagement.identity !== engagementIdentity) return NO_ENGAGEMENT;
         const { value } = engagement;
-        const creatorAccountId = summary.publisher?.accountId;
         return {
             like: { on: value.liked, disabled: !ready,
-                onPress: () => run({ kind: 'like', actionId: likeId, input: { slug: summary.itemId, liked: !value.liked } }) },
-            follow: creatorAccountId && creatorAccountId !== scope.accountId ? { on: value.following, disabled: !ready,
+                onPress: () => run({ kind: 'like', actionId: likeId, input: { slug, liked: !value.liked } }) },
+            follow: creatorAccountId && creatorAccountId !== viewerAccountId ? { on: value.following, disabled: !ready,
                 onPress: () => run({ kind: 'follow', actionId: followId, input: { accountId: creatorAccountId, following: !value.following } }),
             } : null,
         };
-    }, [engagement, engagementIdentity, followId, likeId, ready, run, scope, summary]);
+    }, [creatorAccountId, engagement, engagementIdentity, followId, likeId, ready, run, slug, viewerAccountId]);
 }
 
 /** Catalog selection and presentation only; the existing browser Action owns acquisition, review and restart. */
