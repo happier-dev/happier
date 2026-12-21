@@ -1,4 +1,5 @@
 import { StorageInventoryKindV1Schema, type StorageInventoryItemV1, type StorageInventoryKindV1, type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { PromptFoldersV1 } from '@happier-dev/protocol/prompts/library/promptFoldersV1';
 
 import { projectArtifactBrowserRow, type ArtifactBrowserRow } from '@/components/artifacts/artifactBrowserModel';
@@ -182,8 +183,11 @@ export function projectAccountStorageItems(items: readonly StorageInventoryItemV
             ? readDiscussionAttachmentDetails(exact.message, location.attachmentId ?? item.id)
             : null;
         const bytes = item.storedSizeBytes ?? undefined;
+        const rowId = location.kind === 'pluginCollection'
+            ? buildQualifiedPluginContributionKey({ pluginId: location.pluginId, localId: location.collectionId })
+            : item.id;
         return {
-            key: item.kind === 'artifacts' ? item.id : `${item.kind}-${item.id}`,
+            key: item.kind === 'artifacts' ? rowId : `${item.kind}-${rowId}`,
             id: item.id,
             kind: item.kind,
             bytes,

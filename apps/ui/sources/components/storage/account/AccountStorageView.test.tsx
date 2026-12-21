@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ReactTestInstance } from 'react-test-renderer';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { STORAGE_INVENTORY_PAGE_ACCEPT_V1, type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { STORAGE_INVENTORY_PAGE_ACCEPT_V1, type StorageInventoryItemV1, type StorageInventoryV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibrarySchemasV1';
 import {
   ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -528,6 +528,30 @@ async function invokeStorageCommand(title: string) {
 }
 
 describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
+  it('lists two plugins’ Collections with the same local id', async () => {
+    const collection = (pluginId: string, storedSizeBytes: number): StorageInventoryItemV1 => ({
+      id: 'notes', kind: 'pluginCollections', storedSizeBytes, createdAt: null,
+      location: { kind: 'pluginCollection', pluginId, collectionId: 'notes' },
+    });
+    const disconnect = await serve(null, {
+      pages: [[collection('com.example.alpha', 20_000), collection('com.example.beta', 10_000)], []],
+    });
+    try {
+      await expect((async () => {
+        const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
+        try {
+          await layOut(screen, 'storage:collection:stage');
+          await vi.waitFor(() => expect(itemOrder(screen)).toHaveLength(2));
+          return itemOrder(screen).map(key => textOf(screen.findHostByTestId(`storage:item:${key}`)));
+        } finally {
+          await screen.unmount();
+        }
+      })()).resolves.toEqual([expect.stringContaining(storage(20_000)), expect.stringContaining(storage(10_000))]);
+    } finally {
+      await disconnect();
+    }
+  });
+
   it('offers one Export everything and one Local History entry on each Storage visit', async () => {
     const disconnect = await serve(null);
     try {
