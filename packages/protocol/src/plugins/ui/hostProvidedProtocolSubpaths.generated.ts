@@ -2489,6 +2489,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/recording/results',
     '@happier-dev/protocol/registries',
     '@happier-dev/protocol/registries/assetItemTypesV1',
+    '@happier-dev/protocol/registries/communityIndexCreatorProfileV1',
     '@happier-dev/protocol/registries/communityIndexReadV1',
     '@happier-dev/protocol/registries/communityIndexV1',
     '@happier-dev/protocol/registries/communityStoreListingLinkV1',

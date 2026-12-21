@@ -306,7 +306,61 @@ it('lists and reads the shipped starter catalog through its advertised remote re
   expect(item.payload).toMatchObject({ kind: 'starter', starter: { title: expect.any(String) } });
 });
 
+it('keeps creator identity out of ordinary inline catalog authority', async () => {
+  const source: RegistrySourceDescriptorV1 = {
+    id: 'inline-designs', title: 'Inline designs', format: 'happier-catalog', kinds: ['designTemplate'],
+    url: 'https://catalog.example.test/designs.json', enabled: true, addedAt: 0,
+    origin: { kind: 'user' }, removable: true,
+  };
+  const item = {
+    summary: { sourceId: source.id, kind: 'designTemplate' as const, itemId: 'paper', title: 'Paper', version: '1.0.0' },
+    payload: { kind: 'designTemplate' as const, version: '1.0.0', contentBase64: 'e30=' },
+  };
+  let catalog: unknown = { v: 1, kind: 'happier-catalog', items: [item] };
+  const host = createRegistryHostV1({ host: 'web', readSources: async () => [source], http: {
+    getJson: async () => ({ ok: true, value: catalog, fetchedAt: 1 }),
+    getText: async () => { throw new Error('Unexpected text read'); },
+    getBytes: async () => { throw new Error('Unexpected byte read'); },
+  } });
+  await expect(host.execute('registries.items.read', {
+    kind: 'designTemplate', sourceId: source.id, itemId: 'paper', version: '1.0.0',
+  })).resolves.toMatchObject({ item });
+
+  catalog = { v: 1, kind: 'happier-catalog', items: [
+    { ...item, creatorProfile: { profileUrl: 'https://profiles.example.test/@unrelated' } },
+  ] };
+  await expect(host.execute('registries.items.read', {
+    kind: 'designTemplate', sourceId: source.id, itemId: 'paper', version: '1.0.0',
+  })).rejects.toMatchObject({ status: { state: 'invalid_source' } });
+});
+
 describe('Community Index detail', () => {
+  it('projects the profile consent result through the existing pinned Registry Action', async () => {
+    const source = listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [] })
+      .find(entry => entry.id === HAPPIER_COMMUNITY_SOURCE_ID)!;
+    const path = '/v1/community-index/listings/paper/versions/1.0.0';
+    const creatorProfile = { profileUrl: 'https://profiles.example.test/@paper', avatarUrl: 'https://profiles.example.test/paper.png' };
+    const item = { fetchedAt: 1, summary: { sourceId: source.id, kind: 'designTemplate', itemId: 'paper',
+      title: 'Paper', version: '1.0.0' }, payload: { kind: 'designTemplate', version: '1.0.0', contentBase64: 'e30=' } };
+    const reads: string[] = [];
+    const host = createRegistryHostV1({ host: 'web', readSources: async () => [source], http: {
+      async getJson(rawUrl) {
+        const url = new URL(rawUrl);
+        reads.push(`${url.pathname}${url.search}`);
+        if (url.pathname !== path) return { ok: false, status: { state: 'not_found' } };
+        return { ok: true, value: url.searchParams.get('creatorProfile') === '1' ? { ...item, creatorProfile } : item, fetchedAt: 1 };
+      },
+      async getText() { throw new Error('Unexpected text read'); },
+      async getBytes() { throw new Error('Unexpected byte read'); },
+    }, daemonFetch: async () => { throw new Error('Unexpected daemon read'); } });
+    const pointer = { kind: 'designTemplate', sourceId: source.id, itemId: 'paper', version: '1.0.0' };
+    const ordinary = await host.execute('registries.items.read', pointer);
+    expect(ordinary).toEqual({ item });
+    const disclosed = await host.execute('registries.items.read', { ...pointer, creatorProfile: true });
+    expect(disclosed).toEqual({ item: { ...item, creatorProfile } });
+    expect(reads).toEqual([path, `${path}?creatorProfile=1`]);
+  });
+
   it.each([undefined, '1.0.0'])('opens %s in one version request', async version => {
     const source = listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [] })
       .find(entry => entry.id === HAPPIER_COMMUNITY_SOURCE_ID)!;

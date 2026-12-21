@@ -170,7 +170,9 @@ function decodeVersionPayload(payloadBytes: Uint8Array): RegistryItemPayloadV1 {
     return payload;
 }
 
-export async function readCommunityIndexVersion(slug: string, version: string | undefined, ifNoneMatch: IfNoneMatch): Promise<Conditional<RegistryItemV1>> {
+export async function readCommunityIndexVersion(
+    slug: string, version: string | undefined, ifNoneMatch: IfNoneMatch, includeCreatorProfile = false,
+): Promise<Conditional<RegistryItemV1>> {
     return inReadSnapshot(async tx => {
         const eagerPayload = ifNoneMatch === undefined;
         const listing = await tx.communityIndexListing.findUnique({
@@ -191,6 +193,10 @@ export async function readCommunityIndexVersion(slug: string, version: string | 
         const summary = summaryForVersion(listing, exact);
         // Refresh cached Workflow responses produced before the current portable projection.
         const projection = listing.kind === 'workflow' ? ['portable-schedules', 'portable-action-inputs'] : [];
+        const creatorProfile = includeCreatorProfile && listing.publisherAccountId
+            ? await readCommunityIndexCreatorProfile(tx, listing.publisherAccountId)
+            : undefined;
+        if (creatorProfile) projection.push(JSON.stringify(creatorProfile));
         const etag = makeHttpEntityTag(JSON.stringify([summary, exact.id, exact.createdAt, ...projection]));
         if (matchesHttpIfNoneMatch(ifNoneMatch, etag)) return { status: 'not_modified', etag };
         const payloadBytes = 'payloadBytes' in exact
@@ -198,6 +204,7 @@ export async function readCommunityIndexVersion(slug: string, version: string | 
             : (await tx.communityIndexVersion.findUniqueOrThrow({ where: { id: exact.id }, select: { payloadBytes: true } })).payloadBytes;
         return { status: 'ready', etag, value: {
             summary, payload: decodeVersionPayload(payloadBytes), fetchedAt: exact.createdAt.getTime(),
+            ...(creatorProfile ? { creatorProfile } : {}),
         } };
     });
 }

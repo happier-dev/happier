@@ -140,7 +140,8 @@ export const happierCatalogRegistryAdapterV1: RegistryFormatAdapterV1 = {
   },
   async read(ctx, req) {
     if (isCommunityIndexCatalogUrlV1(req.source.url)) {
-      const read = await ctx.http.getJson(communityIndexVersionUrlV1(req.source.url, req.itemId, req.version), { source: req.source });
+      const url = communityIndexVersionUrlV1(req.source.url, req.itemId, req.version, req.creatorProfile);
+      const read = await ctx.http.getJson(url, { source: req.source });
       if (!read.ok) throw new RegistryFetchErrorV1(read.status);
       return bindHappierCatalogItemV1(read.value, { ...req, sourceId: req.source.id });
     }

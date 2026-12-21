@@ -223,9 +223,10 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
     reference: Extract<MarketplaceCatalogReferenceV1, { type: 'registryItem' }>;
     children: (state: RegistryListingState) => React.ReactNode;
 }>): React.ReactNode {
-    const read = useRegistryItem({ kind, sourceId: reference.sourceId, itemId: reference.itemId,
-        ...(reference.version ? { version: reference.version } : {}) });
     const reportTarget = useCommunityReportTarget(reference.sourceId);
+    const read = useRegistryItem({ kind, sourceId: reference.sourceId, itemId: reference.itemId,
+        ...(reference.version ? { version: reference.version } : {}),
+        ...(reportTarget ? { creatorProfile: true } : {}) });
     const reportScope = reportTarget?.kind === 'governed' ? reportTarget.scope : null;
     const recipient = useActiveServerAccountScope();
     const sourceTitle = useRegistrySourceDescriptor(reference.sourceId)?.title;
@@ -243,7 +244,8 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
                 mark={<StoreItemMark facts={{ kind, title: item.summary.title, brand: item.payload.kind === 'asset' ? admitRegistrySummaryMark(item.summary).brandMark : undefined,
                     packArtwork: item.payload.kind === 'asset' ? item.payload.items[0] : undefined }} size={40} />}
                 facts={{}} testID={`store.${kind}.header`}
-                details={<StoreListingByline summary={item.summary} follow={engagement.follow} showLikes={!likeInFooter} />}
+                details={<StoreListingByline summary={item.summary} creatorProfile={item.creatorProfile}
+                    follow={engagement.follow} showLikes={!likeInFooter} />}
                 {...(reportTarget ? { menuItems: [{ id: 'report', title: t('capabilities.store.community.report.entry'),
                     icon: 'flag' as const, testID: 'store.listing.report', onSelect: () => showStoreReportSheet({
                         target: reportTarget, slug: item.summary.itemId, name: item.summary.title }) }] } : {})} />

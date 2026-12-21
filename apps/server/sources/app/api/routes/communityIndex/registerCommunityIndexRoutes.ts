@@ -114,14 +114,16 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         await readCommunityIndexListing(request.params.slug, request.headers['if-none-match'], request.query.creatorProfile === '1')));
     app.get(`${listing}/versions`, {
         preHandler: [publicGate],
-        schema: { params, response: { 200: RegistryItemV1Schema, ...publicReadRefusals } },
+        schema: { params, querystring: CommunityIndexListingReadQueryV1Schema,
+            response: { 200: RegistryItemV1Schema, ...publicReadRefusals } },
     }, async (request, reply) => sendPublicRead(reply,
-        await readCommunityIndexVersion(request.params.slug, undefined, request.headers['if-none-match'])));
+        await readCommunityIndexVersion(request.params.slug, undefined, request.headers['if-none-match'], request.query.creatorProfile === '1')));
     app.get(`${listing}/versions/:version`, {
         preHandler: [publicGate],
-        schema: { params: CommunityIndexVersionParamsV1Schema, response: { 200: RegistryItemV1Schema, ...publicReadRefusals } },
+        schema: { params: CommunityIndexVersionParamsV1Schema, querystring: CommunityIndexListingReadQueryV1Schema,
+            response: { 200: RegistryItemV1Schema, ...publicReadRefusals } },
     }, async (request, reply) => sendPublicRead(reply,
-        await readCommunityIndexVersion(request.params.slug, request.params.version, request.headers['if-none-match'])));
+        await readCommunityIndexVersion(request.params.slug, request.params.version, request.headers['if-none-match'], request.query.creatorProfile === '1')));
     registerExactAssetReadRoutes(app, readPublishedCommunityAssetMemberInTx, readCommunityIndexListingMediaInTx);
 
     app.post(homeDomainActionPathForMethod(action.publish, 'POST'), { ...publisher, schema: {

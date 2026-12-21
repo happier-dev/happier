@@ -28,6 +28,7 @@ import { pausePublicProfile } from '@/app/account/profile/publicProfilePause';
 import { publishPublicProfile } from '@/app/account/profile/publicProfilePublish';
 import { updatePublicProfile } from '@/app/account/profile/publicProfileUpdate';
 import { readCommunityIndexVersion } from '@/app/communityIndex/read';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
@@ -234,7 +235,7 @@ describe('Community Index through the server API', () => {
         }, { authentication: 'real' });
     });
 
-    it('projects a creator profile only on opted-in Store detail reads while public disclosure permits it', async () => {
+    it('projects a creator profile only on opted-in Store detail and exact reads while public disclosure permits it', async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true',
             HAPPIER_FEATURE_ACCOUNT_PUBLIC_PROFILES__ENABLED: 'true',
@@ -250,13 +251,26 @@ describe('Community Index through the server API', () => {
         if (!avatar.ok || !avatar.response.avatar) throw new Error('Expected Account avatar upload to succeed');
         expect(await publishPublicProfile(creator.id, publicProfilePublication(), process.env, publicProfileServerDependencies))
             .toMatchObject({ kind: 'updated' });
+        const selectedPayload = RegistryItemPayloadV1Schema.parse({
+            kind: 'designSystem', state: 'published', version: '1.0.0', contentBase64: Buffer.from(JSON.stringify({
+                v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: 'Selected profile design.',
+                tokenModes: [], provenance: [], specimens: [], assets: [],
+            })).toString('base64'),
+        });
+        const latestPayload = RegistryItemPayloadV1Schema.parse({ ...selectedPayload, version: '2.0.0' });
+        const selectedBytes = Buffer.from(JSON.stringify(selectedPayload));
+        const latestBytes = Buffer.from(JSON.stringify(latestPayload));
         const listing = await db.communityIndexListing.create({ data: {
             publisherAccountId: creator.id, publisherByline: 'Creator Profile', slug: 'creator-profile-listing', kind: 'designSystem',
             title: 'Creator profile listing', summary: '', markdownDescription: '', galleryKeys: [], tags: [], license: 'CC0-1.0',
         } });
-        await db.communityIndexVersion.create({ data: {
-            listingId: listing.id, version: '1.0.0', payloadBytes: Buffer.from('{}'), byteSize: BigInt(2),
-        } });
+        await db.communityIndexVersion.createMany({ data: [{
+            listingId: listing.id, version: '1.0.0', payloadBytes: selectedBytes,
+            byteSize: BigInt(selectedBytes.byteLength),
+        }, {
+            listingId: listing.id, version: '2.0.0', payloadBytes: latestBytes,
+            byteSize: BigInt(latestBytes.byteLength),
+        }] });
 
         const directory = await auth.createToken(creator.id, undefined, { kind: 'account_directory', authority: 'present_user', signIn: 'new' });
         const native = await auth.createToken(creator.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
@@ -265,6 +279,7 @@ describe('Community Index through the server API', () => {
             registerCommunityIndexRoutes(app);
         }, async app => {
             const path = '/v1/community-index/listings/creator-profile-listing';
+            const exactPath = `${path}/versions/1.0.0`;
             const previewPath = COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1;
             const mint = await app.inject({ method: 'POST', url: publisherCredentialPath, headers: bearer(directory) });
             expect(mint.statusCode).toBe(200);
@@ -279,6 +294,28 @@ describe('Community Index through the server API', () => {
             expect(defaultDetail.statusCode).toBe(200);
             expect(CommunityIndexListingV1Schema.parse(defaultDetail.json())).not.toHaveProperty('creatorProfile');
             expect(CommunityIndexListingReadV1Schema.parse(defaultDetail.json())).not.toHaveProperty('creatorProfile');
+
+            const readExact = async (url: string, etag?: string) => {
+                let profileReads = 0;
+                const stop = observeSqliteRequests({ before: ({ model }) => {
+                    if (model === 'AccountPublicProfile') profileReads++;
+                } });
+                try {
+                    const response = await app.inject({ url, headers: etag ? { 'if-none-match': etag } : {} });
+                    return { response, profileReads };
+                } finally {
+                    stop();
+                }
+            };
+            const regularExact = await readExact(exactPath);
+            expect(regularExact.response.statusCode).toBe(200);
+            expect(RegistryItemV1Schema.parse(regularExact.response.json())).toMatchObject({
+                summary: { version: '1.0.0', publisher: { accountId: creator.id } }, payload: selectedPayload,
+            });
+            expect(regularExact.response.json()).not.toHaveProperty('creatorProfile');
+            expect(regularExact.profileReads).toBe(0);
+            const optedInExactPath = `${exactPath}?creatorProfile=1`;
+            const exactDisclosed = await readExact(optedInExactPath);
 
             const disclosed = await app.inject(`${path}?creatorProfile=1`);
             expect(disclosed.statusCode).toBe(200);
@@ -295,10 +332,12 @@ describe('Community Index through the server API', () => {
             expect(await updatePublicProfile(creator.id, { policy: avatarHidden })).toMatchObject({ kind: 'updated' });
             const hidden = await app.inject(`${path}?creatorProfile=1`);
             expect(hidden.json().creatorProfile).toEqual({ profileUrl: 'https://profiles.example.test/@creator_profile' });
+            const exactHidden = await readExact(optedInExactPath, exactDisclosed.response.headers.etag);
 
             expect(await pausePublicProfile(creator.id)).toMatchObject({ kind: 'updated' });
             const paused = await app.inject(`${path}?creatorProfile=1`);
             expect(paused.json()).not.toHaveProperty('creatorProfile');
+            const exactPaused = await readExact(optedInExactPath, exactHidden.response.headers.etag);
             const pausedPreview = await app.inject({ url: previewPath, headers: bearer(publisher) });
             expect(pausedPreview.statusCode).toBe(200);
             expect(CommunityIndexPublisherPreviewV1Schema.parse(pausedPreview.json())).toEqual({ publicByline: null });
@@ -310,6 +349,18 @@ describe('Community Index through the server API', () => {
             const other = await db.account.create({ data: { publicKey: 'community-other-creator-profile' } });
             const otherNative = await auth.createToken(other.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
             expect((await app.inject({ url: `${previewPath}?slug=creator-profile-listing`, headers: bearer(otherNative) })).statusCode).toBe(404);
+
+            const exactReads = [exactDisclosed, exactHidden, exactPaused];
+            expect(exactReads.map(({ response }) => response.statusCode)).toEqual([200, 200, 200]);
+            expect(exactReads.map(({ profileReads }) => profileReads)).toEqual([1, 1, 1]);
+            const exactItems = exactReads.map(({ response }) => response.json());
+            expect(exactItems.map(({ creatorProfile }) => creatorProfile)).toEqual([
+                { profileUrl: 'https://profiles.example.test/@creator_profile', avatarUrl: avatar.response.avatar.url },
+                { profileUrl: 'https://profiles.example.test/@creator_profile' },
+                undefined,
+            ]);
+            expect(exactItems.map(({ payload }) => payload)).toEqual([selectedPayload, selectedPayload, selectedPayload]);
+            expect(new Set(exactReads.map(({ response }) => response.headers.etag)).size).toBe(3);
         }, { authentication: 'real' });
     });
 

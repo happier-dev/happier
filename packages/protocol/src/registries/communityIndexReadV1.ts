@@ -19,9 +19,13 @@ export function communityIndexListingUrlV1(catalogUrl: string, slug: string, ver
   return new URL(path, catalogUrl).href;
 }
 
-export function communityIndexVersionUrlV1(catalogUrl: string, slug: string, version?: string): string {
+export function communityIndexVersionUrlV1(catalogUrl: string, slug: string, version?: string, creatorProfile?: true): string {
   const listing = communityIndexListingUrlV1(catalogUrl, slug, version);
-  return version === undefined ? `${listing}/versions` : listing;
+  const exact = version === undefined ? `${listing}/versions` : listing;
+  if (!creatorProfile) return exact;
+  const url = new URL(exact);
+  url.searchParams.set('creatorProfile', '1');
+  return url.href;
 }
 
 export function isCommunityIndexExactReadUrlV1(url: string, source: RegistrySourceV1 | undefined): boolean {

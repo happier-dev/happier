@@ -395,17 +395,20 @@ it('opens the exact custom Index listing from Following when Cloud has the same 
   const catalogUrl = `${homeUrl}${COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1}`;
   const summary = {
     sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId: 'nightly-triage', kind: 'workflow',
-    version: '2', title: 'Followed triage workflow',
+    version: '2', title: 'Followed triage workflow', publisher: { name: 'Index author', accountId: 'publisher' },
   } as const;
   const customExact = communityIndexListingUrlV1(catalogUrl, summary.itemId, summary.version);
   const cloudExact = communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, summary.itemId, summary.version);
   const exactReads: string[] = [];
+  const creatorProfile = { profileUrl: 'https://profiles.example.test/@index-author' };
   const listing = (url: string, title: string) => {
     exactReads.push(url);
     const payload = freezeRegistryWorkflowV1({ version: summary.version, definition: { version: 1, inputs: [], defaults: {}, blocks: [{
       kind: 'wait', id: 'notes', document: { text: `${title} instructions`, references: [], attachments: [] },
     }] }, automations: [] });
-    return Response.json({ summary: { ...summary, title }, payload, fetchedAt: 1 });
+    const requestedProfile = new URL(url).searchParams.get('creatorProfile') === '1';
+    return Response.json({ summary: { ...summary, title }, payload, fetchedAt: 1,
+      ...(requestedProfile ? { creatorProfile } : {}) });
   };
   const fixture = await createPlainPromptLibraryCatalogHomeFixture(homeUrl, {
     key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] },
@@ -416,7 +419,8 @@ it('opens the exact custom Index listing from Following when Cloud has the same 
         return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary }] });
       }
       if (path === `${COMMUNITY_INDEX_HTTP_PATH_V1}/following`) return Response.json({ listings: [summary] });
-      if (`${homeUrl}${path}` === customExact) return listing(customExact, 'Custom Index triage');
+      const requested = new URL(path, homeUrl);
+      if (`${requested.origin}${requested.pathname}` === customExact) return listing(requested.href, 'Custom Index triage');
       return null;
     },
     handleExternalRequest: async url => url === cloudExact
@@ -442,9 +446,11 @@ it('opens the exact custom Index listing from Following when Cloud has the same 
   const screen = await renderScreen(<AppPaneProvider><Harness nativeListing /></AppPaneProvider>);
   await press(screen, `store.following.row.${summary.itemId}`);
   await waitForHomeGovernance(() => expect(exactReads.length).toBeGreaterThan(0));
-  expect(exactReads).toContain(customExact);
-  expect(exactReads).not.toContain(cloudExact);
+  const customProfileExact = new URL(customExact);
+  customProfileExact.searchParams.set('creatorProfile', '1');
+  expect(exactReads).toEqual([customProfileExact.href]);
   await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Custom Index triage'));
+  expect(screen.findHostByTestId('store.listing.byline.profile')?.props.accessibilityRole).toBe('link');
 });
 
 it('counts Updates on its chip only after a completed check found some', async () => {

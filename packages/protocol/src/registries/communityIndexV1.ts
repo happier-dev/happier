@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { PublicProfileHttpsUrlV1Schema } from '../account/publicProfile.js';
+import { CommunityIndexCreatorProfileV1Schema } from './communityIndexCreatorProfileV1.js';
 import { RegistryAssetMediaTypeV1Schema } from './registryAssetPackV1.js';
 import { RegistryItemPayloadV1Schema, RegistryItemSummaryV1Schema } from './registryItemsV1.js';
 import { COMMUNITY_INDEX_HTTP_PATH_V1, RegistryKindV1Schema } from './registrySourcesV1.js';
@@ -100,11 +100,7 @@ const communityIndexListingV1Fields = () => ({
   galleryKeys: z.array(z.string()), cover: z.nullable(z.string()), creatorAccountId: z.nullable(z.string()),
   versions: z.array(CommunityIndexVersionSummaryV1Schema),
 });
-/** Explicit detail-read opt-in: the published creator profile is disclosure-owned by Account profiles. */
-export const CommunityIndexCreatorProfileV1Schema = z.strictObject({
-  profileUrl: PublicProfileHttpsUrlV1Schema,
-  avatarUrl: z.optional(PublicProfileHttpsUrlV1Schema),
-});
+export { CommunityIndexCreatorProfileV1Schema, type CommunityIndexCreatorProfileV1 } from './communityIndexCreatorProfileV1.js';
 export const CommunityIndexListingReadQueryV1Schema = z.strictObject({ creatorProfile: z.optional(z.literal('1')) });
 /** Original V1 detail representation remains closed for existing catalog clients. */
 export const CommunityIndexListingV1Schema = lazyZodSchema(() => z.strictObject(communityIndexListingV1Fields()));

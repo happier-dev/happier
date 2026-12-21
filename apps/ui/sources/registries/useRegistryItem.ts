@@ -3,7 +3,7 @@ import { useRegistryActionRead } from './useRegistryActionRead';
 import { useRegistryItemSourceSelection } from './useRegistrySourceRevision';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
-export function useRegistryItem(input: { kind: RegistryKindV1; sourceId: string; itemId: string; version?: string; appMappingCorrection?: RegistryAppMappingV1 }, enabled = true, options?: Readonly<{ installMachineId?: string | null; scope?: ServerAccountScope }>) {
+export function useRegistryItem(input: { kind: RegistryKindV1; sourceId: string; itemId: string; version?: string; creatorProfile?: true; appMappingCorrection?: RegistryAppMappingV1 }, enabled = true, options?: Readonly<{ installMachineId?: string | null; scope?: ServerAccountScope }>) {
     const sourceIds = [input.sourceId];
     const selection = useRegistryItemSourceSelection(input.kind, enabled, sourceIds, options?.scope);
     const read = useRegistryActionRead('registries.items.read', input, value => value, selection.revision,
