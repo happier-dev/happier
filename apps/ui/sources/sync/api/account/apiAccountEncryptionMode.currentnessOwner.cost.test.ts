@@ -492,4 +492,100 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
             invalidateAccountEncryptionModeCache();
         }
     });
+
+    it("carries typed Home admission refusals (credential_scope_retired and update_required) to a joining resolveScopedAccountEncryption waiter", async () => {
+        const cases = [
+            {
+                name: "credential_scope_retired",
+                status: 401,
+                body: { error: "credential_scope_retired" },
+                expectedVerdict: { kind: "auth_failed", status: 401, code: "credential_scope_retired", retryable: false },
+            },
+            {
+                name: "operation_update_required",
+                status: 426,
+                body: {
+                    kind: "update_required",
+                    operation: "account.encryption.currentness",
+                    component: "client",
+                    reason: "client_upgrade_required",
+                },
+                expectedVerdict: {
+                    kind: "update_required",
+                    status: 426,
+                    retryable: false,
+                    requirement: {
+                        kind: "update_required",
+                        operation: "account.encryption.currentness",
+                        component: "client",
+                        reason: "client_upgrade_required",
+                    },
+                },
+            },
+        ] as const;
+
+        for (const testCase of cases) {
+            vi.stubEnv("EXPO_PUBLIC_HAPPY_STORAGE_SCOPE", `curr-owner-refusal-${testCase.name}-${crypto.randomUUID()}`);
+            const { upsertAndActivateServer } = await import("@/sync/domains/server/serverRuntime");
+            const { createCapturedServerReadTransport } = await import("@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport");
+            const { resolveScopedAccountEncryption } = await import("@/sync/encryption/scopedAccountEncryption");
+            const {
+                fetchOperationAccountEncryptionIdentity,
+                invalidateAccountEncryptionModeCache,
+            } = await import("./apiAccountEncryptionMode");
+
+            const home = await upsertAndActivateServer({
+                serverUrl: `https://curr-owner-${testCase.name}.example.test`,
+                name: `Curr Owner ${testCase.name}`,
+            });
+            const credentials = {
+                token: `e30.${Buffer.from(JSON.stringify({ sub: `acct-${testCase.name}` })).toString("base64url")}.sig`,
+                secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                custody: "historical" as const,
+            };
+
+            const gate = createDeferred<void>();
+            let currentnessCalls = 0;
+            setRuntimeFetch(async (url) => {
+                if (new URL(String(url)).pathname === "/v1/account/encryption/currentness") {
+                    currentnessCalls += 1;
+                    await gate.promise;
+                    return Response.json(testCase.body, { status: testCase.status });
+                }
+                return new Response("{}", { status: 200 });
+            });
+
+            const rawRequest = createServerFetchAtEndpoint({ endpointUrl: home.serverUrl, serverId: home.id, credentials });
+            const profile = createCapturedServerReadTransport({
+                serverId: home.id,
+                credentials,
+                profile: { serverUrl: home.serverUrl },
+            });
+
+            const published: unknown[] = [];
+            const nonAdmissionPromise = fetchOperationAccountEncryptionIdentity(credentials, {
+                request: rawRequest,
+                readTransport: profile,
+            });
+            const admissionPromise = resolveScopedAccountEncryption({
+                serverId: home.id,
+                serverUrl: home.serverUrl,
+                credentials,
+                onAdmission: {
+                    isCurrent: () => true,
+                    publish: (verdict) => { published.push(verdict); },
+                },
+            });
+
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            gate.resolve();
+
+            await expect(nonAdmissionPromise).rejects.toThrow();
+            await expect(admissionPromise).rejects.toThrow();
+            expect(currentnessCalls, `${testCase.name}: joining admission must share the 1 physical GET`).toBe(1);
+            expect(published, `${testCase.name}: joining admission must receive exact typed Home refusal`).toContainEqual(testCase.expectedVerdict);
+
+            invalidateAccountEncryptionModeCache();
+        }
+    });
 });

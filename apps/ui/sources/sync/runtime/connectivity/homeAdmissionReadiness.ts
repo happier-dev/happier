@@ -80,6 +80,16 @@ export function homeAdmissionCarrierVerdict(selection: AcquiredHomeCarrier): Hom
             ...(error instanceof IrohError ? { carrier: 'iroh' as const } : {}) };
 }
 
+const homeAdmissionExplicitRefusals = new WeakMap<object, HomeAdmissionFailure>();
+
+export function attachHomeAdmissionExplicitRefusal<T extends object>(
+    error: T,
+    refusal: HomeAdmissionFailure | null,
+): T {
+    if (refusal) homeAdmissionExplicitRefusals.set(error, refusal);
+    return error;
+}
+
 export async function readHomeAdmissionExplicitRefusal(response: Response): Promise<HomeAdmissionFailure | null> {
     const { status } = response;
     const body = await response.clone().json().catch((): unknown => null);
@@ -100,6 +110,8 @@ export async function readHomeAdmissionExplicitRefusal(response: Response): Prom
 }
 
 export function readHomeAdmissionRequestRejection(error: unknown): HomeAdmissionFailure | null {
+    const attached = error && typeof error === 'object' ? homeAdmissionExplicitRefusals.get(error) : undefined;
+    if (attached) return attached;
     const certificateFailure = readHomeClientCertificateFailure(error);
     if (certificateFailure) return { kind: 'refused', code: certificateFailure.code, retryable: false };
     // This device holds the Account's active keys and the Home reports it Plain: it stays closed and signs in again.

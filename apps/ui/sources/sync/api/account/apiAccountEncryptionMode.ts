@@ -38,6 +38,7 @@ import {
     writeConditionalHttpCache,
 } from '@/sync/api/httpConditionalCache';
 import { AccountEncryptionCurrentnessReadinessError } from './accountEncryptionCurrentnessReadinessError';
+import { attachHomeAdmissionExplicitRefusal, readHomeAdmissionExplicitRefusal } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 
 const ACCOUNT_ENCRYPTION_CURRENTNESS_CACHE_NAMESPACE = 'account-encryption-currentness';
 
@@ -915,14 +916,15 @@ async function readReportedAccountEncryptionCurrentness(
                 throw new AccountEncryptionCurrentnessReadinessError(recovery.data.recipientEnvelopeReadiness);
             }
         }
+        const explicitRefusal = await readHomeAdmissionExplicitRefusal(response).catch(() => null);
         recordAccountEncryptionCurrentnessRefusal('http_response');
         // An authentication refusal keeps its typed cause, as the mode route does.
         if (response.status === 401 || response.status === 403) {
-            throw new HappyError('Failed to load encryption setting', false, {
+            throw attachHomeAdmissionExplicitRefusal(new HappyError('Failed to load encryption setting', false, {
                 status: response.status, kind: 'server', code: response.status === 401 ? 'unauthorized' : 'forbidden',
-            });
+            }), explicitRefusal);
         }
-        throw new HappyError(
+        throw attachHomeAdmissionExplicitRefusal(new HappyError(
             'This server must be upgraded before changing account encryption',
             false,
             {
@@ -930,7 +932,7 @@ async function readReportedAccountEncryptionCurrentness(
                 kind: 'config',
                 code: 'account-encryption-currentness-unavailable',
             },
-        );
+        ), explicitRefusal);
     }
     const parsed =
         AccountEncryptionCurrentnessResponseSchema.safeParse(
