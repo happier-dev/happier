@@ -20,9 +20,17 @@ installNewSessionComponentsCommonModuleMocks({
     },
 });
 
+// The picker roster is a virtualized list; the canonical recycler seam renders its rows.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
+});
+
 installDisconnectedServerSocketBoundary();
 const { PluginMachineExecutionOriginSelectorView } = await import('./PluginMachineExecutionOriginSelector');
 const { storage } = await import('@/sync/domains/state/storageStore');
+// Either offline wording the shared picker row can use: its status line's word or the short state beside the name.
+const OFFLINE_WORD = /settingsOverview\.machineOffline|machineDetailPage\.offline/;
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 afterEach(async () => {
     vi.useRealTimers();
@@ -113,7 +121,7 @@ describe('PluginMachineExecutionOriginSelector header chip', () => {
             presentation="chip" testIDPrefix="plugin.execution" />);
         await screen.pressByTestIdAsync('plugin.execution.chip');
         expect(screen.getTextContent()).toContain('settingsOverview.machineOnline');
-        expect(screen.getTextContent()).not.toContain('settingsOverview.machineOffline');
+        expect(screen.getTextContent()).not.toMatch(OFFLINE_WORD);
         expect(screen.getTextContent()).toContain('common.version 1.0.0');
     }));
 
@@ -143,7 +151,7 @@ describe('PluginMachineExecutionOriginSelector header chip', () => {
         const text = screen.getTextContent();
         expect(text).toContain('settingsOverview.machineOnline');
         expect(text).toContain('settingsPlugins.machineMatrix.state.disabled');
-        expect(text).not.toContain('settingsOverview.machineOffline');
+        expect(text).not.toMatch(OFFLINE_WORD);
         expect(row?.props.disabled ?? row?.props.accessibilityState?.disabled ?? row?.props['aria-disabled']).toBe(true);
     }));
 
@@ -154,7 +162,7 @@ describe('PluginMachineExecutionOriginSelector header chip', () => {
             presentation="chip" testIDPrefix="plugin.execution" />);
         await screen.pressByTestIdAsync('plugin.execution.chip');
         const text = screen.getTextContent();
-        expect(text).not.toContain('settingsOverview.machineOffline');
+        expect(text).not.toMatch(OFFLINE_WORD);
         expect(text).not.toContain('settingsOverview.machineOnline');
         expect(screen.findHostByTestId('plugin.execution.picker-option:unknown-machine')).not.toBeNull();
         expect(screen.findHostByTestId('plugin.execution.picker-readiness:unknown-machine')).toBeNull();
@@ -169,7 +177,7 @@ describe('PluginMachineExecutionOriginSelector header chip', () => {
         await screen.pressByTestIdAsync('plugin.execution.chip');
         expect(screen.findHostByTestId('plugin.execution.picker-option:unknown-machine')).not.toBeNull();
         expect(screen.getTextContent()).toContain('settingsPlugins.machineMatrix.state.staleOffline');
-        expect(screen.getTextContent()).not.toContain('settingsOverview.machineOffline');
+        expect(screen.getTextContent()).not.toMatch(OFFLINE_WORD);
     }));
 
     it('does not borrow a same-id Machine from another Home', () => withPopoverWebGlobals(async () => {
@@ -183,7 +191,7 @@ describe('PluginMachineExecutionOriginSelector header chip', () => {
         await screen.pressByTestIdAsync('plugin.execution.chip');
         expect(screen.findHostByTestId('plugin.execution.picker-option:machine-a')).not.toBeNull();
         expect(screen.getTextContent()).not.toContain('settingsOverview.machineOnline');
-        expect(screen.getTextContent()).not.toContain('settingsOverview.machineOffline');
+        expect(screen.getTextContent()).not.toMatch(OFFLINE_WORD);
         expect(screen.findHostByTestId('plugin.execution.picker-readiness:machine-a')).toBeNull();
     }));
 
@@ -204,18 +212,21 @@ describe('PluginMachineExecutionOriginSelector header chip', () => {
         });
         await act(async () => { await vi.advanceTimersByTimeAsync(201); });
         expect(screen.getTextContent()).toContain('settingsOverview.machineOnline');
-        expect(screen.getTextContent()).not.toContain('settingsOverview.machineOffline');
+        expect(screen.getTextContent()).not.toMatch(OFFLINE_WORD);
         await act(async () => { await vi.advanceTimersByTimeAsync(800); });
         expect(screen.getTextContent()).toContain('settingsOverview.machineOnline');
         await act(async () => storage.getState().applyMachineActivityUpdates([{ id: 'machine-a', active: false, activeAt: Date.now() }], { sourceServerId: account!.home.id }));
-        expect(screen.getTextContent()).toContain('settingsOverview.machineOffline');
+        // The shared picker states an away Machine beside its name and keeps its last-seen time under it.
+        expect(screen.getTextContent()).toContain('machineDetailPage.offline');
+        expect(screen.getTextContent()).toContain('allMachines.lastSeen');
+        expect(screen.getTextContent()).not.toContain('settingsOverview.machineOnline');
         await act(async () => { await vi.advanceTimersByTimeAsync(1); });
         await act(async () => {
             storage.getState().applyMachines([{ ...storage.getState().machines['machine-a']!, active: true, activeAt: Date.now() }], false,
                 { sourceServerId: account!.home.id });
         });
         expect(screen.getTextContent()).toContain('settingsOverview.machineOnline');
-        expect(screen.getTextContent()).not.toContain('settingsOverview.machineOffline');
+        expect(screen.getTextContent()).not.toMatch(OFFLINE_WORD);
         expect(fixture.candidates[0]!.materialization.observedAt).toBe(100);
         await screen.unmount();
     }));

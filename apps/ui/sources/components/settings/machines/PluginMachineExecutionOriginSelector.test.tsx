@@ -55,6 +55,12 @@ const capturedPickerProps: CapturedPickerProps[] = [];
 const capturedItemProps: CapturedItemProps[] = [];
 const capturedGroupTitleProps: Readonly<{ title?: React.ReactNode }>[] = [];
 
+// The chooser's Machine roster is a virtualized list; the canonical recycler seam renders its rows.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
+});
+
 installNewSessionComponentsCommonModuleMocks({
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -606,9 +612,11 @@ it('publishes the selected Auto Machine as a rail menu row and opens the same ch
     expect(filter()?.open).toBe(true);
     expect(screen.root.findAll(node => node.props.externalAnchor === anchor)).not.toHaveLength(0);
     await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 320 }); });
-    // The same chooser as the chip's: its Machine list, at the row's anchor. Its rows sit in a virtualized body
-    // that has no DOM scroller under Test Renderer; the chip suite reads their content.
+    // The same chooser as the chip's: its Machine list at the row's anchor, with the chosen Machine's row in it.
     expect(screen.root.findAll(node => node.props.testID === 'run-on.picker-list').length).toBeGreaterThan(0);
+    expect(screen.getTextContent()).toContain('machines.destinations.yours');
+    const row = screen.root.findAll(node => node.props.testID === 'run-on.picker-option:rail-menu-machine')[0];
+    expect(row?.props).toMatchObject({ title: 'Studio', subtitle: 'common.version 1.0.0', selected: true, disabled: false });
     await screen.unmount();
 }));
 
