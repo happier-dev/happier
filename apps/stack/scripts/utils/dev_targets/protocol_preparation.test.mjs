@@ -1,5 +1,6 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
+import { watch } from 'node:fs';
 import { access, chmod, cp, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -8,15 +9,127 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { prepareCommandProtocolExports } from './native_execution_projection.mjs';
+import { prepareRevisionInstall } from '../../build/source_revision_install.mjs';
+import { basisTreesRoot } from '../../build/source_revision_install_disk.mjs';
 import { inspectDependencyRefresh, isDependencyRefreshLockActive, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, withDependencyRefresh, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
 import { inspectWorkerDiskBudget } from './worker_disk_budget.mjs';
 import { createAdmissionBroker } from '../proc/admission_broker.mjs';
 import { runAdmittedTask, runHostAdmittedTask } from '../proc/admission_client.mjs';
+import { readSlotAddress } from '../proc/admission_socket.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 
 const entry = fileURLToPath(new URL('./native_execution_projection.mjs', import.meta.url));
+
+test('a queued replica uses a matching revision install published before its grant', {
+  skip: process.platform !== 'linux',
+  timeout: 15_000,
+}, async t => {
+  const root = await mkdtemp('/var/tmp/hstack-');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { admissionRoot } = await installNativeAdmissionFixture({ root });
+  const { withRemoteValidationDependencies } = await import('./remote_validation_dependency_view.mjs');
+  const totalMemoryKiB = 64 * 1024 * 1024;
+  const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+    observeFilesystem: path => ({ device: path, availableBytes: 60_000_000_000, totalBytes: 60_000_000_000 }),
+  });
+  let availableMemoryKiB = 1;
+  const sampleResources = async () => ({ availableMemoryKiB, totalMemoryKiB });
+  const broker = createAdmissionBroker({
+    root: admissionRoot, oldLockPath: join(root, 'legacy-admission.lock'),
+    sampleResources,
+    readHostMemory: () => ({ hostAvailableMemoryKiB: availableMemoryKiB, hostTotalMemoryKiB: totalMemoryKiB }),
+    readCpuCapacity: () => 16,
+    readRotationalDisk: () => true,
+    readIoFullPressure: () => 0,
+    admitDisk: disk,
+    checkDisk: disk,
+  });
+  await broker.start();
+  t.after(() => broker.close());
+  const installSlots = new Set();
+  const slots = watch(admissionRoot, (_event, file) => {
+    if (file && readSlotAddress(admissionRoot, file)) installSlots.add(file);
+  });
+  t.after(() => slots.close());
+  const fixtureEnv = buildNativeAdmissionFixtureEnv();
+  const installLog = join(root, 'install-log');
+  const { binDir } = writeFakeBin({ root, name: 'pnpm', content: `#!${process.execPath}
+const { appendFileSync, mkdirSync, writeFileSync } = require('node:fs');
+if (process.argv.includes('--version')) { console.log('12.14.0'); process.exit(0); }
+if (!process.argv.includes('install')) process.exit(97);
+appendFileSync(${JSON.stringify(installLog)}, 'install\\n');
+mkdirSync('node_modules', { recursive: true });
+writeFileSync('node_modules/witness.cjs', 'module.exports = "published installation";');
+` });
+  const env = {
+    ...fixtureEnv, PATH: [binDir, dirname(process.execPath), fixtureEnv.PATH].join(delimiter),
+    HAPPIER_DEV_TARGET_EXECUTION: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: root,
+    HAPPIER_STACK_HOME_DIR: join(root, 'home'), HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'),
+    HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: admissionRoot, HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: 'fixture',
+    HAPPIER_STACK_PM_CACHE_BASE_DIR: join(root, 'cache'), HAPPIER_STACK_ENV_FILE: '',
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '0', HAPPIER_STACK_DISABLE_REFRESH_DEPS: '0',
+    HAPPIER_BUILD_DEPENDENCY_CUSTODY: '', npm_execpath: '', npm_node_execpath: '',
+  };
+  const setup = async (name, version = '1.0.0') => {
+    const checkout = join(root, name);
+    await mkdir(checkout);
+    await writeFile(join(checkout, 'package.json'), JSON.stringify({
+      private: true, packageManager: 'pnpm@12.14.0',
+      scripts: { postinstall: `node prepare-${version}.cjs` },
+    }));
+    await writeFile(join(checkout, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n');
+    await writeFile(join(checkout, 'pnpm-lock.yaml'), '# same lockfile\n');
+    return checkout;
+  };
+  const publisher = await setup('publisher');
+  const repoDir = await setup('replica');
+  const changed = await setup('changed', '2.0.0');
+  const stop = new AbortController();
+  const signal = AbortSignal.any([t.signal, stop.signal]);
+  const validate = checkout => withRemoteValidationDependencies({
+    repoDir: checkout, env, signal, log: () => {},
+  }, async ({ borrowed }) => {
+    assert.equal(borrowed, true);
+    const { default: value } = await import(pathToFileURL(join(checkout, 'node_modules/witness.cjs')).href);
+    return value;
+  });
+  const pending = validate(repoDir).then(value => ({ value }), error => ({ error }));
+  const waitForQueue = async () => {
+    while (broker.status().waitingCount === 0) await delay(10, undefined, { signal });
+  };
+  let cold;
+  try {
+    await Promise.race([waitForQueue(), pending.then(() => assert.fail('the cold replica must queue'))]);
+    const publication = await prepareRevisionInstall({
+      baseDir: publisher, treesRoot: basisTreesRoot(env), workspaceDirs: [],
+      env: { ...env, HAPPIER_DEV_TARGET_EXECUTION: '0' }, signal,
+    });
+    assert.equal(publication.prepared, true);
+    const noReuse = Symbol('replica still needs a grant');
+    const result = await Promise.race([pending, delay(2_000, noReuse, { ref: false, signal })]);
+    if (result === noReuse) availableMemoryKiB = totalMemoryKiB;
+    const { value, error } = await pending;
+    if (error) throw error;
+    assert.equal(value, 'published installation');
+    assert.equal(await readFile(installLog, 'utf8'), 'install\n');
+    assert.equal(installSlots.size, 0, 'matching replica must finish without a dependency-install grant');
+    assert.notEqual(result, noReuse, 'matching replica must run while the install broker remains unavailable');
+
+    cold = validate(changed).then(value => ({ value }), error => ({ error }));
+    await Promise.race([waitForQueue(), cold.then(() => assert.fail('changed manifest must still queue'))]);
+    availableMemoryKiB = totalMemoryKiB;
+    const different = await cold;
+    if (different.error) throw different.error;
+    assert.equal(different.value, 'published installation');
+    assert.equal(await readFile(installLog, 'utf8'), 'install\ninstall\n');
+    assert.equal(installSlots.size, 1, 'changed install inputs still take one dependency-install grant');
+  } finally {
+    stop.abort();
+    await Promise.allSettled([pending, cold]);
+  }
+});
 
 test('a cold validation basis gives up the disk turn while waiting for a replica writer',
   { skip: process.platform !== 'linux', timeout: 15_000 }, async t => {
