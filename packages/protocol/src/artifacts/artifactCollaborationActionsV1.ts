@@ -6,7 +6,7 @@ import { ArtifactRevisionV1Schema } from './artifactRevisionV1.js';
 import { CanvasArtifactRefV1Schema, CanvasEditProposalV1Schema, CanvasNodeRefV1Schema, DocEditProposalV1Schema, DocPassageRefV1Schema, type DocPassageRefV1 } from './artifactCollaborationV1.js';
 export { CanvasEditAcceptTransportInputV1Schema, type CanvasEditAcceptTransportInputV1 } from './artifactCollaborationV1.js';
 import { DiscussionAddressV1Schema, DiscussionLocalIdSchema, DiscussionMessageRefV1Schema } from '../discussions/references.js';
-import { DiscussionCanvasNodeCommentContentV1Schema, DiscussionIdSchema, DiscussionTextMessageContentV1Schema, DiscussionDocPassageCommentContentV1Schema,
+import { DiscussionCanvasEditProposalContentV1Schema, DiscussionCanvasNodeCommentContentV1Schema, DiscussionIdSchema, DiscussionTextMessageContentV1Schema, DiscussionDocPassageCommentContentV1Schema,
   DiscussionDocEditProposalContentV1Schema } from '../discussions/content.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionPostResultV1Schema, DiscussionPostInputV1Schema, DiscussionReplyInputV1Schema,
@@ -69,8 +69,10 @@ export const CanvasCommentAskAgentInputV1Schema = lazyZodSchema(() => z.strictOb
 }));
 
 export const CanvasEditProposeInputV1Schema = lazyZodSchema(() => z.strictObject({
-  proposal: CanvasEditProposalV1Schema, parentMessageRef: DiscussionMessageRefV1Schema, localId: DiscussionLocalIdSchema,
-}).check(z.refine(value => value.proposal.target.ref.serverId === value.parentMessageRef.discussion.serverId,
+  ...z.omit(CanvasEditProposalV1Schema, { v: true }).shape,
+  parentMessageRef: z.optional(DiscussionMessageRefV1Schema),
+  localId: DiscussionLocalIdSchema,
+}).check(z.refine(value => value.parentMessageRef === undefined || value.target.ref.serverId === value.parentMessageRef.discussion.serverId,
   'Canvas and Discussion must belong to the same Home')));
 
 export const CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1 = {
@@ -90,32 +92,51 @@ export type PrepareCanvasEditCandidateV1 = (proposal: z.infer<typeof CanvasEditP
   revision: z.infer<typeof ArtifactRevisionV1Schema>;
 }>, bytes?: Uint8Array) => string | Readonly<{ bytes: Uint8Array; mime: string }>;
 
+/** The canvas root's existing semantic creation identity, shared with protected publication. */
+export function deriveCanvasCommentDiscussionCreationLocalIdV1(input: Readonly<{
+  ref: Readonly<{ serverId: string; artifactId: string }>;
+  localId: string;
+}>): string {
+  return computeCanonicalDomainSeparatedDigest('design.comment.discussion.v1',
+    [input.ref.serverId, input.ref.artifactId, input.localId]);
+}
+
 /** Prepare a single Discussion mutation. The Discussion owns recipients, retries and dispatch. */
 export function prepareCanvasDiscussionMutationV1(input: unknown, serverId: string, sessionId?: string):
   Readonly<{ actionId: 'discussion.create'; input: DiscussionCreateInputV1 }>
   | Readonly<{ actionId: 'discussion.reply'; input: z.infer<typeof DiscussionReplyInputV1Schema> }> {
-  const { target, localId, content, parentMessageRef } = CanvasCommentReplyInputV1Schema.parse(input);
+  const request = z.union([CanvasCommentReplyInputV1Schema, CanvasEditProposeInputV1Schema]).parse(input);
+  const { target, localId } = request;
+  const parentMessageRef = 'parentMessageRef' in request ? request.parentMessageRef : undefined;
   const { ref, baseRevision: revision } = target;
   if (ref.serverId !== serverId || (parentMessageRef && parentMessageRef.discussion.serverId !== serverId)) {
     throw Object.assign(new Error('Select a Design thread on this Home.'), { code: 'server_target_mismatch' });
   }
-  if (sessionId !== undefined && (!parentMessageRef || content.parts.some(part => part.t === 'mention' && part.participant.kind === 'session'))) {
+  if (sessionId !== undefined && (!parentMessageRef || !('content' in request)
+    || request.content.parts.some(part => part.t === 'mention' && part.participant.kind === 'session'))) {
     throw Object.assign(new Error('Choose a committed parent and one Session to address.'), { code: 'discussion_invalid_reply_target' });
   }
-  const authored = DiscussionCanvasNodeCommentContentV1Schema.parse({ kind: 'canvas_node_comment', node: target,
-    content: sessionId === undefined ? content : {
-      ...content, parts: [{ t: 'mention', participant: { kind: 'session', sessionId } }, ...content.parts],
-    },
-  });
+  const authored = 'operations' in request
+    ? DiscussionCanvasEditProposalContentV1Schema.parse({ kind: 'canvas_edit_proposal',
+      proposal: { v: 1, target, operations: request.operations, rationale: request.rationale } })
+    : DiscussionCanvasNodeCommentContentV1Schema.parse({ kind: 'canvas_node_comment', node: target,
+      content: sessionId === undefined ? request.content : {
+        ...request.content, parts: [{ t: 'mention', participant: { kind: 'session', sessionId } }, ...request.content.parts],
+      },
+    });
   if (parentMessageRef) return { actionId: 'discussion.reply', input: DiscussionReplyInputV1Schema.parse({
     discussionId: parentMessageRef.discussion.discussionId, localId, content: authored,
     replyTarget: { kind: 'message', messageId: parentMessageRef.messageId },
     ...(sessionId === undefined ? {} : { mentionedSessionIds: [sessionId] }),
   }) };
   return { actionId: 'discussion.create', input: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'].parse({
-    creationLocalId: computeCanonicalDomainSeparatedDigest('design.comment.discussion.v1', [ref.serverId, ref.artifactId, localId]),
-    anchor: { kind: 'canvas', canvas: { ref, revision } }, title: 'Design comments',
-    firstMessage: { localId, content: authored, replyTarget: { kind: 'canvas_node', canvas: { ref, revision } } },
+    creationLocalId: deriveCanvasCommentDiscussionCreationLocalIdV1({ ref, localId }),
+    anchor: { kind: 'canvas', canvas: { ref, revision } }, title: 'kind' in authored && authored.kind === 'canvas_edit_proposal' ? 'Design proposal' : 'Design comments',
+    firstMessage: {
+      localId,
+      content: authored,
+      replyTarget: { kind: 'canvas_node', canvas: { ref, revision } },
+    },
   }) };
 }
 

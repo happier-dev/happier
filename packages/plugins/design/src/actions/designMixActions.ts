@@ -227,15 +227,15 @@ export const designMixActions = {
                 artifactId: destination.artifact.artifactId,
             }, { signal: context.signal }));
             if (audience.grants.some(({ principal }) => principal.kind === 'team' || principal.kind === 'group')) {
-                if (!input.proposal) refuse('design_mix_proposal_required', 'Select a Design discussion to propose this Mix.');
+                if (!input.proposal) refuse('design_mix_proposal_required', 'Give this shared Mix a proposal identity.');
                 const { ref, revision, frameId, frameRevision } = input.destination;
                 const rationale = authoredInstructions(input);
                 const result = await proposeCanvasEdit(CanvasEditProposeInputV1Schema.parse({
-                    ...input.proposal, proposal: { v: 1, target: { v: 1, ref, baseRevision: revision, frameId,
+                    ...input.proposal, target: { v: 1, ref, baseRevision: revision, frameId,
                         frameRevision, nodeId: proposalAnchor(destination.frame, input),
                         ...(destination.frame.viewportId ? { viewportId: destination.frame.viewportId } : {}),
                         ...(destination.frame.modeId ? { modeId: destination.frame.modeId } : {}),
-                    }, operations: prepared.operations, ...(rationale ? { rationale } : {}) },
+                    }, operations: prepared.operations, ...(rationale ? { rationale } : {}),
                 }), context);
                 return isPluginActionApprovalRequestCreated(result) ? result : { kind: 'proposed', result, mappings: prepared.mappings };
             }

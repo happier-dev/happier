@@ -19881,3 +19881,11 @@ when its producer was skipped or never ran. Other reads keep their typed
 Workflows. The Task starters use it in `alwaysAtEnd` to settle an acquired claim
 after failure or Cancel without attempting to read an unrun producer. Matching
 CLI executors must reload together; no persisted definition version changes.
+
+## Design Canvas proposal Actions (unreleased 0.3)
+
+The bundled Design proposal Action accepts `target`, `operations`, and optional
+`rationale` directly. A supplied `parentMessageRef` addresses an existing
+Discussion. Omitting it starts a Discussion anchored to the saved Canvas
+revision in `target`. Update the generated Action declaration and caller
+together. Stored proposal messages retain their existing envelope.

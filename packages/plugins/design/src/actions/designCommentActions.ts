@@ -225,3 +225,16 @@ export const designCommentActions = {
         confirmation: { title: 'Ask this agent?', body: 'Send the comment to the selected Session.', confirmLabel: 'Ask' },
     },
 };
+
+export function groupDesignProposalOperations<Operation extends Readonly<{ op: string; nodeId?: string; parentId?: string | null }>>(
+    operations: readonly Operation[], targetNodeId: string,
+) {
+    const byPart = new Map<string, Operation[]>();
+    for (const edit of operations) {
+        const nodeId = edit.nodeId ?? edit.parentId ?? targetNodeId;
+        const part = byPart.get(nodeId);
+        if (part) part.push(edit);
+        else byPart.set(nodeId, [edit]);
+    }
+    return byPart;
+}

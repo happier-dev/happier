@@ -293,3 +293,23 @@ it.each([false, true])('copies a scoped library field and its source definition 
         expect(saved.parameters).toEqual([{ ...definition, key }]);
     } finally { await f.dispose(); }
 });
+
+it.each([false, true])('returns the Design name, grouped changes, and pinned base in the proposal receipt (reply=%s)', async reply => {
+    const f = await createDesignMixFixture({ team: true });
+    try {
+        const { ref, frameId, frameRevision } = selection.destination;
+        f.advance(ref.artifactId, work('Newer Design head'));
+        const target = { v: 1, ref, frameId, frameRevision, nodeId: 'copy', baseRevision: revision };
+        const operations = [
+            { op: 'set_text', nodeId: 'copy', text: 'Choose a plan' },
+            { op: 'set_styles', nodeId: 'copy', styles: { color: 'red' } },
+            { op: 'insert_layers', parentId: 'card', layerTree: { roots: ['badge'], nodes: { badge: { kind: 'text', text: 'New' } } } },
+        ];
+        const result = await f.invoke(ids.proposalsCreate, { target, operations, localId: 'proposal-summary', designName: 'Shown Design',
+            ...(reply ? { parentMessageRef } : {}) });
+        expect(result).toMatchObject({
+            designName: 'Shown Design', changeCount: 2,
+            [reply ? 'message' : 'firstMessage']: { content: { proposal: { target: { ref, baseRevision: revision } } } },
+        });
+    } finally { await f.dispose(); }
+});

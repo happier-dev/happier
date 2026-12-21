@@ -1080,12 +1080,13 @@ describe('hosted Design editor mounted observation', () => {
         });
         const root = message('comment', 1, { kind: 'canvas_node_comment', node: target, content: { v: 1, parts: [{ t: 'text', text: 'Raise contrast here.' }] } });
         // Both operations are publicly admissible; the scene owner alone decides whether they can apply.
-        const proposal = CanvasEditProposeInputV1Schema.parse({
-            parentMessageRef: root.messageRef, localId: 'proposal-local',
-            proposal: { v: 1, target, operations: refusalKind === 'locked'
+        const { target: proposedTarget, operations } = CanvasEditProposeInputV1Schema.parse({
+            parentMessageRef: root.messageRef, localId: 'proposal-local', target,
+            operations: refusalKind === 'locked'
                 ? [{ op: 'set_styles', nodeId: target.nodeId, styles: { color: '#000000' } }]
-                : [{ op: 'set_text', nodeId: target.nodeId, text: 'Change button text' }] },
-        }).proposal;
+                : [{ op: 'set_text', nodeId: target.nodeId, text: 'Change button text' }],
+        });
+        const proposal = { v: 1, target: proposedTarget, operations };
         if (refusalKind === 'invalid-edit') {
             expect(frame.layerTree.nodes[target.nodeId]?.kind).toBe('element');
             // Passing control: this same layer accepts a valid edit, so the failing proposal is not locked.

@@ -630,10 +630,12 @@ describe('Discussion UI Action adapter', () => {
             baseRevision: { headerVersion: 5, bodyVersion: 5 }, frameId: 'pricing', frameRevision: 5, nodeId: 'heading' };
         const commentAction = prepareCanvasDiscussionMutationV1({ target, localId: 'comment', content }, homeId);
         const comment = DiscussionCreateResultV1Schema.parse(await execute({ ...commentAction, context: plugin }));
-        const proposal = { v: 1 as const, target, operations: [{ op: 'set_text' as const, nodeId: 'heading', text: 'Reviewed heading' }] };
+        const operations = [{ op: 'set_text' as const, nodeId: 'heading', text: 'Reviewed heading' }];
+        const proposal = { v: 1 as const, target, operations };
         const { parentMessageRef, localId } = CanvasEditProposeInputV1Schema.parse({
-            proposal, parentMessageRef: comment.firstMessage.messageRef, localId: 'proposal',
+            target, operations, parentMessageRef: comment.firstMessage.messageRef, localId: 'proposal',
         });
+        if (!parentMessageRef) throw new Error('Expected the committed comment to remain the proposal parent');
         const discussionId = parentMessageRef.discussion.discussionId;
         const result = DiscussionPostResultV1Schema.parse(await execute({ actionId: 'discussion.reply', context: plugin, input: {
             discussionId, localId, replyTarget: { kind: 'message', messageId: parentMessageRef.messageId },

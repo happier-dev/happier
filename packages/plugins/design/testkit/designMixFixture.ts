@@ -1,6 +1,7 @@
+import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/discussions/actions';
 import { expect } from 'vitest';
 import { computeSha256HexDigest, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { DiscussionReplyInputV1Schema, type ActionExecutionOptions, type ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { DiscussionCreateResultV1Schema, DiscussionPostResultV1Schema, DiscussionReplyInputV1Schema, type ActionExecutionOptions, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -124,10 +125,39 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                     advance(edit.artifactId, DesignWorkV1Schema.parse(JSON.parse(edit.body)));
                     return ArtifactActionOutputSchemasV1[id].parse({ artifactId: edit.artifactId, revision: revisions.get(edit.artifactId) });
                 }
+                case 'discussion.create': {
+                    const input = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'].parse(value);
+                    const producerV1 = null;
+                    proposals.push(input);
+                    const messageRef = { kind: 'discussion', discussion: { serverId, discussionId: 'new-design-discussion' }, messageId: 'root-proposal' };
+                    return DiscussionCreateResultV1Schema.parse({
+                        v: 1, serverId, discussion: {
+                            id: 'new-design-discussion', encryptionMode: 'plain', title: input.title, anchor: input.anchor,
+                            ownerAccountId: accountScope.accountId, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+                            creationLocalId: input.creationLocalId, messageSeq: 1, archivedAt: null, lastReadSeq: null,
+                            unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [],
+                            capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true,
+                                sendToSession: true, manageAccess: true, leave: false },
+                            latestMessage: { id: 'root-proposal', seq: 1, createdAt: 1, localId: input.firstMessage.localId,
+                                authorAccountId: accountScope.accountId, accountActor: null, producerV1 },
+                        },
+                        firstMessage: { id: 'root-proposal', seq: 1, discussionId: 'new-design-discussion', createdAt: 1,
+                            localId: input.firstMessage.localId, authorAccountId: accountScope.accountId, accountActor: null,
+                            producerV1, mentionedAccountIds: [], messageRef, content: input.firstMessage.content,
+                            docEditProposalDispositionV1: { state: 'open' } },
+                    });
+                }
                 case 'discussion.reply': {
                     const reply = DiscussionReplyInputV1Schema.parse(value);
                     proposals.push(reply);
-                    return { message: { id: 'proposal-message' } };
+                    return DiscussionPostResultV1Schema.parse({
+                        v: 1, serverId, messageSeq: 2,
+                        message: { id: 'proposal-message', seq: 2, discussionId: reply.discussionId, createdAt: 2,
+                            localId: reply.localId, authorAccountId: accountScope.accountId, accountActor: null,
+                            producerV1: null, mentionedAccountIds: [], content: reply.content,
+                            messageRef: { kind: 'discussion', discussion: { serverId, discussionId: reply.discussionId }, messageId: 'proposal-message' },
+                            docEditProposalDispositionV1: { state: 'open' } },
+                    });
                 }
                 case 'session.input.handoff': {
                     expect(options?.sessionAddress).toEqual(session);

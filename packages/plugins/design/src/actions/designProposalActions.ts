@@ -1,27 +1,27 @@
-import { parsePluginHostActionInvocation, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, parsePluginHostActionInvocation, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { isRecord } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { CanvasEditDecisionInputV1Schema, CanvasEditProposeInputV1Schema,
-    type PrepareCanvasEditCandidateV1 } from '@happier-dev/plugin-sdk/actions';
+    prepareCanvasDiscussionMutationV1, type PrepareCanvasEditCandidateV1 } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { z } from 'zod/v4';
 
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
-import { conflict, decodeDesignWorkContent, defineDesignAccountAction } from './designActions.js';
+import { conflict, decodeDesignWorkContent, defineDesignAccountAction, designActionJsonSchema } from './designActions.js';
+import { groupDesignProposalOperations } from './designCommentActions.js';
+import { DesignProposalCreateInputSchema, DesignProposalCreateResultSchema } from './designProposalContracts.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
 import { DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 
-export async function proposeCanvasEdit({ proposal, parentMessageRef, localId }: z.infer<typeof CanvasEditProposeInputV1Schema>,
-    context: PluginAccountActionContext) {
-    if (parentMessageRef.discussion.serverId !== context.accountScope?.serverId) {
-        throw new PluginError({ code: 'server_target_mismatch', message: 'Select a Design thread on this Home.' });
-    }
-    const child = parsePluginHostActionInvocation('discussion.reply', {
-        discussionId: parentMessageRef.discussion.discussionId, localId,
-        replyTarget: { kind: 'message', messageId: parentMessageRef.messageId },
-        content: { kind: 'canvas_edit_proposal', proposal },
-    });
+export async function proposeCanvasEdit(input: z.infer<typeof CanvasEditProposeInputV1Schema>,
+    context: PluginAccountActionContext, summary?: { designName?: string }) {
+    const mutation = prepareCanvasDiscussionMutationV1(input, context.accountScope?.serverId ?? '');
+    const child = parsePluginHostActionInvocation(mutation.actionId, mutation.input);
     const result = await context.services.actions.execute(child.actionId, child.input, { signal: context.signal });
-    return projectNativeJsonValueForTransport(result);
+    if (!summary || isPluginActionApprovalRequestCreated(result) || !isRecord(result)) return projectNativeJsonValueForTransport(result);
+    const designName = summary.designName?.trim() || 'Design';
+    const changeCount = groupDesignProposalOperations(input.operations, input.target.nodeId).size;
+    return projectNativeJsonValueForTransport({ ...result, designName, changeCount });
 }
 
 export const prepareCanvasEditCandidate: PrepareCanvasEditCandidateV1 = (proposal, artifact, bytes) => {
@@ -57,7 +57,9 @@ export const designProposalActions = {
         confirmation: { title: 'Decide this proposal?', body: 'Accept applies the proposed scene operations. Decline closes the proposal.', confirmLabel: 'Decide' },
     },
     [ids.proposalsCreate]: {
-        ...defineDesignAccountAction(ids.proposalsCreate, 'Propose a Design edit', CanvasEditProposeInputV1Schema, true, proposeCanvasEdit, { invokingUi: true }),
+        ...defineDesignAccountAction(ids.proposalsCreate, 'Propose a Design edit', DesignProposalCreateInputSchema, true,
+            ({ designName, ...input }, context) => proposeCanvasEdit(input, context, { designName }), { invokingUi: true }),
         confirmation: { title: 'Share this proposal?', body: 'Reviewers can choose whether to apply it.', confirmLabel: 'Propose' },
+        resultSchema: designActionJsonSchema(DesignProposalCreateResultSchema),
     },
 };
