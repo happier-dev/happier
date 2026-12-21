@@ -516,6 +516,25 @@ async function readPendingAccountEncryptionCurrentness(
     const preSocketKey = sharesCanonicalHomeRead
         ? JSON.stringify(['home-identity-v1', homeScopeId, canonicalEndpoint, credScopeKey])
         : null;
+    if (sharesCanonicalHomeRead && effectiveServerId && !canonicalServerId) {
+        const existingBinding = sync?.getAccountEncryptionObservationBinding(credentials, effectiveServerId) ?? null;
+        if (
+            existingBinding
+            && existingBinding.isCurrent()
+            && existingBinding.credentialScopeKey === credScopeKey
+            && canonicalizeServerUrl(existingBinding.endpointUrl) === canonicalEndpoint
+            && existingBinding.homeCarrierEndpointId === null
+        ) {
+            const bootWitness = resolveSocketBootWitnessController(existingBinding, credentials)?.peekBootWitness();
+            if (bootWitness) {
+                admitReportedAccountMode({ reported: bootWitness.mode, custody: readAccountE2eeCustody(credentials) });
+                return bootWitness;
+            }
+            if (existingBinding.peek()) {
+                return await existingBinding.readWitness(signal);
+            }
+        }
+    }
     const result = await accountEncryptionIdentityReads.run(
         canonicalIdentityKey ?? JSON.stringify([transportKey, credScopeKey, revision]),
         physicalSignal => readAccountEncryptionCurrentness(credentials, { request: physicalRequest, signal: physicalSignal }, 'identity'),
