@@ -327,14 +327,15 @@ describe('Sync Server/Account lifetime reset boundary', () => {
         const latest = sync.readLatestAutomationRuns(lifetime, 4);
         catalog.release({ automations: [], nextCursor: null });
         await refresh;
-        await expect(latest).resolves.toEqual([]);
+        await expect(latest).resolves.toEqual({ runs: [], nextCursor: null });
         expect(requests.filter(request => request.path === '/v3/automations')).toHaveLength(1);
         expect(requests.filter(request => request.path === latestPath)).toHaveLength(0);
 
         answer('/v3/automations', { automations: [automationSummary()], nextCursor: null });
         await sync.refreshAutomations();
-        answer(latestPath, { runs: [runSummary], nextCursor: null });
-        await expect(sync.readLatestAutomationRuns(lifetime, 4)).resolves.toEqual([runSummary]);
+        const page = { runs: [runSummary], nextCursor: 'next-created-run' };
+        answer(latestPath, page);
+        await expect(sync.readLatestAutomationRuns(lifetime, 4)).resolves.toEqual(page);
         expect(requests.filter(request => request.path === latestPath)).toHaveLength(1);
     });
 
@@ -349,7 +350,7 @@ describe('Sync Server/Account lifetime reset boundary', () => {
         answer('/v3/automations/runs', { runs: [runSummary], nextCursor: null });
         const lifetime = captureActiveServerAccountScopeLifetime()!;
 
-        await expect(sync.readLatestAutomationRuns(lifetime, 4)).resolves.toEqual([runSummary]);
+        await expect(sync.readLatestAutomationRuns(lifetime, 4)).resolves.toEqual({ runs: [runSummary], nextCursor: null });
         expect(attempts).toBe(1);
     });
 

@@ -72,20 +72,18 @@ export function projectLatestAutomationRuns(input: Readonly<{
 }
 
 /**
- * Counts the supplied Run window, the newest `windowSize` Runs. It says "today" only when the window holds the whole
- * day: it reaches a Run from before today, or it was not filled. A full window of today's Runs may leave earlier ones
- * out, so it counts as recent. A Run still going has not gone well or badly yet, so it is left out of the count;
- * `sinceMs` is where the count starts (the Usage day's start, or the earliest known start of the recent window).
+ * A creation-ordered page with a continuation can omit an earlier-created Run that started today.
+ * Use the Run owner's coverage before labeling the count "today". Only terminal Runs count toward outcomes.
  */
 export function summarizeLatestAutomationRuns(
     rows: readonly LatestAutomationRunRow[],
     nowMs: number,
     timeZoneOffsetMinutes: number,
-    windowSize: number,
+    historyComplete: boolean,
 ): Readonly<{ period: 'today' | 'recent'; succeededCount: number; runCount: number; longestDurationMs: number | null; sinceMs: number | null }> {
     const { bucketStartMs, bucketEndMs } = resolveUsageBucketBounds('day', nowMs, timeZoneOffsetMinutes);
     const startedToday = rows.filter(({ startedAt }) => startedAt !== null && startedAt >= bucketStartMs && startedAt < bucketEndMs);
-    const today = startedToday.length > 0 && startedToday.length < windowSize && rows.every(row => row.startedAt !== null);
+    const today = historyComplete && startedToday.length > 0 && rows.every(row => row.startedAt !== null);
     const shown = today ? startedToday : rows;
     let succeededCount = 0;
     let runCount = 0;

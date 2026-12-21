@@ -118,9 +118,9 @@ vi.mock('@/sync/sync', async () => {
             readLatestAutomationRuns: async (_lifetime: ServerAccountScopeLifetime, limit: number) => {
                 server.runReads.push(limit);
                 if (server.fail) throw new Error('offline');
-                return (Object.values(server.runsByAutomationId).flat() as AutomationDefinitionRun[])
-                    .sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id))
-                    .slice(0, limit);
+                const runs = (Object.values(server.runsByAutomationId).flat() as AutomationDefinitionRun[])
+                    .sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id));
+                return { runs: runs.slice(0, limit), nextCursor: runs.length > limit ? 'next' : null };
             },
         },
     };
@@ -238,7 +238,7 @@ describe('Automations · Latest runs on Home', () => {
                 count: 1,
             });
             const screen = await renderScreen(
-                <LatestRunsBody rows={rows} onOpen={() => {}} />,
+                <LatestRunsBody rows={rows} historyComplete onOpen={() => {}} />,
             );
             const icon = screen.tree.root.findAll((node) => node.props.name === glyph)[0];
             const item = screen.tree.root.findAll((node) => node.props.testID === `home-automations.run.${state}` && 'subtitle' in node.props)[0];
@@ -271,7 +271,7 @@ describe('Automations · Latest runs on Home', () => {
         });
         const draw = (size: 'small' | 'medium') => renderScreen(
             <WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)! }}>
-                <LatestRunsBody rows={rows} onOpen={() => {}} />
+                <LatestRunsBody rows={rows} historyComplete onOpen={() => {}} />
             </WidgetPresentationProvider>,
         );
         const small = await draw('small');

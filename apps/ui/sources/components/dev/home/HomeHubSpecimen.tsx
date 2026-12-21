@@ -434,7 +434,7 @@ export function HomeHubSpecimen(props: Readonly<{ machines: boolean; firstRun?: 
                                     mark="timer"
                                     title={t('homeWidgets.latestRunsTitle')}
                                     meta={<SurfaceAsOfLabel at={NOW} />}
-                                    body={{ kind: 'content', children: <LatestRunsBody rows={fixtureRunRows} onOpen={NEVER_OPENS} /> }}
+                                    body={{ kind: 'content', children: <LatestRunsBody rows={fixtureRunRows} historyComplete onOpen={NEVER_OPENS} /> }}
                                     footer={{ kind: 'open', label: t('homeWidgets.open', { destination: t('navigation.automations') }), onPress: NEVER_OPENS }}
                                 />
                             );

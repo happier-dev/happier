@@ -202,7 +202,7 @@ function AutomationsLatestRunsWidget(props: HubSectionProps) {
     if (hasRows) {
         body = {
             kind: 'content',
-            children: <LatestRunsBody rows={rows} onOpen={openRun} />,
+            children: <LatestRunsBody rows={rows} historyComplete={!runWindow.hasMore} onOpen={openRun} />,
         };
     } else if (failed) {
         body = {
@@ -257,10 +257,11 @@ const TONE_ICON: Readonly<Record<Exclude<LatestAutomationRunTone, 'active'>, Ico
 /** The live card and the Home specimen share the same body over their admitted Run rows. */
 export function LatestRunsBody(props: Readonly<{
     rows: readonly LatestAutomationRunRow[];
+    historyComplete: boolean;
     onOpen: (row: LatestAutomationRunRow) => void;
 }>) {
     // Small has room for no list (lab Small): how the runs went, and the runs themselves on a time ribbon.
-    if (useWidgetPresentation()?.size === 'small' && props.rows.length > 0) return <LatestRunsGlance rows={props.rows} />;
+    if (useWidgetPresentation()?.size === 'small' && props.rows.length > 0) return <LatestRunsGlance rows={props.rows} historyComplete={props.historyComplete} />;
     return <>{props.rows.map(row => <LatestRunRow key={row.run.id} row={row} onOpen={props.onOpen} />)}</>;
 }
 
@@ -271,11 +272,11 @@ const GLANCE_PLOT_HEIGHT_PX = 56;
  * Latest runs at Small (Home widgets r5): the summary on the left (how many went well of those counted, today when the
  * window holds the whole day, and the longest), the runs on the right as ticks by duration up to now.
  */
-const LatestRunsGlance = React.memo(function LatestRunsGlance(props: Readonly<{ rows: readonly LatestAutomationRunRow[] }>) {
+const LatestRunsGlance = React.memo(function LatestRunsGlance(props: Readonly<{ rows: readonly LatestAutomationRunRow[]; historyComplete: boolean }>) {
     const { theme } = useUnistyles();
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     const nowMs = Date.now();
-    const summary = summarizeLatestAutomationRuns(props.rows, nowMs, -new Date(nowMs).getTimezoneOffset(), HOME_WIDGET_BODY_ROWS);
+    const summary = summarizeLatestAutomationRuns(props.rows, nowMs, -new Date(nowMs).getTimezoneOffset(), props.historyComplete);
     // The ribbon draws the runs the summary counted (from `sinceMs`), a Run still going hollow.
     const sinceMs = summary.sinceMs;
     const ticks = React.useMemo(() => props.rows.flatMap((row): TickRibbonTick[] =>

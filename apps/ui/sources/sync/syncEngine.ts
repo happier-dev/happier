@@ -736,7 +736,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import type { ExternalSessionTranscriptRawMessageV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import type { ExternalSessionsRpcErrorCode } from '@happier-dev/protocol/sessions/external/rpcErrorCodes';
 import type { SessionMetadataInactiveModelIntentExpectationV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import type { AutomationDefinitionDetail, AutomationV3ClearRunHistoryResponse, AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
+import type { AutomationDefinitionDetail, AutomationV3ClearRunHistoryResponse, AutomationV3RunListResponse, AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import { abortServerFetches, createServerFetchAtEndpoint, createServerFetchForActiveServer, StaleServerGenerationError, type ServerFetch, type ServerFetchOptions, type ServerResponseRequest } from './http/client';
@@ -10441,7 +10441,7 @@ class Sync {
         return result;
     }
 
-    public async readLatestAutomationRuns(lifetime: ServerAccountScopeLifetime, limit: number, signal?: AbortSignal): Promise<readonly AutomationDefinitionRun[]> {
+    public async readLatestAutomationRuns(lifetime: ServerAccountScopeLifetime, limit: number, signal?: AbortSignal, cursor?: string): Promise<AutomationV3RunListResponse> {
         // The unfiltered history only includes Runs for listed Automations.
         // The Account's complete empty catalog answers this window too.
         const credentials = this.credentials;
@@ -10461,7 +10461,7 @@ class Sync {
             const state = storage.getState();
             if (lifetime.isCurrent() && this.credentials === credentials && this.automationsReadForCredentials === credentials
                 && !this.automationsSync.hasPendingWork() && state.automationDefinitionNextCursor === null
-                && Object.keys(state.automations).length === 0) return [];
+                && Object.keys(state.automations).length === 0) return { runs: [], nextCursor: null };
         }
         const [{ captureLazyActionAccountContext }, { listAutomationDefinitionRuns }] = await Promise.all([
             import('@/sync/ops/actions/actionAccountContext'),
@@ -10469,11 +10469,10 @@ class Sync {
         ]);
         const account = await captureLazyActionAccountContext(lifetime.scope.serverId, signal, undefined, lifetime.scope);
         try {
-            const page = await listAutomationDefinitionRuns({ credentials: account.credentials, limit, signal,
+            return await listAutomationDefinitionRuns({ credentials: account.credentials, limit, cursor, signal,
                 requestContext: { serverId: account.serverId, request: account.request, readTransport: account.readTransport,
                     assertCurrent: account.assertCurrent, accountLifetime: lifetime },
             });
-            return page.runs;
         } finally {
             account.dispose();
         }

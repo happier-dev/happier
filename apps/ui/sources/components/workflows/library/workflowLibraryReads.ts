@@ -846,8 +846,8 @@ type RunWindowPage = Omit<WorkflowRunListPage, 'nextCursor'> & Readonly<{
 export async function readRunWindowPage(windowId: WorkflowRunListWindowId, cursor?: string, projection?: 'membership', readMode?: 'complete', signal?: AbortSignal, accountLifetime?: ServerAccountScopeLifetime): Promise<RunWindowPage> {
     if (windowId === 'automationLatest') {
         if (!accountLifetime) throw new WorkflowActionError({ message: 'Automation Runs are unavailable', rawCode: 'content_unavailable' });
-        const runs = await sync.readLatestAutomationRuns(accountLifetime, HOME_WIDGET_BODY_ROWS, signal);
-        return { runs: [], automationRuns: runs, metadataByRunId: {}, nextCursor: null };
+        const page = await sync.readLatestAutomationRuns(accountLifetime, HOME_WIDGET_BODY_ROWS, signal, cursor);
+        return { runs: [], automationRuns: page.runs, metadataByRunId: {}, nextCursor: page.nextCursor };
     }
     if (windowId === 'automationAttention') {
         const page = await callWorkflowAction({ actionId: INBOX_GET_ACTION_ID_V1,
@@ -910,7 +910,9 @@ export function refreshRunWindow(
     const promoting = previousWindow?.projection === 'membership' && projection === undefined;
     const previousTailId = previousWindow?.runIds.at(-1);
     const previousTail = previousTailId === undefined ? undefined : previousStore.workflowRunsById[workflowRunStoreKey(previousTailId, lifetime.scope)];
-    const loadedBoundary = previousWindow?.frontier ?? (previousTail ? workflowRunListFrontier(previousTail) : undefined);
+    // Latest Runs restates its fixed first page. Its cursor reports coverage to Home.
+    const loadedBoundary = windowId === 'automationLatest' ? undefined
+        : previousWindow?.frontier ?? (previousTail ? workflowRunListFrontier(previousTail) : undefined);
     const keepFailedOnRetry = options?.preserveFailed === true && ownedBefore && previous.status === 'failed';
     if (!keepFailedOnRetry && (!ownedBefore || promoting || previous.knownAt === null)) setRunWindowStatus(storeId, { ...INITIAL_RUN_STATUS, scopeKey,
         knownAt: ownedBefore ? previous.knownAt : null });

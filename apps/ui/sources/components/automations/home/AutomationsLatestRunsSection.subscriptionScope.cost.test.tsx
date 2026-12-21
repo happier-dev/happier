@@ -93,7 +93,7 @@ vi.mock('@/sync/sync', async () => {
                 store.getState().applyAutomations(server.automations, null);
             },
             readLatestAutomationRuns: async (_lifetime: ServerAccountScopeLifetime, limit: number) =>
-                server.runs.slice(0, limit),
+                ({ runs: server.runs.slice(0, limit), nextCursor: server.runs.length > limit ? 'next' : null }),
         },
     };
 });

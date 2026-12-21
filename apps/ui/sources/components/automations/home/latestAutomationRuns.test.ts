@@ -86,15 +86,15 @@ describe('latest Automation runs', () => {
             count: 4,
         });
         const unknown = projectLatestAutomationRuns({ automations: [], runs: [run('unknown', 'triage', start + 700)], count: 1 });
-        expect(summarizeLatestAutomationRuns(known, now, 120, 4)).toEqual({
+        expect(summarizeLatestAutomationRuns(known, now, 120, true)).toEqual({
             period: 'today', succeededCount: 1, runCount: 2, longestDurationMs: 200, sinceMs: start,
         });
-        expect(summarizeLatestAutomationRuns([...known, ...unknown], now, 120, 4)).toEqual({
+        expect(summarizeLatestAutomationRuns([...known, ...unknown], now, 120, true)).toEqual({
             period: 'recent', succeededCount: 3, runCount: 4, longestDurationMs: 600, sinceMs: start - 1,
         });
     });
 
-    it('says today only when the window holds the whole day, so a busy day never hides an earlier failure', () => {
+    it('keeps a full page recent even when an older start was visible in the creation-ordered window', () => {
         const now = Date.UTC(2026, 8, 29, 12);
         const dayStart = Date.UTC(2026, 8, 29);
         // The server's page is the newest four: a fifth Run today, which failed, is outside it.
@@ -104,11 +104,11 @@ describe('latest Automation runs', () => {
             count: 4,
         });
         const busy = page([now - 60_000, now - 120_000, now - 180_000, now - 240_000]);
-        expect(summarizeLatestAutomationRuns(busy, now, 0, 4)).toMatchObject({ period: 'recent', succeededCount: 4, runCount: 4, sinceMs: now - 240_000 });
-        // A page that reaches yesterday, or that is not full, holds all of today.
-        const reachesYesterday = page([now - 60_000, now - 120_000, now - 180_000, dayStart - 1]);
-        expect(summarizeLatestAutomationRuns(reachesYesterday, now, 0, 4)).toMatchObject({ period: 'today', runCount: 3, sinceMs: dayStart });
-        expect(summarizeLatestAutomationRuns(busy.slice(0, 3), now, 0, 4)).toMatchObject({ period: 'today', runCount: 3 });
+        expect(summarizeLatestAutomationRuns(busy, now, 0, false)).toMatchObject({ period: 'recent', succeededCount: 4, runCount: 4, sinceMs: now - 240_000 });
+        // A late start on an older-created Run can be outside this page, even though a visible Run started yesterday.
+        const mixedStarts = page([now - 60_000, now - 120_000, now - 180_000, dayStart - 1]);
+        expect(summarizeLatestAutomationRuns(mixedStarts, now, 0, false)).toMatchObject({ period: 'recent', runCount: 4, sinceMs: dayStart - 1 });
+        expect(summarizeLatestAutomationRuns(mixedStarts, now, 0, true)).toMatchObject({ period: 'today', runCount: 3, sinceMs: dayStart });
     });
 
     it('keeps running, paused and review-pending Runs out of the outcome totals', () => {
@@ -123,7 +123,7 @@ describe('latest Automation runs', () => {
             ],
             count: 4,
         });
-        expect(summarizeLatestAutomationRuns(rows, now, 0, 5)).toEqual({
+        expect(summarizeLatestAutomationRuns(rows, now, 0, true)).toEqual({
             period: 'today', succeededCount: 1, runCount: 1, longestDurationMs: 300, sinceMs: Date.UTC(2026, 8, 29),
         });
     });

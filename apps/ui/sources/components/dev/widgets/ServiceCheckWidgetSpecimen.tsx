@@ -155,7 +155,7 @@ function FleetCard(props: Readonly<{ size: WidgetSizeV1 }>) {
 function RunsCard(props: Readonly<{ size: WidgetSizeV1 }>) {
   const widgetPresentation = React.useMemo(() => ({ size: props.size,
     footprint: getWidgetSizeFootprintV1('home', props.size)! }), [props.size]);
-  const body = React.useMemo(() => ({ kind: 'content' as const, children: <LatestRunsBody rows={RUNS} onOpen={NEVER_OPENS} /> }), []);
+  const body = React.useMemo(() => ({ kind: 'content' as const, children: <LatestRunsBody rows={RUNS} historyComplete onOpen={NEVER_OPENS} /> }), []);
   return (
     <WidgetFrame testID={`check-widget.runs.${props.size}`} frameStyle="card" placement="home" widgetPresentation={widgetPresentation}
       mark="timer" title={t('homeWidgets.latestRunsTitle')} body={body} />
