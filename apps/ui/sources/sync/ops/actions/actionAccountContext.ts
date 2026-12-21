@@ -72,6 +72,23 @@ import { recoverBrowserApprovalClaim, retainBrowserApprovalClaim, type BrowserAp
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { prepareScopedAutomationArmingGrant, type ScopedAutomationArmingGrantInput } from './actionAccountAutomationArming';
 
+// Share only title projections from live, exact Account reads. The full read keeps
+// its own cancellation and codec. No title survives that read in this table.
+const pendingArtifactTitles = new Map<string, Promise<string | null | undefined>>();
+
+function waitForArtifactTitle(result: Promise<string | null | undefined>, signal?: AbortSignal) {
+    if (!signal) return result;
+    signal.throwIfAborted();
+    return new Promise<string | null | undefined>((resolve, reject) => {
+        const abort = () => reject(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+        void result.then(title => {
+            signal.removeEventListener('abort', abort);
+            resolve(title);
+        });
+    });
+}
+
 function rethrowActionRequestError(error: unknown): never {
     if (error instanceof StaleServerGenerationError) {
         throw new HappyError('Action Account scope changed', false, { code: 'action_account_scope_changed' });
@@ -243,6 +260,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 throw createActionExecuteFailureError({ ok: false, errorCode: error.code, error: error.message });
             },
             readArtifactHeaders: async (_artifactIds: readonly string[], _options?: Pick<ArtifactReadOptions, 'signal' | 'fresh'>): Promise<PromiseSettledResult<DecryptedArtifact | null>[]> => artifactUnavailable(),
+            readArtifactTitles: async (_artifactIds: readonly string[], _signal?: AbortSignal): Promise<ReadonlyMap<string, string | null>> => artifactUnavailable(),
             resolveReviewResourceContext: async (_reviewId: string, _signal?: AbortSignal): Promise<ReviewHumanResourceV1 & Readonly<{
                 associatedContentCommitment: (domain: string, components: readonly string[]) => string;
             }>> => artifactUnavailable(),
@@ -742,13 +760,29 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 throw error;
             }
         };
+        const artifactTitleReadKey = (artifactId: string) => {
+            const transport = readTransport;
+            // A restricted Action transport never lends to a neutral signed-in list.
+            return transport?.sharedReadKey ? JSON.stringify([transport.key, accountId, artifactId]) : undefined;
+        };
         const readArtifactDetail = async (artifactId: string, options?: ArtifactReadOptions): Promise<OpenedArtifactDetail | null> => {
             return withArtifactReadSignal(options?.signal, async borrowerSignal => {
                 const params = { ...await artifactParams(), artifactId, signal: borrowerSignal,
                     projectSourceId: options?.projectSourceId,
                     projectSourcePatch: options?.projectSourcePatch,
                     prepareRecipientKeys: options?.prepareRecipientKeys, fresh: options?.fresh, ownerOnly: options?.ownerOnly };
-                const detail = await fetchArtifactDetailFromApi(params);
+                const reading = fetchArtifactDetailFromApi(params);
+                const key = !options?.fresh && !options?.revision && !options?.ownerOnly
+                    && !options?.projectSourceId && !options?.projectSourcePatch ? artifactTitleReadKey(artifactId) : undefined;
+                if (key && !pendingArtifactTitles.has(key)) {
+                    const title = reading.then(detail => {
+                        assertCurrent();
+                        return detail?.artifact.isDecrypted ? detail.artifact.title ?? null : undefined;
+                    }).catch(() => undefined);
+                    pendingArtifactTitles.set(key, title);
+                    void title.then(() => pendingArtifactTitles.delete(key));
+                }
+                const detail = await reading;
                 if (!detail || !options?.revision) return detail;
                 const artifact = await selectOpenedArtifactBodyRevision(params, detail.artifact, options.revision);
                 return artifact ? { ...detail, artifact } : null;
@@ -825,6 +859,37 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     if (!artifact) throw artifactContentUnavailable();
                     return artifact;
                 }));
+            });
+        const readArtifactTitles = (artifactIds: readonly string[], signal?: AbortSignal): Promise<ReadonlyMap<string, string | null>> =>
+            withArtifactReadSignal(signal, async borrowerSignal => {
+                const titles = new Map<string, string | null>();
+                const unread: string[] = [];
+                const reading: Promise<readonly [string, string | null | undefined]>[] = [];
+                const readHeaders = async (ids: readonly string[]) => {
+                    if (ids.length === 0) return;
+                    const headers = await readArtifactHeaders(ids, { signal: borrowerSignal });
+                    ids.forEach((id, index) => {
+                        const result = headers[index];
+                        const row = result?.status === 'fulfilled' ? result.value : null;
+                        titles.set(id, row?.isDecrypted ? row.title ?? null : null);
+                    });
+                };
+                for (const id of artifactIds) {
+                    const key = artifactTitleReadKey(id);
+                    const pending = key ? pendingArtifactTitles.get(key) : undefined;
+                    if (!pending) unread.push(id);
+                    else reading.push(waitForArtifactTitle(pending, borrowerSignal).then(title =>
+                        [id, key === artifactTitleReadKey(id) ? title : undefined] as const));
+                }
+                const [, borrowed] = await Promise.all([readHeaders(unread), Promise.all(reading)]);
+                const fallback: string[] = [];
+                for (const [id, title] of borrowed) {
+                    if (title === undefined) fallback.push(id);
+                    else titles.set(id, title);
+                }
+                // A body can be unavailable even when this Account can open its header.
+                await readHeaders(fallback);
+                return titles;
             });
         const readArtifactHeader = async (artifactId: string, options?: Pick<ArtifactReadOptions, 'signal' | 'fresh'>): Promise<DecryptedArtifact | null> => {
             const [result] = await readArtifactHeaders([artifactId], options);
@@ -1268,6 +1333,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             // Finite content observations use the same codec and authority without
             // invalidating the list that is currently reading them.
             readArtifactHeaders,
+            readArtifactTitles,
             openArtifactHeader: (artifact: Artifact, operationSignal?: AbortSignal) =>
                 withArtifactReadSignal(operationSignal, async signal => {
                     signal?.throwIfAborted();

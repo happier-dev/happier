@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, expect, it } from 'vitest';
+import { REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ChangesResponseSchema, CurrentCursorResponseSchema } from '@happier-dev/protocol/changes';
 import { createDeferred, standardCleanup } from '@/dev/testkit';
 import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
@@ -143,6 +144,72 @@ it('opens a known Review from one bundled detail read without a standalone Artif
         expect(requests.filter(request => request.path === '/v1/artifacts/read'
             || request.path === `/v1/artifacts/${artifact.id}`)).toEqual([]);
     } finally { detailResponseGate.resolve(); await screen.unmount(); }
+});
+
+it('opens an untyped Artifact as a Review without My Work re-reading the selected header', async () => {
+    const artifact = reviewArtifact('generic-cold-review');
+    const other = reviewArtifact('another-my-work-review');
+    const releaseBody = createDeferred<void>();
+    const reads: { projection?: string; artifactIds: string[] }[] = [];
+    const reviewReads: string[] = [];
+    fixture = await createSessionFilesViewFixture({ request: async (url, init) => {
+        const { pathname, search } = new URL(String(url));
+        if (pathname === `/v1/artifacts/${artifact.id}`) {
+            reads.push({ artifactIds: [artifact.id] });
+            await releaseBody.promise;
+        }
+        if (pathname === '/v1/artifacts/read') {
+            const input = JSON.parse(String(init?.body)) as typeof reads[number];
+            reads.push(input);
+            if (input.projection !== 'headers' && input.artifactIds.includes(artifact.id)) await releaseBody.promise;
+        }
+        if (pathname === '/v1/reviews/list') {
+            return Response.json({ items: [artifact, other].map(row => {
+                const { review, human } = detailResponse(row);
+                return { ...review, needsYou: human.needsYou };
+            }), cursor: null });
+        }
+        if (pathname === '/v1/reviews/get') {
+            reviewReads.push(pathname + search);
+            return Response.json({ ...detailResponse(artifact), contentArtifact: undefined });
+        }
+        if (pathname === '/v1/reviews/comments') {
+            reviewReads.push(pathname);
+            return Response.json({ items: [], cursor: null });
+        }
+        return null;
+    } });
+    for (const row of [artifact, other]) fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(row, 'alice'));
+    const { ArtifactView } = await import('@/components/artifacts/ArtifactView');
+    const { refreshReviewList } = await import('@/sync/engine/reviews/list');
+    const { getReviewListSnapshot, reviewListKey } = await import('@/sync/store/domains/reviews/list');
+    const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { readReviewRunComments } = await import('@/sync/domains/reviews/comments/reviewRunComments');
+    const scope = { serverId: fixture.scope.serverId, accountId: 'alice' };
+    const { useArtifact } = await import('@/sync/domains/state/storage');
+    const selection = { scope: 'myWork' as const, limit: REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1 };
+    function ActiveArtifactEntry() {
+        return <ArtifactView artifactId={artifact.id} artifact={useArtifact(artifact.id)} presentation="page" />;
+    }
+    const screen = await fixture.render(<ActiveArtifactEntry />);
+    try {
+        await waitForHomeGovernance(() => expect(reads.some(read => read.artifactIds.includes(artifact.id))).toBe(true));
+        const myWork = refreshReviewList(scope, selection);
+        // The unrelated title can hydrate while the selected Review's body is held.
+        await waitForHomeGovernance(() => expect(reads.some(read => read.projection === 'headers')).toBe(true));
+        releaseBody.resolve();
+        await myWork;
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId('review-detail:header')).not.toBeNull();
+            expect(readReviewRunComments({ scope, reviewId: artifact.id }).status).toBe('loaded');
+        });
+        expect(getReviewListSnapshot(reviewListKey(scope, selection)).openedTitles).toEqual(new Map([
+            [artifact.id, artifact.title], [other.id, other.title],
+        ]));
+        expect(reads.filter(read => read.projection === 'headers').flatMap(read => read.artifactIds)).toEqual([other.id]);
+        expect(reads.filter(read => !read.projection).flatMap(read => read.artifactIds)).toEqual([artifact.id]);
+        expect(reviewReads.sort()).toEqual(['/v1/reviews/comments', '/v1/reviews/get']);
+    } finally { releaseBody.resolve(); await screen.unmount(); }
 });
 
 it('lets the reader open Changes from its ready record while person metadata is still pending', async () => {

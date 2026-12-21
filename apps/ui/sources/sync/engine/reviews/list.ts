@@ -14,19 +14,14 @@ function targetFor(scope: ServerAccountScope, input: ReviewListRequestV1): Targe
     return { key: reviewListKey(scope, input), serverId: scope.serverId, scope, input };
 }
 
-/** A My work page needs searchable titles on every admitted Home. The Artifact reader opens one header batch. */
+/** My Work's searchable titles come from the captured Artifact reader on each admitted Home. */
 async function openMyWorkPageTitles(target: Target, page: ReviewListResponseV1, signal: AbortSignal) {
     if (target.input.scope !== 'myWork' || page.items.length === 0) return undefined;
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     try {
         const account = await captureLazyActionAccountContext(target.serverId, signal, undefined, target.scope);
         try {
-            const opened = await account.readArtifactHeaders(page.items.map(row => row.reviewId), { signal });
-            return new Map(page.items.map(({ reviewId }, index) => {
-                const result = opened[index];
-                const header = result?.status === 'fulfilled' ? result.value : null;
-                return [reviewId, header?.isDecrypted ? header.title ?? null : null] as const;
-            }));
+            return await account.readArtifactTitles(page.items.map(row => row.reviewId), signal);
         } finally { account.dispose(); }
     } catch {
         // The metadata page remains usable if its owned Artifact read can't open titles.
