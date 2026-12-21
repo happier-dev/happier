@@ -9,6 +9,7 @@ import { parseArgs } from 'node:util';
 import { chromium } from '@playwright/test';
 
 import { readAccountIdFromToken } from '../../../../../apps/cli/src/cloud/decodeJwtPayload.ts';
+import { createSkillStore } from '../../../../../apps/cli/src/prompts/skills/store/skillStore.ts';
 import { applyCliRuntimeLaunchProvenanceEnv, resolveCliRuntimeLaunchSpec } from '../../../../../apps/stack/scripts/runtime/launch/resolveCliRuntimeLaunchSpec.mjs';
 import { sourceDaemonCommandEnv } from '../../../../../apps/stack/scripts/runtime/launch/sourceDaemonCommandEnv.mjs';
 import { readSelectedSourceRuntimeRecord } from '../../../../../apps/stack/scripts/runtime/shared/source_bundle_record.mjs';
@@ -226,8 +227,17 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
                 cleanupFailures.push('retire disposable Account');
             }
         }
-        if (cleanupFailures.length === 0) await rm(testDir, { recursive: true, force: true });
-        else {
+        if (cleanupFailures.length === 0) {
+            await createSkillStore({ happyHomeDir: cliHome }).retire().catch(error => {
+                cleanupFailures.push(`retire disposable Skills (${error.code ?? error.name})`);
+            });
+        }
+        if (cleanupFailures.length === 0) {
+            await rm(testDir, { recursive: true, force: true }).catch(error => {
+                cleanupFailures.push(`remove fixture directory (${error.code ?? error.name})`);
+            });
+        }
+        if (cleanupFailures.length) {
             console.error('Cleanup incomplete in %s (%s)', testDir, cleanupFailures.join(', '));
             if (!failed) process.exitCode = 1;
         }
