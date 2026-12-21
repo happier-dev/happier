@@ -355,3 +355,34 @@ index 3324008..0c5c9b5 100644
          (0, _addPbxGroup.addPbxGroup)(xcodeProject, {
              targetName,
              widgetFiles: relativePaths
+diff --git a/metro.config.js b/metro.config.js
+--- a/metro.config.js
++++ b/metro.config.js
+@@ -16,6 +16,7 @@
+ // NOTE: We check the `watchFolders` to start with `projectRoot`, since `expo/metro-config`
+ // might add folders if we're in a monorepo
+ const watchFolders = config.watchFolders;
++let metroProjectRoot = __dirname;
+ if (!watchFolders.some((entry) => !entry.startsWith(projectRoot))) {
+   watchFolders.push(projectRoot);
+ }
+@@ -27,11 +28,18 @@
+   if (widgetWorkspaceRoot && !watchFolders.includes(widgetWorkspaceRoot)) {
+     watchFolders.push(widgetWorkspaceRoot);
+   }
++  const widgetNodeModules = path.dirname(__dirname);
++  if (path.basename(widgetNodeModules) === 'node_modules' && !watchFolders.includes(widgetNodeModules)) {
++    // A linked install puts the widget and its peers in an external tree.
++    // Keep Expo's app root so Metro can resolve entry paths against both trees.
++    watchFolders.push(widgetNodeModules);
++    metroProjectRoot = projectRoot;
++  }
+ }
+ 
+ const buildConfig = {
+   ...config,
+-  projectRoot: __dirname, // Override root to be expo-widgets
++  projectRoot: metroProjectRoot,
+   watchFolders,
+   resolver: {
+     ...config.resolver,
