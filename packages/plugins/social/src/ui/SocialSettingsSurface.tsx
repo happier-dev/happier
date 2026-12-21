@@ -17,7 +17,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     ? projectConnectedSocialAccounts(accountsRead.value, providers)
     : [], [accountsRead, providers]);
   const accountsFailed = accountsRead?.status === 'rejected';
-  const [attentionRead, reloadAttention] = useSocialRead(hostApi, accountsRead ? readScheduledAttention : null);
+  const [attentionRead, reloadAttention] = useSocialRead(hostApi, readScheduledAttention);
   const attentionRecovery = useMemo(() => {
     const error = attentionRead?.status === 'rejected' ? attentionRead.reason : undefined;
     return isPluginError(error) && error.remediation?.kind === 'openSettings'
@@ -39,6 +39,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
           : null}
         {attentionRecovery ? <Action.Failure execution={attentionRecovery} kind="unavailable" /> : null}
       </> : undefined}
+      accountsStatus={accountsRead?.status ?? 'pending'}
       accounts={accounts}
       providers={providers}
       needsYou={attentionRead?.status === 'fulfilled' ? attentionRead.value ?? 0 : 0}

@@ -317,13 +317,14 @@ describe('Social native surfaces', () => {
     const saved = { id: 'retained-inventory-failure', account: nativeAccount, scheduledAt: NOW,
       parts: [{ text: 'Retained release after inventory failure' }], automation: null,
       outcome: { status: 'failed', code: 'rate_limited' } };
+    const inventory = Promise.withResolvers<typeof nativeAccounts>();
     let accountReads = 0;
     let historyReads = 0;
     const page = await mountNative(surface, {
       executeAction: ({ action }) => {
         if (action === 'action.spec.get') throw new Error('unknown_action');
         if (action === 'connectedServices.accounts.list') {
-          if (++accountReads === 1) throw new Error('Account read failed');
+          if (++accountReads === 1) return inventory.promise;
           return nativeAccounts;
         }
         if (typeof action === 'object' && action.localId === 'account-info/list') return null;
@@ -335,6 +336,8 @@ describe('Social native surfaces', () => {
       },
     });
     expect(await page.queryByText('Retained release after inventory failure')).toBeDefined();
+    expect(await page.queryByRole('button', { name: 'Retry' })).toBeUndefined();
+    await act(async () => { inventory.reject(new Error('Account read failed')); });
     await act(async () => { await page.press(await page.getByRole('button', { name: 'Retry' })); });
     expect(await page.queryByRole('button', { name: 'Retry' })).toBeUndefined();
     expect(await page.queryByText('Retained release after inventory failure')).toBeDefined();
@@ -637,6 +640,7 @@ describe('Social native surfaces', () => {
 
   it('keeps retained Settings attention when the connected-accounts read fails and retries that read alone', async () => {
     const { default: surface } = await import('./SocialSettingsSurface.js');
+    const inventory = Promise.withResolvers<typeof nativeAccounts>();
     let accountReads = 0;
     let summaryReads = 0;
     let catalogReads = 0;
@@ -644,7 +648,7 @@ describe('Social native surfaces', () => {
       executeAction: ({ action, input }) => {
         const id = typeof action === 'string' ? action : action.localId;
         if (id === 'connectedServices.accounts.list') {
-          if (++accountReads === 1) throw new Error('Account read failed');
+          if (++accountReads === 1) return inventory.promise;
           return nativeAccounts;
         }
         if (id === SOCIAL_ACTIONS.providersList) {
@@ -660,6 +664,8 @@ describe('Social native surfaces', () => {
       },
     });
     expect(document.body.textContent).toContain('1 need you');
+    expect(await page.queryByRole('button', { name: 'Retry' })).toBeUndefined();
+    await act(async () => { inventory.reject(new Error('Account read failed')); });
     await act(async () => { await page.press(await page.getByRole('button', { name: 'Retry' })); });
     expect(await page.queryByRole('button', { name: 'Retry' })).toBeUndefined();
     expect(document.body.textContent).toContain('1 need you');

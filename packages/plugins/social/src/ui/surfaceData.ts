@@ -273,7 +273,7 @@ export function useSocialData(host: PluginUiHostApi) {
     });
   }, [qualifiedAccounts]);
   const [profilesRead] = useSocialRead(host, readProfiles);
-  const [historyRead, reloadHistory] = useSocialRead(host, accountsRead ? readHistory : null);
+  const [historyRead, reloadHistory] = useSocialRead(host, readHistory);
   const retryFailedReads = useCallback(() => {
     if (historyRead?.status === 'rejected') reloadHistory();
     if (accountsRead?.status === 'rejected') reloadAccounts();

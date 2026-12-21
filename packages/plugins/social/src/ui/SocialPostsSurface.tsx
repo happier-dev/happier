@@ -329,7 +329,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const telemetryFor = useCallback((post: Readonly<{ parts: readonly Readonly<{ text: string }>[] }>) =>
     socialTelemetrySource(post.parts, sites), [sites]);
 
-  if (!accountsRead || handoff === 'preparing') {
+  if (handoff === 'preparing') {
     return <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;
   }
   const historyFailed = historyRead?.status === 'rejected';
@@ -344,7 +344,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const cleanupFailed = cancelled && typeof cancelled === 'object' && 'automationError' in cancelled;
   return <SocialPostsPage
     accounts={accounts}
-    accountsUnavailable={accountsRead.status === 'rejected'}
+    accountsUnavailable={accountsRead?.status !== 'fulfilled'}
     queue={queue}
     published={published}
     clock={clock}
@@ -394,7 +394,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       draftForCampaign: campaign => openAgent(`Draft a social post for my review in campaign ${JSON.stringify(campaign.tag)}${campaign.keywordListIds.length ? `, using Keyword Lists ${JSON.stringify(campaign.keywordListIds)} from Happier SEO` : ''}.`),
     }}
     feedback={<>
-      {accountsRead.status === 'rejected'
+      {!accountsRead && historyReady ? <LoadingState layout="line" title={t('plugins.social.loadingAccounts', 'Reading connected accounts')} /> : null}
+      {accountsRead?.status === 'rejected'
         ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')}
           {...(historyFailed ? {} : { onRetry: retryFailedReads })} /> : null}
       {[publish.execution, cancel.execution, reconcile.execution, update.execution, evergreen.execution, autoPlug.execution,

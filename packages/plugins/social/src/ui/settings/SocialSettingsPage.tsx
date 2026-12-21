@@ -4,6 +4,7 @@ import {
   Icon,
   Item,
   ItemGroup,
+  LoadingState,
   PageHeader,
   Row,
   ScrollArea,
@@ -60,6 +61,7 @@ export type SocialSettingsPageProps = Readonly<{
   intents: SocialSettingsIntents;
   /** What the page could not read, drawn under its header. */
   notice?: ReactNode;
+  accountsStatus?: 'pending' | 'fulfilled' | 'rejected';
   /** Open with the guided setup for this network showing (deep links, a just-failed connect). */
   initialSetup?: SocialNetwork;
 }>;
@@ -305,7 +307,7 @@ export function SocialSettingsPage(
   const [setup, setSetup] = useState<SocialNetwork | null>(
     props.initialSetup ?? null,
   );
-  const { intents } = props;
+  const { intents, accountsStatus = 'fulfilled' } = props;
   const rows = useMemo(
     () => projectSocialProviders({ providers: props.providers, accounts: props.accounts }),
     [props.providers, props.accounts],
@@ -323,7 +325,7 @@ export function SocialSettingsPage(
       <ItemGroup
         title={t('plugins.social.settings.accounts', 'Accounts')}
         description={
-          props.accounts.length === 0
+          accountsStatus !== 'fulfilled' ? undefined : props.accounts.length === 0
             ? t(
                 'plugins.social.settings.accounts.none',
                 'Connect a network below to publish and schedule posts.',
@@ -337,6 +339,7 @@ export function SocialSettingsPage(
         {...(props.accounts.length === 0 ? { surface: 'none' as const } : {})}
         testID="social.settings.accounts"
       >
+        {accountsStatus === 'pending' ? <LoadingState layout="line" title={t('plugins.social.loadingAccounts', 'Reading connected accounts')} /> : null}
         {props.accounts.map((account) => (
           <Item
             key={`${account.service?.pluginId ?? ''}:${account.network}:${account.id}`}
@@ -380,7 +383,7 @@ export function SocialSettingsPage(
         {rows.map((row) => {
           const { provider } = row;
           const open = setup === provider.id;
-          const status = connectionWords(t, row);
+          const status = accountsStatus === 'fulfilled' ? connectionWords(t, row) : undefined;
           return (
             <Item
               key={`${provider.service.pluginId}:${provider.id}`}
@@ -388,8 +391,7 @@ export function SocialSettingsPage(
               title={provider.displayName}
               subtitle={capabilityLine(t, provider, locale)}
               subtitleNumberOfLines={2}
-              detail={status.text}
-              {...(status.tone ? { detailTone: status.tone } : {})}
+              {...(status ? { detail: status.text, ...(status.tone ? { detailTone: status.tone } : {}) } : {})}
               onPress={() => setSetup(open ? null : provider.id)}
               expanded={open}
               {...(open
