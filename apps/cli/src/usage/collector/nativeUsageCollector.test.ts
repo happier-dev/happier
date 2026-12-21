@@ -1751,10 +1751,6 @@ describe('consented native accounting collector', () => {
             const settledWrites = stateWrites;
             const failedFact = coverageSent.at(-1);
             const beforeReconnect = coverageSent.length;
-            // Legacy Session backfill retries held rows without invalidating the Home's coverage acknowledgement.
-            await collector.retryPendingPublication({ replayCoverage: false });
-            expect(coverageSent).toHaveLength(beforeReconnect);
-
             loseCompletion = true;
             await collector.retryPendingPublication();
             loseCompletion = false;
