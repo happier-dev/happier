@@ -1260,8 +1260,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const setupDetails = React.useMemo(() => options.backendChoices.flatMap(choice => {
         const setup = choice.setup && !options.selectedBackendTargetKeys.includes(choice.targetKey) ? choice.setup : null;
         return setup && serverId && machineId ? [[choice.targetKey, () => <MachineAgentSetupPane agent={setup.agent} serverId={serverId}
-            machineId={machineId} machineName={machine.name} />] as const] : [];
-    }), [machine.name, machineId, options.backendChoices, options.selectedBackendTargetKeys, serverId]);
+            machineId={machineId} machineName={machine.name}
+            {...(intent === 'review' ? { onInstallationChecked: reviewInventory.refresh } : {})} />] as const] : [];
+    }), [intent, machine.name, machineId, options.backendChoices, options.selectedBackendTargetKeys, reviewInventory.refresh, serverId]);
     const agentPickerInput = intent === 'review' ? null : actionInput;
     const agentDetails = React.useMemo(() => new Map<string, () => React.ReactNode>([...setupDetails, ...intent === 'review' ? reviewModelTarget ? [[reviewModelTarget, () => reviewModelChoice] as const] : [] : options.backendChoices.flatMap(choice => choice.setup && !options.selectedBackendTargetKeys.includes(choice.targetKey) ? [] : [[choice.targetKey, () =>
         <ExecutionRunAgentModelPicker choice={choice} sessionId={props.sessionId} machineId={machineId}

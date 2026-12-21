@@ -61,6 +61,7 @@ export const MachineAgentSetupPane = React.memo(function MachineAgentSetupPane(p
     machineName: string;
     /** The form is about to take the person to another page. */
     onLeave?: () => void;
+    onInstallationChecked?: () => void;
 }>) {
     return (
         <MachineAgentSetupPaneView
@@ -76,6 +77,7 @@ export const MachineAgentSetupPane = React.memo(function MachineAgentSetupPane(p
                     definitionId={props.agent.definitionId}
                     layout="compact"
                     {...(props.onLeave ? { onLeave: props.onLeave } : {})}
+                    {...(props.onInstallationChecked ? { onInstallationChecked: props.onInstallationChecked } : {})}
                 />
             )}
         />

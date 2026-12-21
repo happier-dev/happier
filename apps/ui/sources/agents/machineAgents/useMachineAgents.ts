@@ -375,14 +375,14 @@ export function useMachineAgent(target: MachineAgentsTarget & Readonly<{ agentId
 }
 
 /** Explicit per-machine retry for multi-machine surfaces; mounting this hook never probes inventory. */
-export function useRefreshMachineAgents(serverId: string): (machineId: string) => Promise<void> {
+export function useRefreshMachineAgents(serverId: string): (machineId: string, onSettled?: () => void) => Promise<void> {
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const [requests] = React.useState(() => ({ current: new Map<string, AbortController>() }));
     React.useEffect(() => () => {
         for (const abort of requests.current.values()) abort.abort();
         requests.current.clear();
     }, [binding]);
-    return React.useCallback(async (machineId: string) => {
+    return React.useCallback(async (machineId: string, onSettled?: () => void) => {
         const id = machineId.trim();
         if (!id || !binding?.isCurrent()) return;
         requests.current.get(id)?.abort();
@@ -390,6 +390,7 @@ export function useRefreshMachineAgents(serverId: string): (machineId: string) =
         requests.current.set(id, abort);
         try {
             await refreshMachineAgents({ serverId: binding.scope.serverId, machineId: id, accountLifetime: binding, force: true, signal: abort.signal });
+            if (!abort.signal.aborted && binding.isCurrent()) onSettled?.();
         } finally {
             if (requests.current.get(id) === abort) requests.current.delete(id);
         }

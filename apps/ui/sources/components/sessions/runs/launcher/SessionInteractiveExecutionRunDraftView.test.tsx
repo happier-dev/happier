@@ -23,6 +23,7 @@ import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent
 import { projectExecutionRunChildChoiceV1, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { AGENT_SIGN_IN_STATUS_RPC_METHOD } from '@happier-dev/protocol/daemon/agentSignInMethods';
 import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowReadResponseV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -3417,6 +3418,41 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(selectedAgentIds()).toEqual(selected);
         expect(emittedStarts).toEqual([]);
         expect(relayedReviewStarts).toEqual([]);
+    });
+
+    it('rechecks a manual installation and keeps the open Review draft until its new reviewer is submitted', async () => {
+        uninstalledAgentId = 'codex';
+        backends.codex!.available = false;
+        await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        const instructions = 'Inspect the existing invoice comparison';
+        await type(instructions);
+        await showAgentChoices();
+        await waitFor(() => expect(screen.findByTestId('contextual-start-agent:codex')).not.toBeNull());
+        await screen.pressByTestIdAsync('contextual-start-agent:codex');
+        const checkAgain = 'engine-setup.codex.checkAgain';
+        await waitFor(() => expect(screen.findByTestId(checkAgain)).not.toBeNull());
+        const inventoryReads = () => home.requests.filter(request => request.path === '/v1/actions/review.engines.list').length;
+        const oldReads = inventoryReads();
+        // The Agent became available on the Machine outside Happier. Only normal Setup Check again reads it.
+        uninstalledAgentId = null;
+        backends.codex!.available = true;
+        const previousCalls = transport.call.mock.calls.length;
+        await screen.pressByTestIdAsync(checkAgain);
+        const firstRecheck = () => transport.call.mock.calls.slice(previousCalls).map(([request]) => request.method)
+            .find(method => method === RPC_METHODS.CAPABILITIES_DETECT || method === AGENT_SIGN_IN_STATUS_RPC_METHOD);
+        await vi.waitFor(() => expect(firstRecheck(), 'Check again must detect the Machine installation before refreshing Review inventory')
+            .toBe(RPC_METHODS.CAPABILITIES_DETECT));
+        await waitFor(() => expect(inventoryReads(), 'the open chooser still holds the old Review inventory').toBe(oldReads + 1));
+        expect(input().props.value).toBe(instructions);
+        expect(selectedAgentIds()).toEqual([canonicalTargetKey('claude')]);
+        const codex = agentRows().find(option => option.testID === 'contextual-start-agent:codex');
+        expect(codex).toBeDefined();
+        expect(codex?.disabled).not.toBe(true);
+        await screen.pressByTestIdAsync('contextual-start-agent:codex');
+        await screen.pressByTestIdAsync('contextual-start-agent:claude');
+        expect(relayedReviewStarts).toEqual([]);
+        await send(instructions);
+        expect(relayedReviewStarts).toMatchObject([{ instructions, reviewers: [{ kind: 'engine', engineId: 'codex' }] }]);
     });
 
     it.each(['coderabbit', 'deepsec'] as const)('names the daemon Review refusal without a MachineAgent row and never selects a fallback (%s)', async engineId => {
