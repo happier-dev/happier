@@ -49,6 +49,7 @@ import {
 import { UsageModelPriceCatalogSchema } from "@happier-dev/protocol/usage/usageModelPriceSchemas";
 
 import { auth } from "@/app/auth/auth";
+import { storePlainAccountSettingsDbValue } from "@/app/encryption/accountSettingsStorage";
 import { registerAccountUsageRoutes } from "@/app/api/routes/account/registerAccountUsageRoutes";
 import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
 import type { Fastify as AppFastify } from "@/app/api/types";
@@ -394,6 +395,8 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         const slug = "following-parity-listing";
         let app: AppFastify;
         let followerToken: string;
+        let followerAccountId: string;
+        let creatorAccountId: string;
         let grantedToken: string;
         let ungrantedToken: string;
         let outsiderToken: string;
@@ -405,11 +408,11 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             method: "POST", url: `/v1/actions/${actionId}`, headers: headers(token),
             payload: { v: 1, requestId: crypto.randomUUID(), input: {} },
         });
-        const mcp = async (token: string, input: object = {}) => {
+        const mcp = async (token: string, input: object = {}, id: ActionId = actionId) => {
             const response = await app.inject(remoteMcpTestRequest({
                 method: "POST", url: "/mcp", headers: headers(token),
                 payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
-                    params: { name: "action_execute", arguments: { actionId, input } } },
+                    params: { name: "action_execute", arguments: { actionId: id, input } } },
             }));
             expect(response.statusCode, response.body).toBe(200);
             const { result } = readRemoteMcpTestResponse(response) as {
@@ -436,6 +439,8 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             const publisher = await createAccount();
             const follower = await createAccount();
             const outsider = await createAccount();
+            followerAccountId = follower.id;
+            creatorAccountId = publisher.id;
             const person = (accountId: string) => auth.createToken(accountId, undefined, {
                 kind: "account", authority: "present_user", signIn: "new",
             });
@@ -489,6 +494,56 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             });
         });
 
+        it("applies admitted Store engagement to the requester through HTTP Action and external MCP", async () => {
+            const { use, like, follow, engagementRead } = COMMUNITY_INDEX_ACTION_IDS_V1;
+            await db.account.update({
+                where: { id: followerAccountId },
+                data: { settings: storePlainAccountSettingsDbValue({
+                    accountId: followerAccountId,
+                    content: { t: "plain", v: { actionsSettingsV1: {
+                        v: 1, approvalWaivedSurfaces: { [use]: ["api"], [like]: ["api"], [follow]: ["api", "mcp"] },
+                    } } },
+                }) },
+            });
+            const { token } = await auth.createApiToken({
+                accountId: followerAccountId, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(followerAccountId, "Store engagement parity"),
+                grant: ApiTokenGrantV1Schema.parse({
+                    ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [use, like, follow, engagementRead] },
+                }),
+            });
+            const execute = async (id: ActionId, input: object) => {
+                const response = await app.inject({
+                    method: "POST", url: `/v1/actions/${id}`, headers: headers(token),
+                    payload: { v: 1, requestId: crypto.randomUUID(), input },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ execution: { ok: true, result: { recorded: true } } });
+            };
+            await execute(use, { slug });
+            await execute(like, { slug, liked: true });
+            expect(await mcp(token, { slug }, engagementRead))
+                .toMatchObject({ value: { liked: true, following: true } });
+
+            const unfollow = { accountId: creatorAccountId, following: false };
+            const native = await app.inject({
+                method: "POST", url: `/v1/community-index/creators/${creatorAccountId}/follow`,
+                headers: headers(token), payload: { following: false },
+            });
+            expect(native.statusCode, native.body).toBe(403);
+            expect(native.json()).toEqual({ error: "present_user_required" });
+            expect((await readThroughHttp(grantedToken)).listings.map(listing => listing.itemId)).toEqual([slug]);
+
+            expect(await mcp(grantedToken, unfollow, follow)).toMatchObject({
+                isError: true, value: { errorCode: "credential_scope_denied" },
+            });
+            expect(await mcp(token, unfollow, follow)).toMatchObject({ value: { recorded: true } });
+            expect((await readThroughHttp(grantedToken)).listings).toEqual([]);
+            expect((await readThroughHttp(outsiderToken)).listings).toEqual([]);
+            await execute(follow, { accountId: creatorAccountId, following: true });
+            expect((await readThroughHttp(grantedToken)).listings.map(listing => listing.itemId)).toEqual([slug]);
+        });
+
         it("refuses account automation without the Following grant over HTTP Action and MCP", async () => {
             const denied = await http(ungrantedToken);
             expect(denied.statusCode, denied.body).toBe(403);
@@ -521,7 +576,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         const app = createComposedParityApp();
         try {
             for (const { token, status, native, errorCode } of [
-                { token: pat, status: 403, native: { error: "present_user_required" }, errorCode: "present_user_required" },
+                { token: pat, status: 403, native: { error: "present_user_required" }, errorCode: "not_found" },
                 { token: accountToken, status: 404, native: { status: "not_found" }, errorCode: "not_found" },
             ]) {
                 const headers = { authorization: `Bearer ${token}` };

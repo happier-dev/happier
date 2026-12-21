@@ -1,6 +1,6 @@
 import type { FastifyReply } from 'fastify';
 import { z } from 'zod/mini';
-import { COMMUNITY_INDEX_ACTION_IDS_V1 as action } from '@happier-dev/protocol/actions/actionIds';
+import { COMMUNITY_INDEX_ACTION_IDS_V1 as action, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import {
     COMMUNITY_INDEX_CATALOG_HTTP_PATH_V1,
     COMMUNITY_INDEX_HTTP_PATH_V1,
@@ -96,6 +96,10 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         config: { allowCommunityIndexPublisherToken: true as const },
     };
     const native = { preHandler: [gate, app.authenticate, requirePresentUser] };
+    const admittedAction = (actionId: ActionId) => ({
+        preHandler: [gate, app.authenticate],
+        config: { allowAdmittedRemoteMcpAction: actionId },
+    });
     const publicReport = {
         preHandler: [gate],
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'share.public.read') },
@@ -162,15 +166,15 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         return sendResult(reply, { status: 200, body: { publicByline } });
     });
 
-    app.post(homeDomainActionPathForMethod(action.use, 'POST'), { ...native, schema: { params, response: { 200: CommunityIndexAdoptionReceiptV1Schema } } },
+    app.post(homeDomainActionPathForMethod(action.use, 'POST'), { ...admittedAction(action.use), schema: { params, response: { 200: CommunityIndexAdoptionReceiptV1Schema } } },
         async (request, reply) => sendResult(reply, await recordCommunityIndexAdoption(request.userId, request.params.slug, 'use')));
     app.post(likePath, {
-        ...native, schema: { params, body: CommunityIndexLikeInputV1Schema, response: { 200: CommunityIndexAdoptionReceiptV1Schema } },
+        ...admittedAction(action.like), schema: { params, body: CommunityIndexLikeInputV1Schema, response: { 200: CommunityIndexAdoptionReceiptV1Schema } },
     }, async (request, reply) => sendResult(reply, await recordCommunityIndexAdoption(
         request.userId, request.params.slug, request.body.liked ? 'like' : 'unlike',
     )));
     app.post(followPath, {
-        ...native, schema: { params: CommunityIndexCreatorParamsV1Schema, body: CommunityIndexFollowInputV1Schema,
+        ...admittedAction(action.follow), schema: { params: CommunityIndexCreatorParamsV1Schema, body: CommunityIndexFollowInputV1Schema,
             response: { 200: CommunityIndexAdoptionReceiptV1Schema } },
     }, async (request, reply) => sendResult(reply, await setCommunityIndexCreatorFollow(
         request.userId, request.params.accountId, request.body.following,
@@ -189,12 +193,11 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
         });
     }
     app.get(homeDomainActionPathForMethod(action.following, 'GET'), {
-        preHandler: [gate, app.authenticate],
-        config: { allowAdmittedRemoteMcpAction: action.following },
+        ...admittedAction(action.following),
         schema: { response: { 200: CommunityIndexFollowingV1Schema } },
     }, async (request, reply) =>
         reply.header('Cache-Control', 'no-store').send(await readFollowedCommunityIndexListings(request.userId)));
-    app.get(engagementPath, { ...native, schema: { params, response: {
+    app.get(engagementPath, { ...admittedAction(action.engagementRead), schema: { params, response: {
         200: CommunityIndexEngagementV1Schema,
         ...publicReadRefusals,
         403: z.union([CommunityIndexRestrictedV1Schema, AccountRouteAuthenticationForbiddenResponseSchema]),

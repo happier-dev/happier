@@ -207,12 +207,17 @@ export function isHomeDomainActionIdV1(value: string): value is HomeDomainAction
   return HOME_DOMAIN_ACTION_ID_SET.has(value);
 }
 
-/** Home-domain writes whose input is identifiers only, so an E2EE Account's input carries no content. */
-const HOME_CLEAR_INPUT_WRITE_ACTION_IDS_V1: ReadonlySet<string> = new Set([SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1]);
+/** Home-domain writes whose input carries no E2EE content. */
+const HOME_CLEAR_INPUT_WRITE_ACTION_IDS_V1: ReadonlySet<string> = new Set([
+  SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1,
+  COMMUNITY_INDEX_ACTION_IDS_V1.use,
+  COMMUNITY_INDEX_ACTION_IDS_V1.like,
+  COMMUNITY_INDEX_ACTION_IDS_V1.follow,
+]);
 
 /**
  * True when Home executes this Home-domain Action from its clear input for every Account: a safe read, or a write
- * whose input is identifiers only. The SDK sends it untargeted and unsealed and the generic execute route serves it
+ * whose input carries no E2EE content. The SDK sends it untargeted and unsealed and the generic execute route serves it
  * at Home, so it never depends on a Machine the Session may no longer have. Any other write may carry E2EE content
  * (a Pool or Team name, a Session section) and goes sealed to a Machine.
  */
