@@ -15,9 +15,61 @@ import { waitFor } from '../timing.ts';
 import { databaseWorkbenchConfiguration, retireDatabaseWorkbenchEnvironment, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 
 const exec = promisify(execFile);
-const config = databaseWorkbenchConfiguration();
+const config = databaseWorkbenchConfiguration({ 'policy-save-only': { type: 'boolean' } });
 const unwrap = response => response?.liveExecution?.result ?? response?.execution?.result ?? response?.value ?? response?.result ?? response;
 const report = step => console.log(JSON.stringify({ step }));
+
+async function replayPolicySave(resources, { projectSourceId, before }) {
+    const { home, homeId, accountId, auth } = resources;
+    const prefix = 'project-deployments.environment.settings.database-access';
+    const desired = before.dataAgentAccess === 'none' ? 'read' : 'none';
+    const label = desired === 'read' ? 'Read' : 'None';
+    const path = '/deployments/' + encodeURIComponent(projectSourceId);
+    const selection = { deploymentEnvironment: before.id };
+
+    await resources.browserStep(async (page, open) => {
+        const [profile] = await Promise.all([
+            page.waitForResponse(response => response.ok() && new URL(response.url()).origin === home
+                && new URL(response.url()).pathname === '/v1/account/profile'),
+            open(path, selection),
+        ]);
+        assert.equal((await profile.json()).id, accountId);
+        await page.getByText('Services', { exact: true }).filter({ visible: true }).last().waitFor();
+        await open(path, { ...selection, deploymentTab: 'settings', deploymentSection: 'database-access' });
+
+        const form = page.getByTestId(prefix).filter({ visible: true }).last();
+        const selector = form.getByTestId(prefix + '.agents').filter({ visible: true });
+        const save = form.getByTestId(prefix + '.save').filter({ visible: true });
+        await selector.click();
+        await page.getByRole('option', { name: label, exact: true })
+            .or(page.getByRole('menuitem', { name: label, exact: true }))
+            .or(page.getByText(label, { exact: true })).filter({ visible: true }).last().click();
+        await save.click();
+
+        const approve = page.getByTestId('approvals.approve').filter({ visible: true }).last();
+        const review = form.getByRole('button', { name: 'Review', exact: true }).filter({ visible: true });
+        const savedSelection = selector.filter({ hasText: label }).and(page.locator(':not([aria-disabled="true"]):not(:disabled)'));
+        const cleanSave = save.and(page.locator('[aria-disabled="true"], :disabled'));
+        const settled = form.filter({ has: savedSelection }).filter({ has: cleanSave });
+        await approve.or(review).or(settled).first().waitFor();
+        if (await review.isVisible() && !await approve.isVisible()) {
+            await review.click();
+            await approve.waitFor();
+        }
+        if (await approve.isVisible()) await approve.click();
+        await settled.waitFor();
+    });
+
+    const url = new URL('/v1/deployments/environments/' + encodeURIComponent(before.id), home);
+    url.searchParams.set('serverId', homeId);
+    const response = await fetch(url, { headers: { authorization: 'Bearer ' + auth.token } });
+    assert.equal(response.status, 200);
+    const { environment: after } = await response.json();
+    assert.equal(after.id, before.id);
+    assert.equal(after.dataAgentAccess, desired);
+    assert(after.revision > before.revision);
+    report('Environment Policy Save persisted the selected agent access');
+}
 
 async function replay(resources) {
     const { accountId, home, homeId: serverId, signed, installationId, reviewed, browserStep, cli } = resources;
@@ -53,6 +105,13 @@ async function replay(resources) {
     const allowFreshGrant = Promise.withResolvers();
     try {
         const { deploymentId } = await action('deployments.deploy', { ...address, targetLinkId, requestKey: randomUUID() }, { wait: true });
+        if (config.values['policy-save-only']) {
+            const { environment: before } = await signedEnvironment();
+            await replayPolicySave(resources, { projectSourceId, before });
+            phaseFailed = false;
+            return;
+        }
+
         const { targets } = await action('happier.database/actions/targets/list', { scope: { kind: 'environment', environment: { ...address, projectSourceId } } });
         const selected = targets.find(item => item.target.kind === 'deployment_service' && item.target.serviceId === 'database');
         assert.equal(selected?.target.deploymentId, deploymentId);
