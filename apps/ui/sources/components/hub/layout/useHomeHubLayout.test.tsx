@@ -21,7 +21,7 @@ const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/p
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { useHomeHubLayout, useHomeHubLayoutReading } = await import('./useHomeHubLayout');
 const { useHomeHubArtifactLayout } = await import('./useHomeHubArtifactLayout');
-const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+const { readPresentationNotice, readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let restoreActionLoader: (() => void) | undefined;
 afterEach(async () => {
@@ -47,7 +47,7 @@ function AccountShell({ children }: React.PropsWithChildren) {
 describe('Home layout write feedback without Sections', () => {
     it('withholds default placement until the first Account layout read settles', async () => {
         const artifact = createHomeHubArtifactHttpBoundary('account-a');
-        artifact.seed({ v: 1, items: [], order: ['attention', 'automations', 'start'], hidden: ['setup'] });
+        artifact.seed({ v: 1, items: [], order: ['attention', 'automations', 'start'], hidden: ['setup', 'reviews'] });
         const read = createDeferred<void>();
         connection = await restoreServerAccountForTest({ serverUrl: 'https://home-layout-hydration.test', accountId: 'account-a', request: async (url, init) => {
             if (new URL(String(url)).pathname === `/v1/artifacts/${artifact.artifactId}`) await read.promise;
@@ -120,16 +120,17 @@ describe('Home layout write feedback without Sections', () => {
         expect(readPresentationNotice()).toMatchObject({ severity: 'error', undo: { label: expect.any(String), run: expect.any(Function) } });
         // The real shared notice host retires its current notice immediately after activating Retry.
         const firstNotice = readPresentationNotice()!;
+        const layoutNotice = () => readPresentationNotices().find(notice => notice.key === firstNotice.key);
         await act(async () => { firstNotice.undo!.run(); retirePresentationNotice(firstNotice.key); });
-        await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({ severity: 'error', undo: { run: expect.any(Function) } }));
+        await vi.waitFor(() => expect(layoutNotice()).toMatchObject({ severity: 'error', undo: { run: expect.any(Function) } }));
         await act(async () => { await expect(hook.getCurrent().setHidden('setup', false)).rejects.toBeInstanceOf(Error); });
         expect(artifact.layout().hidden).toEqual(['setup']);
         await act(async () => { await expect(hook.getCurrent().reset()).rejects.toBeInstanceOf(Error); });
         failWrite = false;
-        await act(async () => { readPresentationNotice()!.undo!.run(); });
+        await act(async () => { layoutNotice()!.undo!.run(); });
         await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
         expect(artifact.layout()).toEqual(getHomeHubDefaultLayoutV1());
-        expect(readPresentationNotice()).toBeNull();
+        expect(layoutNotice()).toBeUndefined();
     });
 });
 
