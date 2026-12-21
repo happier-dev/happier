@@ -360,12 +360,12 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
     && attr(node, 'name')?.toLowerCase() === 'color-scheme');
   const colorScheme = authoredColorScheme ? '' : '<meta name="color-scheme" content="light dark">';
   const contentPolicy = contentCsp === null ? '' : `<meta http-equiv="Content-Security-Policy" content="${contentCsp}">`;
-  const prefix = parseHtml(`${contentPolicy}${generatedUrlCeiling}${colorScheme}<script></script><script type="importmap"></script>`);
+  const prefix = parseHtml(`${contentPolicy}${generatedUrlCeiling}${colorScheme}<script type="importmap"></script><script></script>`);
   const prefixHtml = prefix.childNodes.find((node): node is Element => 'tagName' in node && node.tagName === 'html')!;
   const prefixHead = prefixHtml.childNodes.find((node): node is Element => 'tagName' in node && node.tagName === 'head')!;
   const scripts = prefixHead.childNodes.filter((node): node is Element => 'tagName' in node && node.tagName === 'script');
-  const bootstrap = scripts[0]!;
-  const importMap = scripts[1]!;
+  const importMap = scripts[0]!;
+  const bootstrap = scripts[1]!;
   if (generatedNonce !== undefined) {
     bootstrap.attrs.push({ name: 'nonce', value: generatedNonce });
     importMap.attrs.push({ name: 'nonce', value: generatedNonce });
@@ -375,12 +375,13 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   const config = options.bootstrapConfig === undefined ? '' : `Object.defineProperty(globalThis,"__HAPPIER_UI_FRAME_BOOTSTRAP_V1__",{value:Object.freeze(${scriptJson(options.bootstrapConfig)}),writable:false,configurable:false});`;
   const links = options.externalHttpLinks === true ? 'Object.defineProperty(globalThis,"__HAPPIER_UI_FRAME_EXTERNAL_LINKS_V1__",{value:true,writable:false,configurable:false});' : '';
   const guest = options.guestBootstrapScript?.replace(/<\/script/giu, '<\\/script') ?? '';
+  setContent(importMap, `{"imports":${urlMapJson}}`);
+  // Reuse the adjacent host-written import map for local fetch and XHR.
   // Compile these browser helpers at build time so Hermes-hosted documents
   // receive executable source, just as server- and browser-hosted documents do.
   const admission = egressCeiling ? `${artifactHtmlGuest.admission}();` : '';
-  const resources = `${artifactHtmlGuest.resources}(${urlMapJson},${scriptJson(virtualUrl(bundle.entrypoint))});`;
+  const resources = `${artifactHtmlGuest.resources}(JSON.parse(document.currentScript.previousElementSibling.textContent).imports,${scriptJson(virtualUrl(bundle.entrypoint))});`;
   setContent(bootstrap, `${config}${links}${admission}${resources}${guest}`);
-  setContent(importMap, `{"imports":${urlMapJson}}`);
   for (const node of [...prefixHead.childNodes].reverse()) {
     defaultTreeAdapter.detachNode(node);
     if (head.childNodes[0]) defaultTreeAdapter.insertBefore(head, node, head.childNodes[0]);

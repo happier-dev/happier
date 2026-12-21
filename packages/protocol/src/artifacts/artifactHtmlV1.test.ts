@@ -86,6 +86,15 @@ describe('Artifact HTML bundle V1', () => {
       expect(() => buildArtifactHtmlDocumentV1(bundle, { generatedArtifactNonce })).toThrow();
     }
   });
+  it('emits the hosted module once for resource resolution and once for the entry script', () => {
+    const input = artifactHtmlBundleFromBodyV1('<script type="module" src="assets/app.js"></script>');
+    const contentBase64 = encodeBase64(new TextEncoder().encode('export const start = () => document.title = "Studio"; start();'));
+    input.files['assets/app.js'] = { mime: 'text/javascript', contentBase64 };
+
+    const html = buildArtifactHtmlDocumentV1(input, { generatedArtifactNonce: 'mount-nonce', pluginAuthored: true });
+
+    expect(html.split(`data:text/javascript;base64,${contentBase64}`)).toHaveLength(3);
+  });
   it('authorizes only verified archive scripts and host bootstrap in the generated nonce profile', () => {
     const input = artifactHtmlBundleFromBodyV1('<script src="main.js" nonce="authored"></script>'
       + '<script nonce="mount-nonce">globalThis.injected = true</script>'
