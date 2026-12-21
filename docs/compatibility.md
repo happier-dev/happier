@@ -340,6 +340,15 @@ summary data through the existing authenticated query. Use matching 0.3 Home
 and Web builds under the unpublished direct cut. Stored Environment bindings and
 analytics rows require no migration.
 
+The Insights list requests `projection=insights` on the signed Environment
+inventory. The projection adds optional row summaries for the admitted viewer.
+Hosted Product counts use the existing Live Now window and distinguish zero
+from unavailable. Collector Product and Errors summaries are unavailable, and
+the inventory reports no regression comparison. The app reloads the page at the
+existing inventory wake and reopen boundaries. Matching unpublished 0.3 Home
+and App builds use the new projection. The released 0.2 frontier has no
+deployment Environment inventory contract.
+
 Collectorless setup uses the `hostedEvents` input and `saved` result of the existing
 `deployments.environments.telemetry.set` Action. Use matching 0.3 development Home
 and Action client builds. The Home checks the Environment owner's event allowance

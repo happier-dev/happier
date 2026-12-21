@@ -94,7 +94,7 @@ async function fixture(verified = true, existingOwnerId?: string) {
 }
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
-type Row = { partition: string; id: string; actor_id: string; name: string };
+type Row = { partition: string; id: string; actor_id: string; name: string; at: number };
 describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP boundary', () => {
     let harness: LightSqliteHarness;
     let app: ReturnType<typeof createAuthenticatedTestApp>;
@@ -112,6 +112,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     let lastInsertId: string;
     let onReadExisting: (() => Promise<void>) | undefined;
     let ttlSql: string[];
+    let insightsReads: string[][];
     let onInsert: (() => Promise<void>) | undefined;
 
     beforeAll(async () => {
@@ -133,6 +134,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         lastInsertId = '';
         onReadExisting = undefined;
         ttlSql = [];
+        insightsReads = [];
         onInsert = undefined;
         function parseClickHouseStringArrayParam(raw: string | null): string[] {
             const text = (raw ?? '[]').trim();
@@ -224,6 +226,20 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                     observedAt: clickhouseNowSeconds, runningIds: queryIds.filter(id => runningInsertIds.has(id)),
                 }));
             }
+            if (sql.includes('GROUP BY partition')) {
+                expect(sql).toContain('FINAL');
+                const partitions = parseClickHouseStringArrayParam(input.searchParams.get('param_partitions'));
+                insightsReads.push(partitions);
+                const since = Number(input.searchParams.get('param_since'));
+                const until = Number(input.searchParams.get('param_until'));
+                const pageview = /countIf\(name = '([^']+)'\) AS pageviews/u.exec(sql)?.[1];
+                expect(pageview).toBe('$pageview');
+                return new Response(partitions.flatMap(partition => {
+                    const live = [...rows.values()].filter(row => row.partition === partition && row.at >= since && row.at < until);
+                    if (live.length === 0) return [];
+                    return [JSON.stringify({ partition, events: live.length, pageviews: live.filter(row => row.name === pageview).length })];
+                }).join('\n'));
+            }
             expect(sql).toContain('partition = {partition:String}');
             expect(partition).toMatch(/^hosted:/u);
             const selected = [...rows.entries()].filter(([, row]) => row.partition === partition);
@@ -288,7 +304,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     async function start() {
         app = createAuthenticatedTestApp({ authentication: 'real' });
         await app.register(cors, { origin: '*' });
-        registerHostedAnalyticsRoutes(app);
+        return registerHostedAnalyticsRoutes(app);
     }
     function ingest(f: Fixture, headers: Record<string, string> = {}, events = [{ name: 'purchase', actorId }]) {
         return app.inject({ method: 'POST', url: `${endpoint}?key=${f.key}`, headers, payload: { events } });
@@ -1587,6 +1603,71 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(response.json()).toMatchObject({
             ok: true, environment: { telemetryMachineId: null, telemetryPlacement: 'hosted' },
         });
+    });
+
+    it('projects Insights counts for the admitted Hosted page and marks Collector counts unavailable', async () => {
+        const analytics = await start();
+        registerDeploymentRoutes(app, analytics);
+        const hosted = await fixture();
+        const collector = await fixture(false, hosted.ownerId);
+        const emptyHosted = await fixture(false, hosted.ownerId);
+        const outsider = await fixture(false);
+        for (const [fixture, name] of [[hosted, 'Hosted'], [collector, 'Collector'], [emptyHosted, 'Empty Hosted']] as const) {
+            const content = await inTx(tx => createHostedDeploymentStoredContentInTx(
+                tx, fixture.ownerId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+                { name, retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'main' }, bindings: [] },
+                name,
+            ));
+            const environment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: fixture.environmentId } });
+            await db.deploymentEnvironment.update({
+                where: { id: fixture.environmentId },
+                data: { ...content, telemetryMachineId: fixture === collector ? environment.controllerMachineId : null },
+            });
+        }
+        const accepted = await ingest(hosted, { origin }, [{ name: '$pageview', actorId }, { name: 'purchase', actorId }]);
+        expect(accepted.statusCode, accepted.body).toBe(200);
+        expect(accepted.json()).toMatchObject({ ok: true, accepted: 2 });
+
+        const read = (caller: Fixture, projection?: 'insights') => {
+            const query = new URLSearchParams({ serverId });
+            query.append('environmentIds', hosted.environmentId);
+            query.append('environmentIds', collector.environmentId);
+            query.append('environmentIds', emptyHosted.environmentId);
+            if (projection) query.set('projection', projection);
+            return app.inject({ method: 'GET', url: `/v1/deployments/environments?${query}`,
+                headers: { authorization: `Bearer ${caller.token}` } });
+        };
+        const ordinaryPage = await read(hosted);
+        expect(ordinaryPage.statusCode, ordinaryPage.body).toBe(200);
+        expect(ordinaryPage.json().items).toHaveLength(3);
+        expect(ordinaryPage.json().items[0]).not.toHaveProperty('insights');
+        expect(insightsReads).toEqual([]);
+
+        const { result: page, readSnapshots, writeTransactions } = await captureSqliteTransactionModes(
+            'DeploymentEnvironment', () => read(hosted, 'insights'),
+        );
+        expect(page.statusCode, page.body).toBe(200);
+        expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
+        expect(insightsReads).toHaveLength(1);
+        expect(insightsReads[0]).toHaveLength(2);
+        expect(page.json().items).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: hosted.environmentId, insights: {
+                product: { status: 'available', events: 2, pageviews: 1 },
+                errors: { status: 'unavailable' },
+                regression: null,
+            } }),
+            expect.objectContaining({ id: emptyHosted.environmentId, insights: {
+                product: { status: 'available', events: 0, pageviews: 0 }, errors: { status: 'unavailable' }, regression: null,
+            } }),
+            expect.objectContaining({ id: collector.environmentId, insights: {
+                product: { status: 'unavailable' }, errors: { status: 'unavailable' }, regression: null,
+            } }),
+        ]));
+
+        const deniedPage = await read(outsider, 'insights');
+        expect(deniedPage.statusCode, deniedPage.body).toBe(200);
+        expect(deniedPage.json()).toMatchObject({ ok: true, items: [] });
+        expect(insightsReads).toHaveLength(1);
     });
 
     it('sets the hosted ClickHouse TTL to the advertised Cloud analytics retention', async () => {

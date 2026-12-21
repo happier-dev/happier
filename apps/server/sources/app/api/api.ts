@@ -295,9 +295,8 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     const mediaDelivery = startHostedGrowthMediaDelivery();
     registerGrowthMediaDeliveryRoute(typed, mediaDelivery.delivery);
     projectSourceRoutes(typed, { resolveSetupLinkTarget: async () => await resolveAuthEmailApplicationLinkTarget() });
-    registerDeploymentRoutes(typed);
+    registerDeploymentRoutes(typed, registerHostedAnalyticsRoutes(typed));
     registerBackupVaultRoutes(typed, { env: process.env });
-    registerHostedAnalyticsRoutes(typed);
     accessKeysRoutes(typed);
     devRoutes(typed);
     versionRoutes(typed);

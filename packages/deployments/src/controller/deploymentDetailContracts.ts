@@ -9,7 +9,7 @@ import { DeploymentIdentifierV1Schema } from '../artifacts/deploymentIdentity.js
 import { DeploymentEnvironmentHealthAggregateV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { DeploymentReviewRevisionV1Schema, projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { DeploymentCancellationConsequenceV1Schema, DeploymentNativeCancellationV1Schema, type DeploymentCancellationConsequenceV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
-import { DeploymentControllerAvailabilityV1Schema, hasDeploymentReceiptContentV1, type DeploymentReceiptGetInputV1, type DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentControllerAvailabilityV1Schema, DeploymentEnvironmentInsightsV1Schema, hasDeploymentReceiptContentV1, type DeploymentReceiptGetInputV1, type DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentReceiptHistoryItemV1Schema } from '@happier-dev/protocol/deployments/deploymentActivityPageV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -25,6 +25,7 @@ const collectionCoverage = z.optional(z.enum(['complete', 'partial']));
 export const DeploymentEnvironmentCollectionV1Schema = z.strictObject({
     items: z.array(z.strictObject({ environment: DeploymentEnvironmentHeaderV1Schema, title: z.string(),
         projectSourceName: z.optional(z.nullable(z.string())),
+        insights: z.optional(DeploymentEnvironmentInsightsV1Schema),
         intendedPlatform: DeploymentEnvironmentContentStoredReadV1Schema.shape.intendedPlatform,
         /** Saved configuration, independent of backup runs; omitted by older readers or unreadable content. */
         backupConfigured: z.optional(z.boolean()),

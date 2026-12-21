@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import type { DeploymentEnvironmentInsightsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/deployments/deploymentHeadersV1';
 import { DeploymentEventsPublicKeyV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { HostedAnalyticsFunnelReadInputV1Schema, HostedAnalyticsOverviewInputV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { resolveAnalyticsRetentionDays } from '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1';
@@ -32,6 +34,7 @@ import {
     hostedAnalyticsQuiescencePrefix,
 } from './hostedAnalyticsPartitionReads';
 import { admitHostedAnalyticsReadInTx } from './hostedAnalyticsReadAdmission';
+import { readHostedAnalyticsInclusionInTx } from './hostedAnalyticsAdmission';
 
 const unavailable = refuse(503, 'hosted_analytics_not_configured');
 const storeUnavailable = refuse(503, 'analytics_store_unavailable');
@@ -666,7 +669,42 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
         }
     }
 
-    return { preflightHostedAnalytics, ingestHostedAnalyticsEvents, queryHostedAnalytics };
+    async function admitInsightsPageInTx(tx: Tx, items: readonly DeploymentEnvironmentHeaderV1[]) {
+        const partitions = new Map<string, string>();
+        if (!store) return partitions;
+        const byOwner = new Map<string, boolean>();
+        for (const item of items) {
+            // The inventory projection already redacts placement for link-only readers.
+            if (item.telemetryPlacement !== 'hosted' || item.deletedAtMs !== undefined) continue;
+            const owner = item.owner;
+            const key = owner.kind === 'account' ? `account:${owner.accountId}` : `team:${owner.teamId}`;
+            let included = byOwner.get(key);
+            if (included === undefined) {
+                included = (await readHostedAnalyticsInclusionInTx(tx, owner, env)).ok;
+                byOwner.set(key, included);
+            }
+            if (included) partitions.set(item.id, hostedAnalyticsPartition(item.projectSourceId, item.id));
+        }
+        return partitions;
+    }
+
+    async function readInsightsPage(partitions: ReadonlyMap<string, string>) {
+        const product = new Map<string, Extract<DeploymentEnvironmentInsightsV1['product'], { status: 'available' }>>();
+        if (!store || partitions.size === 0) return product;
+        try {
+            const rows = await store.queryLivePartitionCounts([...partitions.values()], Date.now() + 1);
+            const byPartition = new Map(rows.map(row => [row.partition, row]));
+            for (const [id, partition] of partitions) {
+                const count = byPartition.get(partition);
+                product.set(id, { status: 'available', events: count?.events ?? 0, pageviews: count?.pageviews ?? 0 });
+            }
+        } catch {
+            log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_insights_unavailable' });
+        }
+        return product;
+    }
+
+    return { preflightHostedAnalytics, ingestHostedAnalyticsEvents, queryHostedAnalytics, admitInsightsPageInTx, readInsightsPage };
 }
 
 class HostedAnalyticsQueryRefusal extends Error {

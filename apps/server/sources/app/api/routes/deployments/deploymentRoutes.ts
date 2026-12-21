@@ -25,7 +25,7 @@ import { DeploymentEnvironmentTemplateSetInputV1Schema, DeploymentEnvironmentBac
 import { DeploymentBindingsSetStorageInputV1Schema, DeploymentEnvironmentUpdateStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { DEPLOYMENT_HOSTED_TELEMETRY_SET_HTTP_PATH_V1, DeploymentHostedTelemetrySetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { MachineDeploymentReferencesInputV1Schema, MachineDeploymentReferencesPageV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
-import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { createDeploymentEnvironmentInTx, updateDeploymentEnvironmentInTx,
     setDeploymentEnvironmentBindingsInTx, setDeploymentEnvironmentTemplateInTx, setDeploymentEnvironmentBackupInTx, setDeploymentHostedTelemetryInTx,
@@ -72,7 +72,7 @@ import { admitHostedDeploymentGrantMutationInTx } from '@/app/deployments/deploy
 import { settleDeploymentBrokerGrantCloses } from '@/app/deployments/privateBroker/deploymentBrokerGrantClose';
 import type { DeploymentBrokerGrantCloseV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
-import { finishHostedAnalyticsEnvironmentErasure } from '@/app/deployments/hostedAnalyticsService';
+import { finishHostedAnalyticsEnvironmentErasure, type createHostedAnalyticsService } from '@/app/deployments/hostedAnalyticsService';
 
 const environmentParams = z.strictObject({ environmentId: z.string().check(z.minLength(1)) });
 const receiptParams = z.extend(environmentParams, { deploymentId: z.string().check(z.minLength(1)) });
@@ -103,7 +103,8 @@ function projectTelemetryAssignmentConflict(error: unknown) {
 }
 
 /** Deployment storage and the Home's finite hosted target inspection. */
-export function registerDeploymentRoutes(app: Fastify): void {
+export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<ReturnType<typeof createHostedAnalyticsService>,
+    'admitInsightsPageInTx' | 'readInsightsPage'>): void {
     registerDeploymentAppEnrollmentRoute(app);
     registerDeploymentDomainRoutes(app);
     app.post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
@@ -419,13 +420,31 @@ export function registerDeploymentRoutes(app: Fastify): void {
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send(invalid);
         const { includeArtifacts, ...input } = request.query;
-        if (includeArtifacts && (!isPresentUserAuthTokenKind(request.authTokenKind)
+        if ((includeArtifacts || input.projection === 'insights') && (!isPresentUserAuthTokenKind(request.authTokenKind)
             || request.externalActionExecutionAuthorized)) {
             return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
         }
+        const readPage = (tx: Tx) => listDeploymentEnvironmentsInTx(tx, request.userId, input,
+            readTeamOperationAuthenticationFromRequest(request), includeArtifacts);
+        if (input.projection === 'insights') {
+            const { page, partitions } = await inReadSnapshot(async tx => {
+                const page = await readPage(tx);
+                const partitions = page.ok ? await hostedAnalytics?.admitInsightsPageInTx(tx, page.items) : undefined;
+                return { page, partitions };
+            });
+            if (!page.ok) return reply.code(status(page)).send(page);
+            const counts = partitions ? await hostedAnalytics?.readInsightsPage(partitions) : undefined;
+            return reply.code(200).send({ ...page, items: page.items.map(item => ({
+                ...item,
+                insights: {
+                    product: counts?.get(item.id) ?? { status: 'unavailable' as const },
+                    errors: { status: 'unavailable' as const },
+                    regression: null,
+                },
+            })) });
+        }
         const result = await inReadSnapshot(async tx => {
-            const page = await listDeploymentEnvironmentsInTx(tx, request.userId, input,
-                readTeamOperationAuthenticationFromRequest(request), includeArtifacts);
+            const page = await readPage(tx);
             const binding = request.externalActionExecutionAuthorizationBinding;
             if (!page.ok || input.projection !== 'previewHead' || binding?.actionId !== DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1) {
                 return page;

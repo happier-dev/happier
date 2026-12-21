@@ -930,8 +930,8 @@ export const DeploymentEnvironmentListInputV1Schema = lazyZodSchema(() => z.stri
   includeDeleted: z.optional(z.literal(true)),
   /** Explicit full-selection header census; ordinary pages do not request it. */
   includeTotal: z.optional(z.literal(true)),
-  /** Metadata-only Account/Source summary ('activity'), or serving preview heads opened on the Account host ('previewHead'). */
-  projection: z.optional(z.enum(['activity', 'previewHead'])),
+  /** Account/Source activity, serving preview heads, or Hosted Insights for the visible inventory page. */
+  projection: z.optional(z.enum(['activity', 'previewHead', 'insights'])),
   /** Move destination choice: the page's live data links this requester may read, admitted like the exact reader. */
   dataTargetLinks: z.optional(z.literal(true)),
   // Exact visible owner headers, not an inventory crawl. All inventory omits
@@ -978,11 +978,23 @@ export const DeploymentReceiptListInputV1Schema = lazyZodSchema(() => z.strictOb
   cursor: ProjectSourcesListInputV1Schema.shape.cursor, limit: ProjectSourcesListInputV1Schema.shape.limit,
 }));
 const deploymentProjectSourcePresentationV1Schema = lazyZodSchema(() => z.pick(ProjectSourceV1Schema, { id: true, name: true }));
+const deploymentInsightsUnavailableV1Schema = z.strictObject({ status: z.literal('unavailable') });
+export const DeploymentEnvironmentInsightsV1Schema = z.strictObject({
+    product: z.union([z.strictObject({
+        status: z.literal('available'),
+        events: z.number().check(z.int(), z.nonnegative()),
+        pageviews: z.number().check(z.int(), z.nonnegative()),
+    }), deploymentInsightsUnavailableV1Schema]),
+    errors: deploymentInsightsUnavailableV1Schema,
+    regression: z.null(),
+});
+export type DeploymentEnvironmentInsightsV1 = z.infer<typeof DeploymentEnvironmentInsightsV1Schema>;
 export const DeploymentEnvironmentListResultV1Schema: z.ZodMiniUnion<readonly [
     z.ZodMiniObject<{
         ok: z.ZodMiniLiteral<true>;
         items: z.ZodMiniArray<ReturnType<typeof z.extend<typeof DeploymentEnvironmentHeaderV1Schema, {
             name: z.ZodMiniOptional<z.ZodMiniString<string>>;
+            insights: z.ZodMiniOptional<typeof DeploymentEnvironmentInsightsV1Schema>;
         }>>>;
         projectSources: z.ZodMiniOptional<z.ZodMiniArray<typeof deploymentProjectSourcePresentationV1Schema>>;
         totalCount: z.ZodMiniOptional<z.ZodMiniNumber<number>>;
@@ -1007,6 +1019,7 @@ export const DeploymentEnvironmentListResultV1Schema: z.ZodMiniUnion<readonly [
   z.strictObject({ ok: z.literal(true), items: z.array(z.extend(DeploymentEnvironmentHeaderV1Schema, {
     /** Private display title opened by the Action host; never plaintext Home metadata. */
     name: z.optional(z.string()),
+    insights: z.optional(DeploymentEnvironmentInsightsV1Schema),
   })),
     /** Exact admitted Source presentation; its existing metadata contract owns name disclosure. */
     projectSources: z.optional(z.array(deploymentProjectSourcePresentationV1Schema)),

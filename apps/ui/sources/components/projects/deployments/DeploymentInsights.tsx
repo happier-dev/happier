@@ -80,7 +80,7 @@ function InsightsInventory({ lifetime, demand, location, picker, column, open }:
 }>) {
     const text = usePluginTranslation();
     const controller = useDeploymentAccountController(lifetime, true, demand);
-    const read = useDeploymentCollection(controller, demand, { namesOnly: true });
+    const read = useDeploymentCollection(controller, demand, { namesOnly: picker ? true : 'insights' });
     const page = read.snapshot.value;
     const rows = React.useMemo(() => (page?.items ?? EMPTY_ROWS).filter(({ environment }) =>
         environment.deletedAtMs === undefined && (picker
@@ -99,15 +99,28 @@ function InsightsInventory({ lifetime, demand, location, picker, column, open }:
         [errorsLabel, hasSelected, preferredLanguage],
     );
     const surface = column ? 'plane' : 'page';
-    const renderEnvironment = React.useCallback(({ item }: { item: InventoryRow }) => <>
-        <CollectionNavigationRow testID={`telemetry-insights.environment.${item.environment.id}`} title={item.title}
-            subtitle={item.projectSourceName ?? undefined} surface={surface} selected={selected === item}
-            onPress={() => open(deploymentInsightsPath(item.environment, picker ? 'enable' : 'product'))} />
-        {selected === item && labels && location.kind === 'environment' ? DEPLOYMENT_INSIGHTS_LENSES.map(lens => (
-            <CollectionNavigationRow key={lens} testID={`telemetry-insights.lens.${lens}`} title={labels[lens]} surface={surface} child
-                selected={location.lens === lens} onPress={() => open(deploymentInsightsPath(item.environment, lens))} />
-        )) : null}
-    </>, [labels, location, open, picker, selected, surface]);
+    const renderEnvironment = React.useCallback(({ item }: { item: InventoryRow }) => {
+        const facts = item.insights;
+        const lines = facts === undefined ? undefined : [
+            { key: 'product', start: facts.product.status === 'available'
+                ? text('plugins.telemetry.insights.productCounts', '{events} events · {pageviews} pageviews',
+                    { events: facts.product.events, pageviews: facts.product.pageviews })
+                : text('plugins.telemetry.insights.productUnavailable', 'Product analytics unavailable') },
+            { key: 'errors', start: text('plugins.telemetry.insights.errorsUnavailable', 'Errors unavailable') },
+            { key: 'regression', start: text('plugins.telemetry.insights.noRegressionComparison', 'No regression comparison') },
+        ];
+        return <>
+            <CollectionNavigationRow testID={`telemetry-insights.environment.${item.environment.id}`} title={item.title}
+                subtitle={item.projectSourceName ?? undefined} lines={lines}
+                accessibilityLabel={lines && [item.title, ...lines.map(line => line.start)].join('. ')}
+                surface={surface} selected={selected === item}
+                onPress={() => open(deploymentInsightsPath(item.environment, picker ? 'enable' : 'product'))} />
+            {selected === item && labels && location.kind === 'environment' ? DEPLOYMENT_INSIGHTS_LENSES.map(lens => (
+                <CollectionNavigationRow key={lens} testID={`telemetry-insights.lens.${lens}`} title={labels[lens]} surface={surface} child
+                    selected={location.lens === lens} onPress={() => open(deploymentInsightsPath(item.environment, lens))} />
+            )) : null}
+        </>;
+    }, [labels, location, open, picker, selected, surface, text]);
 
     const pending = state.status === 'loading';
     const unavailable = state.status === 'unavailable' || state.status === 'denied';
@@ -208,7 +221,7 @@ function InsightsEnvironment({ lifetime, demand, location }: InsightsScope & Rea
 function InsightsIndexEmpty({ lifetime, demand, open }: InsightsScope & Readonly<{ open: DeploymentInsightsPresentation['open'] }>) {
     const text = usePluginTranslation();
     const controller = useDeploymentAccountController(lifetime, true, demand);
-    const read = useDeploymentCollection(controller, demand, { namesOnly: true });
+    const read = useDeploymentCollection(controller, demand, { namesOnly: 'insights' });
     const page = read.snapshot.value;
     const enabled = React.useMemo(() => (page?.items ?? EMPTY_ROWS).filter(({ environment }) =>
         environment.deletedAtMs === undefined && Boolean(environment.telemetryPlacement)), [page]);

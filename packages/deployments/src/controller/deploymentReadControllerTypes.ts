@@ -81,7 +81,7 @@ export type DeploymentCollectionQueryV1 = Readonly<Omit<DeploymentEnvironmentLis
     /** Only the open database Move chooser needs candidate facts. */
     includeDatabaseMoveCandidates?: true;
     /** A title-only surface opens exact Artifact headers and borrows no private Environment body. */
-    namesOnly?: true;
+    namesOnly?: true | 'insights';
     /** Exact visible owner-header demand. Internally [] means no demand. */
     environmentIds?: readonly string[];
     previewPullRequestIds?: readonly string[];

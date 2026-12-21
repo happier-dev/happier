@@ -442,7 +442,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
     };
     const readEnvironmentPageMetadata = async (scope: DeploymentReadScopeV1,
         query: Omit<Parameters<DeploymentReadTransportV1['listEnvironments']>[1], 'includeDatabaseMoveCandidates' | 'namesOnly'>
-            & Readonly<{ dataTargetLinks?: true }>,
+            & Readonly<{ dataTargetLinks?: true; projection?: 'insights' }>,
         options: DeploymentReadOptionsV1, deliverDeploymentInventoryArtifacts?: DeploymentInventoryArtifactDelivery) => {
         const parsed = DeploymentEnvironmentListResultV1Schema.safeParse(await execute(DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1,
             { ...home, projectSourceId: scope.projectSourceId, ...query }, { signal: options.signal, deliverDeploymentInventoryArtifacts }));
@@ -1066,12 +1066,15 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             : scoped<DeploymentEnvironmentCollectionV1>(scope, options, async account => {
             const { includeDatabaseMoveCandidates, namesOnly, ...metadataQuery } = query;
             if (namesOnly) {
-                const windowKey = metadataQuery.environmentIds !== undefined && metadataQuery.cursor === undefined
-                    ? JSON.stringify([scope.projectSourceId, metadataQuery]) : undefined;
-                const page = await readEnvironmentNamePage(scope, metadataQuery, options, account, windowKey);
+                const nameQuery = namesOnly === 'insights' ? { ...metadataQuery, projection: 'insights' as const } : metadataQuery;
+                const windowKey = nameQuery.environmentIds !== undefined && nameQuery.cursor === undefined
+                    ? JSON.stringify([scope.projectSourceId, nameQuery]) : undefined;
+                const page = await readEnvironmentNamePage(scope, nameQuery, options, account, windowKey);
                 if (!page.ok) return page;
                 return { ok: true, value: { ...page.value,
-                    items: page.value.items.map(({ name: title, ...environment }) => ({ title, environment })) } };
+                    items: page.value.items.map(({ name: title, insights, ...environment }) => ({
+                        title, environment, ...(insights === undefined ? {} : { insights }),
+                    })) } };
             }
             let artifacts: Parameters<DeploymentInventoryArtifactDelivery>[0] | undefined;
             const metadata = await readEnvironmentPageMetadata(scope,

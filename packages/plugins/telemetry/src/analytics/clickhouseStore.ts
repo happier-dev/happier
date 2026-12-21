@@ -8,6 +8,11 @@ import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisi
 
 const minute = 60_000;
 const liveMinutes = 30;
+
+function liveWindow(until: number) {
+    const end = Math.ceil(until / minute) * minute;
+    return { since: Math.max(0, end - liveMinutes * minute), end };
+}
 // Match the official ClickHouse HTTP client's default request timeout.
 const requestTimeoutMs = 30_000;
 const millisecond = 'toUnixTimestamp64Milli(at)';
@@ -131,6 +136,8 @@ export function createClickHouseAnalyticsStore(options: {
     publish?: (partition: string) => void;
     fetch?: typeof globalThis.fetch;
 }): Omit<AnalyticsStore, 'ingest'> & {
+    queryLivePartitionCounts(partitions: readonly string[], until: number): Promise<
+        readonly { partition: string; events: number; pageviews: number }[]>;
     existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>>;
     ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string, writeBefore?: number): Promise<{ accepted: number }>;
     hasQuiescentInserts(inserts: readonly InsertObservation[]): Promise<boolean> } {
@@ -492,9 +499,16 @@ export function createClickHouseAnalyticsStore(options: {
                     medianSecondsFromPrevious: byStep.get(index)?.median ?? null };
             }), medianSecondsToConvert: byStep.get(input.steps.length - 1)?.conversionMedian ?? null };
         },
+        queryLivePartitionCounts(partitions, until) {
+            const { since } = liveWindow(until);
+            return query<{ partition: string; events: number; pageviews: number }>(`
+                SELECT partition, count() AS events, countIf(name = '${pageview}') AS pageviews
+                FROM analytics_events FINAL WHERE partition IN {partitions:Array(String)}
+                    AND at >= fromUnixTimestamp64Milli({since:Int64}) AND at < fromUnixTimestamp64Milli({until:Int64})
+                GROUP BY partition`, { partitions, since, until });
+        },
         async queryLive({ partition, until }) {
-            const end = Math.ceil(until / minute) * minute;
-            const since = Math.max(0, end - liveMinutes * minute);
+            const { since, end } = liveWindow(until);
             const window = { partition, since, until };
             const { where, params } = selection(window);
             const [{ buckets }, { rows: activePages }, recentEvents] = await Promise.all([
