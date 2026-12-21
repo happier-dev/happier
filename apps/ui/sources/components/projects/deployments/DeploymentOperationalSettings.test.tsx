@@ -15,6 +15,7 @@ import { resetSavedSecretCatalogEngineForTests, refreshSavedSecretCatalog } from
 import { resetSavedSecretCatalogSnapshotsForTests } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { createPluginUiPrivatePresentationHost } from '@/components/plugins/surfaces/pluginUiPrivatePresentationHost';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { settingsParse } from '@/sync/domains/settings/settings';
 
@@ -148,7 +149,6 @@ it.each(['single link', 'multiple links', 'retired mount'] as const)('sets up a 
   const { PluginUiHostPresentationScope } = await import('@happier-dev/plugin-ui/advanced');
   const { projectHappierUiEnvironment } = await import('@happier-dev/plugin-ui/environment');
   const { createSurfaceContextFixture } = await import('@happier-dev/plugin-sdk/testing');
-  const { createPluginUiPrivatePresentationHost } = await import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost');
   const { ModalProvider } = await import('@/modal');
   home = await createSecretSettingsTestHarness({ mode: 'plain', settings: authoringSettings, token: authoringToken,
     serverIdentityId: `srv_${({ 'single link': '6', 'multiple links': '7', 'retired mount': '8' }[links]).repeat(32)}`,
@@ -233,7 +233,6 @@ it.each([
   const { PluginUiHostPresentationScope } = await import('@happier-dev/plugin-ui/advanced');
   const { projectHappierUiEnvironment } = await import('@happier-dev/plugin-ui/environment');
   const { createSurfaceContextFixture } = await import('@happier-dev/plugin-sdk/testing');
-  const { createPluginUiPrivatePresentationHost } = await import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost');
   const { formatSharedSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
   home = await createSecretSettingsTestHarness({ mode: 'plain', settings: authoringSettings, token: authoringToken,
     serverIdentityId: `srv_${homeIdentity.repeat(32)}`,
@@ -245,7 +244,8 @@ it.each([
     owner: { kind: 'account', accountId: context.accountId }, runtimeTargetLinkId: 'runtime-link' });
   const targetLink = createDeploymentTargetLinkHeaderV1({ id: 'runtime-link', environmentId: environment.id,
     activeDeploymentId: 'deployment' });
-  const { content } = createDeploymentEnvironmentDetailV1({ environment });
+  const { content: defaultContent } = createDeploymentEnvironmentDetailV1({ environment });
+  const content = { ...defaultContent, name: 'Billing and revenue reconciliation for independent QA environments in the East region' };
   try {
     await context.createArtifactDocument({ artifactId: environment.contentArtifactId,
       header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: content.name }, body: JSON.stringify(content) });
@@ -273,9 +273,13 @@ it.each([
     expect(home.creations).toHaveLength(0);
     expect(writes).toHaveLength(0);
     expect(onConfigured).not.toHaveBeenCalled();
-    await screen.pressByTestIdAsync(testId);
-    await vi.waitFor(() => expect(onConfigured).toHaveBeenCalledTimes(1));
+    await act(async () => { screen.pressByTestId(testId); });
+    await vi.waitFor(() => {
+      const refusal = screen.findByTestId('project-deployments.outcome.refused.other');
+      if (!refusal) expect(onConfigured).toHaveBeenCalledTimes(1);
+    });
     expect(home.creations).toHaveLength(1);
+    expect(onConfigured).toHaveBeenCalledTimes(1);
     expect(writes).toEqual([{ environmentId: environment.id, expectedRevision: environment.revision,
       set: [{ purpose: 'dataRole', service: 'database', role,
         source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(home.creations[0]!.resourceId), resourceRevision: 1 } }], remove: [] }]);

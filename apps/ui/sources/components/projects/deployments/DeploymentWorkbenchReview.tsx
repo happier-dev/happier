@@ -3,6 +3,7 @@ import * as React from 'react';
 import { Button, ErrorState, Row, Stack, Text } from '@happier-dev/plugin-ui';
 import type { HostDatabaseWorkbench } from '@happier-dev/plugin-ui/hostApi';
 import type { EnvironmentSecretBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { SAVED_SECRET_NAME_MAX_LENGTH } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
 import { presentSavedSecretReferencePicker } from '@/components/ui/forms/valueRefs/presentSavedSecretReferencePicker';
@@ -139,7 +140,10 @@ export function DeploymentWorkbenchWriteSetup({ target, code, onConfigured, scop
             if (target.kind === 'deployment_service' && ownServer && !binding) {
                 if (!detail.content) return { ok: false, error: 'deployment_content_unavailable' };
                 const login = readOnly ? t('plugins.database.readSetup.nativeReader') : t(`${setupCopy}.writer`);
-                const ref = await catalog.personalMutations.create({ name: `${detail.content.name} · ${target.serviceId} · ${login}`,
+                const suffix = ` · ${login}`;
+                const context = `${detail.content.name} · ${target.serviceId}`;
+                const name = context.slice(0, SAVED_SECRET_NAME_MAX_LENGTH - suffix.length).replace(/[\uD800-\uDBFF]$/u, '').trimEnd() + suffix;
+                const ref = await catalog.personalMutations.create({ name,
                     value: randomUUID() }, { signal, onApprovalPending: registration => {
                     bindingReviewed.current = false;
                     review.request(registration);
