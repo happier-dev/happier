@@ -250,4 +250,12 @@ export const DesignRepoSaveResultSchema = z.strictObject({
 });
 export type DesignRepoSaveResult = z.output<typeof DesignRepoSaveResultSchema>;
 
+export const DesignRepoAddImageInputSchema = z.strictObject({
+    ref: DesignRepoRefSchema, repoSaveBasis: DesignRepoSaveBasisSchema, image: DesignRepoActionMediaSchema,
+});
+
+export const DesignRepoAddImageResultSchema = DesignRepoSaveResultSchema.extend({
+    assetIds: z.array(designId),
+});
+
 export const DesignRepoListResultSchema = z.strictObject({ works: z.array(z.strictObject(repoWorkSummary)) });

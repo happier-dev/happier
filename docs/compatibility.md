@@ -13753,6 +13753,11 @@ The checkout writer checks the paths against the observed save basis before
 rewriting an affected file. Studio and the bundled Action readers need
 matching 0.3 builds for the new fields. Repository files keep their formats.
 
+Inline image adds to a repository Work use the private Design repository save
+Action on the selected Machine. An older daemon refuses the new input with
+`design_invalid_edit` before any repository write. Update that Machine's daemon
+to a matching 0.3 build, then retry the image add.
+
 In unreleased 0.3, a plugin Agent's `runtime` declaration can identify an ACP
 `readOnlyPermissionModeConfigOptionId`. Draft catalogs and running Sessions
 use the same admitted declaration. A vendor preset remains visible on running

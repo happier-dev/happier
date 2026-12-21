@@ -6,7 +6,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { WorkspaceAddressV1Schema } from '@happier-dev/plugin-sdk/actions';
 
 import {
-    decodeDesignPackageV1, includeDesignWorkAssetIds, mergeDesignWorkMedia, type DesignPackageAssetV1, type DesignPackageFontFaceV1,
+    decodeDesignPackageV1, mergeDesignWorkMedia, type DesignPackageAssetV1, type DesignPackageFontFaceV1,
 } from '../artifacts/designPackageV1.js';
 import {
     createDesignImageAsset, decodeDesignImageAsset, DESIGN_SVG_IMPORT_MODES, DesignUploadedImageV1Schema, readDesignWorkspaceImageFolder,
@@ -17,8 +17,8 @@ import { designId } from '../artifacts/designMarkup.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import {
-    conflict, defineDesignAccountAction, designActionJsonSchema, designArtifactRef, designArtifactRevision, openDesignWorkContent,
-    openWork, readMutation, save, saveDesignPackageContent,
+    addRepoImage, conflict, defineDesignAccountAction, designActionJsonSchema, designArtifactRef, designArtifactRevision, openDesignWorkContent,
+    openWork, saveDesignPackageContent,
 } from './designActions.js';
 import { DesignRepoCheckoutAddressSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, type DesignRepoRef } from './designRepoContracts.js';
 import { addDesignRepoMedia, admitDesignRepoCheckout, type DesignRepoCheckout } from './designRepoWork.js';
@@ -151,10 +151,7 @@ export const designMediaActions = {
         async (input, context) => {
             const asset = decodeDesignImageAsset(input);
             if ('repoSaveBasis' in input) {
-                const basis = await readMutation(context, input, { includeAssets: false });
-                const work = includeDesignWorkAssetIds(basis.work, [asset.assetId]);
-                const saved = await save(context, basis, work, undefined, { assets: new Map([[asset.assetId, asset]]), fontFaces: [] });
-                return { ...saved, assetIds: [asset.assetId] };
+                return addRepoImage(context, input.ref, input.repoSaveBasis, asset);
             }
             return addArtifactMedia(context, await openWork(context, input.ref), input.expectedRevision, async () => ({ assets: [asset], faces: [] }));
         }, { invokingUi: true }),

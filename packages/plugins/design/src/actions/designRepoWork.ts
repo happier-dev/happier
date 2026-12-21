@@ -417,11 +417,12 @@ function changedManifestAssetBindings(previous: DesignRepoManifest, work: Design
 }
 
 export async function addDesignRepoMedia(checkout: DesignRepoCheckout, ref: DesignRepoRef, repoSaveBasis: DesignRepoSaveBasis,
-    acquire: () => Promise<RepoMedia>) {
+    acquire: () => Promise<RepoMedia>, options?: Pick<RepoReadOptions, 'verifyAllObserved'>) {
     const observed = await readManifest(checkout, ref, repoSaveBasis.manifestHash);
     const { work: before } = await openDesignRepoManifest(checkout, ref, observed, {
         includeAssets: false,
-        repoSaveBasis: { ...repoSaveBasis, files: {} },
+        repoSaveBasis: options?.verifyAllObserved === false ? repoSaveBasis : { ...repoSaveBasis, files: {} },
+        verifyAllObserved: options?.verifyAllObserved,
     });
     const media = await acquire();
     const assetIds = [...new Set(media.assets.map(asset => asset.assetId))];

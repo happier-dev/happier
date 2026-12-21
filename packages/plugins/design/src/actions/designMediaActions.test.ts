@@ -131,9 +131,13 @@ describe('Design media mutation', () => {
             const input = { ref, repoSaveBasis: { manifestHash: computeSha256HexDigest(original), files: {} },
                 mime: 'image/png', data: btoa(String.fromCharCode(...png)) };
             const result = await action.run(input, context);
+            expect(admitCheckout.mock.calls).toEqual([[{
+                workspaceId: ref.workspaceId, machineId: ref.machineId, access: 'write',
+            }]]);
             const published = await readFile(manifestPath);
             const { assets } = decodeDesignRepoManifest(published).value;
             expect(result).toMatchObject({ assetIds: [asset.assetId], repoSaveBasis: { manifestHash: computeSha256HexDigest(published) } });
+            expect(result).not.toHaveProperty('work');
             expect(await readFile(join(dirname(manifestPath), assets[asset.assetId]!.file))).toEqual(Buffer.from(png));
             await expect(action.run({ ...input, data: btoa(String.fromCharCode(...png, 1)) }, context))
                 .rejects.toMatchObject({ code: 'version_mismatch' });

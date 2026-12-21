@@ -8,13 +8,14 @@ import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { designActionJsonSchema, designArtifactRef, DesignPickedFileSourceV1Schema, openDesignWorkContent } from './designActions.js';
 import {
-    decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
+    decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, DesignRepoAddImageInputSchema, DesignRepoAddImageResultSchema,
+    DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
     DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema, DesignRepoMarkupConfirmationSchema,
     DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
     encodeDesignRepoActionMediaForEnvelope,
 } from './designRepoContracts.js';
 import {
-    admitDesignRepoCheckout, copyDesignWorkToRepo, listDesignRepoWorks, openDesignRepoWork, readDesignRepoAssetChunk, saveDesignRepoWork,
+    addDesignRepoMedia, admitDesignRepoCheckout, copyDesignWorkToRepo, listDesignRepoWorks, openDesignRepoWork, readDesignRepoAssetChunk, saveDesignRepoWork,
 } from './designRepoWork.js';
 import { designCheckoutAccess } from './designSourceActions.js';
 
@@ -45,6 +46,7 @@ const repoSaveFields = { ...repoWorkInput, before: DesignWorkV1Schema, title: z.
 const saveInput = z.union([
     z.strictObject(repoSaveFields),
     z.strictObject({ ...repoSaveFields, source: DesignPickedFileSourceV1Schema, pickedImage: DesignPickedImageV1Schema }),
+    DesignRepoAddImageInputSchema,
 ]);
 const copyInput = z.union([
     z.strictObject({ ref: DesignRepoRefSchema, source: designArtifactRef, title: z.string().optional() }),
@@ -86,9 +88,14 @@ export const designRepoActions = {
                 ...(encoded ? { media: encoded } : {}),
             };
         }), returnsContent: 'files' },
-    [DESIGN_ACTION_IDS.repoSave]: daemonAction('Save Design to checkout', 'write', saveInput, DesignRepoSaveResultSchema,
+    [DESIGN_ACTION_IDS.repoSave]: daemonAction('Save Design to checkout', 'write', saveInput,
+        z.union([DesignRepoSaveResultSchema, DesignRepoAddImageResultSchema]),
         async (value, context) => {
             const checkout = await admitDesignRepoCheckout(context, value.ref, 'write');
+            if ('image' in value) {
+                return addDesignRepoMedia(checkout, value.ref, value.repoSaveBasis,
+                    async () => decodeMedia(value.image), { verifyAllObserved: false });
+            }
             const { media: encoded, ...basis } = value;
             const media = encoded ? decodeMedia(encoded) : undefined;
             if ('source' in basis) {

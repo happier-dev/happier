@@ -13,7 +13,7 @@ import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID, designCheckHint } from './d
 import { settleDesignBulkWriteFailure } from './designBulkApplyResult.js';
 import {
     decodeDesignRepoActionMedia, encodeDesignRepoActionMedia, fitDesignRepoActionMediaForEnvelope, resolveDesignRepoActionMedia,
-    DesignRepoActionMediaSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
+    DesignRepoActionMediaSchema, DesignRepoAddImageResultSchema, DesignRepoAssetChunkRequestSchema, DesignRepoAssetChunkResultSchema,
     DesignRepoAssetDemandSchema, DesignRepoCheckoutAddressSchema, DesignRepoListResultSchema,
     DesignRepoMarkupConfirmationSchema, DesignRepoReadResultSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, DesignRepoSaveResultSchema,
     type DesignRepoMarkupConfirmation, type DesignRepoRef, type DesignRepoSaveBasis,
@@ -222,6 +222,13 @@ type WorkMutationBasis = OpenArtifactWork | RepoMutationBasis;
 
 function encodeRepoMedia(media: DesignParameterMedia) {
     return encodeDesignRepoActionMedia({ assets: media.assets.values(), fontFaces: media.fontFaces });
+}
+
+export async function addRepoImage(context: PluginAccountActionContext, ref: DesignRepoRef,
+    repoSaveBasis: DesignRepoSaveBasis, image: ReturnType<typeof decodeDesignImageAsset>) {
+    return DesignRepoAddImageResultSchema.parse(await executeRepoAction(context, ids.repoSave, ref.machineId, {
+        ref, repoSaveBasis, image: encodeDesignRepoActionMedia({ assets: [image], fontFaces: [] }),
+    }));
 }
 
 type PickedImageUpload = Readonly<{
