@@ -253,13 +253,15 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
             kind: 'config', code: 'account-encryption-currentness-unavailable',
         });
     };
-    const canonicalServerId = options.homeCarrierEndpointId === null
-        && canonicalizeServerUrl(options.runtimeOrigin) === canonicalizeServerUrl(options.endpointUrl)
-        ? (options.serverId ?? undefined)
-        : undefined;
+    const sameCanonicalEndpoint = options.homeCarrierEndpointId === null
+        && canonicalizeServerUrl(options.runtimeOrigin) === canonicalizeServerUrl(options.endpointUrl);
+    const canonicalServerId = sameCanonicalEndpoint ? (options.serverId ?? undefined) : undefined;
     if (canonicalServerId) canonicalRequestServerIds.set(options.request, canonicalServerId);
-    const bootCanonicalEndpoint = canonicalServerId
-        ? canonicalizeServerUrl(getServerProfileById(canonicalServerId)?.canonicalServerUrl ?? getServerProfileById(canonicalServerId)?.serverUrl ?? options.endpointUrl)
+    const bootCanonicalEndpoint = sameCanonicalEndpoint
+        ? canonicalizeServerUrl(
+            (canonicalServerId ? (getServerProfileById(canonicalServerId)?.canonicalServerUrl ?? getServerProfileById(canonicalServerId)?.serverUrl) : null)
+            ?? options.endpointUrl,
+        )
         : '';
     const bootLookupKey = bootCanonicalEndpoint
         ? JSON.stringify(['home-boot-v1', bootCanonicalEndpoint, resolveAuthCredentialsScopeKey(options.credentials)])
