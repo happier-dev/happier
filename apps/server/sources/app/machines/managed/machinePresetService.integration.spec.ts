@@ -520,6 +520,15 @@ describe("Machine preset relational owner", () => {
         });
         const saved = await requestPreset(author, 'create', { ...create, recipients: sealed.recipients });
         expect(saved.statusCode, saved.body).toBe(200);
+        expect.soft(saved.json()).toMatchObject({ kind: 'saved', skippedRecipientAccountIds: [pending],
+            preset: { revision: 0 } });
+        const replay = await requestPreset(author, 'create', { ...create, recipients: sealed.recipients });
+        expect(replay.statusCode, replay.body).toBe(200);
+        expect(replay.json()).toEqual({ kind: 'saved', preset: saved.json().preset });
+        const unchanged = await requestPreset(author, 'update', { homeId, id, expectedRevision: 0, patch: {} });
+        expect(unchanged.statusCode, unchanged.body).toBe(200);
+        expect.soft(unchanged.json()).toMatchObject({ kind: 'saved', skippedRecipientAccountIds: [pending],
+            preset: { revision: 0 } });
         const peerKeys = await enrollPresetAccounts(pending);
         const after = await readReadyPresetRecipientCensus(author, { ...target, presetId: id });
         const repaired = await rewrapManagedMachinePresetRecipientsV1({
@@ -528,10 +537,10 @@ describe("Machine preset relational owner", () => {
             randomBytes: tweetnacl.randomBytes,
         });
         expect(repaired?.map(row => row.accountId)).toEqual([author, pending, ready]);
-        expect((await requestPreset(author, 'update', { homeId, id, expectedRevision: 0,
-            patch: { recipients: repaired } })).json()).toMatchObject({
-            kind: 'saved', preset: { revision: 1 },
-        });
+        const delivered = await requestPreset(author, 'update', { homeId, id, expectedRevision: 0,
+            patch: { recipients: repaired } });
+        expect(delivered.json()).toMatchObject({ kind: 'saved', preset: { revision: 1 } });
+        expect(delivered.json()).not.toHaveProperty('skippedRecipientAccountIds');
         const reopened = await requestPreset(pending, 'get', { homeId, id });
         expect(reopened.statusCode, reopened.body).toBe(200);
         const { preset } = reopened.json();

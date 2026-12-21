@@ -382,15 +382,33 @@ export function readRequiredPrivateLabelRecipientEnvelopeRejectionV1(
 
 /** An unenrolled Team peer can wait. Ready peers and custodians still need their current envelopes. */
 export function readTeamResourceRecipientEnvelopeRejectionV1(
+    input: Parameters<typeof validateTeamResourceRecipientEnvelopeCoverageV1>[0],
+): RequiredResourceRecipientEnvelopeRejectionV1 | null {
+    const coverage = validateTeamResourceRecipientEnvelopeCoverageV1(input);
+    return coverage.kind === 'rejected' ? coverage.reason : null;
+}
+
+export function validateTeamResourceRecipientEnvelopeCoverageV1(
     input: Parameters<typeof readRequiredResourceRecipientEnvelopeRejectionV1>[0] & Readonly<{
         requiredAccountIds: readonly string[];
     }>,
-): RequiredResourceRecipientEnvelopeRejectionV1 | null {
+): Readonly<{ kind: 'accepted'; skippedRecipientAccountIds: string[] }>
+    | Readonly<{ kind: 'rejected'; reason: RequiredResourceRecipientEnvelopeRejectionV1 }> {
     const required = new Set(input.requiredAccountIds);
-    if (input.requiredAccountIds.some(id => !input.recipientsById.has(id))) return 'recipient_set_mismatch';
-    const expectedRecipientAccountIds = input.expectedRecipientAccountIds.filter(accountId =>
-        required.has(accountId) || input.recipientsById.get(accountId)?.sealRecipientRefusal?.reason !== 'encryption_setup_required');
-    return readRequiredResourceRecipientEnvelopeRejectionV1({ ...input, expectedRecipientAccountIds });
+    if (input.requiredAccountIds.some(id => !input.recipientsById.has(id))) {
+        return { kind: 'rejected', reason: 'recipient_set_mismatch' };
+    }
+    const expectedRecipientAccountIds: string[] = [];
+    const skippedRecipientAccountIds: string[] = [];
+    for (const accountId of input.expectedRecipientAccountIds) {
+        if (required.has(accountId) || input.recipientsById.get(accountId)?.sealRecipientRefusal?.reason !== 'encryption_setup_required') {
+            expectedRecipientAccountIds.push(accountId);
+        } else {
+            skippedRecipientAccountIds.push(accountId);
+        }
+    }
+    const reason = readRequiredResourceRecipientEnvelopeRejectionV1({ ...input, expectedRecipientAccountIds });
+    return reason === null ? { kind: 'accepted', skippedRecipientAccountIds } : { kind: 'rejected', reason };
 }
 
 /** Project one captured Account binding, before expanding it across any resource audience. */

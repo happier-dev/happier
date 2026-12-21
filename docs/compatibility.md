@@ -2024,6 +2024,16 @@ suspended members retain the opaque empty result. Lists across scopes retain
 their existing behavior. Matching 0.3 Action readers and servers deploy
 together. The released 0.2 tree has no managed Preset endpoint.
 
+### Team-scoped Preset saves
+
+A successful encrypted Team Preset create or update can report
+`skippedRecipientAccountIds` for current members who are still setting up
+encryption. Home verifies coverage for ready recipients and required custodians
+before saving. Repeating a create with the same Preset ID can return the stored
+record without the original waiting list. Current 0.3 readers accept a successful
+result without the field. Earlier strict development readers need matching Home,
+App and CLI versions to consume the field.
+
 ## Workflow replay provenance (unreleased 0.3)
 
 `workflow.run.get` optionally projects `replay` from the immutable accepted

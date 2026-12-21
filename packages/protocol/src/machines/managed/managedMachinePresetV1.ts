@@ -303,7 +303,8 @@ export const ManagedMachinePresetRefusedV1Schema = lazyZodSchema(() => z.strictO
   kind: z.literal('refused'), code: ManagedRefusalCodeV1Schema,
 }));
 export const PresetMutationResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('saved'), preset: ManagedMachinePresetV1Schema }),
+  z.strictObject({ kind: z.literal('saved'), preset: ManagedMachinePresetV1Schema,
+    skippedRecipientAccountIds: z.optional(z.array(id()).check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('conflict'), currentRevision: revision() }),
   ManagedMachinePresetRefusedV1Schema,
 ]));
