@@ -32,6 +32,13 @@ export const KLIPY_MEDIA_SOURCE_PATHS_V1 = {
   acquire: '/v1/media-sources/klipy/acquire',
 } as const;
 
+/** Media delivery hosts documented by the KLIPY GIF API. Excludes the API host. */
+export const KLIPY_GIF_IMAGE_ORIGINS_V1 = [
+  'https://static.klipy.com',
+  'https://static1.klipy.com',
+  'https://static2.klipy.com',
+] as const;
+
 export const COPIED_STOCK_MEDIA_V1 = {
   pexels: {
     sourceId: 'happier.pexels', kind: 'photo', name: 'Pexels',

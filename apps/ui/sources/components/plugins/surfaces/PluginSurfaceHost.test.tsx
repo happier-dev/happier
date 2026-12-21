@@ -8062,7 +8062,9 @@ describe('PluginSurfacePlacementHost', () => {
             expect(policies).toHaveLength(2);
             for (const policy of policies) {
                 const origins = [UNSPLASH_PHOTO_IMAGE_ORIGIN_V1,
-                    ...Object.values(COPIED_STOCK_MEDIA_V1).flatMap(source => source.previewOrigins)];
+                    ...Object.values(COPIED_STOCK_MEDIA_V1).flatMap(source => source.previewOrigins),
+                    'https://static.klipy.com', 'https://static1.klipy.com', 'https://static2.klipy.com',
+                ];
                 expect(policy.match(/(?:^|; )img-src ([^;]+);/u)?.[1]?.split(' ').sort())
                     .toEqual(['data:', ...origins].sort());
                 expect(policy).toContain('connect-src data:;');
