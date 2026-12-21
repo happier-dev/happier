@@ -396,6 +396,18 @@ describe('live Runner Agent generation retention', () => {
       happySessionId: 'session-unknown-runner-last-owner',
       processStartTimeMs: 21_002,
     };
+    const unrelatedMarkers: DaemonSessionMarker[] = Array.from({ length: 20 }, (_, index) => {
+      const pid = 5_000 + index;
+      return {
+        pid,
+        trackingKey: legacyPidSessionTrackingKey(pid),
+        happySessionId: `unrelated-session-${index}`,
+        happyHomeDir: marker.happyHomeDir,
+        createdAt: 1,
+        updatedAt: 1,
+        processStartTimeMs: 30_000 + index,
+      };
+    });
     const markers = [marker, sameOwnerMarker] as const;
     const retainedIds = new Set([
       'generation-agent-g',
@@ -403,20 +415,21 @@ describe('live Runner Agent generation retention', () => {
       'generation-dependency-g',
     ]);
 
+    const readRunState = vi.fn(async () => {
+      throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+    });
     await expect(
       readExactLiveRunnerRetainedPluginGenerationIds({
-        listSessionMarkers: async () => [marker],
+        listSessionMarkers: async () => [...unrelatedMarkers, marker],
         verifySessionMarkerProcessLiveness: async (candidate) =>
           await verifyMarkerProcessLiveness(candidate, {
-            readRunState: async () => {
-              throw Object.assign(
-                new Error('operation not permitted'),
-                { code: 'EPERM' },
-              );
-            },
+            readProcessIdentityByPidFn: async () => null,
+            readRunState,
           }),
+        readDaemonServiceAuthorityRetainedGenerationIds: async () => new Set(),
       }),
     ).resolves.toEqual(retainedIds);
+    expect(readRunState).toHaveBeenCalledTimes(1);
 
     await expect(
       readExactLiveRunnerRetainedPluginGenerationIds({
