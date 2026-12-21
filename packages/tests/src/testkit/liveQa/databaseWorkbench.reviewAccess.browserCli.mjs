@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import {
     ExternalActionRequestEnvelopeSchema,
@@ -11,11 +13,17 @@ import {
     DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1,
     databaseActionLocalIdV1,
 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { deploymentBackupPolicyV1, DeploymentBackupRunResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
 import { waitFor } from '../timing.ts';
 import { databaseWorkbenchConfiguration, retireDatabaseWorkbenchEnvironment, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 
 const exec = promisify(execFile);
-const config = databaseWorkbenchConfiguration({ 'policy-save-only': { type: 'boolean' } });
+const config = databaseWorkbenchConfiguration({
+    'policy-save-only': { type: 'boolean' },
+    'own-console-backup-only': { type: 'boolean' },
+});
 const unwrap = response => response?.liveExecution?.result ?? response?.execution?.result ?? response?.value ?? response?.result ?? response;
 const report = step => console.log(JSON.stringify({ step }));
 
@@ -71,6 +79,102 @@ async function replayPolicySave(resources, { projectSourceId, before }) {
     report('Environment Policy Save persisted the selected agent access');
 }
 
+async function replayOwnConsoleBackup(resources, { action, address, projectSourceId, before, target }) {
+    const { cli, signed, testDir, browserStep } = resources;
+    const { serviceId, database } = target;
+    const addressBook = await action('actions.policy.set', { actionId: 'secrets.create', audience: 'cli', mode: 'allowed' },
+        { onMachine: false });
+    assert.equal(addressBook.mode, 'allowed');
+    const label = 'Own Backup repository password';
+    const { secretRef } = unwrap(await cli('create repository password', ['secrets', 'create', label, '--kind', 'password',
+        '--server-id', signed.serverId], randomBytes(32).toString('base64url') + '\n'));
+    const { secrets } = await action('secrets.list', {}, { onMachine: false });
+    const password = secrets.find(row => row.secretRef === secretRef && row.name === label);
+    assert(password);
+    const path = join(testDir, 'own-backup-repository');
+    await mkdir(path);
+    const binding = { purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword' };
+    const configured = await action(DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, {
+        ...address, expectedRevision: before.revision, intent: 'initializeAndSave',
+        configuration: {
+            configRevision: 1, destinationRef: { pluginId: 'happier.backup.destinations', localId: 'local' },
+            occurrenceId: 'local', config: { path }, credentialBindings: [binding],
+            sources: [{ kind: 'dump', sourceId: serviceId, service: serviceId, consistency: 'logical' }],
+            ownership: { environmentId: address.environmentId, prefix: '' }, retention: { kind: 'keepEverything' },
+        },
+        backupBindings: [{ ...binding, source: { kind: 'secret', ref: secretRef,
+            resourceRevision: password.resourceRevision ?? password.updatedAt } }],
+    });
+    assert.equal(configured.kind, 'configured');
+    const { backupTarget } = await action('deployments.environments.get', {
+        ...address, backupPolicy: deploymentBackupPolicyV1(configured.configuration),
+    });
+    assert.equal(backupTarget.machineId, signed.machineId);
+    assert.equal(backupTarget.installationId, resources.installationId);
+    assert.equal(backupTarget.configRevision, configured.configuration.configRevision);
+    const receipt = DeploymentBackupRunResultV1Schema.parse(await action(DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, backupTarget, { wait: true }));
+    assert.deepEqual(receipt.manifests.map(manifest => manifest.sourceId), [serviceId]);
+
+    await browserStep(async (page, open) => {
+        const path = '/deployments/' + encodeURIComponent(projectSourceId);
+        const selection = { deploymentEnvironment: address.environmentId };
+        const id = key => page.getByTestId(key).filter({ visible: true }).last();
+        const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).last();
+        const prefix = 'project-deployments.database';
+        const history = id(prefix + '.history.' + receipt.operationId);
+        const restorePoint = id(prefix + '.facts.strip').getByRole('group', { name: /Restore points.*\b1\b/u });
+        const readBackup = async () => {
+            await id('project-deployments.environment.data.database.' + serviceId).click();
+            await history.waitFor();
+            await restorePoint.waitFor();
+            const query = new URL(page.url()).searchParams;
+            assert.equal(query.get('deploymentEnvironment'), address.environmentId);
+            assert.equal(query.get('deploymentService'), serviceId);
+        };
+        assert((await open(path, selection))?.ok());
+        await readBackup();
+        await id(prefix + '.back').click();
+        await history.waitFor({ state: 'hidden' });
+        await readBackup();
+
+        assert((await open(path, { ...selection, deploymentService: serviceId }))?.ok());
+        await id(prefix + '.query').click();
+        const consoleTab = button('Console');
+        const setup = id('database-workbench.read-setup.save');
+        const editor = page.locator('.monaco-editor').filter({ visible: true }).last();
+        const openConsole = async () => {
+            await editor.or(consoleTab).or(setup).first().waitFor();
+            if (!(await editor.isVisible()) && await consoleTab.isVisible()) await consoleTab.click();
+        };
+        const run = async () => {
+            await focusMonacoEditor(page.locator('body'));
+            await page.keyboard.press('ControlOrMeta+a');
+            await page.keyboard.insertText('SELECT current_database(), current_user');
+            await button('Run').click();
+        };
+        const row = id('database-result');
+        const selected = row.getByText(database, { exact: true });
+        await openConsole();
+        if (!(await setup.isVisible())) await run();
+        await setup.or(selected).first().waitFor();
+        if (await setup.isVisible()) {
+            await setup.click();
+            const review = button('Review').or(id('project-deployments.outcome.approval').getByRole('button')).last();
+            const approval = id('approvals.approve');
+            const recovered = editor.and(page.locator(':not([aria-disabled="true"])'));
+            await review.or(approval).or(recovered).first().waitFor();
+            if (await review.isVisible() && !(await approval.isVisible())) await review.click();
+            if (await approval.isVisible()) await approval.click();
+            await setup.waitFor({ state: 'hidden' });
+            await openConsole();
+            await run();
+        }
+        await selected.waitFor();
+        await row.getByText('happier_ro', { exact: true }).waitFor();
+    });
+    report('Own Server exact Backup receipt and Console reader passed');
+}
+
 async function replay(resources) {
     const { accountId, home, homeId: serverId, signed, installationId, reviewed, browserStep, cli } = resources;
     const { machineId } = signed;
@@ -113,6 +217,15 @@ async function replay(resources) {
         }
 
         const { targets } = await action('happier.database/actions/targets/list', { scope: { kind: 'environment', environment: { ...address, projectSourceId } } });
+        if (config.values['own-console-backup-only']) {
+            const selected = targets.find(row => row.target.kind === 'deployment_service' && row.target.serviceId === 'database');
+            assert(selected?.target.deploymentId === deploymentId);
+            const { environment: before } = await signedEnvironment();
+            await replayOwnConsoleBackup(resources, { action, address, projectSourceId, before, target: selected.target });
+            phaseFailed = false;
+            return;
+        }
+
         const selected = targets.find(item => item.target.kind === 'deployment_service' && item.target.serviceId === 'database');
         assert.equal(selected?.target.deploymentId, deploymentId);
         assert.equal(selected.target.targetLinkId, targetLinkId);
