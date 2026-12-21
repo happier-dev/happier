@@ -6,6 +6,8 @@ import { createReviewTeam } from '../../../src/testkit/uiE2e/reviewTeamFixture.m
 
 async function optOutOfEncryption(page, open) {
   await open(page, '/settings/account');
+  await visible(page, 'settings-account-more-security').click();
+  await visible(page, 'settings-catalog-page-item.accountSecurity').click();
   const mode = visible(page, 'settings-account-encryption-mode-switch');
   await expect(mode).toHaveAttribute('aria-checked', 'true');
   await mode.click();
