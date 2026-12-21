@@ -1128,6 +1128,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/connect/qualifiedConnectedAccountGroupRequestsV4': () => import('../../connect/qualifiedConnectedAccountGroupRequestsV4.js'),
     '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence': () => import('../../connect/qualifiedConnectedAccountPersistence.js'),
     '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4': () => import('../../connect/qualifiedConnectedAccountProjectionsV4.js'),
+    '@happier-dev/protocol/connect/qualifiedConnectedAccountQuotaObservation': () => import('../../connect/qualifiedConnectedAccountQuotaObservation.js'),
     '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4': () => import('../../connect/qualifiedConnectedAccountsV4.js'),
     '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec': () => import('../../connect/qualifiedConnectedAccountsV4QueryCodec.js'),
     '@happier-dev/protocol/connect/quotaObservationTime': () => import('../../connect/quotaObservationTime.js'),

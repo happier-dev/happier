@@ -267,7 +267,11 @@ export type ConnectedAccountPortableRuntime = Readonly<{
     authentication: Readonly<{
         modes: Readonly<Record<string, CommonAuthenticationModeRuntime<PluginConnectedAccountPortableAuthenticationContext>>>;
     }>;
-}> & Partial<Pick<ConnectedAccountEstablishedRuntime<ConnectedAccountPortableReadContext>, 'materialize' | 'testConnection' | 'prepareScopeChange'>>;
+}> & Partial<Pick<ConnectedAccountEstablishedRuntime<ConnectedAccountPortableReadContext>, 'materialize' | 'testConnection' | 'prepareScopeChange'>> & Readonly<{
+    quota?(context: ConnectedAccountPortableReadContext, options?: Readonly<{ signal?: AbortSignal }>):
+      ReturnType<NonNullable<PluginConnectedAccountRuntime['quota']>>;
+    recoveryCredits?: Pick<NonNullable<ConnectedAccountEstablishedRuntime<ConnectedAccountPortableReadContext>['recoveryCredits']>, 'read'>;
+}>;
 
 /** Authentication-only registrations remain valid portable runtimes. @realm any */
 export type ConnectedAccountAuthenticationRuntime = ConnectedAccountPortableRuntime;

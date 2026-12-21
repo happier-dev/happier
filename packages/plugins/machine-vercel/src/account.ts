@@ -176,6 +176,7 @@ export const connectedAccountRuntime: ConnectedAccountRuntime = {
 
 export const connectedAccountPortableRuntime: ConnectedAccountPortableRuntime = {
   authentication: connectedAccountRuntime.authentication,
+  quota: readVercelQuota,
   materialize,
   prepareScopeChange,
 };

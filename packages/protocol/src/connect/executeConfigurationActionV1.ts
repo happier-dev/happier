@@ -101,6 +101,7 @@ export type ConnectedServiceConfigurationActionHostV1 = Readonly<{
   resetQuota(input: QuotaResetInput): Promise<unknown>;
   /** Open B only through the captured Account's canonical reader. */
   readQuota?(input: ConnectedServiceQuotaGetInputV1): Promise<unknown>;
+  refreshAccountQuota?(account: QualifiedConnectedAccountCredentialSnapshotV4['ref']): Promise<{ applied: true } | ActionExecuteFailure>;
   readTeamCredentialQuota?(input: Readonly<{ resourceId: string }>): Promise<TeamCredentialQuotaReadResult>;
   setSubscriptionPrice?(input: ReturnType<(typeof inputs)['connectedServices.subscription.price.set']['parse']>): Promise<void>;
   /** Read the incumbent machine selector; never change its active account. */
@@ -804,7 +805,14 @@ export async function executeConnectedServiceConfigurationActionV1(
         ...(providerCreditId === undefined ? {} : { providerCreditId }) } } };
     }
     case 'connectedServices.quota.refresh': {
-      const { account, machineId } = inputs[actionId].parse(input);
+      const request = inputs[actionId].parse(input);
+      if ('scope' in request) {
+        if (!host.refreshAccountQuota) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+        const result = await host.refreshAccountQuota(request.account);
+        host.assertCurrent();
+        return result;
+      }
+      const { account, machineId } = request;
       if (!host.controlCommand) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
       const admission = ConnectedAccountDaemonControlResponseSchema.parse(await host.controlCommand(machineId, {
         operation: 'describeService', service: account.service, requiredOperation: 'quota_refresh',

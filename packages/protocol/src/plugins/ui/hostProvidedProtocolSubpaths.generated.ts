@@ -1126,6 +1126,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/connect/qualifiedConnectedAccountGroupRequestsV4',
     '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence',
     '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4',
+    '@happier-dev/protocol/connect/qualifiedConnectedAccountQuotaObservation',
     '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4',
     '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec',
     '@happier-dev/protocol/connect/quotaObservationTime',

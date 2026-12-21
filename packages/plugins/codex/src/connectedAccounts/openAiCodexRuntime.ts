@@ -5,6 +5,7 @@ import {
   QuotaFetchError,
   readConnectedServiceQuotaMeterExhaustion,
   type ConnectedAccountReadContext,
+  type ConnectedAccountPortableRuntime,
   type ConnectedAccountAuthenticationContext as PluginConnectedAccountAuthenticationContext,
   type ConnectedAccountHealthResult as PluginConnectedAccountHealthResult,
   type ConnectedAccountRuntime as PluginConnectedAccountRuntime,
@@ -328,6 +329,55 @@ async function readCodexConnectedAccountUsage(
   return parseResponseBody(response.body);
 }
 
+const readCodexQuota: NonNullable<ConnectedAccountPortableRuntime['quota']> = async (context, options) => {
+  const signal = options?.signal ?? context.signal;
+  const [accessToken, providerAccountId] = await Promise.all([
+    readCredential(context.credentials, ACCESS_TOKEN_KEY, options),
+    readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options),
+  ]);
+  if (!accessToken) {
+    throw new Error('OpenAI Codex connected-account credentials are unavailable');
+  }
+  const payload = await readCodexConnectedAccountUsage(context.services.http, accessToken, providerAccountId, signal);
+  const planLabel = readCodexRateLimitSnapshotPlanLabel(payload);
+  const observedAtMs = Date.now();
+  const subscription = await fetchCodexSubscription({
+    accessToken,
+    accountId: providerAccountId,
+    now: observedAtMs,
+    staleAfterMs: CODEX_RATE_LIMIT_SNAPSHOT_STALE_AFTER_MS,
+    subscriptionUrl: OPENAI_CODEX_DEFAULT_SUBSCRIPTION_URL,
+    signal,
+    runtimeFetch: context.services.http,
+  });
+  return {
+    observedAtMs,
+    ...(planLabel ? { planLabel } : {}),
+    subscription,
+    limits: parseOpenAiCodexConnectedAccountQuotaLimits(payload),
+  };
+};
+
+const readCodexRecoveryCreditInventory: NonNullable<ConnectedAccountPortableRuntime['recoveryCredits']>['read'] = async (context, options) => {
+  const rawResetCredits = await fetchCodexRateLimitResetCredits({
+    accessToken: (await readCurrentAccessMaterial(context.credentials, options)).accessToken,
+    accountId: await readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options),
+    runtimeFetch: context.services.http,
+    signal: options?.signal ?? context.signal,
+  });
+  const mapped = mapCodexRateLimitResetCredits({ rawResetCredits });
+  if (!mapped) throw new Error('OpenAI reset-credit fetch returned an invalid response');
+  return {
+    observedAtMs: Date.now(),
+    availableCount: mapped.availableCount,
+    credits: mapped.credits.map((credit) => ({
+      providerCreditId: credit.id,
+      status: credit.status === 'available' ? 'available' as const : 'unavailable' as const,
+      ...(credit.expiresAtMs !== undefined ? { expiresAtMs: credit.expiresAtMs } : {}),
+    })),
+  };
+};
+
 const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
   authentication: {
     modes: {
@@ -462,54 +512,9 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
   async status(context, options) {
     return readHealth(context.credentials, options);
   },
-  async quota(context, options) {
-    const signal = options?.signal ?? context.signal;
-    const [accessToken, providerAccountId] = await Promise.all([
-      readCredential(context.credentials, ACCESS_TOKEN_KEY, options),
-      readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options),
-    ]);
-    if (!accessToken) {
-      throw new Error('OpenAI Codex connected-account credentials are unavailable');
-    }
-    const payload = await readCodexConnectedAccountUsage(context.services.http, accessToken, providerAccountId, signal);
-    const planLabel = readCodexRateLimitSnapshotPlanLabel(payload);
-    const observedAtMs = Date.now();
-    const subscription = await fetchCodexSubscription({
-      accessToken,
-      accountId: providerAccountId,
-      now: observedAtMs,
-      staleAfterMs: CODEX_RATE_LIMIT_SNAPSHOT_STALE_AFTER_MS,
-      subscriptionUrl: OPENAI_CODEX_DEFAULT_SUBSCRIPTION_URL,
-      signal,
-      runtimeFetch: context.services.http,
-    });
-    return {
-      observedAtMs,
-      ...(planLabel ? { planLabel } : {}),
-      subscription,
-      limits: parseOpenAiCodexConnectedAccountQuotaLimits(payload),
-    };
-  },
+  quota: readCodexQuota,
   recoveryCredits: {
-    async read(context, options) {
-      const rawResetCredits = await fetchCodexRateLimitResetCredits({
-        accessToken: (await readCurrentAccessMaterial(context.credentials, options)).accessToken,
-        accountId: await readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options),
-        runtimeFetch: context.services.http,
-        signal: options?.signal ?? context.signal,
-      });
-      const mapped = mapCodexRateLimitResetCredits({ rawResetCredits });
-      if (!mapped) throw new Error('OpenAI reset-credit fetch returned an invalid response');
-      return {
-        observedAtMs: Date.now(),
-        availableCount: mapped.availableCount,
-        credits: mapped.credits.map((credit) => ({
-          providerCreditId: credit.id,
-          status: credit.status === 'available' ? 'available' as const : 'unavailable' as const,
-          ...(credit.expiresAtMs !== undefined ? { expiresAtMs: credit.expiresAtMs } : {}),
-        })),
-      };
-    },
+    read: readCodexRecoveryCreditInventory,
     async consume(request, context, options) {
       const signal = options?.signal ?? context.signal;
       const { accessToken } = await readCurrentAccessMaterial(context.credentials, options);
@@ -638,3 +643,10 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
 export const openAiCodexConnectedAccountRuntime: PluginConnectedAccountRuntime = Object.freeze(
   openAiCodexRuntimeDefinition,
 );
+
+export const openAiCodexAccountRuntime: ConnectedAccountPortableRuntime = {
+  authentication: openAiCodexConnectedAccountRuntime.authentication,
+  materialize: openAiCodexConnectedAccountRuntime.materialize,
+  quota: readCodexQuota,
+  recoveryCredits: { read: readCodexRecoveryCreditInventory },
+};

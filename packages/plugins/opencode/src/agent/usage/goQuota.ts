@@ -67,42 +67,42 @@ const goAccount = createMachineProvisionerApiKeyAccount({
   },
 });
 
-export const openCodeGoQuotaRuntime: ConnectedAccountRuntime = {
-  ...goAccount.runtime,
-  async quota(context, options) {
-    const signal = options?.signal ? AbortSignal.any([context.signal, options.signal]) : context.signal;
-    let credential;
-    try {
-      credential = await goAccount.runtime.materialize({ kind: 'httpHeaders', origin: OPEN_CODE_GO_ORIGIN,
-        headerNames: ['Authorization'] }, context, { signal });
-    } catch {
-      signal.throwIfAborted();
-      throw new QuotaFetchError('OpenCode Go API key is unavailable.', { quotaFetchErrorCode: 'missing_auth' });
-    }
-    if (credential.kind !== 'httpHeaders') {
-      throw new QuotaFetchError('OpenCode Go API key is unavailable.', { quotaFetchErrorCode: 'missing_auth' });
-    }
-    const payload = await readConnectedAccountQuotaHttp({
-      request: () => context.services.http.request({ url: usageUrl, method: 'GET', redirect: 'error', headers: credential.headers }, { signal }),
-      serviceName: 'OpenCode Go',
-      observedAtMs: context.invokedAtMs,
-      signal,
-      readProviderCode: response => {
-        if (response.status !== 403) return undefined;
-        try {
-          const error: unknown = JSON.parse(new TextDecoder().decode(response.body));
-          return isEntitlementError(error) ? subscriptionRequiredCode : undefined;
-        } catch { return undefined; }
-      },
-    });
-    const limits = readLimits(payload);
-    if (limits.length === 0) throw new QuotaFetchError('OpenCode Go returned no readable allowance.', { quotaFetchErrorCode: 'malformed' });
-    return { observedAtMs: context.invokedAtMs, limits };
-  },
+const readOpenCodeGoQuota: NonNullable<ConnectedAccountPortableRuntime['quota']> = async (context, options) => {
+  const signal = options?.signal ? AbortSignal.any([context.signal, options.signal]) : context.signal;
+  let credential;
+  try {
+    credential = await goAccount.portableRuntime.materialize?.({ kind: 'httpHeaders', origin: OPEN_CODE_GO_ORIGIN,
+      headerNames: ['Authorization'] }, context, { signal });
+  } catch {
+    signal.throwIfAborted();
+    throw new QuotaFetchError('OpenCode Go API key is unavailable.', { quotaFetchErrorCode: 'missing_auth' });
+  }
+  if (credential?.kind !== 'httpHeaders') {
+    throw new QuotaFetchError('OpenCode Go API key is unavailable.', { quotaFetchErrorCode: 'missing_auth' });
+  }
+  const payload = await readConnectedAccountQuotaHttp({
+    request: () => context.services.http.request({ url: usageUrl, method: 'GET', redirect: 'error', headers: credential.headers }, { signal }),
+    serviceName: 'OpenCode Go',
+    observedAtMs: context.invokedAtMs,
+    signal,
+    readProviderCode: response => {
+      if (response.status !== 403) return undefined;
+      try {
+        const error: unknown = JSON.parse(new TextDecoder().decode(response.body));
+        return isEntitlementError(error) ? subscriptionRequiredCode : undefined;
+      } catch { return undefined; }
+    },
+  });
+  const limits = readLimits(payload);
+  if (limits.length === 0) throw new QuotaFetchError('OpenCode Go returned no readable allowance.', { quotaFetchErrorCode: 'malformed' });
+  return { observedAtMs: context.invokedAtMs, limits };
 };
+
+export const openCodeGoQuotaRuntime: ConnectedAccountRuntime = { ...goAccount.runtime, quota: readOpenCodeGoQuota };
 
 export const openCodeGoAccountAuthentication: ConnectedAccountPortableRuntime = {
   authentication: openCodeGoQuotaRuntime.authentication,
+  quota: readOpenCodeGoQuota,
 };
 
 export function activate(api: PluginAccountApi): void {

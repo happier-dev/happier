@@ -74,7 +74,7 @@ async function prepareDeviceInventory() {
     const { deviceAuthentication } = await import('@/dev/testkit/fixtures/connectedAccountDeviceAuthentication');
     const target = { artifactId: 'private-device-auth', exportName: 'activate' };
     const authored = definePlugin({ id: 'acme.device-auth', version: '1.0.0', connectedAccountDescriptors: {
-        example: { declaration: { title: 'Device example', authentication: { account: target, defaultModeId: 'device', modes: [{
+        example: { declaration: { title: 'Device example', accountQuota: true, recoveryCredits: { supported: true }, authentication: { account: target, defaultModeId: 'device', modes: [{
             id: 'device', kind: 'oauthDeviceCode', outcomeReconciliation: 'none',
         }, {
             id: 'configured-device', kind: 'oauthDeviceCode', outcomeReconciliation: 'none',
@@ -1499,8 +1499,12 @@ it.each(['plain', 'e2ee'] as const)('opens actual Claude setup-token input and r
 it.each(['plain', 'e2ee'] as const)('refuses actual Claude browser OAuth without a Machine before creating an attempt (%s)',
     async mode => runPublicManualJourney(mode, false, 'claude-oauth'));
 
-it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] as const)(
-    'restores the generic device Account host after disposing its actual registration ($mode, $surface)', async ({ mode, surface }) => {
+it.each([
+    { mode: 'plain', surface: 'ui' },
+    { mode: 'e2ee', surface: 'ui' },
+    { mode: 'e2ee', surface: 'agent' },
+] as const)(
+    'restores the device Account registration and refreshes quota with its stored credential ($mode, $surface)', async ({ mode, surface }) => {
     const service = inventories.device;
     const { DEVICE_AUTHENTICATION_VENDOR_ORIGIN } = await import('@/dev/testkit/fixtures/connectedAccountDeviceAuthentication');
     const { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema,
@@ -1513,21 +1517,29 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
     const { createUiConnectedAccountCredentialPersistence } = await import('./connectedAccountCredentialPersistence');
     const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
     const accountId = `generic-device-${mode}`;
+    const recoverySecret = new Uint8Array(32).fill(41);
     const credentials = { token: createAccountTokenForTests(accountId),
-        ...(mode === 'e2ee' ? { secret: encodeBase64(new Uint8Array(32).fill(41), 'base64url') } : {}) };
+        ...(mode === 'e2ee' ? { secret: encodeBase64(recoverySecret, 'base64url') } : {}) };
     const url = `https://generic-device-${mode}.test`;
-    const serverId = await homes.addHome({ name: 'Generic device', serverUrl: url, accountId, credentials, accountEncryptionMode: mode });
+    const homeId = `srv_generic_device_${mode}`;
+    const serverId = await homes.addHome({ name: 'Generic device', serverUrl: url, serverIdentityId: homeId,
+        accountId, credentials, accountEncryptionMode: mode });
+    const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
     homes.answer(serverId, '/v1/account/encryption/currentness', {
-        body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+        body: mode === 'e2ee'
+            ? await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId, homeId, secret: recoverySecret })
+            : createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
     });
     const deviceSentinel = 'private-device-authorization-fixture-code';
     const credentialSentinel = 'private-device-credential-fixture-token';
     const transactions = new Map<string, TransactionRecord>();
     const saved: { current: ReturnType<typeof QualifiedConnectedAccountCredentialSnapshotV4Schema.parse> | null } = { current: null };
+    const { QualifiedProviderAccountUsageWriteV4Schema } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountsV4');
+    const usageWrites: ReturnType<typeof QualifiedProviderAccountUsageWriteV4Schema.parse>[] = [];
     let vendorBegins = 0;
     let vendorPolls = 0;
     let credentialWrites = 0;
-    let machineReads = 0;
+    const machinePaths: string[] = [];
     let machineRpcs = 0;
     let markMachineBootstrapRead!: () => void;
     const machineBootstrapRead = new Promise<void>(resolve => { markMachineBootstrapRead = resolve; });
@@ -1560,10 +1572,18 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
                     return Response.json(vendorPolls < 3 ? { status: 'pending', retry_after_ms: 1_000 }
                         : { status: 'connected', access_token: credentialSentinel });
                 }
+                if (request.pathname === '/quota') {
+                    expect(new Headers(init?.headers).get('authorization') === `Bearer ${credentialSentinel}`).toBe(true);
+                    return Response.json({ used: 7 });
+                }
+                if (request.pathname === '/recovery-credits') {
+                    expect(new Headers(init?.headers).get('authorization') === `Bearer ${credentialSentinel}`).toBe(true);
+                    return Response.json({ available_count: 1, id: 'fixture-reset-credit' });
+                }
                 throw new Error('Unexpected synthetic vendor route');
             }
             if (request.pathname.startsWith('/v1/machines')) {
-                machineReads += 1;
+                machinePaths.push(request.pathname);
                 const response = Response.json([]);
                 if (request.pathname === '/v1/machines') markMachineBootstrapRead();
                 return response;
@@ -1588,6 +1608,10 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
                 return Response.json(QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse({ success: true,
                     credentialRevision: saved.current.credentialRevision, configurationRevision: null }));
             }
+            if (method === 'POST' && request.pathname === '/v4/connect/qualified/provider-account-usage') {
+                usageWrites.push(QualifiedProviderAccountUsageWriteV4Schema.parse(await new Response(init?.body).json()));
+                return Response.json({ success: true, source: { status: 'linked' } });
+            }
             return homes.request(input, init);
         } });
     await machineBootstrapRead;
@@ -1603,7 +1627,7 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
         reader, accountLifetime: lifetime, loaderBackend: createPluginUiCommonJsLoaderBackend() };
     await reconcileProjectedPluginUiClientExecutables(executableInput);
     expect(packaged.reads).toBe(0);
-    machineReads = 0;
+    machinePaths.length = 0;
     machineRpcs = 0;
     const context = { surface, authority: surface === 'ui' ? 'present_user' as const : 'account_automation' as const,
         serverId, expectedAccountId: accountId,
@@ -1678,7 +1702,6 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
     expect(vendorBegins).toBe(1);
     expect(vendorPolls).toBe(3);
     expect(credentialWrites).toBe(1);
-    expect(machineReads).toBe(0);
     expect(machineRpcs).toBe(0);
     expect(approvals).toBe(surface === 'agent' ? 4 : 0);
     for (const sentinel of [deviceSentinel, credentialSentinel]) expect(JSON.stringify([begin, pending, outcomes, observations])).not.toContain(sentinel);
@@ -1698,5 +1721,24 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
             plaintext: await persistence.content.open('credential', await persistence.content.resolveAccountMode(), reopened.content), metadata: reopened.metadata });
         expect(payload.values.accessToken === credentialSentinel).toBe(true);
         expect(payload.values).not.toHaveProperty('deviceCode');
+
+        const machineReadsBeforeQuota = machinePaths.length;
+        const refreshed = await executor().execute('connectedServices.quota.refresh', { account: reopened.ref, scope: 'account' }, context);
+        expect(refreshed).toMatchObject({ ok: true, result: { applied: true } });
+        expect(usageWrites).toHaveLength(1);
+        const [write] = usageWrites;
+        expect(write).toMatchObject({ source: { ref: reopened.ref, bindingKind: 'account' },
+            expectedCredentialRevision: reopened.credentialRevision, expectedConfigurationRevision: reopened.configurationRevision });
+        expect(JSON.stringify(write)).not.toContain(credentialSentinel);
+        if (mode === 'plain') {
+            expect(write).toMatchObject({ payloadMode: 'plain_json_v1', snapshot: {
+                meters: [expect.objectContaining({ meterId: 'monthly', used: 7 })],
+                recoveryCredits: { availableCount: 1, credits: [expect.objectContaining({ id: 'fixture-reset-credit', status: 'available' })] },
+            } });
+        } else {
+            expect(write).toMatchObject({ payloadMode: 'sealed_account_scoped_v1' });
+        }
+        expect(machinePaths.slice(machineReadsBeforeQuota)).toEqual([]);
+        expect(machineRpcs).toBe(0);
     } finally { fresh.dispose(); }
 });

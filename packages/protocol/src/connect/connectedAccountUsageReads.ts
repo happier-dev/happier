@@ -4,6 +4,12 @@ import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKe
 import { readBuiltInLegacyConnectedServiceIdForQualifiedService } from './connectedServiceBindings.js';
 import { buildQualifiedConnectedAccountLocalSubjectId, QualifiedConnectedAccountRefSchema } from './qualifiedConnectedAccountPersistence.js';
 import type { PluginConnectedAccountAuthenticationModeV2 } from './pluginConnectedAccountAuthenticationV2.js';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4, type QualifiedConnectedAccountGroupMemberV4 } from './qualifiedConnectedAccountProjectionsV4.js';
+
+export function readConnectedAccountUsageConsentPoolMembers(members: readonly QualifiedConnectedAccountGroupMemberV4[]): string[] {
+    return members.flatMap(member =>
+        member.enabled && isOwnedQualifiedConnectedAccountGroupMemberV4(member) ? [member.connectedAccountId] : []);
+}
 
 /** The descriptor capability of a service whose quota/usage Happier reads itself. */
 export const CONNECTED_ACCOUNT_USAGE_CAPABILITY = 'usage';
@@ -85,6 +91,23 @@ export function resolveConnectedAccountUsageReadsEnabled(input: Readonly<{
     if (!input.consentRequired) return true;
     return input.consentAgentTargets.some((target) => readAccountSettingValueForBackendTarget(
         input.accountSettings, 'connectedAccountStatusEnabledByTargetKey', target) === true);
+}
+
+/** One admission rule for the usage switch and the retained pool-membership consent. */
+export function isConnectedAccountUsageReadConsented(input: Readonly<{
+    service: PluginContributionIdentityV1;
+    accountScoped: boolean;
+    accountId?: string;
+    consentRequired: boolean;
+    poolMember: boolean;
+    consentAgentTargets: readonly BackendTargetRefV2Input[];
+    accountSettings: unknown;
+}>): boolean {
+    if (input.accountScoped && input.accountId === undefined) return false;
+    if (!input.accountScoped && input.consentRequired && input.poolMember) return true;
+    return resolveConnectedAccountUsageReadsEnabled({
+        ...input, accountId: input.accountScoped ? input.accountId : undefined,
+    });
 }
 
 /** Writes a qualified service or account key. A service write drops its released alias. */

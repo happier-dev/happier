@@ -1,4 +1,4 @@
-import { parseRetryAfterHeader, QuotaFetchError, type ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import { parseRetryAfterHeader, QuotaFetchError, type ConnectedAccountPortableRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { DEVIN_DEFAULT_API_SERVER, devinApiBase } from './nativeCredentials.js';
 
 const USER_STATUS_PATH = '/exa.seat_management_pb.SeatManagementService/GetUserStatus';
@@ -55,7 +55,7 @@ function decodeUserStatus(body: Uint8Array) {
   }
 }
 
-export const readDevinAccountQuota: NonNullable<ConnectedAccountRuntime['quota']> = async (context, options) => {
+export const readDevinAccountQuota: NonNullable<ConnectedAccountPortableRuntime['quota']> = async (context, options) => {
   const signal = options?.signal ?? context.signal;
   signal.throwIfAborted();
   const mode = await context.credentials.get('credentialMode', { signal });

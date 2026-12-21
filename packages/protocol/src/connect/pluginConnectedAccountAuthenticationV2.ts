@@ -555,6 +555,8 @@ export const PluginConnectedAccountDescriptorContributionV2Schema = lazyZodSchem
     })),
   })),
   authentication: PluginConnectedAccountAuthenticationV2Schema,
+  /** The Account artifact can acquire quota over HTTP. Omission retains Machine execution. */
+  accountQuota: z.optional(z.literal(true)),
   usageIdentity: z.optional(z.strictObject({
     providerId: z.optional(ProviderAccountUsageRecordKeyV1Schema.shape.providerId),
     requiredContext: z.optional(z.literal('organization')),

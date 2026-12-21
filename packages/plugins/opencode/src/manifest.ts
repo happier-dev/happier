@@ -97,6 +97,7 @@ export const OPENCODE_PLUGIN = definePlugin({
       declaration: {
         title: 'OpenCode Go',
         capabilities: ['usage'],
+        accountQuota: true,
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'token',

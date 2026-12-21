@@ -65,6 +65,7 @@ export const KIMI_PLUGIN = definePlugin({
       declaration: {
         title: 'Kimi Code',
         capabilities: ['usage'],
+        accountQuota: true,
         ui: { iconResourceId: 'agent-mark' },
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },

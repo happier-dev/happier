@@ -7,6 +7,8 @@ import {
   parseConnectedAccountTokenEndpointFailure,
   type ConnectedAccountAuthenticationContext as PluginConnectedAccountAuthenticationContext,
   type ConnectedAccountMaterialization,
+  type ConnectedAccountPortableReadContext,
+  type ConnectedAccountPortableRuntime,
   type ConnectedAccountHealthResult as PluginConnectedAccountHealthResult,
   type ConnectedAccountRuntime as PluginConnectedAccountRuntime,
   type ConnectedAccountAuthenticationModeRuntime,
@@ -93,7 +95,7 @@ async function createRuntimeQuotaClient(context: QuotaContext, signal: AbortSign
 }
 
 function createRuntimeHttpClient(
-  context: Pick<PluginConnectedAccountAuthenticationContext, 'services' | 'signal'>,
+  context: Pick<ConnectedAccountPortableReadContext, 'services' | 'signal'>,
   installedVersion?: string,
 ) {
   return createClaudeSubscriptionHttpClient({ userAgent: resolveClaudeCodeUsageUserAgent({ installedVersion }), runtimeFetch: async ({ url, method, headers, body, signal }) => {
@@ -407,7 +409,7 @@ async function readScopes(
   }
 }
 
-function modeId(context: Parameters<PluginConnectedAccountRuntime['status']>[0]): string {
+function modeId(context: Pick<ConnectedAccountPortableReadContext, 'configuration'>): string {
   return context.configuration.target.modeId;
 }
 
@@ -480,6 +482,62 @@ async function readHealth(
     displayName: providerEmail || 'Claude',
     scopes,
     ...(Number.isFinite(expiresAt) && expiresAt > 0 ? { expiresAt } : {}),
+  };
+}
+
+type QuotaClientFactory<Context extends ConnectedAccountPortableReadContext> =
+  (context: Context, signal: AbortSignal) => ReturnType<typeof createRuntimeHttpClient>
+    | Promise<ReturnType<typeof createRuntimeHttpClient>>;
+
+function createClaudeQuotaReader<Context extends ConnectedAccountPortableReadContext>(createClient: QuotaClientFactory<Context>) {
+  return async (context: Context, options?: Readonly<{ signal?: AbortSignal }>) => {
+    const authenticationModeId = modeId(context);
+    if (
+      authenticationModeId
+      === CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.authenticationModeId
+    ) {
+      return { observedAtMs: Date.now(), limits: [] };
+    }
+    if (!usesClaudeOAuthCredentials(authenticationModeId)) {
+      throw new Error('Claude connected-account authentication mode is unavailable');
+    }
+    const signal = options?.signal ?? context.signal;
+    const accessToken = await readCredential(context.credentials, ACCESS_TOKEN_KEY, options);
+    if (!accessToken) {
+      throw unavailableCredentials('OAuth');
+    }
+    const payload = await (await createClient(context, signal)).readUsage({ accessToken, now: Date.now(), signal });
+    const limits = parseClaudeSubscriptionConnectedAccountQuotaLimits(payload);
+    const [planMetadata, providerOrganizationId] = await Promise.all([
+      readPlanMetadata(context.credentials, options),
+      readCredential(context.credentials, ORGANIZATION_UUID_KEY, options),
+    ]);
+    const planLabel = resolveClaudeSubscriptionPlanLabelFromMetadata(planMetadata);
+    return { observedAtMs: Date.now(), limits, ...(planLabel ? { planLabel } : {}),
+      ...(providerOrganizationId ? { providerOrganizationId } : {}) };
+  };
+}
+
+function createClaudeRecoveryCreditReader<Context extends ConnectedAccountPortableReadContext>(createClient: QuotaClientFactory<Context>) {
+  return async (context: Context, options?: Readonly<{ signal?: AbortSignal }>) => {
+    const observedAtMs = Date.now();
+    if (!usesClaudeOAuthCredentials(modeId(context))) {
+      return { observedAtMs, availableCount: 0, credits: [] };
+    }
+    const accessToken = await readCredential(context.credentials, ACCESS_TOKEN_KEY, options);
+    if (!accessToken) throw unavailableCredentials('OAuth');
+    const { inventory } = await (await createClient(context, options?.signal ?? context.signal)).readResets({ accessToken, now: observedAtMs,
+      signal: options?.signal ?? context.signal });
+    if (!inventory) {
+      throw new PluginError({
+        code: 'plugin_connected_account_claude_reset_inventory_unavailable',
+        message: 'Claude reset eligibility was not evaluated.',
+      });
+    }
+    return { observedAtMs, availableCount: inventory.recoveryCredits.availableCount,
+      credits: inventory.recoveryCredits.credits.flatMap(({ id, ...credit }) => id
+        ? [{ ...credit, providerCreditId: id }] : []),
+      recoveryCreditDetails: inventory.recoveryCreditDetails };
   };
 }
 
@@ -676,53 +734,9 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
   async status(context, options) {
     return readHealth(modeId(context), context.credentials, options);
   },
-  async quota(context, options) {
-    const authenticationModeId = modeId(context);
-    if (
-      authenticationModeId
-      === CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.authenticationModeId
-    ) {
-      return { observedAtMs: Date.now(), limits: [] };
-    }
-    if (!usesClaudeOAuthCredentials(authenticationModeId)) {
-      throw new Error('Claude connected-account authentication mode is unavailable');
-    }
-    const signal = options?.signal ?? context.signal;
-    const accessToken = await readCredential(context.credentials, ACCESS_TOKEN_KEY, options);
-    if (!accessToken) {
-      throw unavailableCredentials('OAuth');
-    }
-    const payload = await (await createRuntimeQuotaClient(context, signal)).readUsage({ accessToken, now: Date.now(), signal });
-    const limits = parseClaudeSubscriptionConnectedAccountQuotaLimits(payload);
-    const [planMetadata, providerOrganizationId] = await Promise.all([
-      readPlanMetadata(context.credentials, options),
-      readCredential(context.credentials, ORGANIZATION_UUID_KEY, options),
-    ]);
-    const planLabel = resolveClaudeSubscriptionPlanLabelFromMetadata(planMetadata);
-    return { observedAtMs: Date.now(), limits, ...(planLabel ? { planLabel } : {}),
-      ...(providerOrganizationId ? { providerOrganizationId } : {}) };
-  },
+  quota: createClaudeQuotaReader(createRuntimeQuotaClient),
   recoveryCredits: {
-    async read(context, options) {
-      const observedAtMs = Date.now();
-      if (!usesClaudeOAuthCredentials(modeId(context))) {
-        return { observedAtMs, availableCount: 0, credits: [] };
-      }
-      const accessToken = await readCredential(context.credentials, ACCESS_TOKEN_KEY, options);
-      if (!accessToken) throw unavailableCredentials('OAuth');
-      const { inventory } = await (await createRuntimeQuotaClient(context, options?.signal ?? context.signal)).readResets({ accessToken, now: observedAtMs,
-        signal: options?.signal ?? context.signal });
-      if (!inventory) {
-        throw new PluginError({
-          code: 'plugin_connected_account_claude_reset_inventory_unavailable',
-          message: 'Claude reset eligibility was not evaluated.',
-        });
-      }
-      return { observedAtMs, availableCount: inventory.recoveryCredits.availableCount,
-        credits: inventory.recoveryCredits.credits.flatMap(({ id, ...credit }) => id
-          ? [{ ...credit, providerCreditId: id }] : []),
-        recoveryCreditDetails: inventory.recoveryCreditDetails };
-    },
+    read: createClaudeRecoveryCreditReader(createRuntimeQuotaClient),
     async consume(request, context, options) {
       if (!usesClaudeOAuthCredentials(modeId(context))) {
         return { status: 'not_available' };
@@ -865,3 +879,8 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
 }
 
 export const claudeSubscriptionConnectedAccountRuntime = createClaudeSubscriptionConnectedAccountRuntime();
+
+export const claudeSubscriptionPortableQuota = {
+  quota: createClaudeQuotaReader(context => createRuntimeHttpClient(context)),
+  recoveryCredits: { read: createClaudeRecoveryCreditReader(context => createRuntimeHttpClient(context)) },
+} satisfies Pick<ConnectedAccountPortableRuntime, 'quota' | 'recoveryCredits'>;

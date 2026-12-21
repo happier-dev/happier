@@ -192,8 +192,21 @@ const testConnection: NonNullable<ConnectedAccountPortableRuntime['testConnectio
     code: `kimi_test_http_${response.status}`, reason: `Kimi returned HTTP ${response.status} for the connection check.` };
 };
 
+const readKimiQuota: NonNullable<ConnectedAccountPortableRuntime['quota']> = async (context, options) => {
+  const [apiKind, token, deviceId, baseUrl] = await Promise.all([
+    context.credentials.get('apiKind', options),
+    context.credentials.get('accessToken', options),
+    context.credentials.get('deviceId', options),
+    selectedBase(context),
+  ]);
+  const platform = apiKind === 'platform';
+  if (!token) throw new QuotaFetchError('Kimi credentials are unavailable', { quotaFetchErrorCode: 'missing_auth' });
+  return fetchKimiQuota({ ...(platform ? { apiKind: 'platform' } : {}), http: context.services.http, baseUrl, headers: { Authorization: `Bearer ${token}`, ...(deviceId ? { 'X-Msh-Device-Id': deviceId } : {}) }, observedAtMs: context.invokedAtMs, signal: options?.signal ?? context.signal });
+};
+
 export const kimiPortableAccountRuntime: ConnectedAccountPortableRuntime = {
   testConnection,
+  quota: readKimiQuota,
   authentication: { modes: { 'api-key': manualMode } },
   async materialize(request, context, options) { return materializeKimiCredentials(request, context, await selectedBase(context), options); },
 };
@@ -329,17 +342,7 @@ export function createKimiConnectedAccountRuntime(): ConnectedAccountRuntime {
       return { status: 'connected', credentialKind: 'oauth', expiresAt };
     },
     async revoke() { return { status: 'remoteUnsupported' }; },
-    async quota(context, options) {
-      const [apiKind, token, deviceId, baseUrl] = await Promise.all([
-        context.credentials.get('apiKind', options),
-        context.credentials.get('accessToken', options),
-        context.credentials.get('deviceId', options),
-        selectedBase(context),
-      ]);
-      const platform = apiKind === 'platform';
-      if (!token) throw new QuotaFetchError('Kimi credentials are unavailable', { quotaFetchErrorCode: 'missing_auth' });
-      return fetchKimiQuota({ ...(platform ? { apiKind: 'platform' } : {}), http: context.services.http, baseUrl, headers: { Authorization: `Bearer ${token}`, ...(deviceId ? { 'X-Msh-Device-Id': deviceId } : {}) }, observedAtMs: context.invokedAtMs, signal: options?.signal ?? context.signal });
-    },
+    quota: readKimiQuota,
     async materialize(request, context, options) {
       return materializeKimiCredentials(request, context, await selectedBase(context), options);
     },

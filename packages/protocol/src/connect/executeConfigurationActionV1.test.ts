@@ -1347,8 +1347,10 @@ describe('connected-service configuration Action owner', () => {
         };
         // HTTP is substituted; Action admission, input parsing and execution remain real.
         const executor = createActionExecutor({ connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(host, actionId, input) } as unknown as ActionExecutorDeps);
-        const context = { surface: 'agent' as const, authority: 'account_automation' as const, actionCaller: { kind: 'host' as const } };
         const actionId = 'connectedServices.quota.refresh';
+        const context = { surface: 'agent' as const, authority: 'account_automation' as const, actionCaller: { kind: 'host' as const },
+            actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }),
+        };
         const input = { account, machineId: 'machine-work' };
         expect(await executor.execute(actionId, input, context)).toEqual({ ok: true, result: { applied: true } });
         expect(requests).toEqual([{ machineId: 'machine-work', command: { operation: 'describeService', service, requiredOperation: 'quota_refresh' } },
@@ -1374,6 +1376,32 @@ describe('connected-service configuration Action owner', () => {
         const beforeInvalid = requests.length;
         expect(await executor.execute(actionId, { ...input, accountId: 'foreign' }, context)).toMatchObject({ ok: false });
         expect(requests).toHaveLength(beforeInvalid);
+    });
+    it('refreshes an Account quota through its acquisition and preserves a typed refusal without a Machine', async () => {
+        const account = { service, accountId: 'work-account' };
+        let refreshes = 0;
+        let outcome: { applied: true } | { ok: false; errorCode: string; error: string } = { applied: true };
+        const accountHost = {
+            assertCurrent() {},
+            async request() { throw new Error('an Account refresh did not acquire a snapshot'); },
+            async mutatePurposeBindings() { throw new Error('unexpected_purpose_mutation'); },
+            async resolveAgent() { throw new Error('unexpected_catalog'); },
+            async resetQuota() { throw new Error('unexpected_reset'); },
+            async refreshAccountQuota(ref: typeof account) {
+                expect(ref).toEqual(account);
+                refreshes += 1;
+                return outcome;
+            },
+        };
+        const executor = createActionExecutor({ connectedServiceAction: ({ actionId, input }) => executeConnectedServiceConfigurationActionV1(accountHost, actionId, input) } as unknown as ActionExecutorDeps);
+        const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+        const action = 'connectedServices.quota.refresh';
+        const input = { account, scope: 'account' as const };
+        expect(await executor.execute(action, input, context)).toEqual({ ok: true, result: { applied: true } });
+        expect(refreshes).toBe(1);
+        outcome = { ok: false, errorCode: 'quota_refresh_unavailable', error: 'quota_refresh_unavailable' };
+        expect(await executor.execute(action, input, context)).toEqual(outcome);
+        expect(refreshes).toBe(2);
     });
     it('refuses a switch response for another pool rather than reporting success', async () => {
         const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId: 'foreign' }, incarnation: 'life', displayName: null,

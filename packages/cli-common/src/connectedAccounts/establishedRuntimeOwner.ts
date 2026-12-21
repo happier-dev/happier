@@ -214,6 +214,7 @@ export type QualifiedConnectedAccountEstablishedInvocationBasis = Readonly<{
   /** Host-private secret values the materialization could write (env, headers, files), for transcript redaction. */
   materializationSecretValues?: readonly string[];
   credentialHealth?: QualifiedConnectedAccountCredentialSnapshotV4['health'] | null;
+  credentialDisplayName?: string;
   credentialProviderIdentity?: QualifiedConnectedAccountCredentialSnapshotV4['metadata']['providerIdentity'];
   credentialConfigurationRevision: string | null;
   runtimeConfigurationRevision: string;
@@ -1103,6 +1104,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
               materializationSecretValues: Object.freeze([...new Set([...redaction.readSecretValues(),
                 ...((result as { secretValues?: readonly string[] }).secretValues ?? [])])]) } : {}),
             credentialHealth: observedCredentialHealth,
+            credentialDisplayName: initial.credential.metadata.displayName,
             credentialProviderIdentity: initial.credential.metadata.providerIdentity,
             credentialConfigurationRevision:
               initial.credential.configurationRevision,

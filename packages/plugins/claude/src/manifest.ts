@@ -240,6 +240,7 @@ export const CLAUDE_PLUGIN = definePlugin({
         billingUrl: 'https://claude.ai/settings/billing',
         recoveryCredits: { supported: true },
         capabilities: ['usage'],
+        accountQuota: true,
         usageIdentity: { providerId: CLAUDE_ACCOUNT_USAGE_PROVIDER_ID, requiredContext: 'organization' },
         metadata: CLAUDE_ACCOUNT_USAGE_PLAN_METADATA,
         authentication: {

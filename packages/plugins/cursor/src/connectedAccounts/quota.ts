@@ -1,6 +1,6 @@
-import { QuotaFetchError, parseRetryAfterHeader, type ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
+import { QuotaFetchError, parseRetryAfterHeader, type ConnectedAccountPortableRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 
-type Quota = NonNullable<ConnectedAccountRuntime['quota']>;
+type Quota = NonNullable<ConnectedAccountPortableRuntime['quota']>;
 type Snapshot = Awaited<ReturnType<Quota>>;
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};

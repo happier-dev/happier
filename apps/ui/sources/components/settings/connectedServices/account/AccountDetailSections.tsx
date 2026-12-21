@@ -404,7 +404,7 @@ export const AccountDetailFactsSections = React.memo(function AccountDetailFacts
         loading: quota.loading,
         error: quota.error,
         refreshing: quota.refreshing,
-        refresh: props.machineId === null || quota.supported === false ? null : retry,
+        refresh: quota.canRefresh ? retry : null,
         ...(snapshot ? { usageState: snapshot.state === 'not_loaded' ? 'not_loaded' as const : 'observed' as const } : {}),
         creditsOnly: snapshot ? isConnectedAccountQuotaCreditsOnly(snapshot.meters, now) : false,
     };

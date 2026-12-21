@@ -19,10 +19,13 @@ import {
     subscribeQualifiedQuotaSnapshotEntry,
     type QualifiedQuotaSnapshotStoreContext,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore';
+import { offersQualifiedAccountQuotaRefresh } from '@/sync/api/account/qualifiedConnectedAccountQuotaTransport';
+import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import type { ConnectedServiceQuotaSnapshotsFetchPolicy } from './useConnectedServiceQuotaSnapshots';
 
 export type UseQualifiedConnectedAccountQuotaResult = Readonly<{
     supported: boolean | null;
+    canRefresh: boolean;
     snapshot: QualifiedConnectedAccountQuotaSnapshotV4 | null;
     /** The provider usage record the server read this quota from (its subscription lives there). */
     usageRecordId: ProviderAccountUsageRecordId | null;
@@ -39,6 +42,7 @@ export function useQualifiedConnectedAccountQuota(
     const presentation = useLayoutPresentationSignal();
     const { credentials, credentialScope, activeServer } = useQuotaStoreBasis();
     const refreshMachineId = options.refreshMachineId;
+    const availability = usePluginAccountAvailabilityReader(undefined, ref.service.pluginId, { observeOnly: true });
     const fetchPolicy = options.fetchPolicy ?? 'poll';
     const servicePluginId = ref.service.pluginId;
     const serviceLocalId = ref.service.localId;
@@ -113,6 +117,7 @@ export function useQualifiedConnectedAccountQuota(
 
     return {
         supported: key ? entry.supported : null,
+        canRefresh: entry.supported !== false && (refreshMachineId !== null || offersQualifiedAccountQuotaRefresh(availability, ref.service)),
         snapshot: key ? entry.snapshot : null,
         usageRecordId: key ? entry.usageRecordId : null,
         loading: key

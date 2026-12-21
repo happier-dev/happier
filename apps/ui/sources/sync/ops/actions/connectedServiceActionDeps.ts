@@ -228,6 +228,13 @@ export function createUiConnectedServiceAction(account: LazyActionAccountContext
                         mergedBackendProjectionById: projection?.mergedBackendProjectionById ?? null,
                     }).find((agent) => agent.agentId === agentId) ?? null;
                 },
+                refreshAccountQuota: async ref => {
+                    const { createUiConnectedAccountAuthenticationHost } = await import('@/sync/ops/connectedAccounts/connectedAccountAuthenticationHost');
+                    assertCurrent();
+                    return withActionAccountRequestSignal(account, signal, ownedSignal =>
+                        createUiConnectedAccountAuthenticationHost(account, ownedSignal, context.actionRequestId ?? undefined)
+                            .refreshAccountQuota(ref, () => { mutationIssued = true; context.onTransportIssued?.(); }));
+                },
                 resetQuota: async (args) => {
                     const [{ executeOriginalAccountMachineAction }, { getActiveServerSnapshot, areServerProfileIdentifiersEquivalent }] = await Promise.all([
                         import('@/sync/api/externalActionAccountTransport'),

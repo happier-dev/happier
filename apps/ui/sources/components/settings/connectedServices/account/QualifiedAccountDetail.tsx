@@ -61,7 +61,7 @@ export const QualifiedAccountDetail = React.memo(function QualifiedAccountDetail
             accessMode={accessMode}
             planLabel={subscriptionFacts.planLabel}
             agentDefaults={agentDefaults}
-            onRefresh={props.machineId !== null && quota.supported !== false ? () => { void quota.refresh(); } : undefined}
+            onRefresh={quota.canRefresh ? () => { void quota.refresh(); } : undefined}
             refreshing={quota.refreshing}
             usageSection={(
                 <>

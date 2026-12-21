@@ -514,3 +514,7 @@ export type QualifiedConnectedAccountGroupV4 = z.infer<
 export type QualifiedConnectedServiceUsageSourceV4 = z.infer<
   typeof QualifiedConnectedServiceUsageSourceV4Schema
 >;
+
+export { buildProviderAccountUsageIdentityFromQualifiedAccount, buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota,
+    type QualifiedConnectedAccountQuotaObservation, type QualifiedProviderAccountUsageIdentity,
+} from './qualifiedConnectedAccountQuotaObservation.js';

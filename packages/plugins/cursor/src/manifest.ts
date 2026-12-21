@@ -75,6 +75,7 @@ export const CURSOR_PLUGIN = definePlugin({
         title: 'Cursor',
         ui: { iconResourceId: 'agent-mark' },
         capabilities: ['usage'],
+        accountQuota: true,
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'subscription',

@@ -6,6 +6,8 @@ import { ConnectedAccountAuthenticationModeUnavailableError, createConnectedAcco
     type ConnectedAccountAttemptTransactionRecord,
     type ConnectedAccountPurposeMaterializationInput, type QualifiedConnectedAccountEstablishedRuntimeOwner,
     type ConnectedAccountConfigurationRecord, type ConnectedAccountConfigurationTarget } from '@happier-dev/cli-common/connectedAccounts';
+import type { QualifiedConnectedAccountScheduledReceipt } from '@happier-dev/cli-common/connectedAccounts';
+import type { QualifiedConnectedAccountQuotaObservation } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ConnectedAccountConnectionTestResult } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import type { ConnectedAccountMaterialization } from '@happier-dev/plugin-sdk/connected-accounts';
 import { replaceConnectedServiceConfigurationCatalogV1 } from '@happier-dev/protocol/connect/execute-configuration-action';
@@ -33,6 +35,8 @@ export type UiConnectedAccountAuthenticationRuntime = Readonly<{
         registerRawForRedaction(value: string): void;
     }>): Promise<ConnectedAccountMaterialization>;
     testConnection(request: Readonly<{ account: ConnectedAccountPurposeMaterializationInput['account']; signal?: AbortSignal }>): Promise<ConnectedAccountConnectionTestResult>;
+    observeQuota(request: Readonly<{ account: ConnectedAccountPurposeMaterializationInput['account']; signal?: AbortSignal }>):
+        Promise<QualifiedConnectedAccountScheduledReceipt<'quota', QualifiedConnectedAccountQuotaObservation>>;
     prepareScopeChange: QualifiedConnectedAccountEstablishedRuntimeOwner['prepareScopeChange'];
     readConfiguredEndpoints: QualifiedConnectedAccountEstablishedRuntimeOwner['readConfiguredEndpoints'];
     execute(command: ConnectedAccountDaemonCommand, signal?: AbortSignal,

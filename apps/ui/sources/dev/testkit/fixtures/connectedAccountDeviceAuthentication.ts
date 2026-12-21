@@ -52,6 +52,26 @@ const deviceModes = { device: {
 /** Private authored plugin: the host supplies all lifecycle, custody and IO. */
 export const deviceAuthentication: ConnectedAccountAuthenticationRuntime = {
     authentication: { modes: { ...deviceModes, 'configured-device': deviceModes.device } },
+    async quota(context, options) {
+        const token = await context.credentials.get('accessToken');
+        if (!token) throw new Error('fixture_credential_unavailable');
+        const response = await context.services.http.request({ url: `${DEVICE_AUTHENTICATION_VENDOR_ORIGIN}/quota`,
+            method: 'GET', redirect: 'error', headers: { Authorization: `Bearer ${token}` } }, options);
+        if (response.status !== 200) throw new Error('fixture_quota_fetch_failed');
+        return { observedAtMs: Date.now(), limits: [{ id: 'monthly', used: readPositiveNumber(readBody(response.body), 'used'), limit: 50 }] };
+    },
+    recoveryCredits: {
+        async read(context, options) {
+            const token = await context.credentials.get('accessToken');
+            if (!token) throw new Error('fixture_credential_unavailable');
+            const response = await context.services.http.request({ url: `${DEVICE_AUTHENTICATION_VENDOR_ORIGIN}/recovery-credits`,
+                method: 'GET', redirect: 'error', headers: { Authorization: `Bearer ${token}` } }, options);
+            if (response.status !== 200) throw new Error('fixture_recovery_credit_fetch_failed');
+            const body = readBody(response.body);
+            return { observedAtMs: Date.now(), availableCount: readPositiveNumber(body, 'available_count'),
+                credits: [{ providerCreditId: readString(body, 'id'), status: 'available' }] };
+        },
+    },
 };
 
 export function activate(api: PluginAccountApi): void {
