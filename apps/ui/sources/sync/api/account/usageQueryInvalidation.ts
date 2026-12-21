@@ -119,18 +119,24 @@ export function observeUsageProjection(input: Readonly<{
     /** Aging a retained observation updates presentation without another GET. */
     presentationDeadlineMs?(): number | undefined;
     publish?(): void;
-}>): Readonly<{ reconcile(): void; invalidate(): void; dispose(): void }> {
+}>): Readonly<{
+    reconcile(): void;
+    invalidate(): void;
+    captureAddressedWake(): ((recordId: ProviderAccountUsageRecordId) => void) | undefined;
+    dispose(): void;
+}> {
     let disposed = false;
     let pending = input.initialReadCompleted !== true;
-    let addressedRecordId: ProviderAccountUsageRecordId | undefined;
+    let addressedWake: Readonly<{ recordId: ProviderAccountUsageRecordId }> | undefined;
     let active = isRuntimeActive();
     let timer: ReturnType<typeof setTimeout> | null = null;
     function reconcile(): void {
         if (timer !== null) { clearTimeout(timer); timer = null; }
         if (disposed || !isRuntimeActive() || input.busy()) return;
+        const addressedRecordId = addressedWake?.recordId;
         const recordId = !pending && addressedRecordId === input.readRecordId?.() ? addressedRecordId : undefined;
-        const needsRead = pending || addressedRecordId !== undefined;
-        addressedRecordId = undefined;
+        const needsRead = pending || addressedWake !== undefined;
+        addressedWake = undefined;
         if (needsRead) {
             pending = false;
             void input.read(recordId).then(reconcile, reconcile);
@@ -150,12 +156,21 @@ export function observeUsageProjection(input: Readonly<{
         }, Math.min(2_147_483_647, Math.max(0, deadline - Date.now())));
     }
     function invalidate(): void { pending = true; reconcile(); }
+    // A caller about to start a fresh read can cover the wake it already observed.
+    // A later wake, even for the same record, must still reconcile on settlement.
+    function captureAddressedWake() {
+        const captured = addressedWake;
+        if (!captured) return undefined;
+        return (recordId: ProviderAccountUsageRecordId) => {
+            if (addressedWake === captured && captured.recordId === recordId) addressedWake = undefined;
+        };
+    }
     const detachHome = subscribeHomeAccountChange(event => {
         if (!areServerProfileIdentifiersEquivalent(event.serverId, input.serverId)) return;
         const id = input.readRecordId?.();
         if (!isUsageProjectionHomeAccountChange(event, false, input.readRecordId ? [id] : undefined)) return;
         if (id && readUsageQuotaChangedRecordIds(event)?.includes(id)) {
-            addressedRecordId = id;
+            addressedWake = { recordId: id };
             reconcile();
         } else invalidate();
     }, { reconnect: 'refresh' });
@@ -167,7 +182,7 @@ export function observeUsageProjection(input: Readonly<{
     });
     // Defer the initial read until the caller has assigned the observer to its retained entry.
     queueMicrotask(reconcile);
-    return { reconcile, invalidate, dispose() {
+    return { reconcile, invalidate, captureAddressedWake, dispose() {
         disposed = true;
         if (timer !== null) clearTimeout(timer);
         detachHome();

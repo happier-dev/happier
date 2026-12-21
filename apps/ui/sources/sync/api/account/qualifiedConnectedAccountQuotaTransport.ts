@@ -184,6 +184,7 @@ export function offersQualifiedAccountQuotaRefresh(
 
 export async function refreshQualifiedConnectedAccountQuota(
     context: QualifiedConnectedAccountQuotaTransportContext,
+    onAccepted?: () => void,
 ): Promise<void> {
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
     const active = getActiveServerSnapshot();
@@ -224,5 +225,6 @@ export async function refreshQualifiedConnectedAccountQuota(
         throw Object.assign(new Error('connected_account_quota_refresh_unavailable'), { code: 'connected_account_quota_refresh_unavailable' });
     }
     // The accepted request marks the snapshot; the read that follows must not share one begun before it.
+    onAccepted?.();
     forgetQualifiedConnectedAccountReads(context.credentials, context.serverBasis);
 }

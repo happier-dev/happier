@@ -70,8 +70,7 @@ type InternalEntry = {
     credentialScope: string | null;
     producerRefreshPending: boolean;
     loadAttempted: boolean;
-    loadPromise:
-        Promise<QualifiedConnectedAccountQuotaSnapshotV4 | null> | null;
+    loadPromise: Promise<ProviderAccountUsageRecordId | null> | null;
     refreshPromise: Promise<void> | null;
     refreshSinceFetchedAt: number | null;
     nextFetchAtMs: number;
@@ -312,7 +311,7 @@ async function runLoad(
     context: QualifiedQuotaSnapshotStoreContext,
     credentialMutation = false,
     recordId?: ProviderAccountUsageRecordId,
-): Promise<QualifiedConnectedAccountQuotaSnapshotV4 | null> {
+): Promise<ProviderAccountUsageRecordId | null> {
     const entry = getOrCreateEntry(key);
     if (entry.loadPromise) return entry.loadPromise;
     entry.loading = !entry.view.read || entry.refreshing;
@@ -352,7 +351,7 @@ async function runLoad(
                     entry.loadAttempted = false;
                     entry.observation?.invalidate();
                 }
-                return entry.snapshot;
+                return null;
             }
             const missingRequiredIdentity = requiresOrganization && (!currentIdentity?.providerOrganizationId
                 || (requiresAccountAndOrganization && !currentIdentity.providerAccountId));
@@ -409,7 +408,7 @@ async function runLoad(
                 entry.refreshing = false;
                 entry.refreshSinceFetchedAt = null;
             }
-            return snapshot;
+            return admitted ? read?.recordId ?? null : null;
         } catch (error) {
             if (!isCurrent()) return null;
             // A connected receipt proves a new credential, but an unreadable replacement
@@ -588,13 +587,17 @@ export async function refreshQualifiedQuotaSnapshot(
         try {
             // Cancelled admission cannot complete a later explicit intent.
             if (entry.refreshPromise !== promise || !entry.refreshing) return;
-            await refreshQualifiedConnectedAccountQuota(context);
+            let acknowledgeWake: ((recordId: ProviderAccountUsageRecordId) => void) | undefined;
+            await refreshQualifiedConnectedAccountQuota(context, () => {
+                acknowledgeWake = entry.observation?.captureAddressedWake();
+            });
             if (entry.refreshPromise !== promise || !entry.refreshing) return;
             // Only reads issued after the accepted request may settle it. An older GET
             // may still land its data first, but is no longer current once this read starts.
             entry.refreshSinceFetchedAt = entry.snapshot?.fetchedAt ?? 0;
             entry.loadPromise = null;
-            await runLoad(key, context);
+            const readRecordId = await runLoad(key, context);
+            if (readRecordId && entry.refreshPromise === promise) acknowledgeWake?.(readRecordId);
         } catch (error) {
             if (entry.refreshPromise !== promise || !entry.refreshing) return;
             if (readConnectedServiceSettingsErrorCode(error) === 'connected_account_v4_operation_unsupported') {
