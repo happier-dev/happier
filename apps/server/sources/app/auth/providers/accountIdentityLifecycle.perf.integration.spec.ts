@@ -2,7 +2,9 @@ import { Socket } from 'node:net';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 
+import { resolveApiTrustProxy } from '@/app/api/utils/apiProxyTrust';
 import { eventRouter } from '@/app/events/eventRouter';
+import { admitCertificateGatewayRequest } from '@/app/net/requestIngress';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -18,12 +20,14 @@ import {
 
 describe('AccountIdentity lifecycle batched publication cost contract (W34-K)', () => {
     let harness: LightSqliteHarness;
+    const statements: string[] = [];
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'w34k-identity-lifecycle-perf-',
             env: { HAPPIER_SQL_TELEMETRY: '1', HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1' },
             initEncrypt: true,
+            onSqliteStatementAttempt: (sql) => statements.push(sql),
         });
     }, 120_000);
 
@@ -43,12 +47,21 @@ describe('AccountIdentity lifecycle batched publication cost contract (W34-K)', 
     });
 
     function forwardedIdentity(index: number, version: string, source: 'san_upn' | 'san_email' = 'san_upn') {
+        const gatewayAddress = '192.0.2.10';
+        const env = {
+            HAPPIER_SERVER_TRUST_PROXY: gatewayAddress,
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: '1',
+            HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: source,
+        };
+        const socket = new Socket();
+        Object.defineProperty(socket, 'remoteAddress', { value: gatewayAddress });
+        const request = { socket };
+        const trustGateway = resolveApiTrustProxy(env);
+        if (typeof trustGateway !== 'function') throw new Error('test gateway did not compile a trust policy');
+        admitCertificateGatewayRequest(request, trustGateway);
         const evidence = readMtlsRequestEvidence({
-            request: { socket: new Socket() },
-            env: {
-                HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: '1',
-                HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: source,
-            },
+            request,
+            env,
             headers: {
                 'x-happier-client-cert-upn': `person-${index}@example.test`,
                 'x-happier-client-cert-email': `person-${index}@mail.example.test`,
@@ -103,6 +116,23 @@ describe('AccountIdentity lifecycle batched publication cost contract (W34-K)', 
         expect(replay.result).toEqual([]);
         expect(replay.summary?.sqlFingerprints?.filter(({ verb }) => /^(update|insert|delete)$/iu.test(verb))).toEqual([]);
         expect(await db.accountChange.count()).toBe(0);
+    });
+
+    it.each([[2, 1], [146, 2]])('rebinds %i certificate subjects using a portable insert budget and indexed subject lookup', async (size, inserts) => {
+        const rows = await createMtlsLinks(size);
+        statements.length = 0;
+        await inTx((tx) => lifecycle.applyMtlsIdentityChangesInTx(tx, rows.map((current, index) => ({
+            current,
+            next: forwardedIdentity(index, 'mapped', 'san_email'),
+        }))));
+
+        const identityReads = statements.filter((sql) => /^select\b/iu.test(sql.trim()) && /AccountIdentity/iu.test(sql));
+        expect(identityReads.some((sql) => /providerUserId["`]?\s+IN\s*\(/iu.test(sql))).toBe(true);
+        expect(identityReads.some((sql) => /\bOR\b/iu.test(sql))).toBe(false);
+        const identityInserts = statements.filter((sql) => /insert into\s+[^\s]*AccountIdentity/iu.test(sql));
+        expect(identityInserts).toHaveLength(inserts);
+        expect(identityInserts.every((sql) => (sql.match(/\?/gu)?.length ?? 0) <= 950)).toBe(true);
+        expect(await db.accountIdentity.count({ where: { provider: 'mtls' } })).toBe(size);
     });
 
     it('replaces changed mTLS subject lifetimes atomically and refuses a subject held by another account', async () => {

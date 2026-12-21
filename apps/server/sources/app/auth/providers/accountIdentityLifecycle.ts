@@ -244,7 +244,8 @@ const mtlsMappingIdentitySelect = {
     eligibilityNextCheckAt: true,
 } as const;
 
-export const MTLS_IDENTITY_REBIND_BINDINGS_PER_ROW = 12;
+// Includes the generated ID and timestamps, and all four authoritative eligibility fields.
+export const MTLS_IDENTITY_REBIND_BINDINGS_PER_ROW = 13;
 
 function sameMtlsIdentityEvidence(current: MtlsIdentityChange['current'], next: MtlsIdentityChange['next']): boolean {
     return current.providerUserId === next.providerUserId && current.providerLogin === next.providerLogin
@@ -312,15 +313,23 @@ export async function applyMtlsIdentityChangesInTx(
         }
     }
 
-    for (const chunk of portableQueryChunks({ values: rebinding, bindingsPerValue: 2, fixedBindings: 2 })) {
-        const collision = await tx.accountIdentity.findFirst({
-            where: {
-                provider: 'mtls',
-                OR: chunk.map(({ current, next }) => ({ providerUserId: next.providerUserId, NOT: { accountId: current.accountId } })),
-            },
-            select: { id: true },
+    const accountByDestinationSubject = new Map<string, string>();
+    for (const { current, next } of rebinding) {
+        if (accountByDestinationSubject.has(next.providerUserId)) throw new ProviderAlreadyLinkedError();
+        accountByDestinationSubject.set(next.providerUserId, current.accountId);
+    }
+    for (const subjects of portableQueryChunks({
+        values: [...accountByDestinationSubject.keys()],
+        bindingsPerValue: 1,
+        fixedBindings: 1,
+    })) {
+        const occupied = await tx.accountIdentity.findMany({
+            where: { provider: 'mtls', providerUserId: { in: [...subjects] } },
+            select: { providerUserId: true, accountId: true },
         });
-        if (collision) throw new ProviderAlreadyLinkedError();
+        if (occupied.some((row) => row.accountId !== accountByDestinationSubject.get(row.providerUserId))) {
+            throw new ProviderAlreadyLinkedError();
+        }
     }
 
     await updateMtlsIdentityEvidenceInTx(tx, changed.filter(({ current, next }) => current.providerUserId === next.providerUserId));
