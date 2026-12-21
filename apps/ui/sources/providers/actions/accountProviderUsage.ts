@@ -7,7 +7,7 @@ import { renderProviderCredentialDestinationV1 } from '@happier-dev/protocol/pro
 import { createProviderErrorV1, ProviderErrorV1Schema, type ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
 import { classifyProviderProbeHttpStatus, readProviderProbeRetryAfterMs,
     validateProviderProbeResponseMetadata } from '@happier-dev/protocol/providers/safety/response';
-import { classifyProviderEndpointSyntaxScope } from '@happier-dev/protocol/providers/safety/url';
+import { isAccountProviderHttpUrlV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { containsProviderRegisteredSensitiveValue } from '@happier-dev/protocol/providers/sensitive-value-redaction';
 import type { AccountProviderUsageReadV1, AccountProviderProbeReadV1,
     AccountProviderHttpRequestV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
@@ -33,8 +33,7 @@ export function createUiAccountProviderUsage(account: LazyActionAccountContext) 
             throw createProviderErrorV1(code, { connectionId: request.connectionId,
                 ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
         };
-        if (classifyProviderEndpointSyntaxScope(request.endpointUrl) !== 'account'
-            || new URL(request.endpointUrl).protocol !== 'https:') return fail('provider_endpoint_unavailable');
+        if (!isAccountProviderHttpUrlV1(request.endpointUrl)) return fail('provider_endpoint_unavailable');
         const contribution = request.contributionKey === null ? null : parseProviderContributionIdentityV1(request.contributionKey);
         let parsers: Parsers = null;
         if (request.contributionKey !== null) {

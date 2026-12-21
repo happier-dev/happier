@@ -327,8 +327,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const usageDeclaration = storedContributionKey
         ? readAccountProviderDeclaration(storedContributionKey, query.declarationContext) : null;
     const usageSources = usageDeclaration?.definition.usageSources ?? NO_USAGE_SOURCES;
-    const accountProbe = machineId === null && storedConnection?.deployment.kind === 'external'
-        && connection?.probeCapability === 'catalog' && accountAddressAvailable;
+    const accountProbe = machineId === null && addressedScope !== null && connection?.probeCapability === 'catalog';
     const pickerVisibility = useProviderModelPickerVisibility(connection ? props.connectionId : null,
         pickerSourceKind ? { kind: pickerSourceKind, serverId, enabled: focused } : undefined);
     // The Connection section's Models row opens the connection's Models page (lab PD1).

@@ -401,6 +401,32 @@ describe('ProviderConnectionModelsSection', () => {
         expect(providerHarness.state.requests).toEqual([]);
     });
 
+    it.each([
+        ['https://qa-provider.example/v1', true],
+        ['http://127.0.0.1:38143/v1', false],
+    ])('offers Account catalog refresh only for an Account endpoint (%s)', async (baseUrl, canRefresh) => {
+        await account.reset();
+        const saved = ProviderConnectionV1Schema.parse({
+            v: 1, id: 'pc_a', source: { kind: 'custom', template: buildCustomProviderTemplate({
+                ...createCustomProviderDraft('openai-chat'), name: 'Acme', baseUrl, requiresApiKey: false, catalog: 'probe',
+            }) }, role: 'named', displayName: 'Acme', displayNameMode: 'custom',
+            revision: 1, createdAt: 1, updatedAt: 1,
+        });
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({
+            ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            connections: [saved],
+            manualModelsByConnectionId: { [saved.id]: [{ id: 'manual-a', name: 'Manual A', addedAt: 1 }] },
+        });
+        await account.restore({ accountId: 'account-catalog-address', catalog, machines: [] });
+        await account.home.selectHomes([account.serverId]);
+        await account.selectMachine(account.serverId, null);
+        const { ProviderConnectionModelsScreen } = await import('./ProviderConnectionModelsScreen');
+        const screen = await renderBaseScreen(<ProviderConnectionModelsScreen connectionId={saved.id} />);
+        await waitForHomeGovernance(() => expect(renderedModelRowCount(screen)).toBe(1));
+
+        expect(Boolean(screen.findByTestId('provider-model-catalog-refresh'))).toBe(canRefresh);
+    });
+
     it('keeps the model rows of a large catalog mounted as they are while an unrelated draft changes', async () => {
         await withPopoverWebGlobals(async () => {
             state.models = Array.from({ length: 500 }, (_, index): DaemonProviderModelRowV1 => ({

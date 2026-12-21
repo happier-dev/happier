@@ -23,7 +23,7 @@ import { composeProviderSettingsV1, splitProviderSettingsV1, type ProviderConnec
   type ProviderConnectionsCatalogSnapshotV1 } from './connectionRowsV1.js';
 import { DaemonProviderConnectionViewV1Schema, type DaemonProviderProbeResponseV1, type DaemonProviderConnectionViewV1, type DaemonProviderConnectionsDescribeResponseV1 } from '../../rpc/providers.js';
 import { projectProviderManagedConnectedAccountPurposeV1, readProviderConnectionSourceFactsV1, projectAvailableProviderContributionsV1, isProviderConnectionCredentialSlotDeclaredV1, readProviderAdditionalCredentialSlotsV1, projectProviderCredentialBindingViewV1 } from './sourceFactsV1.js';
-import { assessProviderEndpoint, normalizeProviderEndpointUrlSyntax, ProviderEndpointSafetyError } from '../safety/url.js';
+import { assessProviderEndpoint, classifyProviderEndpointSyntaxScope, normalizeProviderEndpointUrlSyntax, ProviderEndpointSafetyError } from '../safety/url.js';
 import { createProviderCustomCopyTemplateV1 } from './customCopyV1.js';
 import { compareProviderCanonicalStringsV1 } from '../canonicalOrderV1.js';
 import { chooseProviderGatewayContributionV1 } from '../gatewayContributionsV1.js';
@@ -35,7 +35,7 @@ import { readOwnRecordValue } from '../ownRecordValue.js';
 import type { ProviderAccountGrantV1 } from '../grants/v1.js';
 import { acquireProviderConnectionUsageV1, type ProviderUsageObservationV1 } from '../acquireProviderConnectionUsageV1.js';
 import { applyProviderCatalogRefreshV1, providerCatalogPermitsUnlistedModelIdV1, type ProviderCatalogProbeModelV1 } from '../catalog/merge.js';
-import { resolveProviderCatalogProbePathV1, type ProviderCatalogProbeV1 } from '../catalog/descriptorV1.js';
+import { resolveProviderCatalogProbePathV1, type ProviderCatalogProbeV1, type ProviderContributedCatalogProbeV1 } from '../catalog/descriptorV1.js';
 import type { ProviderCredentialDestinationV1 } from '../credentials/v1.js';
 
 export type AccountProviderHttpRequestV1 = Readonly<{
@@ -81,6 +81,24 @@ function accountEndpoints(connection: ProviderConnectionV1, source: NonNullable<
     return [{ endpointTemplateId: endpoint.id, protocol: endpoint.protocol, ...effective,
       ...providerEndpointPolicySecurityFactsV1(endpoint),
       ...(endpoint.publicHeaderHints ? { publicHeaderHints: endpoint.publicHeaderHints } : {}) }];
+  });
+}
+
+
+/** Address placement only. The HTTP host still owns transport, DNS and credential admission. */
+export function isAccountProviderHttpUrlV1(url: string | null): url is string {
+  return url !== null && classifyProviderEndpointSyntaxScope(url) === 'account' && new URL(url).protocol === 'https:';
+}
+
+function accountCatalogProbeCandidates(
+  probes: readonly ProviderContributedCatalogProbeV1[],
+  endpoints: ReturnType<typeof accountEndpoints>,
+) {
+  return probes.flatMap(probe => {
+    const endpoint = endpoints.find(entry => entry.endpointTemplateId === probe.endpointTemplateId);
+    if (!endpoint?.ready || !isAccountProviderHttpUrlV1(endpoint.baseUrl)) return [];
+    const path = resolveProviderCatalogProbePathV1(probe, endpoint.baseUrl, endpoint.publicHeaders);
+    return path === null ? [] : [{ probe: { ...probe, path }, endpoint, endpointUrl: endpoint.baseUrl }];
   });
 }
 
@@ -216,13 +234,17 @@ export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1
       ? createProviderErrorV1('provider_connection_invalid', { connectionId: connection.id,
         reason: purposeBindings === 'unbound' ? 'managed_purpose_bindings_missing' : 'managed_purpose_bindings_invalid' })
       : null;
+  const endpoints = source ? accountEndpoints(connection, source) : [];
+  const catalogProbeAvailable = source !== null && connection.deployment.kind === 'external'
+    && accountCatalogProbeCandidates(readProviderConnectionSourceFactsV1(source.definition).catalogProbes, endpoints)
+      .some(({ probe }) => !probe.supplemental);
   return DaemonProviderConnectionViewV1Schema.parse({ connectionId: connection.id,
     contributionKey: connection.source.kind === 'contribution' ? connection.source.contributionKey : null,
     provenance: source?.provenance ?? 'external', displayName: connection.displayName,
     providerName: source?.definition.name ?? connection.displayName, icon: contribution?.icon ?? null,
     ...(contribution?.websiteUrl ? { websiteUrl: contribution.websiteUrl } : {}), role: connection.role,
     displayNameMode: connection.displayNameMode, sourceStatus,
-    probeCapability: source && readProviderConnectionSourceFactsV1(source.definition).catalogProbes.length ? 'catalog' : contribution?.discovery?.availabilityProbe ? 'availability' : 'none',
+    probeCapability: catalogProbeAvailable ? 'catalog' : contribution?.discovery?.availabilityProbe ? 'availability' : 'none',
     manualModelPolicy: source?.definition.catalog.manualModelPolicy ?? 'catalog-only', compatibility: [],
     grants: { accountEnabled: accountState === 'valid', accountState, enabledMachineIds: settings.machineGrants.filter(grant => grant.connectionId === connection.id).map(grant => grant.machineId),
       machineState: 'absent', effectiveState: 'absent' },
@@ -236,7 +258,7 @@ export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1
     ...(connection.roleModels ? { roleModels: connection.roleModels } : {}),
     managedLocalOption: managed ? { targetMachineId: null, connectedAccountPurposes: managed.connectedAccounts.map(projectProviderManagedConnectedAccountPurposeV1),
       ...(managed.connectedAccountPurposeBindingPolicy ? { connectedAccountPurposeBindingPolicy: managed.connectedAccountPurposeBindingPolicy } : {}) } : null,
-    endpoints: source ? accountEndpoints(connection, source).map(({ ready: _ready, reason: _reason, ...endpoint }) => endpoint) : [],
+    endpoints: endpoints.map(({ ready: _ready, reason: _reason, ...endpoint }) => endpoint),
     scope: null, authorized: false, authorizationError,
     revision: connection.revision, runtime: { health: 'not_checked', modelCount: null, checkedAt: null, endpoints: [],
       ...(connection.deployment.kind === 'managedLocal' && managed && managed.connectedAccounts.length > 0
@@ -427,13 +449,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
             const authorization = resolveAccountConnectionGrant(connection, source,
               settings.accountGrants.find(candidate => candidate.connectionId === connection.id));
             if (!authorization.authorized) refuse(authorization.errorCode, connection.id);
-            const endpoints = accountEndpoints(connection, source);
-            const candidates = probes.flatMap(probe => {
-              const endpoint = endpoints.find(entry => entry.endpointTemplateId === probe.endpointTemplateId);
-              if (!endpoint?.ready || !endpoint.baseUrl) return [];
-              const path = resolveProviderCatalogProbePathV1(probe, endpoint.baseUrl, endpoint.publicHeaders);
-              return path === null ? [] : [{ probe: { ...probe, path }, endpoint, endpointUrl: endpoint.baseUrl }];
-            });
+            const candidates = accountCatalogProbeCandidates(probes, accountEndpoints(connection, source));
             const slots = readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id);
             let lastFailure: Extract<DaemonProviderProbeResponseV1, { status: 'error' }> | undefined;
             for (const candidate of candidates) {
@@ -499,7 +515,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
               const billingSecretId = billing ? readSavedSecretSlotBindingIdAtScopeV1(slots, null, billing.slotId) : null;
               if (billing && billingSecretId === null) return { status: 'not_configured' };
               const endpoint = endpoints.find(candidate => candidate.endpointTemplateId === source.endpointTemplateId);
-              if (!endpoint?.ready || !endpoint.baseUrl) return fail('provider_endpoint_unavailable');
+              if (!endpoint?.ready || !isAccountProviderHttpUrlV1(endpoint.baseUrl)) return fail('provider_endpoint_unavailable');
               const target = resolveProviderUsageRequestTargetV1(source, { normalizedUrl: endpoint.baseUrl, publicHeaders: endpoint.publicHeaders });
               const credentials: AccountProviderUsageReadV1['credentials'][number][] = [];
               if (billing && billingSecretId !== null) {

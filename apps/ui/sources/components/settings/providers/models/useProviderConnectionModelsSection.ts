@@ -511,8 +511,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         }, () => removeManualModel(removeConnectionId, modelId));
     }, [accountStillCurrent, catalog.connectionRevision, connectionId, machineId, runModelSettingsMutation]);
 
-    const accountProbe = machineId === null && savedConnection?.deployment.kind === 'external'
-        && connection?.probeCapability === 'catalog';
+    const accountProbe = machineId === null && addressedScope !== null && connection?.probeCapability === 'catalog';
     const refreshCatalog = React.useCallback(async () => {
         const target = resolveCurrentTarget();
         if (input.active === false || !accountStillCurrent() || refreshingCatalog) return;

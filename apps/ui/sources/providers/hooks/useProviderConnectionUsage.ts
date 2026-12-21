@@ -20,7 +20,7 @@ import { projectProviderUsageSourceSecurityFactsV1 } from '@happier-dev/protocol
 import type { ProviderConnectedAccountUsageSourceV1 } from '@happier-dev/protocol/rpc/providers';
 import type { AccountProviderDeclarationV1 } from '@happier-dev/protocol/providers/catalog/accountModelProjectionV1';
 import { resolveEffectiveProviderEndpointV1, type ProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/v1';
-import { classifyProviderEndpointSyntaxScope } from '@happier-dev/protocol/providers/safety/url';
+import { isAccountProviderHttpUrlV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 
 /** Settings and source browsing must join the same exact declaration/key authority. */
@@ -39,7 +39,7 @@ export function providerConnectionUsageAuthority(input: Readonly<{
     if (endpoint && input.connection && input.machineId) {
       const effective = resolveEffectiveProviderEndpointV1({ connection: input.connection, template: endpoint, machineId: input.machineId });
       machineEndpoint ||= effective.effectiveSource === 'machineOverride' || Boolean(effective.machineOverridePublicHeaders)
-        || Boolean(effective.baseUrl && classifyProviderEndpointSyntaxScope(effective.baseUrl) !== 'account');
+        || Boolean(effective.baseUrl && !isAccountProviderHttpUrlV1(effective.baseUrl));
     }
     const credential = source.billingCredential ? null : definition?.credential;
     const transports = credential?.transports.filter(transport => transport.uses.includes('probe')
