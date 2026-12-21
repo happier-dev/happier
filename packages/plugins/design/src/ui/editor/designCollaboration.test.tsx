@@ -340,7 +340,7 @@ describe('Design collaboration', () => {
         }
     });
 
-    it('retires a resolved Studio GIF while its replacement host admission is pending', async () => {
+    it('retains a resolved Studio GIF on equal comment updates and retires it when the host changes', async () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
         const expression = {
@@ -358,9 +358,12 @@ describe('Design collaboration', () => {
         };
         // The resolver is the external App Host API boundary. Keep the comment mounted
         // while a replacement admission remains pending, as readiness or consent changes.
+        const resolveLinkedGif = vi.fn(async () => ({
+            kind: 'linked' as const, url: 'https://media.example.test/celebration.gif',
+            label: expression.label, attribution: expression.attribution,
+        }));
         const editor = await mount({ work, comments: [thread], initialSelection: null,
-            expressionHost: { resolveLinkedGif: async () => ({ kind: 'linked', url: 'https://media.example.test/celebration.gif',
-                label: expression.label, attribution: expression.attribution }) } });
+            expressionHost: { resolveLinkedGif } });
         let settle!: (result: { kind: 'unavailable'; label: string }) => void;
         const replacement = new Promise<{ kind: 'unavailable'; label: string }>(resolve => { settle = resolve; });
         try {
@@ -368,6 +371,11 @@ describe('Design collaboration', () => {
             const mountedThread = editor.container.querySelector('.dce-thread');
             expect(mountedThread?.querySelector('img.dce-expr-gif')?.getAttribute('src'))
                 .toBe('https://media.example.test/celebration.gif');
+            expect(resolveLinkedGif).toHaveBeenCalledTimes(1);
+            await editor.update({ comments: [structuredClone(thread)] });
+            expect(mountedThread?.querySelector('img.dce-expr-gif')?.getAttribute('src'))
+                .toBe('https://media.example.test/celebration.gif');
+            expect(resolveLinkedGif).toHaveBeenCalledTimes(1);
             await editor.update({ expressionHost: { resolveLinkedGif: () => replacement } });
             expect(editor.container.querySelector('.dce-thread')).toBe(mountedThread);
             expect(mountedThread?.querySelector('img.dce-expr-gif')).toBeNull();

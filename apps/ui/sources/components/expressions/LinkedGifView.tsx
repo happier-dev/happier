@@ -63,18 +63,19 @@ export function LinkedGifContent(
   const { theme } = useUnistyles();
   const {
     context,
-    expression,
+    expression: { providerId, vendorId, label, attribution },
     askBeforeLoadingExternalGifs,
     mediaSourcesRevision,
   } = props;
   const resolve = React.useCallback((consent: boolean, signal: AbortSignal) =>
-    resolveLinkedGif(context, expression, { askBeforeLoadingExternalGifs, consent }, signal),
-    [askBeforeLoadingExternalGifs, context, expression],
+    resolveLinkedGif(context, { kind: 'linked_gif', providerId, vendorId, label, attribution },
+      { askBeforeLoadingExternalGifs, consent }, signal),
+    [askBeforeLoadingExternalGifs, attribution, context, label, providerId, vendorId],
   );
   const { state, grantConsent, onImageError } = usePostedGif({
-    providerId: expression.providerId,
-    vendorId: expression.vendorId,
-    label: expression.label,
+    providerId,
+    vendorId,
+    label,
     consentScope: context.accountLifetime,
     availability: mediaSourcesRevision,
     resolve,

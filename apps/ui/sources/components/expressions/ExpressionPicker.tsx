@@ -385,7 +385,12 @@ export function ExpressionPicker(
   const askBeforeLoadingExternalGifs = preferences?.askBeforeLoadingExternalGifs
     ?? settingsDefaults.askBeforeLoadingExternalGifs;
   const skinTone = preferences?.expressionSkinTone ?? settingsDefaults.expressionSkinTone;
-  const storeInstalledPacks = useInstalledAssetPacks(props.installedPacks === undefined, accountLifetime);
+  const storeInstalledPacks = useInstalledAssetPacks(
+    props.installedPacks === undefined && (props.mode === 'react' || props.attachments !== false),
+    accountLifetime,
+    undefined,
+    props.mode === 'react' ? 'emoji' : undefined,
+  );
   const writeSetting = useSettingActionWriter({ accountLifetime });
   const writePreference = React.useCallback((setting: Parameters<typeof writeSetting>[0],
     value: Parameters<typeof writeSetting>[1]) => {

@@ -289,7 +289,7 @@ function DesignCommentPartView({
 
 const staticGifAvailability = () => undefined;
 
-function DesignPostedGif({ expression, expressionHost }: {
+function DesignPostedGif({ expression: { providerId, vendorId, label, attribution }, expressionHost }: {
     expression: Extract<DesignCommentExpression, { kind: 'linked_gif' }>;
     expressionHost?: DesignCommentExpressionHost;
 }) {
@@ -298,11 +298,11 @@ function DesignPostedGif({ expression, expressionHost }: {
         expressionHost?.postedGifAvailability?.subscribe ?? subscribeToStaticSnapshot, snapshot, snapshot,
     );
     const resolve = useCallback((consent: boolean, signal: AbortSignal): Promise<PostedGifResolution> =>
-        expressionHost?.resolveLinkedGif?.(expression, { consent, signal })
-            ?? Promise.resolve({ kind: 'unavailable', label: expression.label }),
-    [expression, expressionHost]);
+        expressionHost?.resolveLinkedGif?.({ kind: 'linked_gif', providerId, vendorId, label, attribution }, { consent, signal })
+            ?? Promise.resolve({ kind: 'unavailable', label }),
+    [attribution, expressionHost, label, providerId, vendorId]);
     const { state, grantConsent, onImageError } = usePostedGif({
-        providerId: expression.providerId, vendorId: expression.vendorId, label: expression.label,
+        providerId, vendorId, label,
         consentScope: expressionHost, availability, resolve,
     });
 
