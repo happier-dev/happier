@@ -1,7 +1,8 @@
 /**
  * Replay Machine Processes against a compatible shared App and Home.
  * Supply --bed-url, --home-url, --home-id and --app-sha. Use --frames
- * to capture both the Machine Overview and Processes pages.
+ * to capture both the Machine Overview and Processes pages. Use --board-widget
+ * to exercise the separately mounted Using the most widget on a private Board.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -18,6 +19,7 @@ import {
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { MACHINE_TERMINAL_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineTerminal';
 import { MachineProcessesAnswerV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { WidgetInstanceActionInputSchemasV1, WidgetInstanceActionOutputSchemasV1 } from '@happier-dev/protocol/widgets/actionsV1';
 
 import { createTestAccountRecoveryAuth, createTestAuth, type TestSigningAuth } from '../auth';
 import { startTestDaemon } from '../daemon/daemon';
@@ -27,6 +29,7 @@ import { runCliJson } from '../uiE2e/cliJson';
 const { values } = parseArgs({ options: {
     'bed-url': { type: 'string' }, 'home-url': { type: 'string' }, 'home-id': { type: 'string' },
     'app-sha': { type: 'string' }, frames: { type: 'string' }, 'check-config': { type: 'boolean' },
+    'board-widget': { type: 'boolean' },
 } });
 
 function origin(value: string | undefined) {
@@ -148,6 +151,67 @@ async function replay() {
             await page.mouse.move(0, 0);
             await page.screenshot({ path: join(values.frames, `${surface}-${width}-${theme}.png`) });
         };
+
+        if (values['board-widget']) {
+            step = 'create a private Board from the recovered Account';
+            const profile = await fetch(new URL('/v1/account/profile', home), {
+                headers: { Authorization: `Bearer ${auth.token}` }, redirect: 'error',
+            });
+            assert.equal(profile.status, 200);
+            const { id: accountId } = await profile.json();
+            assert(typeof accountId === 'string' && accountId);
+            await open('/settings/account');
+            await visible('settings-account-id').getByText(accountId, { exact: true }).waitFor();
+            await open('/boards');
+            await visible('boards-index-empty:new').or(visible('boards-column:empty:new'))
+                .or(visible('boards-column:new')).first().click();
+            await page.waitForURL(/\/boards\/[\da-f-]{36}(?:\?|$)/i);
+            const boardPath = new URL(page.url()).pathname;
+            const boardId = boardPath.split('/').at(-1);
+            assert(boardId);
+
+            step = 'attach the dedicated widget through its signed Board Action';
+            const addAction = 'widgets.item.add';
+            const input = WidgetInstanceActionInputSchemasV1[addAction].parse({
+                surface: { serverId, accountId, owner: { kind: 'workBoard', boardId } },
+                instance: { v: 1, id: randomUUID(), definition: { kind: 'builtin', id: 'machine_top_consumers' },
+                    bindings: { machine: { kind: 'value', value: { serverId, machineId } } } },
+                size: 'full',
+            });
+            const added = await cli(['actions', 'invoke', addAction, '--input-json', JSON.stringify(input), '--yes', '--json']);
+            assert(added.ok, `Signed widget add refused: ${added.error?.code ?? 'unknown'}`);
+            const saved = WidgetInstanceActionOutputSchemasV1[addAction].parse(added.data);
+            assert.deepEqual(saved.instance, input.instance);
+            assert.equal(saved.ref.instanceId, input.instance.id);
+
+            step = 'reopen the exact Board and compare the live Widget row with the signed census';
+            const widget = visible(`board-widget:${saved.ref.instanceId}`);
+            const ownedRow = widget.getByTestId(rowId).filter({ visible: true }).first();
+            for (const [width, height] of [[1440, 900], [390, 844]]) {
+                await page.setViewportSize({ width, height });
+                for (const colorScheme of values.frames ? ['light', 'dark'] as const : ['light'] as const) {
+                    await page.emulateMedia({ colorScheme });
+                    await open(boardPath);
+                    await ownedRow.waitFor();
+                    await capture('machine-board-top-consumers', width, colorScheme);
+                }
+            }
+            step = 'open the same native Processes owner from the Widget';
+            await ownedRow.click();
+            await processes.getByTestId(rowId).filter({ visible: true }).first().waitFor();
+            const openedMachine = new URL(page.url());
+            assert([machinePath, `/settings${machinePath}`].includes(openedMachine.pathname), 'Widget opened a different Machine');
+            assert.equal(openedMachine.searchParams.get('tab'), 'processes');
+            assert.equal(openedMachine.searchParams.get('sort'), 'memory');
+            step = 'return to the same Board through browser history';
+            assert(await page.evaluate(() => window.history.length > 1), 'Browser Back must be available after opening Processes');
+            await page.goBack({ waitUntil: 'domcontentloaded' });
+            await page.waitForURL(url => url.pathname === boardPath);
+            await ownedRow.waitFor();
+            console.log(JSON.stringify({ journey: 'machine-board-top-consumers', appSha,
+                boardId, machineId, ownerRowId: selected.rowId, result: 'passed' }));
+            return;
+        }
 
         step = 'open the exact row from the process widget and capture both surfaces';
         let first = true;
