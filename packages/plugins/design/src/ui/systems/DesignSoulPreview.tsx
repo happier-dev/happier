@@ -220,6 +220,16 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
         </div>
     );
 
+    const specimenModeControl = (
+        <div className="dce-seg dss-specimen-mode" role="tablist" aria-label="Specimen mode">
+            {(['light', 'dark'] as const).map(value => (
+                <button key={value} type="button" role="tab" aria-selected={mode === value} className={mode === value ? 'on' : ''} onClick={() => setMode(value)}>
+                    <DesignIcon name={value === 'light' ? 'sun' : 'moon'} />{value === 'light' ? 'Light' : 'Dark'}
+                </button>
+            ))}
+        </div>
+    );
+
     return (
         <div className="dss-pv">
             <header className="dss-pvbar">
@@ -228,13 +238,7 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
                 {phone || props.mainPage || !references.length ? null : badge}
                 {history.length && !phone && !props.mainPage ? <span className="dss-edits">{history.length} {history.length === 1 ? 'change' : 'changes'}<button type="button" onClick={undo} disabled={busy}><DesignIcon name="undo" />Undo</button></span> : null}
                 <span className="sp" />
-                {props.mainPage ? null : <div className="dce-seg" role="tablist" aria-label="Specimen mode">
-                    {(['light', 'dark'] as const).map(value => (
-                        <button key={value} type="button" role="tab" aria-selected={mode === value} className={mode === value ? 'on' : ''} onClick={() => setMode(value)}>
-                            <DesignIcon name={value === 'light' ? 'sun' : 'moon'} />{value === 'light' ? 'Light' : 'Dark'}
-                        </button>
-                    ))}
-                </div>}
+                {phone || props.mainPage ? null : specimenModeControl}
                 {props.onRefine && !phone ? <button type="button" className="dce-btn secondary" onClick={() => setTab('soul')}><DesignIcon name="sparkle" />Refine with agent</button> : null}
                 {props.onShare ? <button type="button" className="dce-btn secondary" onClick={() => {
                     void props.onShare?.().catch(error => setMessage(errorMessage(error, 'Sharing could not be opened.')));
@@ -278,6 +282,7 @@ export function DesignSoulPreview(props: DesignSoulPreviewProps) {
                             </button>
                         ))}
                     </div>
+                    {phone ? specimenModeControl : null}
                     <div className="bd">
                         {message ? <p className="dss-err" role="alert">{message}</p> : null}
                         {panelBody}
