@@ -97,7 +97,13 @@ export function buildApiTokenRowPresentation(params: Readonly<{
     };
 }
 
-export function resolveApiTokenOperationErrorMessageKey(error: unknown): TranslationKeyNoParams {
+export function resolveApiTokenOperationErrorMessageKey(error: unknown, operation?: 'consent'): TranslationKeyNoParams {
+    if (error === 'api_token_encryption_unavailable') return 'settingsApiTokens.encryption.unknown';
+    if (operation === 'consent') {
+        if (error === 'outcome_unknown') return 'connectedServices.errors.accountStateUncertain';
+        if (error === 'api_token_encryption_not_ready') return 'settingsApiTokens.errors.encryptionMaterialUnavailable';
+        if (error === 'unsupported' || error === 'unsupported_action') return 'settingsApiTokens.encryptedContentConsent.failed';
+    }
     if (error === 'unsupported' || error === 'unsupported_action') return 'settingsApiTokens.encryption.unsupported';
     if (error === 'api_token_encryption_not_ready') return 'settingsApiTokens.encryption.notReady';
     if (error === 'api_token_encryption_stale') return 'settingsApiTokens.encryption.stale';

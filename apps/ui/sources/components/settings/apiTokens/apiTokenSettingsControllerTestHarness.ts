@@ -21,7 +21,7 @@ import { createSecretSettingsTestHarness } from '@/components/settings/secrets/s
  */
 export type ApiTokenSettingsControllerHarnessOptions = Readonly<{
     failure?: 'network' | 'mismatch' | 'unsupported' | 'malformed' | 'conflict' | 'account-disabled';
-    updateFailure?: 'network' | 'unsupported' | 'lost-response';
+    updateFailure?: 'network' | 'unsupported' | 'lost-response' | 'encryption-unavailable';
     revokeFailure?: 'network' | 'not-revoked';
     /** Holds the create response after the Home has durably accepted it. */
     hold?: Promise<void>;
@@ -185,6 +185,9 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
         if (url.pathname === '/v1/auth/api-tokens/update') {
             if (options.updateFailure === 'network') throw new Error('update failed');
             if (options.updateFailure === 'unsupported') return new Response(null, { status: 501 });
+            if (options.updateFailure === 'encryption-unavailable') {
+                return Response.json({ error: 'api_token_encryption_unavailable' }, { status: 409 });
+            }
             const tokenId = typeof body.tokenId === 'string' ? body.tokenId : '';
             const rowIndex = rows.findIndex((row) => row.tokenId === tokenId);
             if (rowIndex < 0) {

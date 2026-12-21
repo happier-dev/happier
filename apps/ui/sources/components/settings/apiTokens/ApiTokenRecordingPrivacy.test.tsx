@@ -108,8 +108,8 @@ describe('API token target recording privacy', () => {
 });
 
 describe('API token consent write traffic', () => {
-    it.each([[undefined, 0, false], ['unsupported', 0, true], ['lost-response', 1, true]] as const)(
-        'reconciles an encrypted-content update with Home outcome %s', async (updateFailure, listCount, failed) => {
+    it.each([[undefined, 0, null], ['unsupported', 0, 'unsupported'], ['lost-response', 1, 'outcome_unknown']] as const)(
+        'reconciles an encrypted-content update with Home outcome %s', async (updateFailure, listCount, errorCode) => {
             const token = apiTokenReadWireFixture({ tokenId, label: 'Assistant', displayPrefix: 'hap_v1_11111111',
                 createdAt: '2026-09-06T00:00:00.000Z', lastUsedAt: null, expiresAt: null, hasEncryptionAccess: false,
                 hasUnattendedTeamAccess: false, grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: { resource: 'https://home.example.test/mcp', scope: 'mcp', encryptedContent: 'via_home' } },
@@ -121,11 +121,37 @@ describe('API token consent write traffic', () => {
             const { useEncryptedContentConsentWrite } = await import('./encryptedContent/useEncryptedContentConsentWrite');
             const consent = await renderHook(() => useEncryptedContentConsentWrite(harness.controller, tokenId, harness.scope));
             await React.act(async () => { await consent.getCurrent().write(false); });
-            expect(consent.getCurrent()).toMatchObject({ pending: false, failed });
+            expect(consent.getCurrent()).toMatchObject({ pending: false, failure: errorCode ? { ok: false, errorCode } : null });
             expect(harness.controller.getState().tokens[0]?.grant.oauth?.encryptedContent).toBe(updateFailure === 'unsupported' ? 'via_home' : undefined);
             expect(harness.requests.slice(before).filter(({ path }) => path === '/v1/auth/api-tokens/update')).toHaveLength(1);
             expect(harness.requests.slice(before).filter(({ path }) => path === '/v1/auth/api-tokens/list')).toHaveLength(listCount);
         });
+
+    it('shows the Home refusal when lending encrypted content is unavailable', async () => {
+        const token = apiTokenReadWireFixture({ tokenId, label: 'Assistant', displayPrefix: 'hap_v1_11111111',
+            createdAt: '2026-09-06T00:00:00.000Z', lastUsedAt: null, expiresAt: null, hasEncryptionAccess: false,
+            hasUnattendedTeamAccess: false, grant: { ...API_TOKEN_FULL_GRANT_V1, oauth: { resource: 'https://home.example.test/mcp', scope: 'mcp' } },
+            parentTokenId: null, activeChildCount: 0, embedConfig: null });
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'e2ee', rows: [token], updateFailure: 'encryption-unavailable' });
+        const { InjectedAuthProvider, getCurrentAuth } = await import('@/auth/context/AuthContext');
+        const { ApiTokenSettingsScope } = await import('./collection/ApiTokenSettingsScope');
+        const { ApiTokenDetailScreen } = await import('./ApiTokenDetailScreen');
+        const screen = await renderScreen(
+            <InjectedAuthProvider credentials={getCurrentAuth()?.credentials ?? null}>
+                <ApiTokenSettingsScope controller={harness.controller}><ApiTokenDetailScreen /></ApiTokenSettingsScope>
+            </InjectedAuthProvider>,
+        );
+        await React.act(async () => { await harness.controller.refresh(); });
+        const row = 'settings-api-token-detail-encrypted-content';
+        await vi.waitFor(() => { expect(screen.findByTestId(`${row}:switch`)).not.toBeNull(); });
+        const before = harness.requests.length;
+        await React.act(async () => { screen.findByTestId(`${row}:switch`)!.props.onValueChange(true); });
+        await vi.waitFor(() => { expect(screen.findByTestId(`${row}:failed`)).not.toBeNull(); });
+        expect(harness.requests.slice(before).filter(({ path }) => path === '/v1/auth/api-tokens/update')).toHaveLength(1);
+        expect(harness.requests.slice(before).filter(({ path }) => path === '/v1/auth/api-tokens/list')).toHaveLength(0);
+        expect(screen.findByTestId(`${row}:switch`)!.props.value).toBe(false);
+        expect(screen.getTextContent()).toContain('settingsApiTokens.encryption.unknown');
+    });
 });
 
 describe('what a key bound to a profile is called', () => {

@@ -24,7 +24,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 
-import { apiTokenDisplayName, buildApiTokenRowPresentation } from './apiTokenSettingsPresentation';
+import { apiTokenDisplayName, buildApiTokenRowPresentation, resolveApiTokenOperationErrorMessageKey } from './apiTokenSettingsPresentation';
 import type { ApiTokenSettingsToken } from './apiTokenSettingsController';
 import { API_TOKENS_COLLECTION_ROOT, API_TOKENS_CONNECT_PATH, apiTokenEmbedDetailPath } from './collection/apiTokensCollection';
 import { useApiTokenSettingsScopeController } from './collection/ApiTokenSettingsScope';
@@ -238,7 +238,7 @@ function ApiTokenEncryptedContentSwitch(props: Readonly<{ token: ApiTokenSetting
             home={home}
             value={recorded}
             pending={consent.pending}
-            failed={consent.failed}
+            failureMessage={consent.failure ? t(resolveApiTokenOperationErrorMessageKey(consent.failure.errorCode, 'consent')) : undefined}
             onValueChange={(next) => { void consent.write(next); }}
         />
     );

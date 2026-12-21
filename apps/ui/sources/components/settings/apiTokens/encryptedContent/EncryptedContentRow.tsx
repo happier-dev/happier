@@ -50,8 +50,8 @@ export type EncryptedContentRowProps = Readonly<{
     computerReach: ApiTokenGrantComputerReach;
     /** A change is being saved: the switch waits. */
     pending?: boolean;
-    /** The last change was not saved; the row keeps what was recorded. */
-    failed?: boolean;
+    /** The host's last save refusal or uncertain outcome, translated for the row. */
+    failureMessage?: string;
     disabled?: boolean;
     /**
      * Whether the row announces its changed statement (default true). A host that already announces the change itself
@@ -81,9 +81,9 @@ export const EncryptedContentRow = React.memo(function EncryptedContentRow(props
             title={title}
             subtitle={description}
             subtitleLines={0}
-            subtitleAccessory={props.failed ? (
+            subtitleAccessory={props.failureMessage ? (
                 <Text testID={`${testID}:failed`} accessibilityLiveRegion="assertive" style={styles.failed}>
-                    {t('settingsApiTokens.encryptedContentConsent.failed')}
+                    {props.failureMessage}
                 </Text>
             ) : null}
             // The statement changes with the switch; a screen reader hears it.
