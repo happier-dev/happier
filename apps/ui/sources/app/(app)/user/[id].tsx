@@ -1,5 +1,5 @@
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
-import React, { useEffect, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useAuth } from '@/auth/context/AuthContext';
@@ -32,6 +32,7 @@ import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { useOptionalScreenFocusSignal } from '@/utils/navigation/useOptionalScreenIsFocused';
 
 
 export default function UserProfileScreen() {
@@ -40,6 +41,7 @@ export default function UserProfileScreen() {
     const { serverId } = useActiveServerSnapshot();
     const { execute } = useMountedActionExecution(serverId);
     const router = useRouter();
+    const focus = useOptionalScreenFocusSignal();
     const navigateToSession = useNavigateToSession();
     const { theme } = useUnistyles();
     const sessions = useAllSessions();
@@ -50,51 +52,58 @@ export default function UserProfileScreen() {
     const sharingSupported = useFeatureEnabled('sharing.session');
     const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
     const [isLoading, setIsLoading] = useState(true);
+    const currentProfile = useRef<(() => boolean) | null>(null);
 
-    // Load user profile on mount
-    useEffect(() => {
-        // Nothing can be read without a person to read it for and credentials to read it with: say so.
-        if (!credentials || !id) {
-            setIsLoading(false);
-            return;
-        }
+    // Retire the outgoing profile at commit, including an alert button that may still be open.
+    useLayoutEffect(() => {
+        let current = true;
+        const isCurrent = () => current;
+        currentProfile.current = isCurrent;
+        setUserProfile(null);
+        setIsLoading(Boolean(credentials && id));
 
         const loadUserProfile = async () => {
-            setIsLoading(true);
+            if (!credentials || !id) return;
             try {
                 const profile = await getUserProfile(credentials, id);
-                setUserProfile(profile);
+                if (isCurrent()) setUserProfile(profile);
             } catch (error) {
+                if (!isCurrent() || !focus.get()) return;
                 console.error('Failed to load user profile:', error);
-                await Modal.alert(t('errors.failedToLoadProfile'), '', [
+                void Modal.alert(t('errors.failedToLoadProfile'), '', [
                     {
                         text: t('common.ok'),
-                        onPress: () => router.back()
+                        onPress: () => {
+                            if (isCurrent() && focus.get()) router.back();
+                        },
                     }
                 ]);
             } finally {
-                setIsLoading(false);
+                if (isCurrent()) setIsLoading(false);
             }
         };
 
-        loadUserProfile();
-    }, [credentials, id]);
+        void loadUserProfile();
+        return () => { current = false; };
+    }, [credentials, focus, id, router]);
 
     // Add friend / Accept request action
     const [addingFriend, addFriend] = useHappyAction(async () => {
-        if (!credentials || !userProfile) return;
+        const isCurrent = currentProfile.current;
+        if (!credentials || !userProfile || !isCurrent?.()) return;
 
         try {
-            const updatedProfile = readFriendMutationProfile(
-                await execute('friends.add', { uid: userProfile.id }),
-            );
+            const result = await execute('friends.add', { uid: userProfile.id });
+            if (!isCurrent()) return;
+            const updatedProfile = readFriendMutationProfile(result);
             if (updatedProfile) {
                 trackFriendsConnect();
                 setUserProfile(updatedProfile);
-            } else {
+            } else if (focus.get()) {
                 await Modal.alert(t('friends.userNotFound'));
             }
         } catch (e) {
+            if (!isCurrent() || !focus.get()) return;
             if (e instanceof HappyError && e.message === 'provider-required') {
                 await Modal.alert(t('friends.bothMustHaveGithub'));
                 return;
@@ -113,13 +122,16 @@ export default function UserProfileScreen() {
 
     // Remove friend / Cancel request / Reject request action  
     const [removingFriend, handleRemoveFriend] = useHappyAction(async () => {
-        if (!credentials || !userProfile) return;
+        const isCurrent = currentProfile.current;
+        if (!credentials || !userProfile || !isCurrent?.()) return;
 
-        const updatedProfile = readFriendMutationProfile(
-            await execute('friends.remove', { uid: userProfile.id }),
-        );
-        if (updatedProfile) {
-            setUserProfile(updatedProfile);
+        try {
+            const result = await execute('friends.remove', { uid: userProfile.id });
+            if (!isCurrent()) return;
+            const updatedProfile = readFriendMutationProfile(result);
+            if (updatedProfile) setUserProfile(updatedProfile);
+        } catch (error) {
+            if (isCurrent() && focus.get()) throw error;
         }
     });
 
