@@ -19,7 +19,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ScmBackendContext } from '../types.js';
-import { runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
+import { createRealGitScmBackendRuntimeServices, runWithGitScmCommandRunner, runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
 import { defaultPrStatusCache } from '../hostingProviders/prStatusCache.js';
 import { createGitHostingRepositoryPublishOperation } from './hostingRepositoryPublishOperations.js';
 import { createGithubRepositoryRestAdapter } from '../../../scm-github/src/repositoryProvisioning/githubRepositoryRestAdapter.js';
@@ -31,6 +31,7 @@ import { createPluginTestkit, type PluginTestkitOptions, type PluginTestkitRegis
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { PLUGIN_MANIFEST as AZURE_PLUGIN_MANIFEST } from '../../../scm-azure-devops/src/manifest.js';
 import { azureDevopsOperationsAdapter } from '../../../scm-azure-devops/src/operations/azureDevopsAdapter.js';
+import { createAzureDevopsCommandRuntime } from '../../../scm-azure-devops/testkit/azureDevopsRuntime.js';
 import { PLUGIN_MANIFEST as BITBUCKET_PLUGIN_MANIFEST } from '../../../scm-bitbucket/src/manifest.js';
 import { bitbucketApiAdapter } from '../../../scm-bitbucket/src/operations/bitbucketApiAdapter.js';
 import { createGithubForgeHttpFixture } from '../../../../../apps/cli/src/testkit/scm/githubForgeHttp';
@@ -316,6 +317,39 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
             rmSync(bareRemote, { recursive: true, force: true });
         }
     });
+    it('retains the exact reconciliation ref when the published branch reaches the remote before transport fails', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'happier-hosted-publish-uncertain-'));
+        const bareRemote = join(root, 'remote.git');
+        const cwd = join(root, 'checkout');
+        try {
+            git(root, ['init', '--bare', '--initial-branch=main', bareRemote]);
+            git(root, ['init', '--initial-branch=main', cwd]);
+            git(cwd, ['-c', 'user.name=Test User', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'initial']);
+            const cloneUrl = 'https://github.com/happier-dev/project.git';
+            git(cwd, ['config', `url.${pathToFileURL(bareRemote).href}.insteadOf`, cloneUrl]);
+            const forge = createGithubForgeHttpFixture({ nameWithOwner: 'happier-dev/project', cloneUrl });
+            const operation = createGitHostingRepositoryPublishOperation({ registry: forge.hosting, runtimeServices: {} });
+            const real = createRealGitScmBackendRuntimeServices();
+            const response = await runWithRealGitScmRuntime(() => runWithGitScmCommandRunner(async command => {
+                const result = await real.runCommand(command);
+                return command.args[0] === 'push' && result.success
+                    ? { ...result, success: false, exitCode: 128, stderr: 'fatal: unable to access remote: Failed to connect to server' }
+                    : result;
+            }, () => operation.publish({
+                context: { ...context, cwd, detection: { ...context.detection, rootPath: cwd } },
+                request: publishRequest({ cwd, pushCurrentBranch: true }),
+            })));
+
+            expect(git(bareRemote, ['rev-parse', 'refs/heads/main'])).toBe(git(cwd, ['rev-parse', 'HEAD']));
+            expect(response).toMatchObject({ success: false, errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_NETWORK_FAILED,
+                repository: { nameWithOwner: 'happier-dev/project' },
+                outcome: { kind: 'outcome_unknown', reconciliation: { kind: 'remote_ref', remote: 'origin', branch: 'main' } },
+            });
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
     it.each([
         { manifest: AZURE_PLUGIN_MANIFEST, adapter: azureDevopsOperationsAdapter,
             remoteUrl: 'https://dev.azure.com/happier-dev/platform/_git/happier',
@@ -340,7 +374,11 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
         });
         const runtimeServices: HostingProviderRuntimeServices = {
             resolveScmHostingProviderRegistry: async () => registry,
-            executeCommand: async () => ({ ok: true, stdout: JSON.stringify({ user: { name: 'fixture' } }), stderr: '', exitCode: 0 }),
+            ...(fixture.adapter === azureDevopsOperationsAdapter ? createAzureDevopsCommandRuntime(args => {
+                if (args[0] === 'account' && args[1] === 'show') return { user: { name: 'fixture' } };
+                expect(args.slice(0, 3)).toEqual(['devops', 'project', 'list']);
+                return { value: [{ id: '11111111-1111-4111-8111-111111111111', name: 'platform', state: 'wellFormed', visibility: 'private' }] };
+            }) : {}),
             resolveScmHostingBasicAuthMaterialization: async () => ({ kind: 'available', username: 'fixture', password: 'fixture' }),
         };
         const workspace = mkdtempSync(join(tmpdir(), 'happier-publish-known-remote-'));
