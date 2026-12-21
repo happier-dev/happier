@@ -142,6 +142,68 @@ export async function runProtectedPlainFirstAndRetained(input) {
   }
 }
 
+// The fixture supplies the exact managed model and a PAT limited to configuring the Session.
+export async function runProtectedPlainEffort(input) {
+  const { surface, sessionId, machineId, modelId, signedAction, outsiderAction, record } = input;
+  const { invoke, close } = createProtectedActionTransport(input);
+  const actionId = 'session.config_option.set';
+  const status = () => signedAction('session.status.get', { sessionId, live: true });
+  const binding = () => signedAction('providers.binding.status', { sessionId, machineId });
+  const history = () => signedAction('session.transcript.get', { sessionId, roles: ['assistant'] });
+
+  async function sendAndJoin() {
+    const marker = `QAEFFORT${randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase()}`;
+    const send = await signedAction('session.message.send', {
+      sessionId, localId: randomUUID(), message: `Reply only ${marker}. Use no tools.`, reply: 'wait', timeoutSeconds: 90,
+    });
+    const readback = await history();
+    const replyId = send.data.outcome?.messageRef?.messageId;
+    assert.ok(replyId && containsReply(readback.data.items, replyId, marker));
+    return { replyId, sendRequest: send.requestId, historyRequest: readback.requestId };
+  }
+
+  try {
+    assert.equal((await binding()).data.status, 'current');
+    const refused = await outsiderAction('session.status.get', { sessionId, live: true });
+    assert.equal(refused.ok, false);
+    assert.ok(!refused.data?.session?.id &&
+      ['session_not_found', 'access_denied', 'target_unavailable'].includes(refused.failure));
+    record('protected-effort-outsider', { surface, sessionId, cause: refused.failure, requestId: refused.requestId });
+
+    const seed = await sendAndJoin();
+    const before = await status();
+    const previous = before.data.observedControls?.model?.reasoningEffort;
+    const resolveOptions = (fieldPath, optionsSourceId, draftInput = {}) => signedAction('action.options.resolve', {
+      actionId, fieldPath, optionsSourceId, sessionId, draftInput,
+    });
+    const ids = await resolveOptions('configId', 'session.config_option.ids');
+    const configId = ids.data.options.find(({ value }) => ['effort', 'reasoning_effort'].includes(value))?.value;
+    assert.ok(configId, 'The managed Session must offer reasoning effort');
+    const options = await resolveOptions('valueId', 'session.config_option.values', { configId });
+    const valueId = options.data.options.find(({ value }) => ['low', 'high'].includes(value) && value !== previous)?.value;
+    assert.ok(valueId, 'The managed Session must offer a distinct effort');
+    const config = await invoke(actionId, { sessionId, configId, valueId });
+    assert.equal(config.data.sessionId, sessionId);
+    assert.equal(config.data.configId, configId);
+    assert.equal(config.data.valueId, valueId);
+
+    const next = await sendAndJoin();
+    assert.notEqual(next.replyId, seed.replyId);
+    const after = await status();
+    assert.equal(after.data.session.active, true);
+    assert.equal(after.data.session.machineId, machineId);
+    assert.equal(after.data.observedControls?.model?.id, modelId);
+    assert.equal(after.data.observedControls?.model?.reasoningEffort, valueId);
+    const currentBinding = await binding();
+    assert.equal(currentBinding.data.status, 'current');
+    record('protected-effort', { surface, sessionId, modelId, previous, valueId, seed, next,
+      configureRequest: config.requestId, beforeRequest: before.requestId, statusRequest: after.requestId,
+      bindingRequest: currentBinding.requestId });
+  } finally {
+    await close();
+  }
+}
+
 // From the repository root, pass the limited disposable PAT on stdin. The two
 // Session IDs must already be freshly opened on the signed requester's Machine.
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -149,15 +211,20 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     home: { type: 'string' }, 'cli-entry': { type: 'string' }, 'cli-home': { type: 'string' },
     'outsider-cli-home': { type: 'string' }, machine: { type: 'string' },
     'sdk-session': { type: 'string' }, 'pat-session': { type: 'string' }, 'token-id': { type: 'string' },
-    'check-config': { type: 'boolean' }, journey: { type: 'string', default: 'lifecycle' },
+    'check-config': { type: 'boolean' }, journey: { type: 'string', default: 'lifecycle' }, model: { type: 'string' },
   } });
   if (values['check-config']) console.log('providers-protected-plain-lifecycle');
   else await runFromCli(values);
 }
 
 async function runFromCli(values) {
-  assert.ok(['lifecycle', 'first-retained'].includes(values.journey));
-  const runJourney = values.journey === 'first-retained' ? runProtectedPlainFirstAndRetained : runProtectedPlainLifecycle;
+  const runJourney = new Map([
+    ['lifecycle', runProtectedPlainLifecycle],
+    ['first-retained', runProtectedPlainFirstAndRetained],
+    ['effort', runProtectedPlainEffort],
+  ]).get(values.journey);
+  assert.ok(runJourney, 'Choose a supported protected journey');
+  if (values.journey === 'effort') assert.ok(values.model, 'Provide the exact managed model');
   const endpoint = new URL(values.home);
   assert.equal(endpoint.protocol, 'https:');
   assert.ok(isAbsolute(values['cli-entry']));
@@ -207,7 +274,7 @@ async function runFromCli(values) {
   let primaryFailure;
   try {
     for (const [surface, sessionId] of [['SDK', values['sdk-session']], ['HTTP/PAT', values['pat-session']]]) {
-      await runJourney({ endpoint: endpoint.origin, token, surface, sessionId, machineId,
+      await runJourney({ endpoint: endpoint.origin, token, surface, sessionId, machineId, modelId: values.model,
         signedAction: (id, input) => signed(values['cli-home'], id, input),
         outsiderAction: (id, input) => signed(values['outsider-cli-home'], id, input, true),
         retainChildForCleanup: child => owned.add(child), connectSdk: connect,
