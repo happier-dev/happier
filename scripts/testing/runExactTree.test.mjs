@@ -657,6 +657,14 @@ async function workerFixture(t, { component = 'component', setupSource, workspac
   return { start, workerOptions, green, ref, repo, remote, git, request, toolingTree, env, baseTree, patch, greenPatch };
 }
 
+function warmExactToolingTip(git, remote) {
+  // Warm workers already advertise the tooling tip. The fixture shares this
+  // Git object store, so packing the entire repository is unnecessary.
+  const toolingRoot = fileURLToPath(new URL('../../', import.meta.url));
+  const toolingTip = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: toolingRoot, encoding: 'utf8' }).trim();
+  git('--git-dir', remote, 'update-ref', 'refs/heads/rolling-exact-tooling', toolingTip);
+}
+
 const workerTest = process.platform === 'linux' ? test : test.skip;
 
 workerTest('exact CLI Docker contract phases give the nested CLI its workspace custody', async t => {
@@ -881,7 +889,7 @@ workerTest('two granted GREEN phases share a worker without sharing scratch or n
   const { readExecutionProvenanceSince } = await import('../../apps/stack/scripts/utils/dev_targets/execution_provenance.mjs');
   const { projectExactAdmission, requestAdmissionSample } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
   const flags = ['--enable-source-maps', '--max-old-space-size=256'];
-  const { repo, remote, request, toolingTree, env } = await workerFixture(t, { scoped: true, setupSource(source) {
+  const { repo, remote, git, request, toolingTree, env } = await workerFixture(t, { scoped: true, setupSource(source) {
     writeFileSync(join(source, 'component/hold.cjs'), `
       const assert = require('node:assert/strict');
       const { execFileSync } = require('node:child_process');
@@ -899,9 +907,10 @@ workerTest('two granted GREEN phases share a worker without sharing scratch or n
         scope: readFileSync('/proc/self/cgroup', 'utf8').trim().split('/').at(-1) }));
     `);
   } });
+  warmExactToolingTip(git, remote);
   const admissionRoot = mkdtempSync('/tmp/ha-phase-');
   t.after(() => rmSync(admissionRoot, { recursive: true, force: true }));
-  const native = await installNativeAdmissionFixture({ root: repo, admissionRoot, totalCpuCores: 8 });
+  const native = await installNativeAdmissionFixture({ root: repo, admissionRoot, totalCpuCores: 8, hostLoad: 0 });
   await native.setMemoryObservation({ totalMemoryKiB: 64 * 1024 * 1024, availableMemoryKiB: 64 * 1024 * 1024 });
   const executorRepoDir = dirname(native.memoryOverridePath);
   const driver = new URL('../../apps/stack/scripts/utils/dev_targets/exact_admission_scope.mjs', import.meta.url);
@@ -1683,11 +1692,7 @@ workerTest('the public exact runner completes a portable UI pair through scoped 
       `);
     },
   });
-  // Warm workers already advertise the tooling tip. The fixture shares this
-  // Git object store, so packing the entire repository is unnecessary.
-  const toolingRoot = fileURLToPath(new URL('../../', import.meta.url));
-  const toolingTip = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: toolingRoot, encoding: 'utf8' }).trim();
-  git('--git-dir', remote, 'update-ref', 'refs/heads/rolling-exact-tooling', toolingTip);
+  warmExactToolingTip(git, remote);
   const admissionRoot = mkdtempSync('/tmp/ha-pair-');
   t.after(() => rmSync(admissionRoot, { recursive: true, force: true }));
   const native = await installNativeAdmissionFixture({ root: repo, admissionRoot, totalCpuCores: 8, hostLoad: 0 });
