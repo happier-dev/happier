@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 let input = '';
 process.stdin.setEncoding('utf8');
 for await (const chunk of process.stdin) input += chunk;
-const { operation, profile, machineId, accountId, home, service, providerAccountId, token, connection } =
+const { operation, profile, machineId, accountId, home, service, providerAccountId, configuration, token, connection } =
     JSON.parse(input);
 const [{ readStoredCredentials }, { createConnectedAccountDaemonClient }] = await Promise.all([
     import('../../../../../apps/cli/src/persistence.ts'),
@@ -31,7 +31,7 @@ try {
             const before = await client.control({ operation: 'readConfiguration', target });
             assert.equal(before.status, 'configuration');
             const configured = await client.control({ operation: 'replaceConfiguration', target, expectedRevision: before.configuration.revision,
-                values: { organizationSlug: providerAccountId }, secretValues: {} });
+                values: configuration ?? { organizationSlug: providerAccountId }, secretValues: {} });
             assert.equal(configured.status, 'configurationCommitted');
             pending = await client.authenticate({ operation: 'continueConnect', attemptId,
                 expectedConfigurationRevision: configured.configuration.revision });
@@ -64,7 +64,7 @@ try {
         }
     };
     await clean().catch(error => {
-        console.error('Disposable Supabase Account connection cleanup failed');
+        console.error('Disposable provider Account connection cleanup failed');
         if (!failed) throw error;
     });
 }
