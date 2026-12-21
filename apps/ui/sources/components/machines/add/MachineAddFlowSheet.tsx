@@ -114,15 +114,15 @@ export function MachineAddFlowSheet(
   const pluginTheme = usePluginUiTheme(theme);
   const gutter = useFlowSheetGutterPx();
   const creating = useMachineAddFlowDraftSelector((draft) => draft.creating);
+  const offerCreate = props.canCreate && props.onCreate !== undefined;
+  const chosen: Way | null = creating && offerCreate ? 'create' : flow.path;
   const [chosenStep, setStep] = React.useState<Step>(() =>
-    flow.run || flow.arrived || flow.watch.status === 'watching'
+    flow.run || flow.arrived || (chosen !== 'create' && flow.watch.status === 'watching')
       ? 'connect'
       : 'which',
   );
   // A running setup or a machine that joined is always the second step's.
   const step: Step = flow.arrived || flow.run ? 'connect' : chosenStep;
-  const offerCreate = props.canCreate && props.onCreate !== undefined;
-  const chosen: Way | null = creating && offerCreate ? 'create' : flow.path;
   const host = flow.ssh.draft.host.trim();
   const thisComputer =
     flow.paths.find((path) => path.id === 'thisComputer') ?? null;

@@ -107,8 +107,16 @@ const primaryTitle = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
     .find((node) => typeof node.props.title === 'string')?.props.title;
 
 describe('Connect a machine, as a flow sheet', () => {
-  it('continues Create one into the shared provider flow in place, and Back returns to the ways', async () => {
+  it('returns from Create one to the ways even while an earlier join is being watched', async () => {
     const { screen, chrome } = await renderSheet({ create: true });
+    await screen.pressByTestIdAsync('machine-add-sheet.choice:anotherComputer');
+    await screen.pressByTestIdAsync('machine-add-sheet.primary');
+    await waitForHomeGovernance(() => {
+      expect(screen.findAllByTestId('machine-add-sheet.watch').length).toBeGreaterThan(0);
+    });
+    await act(async () => chrome().back?.onPress());
+    await waitForHomeGovernance(() => expect(chrome()).toMatchObject({ screenKey: 'which' }));
+
     await screen.pressByTestIdAsync('machine-add-sheet.choice:create');
     await screen.pressByTestIdAsync('machine-add-sheet.primary');
     await waitForHomeGovernance(() => expect(chrome()).toMatchObject({
