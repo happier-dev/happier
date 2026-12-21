@@ -5,6 +5,7 @@ import { useLayoutPresentationSignal } from '@/components/ui/presentation/Plugin
 import {
     presentExternalSessionOperationActionError,
     tryAlertExternalSessionOperationActionFailure,
+    type NativeImportMissingCliPresentation,
 } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
 import type { UseExternalSessionRuntimeResult } from '@/components/sessions/model/useExternalSessionRuntime';
 import { Modal } from '@/modal';
@@ -32,6 +33,7 @@ type NativeImportSelection = Readonly<{
     targetAgent: PluginContributionIdentityV1;
     targetAgentLabel?: string;
     sourceMachineLabel?: string;
+    onAgentCliMissing?: (presentation: NativeImportMissingCliPresentation) => void;
     openSession(sessionId: string): void;
 }>;
 
@@ -39,7 +41,8 @@ export type UseExternalSessionMaterializeResult = Readonly<{
     materializeInFlight: boolean;
     /**
      * Resolves to the operation the daemon started or converged on, so a caller can follow that exact
-     * operation to settlement; `null` when nothing was started (every refusal is already shown).
+     * operation to settlement. When it returns `null`, a supplied missing-Agent presenter receives that refusal
+     * and other failures are already shown.
      */
     requestMaterialize: (nativeImport?: NativeImportSelection) => Promise<ExternalSessionOperationProgressV1 | null>;
 }>;

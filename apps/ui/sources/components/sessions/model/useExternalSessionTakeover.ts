@@ -1,11 +1,10 @@
 import * as React from 'react';
-import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
-import type { ExternalSessionNativeImportTarget } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { captureExternalSessionTakeoverStartInputV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import {
     showExternalSessionTakeoverDialog,
+    type ExternalSessionTakeoverNativeImport,
     type ExternalSessionTakeoverSourceIdentity,
 } from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
 import { Modal } from '@/modal';
@@ -43,8 +42,8 @@ type UseExternalSessionTakeoverParams = Readonly<{
 }>;
 
 type TakeoverPreflightOptions = Readonly<{
-    importOnly?: (targetAgent?: PluginContributionIdentityV1) => unknown;
-    nativeImportTargets?: readonly ExternalSessionNativeImportTarget[];
+    importOnly?: () => unknown;
+    nativeImport?: ExternalSessionTakeoverNativeImport;
 }>;
 
 type UseExternalSessionTakeoverResult = Readonly<{
@@ -354,7 +353,8 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
         let preflightPromise: Promise<boolean> | null = null;
         preflightPromise = (async (): Promise<boolean> => {
             setTakeoverPreflightInFlight(true);
-            const offersNativeImport = Boolean(options?.importOnly && options.nativeImportTargets?.length);
+            const nativeImport = options?.nativeImport;
+            const offersNativeImport = Boolean(nativeImport?.targets.length);
 
             while (true) {
                 let latestStatus: Awaited<ReturnType<typeof readLatestStatus>> = null;
@@ -412,7 +412,12 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                     canTakeOverPersist,
                     ...(directUnavailableReason ? { directUnavailableReason } : {}),
                     ...(options?.importOnly ? { canImportOnly: true } : {}),
-                    ...(options?.nativeImportTargets?.length ? { nativeImportTargets: options.nativeImportTargets } : {}),
+                    ...(nativeImport && offersNativeImport ? {
+                        nativeImport: {
+                            targets: nativeImport.targets,
+                            execute: target => isRequestCurrent() ? nativeImport.execute(target) : Promise.resolve(null),
+                        },
+                    } : {}),
                     ...(takeoverDialogTarget ? { target: takeoverDialogTarget } : {}),
                     sourceIdentity,
                 });
@@ -424,7 +429,7 @@ export function useExternalSessionTakeover(params: UseExternalSessionTakeoverPar
                     return false;
                 }
                 if (resolution.action === 'import') {
-                    await options?.importOnly?.(resolution.targetAgent);
+                    await options?.importOnly?.();
                     return false;
                 }
 

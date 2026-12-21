@@ -1,4 +1,4 @@
-import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExternalSessionOperationActionErrorCodeV1 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 
 import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -49,18 +49,30 @@ export function presentExternalSessionOperationActionError(
     return ERROR_TRANSLATION_KEYS[code];
 }
 
+export type NativeImportMissingCliPresentation = Readonly<{
+    failure: ActionExecuteFailure;
+    message: string;
+}>;
+
 export function tryAlertExternalSessionOperationActionFailure(
     error: unknown,
-    nativeImport?: Readonly<{ targetAgentLabel?: string; sourceMachineLabel?: string }>,
+    nativeImport?: Readonly<{
+        targetAgentLabel?: string;
+        sourceMachineLabel?: string;
+        onAgentCliMissing?: (presentation: NativeImportMissingCliPresentation) => void;
+    }>,
 ): boolean {
     const failure = parseActionExecuteFailure(error instanceof HappyError ? error.cause : error);
     if (!failure) return false;
-    const fallbackMessage = failure.errorCode === 'agent_cli_missing' && nativeImport
-        ? t('externalSessions.nativeImportCliMissing', {
+    if (failure.errorCode === 'agent_cli_missing' && nativeImport) {
+        const message = t('externalSessions.nativeImportCliMissing', {
             agent: nativeImport.targetAgentLabel ?? t('newSession.wizardSection.agent'),
             machine: nativeImport.sourceMachineLabel ?? t('chatFooter.takeoverThisMachine'),
-        })
-        : undefined;
-    alertActionExecutionFailure(failure, fallbackMessage ? { fallbackMessage, closedCodesOnly: true } : undefined);
+        });
+        if (nativeImport.onAgentCliMissing) nativeImport.onAgentCliMissing({ failure, message });
+        else alertActionExecutionFailure(failure, { fallbackMessage: message, closedCodesOnly: true });
+        return true;
+    }
+    alertActionExecutionFailure(failure);
     return true;
 }

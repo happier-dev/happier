@@ -264,11 +264,12 @@ describe('useExternalSessionTakeover', () => {
     });
     const targetAgent = { pluginId: 'happier.agent.codex', localId: 'codex' };
     const importOnly = vi.fn();
-    chooseTakeoverOnce({ action: 'import', targetAgent });
+    const nativeImport = { targets: [{ agent: targetAgent, title: 'Codex' }], execute: vi.fn(async () => null) };
+    chooseTakeoverOnce({ action: 'import' });
 
     await act(async () => {
       await harness.getCurrent().requestTakeoverPreflight({
-        importOnly, nativeImportTargets: [{ agent: targetAgent, title: 'Codex' }],
+        importOnly, nativeImport,
       });
     });
 
@@ -278,7 +279,8 @@ describe('useExternalSessionTakeover', () => {
         directUnavailableReason: expect.any(String),
       }),
     }));
-    expect(importOnly).toHaveBeenCalledWith(targetAgent);
+    expect(importOnly).toHaveBeenCalledWith();
+    expect(nativeImport.execute).not.toHaveBeenCalled();
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(requests).toHaveLength(0);
     await harness.unmount();

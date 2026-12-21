@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
+import type { ExternalSessionNativeImportTarget } from '@/agents/backendCatalog/currentAgentCapabilities';
+import type { NativeImportMissingCliPresentation } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
 import type { ExternalSessionTakeoverSourceIdentity } from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 
@@ -87,30 +88,35 @@ export function useSessionViewExternalControlFooter(
     hasWriteAccess,
     externalSessionRuntime,
   });
-  const requestImport = useEventCallback((targetAgent?: PluginContributionIdentityV1) =>
-    externalSessionMaterialize.requestMaterialize(targetAgent ? {
-      targetAgent,
-      targetAgentLabel: nativeImportTargets.find(({ agent }) =>
-        buildQualifiedPluginContributionKey(agent) === buildQualifiedPluginContributionKey(targetAgent))?.title,
+  const requestNativeImport = useEventCallback(async (target: ExternalSessionNativeImportTarget) => {
+    const receipt: { refusal?: NativeImportMissingCliPresentation } = {};
+    await externalSessionMaterialize.requestMaterialize({
+      targetAgent: target.agent,
+      targetAgentLabel: target.title,
       sourceMachineLabel: params.takeoverSourceIdentity?.machineLabel ?? undefined,
+      onAgentCliMissing: refusal => { receipt.refusal = refusal; },
       openSession: convertedSessionId => params.router.push(buildScopedSessionRouteHref({
         sessionId: convertedSessionId, serverId: externalSessionRuntime.sessionServerId ?? sessionRouteServerId ?? null,
       }) as never),
-    } : undefined),
+    });
+    return receipt.refusal ?? null;
+  });
+  const requestExternalSessionMaterialize = useEventCallback(() =>
+    externalSessionMaterialize.requestMaterialize(),
   );
   // The sheet lists Import only when the session offers the existing Import into Happier.
   const requestExternalSessionTakeoverPreflight = useEventCallback(() =>
     externalSessionTakeover.requestTakeoverPreflight(importOnlyOffered
-      ? { importOnly: requestImport, ...(nativeImportTargets.length ? { nativeImportTargets } : {}) } : undefined),
-  );
-  const requestExternalSessionMaterialize = useEventCallback(() =>
-    externalSessionMaterialize.requestMaterialize(),
+      ? {
+        importOnly: requestExternalSessionMaterialize,
+        ...(nativeImportTargets.length ? { nativeImport: { targets: nativeImportTargets, execute: requestNativeImport } } : {}),
+      } : undefined),
   );
   const requestExternalSessionImport = useEventCallback(async () => {
-    if (nativeImportTargets.length === 0) return await requestImport();
+    if (nativeImportTargets.length === 0) return await requestExternalSessionMaterialize();
     await externalSessionTakeover.requestTakeoverPreflight({
-      importOnly: requestImport,
-      nativeImportTargets,
+      importOnly: requestExternalSessionMaterialize,
+      nativeImport: { targets: nativeImportTargets, execute: requestNativeImport },
     });
     return null;
   });

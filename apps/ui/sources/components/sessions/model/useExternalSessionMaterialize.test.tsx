@@ -246,9 +246,10 @@ describe('footer materialization through the Action front door', () => {
         }
     });
 
-    it('keeps the typed native Import refusal and names the missing destination on the source Machine', async () => {
+    it.each(['alert', 'chooser'] as const)('presents the missing native Agent and the source Machine through the %s', async (surface) => {
         const targetAgent = { pluginId: 'happier.agent.ohmypi', localId: 'ohmypi' };
         const openSession = vi.fn();
+        const onAgentCliMissing = vi.fn();
         const missingCli = {
             errorCode: 'agent_cli_missing',
             error: 'Agent CLI is unavailable. Install the CLI or fix its configured path, then restart the daemon.',
@@ -265,9 +266,17 @@ describe('footer materialization through the Action front door', () => {
         try {
             await act(async () => { await hook.getCurrent().requestMaterialize({
                 targetAgent, targetAgentLabel: 'Oh My Pi', sourceMachineLabel: 'Workshop', openSession,
+                ...(surface === 'chooser' ? { onAgentCliMissing } : {}),
             }); });
-            const calls = modal.alert.mock.calls;
-            expect(calls.at(-1)?.[1]).toMatch(/Oh My Pi.*Workshop/u);
+            if (surface === 'chooser') {
+                expect(onAgentCliMissing).toHaveBeenCalledWith({
+                    failure: expect.objectContaining({ ok: false, ...missingCli }),
+                    message: expect.stringMatching(/Oh My Pi.*Workshop/u),
+                });
+                expect(modal.alert).not.toHaveBeenCalled();
+            } else {
+                expect(modal.alert.mock.calls.at(-1)?.[1]).toMatch(/Oh My Pi.*Workshop/u);
+            }
             expect(openSession).not.toHaveBeenCalled();
         } finally {
             await hook.unmount();

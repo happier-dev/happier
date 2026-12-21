@@ -77,9 +77,10 @@ describe('External session takeover sheet', () => {
 
     it('offers the destination under take over and keeps Import only a separate answer', async () => {
         const agent = { pluginId: 'happier.agent.codex', localId: 'codex' };
+        const execute = vi.fn(async () => null);
         const { screen, onResolve } = await renderSheet({
             canTakeOverDirect: false, canTakeOverPersist: false, canImportOnly: true,
-            nativeImportTargets: [{ agent, title: 'Codex' }],
+            nativeImport: { targets: [{ agent, title: 'Codex' }], execute },
         });
         expect(screen.findByTestId('direct-session-takeover-dialog-choice:persisted')).not.toBeNull();
         await screen.pressByTestIdAsync('direct-session-takeover-dialog-choice:import');
@@ -93,7 +94,8 @@ describe('External session takeover sheet', () => {
         await screen.pressByTestIdAsync('external-session-import-target:happier.agent.codex/codex');
         expect(screen.getTextContent()).not.toContain('chatFooter.takeoverFactNoAgentStarts');
         await screen.pressByTestIdAsync('direct-session-takeover-dialog-primary');
-        expect(onResolve).toHaveBeenLastCalledWith({ action: 'import', targetAgent: agent });
+        expect(execute).toHaveBeenCalledWith({ agent, title: 'Codex' });
+        expect(onResolve).toHaveBeenLastCalledWith({ action: null });
     });
 
     it('keeps Continue linked visible with the unavailable reason while Take over is selected', async () => {
@@ -101,7 +103,10 @@ describe('External session takeover sheet', () => {
         const { screen } = await renderSheet({
             canTakeOverDirect: false, directUnavailableReason: reason,
             canTakeOverPersist: false, canImportOnly: true,
-            nativeImportTargets: [{ agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, title: 'Codex' }],
+            nativeImport: {
+                targets: [{ agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, title: 'Codex' }],
+                execute: async () => null,
+            },
         });
         const linked = screen.findByTestId('direct-session-takeover-dialog-choice:direct');
         expect(linked).not.toBeNull();
@@ -109,6 +114,32 @@ describe('External session takeover sheet', () => {
         expect(screen.findByTestId('direct-session-takeover-dialog-choice:import')).not.toBeNull();
         expect(screen.findByTestId('external-session-import-target-trigger')).not.toBeNull();
         expect(screen.getTextContent()).toContain(reason);
+    });
+
+    it('keeps the selected native Agent and shows its typed refusal until the person changes destination', async () => {
+        const codex = { pluginId: 'happier.agent.codex', localId: 'codex' };
+        const pi = { pluginId: 'happier.agent.ohmypi', localId: 'ohmypi' };
+        const message = 'Codex is not installed on Workshop. Choose another Agent.';
+        const nativeImport = {
+            targets: [{ agent: codex, title: 'Codex' }, { agent: pi, title: 'Oh My Pi' }],
+            execute: async (target: { agent: typeof codex }) => target.agent === codex
+                ? { failure: { ok: false as const, errorCode: 'agent_cli_missing', error: 'native tool missing' }, message }
+                : null,
+        };
+        const { screen, onResolve } = await renderSheet({
+            nativeImport, canTakeOverDirect: false, canTakeOverPersist: false, canImportOnly: true,
+            sourceIdentity: { sessionTitle: 'Playback transcript', agentLabel: 'Claude', machineLabel: 'Workshop' },
+        });
+        await screen.pressByTestIdAsync('direct-session-takeover-dialog-primary');
+        expect(onResolve).not.toHaveBeenCalled();
+        expect(screen.findByTestId('direct-session-takeover-dialog-refusal')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(message);
+        expect(screen.getTextContent()).toContain('chatFooter.takeoverNativeImportPrimary {"agent":"Codex"}');
+        await screen.pressByTestIdAsync('external-session-import-target-trigger');
+        await screen.pressByTestIdAsync('external-session-import-target:happier.agent.ohmypi/ohmypi');
+        expect(screen.findByTestId('direct-session-takeover-dialog-refusal')).toBeNull();
+        await screen.pressByTestIdAsync('direct-session-takeover-dialog-primary');
+        expect(onResolve).toHaveBeenLastCalledWith({ action: null });
     });
 
     it('names the source Session and Agent in the question subtitle', async () => {
@@ -123,9 +154,10 @@ describe('External session takeover sheet', () => {
 
     it('updates the consequence and result when Take over switches between a native Agent and Happier', async () => {
         const agent = { pluginId: 'happier.agent.codex', localId: 'codex' };
+        const execute = vi.fn(async () => null);
         const { screen, onResolve } = await renderSheet({
             canImportOnly: true,
-            nativeImportTargets: [{ agent, title: 'Codex' }],
+            nativeImport: { targets: [{ agent, title: 'Codex' }], execute },
         });
         await screen.pressByTestIdAsync('direct-session-takeover-dialog-choice:persisted');
         expect(screen.getTextContent()).toContain('chatFooter.takeoverFactFullCopy');
@@ -138,7 +170,8 @@ describe('External session takeover sheet', () => {
         expect(screen.getTextContent()).not.toContain('chatFooter.takeoverFactFullCopy');
         expect(screen.getTextContent()).not.toContain('chatFooter.takeoverFactShareAndReadOffline');
         await screen.pressByTestIdAsync('direct-session-takeover-dialog-primary');
-        expect(onResolve).toHaveBeenLastCalledWith({ action: 'import', targetAgent: agent });
+        expect(execute).toHaveBeenCalledWith({ agent, title: 'Codex' });
+        expect(onResolve).toHaveBeenLastCalledWith({ action: null });
     });
 
     it('preserves a selected absolute POSIX target directory byte-for-byte', async () => {
