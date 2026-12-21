@@ -137,6 +137,7 @@ import { createWorkflowCoordinator, type WorkflowStepExecutor } from '@/daemon/w
 import { createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
 import { createAutomationAccountEncryptionMaterialSnapshotV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { prepareWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import { createEncryptedWorkflowRunKeyCensusFixture } from '@/daemon/workflows/workflowRunStorage.testkit';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); });
@@ -189,10 +190,14 @@ describe('createCliActionDeps workflow boundary', () => {
     const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint);
     const witness = mode === 'plain' ? { mode, version: 1, contentKeyFingerprint: null }
       : { mode, version: 1, contentKeyFingerprint };
-    const preparedKey = await prepareWorkflowRunDataKeyV1({ accountId: 'requester',
+    const randomBytes = (length: number) => new Uint8Array(length).fill(23);
+    const census = witness.mode === 'e2ee' ? await createEncryptedWorkflowRunKeyCensusFixture({
+      accountId: 'requester', runId, witness, recoverySecret: new Uint8Array(32).fill(20), randomBytes,
+    }) : undefined;
+    const preparedKey = await prepareWorkflowRunDataKeyV1({ accountId: 'requester', census,
       encryption: mode === 'plain' ? { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: null } }
         : { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint }, material },
-      randomBytes: length => new Uint8Array(length).fill(23) });
+      randomBytes });
     const finalResult = { kind: 'happier.workflow-final-result.v1' as const,
       result: { kind: 'text' as const, value: 'Check passed' }, producerInvocation: { recordId } };
     const resultEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({

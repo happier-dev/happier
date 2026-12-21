@@ -1,3 +1,4 @@
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
@@ -35,7 +36,7 @@ import {
 import { createWorkflowRunRecoveryReader, createWorkflowInvocationRecoveryFactWriter } from './recovery';
 import { createWorkflowInvocationRecoveryObserver } from './daemonRuntime';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from './workflowRunStorage.testkit';
+import { createEncryptedWorkflowRunKeyCensusFixture, createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit, type WorkflowRunStorageTestkitOperation } from './workflowRunStorage.testkit';
 import type { AvailableAutomationAccountEncryptionV1 } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { WaitForSessionInputReplyResult } from '@/session/services/sendSessionMessage';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -672,13 +673,18 @@ describe.each(['plain', 'e2ee'] as const)('frozen result recovery (%s)', (mode) 
     observationAvailable?: boolean;
     initialReason?: WorkflowProgressEnvelopeV1['reason'];
   }> = {}) {
+    const secret = new Uint8Array(32).fill(7);
     const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
-      accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
+      accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) },
     }) : undefined;
     const encryption: AvailableAutomationAccountEncryptionV1 = mode === 'plain'
       ? { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: null } }
       : { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material!.contentPublicKeyFingerprint) }, material: material! };
-    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption, randomBytes: (length: number) => new Uint8Array(length).fill(3) });
+    const randomBytes = (length: number) => new Uint8Array(length).fill(3);
+    const census = encryption.witness.mode === 'e2ee' ? await createEncryptedWorkflowRunKeyCensusFixture({
+      accountId, runId, witness: encryption.witness, recoverySecret: secret, randomBytes,
+    }) : undefined;
+    const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption, census, randomBytes });
     const sealMode = prepared.runCrypto.mode === 'plain' ? prepared.runCrypto
       : { ...prepared.runCrypto, randomBytes: (length: number) => new Uint8Array(length).fill(3) };
     const ownerEnvelope = prepared.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
