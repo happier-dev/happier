@@ -17,7 +17,7 @@ import { createPluginSurfaceAccountNetworkServices } from '@/components/plugins/
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/projection';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 
 type Parsers = Awaited<ReturnType<typeof resolvePluginUiAccountProviderParsers>>;
 type ReadJson = (path: string) => Promise<Readonly<{ input: unknown; compatibilityDiagnostic: boolean }>>;
@@ -51,8 +51,9 @@ export function createUiAccountProviderUsage(account: LazyActionAccountContext) 
         }
         const registration = parsers?.registration;
         const lifetime = mergeAbortSignals([request.signal, registration?.lifecycle.signal]);
+        const signal = lifetime.signal ?? new AbortController().signal;
         const network = createPluginSurfaceAccountNetworkServices({ pluginId: contribution?.identity.pluginId ?? null,
-            accountLifetime: account.accountLifetime, signal: lifetime.signal,
+            accountLifetime: account.accountLifetime, signal,
             isCurrent: registration?.lifecycle.isCurrent ?? account.accountLifetime.isCurrent });
         try {
             const headers = new Headers(request.publicHeaders);
@@ -60,9 +61,9 @@ export function createUiAccountProviderUsage(account: LazyActionAccountContext) 
             try {
                 credentials = await Promise.all(request.credentials.map(async ({ savedSecretId, destination }) =>
                     renderProviderCredentialDestinationV1(await network.secrets.readSavedSecret(savedSecretId), destination)));
-            } catch {
-                lifetime.signal.throwIfAborted();
-                return fail('provider_secret_missing');
+            } catch (error) {
+                throwIfAborted(signal);
+                throw createProviderErrorV1('provider_secret_unavailable', { connectionId: request.connectionId }, error);
             }
             for (const credential of credentials) {
                 if (credential.kind === 'httpHeader') headers.set(credential.name, credential.value);
@@ -75,9 +76,9 @@ export function createUiAccountProviderUsage(account: LazyActionAccountContext) 
                 let response;
                 try {
                     response = await network.http.request({ url: url.toString(), method: 'GET', redirect: 'error',
-                        headers: Object.fromEntries(headers.entries()) }, { signal: lifetime.signal });
+                        headers: Object.fromEntries(headers.entries()) }, { signal });
                 } catch {
-                    lifetime.signal.throwIfAborted();
+                    throwIfAborted(signal);
                     return fail('provider_endpoint_unavailable');
                 }
                 account.assertCurrent();

@@ -10,6 +10,7 @@ import { resolveAccountSettingsPluginSecretBinding } from '@happier-dev/protocol
 import { PluginDirectSecretDeclarationV1Schema } from '@happier-dev/protocol/plugins/contributions/settings';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
@@ -55,7 +56,16 @@ export function createPluginSurfaceAccountNetworkServices(input: AccountNetworkI
     };
     const read = (ref: string, options?: { resourceRevision?: number; signal?: AbortSignal }) => withAccount(options?.signal, async context => {
         const result = await readSavedSecretReferenceInContext(context, ref, options?.signal);
-        if (!result.ok) return unavailable();
+        if (!result.ok) {
+            const failure = result.failure;
+            if (!failure) return unavailable();
+            throw new PluginError({ code: 'plugin_secret_custody_unavailable',
+                failureCause: failure.failureCause ?? {
+                    phase: 'dispatch', errorClass: 'Error',
+                    errorCode: homeDomainFailureCode(failure), httpStatus: failure.httpStatus ?? null,
+                    ...(failure.requestId ? { requestId: failure.requestId } : {}),
+                } });
+        }
         if (options?.resourceRevision !== undefined && result.revision !== options.resourceRevision) {
             throw new PluginError({ code: 'plugin_secret_revision_conflict' });
         }
