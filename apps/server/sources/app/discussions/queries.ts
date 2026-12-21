@@ -82,7 +82,8 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
         knownMessages.set(row.discussionId, known);
     }
     const facts = await loadDiscussionViewerFactsInTx(tx, { viewerAccountId: input.viewerAccountId, discussions: input.discussions, tracked: true,
-        includeFirstMessage: input.artifactAnchor !== undefined, messages: input.messages, messageAdmissions, readCursors: input.readCursors });
+        includeFirstMessage: input.artifactAnchor !== undefined, messages: input.messages, messageAdmissions, readCursors: input.readCursors,
+        contexts: input.contexts });
     for (const discussion of input.discussions) {
         const context = input.contexts.get(discussion.id), current = facts.get(discussion.id);
         if (!context || !current) return discussionFailure('discussion_invalid_content');

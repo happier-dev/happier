@@ -173,33 +173,40 @@ export interface DiscussionContext {
     taskKey?: DiscussionTaskKeyContextV1;
     /** Complete explicit entitlement audience when the response also projects Account actors. */
     audienceAccountIds?: readonly string[];
+    /** Complete explicit grants in the read snapshot, with direct grants ordered by Account ID. */
     explicitGrantFacts?: ResourceGrantAccessFacts;
     /** Selected Discussion row when the caller requests it alongside access resolution. */
     discussionRow?: DiscussionRow;
 }
 
-function discussionAccessFactsSelect(actorAccountId?: string) {
-    const relations = resourceGrantRelationsSelect(actorAccountId);
+function discussionAccessFactsSelect(input: Readonly<{ actorAccountId?: string; includeActorAudience?: boolean }> = {}) {
+    const relations = resourceGrantRelationsSelect(input.includeActorAudience ? undefined : input.actorAccountId);
     const memberships = relations.grants.select.team.select.memberships;
     const membershipSelect = { ...memberships.select, id: true } as const;
     return {
         id: true, ownerAccountId: true, encryptionMode: true, anchorV1: true,
         ownerAccount: { select: { ...RECIPIENT_READINESS_SELECT, status: true } },
-        grants: { ...relations.grants, select: { ...relations.grants.select,
-            team: { select: { ...relations.grants.select.team.select, id: true, authenticationPolicy: true,
-                memberships: { ...memberships, select: membershipSelect },
-            } },
-            teamGroup: { select: { ...relations.grants.select.teamGroup.select, id: true, team: { select: {
-                ...relations.grants.select.teamGroup.select.team.select, id: true, authenticationPolicy: true,
-            } }, memberships: { ...relations.grants.select.teamGroup.select.memberships,
-                select: { teamGroupId: true, teamMembershipId: true, teamMembership: { select: membershipSelect } } },
-            } },
-        } },
+        grants: {
+            ...relations.grants,
+            // Explicit summary rosters use the database's Account ID ordering.
+            ...(input.includeActorAudience ? { orderBy: { accountId: 'asc' } as const } : {}),
+            select: {
+                ...relations.grants.select,
+                team: { select: { ...relations.grants.select.team.select, id: true, authenticationPolicy: true,
+                    memberships: { ...memberships, select: membershipSelect },
+                } },
+                teamGroup: { select: { ...relations.grants.select.teamGroup.select, id: true, team: { select: {
+                    ...relations.grants.select.teamGroup.select.team.select, id: true, authenticationPolicy: true,
+                } }, memberships: { ...relations.grants.select.teamGroup.select.memberships,
+                    select: { teamGroupId: true, teamMembershipId: true, teamMembership: { select: membershipSelect } } },
+                } },
+            },
+        },
     } as const;
 }
 
 async function readDiscussionAccessFactsBatchInTx(tx: Tx, discussionIds: readonly string[], actorAccountId?: string) {
-    return tx.discussion.findMany({ where: { id: { in: [...discussionIds] } }, select: discussionAccessFactsSelect(actorAccountId) })
+    return tx.discussion.findMany({ where: { id: { in: [...discussionIds] } }, select: discussionAccessFactsSelect({ actorAccountId }) })
         .then(rows => rows.map(row => ({ ...row, ...projectResourceGrantRows(row.grants) })));
 }
 type DiscussionAccessFacts = Awaited<ReturnType<typeof readDiscussionAccessFactsBatchInTx>>[number];
@@ -351,7 +358,8 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
         where: { id: { in: [...params.discussionIds] }, ...(attentionRows ? { archivedAt: null } : {}) },
         select: {
             ...(attentionRows || params.includeDiscussionRow ? DISCUSSION_SELECT : {}),
-            ...discussionAccessFactsSelect(params.includeActorAudience ? undefined : params.accountId), dataEncryptionKey: true,
+            ...discussionAccessFactsSelect({ actorAccountId: params.accountId, includeActorAudience: params.includeActorAudience }),
+            dataEncryptionKey: true,
             keyEnvelopes: readiness.status === 'available' || account.encryptionMode === 'e2ee'
                 ? { where: { recipientAccountId: params.accountId }, select: {
                     encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,

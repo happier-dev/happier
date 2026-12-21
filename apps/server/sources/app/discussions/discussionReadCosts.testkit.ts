@@ -5,12 +5,13 @@ import { decodeBase64 } from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { db } from '@/storage/db';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import * as storage from '@/storage/prisma';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { archiveDiscussion, createDiscussion, postDiscussionMessage, renameDiscussion, restoreDiscussion } from './mutations';
-import { getDiscussion, listDiscussions, readDiscussionMessages } from './queries';
+import { getDiscussion, listDiscussions, readDiscussionMessages, readDiscussionSummaries } from './queries';
 import { loadFirstClassDiscussionAttentionForAccountsInTx, readDiscussionAttention } from './attentionFacts';
 import { resolveDiscussionDocSourcesInTx, type DiscussionDocSource } from './docPassages';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
@@ -28,7 +29,8 @@ import { DocEditProposalDispositionV1Schema } from '@happier-dev/protocol/discus
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { encodeDiscussionListCursorV1 } from './pagination';
-import { listDiscussionParticipants } from './accessService';
+import { listDiscussionParticipants, removeDiscussionGrant, setDiscussionGrant } from './accessService';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { admitDiscussionStoredMessage, DISCUSSION_MESSAGE_SELECT, DISCUSSION_SELECT, loadDiscussionKnownAccountActorFactsInTx, loadDiscussionViewerFactsInTx } from './projection';
 import { admitDiscussionQuoteSourcesInTx, discussionQuoteSourceKey, resolveDiscussionQuoteReadabilityInTx, resolveDiscussionQuoteSourcesInTx, type DiscussionQuoteSource } from './quoteReadAdmission';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
@@ -126,6 +128,95 @@ export function discussionReadCostContracts() {
         await db.sessionMessage.deleteMany({ where: { session: { accountId: { in: ids } } } });
         await db.session.deleteMany({ where: { accountId: { in: ids } } });
         await db.account.deleteMany({ where: { id: { in: ids } } });
+    });
+
+    it.each([2, 20])('reuses ordered direct grants for a signed list and Attention over %i Discussions', async count => {
+        const owner = await account(), teamOnly = await account();
+        const team = await db.team.create({ data: { name: 'Summary roster fixture' } });
+        try {
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: teamOnly.id, role: 'member', status: 'active' } });
+            const ids = await seedDiscussions(owner.id, count);
+            const expected = new Map<string, string[]>();
+            for (const discussionId of ids) {
+                const recipients = [await account(), await account()].map(row => row.id).sort();
+                await db.discussionGrant.createMany({ data: [
+                    ...[...recipients].reverse().map(accountId => ({ principalKind: 'account' as const,
+                        discussionId, accountId, createdByAccountId: owner.id, accessLevel: 'view' as const })),
+                    { principalKind: 'team', discussionId, teamId: team.id, createdByAccountId: owner.id, accessLevel: 'view' },
+                ] });
+                expected.set(discussionId, [owner.id, ...recipients]);
+            }
+            await db.discussionMessage.createMany({ data: ids.map(discussionId => ({ discussionId, seq: 1,
+                localId: randomUUID(), authorAccountId: null, requestEqualityEvidenceV1: evidence,
+                content: body, createdAt: new Date(1_000) })) });
+            await db.discussionReadState.createMany({ data: ids.map(discussionId => ({ discussionId, accountId: owner.id, lastReadSeq: 0 })) });
+            const input = { actorAccountId: owner.id, authentication, limit: count };
+            const list = await sqlProfile.measure(() => measure(() => listDiscussions(input)));
+            const attention = await sqlProfile.measure(() => measure(() => readDiscussionAttention(input)));
+            const listResult = list.result.result, attentionResult = attention.result.result;
+            if (!listResult.ok) throw new Error(listResult.error);
+            if (!attentionResult.ok) throw new Error(attentionResult.error);
+            for (const summaries of [listResult.value.discussions, attentionResult.value.discussions.map(row => row.discussion)]) {
+                expect(new Map(summaries.map(row => [row.id, row.participantAccounts?.map(actor => actor.accountId)]))).toEqual(expected);
+                expect(summaries.every(row => row.latestMessage.authorAccountId === null && row.latestMessage.accountActor === null)).toBe(true);
+            }
+            const counts = [list, attention].map(({ result, statements }) => ({
+                directGrantReads: result.reads.filter(({ model }) => model === 'discussionGrant').length,
+                selects: statements.filter(({ sql }) => /^\s*(SELECT|WITH)\b/i.test(sql)).length,
+                writes: statements.filter(({ sql }) => /^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql)).length,
+            }));
+            console.info('DISCUSSION_SUMMARY_GRANTS', JSON.stringify({ count, list: counts[0], attention: counts[1] }));
+            expect(counts.map(({ directGrantReads, writes }) => ({ directGrantReads, writes })))
+                .toEqual([{ directGrantReads: 0, writes: 0 }, { directGrantReads: 0, writes: 0 }]);
+        } finally {
+            await db.team.delete({ where: { id: team.id } });
+        }
+    });
+
+    it('loads missing Task grant facts alongside complete ordinary facts and keeps exact refusals private', async () => {
+        const owner = await account(), recipient = await account(), outsider = await account();
+        const actor = { actorAccountId: owner.id, authentication };
+        const request = () => ({ creationLocalId: randomUUID(), titleContent: { t: 'plain' as const, v: { v: 1, title: 'Mixed summaries' } },
+            firstMessage: { localId: randomUUID(), content: body, mentionedAccountIds: [] } });
+        const ordinary = await createDiscussion({ ...actor, request: request() });
+        const taskId = randomUUID();
+        await db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${taskId}`,
+            value: new TextEncoder().encode(JSON.stringify({ t: 'plain', v: { id: taskId, title: 'Owned task' } })) } });
+        const task = await createDiscussion({ ...actor, request: { ...request(), anchor: { kind: 'task',
+            entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, owner.id) },
+        } } });
+        const foreign = await createDiscussion({ ...actor, actorAccountId: outsider.id, request: request() });
+        if (!ordinary.ok || !task.ok || !foreign.ok) throw new Error('Discussion fixture creation failed');
+        const ordinaryId = ordinary.value.discussion.id, taskDiscussionId = task.value.discussion.id, foreignId = foreign.value.discussion.id;
+        const principal = { kind: 'account' as const, accountId: recipient.id };
+        await makeShareEligibleForTest(owner.id, recipient.id);
+        const mutation = { ...actor, discussionId: ordinaryId };
+        expect(await setDiscussionGrant({ ...mutation, request: { principal, accessLevel: 'view' } })).toMatchObject({
+            ok: true, value: { changed: true, grants: [expect.objectContaining({ principal, accessLevel: 'view' })] },
+        });
+        const capture = await sqlProfile.measure(() => measure(async () => {
+            const mixed = await readDiscussionSummaries({ ...actor, discussionIds: [ordinaryId, foreignId, taskDiscussionId] });
+            const reverse = await readDiscussionSummaries({ ...actor, discussionIds: [taskDiscussionId, foreignId, ordinaryId] });
+            return [mixed, reverse];
+        }));
+        for (const result of capture.result.result) {
+            if (!result.ok) throw new Error(result.error);
+            expect(new Map(result.value.discussions.map(row => [row.id, row.participantAccounts?.map(item => item.accountId)])))
+                .toEqual(new Map([[ordinaryId, [owner.id, recipient.id]], [taskDiscussionId, [owner.id]]]));
+            expect(result.value.refusals).toBeUndefined();
+        }
+        expect(await getDiscussion({ ...actor, discussionId: foreignId })).toEqual({ ok: false, error: 'discussion_not_found' });
+        expect(await getDiscussion({ ...actor, discussionId: taskDiscussionId })).toMatchObject({
+            ok: true, value: { discussion: { id: taskDiscussionId, participantAccounts: [expect.objectContaining({ accountId: owner.id })] } },
+        });
+        expect(await removeDiscussionGrant({ ...mutation, request: { principal } })).toMatchObject({ ok: true, value: { changed: true, grants: [] } });
+        expect(await getDiscussion({ ...actor, discussionId: ordinaryId })).toMatchObject({
+            ok: true, value: { discussion: { participantAccounts: [expect.objectContaining({ accountId: owner.id })] } },
+        });
+        const directGrantRows = capture.result.reads.filter(({ model }) => model === 'discussionGrant').map(({ rows }) => rows);
+        const writes = capture.statements.filter(({ sql }) => /^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql)).length;
+        console.info('DISCUSSION_SUMMARY_MISSING_GRANTS', JSON.stringify({ directGrantRows, writes }));
+        expect({ directGrantRows, writes }).toEqual({ directGrantRows: [0, 0], writes: 0 });
     });
 
     it('R3-02 transfers and admits only historical requester candidates', async () => {
