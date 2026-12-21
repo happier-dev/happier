@@ -8,6 +8,8 @@ import { DiscussionReactionMutationResultV1Schema } from '@happier-dev/protocol/
 import { PluginUiPresentActionFailureRequestV1Schema, PluginUiActionFailurePresentationV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import {
     PluginUiSetPageNavigationRequestV1Schema,
+    PluginUiOpenPageMachinePickerRequestV1Schema,
+    PluginUiPageBackRequestV1Schema,
     PluginUiActionControlRequestV1Schema,
     PluginUiSetUnsavedChangesRequestV1Schema,
     PluginUiWidgetAreaRequestV1Schema,
@@ -1653,6 +1655,15 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             assertInstalled('setPageNavigation');
             const payload = PluginUiSetPageNavigationRequestV1Schema.parse({ navigation });
             await transport.request('setPageNavigation', payload, options?.signal ? { signal: options.signal } : undefined);
+        },
+        openPageMachinePicker: async (input, options) => {
+            assertInstalled('openPageMachinePicker');
+            const payload = PluginUiOpenPageMachinePickerRequestV1Schema.parse(input);
+            await transport.request('openPageMachinePicker', payload, options?.signal ? { signal: options.signal } : undefined);
+        },
+        pageBack: async (options) => {
+            assertInstalled('pageBack');
+            await transport.request('pageBack', PluginUiPageBackRequestV1Schema.parse({}), options?.signal ? { signal: options.signal } : undefined);
         },
         deviceState: async (input, options) => {
             assertActive(options?.signal);

@@ -64,6 +64,8 @@ const HOST_METHOD_INTRODUCTION_VERSION = Object.freeze({
   openExpressionPicker: '1.6.0',
   resolveExpression: '1.6.0',
   browseMedia: '1.9.0',
+  openPageMachinePicker: '1.9.0',
+  pageBack: '1.9.0',
   mutateDiscussionReaction: '1.8.0',
   openAutomationEvent: '1.0.0',
   settleEphemeralInput: '1.0.0',

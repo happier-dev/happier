@@ -44,7 +44,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { HappyError } from '@/utils/errors/errors';
-import { PluginCompanionOpenedFromContext, PluginPageNavigationContext } from '@/components/plugins/pages/pluginPageNavigationContext';
+import { PluginCompanionOpenedFromContext, PluginPageCanvasChromeContext, PluginPageNavigationContext } from '@/components/plugins/pages/pluginPageNavigationContext';
 
 function freezeOwnedContext<T>(value: T): T {
     if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
@@ -78,6 +78,7 @@ export type PluginSurfaceEnvironment = Readonly<{
     columnVisible: boolean;
     sideChatDocked?: boolean;
     pageNavigation?: NonNullable<SurfaceContext['page']>['navigation'];
+    pageCanvas?: Pick<NonNullable<SurfaceContext['page']>, 'machine' | 'back'>;
     /** Present only for a companion opened from its page's own item (`AppScopeRightSidebar`). */
     openedFrom?: SurfaceContext['openedFrom'];
 }>;
@@ -329,6 +330,7 @@ export function usePluginSurfaceEnvironment(
     const columnVisible = useAppShellColumn().columnVisible;
     const sideChatDocked = useSideChatDocked();
     const pageNavigation = React.useContext(PluginPageNavigationContext);
+    const pageCanvas = React.useContext(PluginPageCanvasChromeContext);
     const openedFrom = React.useContext(PluginCompanionOpenedFromContext);
     const locale = usePreferredLanguage();
     const resolvedPlatform = normalizePluginSurfacePlatform(platform);
@@ -360,11 +362,13 @@ export function usePluginSurfaceEnvironment(
         columnVisible,
         ...(sideChatDocked ? { sideChatDocked: true } : {}),
         ...(pageNavigation ? { pageNavigation } : {}),
+        ...(pageCanvas ? { pageCanvas } : {}),
         ...(openedFrom ? { openedFrom } : {}),
     }), [
         columnVisible,
         sideChatDocked,
         pageNavigation,
+        pageCanvas,
         openedFrom,
         highContrast,
         locale,
@@ -451,6 +455,8 @@ export function createPluginSurfaceContext(input: Readonly<{
             ? { page: Object.freeze({
                 columnVisible: input.environment.columnVisible,
                 ...(input.environment.pageNavigation ? { navigation: input.environment.pageNavigation } : {}),
+                ...(input.environment.pageCanvas?.machine ? { machine: input.environment.pageCanvas.machine } : {}),
+                ...(input.environment.pageCanvas?.back ? { back: true as const } : {}),
                 ...(input.environment.sideChatDocked ? { sideChatDocked: true } : {}),
             }) }
             : {}),

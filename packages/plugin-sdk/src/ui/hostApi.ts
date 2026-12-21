@@ -637,6 +637,16 @@ export interface PluginUiHostApi {
         request: TRequest,
         options?: PluginCancellationOptions,
     ): Promise<import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiBrowseMediaResultV1<TRequest['op']>>;
+    /**
+     * A `canvas` page opens the host's Machine picker from the Machine chip it draws from `context().page.machine`.
+     * `anchor` is the chip's rectangle in the page's viewport. Advertised only while the host has a chip to offer.
+     */
+    openPageMachinePicker?(
+        request: import('@happier-dev/protocol/plugins/ui/client').PluginUiOpenPageMachinePickerRequestV1,
+        options?: PluginCancellationOptions,
+    ): Promise<void>;
+    /** A `canvas` page's Back: the host takes its own back step for the page. Offered while `context().page.back`. */
+    pageBack?(options?: PluginCancellationOptions): Promise<void>;
     /** Open Event authoring or the requested source setup form. The person still submits any change. */
     openAutomationEvent(request: OpenAutomationEventRequest, options?: PluginCancellationOptions): Promise<void>;
     /** Settle this exact ephemeral mount once with strict input or cancellation. */

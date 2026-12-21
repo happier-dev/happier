@@ -28,6 +28,7 @@ import { projectNativeJsonValueForTransport } from '../protocol/strictJsonValue.
 import { resolvePluginUiHostApiVersionV1, isPluginUiHostMethodSupportedInVersionV1, PluginUiHostApiWireIdentityV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PLUGIN_UI_BROWSE_MEDIA_RESULT_SCHEMAS_V1, PluginUiBrowseMediaRequestV1Schema, type PluginUiBrowseMediaRequestV1, type PluginUiBrowseMediaResultV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { PluginUiOpenSideChatRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiOpenPageMachinePickerRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenAutomationEventRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenManagedMachineConfigurationRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenDeploymentRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
@@ -1036,6 +1037,14 @@ export async function createPluginUiHostApiClientFromTransport(
             if (!parsed.success) throw new PluginUiHostApiClientError('malformed_response', 'Media result is invalid.');
             // The result schema is selected by the request's own operation.
             return parsed.data as PluginUiBrowseMediaResultV1<TRequest['op']>;
+        },
+        openPageMachinePicker: async (input, options) => {
+            const payload = PluginUiOpenPageMachinePickerRequestV1Schema.safeParse(input);
+            if (!payload.success) throw new PluginUiHostApiClientError('invalid_payload', 'Machine picker request is invalid.');
+            await request('openPageMachinePicker', payload.data, options?.signal);
+        },
+        pageBack: async options => {
+            await request('pageBack', {}, options?.signal);
         },
         openExpressionPicker: async options => {
             const result = await request('openExpressionPicker', options?.mode ? { mode: options.mode } : null, options?.signal);

@@ -976,6 +976,28 @@ export const PluginUiOpenNewSessionRequestV1Schema = lazyZodSchema(() => z.safeE
 }));
 export type PluginUiOpenNewSessionRequestV1 = z.infer<typeof PluginUiOpenNewSessionRequestV1Schema>;
 
+/**
+ * A `canvas` app page opens the host's own Machine picker from the Machine chip it draws (`context().page.machine`).
+ * `anchor` is the chip's rectangle in the page's own viewport, so the picker opens beside it; a phone presents it as a
+ * sheet. Presentation only: choosing a Machine goes through the host's existing execution-origin Action.
+ */
+export const PluginUiOpenPageMachinePickerRequestV1Schema = lazyZodSchema(() => z.strictObject({
+    anchor: z.optional(z.strictObject({
+        x: z.number(),
+        y: z.number(),
+        width: z.number().check(z.nonnegative()),
+        height: z.number().check(z.nonnegative()),
+    })),
+}));
+export type PluginUiOpenPageMachinePickerRequestV1 = z.infer<typeof PluginUiOpenPageMachinePickerRequestV1Schema>;
+
+/**
+ * A `canvas` app page's Back: the host takes its own back step for the page (the one its header Back takes), so the
+ * page returns to whatever opened it. Offered while `context().page.back` is true.
+ */
+export const PluginUiPageBackRequestV1Schema = lazyZodSchema(() => z.strictObject({}));
+export type PluginUiPageBackRequestV1 = z.infer<typeof PluginUiPageBackRequestV1Schema>;
+
 /** The original null request opens the composer picker. */
 export const PluginUiOpenExpressionPickerRequestV1Schema = lazyZodSchema(() => z.nullable(z.strictObject({
     mode: z.literal('react'),

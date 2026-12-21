@@ -431,7 +431,7 @@ function daemonProjection(input: Readonly<{
     reviewContext?: boolean;
     reviewCompanion?: boolean;
     description?: string | Readonly<{ key: string; fallback: string }>;
-    headerStyle?: 'page' | 'toolbar';
+    headerStyle?: 'page' | 'toolbar' | 'canvas';
     availability?: Readonly<{ state: string; reason: string; diagnostics: readonly string[] }>;
     headerActions?: readonly unknown[];
     refreshAvailable?: boolean;
@@ -1991,6 +1991,67 @@ describe('plugin app page host route (EU-5b)', () => {
         });
         expect(context.subPath).toBe('');
     }, pagePopoverWebGlobals()));
+
+    it('leaves a canvas page the only header, and lets it draw the host Machine chip and open its picker', () => withPopoverWebGlobals(async () => {
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const machine = storage.getState().machines['machine-1']!;
+        await publishMachineInventoryForTest(pluginSurfaceAccountLifetime.value!.scope, [{ ...machine, activeAt: Date.now() }]);
+        const screen = await renderPage({ projection: daemonProjection({ headerStyle: 'canvas' }) });
+        await vi.waitFor(() => expect(readRenderContext().surface.page?.machine?.label).toBeTruthy());
+
+        // No host header row, so no second Back, title or Machine chip above the page's own header.
+        expect(stackOptions.at(-1)?.headerShown).toBe(false);
+        expect(screen.findByTestId('plugin-page-execution.chip')).toBeNull();
+        const hostApi = readRenderContext().hostApi;
+        expect(hostApi.version().methods).toContain('openPageMachinePicker');
+        const mountedSurface = reactNativeSurfaceInstanceRefs.at(-1);
+        await hostApi.openPageMachinePicker!({ anchor: { x: 900, y: 12, width: 160, height: 32 } });
+        await vi.waitFor(() => expect(screen.findHostByTestId('plugin-page-execution.picker-list')).not.toBeNull());
+        expect(reactNativeSurfaceInstanceRefs.at(-1)).toBe(mountedSurface);
+    }, pagePopoverWebGlobals()));
+
+    it('gives a canvas page the host header\u2019s Back over a detail it pushed, and none on its own place', async () => {
+        const { act } = await import('react-test-renderer');
+        const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
+        const { createNavigationPropMock } = await import('@/dev/testkit/mocks/reactNavigation');
+        const goBack = vi.fn();
+        const stack = createNavigationPropMock({ canGoBack: () => true, goBack });
+        routerLocation.pathname = `${NOTES_PAGE_PATH}/entries`;
+        await renderPage({ projection: daemonProjection({ headerStyle: 'canvas' }), subPath: 'entries',
+            wrap: children => <NavigationContext.Provider value={stack}>{children}</NavigationContext.Provider> });
+        await vi.waitFor(() => expect(readRenderContext().surface.page).toBeDefined());
+        // Its own place, wherever its lens moved the location, is a main screen: the host header draws no Back there.
+        expect(readRenderContext().surface.page?.back).toBeUndefined();
+
+        await act(async () => {
+            await readRenderContext().hostApi.replacePageLocation('entries/7', { backLocation: 'entries' });
+        });
+        await vi.waitFor(() => expect(readRenderContext().surface.page?.back).toBe(true));
+        const hostApi = readRenderContext().hostApi;
+        expect(hostApi.version().methods).toContain('pageBack');
+        await hostApi.pageBack!();
+        expect(goBack).toHaveBeenCalledOnce();
+        expect(routerReplacements).toEqual([]);
+    });
+
+    it('offers a canvas page no Back on its rail route with nothing under it, as the host header draws none', async () => {
+        routerLocation.pathname = NOTES_PAGE_PATH;
+        await renderPage({ projection: daemonProjection({ headerStyle: 'canvas' }) });
+        await vi.waitFor(() => expect(readRenderContext().surface.page).toBeDefined());
+        expect(readRenderContext().surface.page?.back).toBeUndefined();
+        await expect(readRenderContext().hostApi.pageBack!()).rejects.toMatchObject({ code: 'unavailable' });
+        expect(routerBack).not.toHaveBeenCalled();
+    });
+
+    it('keeps the host header and offers no page Machine chip on an ordinary page', async () => {
+        await renderPage();
+        await vi.waitFor(() => expect(readRenderContext().surface.page).toBeDefined());
+        expect(stackOptions.at(-1)?.headerShown).not.toBe(false);
+        expect(readRenderContext().surface.page?.machine).toBeUndefined();
+        expect(readRenderContext().hostApi.version().methods).not.toContain('openPageMachinePicker');
+        expect(readRenderContext().hostApi.version().methods).not.toContain('pageBack');
+        expect(readRenderContext().surface.page?.back).toBeUndefined();
+    });
 
     it('keeps a mounted plugin page through execution availability revalidation', async () => {
         const render = await createPageRenderer();

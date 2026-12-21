@@ -391,6 +391,54 @@ describe('DesignCanvasEditor', () => {
     expect(editor.onEdit).toHaveBeenCalledTimes(0);
   });
 
+  it('draws the host Machine chip in the Studio band and opens the host picker at its rect, and in phone More', async () => {
+    const open = vi.fn();
+    const pageMachine = { label: 'Studio Mac', note: 'Auto', open };
+    const desk = await mount({ work: createPricingWork(), chrome: 'studio', pageMachine });
+    try {
+      const chip = desk.container.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Plugin runs on Studio Mac, Auto"]');
+      expect(chip).not.toBeNull();
+      await act(async () => chip!.click());
+      expect(open).toHaveBeenCalledWith(expect.objectContaining({ x: expect.any(Number), width: expect.any(Number) }));
+    } finally {
+      await desk.unmount();
+    }
+    open.mockClear();
+    const phone = await mount({ work: createPricingWork(), chrome: 'touch', initialSelection: null, pageMachine });
+    try {
+      await act(async () => phone.container.querySelector<HTMLButtonElement>('button[aria-label="More"]')!.click());
+      const row = [...document.querySelectorAll<HTMLButtonElement>('button.dce-machine')].find(b => b.textContent?.includes('Runs on Studio Mac'));
+      expect(row).toBeDefined();
+      await act(async () => row!.click());
+      expect(open).toHaveBeenCalledWith();
+    } finally {
+      await phone.unmount();
+    }
+    const plain = await mount({ work: createPricingWork(), chrome: 'studio' });
+    try {
+      expect(plain.container.querySelector('.dce-machine')).toBeNull();
+    } finally {
+      await plain.unmount();
+    }
+  });
+
+  it('Phone: draws the pill Back only when there is a way back', async () => {
+    const onBack = vi.fn();
+    const withBack = await mount({ work: createPricingWork(), chrome: 'touch', initialSelection: null, onBack });
+    try {
+      await act(async () => withBack.container.querySelector<HTMLButtonElement>('.dce-ttop button[aria-label="Back"]')!.click());
+      expect(onBack).toHaveBeenCalledOnce();
+    } finally {
+      await withBack.unmount();
+    }
+    const without = await mount({ work: createPricingWork(), chrome: 'touch', initialSelection: null });
+    try {
+      expect(without.container.querySelector('.dce-ttop button[aria-label="Back"]')).toBeNull();
+    } finally {
+      await without.unmount();
+    }
+  });
+
   it('Phone: with no viewport chosen, Save as image targets the Mobile frame the phone fit centers', async () => {
     const work = createPricingWork();
     const saveImage = vi.fn(async () => undefined);

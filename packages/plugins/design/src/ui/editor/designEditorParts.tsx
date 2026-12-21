@@ -311,14 +311,14 @@ export function DesignTouchTopBar(props: {
 }) {
   return (
     <div className="dce-ttop">
-      <button
+      {props.onBack ? <button
         type="button"
         className="dce-flt dce-tcirc"
         aria-label="Back"
         onClick={props.onBack}
       >
         <DesignIcon name="back" size={20} />
-      </button>
+      </button> : null}
       {props.center ? (
         <div className="dce-flt dce-tcenter">{props.center}</div>
       ) : (

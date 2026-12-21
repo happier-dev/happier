@@ -151,6 +151,10 @@ describe('plugin app page catalog (EU-5b)', () => {
             placements: [createPagePlacement({ display: { title: 'Notes', headerStyle: 'banner' } })],
         });
         expect(unknown).not.toHaveProperty('headerStyle');
+        const [canvasPage] = resolvePluginPages({ target: { kind: 'app' },
+            placements: [createPagePlacement({ display: { title: 'Studio', headerStyle: 'canvas' } })],
+        });
+        expect(canvasPage?.headerStyle).toBe('canvas');
     });
 
     it('projects a declared page into a qualified, host-generated destination', () => {

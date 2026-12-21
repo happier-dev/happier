@@ -14,7 +14,16 @@ export type DesignAppearance = Readonly<{
   mode: 'light' | 'dark';
   theme: PluginUiThemeV1;
   sideChatDocked: boolean;
+  /** The Machine this page's plugin runs on, when the host lets a canvas page draw its chip. */
+  machine?: DesignPageMachine;
+  /** The host has a way back for this page (`context().page.back`); Studio's Back then takes it (`pageBack`). */
+  back?: boolean;
 }>;
+
+export type DesignPageMachine = Readonly<{ label: string; note?: string }>;
+
+const machineOf = (surface: Pick<RenderContext['surface'], 'page'>): DesignPageMachine | undefined =>
+  surface.page?.machine;
 
 export type DesignAppearanceSource = Readonly<{
   current(): DesignAppearance;
@@ -42,19 +51,24 @@ export function watchDesignAppearance(
     mode: schemeOf(context.surface.colorScheme),
     theme: context.surface.theme,
     sideChatDocked: context.surface.page?.sideChatDocked === true,
+    machine: machineOf(context.surface),
+    back: context.surface.page?.back === true,
   };
   function update(next: Partial<DesignAppearance>) {
     const phone = next.phone ?? current.phone;
     const mode = next.mode ?? current.mode;
     const theme = next.theme ?? current.theme;
     const sideChatDocked = next.sideChatDocked ?? current.sideChatDocked;
+    const machine = 'machine' in next ? next.machine : current.machine;
+    const back = next.back ?? current.back;
     if (
       signal.aborted
-      || (phone === current.phone && mode === current.mode && sideChatDocked === current.sideChatDocked &&
-        (theme === current.theme || pluginJsonValuesEqual(theme, current.theme)))
+      || (phone === current.phone && mode === current.mode && sideChatDocked === current.sideChatDocked && back === current.back &&
+        (theme === current.theme || pluginJsonValuesEqual(theme, current.theme)) &&
+        (machine === current.machine || pluginJsonValuesEqual(machine ?? null, current.machine ?? null)))
     )
       return;
-    current = { phone, mode, theme, sideChatDocked };
+    current = { phone, mode, theme, sideChatDocked, machine, back };
     for (const listener of listeners) listener();
   }
   view.addEventListener(
@@ -75,6 +89,8 @@ export function watchDesignAppearance(
             mode: schemeOf(surface.colorScheme),
             theme: surface.theme,
             sideChatDocked: surface.page?.sideChatDocked === true,
+            machine: machineOf(surface),
+            back: surface.page?.back === true,
           });
         },
         { signal },

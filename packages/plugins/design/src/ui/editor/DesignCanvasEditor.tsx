@@ -187,6 +187,8 @@ export type DesignEditorAgent = Readonly<{
   activity: string;
 }>;
 
+export type DesignChipAnchor = Readonly<{ x: number; y: number; width: number; height: number }>;
+
 export type DesignCanvasEditorProps = Readonly<{
   work: DesignWorkV1;
   repoTokenModes?: readonly DesignTokenModeV1[];
@@ -251,6 +253,11 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Hide, show or delete one guest comment on the Work's preview link. */
   onModerateComment?: (thread: DesignCommentThread, messageId: string, change: DesignCommentModeration) => void;
   onBack?: () => void;
+  /**
+   * The Machine this plugin runs on, from a host that lets Studio draw its chip (`context().page.machine`); `open`
+   * asks the host to open its Machine picker at the chip's rect (desktop) or as a sheet (phone).
+   */
+  pageMachine?: Readonly<{ label: string; note?: string; open(anchor?: DesignChipAnchor): void }>;
   /** People in the room, from the pushed presence snapshot (`watchPresence`); never polled. */
   presence?: readonly DesignPresenceViewer[];
   /** Open comment threads on this work, each anchored to a layer of a frame. */
@@ -735,6 +742,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   } : null, [agentEdit, contextRecordId, contextWorkRef, contextDetail, editBasis, frameRevision, navFrameId, props.title]);
   usePublishCurrentUiContext(currentUiContext?.hostApi, enrichment);
   const editWithAgent = props.onEditWithAgent ? () => props.onEditWithAgent?.(contextDetail) : undefined;
+  const pageMachine = props.pageMachine;
   const nav = useMemo(() => (props.showLevels && navFrameId ? designLevelNav(work, navFrameId) : null), [props.showLevels, navFrameId, work]);
   const showAll = Boolean(nav && nodeId !== null && nodeId !== nav.variantId && work.nodes[nodeId]?.kind !== 'variant' && nav.variants.length > 1);
   const viewFrame = useCallback((frameId: string | null, all: boolean) => {
@@ -1757,6 +1765,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           />
         )}
         {sheet === 'more' ? <DesignSheet label="More" detent="fit" onClose={() => setSheet(null)}>
+          {pageMachine ? <button type="button" className="dce-btn ghost dce-machine" onClick={() => { setSheet(null); pageMachine.open(); }}>
+            <DesignIcon name="laptop" />Runs on {pageMachine.label}{pageMachine.note ? <span className="dce-machine-note">{pageMachine.note}</span> : null}
+          </button> : null}
           {editWithAgent ? <button type="button" className="dce-btn ghost" onClick={() => { setSheet(null); editWithAgent(); }}>Edit with an agent</button> : null}
           {duplicateButton('dce-btn ghost', () => setSheet(null))}
           {canExport ? <button type="button" className="dce-btn ghost" onClick={() => setSheet('export')}>Export / Code</button> : null}
@@ -1830,6 +1841,14 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           ) : null}
           {mainPageOpen ? null : surfaceSwitch}
           <span className="sp" />
+          {pageMachine && !mainPageOpen ? (
+            <button type="button" className="dce-btn ghost dce-machine" title={`Plugin runs on ${pageMachine.label}`}
+              aria-label={`Plugin runs on ${pageMachine.label}${pageMachine.note ? `, ${pageMachine.note}` : ''}`}
+              onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect();
+                pageMachine.open({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }); }}>
+              <DesignIcon name="laptop" />{pageMachine.label}{pageMachine.note ? <span className="dce-machine-note">{pageMachine.note}</span> : null}
+            </button>
+          ) : null}
           {!mainPageOpen ? <>
           {props.proposals?.length && !reviewing ? (
             <button type="button" className="dce-propchip" onClick={() => setReview({ proposalId: props.proposals![0]!.id, mode: 'side' })}>

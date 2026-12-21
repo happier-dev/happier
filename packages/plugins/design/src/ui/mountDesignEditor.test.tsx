@@ -2079,6 +2079,41 @@ describe('hosted Studio parity', () => {
         expect(host.querySelector('.dce-touch')).toBeNull();
     });
 
+    it('takes the host\u2019s Back from the phone pill and presents the host\u2019s typed refusal when its Machine picker cannot open', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        const lifetime = new AbortController();
+        const appearance = { phone: true, mode: 'light' as const, sideChatDocked: false, back: true, machine: { label: 'Studio Mac' } };
+        const listeners = new Set<() => void>();
+        const pageBack = vi.fn(async () => undefined);
+        const goHome = vi.fn();
+        const refusal = new PluginError({ code: 'unavailable', message: 'The Machine picker is not available.' });
+        const openPageMachinePicker = vi.fn(async () => { throw refusal; });
+        const presentFailure = vi.fn(async () => 'Choose a Machine from Settings.');
+        const onStatus = vi.fn();
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); vi.unstubAllGlobals(); });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio', onStatus, presentFailure,
+            opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work: createPricingWork(), canEdit: true },
+            reopen: async () => undefined as never,
+            appearanceSource: { current: () => appearance, subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener); } },
+            executeAction: async () => emptyDiscussions,
+            hostApi: { openSideChat: async () => undefined, publishCurrentUiContext: async () => undefined,
+              watchCurrentUiAction: async () => ({ dispose: async () => undefined }), pageBack, openPageMachinePicker } as never,
+            editorOptions: { onBack: goHome },
+        }); });
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-ttop button[aria-label="Back"]')!.click());
+        expect(pageBack).toHaveBeenCalledOnce();
+        expect(goHome).not.toHaveBeenCalled();
+
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-ttop button[aria-label="More"]')!.click());
+        const row = [...host.querySelectorAll<HTMLButtonElement>('button.dce-machine'), ...document.querySelectorAll<HTMLButtonElement>('button.dce-machine')].find(b => b.textContent?.includes('Runs on Studio Mac'));
+        await act(async () => { row!.click(); });
+        await vi.waitFor(() => expect(onStatus).toHaveBeenCalledWith('Choose a Machine from Settings.'));
+        expect(presentFailure).toHaveBeenCalledWith(refusal, expect.anything());
+    });
+
     it.each(['studio', 'touch'] as const)('opens and restores a retained Work revision from %s', async chrome => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');

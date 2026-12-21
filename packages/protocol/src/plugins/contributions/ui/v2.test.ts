@@ -301,6 +301,8 @@ describe('declarative node vocabulary v2', () => {
       expect(PluginUiViewV2Schema.safeParse(candidate).success).toBe(false);
       expect(validate(candidate)).toBe(false);
     }
+    expect(PluginUiViewV2Schema.safeParse({ ...page, headerStyle: 'canvas',
+      headerActions: [{ id: 'open', title: 'Open', command: { kind: 'openSurface', destination: 'reviews' } }] }).success).toBe(false);
   });
   it('validates the closed sidebar count payload without treating unknown as empty', () => {
     expect(uiContracts).toHaveProperty('PluginRightSidebarCountV1Schema');
@@ -418,7 +420,7 @@ describe('declarative node vocabulary v2', () => {
   it('admits an appPage headerStyle in the parser, author schema and generated display only', () => {
     const page = { id: 'reviews', renderer: 'native', container: 'appPage', target: { kind: 'app' } };
     const validate = new Ajv2020({ strict: false, validateFormats: false }).compile(z.toJSONSchema(PluginUiViewV2Schema, { io: 'input', target: 'draft-2020-12', unrepresentable: 'any' }));
-    for (const candidate of [page, { ...page, headerStyle: 'page' }, { ...page, headerStyle: 'toolbar' }]) {
+    for (const candidate of [page, { ...page, headerStyle: 'page' }, { ...page, headerStyle: 'toolbar' }, { ...page, headerStyle: 'canvas' }]) {
       expect(PluginUiViewV2Schema.safeParse(candidate).success).toBe(true);
       expect(validate(candidate)).toBe(true);
     }
@@ -430,6 +432,14 @@ describe('declarative node vocabulary v2', () => {
       } },
     }));
     expect(projected['surfacePlacement:acme.toolbar-page:reviews']).toHaveProperty('display.headerStyle', 'toolbar');
+    const canvas = projectPluginPortableUiDeclarationsV1(PluginManifestV2Schema.parse({
+      schemaVersion: 2, id: 'acme.canvas-page', version: '1.0.0', displayName: 'Canvas page',
+      runtime: { apiVersion: 1 }, contributes: { ui: {
+        views: [{ ...page, headerStyle: 'canvas' }],
+        renderers: [{ id: 'native', kind: 'declarative', root: { kind: 'text', text: 'Studio' } }],
+      } },
+    }));
+    expect(canvas['surfacePlacement:acme.canvas-page:reviews']).toHaveProperty('display.headerStyle', 'canvas');
     for (const candidate of [
       { ...page, headerStyle: 'banner' },
       { ...page, container: 'rightSidebarTab', headerStyle: 'toolbar' },

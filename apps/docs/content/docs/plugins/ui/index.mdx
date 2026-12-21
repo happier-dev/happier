@@ -578,6 +578,25 @@ the surface loads, in the page's full content area with the table's rows, so not
 surface arrives. On a phone the host draws that page's name as a large title above the toolbar,
 as Happier's Inbox does, so the toolbar row leaves it out. Omit it for a page header (the default).
 
+In the current development build, an `appPage` that draws its own full-bleed header (a canvas editor with its
+own Back, title and actions) declares `headerStyle: 'canvas'`. The host then draws no header row and no route
+actions above it, and on a phone it hides the tab bar while that page is in front, so the page's header is the
+only one. The page draws Back and the host decides where it goes: while the host would draw Back for the page (it shows
+a detail the page pushed with `replacePageLocation`'s `backLocation`, or it is an entry opened on a phone), `context().page.back` is `true` and Host API 1.9.0
+advertises `pageBack`. Draw Back only then, and call `hostApi.pageBack()` when it is pressed, so the page returns to
+whatever opened it. Moving within your own page still uses `openSurface` and `replacePageLocation`. A canvas page cannot also declare
+`headerActions`; the declaration is refused, because the page draws its own actions. A host that does not know
+`canvas` (or any other style it does not recognize) presents the page with its ordinary page header, so the page
+still has Back and the Machine chip there; check `context().page?.machine` before drawing your own chip.
+
+The host still owns the Machine the plugin runs on. While a canvas page is in front, `context().page.machine`
+carries what the host's Machine chip would say (`label`, and `note` such as "Auto" when the host picks the
+Machine), and Host API 1.9.0 advertises `openPageMachinePicker`. Draw the chip where your header has room and,
+when the person presses it, call `hostApi.openPageMachinePicker({ anchor })` with the chip's rect in page
+coordinates (omit `anchor` on a phone; the host presents its picker as a sheet). The host opens its own picker
+and applies the choice through its execution-origin Action, so the page never sees Machine ids. When the host
+has nothing to name, `page.machine` is absent and the method refuses with `unavailable`; draw no chip then.
+
 From an admitted surface, request another declared view through the one host
 dispatcher rather than a local router:
 

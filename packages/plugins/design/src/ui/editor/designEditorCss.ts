@@ -125,6 +125,10 @@ font-family:var(--dce-font);font-size:var(--dce-body-size);line-height:var(--dce
 .dce-band .sp{flex:1}
 .dce-band .dce-btn{flex:none}
 .dce-band .dce-band-more{display:none}
+/* the Machine this plugin runs on, drawn by Studio for the host (a canvas page has no host header) */
+.dce-band .dce-btn.dce-machine{flex:0 1 auto;min-width:0;max-width:240px;color:var(--dce-text2);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.dce-machine-note{color:var(--dce-text3)}
+.dce-machine-note::before{content:'·';margin:0 4px}
 .dce-title{display:inline-flex;align-items:center;gap:4px;min-width:0;padding:0 4px;font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi);white-space:nowrap}
 .dce-title > span,.dce-propchip{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .dce-title svg{width:12px;height:12px;color:var(--dce-text3);flex:none}

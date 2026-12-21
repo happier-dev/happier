@@ -10625,6 +10625,9 @@ describe('PluginSurfacePlacementHost', () => {
                     && method !== 'resolveExpression'
                     && method !== 'browseMedia'
                     && method !== 'mutateDiscussionReaction'
+                    // Only a live canvas app page draws the host's Back and Machine chip itself.
+                    && method !== 'openPageMachinePicker'
+                    && method !== 'pageBack'
                 ),
             ),
         });

@@ -54,8 +54,11 @@ export type PluginPage = PluginSurfaceDestination & Readonly<{
     target: PluginPageTarget;
     /** Declaration-owned purpose, resolved before the executable page loads. */
     description?: string;
-    /** `toolbar` when the page draws a Collection toolbar as its own header (its name leads it); else a page header. */
-    headerStyle?: 'toolbar';
+    /**
+     * `toolbar` when the page draws a Collection toolbar as its own header (its name leads it); `canvas` when it is a
+     * full-screen editor that draws its whole header row; else a page header. A style this host does not know is a page.
+     */
+    headerStyle?: 'toolbar' | 'canvas';
     /** The page's plugin-local id — the second segment of its generated route. */
     localId: string;
     /** The generated route of the page ROOT (no sub-path). */
@@ -179,7 +182,8 @@ export function resolvePluginPages(input: Readonly<{
             ...destination,
             target: input.target,
             ...(description === undefined ? {} : { description }),
-            ...(destination.placement.display.headerStyle === 'toolbar' ? { headerStyle: 'toolbar' as const } : {}),
+            ...(destination.placement.display.headerStyle === 'toolbar' || destination.placement.display.headerStyle === 'canvas'
+                ? { headerStyle: destination.placement.display.headerStyle } : {}),
             localId: destination.placement.binding.destination.localId,
             routePath: buildPluginPageRoutePath({ ...input.target, pluginId: destination.pluginId,
                 localId: destination.placement.binding.destination.localId }),

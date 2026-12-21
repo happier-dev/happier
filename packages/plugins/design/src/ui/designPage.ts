@@ -35,7 +35,8 @@ export const designPlacements = [
         } }, sessionInputPath: 'session' },
     { id: DESIGN_HOME_ID, title: 'Design', icon: 'edit', description: 'Screens and design systems you and your agents shape together.',
         container: 'appPage', target: { kind: 'app' }, renderer: DESIGN_HOME_RENDERER, placement: { kind: 'rail' } },
-    { id: DESIGN_STUDIO_ID, title: 'Design Studio', icon: 'edit',
+    // Studio draws its own pill header (Back, title, Machine chip), so the host draws no second one.
+    { id: DESIGN_STUDIO_ID, title: 'Design Studio', icon: 'edit', headerStyle: 'canvas',
         container: 'appPage', target: { kind: 'app' }, renderer: DESIGN_PAGE_RENDERER },
     { id: DESIGN_PROJECT_REPO_FILE_VIEWER_ID, title: 'Design Studio',
         container: 'detailsTab', target: { kind: 'project' }, renderer: DESIGN_PAGE_RENDERER, instancePolicy: 'singleton' },

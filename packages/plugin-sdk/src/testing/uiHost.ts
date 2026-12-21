@@ -14,7 +14,7 @@ import { PluginUiActionControlRequestV1Schema, PluginUiActionControlEventV1Schem
 import { PluginUiReadAuthorityReferenceV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenManagedMachineConfigurationRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenDeploymentRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
-import { PluginUiOpenExpressionPickerRequestV1Schema, PluginUiResolveExpressionRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PluginUiOpenExpressionPickerRequestV1Schema, PluginUiOpenPageMachinePickerRequestV1Schema, PluginUiPageBackRequestV1Schema, PluginUiResolveExpressionRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiOpenSideChatRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PluginUiSetUnsavedChangesRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { PluginUiPickWorkspaceFileRequestV1Schema, PluginUiPickWorkspaceFileResultV1Schema, type PluginUiPickWorkspaceFileResultV1 } from '@happier-dev/protocol/plugins/ui';
@@ -600,6 +600,11 @@ export type PluginUiTestkitHostHandlers = Readonly<{
         request: import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiBrowseMediaRequestV1;
         signal: AbortSignal;
     }>) => Promise<import('@happier-dev/protocol/plugins/contributions/media-source').PluginUiBrowseMediaResultV1>;
+    openPageMachinePicker?: (input: Readonly<{
+        request: import('@happier-dev/protocol/plugins/ui/client').PluginUiOpenPageMachinePickerRequestV1;
+        signal: AbortSignal;
+    }>) => void | Promise<void>;
+    pageBack?: (input: Readonly<{ signal: AbortSignal }>) => void | Promise<void>;
     openExpressionPicker?: (input: Readonly<{ signal: AbortSignal; mode?: 'react' }>) =>
         ReturnType<NonNullable<import('../ui/hostApi.js').PluginUiHostApi['openExpressionPicker']>>;
     mutateDiscussionReaction?: (input: Readonly<{ request: DiscussionReactionMutationInputV1; signal: AbortSignal }>) =>
@@ -757,6 +762,8 @@ const hostMethodPolicies = {
     selectActionInput: 'selectActionInput',
     openNewSession: 'openNewSession',
     browseMedia: 'browseMedia',
+    openPageMachinePicker: 'openPageMachinePicker',
+    pageBack: 'pageBack',
     openExpressionPicker: 'openExpressionPicker',
     mutateDiscussionReaction: 'mutateDiscussionReaction',
     resolveExpression: 'resolveExpression',
@@ -1494,6 +1501,19 @@ async function createPluginUiTestkitInternal<TSurface>(
                 const payload = PluginUiBrowseMediaRequestV1Schema.safeParse(message.payload);
                 if (!payload.success) throw fixtureError('invalid_payload', 'Media request is invalid.');
                 return handlers.browseMedia({ request: payload.data, signal });
+            }
+            case 'openPageMachinePicker': {
+                if (!handlers.openPageMachinePicker) throw fixtureError('unsupported_method', 'openPageMachinePicker is not installed.');
+                const payload = PluginUiOpenPageMachinePickerRequestV1Schema.safeParse(message.payload);
+                if (!payload.success) throw fixtureError('invalid_payload', 'Machine picker request is invalid.');
+                await handlers.openPageMachinePicker({ request: payload.data, signal });
+                return null;
+            }
+            case 'pageBack': {
+                if (!handlers.pageBack) throw fixtureError('unsupported_method', 'pageBack is not installed.');
+                if (!PluginUiPageBackRequestV1Schema.safeParse(message.payload).success) throw fixtureError('invalid_payload', 'Back request is invalid.');
+                await handlers.pageBack({ signal });
+                return null;
             }
             case 'openExpressionPicker': {
                 if (!handlers.openExpressionPicker) throw fixtureError('unsupported_method', 'openExpressionPicker is not installed.');

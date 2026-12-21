@@ -70,6 +70,7 @@ import type { connectMountedDesignRender } from '../render/mountedDesignRender.j
 import { DEFAULT_DESIGN_RENDER_MODE, designWorkWithEffectiveTokens, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import {
   DesignCanvasEditor,
+  type DesignChipAnchor,
   type DesignEditOptions,
   type DesignEditorChrome,
   type DesignShareChoice,
@@ -154,7 +155,7 @@ export type DesignEditorMountInput = Readonly<{
   element: HTMLElement;
   executeAction: ExecuteAction;
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction'>
-    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext' | 'openNewSession'>>;
+    & Partial<Pick<PluginUiHostApi, 'openSurface' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext' | 'openNewSession' | 'openPageMachinePicker' | 'pageBack'>>;
   libraryPresentation?: Pick<RenderContext, 'hostApi' | 'surface'>;
   socialDraftText?: string;
   signal: AbortSignal;
@@ -2048,6 +2049,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             useLinkedPhotoHotlinks={!input.frozenPreview}
             repoTokenModes={repoTokenModes}
             {...input.editorOptions}
+            {...(appearance?.back && input.hostApi?.pageBack ? { onBack: () => { void input.hostApi?.pageBack?.().catch(error => presentActionFailure(error, 'Back could not leave this page.')); } } : {})}
             {...(input.onImplement ? { onImplement: implementFrame } : {})}
             {...(input.appearance ? { appearance: input.appearance } : {})}
             title={title}
@@ -2067,6 +2069,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               } } : {}),
             } } : {})}
             chrome={appearance?.phone ? 'touch' : input.chrome}
+            {...(appearance?.machine && input.hostApi?.openPageMachinePicker ? { pageMachine: { ...appearance.machine,
+              open: (anchor?: DesignChipAnchor) => { void input.hostApi?.openPageMachinePicker?.(anchor ? { anchor } : {})
+                .catch(error => presentActionFailure(error, 'The Machine picker could not open.')); },
+            } } : {})}
             {...(input.hostApi && !input.frozenPreview ? {
               currentUiContext: { hostApi: input.hostApi, recordId, workRef, ...(projectKey ? { projectKey } : {}),
                 ...(actionResults && editable() && canWrite() ? { editBasis: mutationBasis(),

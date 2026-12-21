@@ -461,9 +461,12 @@ export type PluginUiAppPageColumnV1 = z.infer<typeof PluginUiAppPageColumnV1Sche
 /**
  * How an app page draws its own header once loaded: `page` (the default) is a page header (mark, title,
  * purpose); `toolbar` is a Collection toolbar that leads with the page's name. The host says the page's identity
- * the same way while the page loads, so the title does not jump when the surface arrives.
+ * the same way while the page loads, so the title does not jump when the surface arrives. `canvas` is a full-screen
+ * editor that draws its whole header row itself, Back and the host's Machine chip included (`context().page.machine`,
+ * `openPageMachinePicker`): the host draws no header above it and, on a phone, no tab bar while it is focused.
+ * A host that does not know a style presents the page as `page`.
  */
-export const PluginUiAppPageHeaderStyleV1Schema = lazyZodSchema(() => z.enum(['page', 'toolbar']));
+export const PluginUiAppPageHeaderStyleV1Schema = lazyZodSchema(() => z.enum(['page', 'toolbar', 'canvas']));
 export type PluginUiAppPageHeaderStyleV1 = z.infer<typeof PluginUiAppPageHeaderStyleV1Schema>;
 
 export const PluginUiDestinationRankHintV1Schema = lazyZodSchema(() => z.optional(z.number().check(z.int(), z.minimum(MIN_PLUGIN_UI_DESTINATION_RANK_HINT_V1), z.maximum(MAX_PLUGIN_UI_DESTINATION_RANK_HINT_V1))));
@@ -645,6 +648,9 @@ const PluginUiViewV2SchemaRaw = lazyZodSchema(() => {
       && !readPluginWidgetHeaderInputV2(inputs, view.headerInputPath)) {
       ctx.addIssue({ code: "custom", path: ['headerInputPath'], message: 'The header path must name a declared own select input with authored options.' });
     }
+  }
+  if ('headerStyle' in view && view.headerStyle === 'canvas' && 'headerActions' in view && view.headerActions.length > 0) {
+    ctx.addIssue({ code: "custom", path: ['headerActions'], message: 'A canvas page draws its own header, its actions included.' });
   }
   const rendererChain = validatePluginUiRendererChainFieldsV1({
     renderer: view.renderer,
