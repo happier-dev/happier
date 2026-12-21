@@ -137,9 +137,13 @@ export async function readHomeConfigSnapshot(base: ServerConfigEnv = process.env
     });
 }
 
-export async function readHomeConfigSnapshotInTx(tx: Tx, base: ServerConfigEnv = process.env): Promise<HomeConfigSnapshot> {
+export async function readHomeConfigSnapshotInTx(
+    tx: Tx,
+    base: ServerConfigEnv = process.env,
+    admittedPolicy?: HomeGovernancePolicyRecord,
+): Promise<HomeConfigSnapshot> {
     const effectiveBase = base === process.env ? (readRuntimeHomeBaseEnv() ?? base) : base;
-    if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres") {
+    if (!admittedPolicy && resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres") {
         // Neither singleton is required to exist. Seed the join so an empty Home
         // still yields its defaults, with settings and governance from one read.
         // One statement is one snapshot; a composing transaction keeps its own mode and budget.
@@ -181,7 +185,7 @@ export async function readHomeConfigSnapshotInTx(tx: Tx, base: ServerConfigEnv =
         };
     }
     const record = await readHomeSettingsInTx(tx);
-    const policyRow = await tx.homeGovernancePolicy.findUnique({
+    const homeGovernancePolicy = admittedPolicy ?? projectHomeGovernancePolicyRow(await tx.homeGovernancePolicy.findUnique({
         where: { id: HOME_SETTINGS_ID },
         select: {
             revision: true,
@@ -192,8 +196,7 @@ export async function readHomeConfigSnapshotInTx(tx: Tx, base: ServerConfigEnv =
             identityNetworkPolicy: true,
             sessionDefaults: true,
         },
-    });
-    const homeGovernancePolicy = projectHomeGovernancePolicyRow(policyRow);
+    }));
     return {
         base: effectiveBase,
         record,
@@ -233,11 +236,20 @@ export async function readHomeConfigEnv(base: ServerConfigEnv = process.env): Pr
  * connection, so code already in a transaction must not read through `db`).
  */
 export async function readHomeConfigEnvInTx(tx: Tx, base: ServerConfigEnv = process.env): Promise<ServerConfigEnv> {
+    return (await readHomeConfigEnvAndPolicyInTx(tx, base)).env;
+}
+
+export async function readHomeConfigEnvAndPolicyInTx(
+    tx: Tx,
+    base: ServerConfigEnv = process.env,
+    admittedPolicy?: HomeGovernancePolicyRecord,
+): Promise<Readonly<{ env: ServerConfigEnv; homeGovernancePolicy: HomeGovernancePolicyRecord }>> {
     const signInPolicyGeneration = readSignInPolicyGeneration();
-    const snapshot = await readHomeConfigSnapshotInTx(tx, base);
-    return tagEnvSignInPolicyGeneration(
+    const snapshot = await readHomeConfigSnapshotInTx(tx, base, admittedPolicy);
+    const env = tagEnvSignInPolicyGeneration(
         buildHomeConfigEnvFromRecord(snapshot.base, snapshot.record, SERVER_CONFIG_REGISTRY, snapshot.policyValues),
         signInPolicyGeneration);
+    return { env, homeGovernancePolicy: snapshot.homeGovernancePolicy };
 }
 
 async function projectRecordInTx(

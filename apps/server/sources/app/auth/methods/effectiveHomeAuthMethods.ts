@@ -149,6 +149,34 @@ async function resolveEffectiveHomeAuthMethodsForPolicyInTx(
     });
 }
 
+/** Project both authentication policies from the same Home provider inventory. */
+export async function compareHomeAuthenticationPolicyMethodsInTx(
+    tx: Tx,
+    input: Readonly<{
+        env: NodeJS.ProcessEnv;
+        homeGovernancePolicy: HomeGovernancePolicyRecord;
+        prospective: HomeAuthenticationPolicyReadV1;
+        emailDeliveryReady: boolean;
+    }>,
+): Promise<Readonly<{ current: EffectiveHomeAuthMethodsResult; prospective: EffectiveHomeAuthMethodsResult }>> {
+    // Authentication policy changes method decisions. Provider descriptors are
+    // resolved against the same deployment, stored provider policy, and inventory.
+    const providerDescriptors = await listProviderDescriptorsInTx(tx, input.env, HOME_PROVIDER_CONTEXT, input.homeGovernancePolicy);
+    const project = (homeAuthenticationPolicy: HomeAuthenticationPolicyReadV1): EffectiveHomeAuthMethodsResult =>
+        homeAuthenticationPolicy.status === "unreadable"
+            ? { status: "unavailable" }
+            : buildEffectiveHomeAuthMethodsFromDescriptors({
+                env: applyHomeAuthenticationPolicyToEnv(input.env, homeAuthenticationPolicy),
+                homeAuthenticationPolicy,
+                providerDescriptors,
+                emailDeliveryReady: input.emailDeliveryReady,
+            }).effectiveHome;
+    return {
+        current: project(input.homeGovernancePolicy.authentication),
+        prospective: project(input.prospective),
+    };
+}
+
 export async function captureHomeAuthenticationAvailabilityInTx(
     tx: Tx,
     input: Parameters<typeof resolveEffectiveHomeAuthMethodsInTx>[1],

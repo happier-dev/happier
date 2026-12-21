@@ -27,7 +27,7 @@ import {
     MtlsProofHashSchema,
     resolveMtlsSecurityBinding,
 } from "./mtlsClaimCode";
-import { readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
+import { readHomeConfigEnvAndPolicyInTx } from "@/app/home/settings/homeSettings";
 import { isEffectiveHomeAuthMethodActionEnabled } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import {
     resolveTeamInvitationFreshAccountAdmissionReferenceInTx,
@@ -431,6 +431,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                     )
                     || !await isEffectiveHomeAuthMethodActionEnabled({
                         env: requestHomeEnv,
+                        homeGovernancePolicy: await readRequestHomeGovernancePolicy(request),
                         methodId: "mtls",
                         actionId: "login",
                         mode: "keyless",
@@ -462,7 +463,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
 
             try {
                 const finalized = await inTx(async (tx) => {
-                    const env = await readHomeConfigEnvInTx(tx);
+                    const { env, homeGovernancePolicy } = await readHomeConfigEnvAndPolicyInTx(tx);
                     if (resolveMtlsSecurityBinding(env) !== resolveMtlsSecurityBinding(requestHomeEnv, mtlsEnv)) {
                         throw new MtlsFinalizationAbort("not-eligible");
                     }
@@ -478,6 +479,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         identity,
                         requestIp: request.ip,
                         env,
+                        homeGovernancePolicy,
                         ...(team ? { team } : {}),
                     });
                 }, { isolationLevel: "Serializable" /* mTLS finalization composes Account creation/currentness with invitation and Team-policy admission. */ });
@@ -527,7 +529,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             if (!proof) return reply.code(401).send({ error: "invalid-code" });
             try {
                 const finalized = await inTx(async (tx) => {
-                    const env = await readHomeConfigEnvInTx(tx);
+                    const { env, homeGovernancePolicy } = await readHomeConfigEnvAndPolicyInTx(tx);
                     const acquired = await acquireMtlsAuthenticationClaimInTx(tx, { env, code, proof, admissionReference });
                     if (!acquired) throw new MtlsFinalizationAbort("invalid-code");
                     const team = acquired.claim.team;
@@ -536,6 +538,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         requestIp: request.ip,
                         claim: acquired,
                         env,
+                        homeGovernancePolicy,
                         ...(team ? {
                             team: {
                                 teamId: team.teamId,

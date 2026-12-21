@@ -470,6 +470,22 @@ describe("Home governance policy singleton", () => {
         }).policy.address).toEqual({ kind: "publicOnly" });
     });
 
+    it("reads the Home settings and provider catalog once when assessing a changed sign-in policy", async () => {
+        const actorAccountId = await createAccount("owner");
+        const env = await readHomeConfigEnv({ ...POLICY_ENV, HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test" });
+        const reads = { HomeGovernancePolicy: 0, HomeSettings: 0, IdentityProviderInstance: 0 };
+        const stop = observeSqliteRequests({ before: ({ model, action }) => {
+            if (action !== "findUnique" && action !== "findMany") return;
+            if (model === "HomeGovernancePolicy" || model === "HomeSettings" || model === "IdentityProviderInstance") reads[model]++;
+        } });
+        const result = await inTx(tx => setHomeGovernancePolicyInTx(tx, {
+            actorAccountId, env, emailDeliveryReady: false,
+            patch: { expectedRevision: 0, authenticationPolicy: { v: 1, enabledMethodIds: ["key_challenge"] } },
+        })).finally(stop);
+        expect(result).toMatchObject({ status: "applied" });
+        expect(reads).toEqual({ HomeGovernancePolicy: 2, HomeSettings: 1, IdentityProviderInstance: 1 });
+    });
+
     it("refuses a stale revision and preserves the current policy", async () => {
         const owner = await createAccount("owner");
         await inTx(async (tx) => await setHomeGovernancePolicyInTx(tx, {

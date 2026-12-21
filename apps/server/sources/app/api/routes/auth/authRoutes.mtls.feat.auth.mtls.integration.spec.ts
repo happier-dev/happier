@@ -12,6 +12,7 @@ import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { enableAuthentication } from "../../utils/enableAuthentication";
 import { inTx } from "@/storage/inTx";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import {
     consumeAccountEncryptionFirstKeyExternalAuthProofInTx,
 } from "@/app/auth/accountEncryptionFirstKeyExternalAuthProof";
@@ -119,7 +120,14 @@ describe("authRoutes (mTLS) (integration)", () => {
             },
         });
         expect(enable).toMatchObject({ status: "applied" });
-        const login = await app.inject(certificate);
+        const readsByTransaction = new Map<string, number>();
+        const stop = observeSqliteRequests({ before: ({ model, transactionId, action }) => {
+            if (model === "HomeGovernancePolicy" && transactionId && action === "findUnique") {
+                readsByTransaction.set(transactionId, (readsByTransaction.get(transactionId) ?? 0) + 1);
+            }
+        } });
+        const login = await app.inject(certificate).finally(stop);
+        expect([...readsByTransaction.values()]).toEqual([1, 1]);
         expect(login.statusCode, login.body).toBe(200);
         expect(login.json()).toMatchObject({ success: true, token: expect.any(String) });
 

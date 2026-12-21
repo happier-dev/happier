@@ -10,7 +10,8 @@ import { linkIdentityInTx } from "@/app/auth/providers/accountIdentityLifecycle"
 import { acceptsMtlsIdentityBinding, readMtlsMappingAdmission, type MtlsIdentity } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { provisionFreshAccountInTx } from "@/app/auth/provisionFreshAccountInTx";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
+import type { HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
+import { readHomeConfigEnvAndPolicyInTx } from "@/app/home/settings/homeSettings";
 import { shouldDenyPublicSignupProvisioningAction } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 import { requireTeamInvitationFreshAccountAdmissionReferenceInTx } from "@/app/teams/invitations/freshAccountAdmission";
 import { readActiveTeamInvitationAdmissionReferenceInTx } from "@/app/teams/invitations/invitationLifecycle";
@@ -45,8 +46,10 @@ export async function isMtlsAcceptedByCurrentTeamPolicyInTx(
     invitation: boolean,
 ): Promise<boolean> {
     try {
+        const { env, homeGovernancePolicy } = await readHomeConfigEnvAndPolicyInTx(tx);
         const policy = await resolveTeamAuthenticationPolicyInTx(tx, {
-            env: await readHomeConfigEnvInTx(tx),
+            env,
+            homeGovernancePolicy,
             teamId: team.id,
             policy: team.authenticationPolicy,
             ...(invitation ? { admission: { kind: "team_invitation" as const } } : {}),
@@ -71,7 +74,8 @@ export async function finalizeMtlsAuthenticationInTx(
             invitation?: MtlsTeamInvitationReference;
         }>;
         claim?: AcquiredMtlsAuthenticationClaim;
-        env?: NodeJS.ProcessEnv;
+        env: NodeJS.ProcessEnv;
+        homeGovernancePolicy: HomeGovernancePolicyRecord;
     }>,
 ): Promise<Readonly<{
     token: string;
@@ -79,7 +83,7 @@ export async function finalizeMtlsAuthenticationInTx(
     teamId?: string;
     teamInvitationContinuation?: TeamInvitationPostAuthContinuationV1;
 }>> {
-    const env = params.env ?? await readHomeConfigEnvInTx(tx);
+    const { env, homeGovernancePolicy } = params;
     if (params.team?.invitation && !await isTeamMembershipAdmissionEnabled({ tx, env })) abort("not-eligible");
     const team = params.team
         ? await tx.team.findUnique({
@@ -103,6 +107,7 @@ export async function finalizeMtlsAuthenticationInTx(
         await acquireAccountSessionOwnerMetadataFencesInTx(tx, [existingIdentity.accountId], "content");
         if (!await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
             env,
+            homeGovernancePolicy,
             methodId: "mtls",
             actionId: "login",
             mode: "keyless",
@@ -129,6 +134,7 @@ export async function finalizeMtlsAuthenticationInTx(
         if (!settings.autoProvision
             || !await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
                 env,
+                homeGovernancePolicy,
                 methodId: "mtls",
                 actionId: "provision",
                 mode: "keyless",
@@ -167,6 +173,7 @@ export async function finalizeMtlsAuthenticationInTx(
     if (team && !params.team?.invitation) {
         const qualification = await qualifyTeamAuthenticationInTx(tx, {
             env,
+            homeGovernancePolicy,
             team,
             accountId,
             verifiedCredentialEvidence: [{ kind: "home_method", methodId: "mtls" }],

@@ -8,6 +8,7 @@ import { resolveAuthMethodRegistry } from "@/app/auth/methods/registry";
 import { readTeamAuthenticationConnectionDescriptorsInTx } from "@/app/auth/providers/identityProviderCatalog";
 import { readIdentityProviderInstancePresentationsByIdsInTx } from "@/app/auth/providers/managed/identityProviderInstanceLifecycle";
 import { teamIdentityConnectionReferenceKey } from "@/app/teams/identity/teamIdentityConnectionLifecycle";
+import type { HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import type { Tx } from "@/storage/inTx";
 import type { TeamAuthenticationReadCapture } from './teamAuthenticationReadCapture';
 
@@ -73,6 +74,7 @@ export async function qualifyTeamAuthenticationInTx(
     tx: Tx,
     input: Readonly<{
         env: NodeJS.ProcessEnv;
+        homeGovernancePolicy?: HomeGovernancePolicyRecord;
         team: TeamAuthenticationTeam;
         accountId: string;
         verifiedCredentialEvidence: readonly AuthTokenAuthenticationEvidenceV1[] | undefined;
@@ -96,6 +98,7 @@ export async function qualifyTeamAuthenticationsInTx(
     tx: Tx,
     input: Readonly<{
         env: NodeJS.ProcessEnv;
+        homeGovernancePolicy?: HomeGovernancePolicyRecord;
         teams: readonly TeamAuthenticationTeam[];
         accountId: string;
         verifiedCredentialEvidence: readonly AuthTokenAuthenticationEvidenceV1[] | undefined;
@@ -142,7 +145,10 @@ export async function qualifyTeamAuthenticationsInTx(
 
     try {
         const [homeAvailability, homeInstances, connections] = await Promise.all([
-            captureHomeAuthenticationAvailabilityInTx(tx, { env: input.env }, readCapture),
+            captureHomeAuthenticationAvailabilityInTx(tx, {
+                env: input.env,
+                ...(input.homeGovernancePolicy === undefined ? {} : { homeGovernancePolicy: input.homeGovernancePolicy }),
+            }, readCapture),
             readIdentityProviderInstancePresentationsByIdsInTx(tx, { ids: acceptedHomeMethodIds }, readCapture),
             readTeamAuthenticationConnectionDescriptorsInTx(tx, {
                 env: input.env,

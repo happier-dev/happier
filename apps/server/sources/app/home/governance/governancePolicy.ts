@@ -6,7 +6,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { HomeGovernancePolicyFieldV1Schema, type HomeGovernanceErrorCodeV1 } from "@happier-dev/protocol/home/governance";
 import { managedPlacementAudienceInTx } from "@/app/teams/managedPlacementAudience";
 import { db, isPrismaErrorCode } from "@/storage/db";
-import { resolveEffectiveHomeAuthMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { compareHomeAuthenticationPolicyMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { checkHomeAuthenticationPolicyRetainsLoginRoutesInTx } from "@/app/auth/methods/effectiveAccountLoginMethods";
 import { isAuthEmailDeliveryReady } from "@/app/auth/email/resolveAuthEmailDelivery";
 import { validateManagedIdentityNetworkPolicyForSave } from "@/app/auth/providers/managed/managedIdentityNetworkPolicyValidation";
@@ -270,26 +270,19 @@ type AuthenticationPolicyAssessment =
 async function assessAuthenticationPolicyChangeInTx(
     tx: Tx,
     policy: HomeAuthenticationPolicyV1 | null,
-    stored: HomeAuthenticationPolicyReadV1,
+    storedPolicy: HomeGovernancePolicyRecord,
     requestEnv: NodeJS.ProcessEnv,
     emailDeliveryReady: boolean,
 ): Promise<AuthenticationPolicyAssessment> {
     // A Home Settings save can change eligibility without moving the policy revision.
     const origin = readHomeConfigEnvOrigin(requestEnv);
     const env = origin
-        ? await (await import("@/app/home/settings/homeSettings")).readHomeConfigEnvInTx(tx, origin.base)
+        ? (await (await import("@/app/home/settings/homeSettings")).readHomeConfigEnvAndPolicyInTx(tx, origin.base, storedPolicy)).env
         : requestEnv;
-    const current = await resolveEffectiveHomeAuthMethodsInTx(tx, {
+    const { current, prospective: effective } = await compareHomeAuthenticationPolicyMethodsInTx(tx, {
         env,
-        homeAuthenticationPolicyOverride: stored,
-        emailDeliveryReady,
-    });
-    const prospective = policy === null
-        ? { status: "inherited" as const }
-        : { status: "narrowed" as const, policy };
-    const effective = await resolveEffectiveHomeAuthMethodsInTx(tx, {
-        env,
-        homeAuthenticationPolicyOverride: prospective,
+        homeGovernancePolicy: storedPolicy,
+        prospective: policy === null ? { status: "inherited" } : { status: "narrowed", policy },
         emailDeliveryReady,
     });
     if (effective.status !== "ready") return { valid: false };
@@ -330,7 +323,7 @@ async function assessAuthenticationPolicyChangeInTx(
     const widens = addsAny(enabledActionKeys(currentDecisions), enabledActionKeys(effective.decisions))
         || addsAny(provisionModeKeys(currentDecisions), provisionModeKeys(effective.decisions))
         || (!signInServiceOn(current.status === "ready" ? current.signInService : null) && signInServiceOn(effective.signInService))
-        || storagePolicyWidens(env, stored, policy);
+        || storagePolicyWidens(env, storedPolicy.authentication, policy);
     return { valid: true, widens };
 }
 
@@ -429,7 +422,7 @@ export async function setHomeGovernancePolicyInTx(
     let widening = false;
     if (input.patch.authenticationPolicy !== undefined) {
         const assessment = await assessAuthenticationPolicyChangeInTx(
-            tx, input.patch.authenticationPolicy, projectPolicyRow(current).authentication, input.env, input.emailDeliveryReady,
+            tx, input.patch.authenticationPolicy, projectPolicyRow(current), input.env, input.emailDeliveryReady,
         );
         if (!assessment.valid) return assessment.code
             ? { status: "refused", code: assessment.code }
