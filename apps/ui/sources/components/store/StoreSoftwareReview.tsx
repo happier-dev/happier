@@ -105,7 +105,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     () => (preset ? { ...preset, setup: composedSetup ?? preset.setup } : null),
     [preset, composedSetup],
   );
-  const hasComposedApp = Boolean(effectivePreset?.setup?.items.some((item) => item.kind === 'app'));
+  const hasComposedApp = Boolean(effectivePreset?.setup?.items?.some((item) => item.kind === 'app'));
   const recipe = props.intent === 'recipe' ? props.item : null;
   const recipeMachineId = props.intent === 'recipe' ? props.machineId : undefined;
   const pickingSetupMachine = preset !== null || recipe !== null;
