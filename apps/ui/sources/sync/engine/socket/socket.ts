@@ -8,7 +8,8 @@ import { resolveSessionViewerProjectionUpdate } from '@/sync/domains/session/rea
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveRunnerMachineContentKeyTrustV1 } from '@/sync/domains/machines/runnerMachineContentKeyTrust';
 import { readMachineInventoryRowReadiness, readObservedMachineDaemonStateVersion } from '@/sync/domains/machines/resolveServerScopedMachines';
-import { homeAccountCredentialScope, isTokenOnlyAuthCredentials } from '@/auth/storage/tokenStorage';
+import { homeAccountCredentialScope, isTokenOnlyAuthCredentials, readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
+import { admitMachineRowPlainMode } from '@happier-dev/sync-client';
 import {
     isSessionAccessOwner,
     normalizeSessionAccessProjection,
@@ -2197,7 +2198,7 @@ export async function handleUpdateContainer(params: {
                         ? machineUpdate.storageMode : undefined;
             } catch { /* Refuse the hint; the canonical refresh can recover unavailable Account facts. */ }
         }
-        const keyResolution = (machineUpdate.access === undefined && expectedAccountMode === undefined)
+        let keyResolution = (machineUpdate.access === undefined && expectedAccountMode === undefined)
             || (!runnerTrust && encryption && !isPlainMachineDataKeyMarker(publishedDataEncryptionKey))
             ? { status: 'unavailable' as const }
             : resolvePublishedMachineDataEncryptionKeyV1({
@@ -2218,6 +2219,17 @@ export async function handleUpdateContainer(params: {
             ...(runnerTrust?.trustedMachineKind ? { trustedMachineKind: runnerTrust.trustedMachineKind } : {}),
         });
         if (!isMachineCurrent()) return;
+        if (keyResolution.status === 'plain' && params.credentials) {
+            try {
+                admitMachineRowPlainMode({
+                    access: machineUpdate.access,
+                    viewerAccountId: viewerAccountId ?? undefined,
+                    custody: readAccountE2eeCustody(params.credentials),
+                });
+            } catch {
+                keyResolution = { status: 'unavailable' };
+            }
+        }
         if (encryption) {
             const machineKeys = new Map<string, Uint8Array | null>();
             const unavailableMachineIds = new Set<string>();

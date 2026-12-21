@@ -9,6 +9,7 @@ import { SessionEncryption } from '@/sync/encryption/sessionEncryption';
 import { Encryption } from '@/sync/encryption/encryption';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createDeferred, createMachineFixture } from '@/dev/testkit';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { fetchAndApplyMachines } from '@/sync/engine/machines/syncMachines';
 import { buildMachineActivityPlaceholder, readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { readMachineEncryptionContextInput } from '@/sync/encryption/machineEncryption';
@@ -363,6 +364,33 @@ describe('socket update handling: new-machine', () => {
         expect(storage.getState().machines['m-marker']?.availability?.kind).toBe('locked');
         expect(encryption.getMachineEncryption('m-marker')).toBeNull();
     });
+
+    it.each([
+        { viewerMode: 'e2ee', sharing: 'own', readiness: 'locked' },
+        { viewerMode: 'e2ee', sharing: 'shared', readiness: 'available' },
+        { viewerMode: 'plain', sharing: 'own', readiness: 'available' },
+    ] as const)('projects a Plain registration for a $viewerMode viewer and $sharing Machine as $readiness',
+        async ({ viewerMode, sharing, readiness }) => {
+            const viewer = 'viewer';
+            const machineId = 'ready-plain-machine';
+            const token = createAccountTokenForTests(viewer);
+            const secret = new Uint8Array(32).fill(17);
+            const credentials = viewerMode === 'e2ee' ? { token, secret: encodeBase64(secret, 'base64url') } : { token };
+            const encryption = await Encryption.create(secret);
+            await handleUpdateContainer({
+                ...buildBaseParams({ credentials, encryption, readAccountMode: async () => viewerMode }),
+                updateData: { id: 'plain-registration', seq: 1, createdAt: 1, body: {
+                    t: 'new-machine', machineId, seq: 1, metadata: '{}', metadataVersion: 1,
+                    daemonState: null, daemonStateVersion: 0, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                    active: true, activeAt: 1, createdAt: 1, updatedAt: 1,
+                    access: {
+                        custodian: { accountId: sharing === 'own' ? viewer : 'another-account', displayName: 'Owner' },
+                        role: 'manage', resourceMode: 'plain', accessState: 'ready',
+                    },
+                } },
+            });
+            expect(storage.getState().machines[machineId]?.availability?.kind).toBe(readiness);
+        });
 
     it('applies a placeholder machine and invalidates machines sync', async () => {
         const invalidateMachines = vi.fn();
