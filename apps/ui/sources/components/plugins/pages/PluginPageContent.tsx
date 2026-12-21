@@ -347,7 +347,7 @@ export function PluginPageContent(props: Readonly<{
     const [canvasChip, setCanvasChip] = React.useState<PluginMachineExecutionCanvasChip | undefined>();
     const canvasChipRef = React.useRef(canvasChip);
     canvasChipRef.current = canvasChip;
-    const canvasAnchorRef = React.useRef<View>(null);
+    const canvasAnchorRef = React.useRef<React.ElementRef<typeof View> | null>(null);
     const [canvasAnchor, setCanvasAnchor] = React.useState<PluginUiOpenPageMachinePickerRequestV1['anchor'] | null>(null);
     const canvasChipFit = React.useMemo(() => canvasPage
         ? { canvas: true as const, anchor: canvasAnchorRef, publish: setCanvasChip } : undefined, [canvasPage]);
@@ -669,7 +669,7 @@ function PluginPageRouteChrome(props: Readonly<{
 function PluginCanvasPageChrome(props: Readonly<{
     chipFit: React.ContextType<typeof PluginMachineExecutionChipFitContext>;
     routeActions: React.ReactNode;
-    anchorRef: React.RefObject<View | null>;
+    anchorRef: React.RefObject<React.ElementRef<typeof View> | null>;
     anchor: PluginUiOpenPageMachinePickerRequestV1['anchor'] | null;
 }>): React.ReactElement | null {
     useClaimPhoneBottomForPageBar();
