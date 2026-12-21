@@ -349,7 +349,7 @@ describe('workflow definition library summary read', () => {
     expect(result.definitions[0]).toMatchObject({ stepCount: 3, triggers: [], nextRunAt: 1_900_000_000_000 });
   });
 
-  it('batches legacy workflow definition body opens through artifactStore.readMany in one call instead of N individual reads', async () => {
+  it('starts the one batched legacy body read without waiting for trigger summaries', async () => {
     const makeDef = (count: number) => WorkflowDefinitionV1Schema.parse({
       version: 1,
       defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
@@ -407,13 +407,23 @@ describe('workflow definition library summary read', () => {
       update: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }),
       delete: async () => ({ ok: true }),
     };
+    const summariesRequested = Promise.withResolvers<void>();
+    const releaseSummaries = Promise.withResolvers<void>();
     const owner = createWorkflowDefinitionActions({
       artifactStore: store,
       encodeListCursor: row => row.artifactId,
       assertDefinitionWriteAllowed: () => {},
-      readWorkflowTriggerSummaries: async () => new Map(),
+      readWorkflowTriggerSummaries: async () => {
+        summariesRequested.resolve();
+        await releaseSummaries.promise;
+        return new Map();
+      },
     });
-    const result = WorkflowDefinitionListResultV1Schema.parse(await owner.list({}));
+    const listing = owner.list({});
+    await summariesRequested.promise;
+    const batchesWhileSummariesPending = readManyCalls.length;
+    releaseSummaries.resolve();
+    const result = WorkflowDefinitionListResultV1Schema.parse(await listing);
     expect(result.definitions.map(row => [row.definitionId, row.contentStatus, row.stepCount])).toEqual([
       [legacyIds[0], 'available', 1],
       [legacyIds[1], 'available', 2],
@@ -421,6 +431,7 @@ describe('workflow definition library summary read', () => {
       [modernId, 'available', 1],
     ]);
     expect(readManyCalls).toEqual([legacyIds]);
+    expect(batchesWhileSummariesPending).toBe(1);
     expect(readCalls).toEqual([]);
 
     // Missing and malformed legacy rows returned by readMany stay isolated per row.

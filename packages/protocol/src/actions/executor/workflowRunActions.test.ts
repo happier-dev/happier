@@ -5109,6 +5109,7 @@ describe('shared Account workflow run owner', () => {
     let recoveryIssued = false;
     let recoveredIds: string[] = [];
     let recoveredRows: WorkflowRunInvocationIndexV1[] = [];
+    const recoveryReadSelections: string[][] = [];
     const rows = new Map([[root.index.id, { index: root.index, contentEnvelope: root.contentEnvelope, parentRevision: 2 }],
       ...heldRows.map(row => [row.index.id, row] as const), ...(parallel ? [[boundaryId, boundary] as const] : []),
       ...(inherited ? [[predecessorId, predecessor] as const] : []), ...retainedRows.map(row => [row.index.id, row] as const)]);
@@ -5117,7 +5118,20 @@ describe('shared Account workflow run owner', () => {
         if (recoveryIssued && rejoinFailure) throw failure;
         return { ...snapshot, checkpointEnvelope };
       }
-      if (operation.operation === 'invocations.get') return { invocation: rows.get(String(operation.invocationId)) };
+      if (operation.operation === 'invocations.get') {
+        const id = String(operation.invocationId);
+        if (recoveryIssued) recoveryReadSelections.push([id]);
+        return { invocation: rows.get(id) };
+      }
+      if (operation.operation === 'invocations.list' && Array.isArray(operation.invocationIds)) {
+        const selected = operation.invocationIds.map(String);
+        recoveryReadSelections.push(selected);
+        const ordered = selected.flatMap(id => rows.get(id) ?? []).reverse();
+        const page = inherited ? ordered.slice(operation.cursor ? 2 : 0, operation.cursor ? undefined : 2) : ordered;
+        return { invocations: page.map(row => row.index), parentRevision: snapshot.run.revision, keyCensus: snapshot.keyCensus,
+          progressEnvelopesByInvocationId: Object.fromEntries(page.map(row => [row.index.id, row.contentEnvelope])),
+          ...(inherited && !operation.cursor && ordered.length > 2 ? { nextCursor: 'exact-selection-page-2' } : {}) };
+      }
       if (operation.operation === 'invocations.list') return { invocations: [...rows.values()].map(row => row.index),
         parentRevision: 2, keyCensus: snapshot.keyCensus,
         progressEnvelopesByInvocationId: Object.fromEntries([...rows.values()].map(row => [row.index.id, row.contentEnvelope])) };
@@ -5185,6 +5199,11 @@ describe('shared Account workflow run owner', () => {
     }
     await expect(owner.execute(args)).resolves.toMatchObject(expected);
     expect(recoveredIds).toEqual(heldRows.map(row => row.index.id));
+    if (parallel) {
+      const selected = [...recoveredIds, ...recoveredRows.map(row => row.id)].sort();
+      expect(recoveryReadSelections.map(ids => [...ids].sort())).toEqual(inherited ? [selected, selected] : [selected]);
+      recoveryReadSelections.length = 0;
+    }
     await expect(owner.execute(args)).resolves.toMatchObject(expected);
     expect(admissions).toBe(1);
     expect(restorations).toBe(scenario === 'retry_action' ? 0 : 1);
@@ -5198,6 +5217,10 @@ describe('shared Account workflow run owner', () => {
     expect(replacementProgress).not.toHaveProperty('input');
     expect(replacementProgress).not.toHaveProperty('reason');
     if (parallel) {
+      const replacementIds = recoveredRows.map(row => row.id).sort();
+      // Replaying the admitted restore still reads the original selection to join the correct attempt.
+      expect(recoveryReadSelections.filter(ids => ids.some(id => replacementIds.includes(id))).map(ids => [...ids].sort()))
+        .toEqual(inherited ? [replacementIds, replacementIds] : [replacementIds]);
       // A reply-loss rejoin must verify every replacement, including a child
       // that has since started. It cannot accept only the still-pending parent.
       const started = recoveredRows.at(-1)!;

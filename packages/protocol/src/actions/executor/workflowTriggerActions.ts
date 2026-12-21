@@ -685,6 +685,22 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       return pending;
     };
   };
+  const resolveWorkflowSourcesForList = (refs: readonly string[]) => {
+    const selection = new Set(refs);
+    const batch = selection.size ? deps.resolveWorkflows?.([...selection]) : undefined;
+    // Some projected rows never need the source (for example, legacy conversions).
+    batch?.catch(() => undefined);
+    return cacheWorkflowSources((ref, options) => {
+      const machineId = parseWorkflowDefinitionRefV1(ref)?.kind === 'plugin' ? options?.project?.machineId : undefined;
+      if (machineId !== undefined || !batch || !selection.has(ref)) return deps.resolveWorkflow(ref, options);
+      return batch.then(sources => {
+        const source = sources.get(ref);
+        if (!source) refuse('source_unavailable');
+        if (source.status === 'rejected') throw source.reason;
+        return source.value;
+      });
+    });
+  };
   type TriggerWrite = Readonly<{
     triggerId: string;
     trigger: AutomationTriggerDefinition | AutomationTriggerDefinitionInput;
@@ -1579,9 +1595,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const summaries = await automationRows(deps.automations.list, { scope: 'account_saved' });
         const refs = [...new Set(summaries.flatMap(row => row.workflowDefinitionId && !row.hostedWorkflow ? [row.workflowDefinitionId] : []))];
         const pluginRefs = new Set(refs.filter(ref => parseWorkflowDefinitionRefV1(ref)?.kind === 'plugin'));
-        const sources = await Promise.allSettled(refs.filter(ref => !pluginRefs.has(ref)).map(async ref => {
+        const savedRefs = refs.filter(ref => !pluginRefs.has(ref));
+        const resolveWorkflow = resolveWorkflowSourcesForList(savedRefs);
+        const sources = await Promise.allSettled(savedRefs.map(async ref => {
           try {
-            await resolveTarget({ kind: 'workflow', ref });
+            await resolveTarget({ kind: 'workflow', ref }, true, undefined, resolveWorkflow);
             return null;
           } catch (error) {
             const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : undefined;
@@ -1601,7 +1619,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
             scope: 'account_saved', workflowDefinitionIds: candidates.slice(offset, offset + ARTIFACT_LIST_PAGE_MAX_ITEMS_V1),
           }));
         }
-        const resolveWorkflow = cacheWorkflowSources(deps.resolveWorkflow);
         const projected = await Promise.allSettled([...new Map(rows.map(row => [row.id, row])).values()]
           .filter(row => !row.hostedWorkflow)
           .map(row => projectedDefinition(row, undefined, undefined, {
@@ -1629,33 +1646,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const uniqueRows = [...new Map(selectedRows.map((row) => [row.id, row])).values()];
       const sessionAdmissions = new Map<string, ReturnType<typeof readSessionAdmission>>();
       const authorizeExactScopes = 'workflow' in input && isWorkflowTriggerAgentCallerV1(caller);
-      let batchedWorkflows: ReturnType<NonNullable<WorkflowTriggerActionsDependencies['resolveWorkflows']>> | null = null;
-      let batchedRefs: ReadonlySet<string> | null = null;
-      if (!authorizeExactScopes && deps.resolveWorkflows) {
-        const uniqueRefs = [...new Set(uniqueRows.flatMap(row => {
-          if (!row.workflowDefinitionId || row.hostedWorkflow) return [];
-          if (deploymentBackupEnvironment && (!row.enabled || !row.triggers.some(trigger => trigger.enabled))) return [];
-          return [row.workflowDefinitionId];
-        }))];
-        if (uniqueRefs.length > 0) {
-          batchedRefs = new Set(uniqueRefs);
-          batchedWorkflows = deps.resolveWorkflows(uniqueRefs);
-          // Prevent unhandled rejections if no row reaches resolveWorkflowForList
-          // (e.g. observationOnly, legacy review_required, or opened() failure).
-          batchedWorkflows.catch(() => undefined);
-        }
-      }
-      const resolveWorkflowForList = cacheWorkflowSources((ref, selection) => {
-        const machineId = parseWorkflowDefinitionRefV1(ref)?.kind === 'plugin' ? selection?.project?.machineId : undefined;
-        return machineId === undefined && batchedWorkflows && batchedRefs?.has(ref)
-          ? batchedWorkflows.then(resolved => {
-            const settled = resolved.get(ref);
-            if (!settled) refuse('source_unavailable');
-            if (settled.status === 'rejected') throw settled.reason;
-            return settled.value;
-          })
-          : deps.resolveWorkflow(ref, selection);
-      });
+      const resolveWorkflowForList = resolveWorkflowSourcesForList(authorizeExactScopes ? [] : uniqueRows.flatMap(row => {
+        if (!row.workflowDefinitionId || row.hostedWorkflow) return [];
+        if (deploymentBackupEnvironment && (!row.enabled || !row.triggers.some(trigger => trigger.enabled))) return [];
+        return [row.workflowDefinitionId];
+      }));
       const listProjectionOptions = { resolveWorkflow: resolveWorkflowForList, caller };
       const projected = await Promise.allSettled(uniqueRows.map(async (row) => {
         if (authorizeExactScopes && row.scopeSessionId) {
@@ -1775,14 +1770,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const deploymentEnvironment = 'deploymentEnvironment' in input ? input.deploymentEnvironment : undefined;
       const canAddToExistingSet = target.kind === 'workflow' && !privateGsc && input.cloudGrowth?.jobKind !== 'workflow_template'
         && !('armingIssuer' in input && input.armingIssuer);
-      const existing = canAddToExistingSet ? (await scopedRows(deps.automations, scope?.sessionId,
-        { workflowDefinitionId: target.ref })).filter(row => row.workflowDefinitionId === target.ref && !row.hostedWorkflow) : [];
+      const scopeSessionId = scope?.sessionId ?? null;
+      const existing = canAddToExistingSet ? (await automationRows(deps.automations.listDetails, {
+        workflowDefinitionId: target.ref, ...(scopeSessionId ? { scopeSessionId } : { scope: 'account_saved' }),
+      })).filter(row => (row.scopeSessionId ?? null) === scopeSessionId
+        && row.workflowDefinitionId === target.ref && !row.hostedWorkflow) : [];
       const isSchedule = input.trigger.kind === 'schedule';
       const scheduleConsent = isSchedule ? readWorkflowOnceScheduleConsent(caller, parsed) : undefined;
       let incompatibleScheduleSet = false;
-      for (const candidate of existing) {
-        if (scheduleConsent && candidate.id !== scheduleConsent.automationId) continue;
-        const row = await read(candidate.id, scope?.sessionId);
+      for (const row of existing) {
+        if (scheduleConsent && row.id !== scheduleConsent.automationId) continue;
         const usesInvocationPlacement = row.executionRecipe?.v === 2 && row.executionRecipe.placement === 'action_invocation';
         const linked = row.deploymentEnvironment;
         const attached = linked !== undefined && linked.previewRole === undefined;
@@ -2326,23 +2323,30 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       // Listing Account-owned trigger sets consumes no execution placement.
       // Session caller admission belongs here, once for this Action.
       await assertSessionAdmission(input.sessionId, caller);
-      const sets: WorkflowTriggerSetV1[] = [];
-      for (const row of await automationRows(deps.automations.listDetails, { scopeSessionId: input.sessionId })) {
-        if (row.scopeSessionId === input.sessionId) sets.push(await projection(row));
-      }
-      const unavailable = { status: 'unavailable', code: 'target_unavailable' } as const;
-      let pullRequestLinks: SessionTriggerPullRequestLinksV1 = unavailable;
-      if (deps.pullRequests) {
-        try {
-          pullRequestLinks = await deps.pullRequests.listLinks(input.sessionId, caller);
-        } catch (error) {
-          caller?.signal?.throwIfAborted();
-          const details = error && typeof error === 'object' ? Reflect.get(error, 'details') : undefined;
-          const diagnostic = ActionRefusalDiagnosticV1Schema.safeParse(details && typeof details === 'object'
-            ? Reflect.get(details, 'diagnostic') : undefined);
-          if (diagnostic.success) pullRequestLinks = { ...unavailable, diagnostic: diagnostic.data };
+      const readSets = async () => {
+        const rows = (await automationRows(deps.automations.listDetails, { scopeSessionId: input.sessionId }))
+          .filter(row => row.scopeSessionId === input.sessionId);
+        const resolveWorkflow = resolveWorkflowSourcesForList(rows.flatMap(row =>
+          row.workflowDefinitionId && !row.hostedWorkflow ? [row.workflowDefinitionId] : []));
+        return await Promise.all(rows.map(row => projection(row, undefined, undefined, { resolveWorkflow })));
+      };
+      const readPullRequestLinks = async () => {
+        const unavailable = { status: 'unavailable', code: 'target_unavailable' } as const;
+        let pullRequestLinks: SessionTriggerPullRequestLinksV1 = unavailable;
+        if (deps.pullRequests) {
+          try {
+            pullRequestLinks = await deps.pullRequests.listLinks(input.sessionId, caller);
+          } catch (error) {
+            caller?.signal?.throwIfAborted();
+            const details = error && typeof error === 'object' ? Reflect.get(error, 'details') : undefined;
+            const diagnostic = ActionRefusalDiagnosticV1Schema.safeParse(details && typeof details === 'object'
+              ? Reflect.get(details, 'diagnostic') : undefined);
+            if (diagnostic.success) pullRequestLinks = { ...unavailable, diagnostic: diagnostic.data };
+          }
         }
-      }
+        return pullRequestLinks;
+      };
+      const [sets, pullRequestLinks] = await Promise.all([readSets(), readPullRequestLinks()]);
       caller?.signal?.throwIfAborted();
       return { sessionId: input.sessionId, sets, pullRequestLinks };
     },

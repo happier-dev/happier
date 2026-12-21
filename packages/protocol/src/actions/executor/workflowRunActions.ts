@@ -2403,6 +2403,34 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
   };
 
+  const readRecoveryProgress = async (
+    runId: string,
+    invocationIds: readonly string[],
+    revision: number,
+    encryption: Readonly<{ accountId: string; enc: WorkflowRunEncryptionV1 }>,
+    signal?: AbortSignal,
+  ): Promise<PriorInvocationRow[]> => {
+    const remaining = new Set(invocationIds);
+    const rows = new Map<string, PriorInvocationRow>();
+    let cursor: string | undefined;
+    do {
+      const page = await readRunInvocationProgressPage(runId, cursor, signal, { invocationIds });
+      if (!Array.isArray(page.invocations)) throw workflowError('content_unavailable');
+      const parentRevision = readProgressParentRevision(page.parentRevision);
+      if (parentRevision !== revision) throw workflowError('currentness_conflict');
+      const envelopes = page.invocations.length ? record(page.progressEnvelopesByInvocationId) : {};
+      for (const raw of page.invocations) {
+        const index = WorkflowRunInvocationIndexV1Schema.parse(raw);
+        if (index.runId !== runId || !remaining.delete(index.id)) throw workflowError('content_unavailable');
+        rows.set(index.id, { ...encryption, index, parentRevision,
+          progress: openProgress(runId, index, envelopes[index.id], encryption) });
+      }
+      cursor = typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
+    } while (cursor);
+    if (remaining.size > 0) throw workflowError('run_not_found');
+    return invocationIds.map(id => rows.get(id)!);
+  };
+
   const readInvocationGraph = async (
     runId: string,
     resolvedEncryption: Readonly<{ accountId: string; enc: WorkflowRunEncryptionV1 }>,
@@ -3434,17 +3462,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         || openedAccepted.snapshot.run.revision !== args.input.expectedRevision + 1) {
         throw workflowError('currentness_conflict');
       }
-      const replacements = await Promise.all(continuing.map(({ choiceIndex, prior }) => readPriorProgress(
-        args.input.runId,
-        replacementId(prior.index.id, choiceIndex),
-        resolvedEncryption,
-        signal,
-      )));
+      const replacements = await readRecoveryProgress(args.input.runId,
+        continuing.map(({ choiceIndex, prior }) => replacementId(prior.index.id, choiceIndex)),
+        openedAccepted.snapshot.run.revision, resolvedEncryption, signal);
       const exact = continuing.every(({ choice, prior }, index) => {
         const replacement = replacements[index]!;
-        return replacement.parentRevision === openedAccepted.snapshot.run.revision
-          && replacement.index.runId === args.input.runId
-          && replacement.index.parentRecordId === replacementParent(prior)
+        return replacement.index.parentRecordId === replacementParent(prior)
           && replacement.index.memberOrdinal === prior.index.memberOrdinal
           && replacement.index.attempt === (BigInt(prior.index.attempt) + 1n).toString()
           && replacement.index.lifecycle === 'pending'
@@ -3504,10 +3527,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (isIndeterminateWrite(error) || code === 'conflict' || code === 'currentness_conflict') {
         const fresh = await openAccepted(args.input.runId, signal);
         const freshEncryption = { accountId: fresh.accountId, enc: fresh.enc };
-        const rows = await Promise.all(preparedRecoveries.flatMap((prepared) => [
-          readPriorProgress(args.input.runId, prepared.prior.index.id, freshEncryption, signal),
-          readPriorProgress(args.input.runId, prepared.newId, freshEncryption, signal),
-        ]));
+        const rows = await readRecoveryProgress(args.input.runId,
+          preparedRecoveries.flatMap(prepared => [prepared.prior.index.id, prepared.newId]),
+          fresh.snapshot.run.revision, freshEncryption, signal);
         const freshCheckpoint = await openSnapshotCheckpoint({
           runId: args.input.runId,
           checkpointEnvelope: fresh.snapshot.checkpointEnvelope,
@@ -3519,8 +3541,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             const freshPrior = rows[index * 2]!;
             const replacement = rows[index * 2 + 1]!;
             return freshPrior.index.lifecycle === 'superseded'
-              && replacement.parentRevision === fresh.snapshot.run.revision
-              && replacement.index.runId === args.input.runId
               && replacement.index.parentRecordId === prepared.parentRecordId
               && replacement.index.memberOrdinal === prepared.prior.index.memberOrdinal
               && replacement.index.sequence === prepared.newSequence

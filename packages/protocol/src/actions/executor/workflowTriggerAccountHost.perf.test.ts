@@ -116,7 +116,7 @@ function createInMemoryHost(initialRows: AutomationDefinitionDetail[] = []) {
   const resolveEncryption = vi.fn(async () => e2eeEncryption);
   const resolveReadEncryption = vi.fn(async () => e2eeEncryption);
   const resolveWorkflow = vi.fn(async (_ref: string) => ({ definition }));
-  const resolveWorkflows = vi.fn(async (refs: readonly string[]) => new Map(
+  const resolveWorkflows = vi.fn<NonNullable<WorkflowTriggerAccountHostParams['resolveWorkflows']>>(async refs => new Map(
     refs.map(ref => [ref, { status: 'fulfilled' as const, value: { definition } }] as const),
   ));
   const randomBytes = vi.fn((length: number) => new Uint8Array(length).fill(3));
@@ -388,6 +388,98 @@ describe('workflowTriggerAccountHost perf contracts (W2-06)', () => {
     expect(listedFallback.sets).toHaveLength(4);
     expect(listedFallback.sets.every(set => set.health === 'available')).toBe(true);
     expect(spies.resolveWorkflow).toHaveBeenCalledTimes(3);
+  });
+
+  it('adds a second trigger to a saved Workflow with one Automation detail read', async () => {
+    const { actions, spies } = createInMemoryHost();
+    const target = { kind: 'workflow' as const, ref: '00000000-0000-4000-8000-000000000023' };
+    const project = { machineId: 'machine-one', directory: '/workspace' };
+    const trigger = {
+      kind: 'schedule' as const,
+      enabled: true,
+      schedule: { kind: 'interval' as const, everyMs: 60_000, scheduleExpr: null, timezone: null },
+    };
+    const first = await actions.add({ target, project, trigger });
+    vi.clearAllMocks();
+
+    const added = await actions.add({ target, project,
+      trigger: { ...trigger, schedule: { ...trigger.schedule, everyMs: 120_000 } } });
+
+    expect(added.set.automationId).toBe(first.set.automationId);
+    expect(added.set.triggers).toHaveLength(2);
+    expect(spies.listDetails).toHaveBeenCalledTimes(1);
+    expect(spies.list).not.toHaveBeenCalled();
+    expect(spies.get).not.toHaveBeenCalled();
+  });
+
+  it('starts the Session PR-link read with trigger details and batches only in-scope Workflow sources', async () => {
+    const { actions, createActionsWithOverrides, spies } = createInMemoryHost();
+    const sessionId = 'session-trigger-panel';
+    const refs = ['00000000-0000-4000-8000-000000000024', '00000000-0000-4000-8000-000000000025'];
+    const addTrigger = (ref: string, scopedSessionId: string) => actions.add({
+      lifetimeSession: { sessionId: scopedSessionId }, target: { kind: 'workflow', ref },
+      trigger: { kind: 'schedule', enabled: true,
+        schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } },
+    });
+    const first = await addTrigger(refs[0]!, sessionId);
+    const second = await addTrigger(refs[1]!, sessionId);
+    await addTrigger('00000000-0000-4000-8000-000000000026', 'different-session');
+
+    const readingDetails = Promise.withResolvers<void>();
+    const releaseDetails = Promise.withResolvers<void>();
+    const listDetails = spies.listDetails.getMockImplementation()!;
+    spies.listDetails.mockImplementation(async query => {
+      readingDetails.resolve();
+      await releaseDetails.promise;
+      return listDetails(query);
+    });
+    const listLinks = vi.fn(async () => []);
+    vi.clearAllMocks();
+    const result = createActionsWithOverrides({ resolveWorkflows: spies.resolveWorkflows,
+      pullRequests: { listLinks, attach: async () => {}, removeTrigger: async () => {} },
+    }).sessionList({ sessionId });
+
+    await readingDetails.promise;
+    const linkReadsBeforeDetails = listLinks.mock.calls.length;
+    releaseDetails.resolve();
+    await expect(result).resolves.toMatchObject({
+      sessionId, pullRequestLinks: [], sets: [first, second].map(({ set }) => ({ automationId: set.automationId, health: 'available' })),
+    });
+    expect(linkReadsBeforeDetails).toBe(1);
+    expect(spies.resolveWorkflows).toHaveBeenCalledExactlyOnceWith(refs);
+    expect(spies.resolveWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('finds orphaned saved triggers with one batch Workflow read and no individual reads', async () => {
+    const { actions, createActionsWithOverrides, spies } = createInMemoryHost();
+    const surviving = '00000000-0000-4000-8000-000000000021';
+    const missing = '00000000-0000-4000-8000-000000000022';
+    const trigger = {
+      kind: 'schedule' as const,
+      enabled: true,
+      schedule: { kind: 'interval' as const, everyMs: 60_000, scheduleExpr: null, timezone: null },
+    };
+    const addTrigger = (ref: string) => actions.add({ target: { kind: 'workflow', ref },
+      project: { machineId: 'machine-one', directory: '/workspace' }, trigger });
+    await addTrigger(surviving);
+    const orphanedTrigger = await addTrigger(missing);
+    const sourceGone = Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
+    spies.resolveWorkflow.mockImplementation(async ref => {
+      if (ref === missing) throw sourceGone;
+      return { definition };
+    });
+    spies.resolveWorkflows.mockImplementation(async refs => new Map(refs.map(ref => [
+      ref, ref === missing ? { status: 'rejected', reason: sourceGone }
+        : { status: 'fulfilled', value: { definition } },
+    ])));
+    vi.clearAllMocks();
+
+    const result = await createActionsWithOverrides({ resolveWorkflows: spies.resolveWorkflows })
+      .list({ scope: 'account_source_unavailable' });
+
+    expect(result.sets).toMatchObject([{ automationId: orphanedTrigger.set.automationId, health: 'source_unavailable' }]);
+    expect(spies.resolveWorkflows).toHaveBeenCalledExactlyOnceWith([surviving, missing]);
+    expect(spies.resolveWorkflow).not.toHaveBeenCalled();
   });
 
   it('SEC47-M1/L2: list() preserves typed per-ref rejections from resolveWorkflows and avoids unhandled rejections', async () => {

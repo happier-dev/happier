@@ -408,32 +408,6 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           }
           throw error;
         }
-        const demandedIds = page.items.filter(artifact => artifact.header.kind === 'workflow-definition.v1'
-          && !isWorkflowPublicationHeaderV1(artifact.header)
-          && WorkflowDefinitionIdV1Schema.safeParse(artifact.artifactId).success)
-          .slice(0, limit === undefined ? undefined : limit - definitions.length)
-          // Noncanonical Artifact identities cannot be Automation references;
-          // keep their display rows without poisoning neighboring summaries.
-          .filter(artifact => parseWorkflowDefinitionRefV1(artifact.artifactId)?.kind === 'artifact')
-          .map(artifact => artifact.artifactId);
-        let triggerSummaries: Awaited<ReturnType<NonNullable<typeof params.readWorkflowTriggerSummaries>>> | undefined;
-        let triggerSummaryErrorCode: WorkflowDefinitionListResultV1['definitions'][number]['triggerSummaryErrorCode'];
-        if (demandedIds.length > 0) {
-          try {
-            if (!params.readWorkflowTriggerSummaries) {
-              throw Object.assign(new Error('workflow_trigger_summary_unavailable'), { code: 'target_unavailable' });
-            }
-            triggerSummaries = await params.readWorkflowTriggerSummaries(demandedIds);
-          } catch (error) {
-            // Authorized Artifact content does not depend on scheduler enrichment.
-            // Preserve the typed failure and never retry with an unfiltered census.
-            const failure = normalizeWorkflowActionThrownError(error, undefined, true);
-            if (failure.errorCode === 'cancelled') throw error;
-            // The summary row carries the Workflow operation code set.
-            const operationCode = WorkflowOperationErrorCodeV1Schema.safeParse(failure.errorCode);
-            triggerSummaryErrorCode = operationCode.success ? operationCode.data : 'storage_unavailable';
-          }
-        }
         const listedRows = page.items.filter(artifact => artifact.header.kind === 'workflow-definition.v1'
           && !isWorkflowPublicationHeaderV1(artifact.header)
           && WorkflowDefinitionIdV1Schema.safeParse(artifact.artifactId).success)
@@ -447,37 +421,67 @@ export function createWorkflowDefinitionActions(params: Readonly<{
             }, parsed.data) ? parsed.data : null;
             return { artifact, parsed, readableHeader };
           });
-        // Every listed legacy body of the page is opened together, so the store's batch
-        // owner answers them in one read instead of one round trip per row.
-        const legacyIds = exactSelection ? [] : listedRows
-          .filter(({ artifact, readableHeader }) => readableHeader && artifact.bodyVersion !== undefined && readableHeader.previewSteps === undefined)
-          .map(({ artifact }) => artifact.artifactId);
-        const legacyOpenings = new Map<string, Readonly<{ ok: true; definition: WorkflowDefinitionV1 } | { ok: false; error: unknown }>>();
-        if (legacyIds.length > 0) {
-          if (params.artifactStore.readMany) {
-            const opened = await params.artifactStore.readMany(legacyIds);
-            if (opened.length !== legacyIds.length) throw new Error('artifact_read_batch_invalid');
-            legacyIds.forEach((definitionId, index) => {
-              const settled = opened[index]!;
-              if (settled.status === 'rejected') {
-                legacyOpenings.set(definitionId, { ok: false, error: settled.reason });
-                return;
+        const demandedIds = listedRows.map(({ artifact }) => artifact.artifactId)
+          // Noncanonical Artifact identities cannot be Automation references.
+          .filter(id => parseWorkflowDefinitionRefV1(id)?.kind === 'artifact');
+        const readTriggerSummaries = async () => {
+          let triggerSummaries: Awaited<ReturnType<NonNullable<typeof params.readWorkflowTriggerSummaries>>> | undefined;
+          let triggerSummaryErrorCode: WorkflowDefinitionListResultV1['definitions'][number]['triggerSummaryErrorCode'];
+          if (demandedIds.length > 0) {
+            try {
+              if (!params.readWorkflowTriggerSummaries) {
+                throw Object.assign(new Error('workflow_trigger_summary_unavailable'), { code: 'target_unavailable' });
               }
-              const row = settled.value;
-              try {
-                if (!row || row.artifactId !== definitionId) throw contentUnavailable('not_found');
-                legacyOpenings.set(definitionId, { ok: true, definition: parseReadArtifact(definitionId, row).definition });
-              } catch (error: unknown) {
-                legacyOpenings.set(definitionId, { ok: false, error });
-              }
-            });
-          } else {
-            const opened = await Promise.all(legacyIds.map(definitionId => read({ definitionId }).then(
-              value => [definitionId, { ok: true as const, definition: value.definition }] as const,
-              (error: unknown) => [definitionId, { ok: false as const, error }] as const)));
-            for (const [definitionId, outcome] of opened) legacyOpenings.set(definitionId, outcome);
+              triggerSummaries = await params.readWorkflowTriggerSummaries(demandedIds);
+            } catch (error) {
+              // Authorized Artifact content does not depend on scheduler enrichment.
+              // Preserve the typed failure and never retry with an unfiltered census.
+              const failure = normalizeWorkflowActionThrownError(error, undefined, true);
+              if (failure.errorCode === 'cancelled') throw error;
+              // The summary row carries the Workflow operation code set.
+              const operationCode = WorkflowOperationErrorCodeV1Schema.safeParse(failure.errorCode);
+              triggerSummaryErrorCode = operationCode.success ? operationCode.data : 'storage_unavailable';
+            }
           }
-        }
+          return { triggerSummaries, triggerSummaryErrorCode };
+        };
+        const openLegacyBodies = async () => {
+          // Every listed legacy body of the page is opened together, so the store's batch
+          // owner answers them in one read instead of one round trip per row.
+          const legacyIds = exactSelection ? [] : listedRows
+            .filter(({ artifact, readableHeader }) => readableHeader && artifact.bodyVersion !== undefined && readableHeader.previewSteps === undefined)
+            .map(({ artifact }) => artifact.artifactId);
+          const legacyOpenings = new Map<string, Readonly<{ ok: true; definition: WorkflowDefinitionV1 } | { ok: false; error: unknown }>>();
+          if (legacyIds.length > 0) {
+            if (params.artifactStore.readMany) {
+              const opened = await params.artifactStore.readMany(legacyIds, signal ? { signal } : undefined);
+              if (opened.length !== legacyIds.length) throw new Error('artifact_read_batch_invalid');
+              legacyIds.forEach((definitionId, index) => {
+                const settled = opened[index]!;
+                if (settled.status === 'rejected') {
+                  legacyOpenings.set(definitionId, { ok: false, error: settled.reason });
+                  return;
+                }
+                const row = settled.value;
+                try {
+                  if (!row || row.artifactId !== definitionId) throw contentUnavailable('not_found');
+                  legacyOpenings.set(definitionId, { ok: true, definition: parseReadArtifact(definitionId, row).definition });
+                } catch (error: unknown) {
+                  legacyOpenings.set(definitionId, { ok: false, error });
+                }
+              });
+            } else {
+              const opened = await Promise.all(legacyIds.map(definitionId => read({ definitionId, ...(signal ? { signal } : {}) }).then(
+                value => [definitionId, { ok: true as const, definition: value.definition }] as const,
+                (error: unknown) => [definitionId, { ok: false as const, error }] as const)));
+              for (const [definitionId, outcome] of opened) legacyOpenings.set(definitionId, outcome);
+            }
+          }
+          return legacyOpenings;
+        };
+        const [{ triggerSummaries, triggerSummaryErrorCode }, legacyOpenings] = await Promise.all([
+          readTriggerSummaries(), openLegacyBodies(),
+        ]);
         for (const { artifact, parsed, readableHeader } of listedRows) {
           const identity = WorkflowDefinitionIdV1Schema.safeParse(artifact.artifactId);
           if (!identity.success) continue;
