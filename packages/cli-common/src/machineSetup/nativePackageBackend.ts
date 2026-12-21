@@ -57,6 +57,8 @@ async function inspectAptLockIdentities(): Promise<'busy' | 'clear' | 'unknown'>
 export async function inspectAptLocks(run: NativeRun): Promise<'busy' | 'clear' | 'unknown'> {
     const result = await run('lslocks', ['--json', '--notruncate', '--output', 'PATH'], locale);
     if (result.code !== 0) return 'unknown';
+    // Older util-linux versions can print nothing for an empty lock table.
+    if (result.stdout.trim() === '') return inspectAptLockIdentities();
     let value: unknown;
     try { value = JSON.parse(result.stdout); } catch { return 'unknown'; }
     if (!value || typeof value !== 'object' || !('locks' in value) || !Array.isArray(value.locks)) return 'unknown';

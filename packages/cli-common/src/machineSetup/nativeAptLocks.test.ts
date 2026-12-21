@@ -22,6 +22,28 @@ beforeEach(async () => {
 });
 
 describe('APT locks with unresolved native paths', () => {
+    it.each([
+        { label: 'a clear kernel lock table', locks: '', reason: null },
+        { label: 'an APT lock in the kernel table', locks: `1: POSIX ADVISORY WRITE 42 08:02:${inode} 0 EOF\n`, reason: 'package_manager_busy' },
+        { label: 'an unreadable kernel lock table', locks: null, reason: 'needs_admin_to_check' },
+    ])('classifies successful empty lslocks output using $label before mutating APT', async ({ locks, reason }) => {
+        if (locks === null) vi.mocked(readFile).mockRejectedValue(Object.assign(new Error('Denied'), { code: 'EACCES' }));
+        else vi.mocked(readFile).mockResolvedValue(locks);
+        const effects: string[] = [];
+        const run: NativeRun = async executable => {
+            if (executable !== 'lslocks') effects.push(executable);
+            return { code: 0, stdout: '', stderr: '' };
+        };
+        const change = mutateApt(run, ['install', '--yes', '--', 'hello']);
+        if (reason === null) {
+            await expect(change).resolves.toBeUndefined();
+            expect(effects).toEqual(['apt-get']);
+        } else {
+            await expect(change).rejects.toMatchObject({ reasonCode: reason });
+            expect(effects).toEqual([]);
+        }
+    });
+
     it('allows APT when unreadable paths belong to unrelated locks, including the same inode on another device', async () => {
         vi.mocked(readFile).mockResolvedValue(`1: POSIX ADVISORY WRITE 42 08:03:${inode} 0 EOF\n`);
         expect(await inspectAptLocks(unresolved)).toBe('clear');
