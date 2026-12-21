@@ -925,6 +925,12 @@ async function startAdmittedExecutionRunInWorkspace(
       return startResult;
     }
 
+    const workflowObservation = args.params.workflowObservationSink && args.params.localInputId ? {
+      workflowRunId: args.params.workflowObservationSink.workflowRunId,
+      localInputId: args.params.localInputId,
+      sink: args.params.workflowObservationSink,
+      usage: createExactTurnUsageAccumulator(),
+    } : undefined;
     let preparedBackend: Readonly<{
       backend: ExecutionRunHostRuntime;
       controller: ExecutionRunBackendController;
@@ -992,6 +998,7 @@ async function startAdmittedExecutionRunInWorkspace(
           ...(startProfileSourceCustody
             ? { profileSourceCustody: startProfileSourceCustody }
             : {}),
+          ...(workflowObservation ? { workflowUsageBound: true as const } : {}),
           observeWorkflowUsage: ({ turnId, observation }) => {
             const current = ctrl;
             if (sideQuestion && observation.modelId && observation.source !== 'derived_estimate') {
@@ -1066,16 +1073,7 @@ async function startAdmittedExecutionRunInWorkspace(
         failureSignal: failureSignal(),
         pendingHostBarrier: Promise.resolve(),
         ...(heldChildJobs ? { heldChildJobs } : {}),
-        ...(args.params.workflowObservationSink && args.params.localInputId
-          ? {
-              workflowObservation: {
-                workflowRunId: args.params.workflowObservationSink.workflowRunId,
-                localInputId: args.params.localInputId,
-                sink: args.params.workflowObservationSink,
-                usage: createExactTurnUsageAccumulator(),
-              },
-            }
-          : {}),
+        ...(workflowObservation ? { workflowObservation } : {}),
         terminalPromise,
         resolveTerminal,
       };

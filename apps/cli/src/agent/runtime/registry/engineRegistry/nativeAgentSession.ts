@@ -215,6 +215,7 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { createPublicAcpRuntimeProtocols } from '@/agent/acp/runtime/publicSession/createPublicAcpRuntimeProtocols';
 import { bindAcpReplaySessionToolSource } from '@/agent/acp/sessionClient';
+import type { AgentUsageObservedPayloadV1 } from '@happier-dev/protocol/runtime/agentUsageObservedPayloadV1';
 import type { UsageObservation } from '@/usage/usageObservation';
 import { toNativeAgentUsageObservation, buildNativeAgentUsageAccountingMetadata, isNativeContextOnlyUsageObservation } from '@/usage/nativeAgentUsageObservation';
 import type { UsageObservationPublishResult } from '@/usage/createUsageObservationPublisher';
@@ -1389,7 +1390,8 @@ export function createNativeAgentSessionUsageObserver(
 ) {
     const accountingPolicy = getAgentCatalogDefinition(normalizeBundledAgentRoutingId(usagePublisher.provider))?.nativeUsageAccounting;
     let fallbackUsagePublicationKey: string | undefined;
-    return (event: Extract<AgentSessionRuntimeEvent, { kind: 'usage-observed' }>, attribution?: UsageRequestAttribution): void => {
+    return (event: AgentUsageObservedPayloadV1 & Readonly<{ sequence: number; emittedAtMs: number }>,
+        attribution?: UsageRequestAttribution): void => {
         if (!isCurrent()) return;
         const observation = toNativeAgentUsageObservation(event, usagePublisher.provider);
         usagePublisher.onObservation?.({ turnId: event.turnId ?? null, observation });

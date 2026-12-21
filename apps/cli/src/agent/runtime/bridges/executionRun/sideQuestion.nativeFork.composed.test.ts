@@ -335,9 +335,13 @@ async function admitGuest(fixture: AdmittedSessionRunFixture, caller?: 'agent-se
 }
 
 it.each(['person', 'agent-session'] as const)('retains the admitted attached Run requester (%s) and refuses a different person stopping the Side Question', async caller => {
+  const usagePosts: { guest: boolean; body: unknown }[] = [];
+  const hostSessionReceipts: unknown[] = [];
   await withAdmittedSessionRun({
     fork: true, resume: true, directOwner: true, parentMetadata: parentResume,
-    replayTranscript: { guestToken, rows: [] },
+    replayTranscript: { guestToken, rows: [], observeRead() {} },
+    observeUsagePost: (authorization, body) => usagePosts.push({ guest: authorization === `Bearer ${guestToken}`, body }),
+    observeSessionUsageEmit: body => hostSessionReceipts.push(body),
     run: async fixture => {
       const { sessionId } = fixture.session;
       const bridge = fixture.bridge!;
@@ -371,7 +375,9 @@ it.each(['person', 'agent-session'] as const)('retains the admitted attached Run
           executionAuthorization: guest.authorization });
         await Promise.race([delegateNative.waitForInputs(1), bridge.waitForTerminal(delegateId)]);
         expect(delegateNative.opens).toHaveLength(1);
-        await bridge.stop(delegateId);
+        delegateNative.complete(undefined, 'observed-model');
+        await bridge.waitForTerminal(delegateId);
+        expect(bridge.getPublic(delegateId)).toMatchObject({ status: 'succeeded' });
 
         const questionNative = createNativeSessionBoundary();
         fixture.nativeOpen.mockImplementation(questionNative.open);
@@ -405,6 +411,11 @@ it.each(['person', 'agent-session'] as const)('retains the admitted attached Run
         expect(doesExternalActionConsumeRequesterAccountContentV1({
           actionId: 'execution.run.start', input: questionInput, target: { kind: 'session', sessionId },
         })).toBe(true);
+        await vi.waitFor(() => expect(usagePosts).toEqual([{ guest: true, body: expect.objectContaining({
+          subject: { kind: 'account_runtime', v: 1 }, tokens: expect.objectContaining({ input: 8, output: 4 }),
+        }) }]));
+        expect(usagePosts[0]!.body).not.toHaveProperty('sessionId');
+        expect(hostSessionReceipts).toEqual([]);
       } finally {
         await guest.dispose();
       }

@@ -1070,6 +1070,26 @@ function createNativeAgentInvocationContext(params: Readonly<{
     });
 }
 
+function resolveExecutionRunUsagePublisher(params: Readonly<{
+    start: CreateCliExecutionRunBackendParams['start'];
+    agentId: string;
+    sessionUsage?: NativeAgentSessionUsagePublisher;
+    keepsExistingSessionWorkflowUsage?: boolean;
+}>): NativeAgentSessionUsagePublisher | undefined {
+    const start = params.start;
+    const accountUsage = start?.finiteAccountUsage;
+    const sessionUsage = accountUsage || (start?.workflowUsageBound && !params.keepsExistingSessionWorkflowUsage)
+        ? undefined : params.sessionUsage;
+    const accountPublisher = accountUsage?.publish;
+    if (!sessionUsage && !accountPublisher && !start?.observeWorkflowUsage) return undefined;
+    return {
+        provider: params.agentId,
+        ...sessionUsage,
+        publish: input => sessionUsage ? sessionUsage.publish(input) : accountPublisher?.(input),
+        onObservation: start?.observeWorkflowUsage,
+    };
+}
+
 export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     runtime: AgentRuntime;
     /** Additive detached facet for a Session-primary Agent. */
@@ -1165,6 +1185,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     let watchDisposable: { dispose(): void | Promise<void> } | null = null;
     let executionRunContextLease: NativeAgentExecutionRunContextLease | null = null;
     let nativeContextPromise: Promise<AgentExecutionRunRuntimeContextV1> | null = null;
+    let observeFiniteUsage: ReturnType<typeof createNativeAgentSessionUsageObserver> | undefined;
     let lastSequence = -1;
     let terminal = false;
     let disposed = false;
@@ -1387,7 +1408,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         lastSequence = normalizedEvent.sequence;
         if (normalizedEvent.kind === 'usage-observed') {
             try {
-                params.options.start?.observeWorkflowUsage?.({
+                if (observeFiniteUsage) observeFiniteUsage(normalizedEvent);
+                else params.options.start?.observeWorkflowUsage?.({
                     turnId: normalizedEvent.turnId ?? null,
                     observation: toNativeAgentUsageObservation(normalizedEvent, params.lease.agentId),
                 });
@@ -1626,6 +1648,15 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                         'Execution-run permission interaction target is unavailable', 'execution_run_interaction_unavailable'),
                     ...(initialActionAttribution ? { actionRequestAttributionV1: materializeActionRequestAttributionV1(initialActionAttribution) } : {}),
                 }) : null;
+            if (bounded && !params.sessionTurnRecoveryOwned) {
+                const usagePublisher = resolveExecutionRunUsagePublisher({
+                    start: params.options.start, agentId: params.lease.agentId, sessionUsage: sessionLease?.usagePublisher,
+                });
+                if (usagePublisher) {
+                    observeFiniteUsage = createNativeAgentSessionUsageObserver(usagePublisher,
+                        () => !disposed && !signal.aborted && params.lease.isCurrent());
+                }
+            }
             const context = params.createExecutionRunContext
                 ? (executionRunContextLease = await params.createExecutionRunContext({
                     services: fallbackServices,
@@ -2181,13 +2212,12 @@ export function createNativeAgentSessionExecutionRunHostRuntime(params: Readonly
                     }
                     throw contextBoundaryError;
                 }
-                const observeUsage = sessionContext.usagePublisher || params.options.start?.observeWorkflowUsage
-                    ? createNativeAgentSessionUsageObserver({
-                        provider: sessionContext.usagePublisher?.provider ?? params.lease.agentId,
-                        ...sessionContext.usagePublisher,
-                        publish: input => sessionContext.usagePublisher?.publish(input),
-                        onObservation: params.options.start?.observeWorkflowUsage,
-                    }, () => !readBoundaryError())
+                const usagePublisher = resolveExecutionRunUsagePublisher({
+                    start: params.options.start, agentId: params.lease.agentId, sessionUsage: sessionContext.usagePublisher,
+                    keepsExistingSessionWorkflowUsage: true,
+                });
+                const observeUsage = usagePublisher
+                    ? createNativeAgentSessionUsageObserver(usagePublisher, () => !readBoundaryError())
                     : undefined;
                 let execution: AgentExecutionRunRuntime;
                 const initialAdmission: { result?: Awaited<ReturnType<AgentSessionRuntime['send']>> } = {};
@@ -2588,14 +2618,10 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     context,
                     capabilities: params.sessionCapabilities,
                     ...(sessionContext.publications ? { publications: sessionContext.publications } : {}),
-                    ...(sessionContext.usagePublisher || params.options.start?.observeWorkflowUsage ? {
-                        usagePublisher: {
-                            provider: sessionContext.usagePublisher?.provider ?? params.lease.agentId,
-                            ...sessionContext.usagePublisher,
-                            onObservation: params.options.start?.observeWorkflowUsage,
-                            publish: input => sessionContext.usagePublisher?.publish(input),
-                        },
-                    } : {}),
+                    usagePublisher: resolveExecutionRunUsagePublisher({
+                        start: params.options.start, agentId: params.lease.agentId, sessionUsage: sessionContext.usagePublisher,
+                        keepsExistingSessionWorkflowUsage: true,
+                    }),
                     ...(resumeSessionId ? { expectedProviderSessionId: resumeSessionId } : {}),
                     ...(request.configuration
                         ? { initialConfiguration: request.configuration }

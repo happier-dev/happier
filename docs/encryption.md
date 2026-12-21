@@ -1805,6 +1805,14 @@ create a Workspace reference merely to label native usage, because that row
 would also carry a root path. The collector retains its local project witness
 in sealed pending custody while Account Project admission is unavailable.
 
+Measured finite Run receipts are credited to the admitted requester's Account.
+They use the Run's Session when that Account owns it. Detached Runs and guest
+Runs on another Account's Session appear in the requester's Account Usage.
+The Home deduplicates Account receipts by observation identity. Account-only
+receipts carry measured deltas, since cumulative snapshots need a counter stream
+identity. If the Agent omits measurements or an older Home rejects the receipt,
+that Run contributes no total.
+
 The compact Usage filter inventory includes opaque Project-to-Machine
 associations from the same authorized accounting read. The page filter and
 the Usage Action share the Project title projection. An E2EE Account's daemon

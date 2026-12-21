@@ -351,6 +351,56 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     });
   });
 
+  it('publishes a detached finite receipt once, with Workflow usage staying in its invocation', async () => {
+    const received: unknown[] = [];
+    const plan = JSON.stringify({ summary: 'Complete.', sections: [{ title: 'Steps', items: ['Review the change'] }] });
+    await withAdmittedSessionRun({ directOwner: true, machineRunOwner: true,
+      machineRunAgentIsolation: requester => ({
+        requesterIdentity: { kind: 'isolated', requester, separationRequired: false }, read: () => undefined,
+      }),
+      observeUsagePost: (_authorization, body) => received.push(body),
+      run: async fixture => {
+        fixture.nativeDetachedOpen.mockImplementation(async () => {
+          let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+          return {
+            watch(listener) { publish = listener; return { dispose() {} }; },
+            async send(input) {
+              const turnId = input.delivery.turnId;
+              publish?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+              publish?.({ kind: 'turn-start', turnId, startedBy: 'host' });
+              publish?.({ kind: 'usage-observed', observationId: 'native-finite-receipt', turnId,
+                source: 'provider', scope: 'turn_delta',
+                tokens: { input: 8, output: 4, reasoning: null, cacheRead: null, cacheWrite: null, total: null } });
+              publish?.({ kind: 'message-delta', turnId, channel: 'assistant', text: plan });
+              publish?.({ kind: 'turn-complete', turnId });
+              return { status: 'admitted' };
+            },
+            async dispose() {},
+          };
+        });
+        const bridge = fixture.bridge!;
+        const launch = { sessionId: null, intent: 'plan', requesterWorkAttributionV1: fixture.requesterWorkAttributionV1 } as const;
+        const workflow: unknown[] = [];
+        const child = await fixture.start({ ...launch, workflowRunId: 'fixture-workflow', localInputId: 'workflow-input',
+          workflowObservationSink: { workflowRunId: 'fixture-workflow', async commit(event) {
+            if (event.kind === 'usage') workflow.push(event.usage);
+          } } });
+        await bridge.waitForTerminal(child.runId);
+        expect(bridge.getPublic(child.runId)).toMatchObject({ status: 'succeeded' });
+        expect(workflow).toHaveLength(1);
+        expect(received).toEqual([]);
+
+        const direct = await fixture.start(launch);
+        await bridge.waitForTerminal(direct.runId);
+        expect(bridge.getPublic(direct.runId)).toMatchObject({ status: 'succeeded' });
+        await vi.waitFor(() => expect(received).toEqual([expect.objectContaining({
+          subject: { kind: 'account_runtime', v: 1 }, tokens: expect.objectContaining({ input: 8, output: 4, reasoning: null }),
+        })]));
+        expect(received[0]).not.toHaveProperty('sessionId');
+      },
+    });
+  });
+
   it('persists streamed child tool provenance from its admitted runtime through the Run scope', async () => {
     const observations: unknown[] = [];
     await withAdmittedSessionRun({ directOwner: true, observeTranscriptObservation: payload => observations.push(payload), run: async fixture => {

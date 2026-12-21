@@ -33,6 +33,11 @@ export type ExecutionRunBackendStartContext = Readonly<{
   profileSourceCustody?: import('@happier-dev/protocol').PluginSourceCustodyV1;
   acpSessionModeId?: string;
   runtimeDescriptorV1?: import('@happier-dev/protocol').PortableRuntimeDescriptorV1;
+  workflowUsageBound?: true;
+  /** Account-only delivery under the Run's admitted requester custody. */
+  finiteAccountUsage?: Readonly<{
+    publish?: ReturnType<typeof import('@/usage/createUsageObservationPublisher').createUsageObservationPublisher>['publishAccountRuntime'];
+  }>;
   /**
    * Host-private projection of an already-normalized provider usage event.
    * The Execution Run controller supplies exact input correlation and durable

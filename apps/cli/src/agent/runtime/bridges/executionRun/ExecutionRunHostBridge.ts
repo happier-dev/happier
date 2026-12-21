@@ -96,7 +96,8 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildSessionTranscriptRetrievalInvocation } from '@/agent/tools/happierTools/runtime/buildSessionTranscriptRetrievalInvocation';
 import { readBackgroundRunTaskChoice, readLlmTaskRunnerCandidatesOnThisMachine, resolveLlmTaskRunnerOnThisMachine } from '@/agent/executionRuns/tasks/llmTaskRunner';
 import { projectLlmTaskRunnerResolutionWireV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
-import { readRequesterAccountActionTransportContext, readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createUsageObservationPublisher } from '@/usage/createUsageObservationPublisher';
+import { readRequesterAccountActionTransportContext, readRequesterAccountActionContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import {
@@ -1724,6 +1725,27 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const canUseInstalledAccount = usesSessionAccount && (scope === 'session_owned'
         || (run && this.runtimeAccountId && resolveExecutionRunRequesterAccountId(run) === this.runtimeAccountId));
     const resolveManagedPurposeBindingIntentSelection = canUseInstalledAccount ? this.resolveManagedPurposeBindingIntentSelection : undefined;
+    const start = opts.start;
+    const workflowUsageBound = start?.workflowUsageBound || Boolean(run?.originWorkflowRunId);
+    const finiteAccountUsage = run && start && run.runClass === 'bounded' ? (() => {
+      const ingress = opts.projectLaunchContext?.ingress;
+      const admitted = run.executionAuthorization;
+      const inbound = readRunRequesterAuthorization(ingress);
+      const requesterAccountId = admitted?.binding.accountId ?? resolveExecutionRunRequesterAccountId(run)
+        ?? inbound?.binding.accountId ?? ingress?.machineAdmission?.actorAccountId;
+      const requester = readRequesterAccountActionTransportContext(admitted)
+        ?? (inbound?.binding.accountId === requesterAccountId ? readRequesterAccountActionTransportContext(inbound) : null);
+      const ownsSession = scope === 'session_owned' && (requesterAccountId === undefined
+        ? usesSessionAccount : requesterAccountId === this.runtimeAccountId);
+      if (ownsSession) return undefined;
+      const bootstrap = ingress?.requesterSessionBootstrap ?? opts.projectLaunchContext?.requester?.bootstrap;
+      const transport = requester ?? (bootstrap?.attribution.accountId === requesterAccountId ? bootstrap : undefined)
+        ?? (requesterAccountId !== undefined && requesterAccountId === this.runtimeAccountId
+          ? sessionAccountSnapshotResolver?.readOperationContext?.() : undefined);
+      if (!transport || workflowUsageBound) return {};
+      return { publish: createUsageObservationPublisher({ token: transport.credentials.token,
+        apiServerUrl: transport.serverHttpBaseUrl, emitUsageEvent: () => null }).publishAccountRuntime };
+    })() : undefined;
     const sessionConfigurationMetadata = (() => {
       if (scope !== 'session_owned') return undefined;
       const metadata = this.sessionInteractionHost?.session.getMetadataSnapshot();
@@ -1810,15 +1832,18 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(opts.connectedServicesDefaultServiceIds && opts.connectedServicesDefaultServiceIds.length > 0
         ? { connectedServicesDefaultServiceIds: opts.connectedServicesDefaultServiceIds }
         : {}),
-      start: opts.start && run?.intent === 'review' && run.runClass === 'bounded' && run.requesterWorkAttributionV1
-        ? { ...opts.start, openReviewWork: () => openFiniteReviewWork(run, cwd, async () => {
-          const current = this.runs.get(run.runId);
-          if (!current) throw new Error('Review Run disappeared before retaining its checkpoint.');
-          const checkpoint = { ...current, reviewWorkPreparedCwd: cwd };
-          this.runs.set(run.runId, checkpoint);
-          await this.enqueueMarkerWrite(run.runId, () => retainExecutionRunState(checkpoint));
-        }) }
-        : opts.start ?? null,
+      start: start ? { ...start,
+        ...(finiteAccountUsage ? { finiteAccountUsage } : {}),
+        ...(workflowUsageBound ? { workflowUsageBound: true as const } : {}),
+        ...(run?.intent === 'review' && run.runClass === 'bounded' && run.requesterWorkAttributionV1
+          ? { openReviewWork: () => openFiniteReviewWork(run, cwd, async () => {
+            const current = this.runs.get(run.runId);
+            if (!current) throw new Error('Review Run disappeared before retaining its checkpoint.');
+            const checkpoint = { ...current, reviewWorkPreparedCwd: cwd };
+            this.runs.set(run.runId, checkpoint);
+            await this.enqueueMarkerWrite(run.runId, () => retainExecutionRunState(checkpoint));
+          }) } : {}),
+      } : null,
       happyHomeDir: this.happyHomeDir,
       ...(opts.engineRegistry ? { engineRegistry: opts.engineRegistry } : {}),
       ...(opts.providerLaunch ? { providerLaunch: opts.providerLaunch } : {}),

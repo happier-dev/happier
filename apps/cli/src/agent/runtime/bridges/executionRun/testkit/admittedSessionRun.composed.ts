@@ -140,6 +140,8 @@ type AdmittedSessionRunOptions = Readonly<{
     rows: readonly import('@happier-dev/protocol').SessionMessageV1[];
     observeRead(path: string, authorization: string | undefined, rowCount?: number): void;
   }>;
+  observeUsagePost?: (authorization: string | undefined, body: unknown) => void;
+  observeSessionUsageEmit?: (body: unknown) => void;
   runtimePluginIds?: readonly string[];
   parentCapabilitySelection?: import('@happier-dev/protocol').SessionCapabilitySelectionV1;
   parentMetadata?: Partial<import('@/api/types').Metadata>;
@@ -332,6 +334,11 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const lifecycleEvents: HookEventEnvelopeV1[] = [];
   const activationDisposals: string[] = [];
   const homeBoundary = new Map<string, number>();
+  if (options?.observeUsagePost) home.post('/v2/usage-events', async (request, reply) => {
+    options.observeUsagePost?.(request.headers.authorization, request.body);
+    if (request.headers.authorization !== `Bearer ${options.replayTranscript?.guestToken ?? token}`) return reply.code(403).send();
+    return { success: true, eventId: 'fixture-usage-event', createdAt: Date.now() };
+  });
   const unansweredHomeEvents = new Set<string>();
   home.addHook('onResponse', async (request, reply) => {
     const operation = `${request.method} ${new URL(request.url, origin).pathname} ${reply.statusCode}`;
@@ -380,6 +387,11 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         return;
       }
       const callback = args.at(-1);
+      if (event === 'usage-event' && options?.observeSessionUsageEmit) {
+        options.observeSessionUsageEmit(args[0]);
+        if (typeof callback === 'function') callback({ success: true });
+        return;
+      }
       if (event === SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT && typeof callback === 'function') {
         const declaration = SessionHumanPresenceVisibleReplaceV1Schema.parse(args[0]);
         callback({ v: 1, ok: true, admittedSessionIds: declaration.sessionIds });

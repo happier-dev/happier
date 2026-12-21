@@ -159,28 +159,32 @@ export const UsageNativeSessionLinkSchema = lazyZodSchema(() => z.strictObject({
   externalIdentityTag: z.optional(SessionExternalIdentityTagV1Schema),
 }));
 
+const usageMeasuredEventShape = () => ({
+  observedAt: z.number().check(z.int(), z.minimum(0)),
+  agentId: z.string().check(z.trim(), z.minLength(1)),
+  backendMode: OptionalNonEmptyStringSchema,
+  modelId: OptionalNonEmptyStringSchema,
+  source: z.string().check(z.trim(), z.minLength(1)),
+  scope: UsageObservationScopeSchema,
+  externalKey: OptionalNonEmptyStringSchema,
+  isCumulative: z.boolean(),
+  tokens: UsageObservationTokensSchema,
+  cost: UsageObservationCostSchema,
+  context: z.optional(UsageObservationContextSchema),
+  promptCache: z.optional(UsagePromptCacheSchema),
+});
+
 export const UsageEventIngestRequestSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   subject: z.optional(UsageNativeAccountingSubjectSchema),
   nativeSessionLink: z.optional(UsageNativeSessionLinkSchema),
   accounting: z.optional(UsageNativeAccountingEvidenceSchema),
   attribution: z.optional(UsageRequestAttributionSchema),
-  observedAt: z.number().check(z.int(), z.minimum(0)),
-  agentId: z.string().check(z.trim(), z.minLength(1)),
-  backendMode: OptionalNonEmptyStringSchema,
-  modelId: OptionalNonEmptyStringSchema,
+  ...usageMeasuredEventShape(),
   projectKey: OptionalNonEmptyStringSchema,
   workspaceId: OptionalNonEmptyStringSchema,
   machineId: OptionalNonEmptyStringSchema,
-  source: z.string().check(z.trim(), z.minLength(1)),
-  scope: UsageObservationScopeSchema,
-  externalKey: OptionalNonEmptyStringSchema,
   turnId: OptionalNonEmptyStringSchema,
-  isCumulative: z.boolean(),
-  tokens: UsageObservationTokensSchema,
-  cost: UsageObservationCostSchema,
-  context: z.optional(UsageObservationContextSchema),
-  promptCache: z.optional(UsagePromptCacheSchema),
   metadata: z.optional(z.record(z.string(), z.unknown())),
 }).check(z.superRefine((request, ctx) => {
   if (request.attribution && (request.subject || request.scope !== 'turn_delta' || request.isCumulative || request.turnId !== request.attribution.turnId)) {
@@ -199,6 +203,22 @@ export const UsageEventIngestRequestSchema = lazyZodSchema(() => z.strictObject(
   if (request.accounting && !request.subject) ctx.addIssue({ code: 'custom', path: ['accounting'], message: 'Native evidence requires a native subject.' });
 })));
 export type UsageEventIngestRequest = z.infer<typeof UsageEventIngestRequestSchema>;
+
+/** A measured finite Run receipt attributed only to the authenticated Account. */
+export const UsageAccountRuntimeEventIngestRequestSchema = lazyZodSchema(() => z.strictObject({
+  ...usageMeasuredEventShape(),
+  subject: z.strictObject({ kind: z.literal('account_runtime'), v: z.literal(1) }),
+  scope: z.literal('turn_delta'),
+  isCumulative: z.literal(false),
+  externalKey: z.string().check(z.trim(), z.minLength(1)),
+}));
+export type UsageAccountRuntimeEventIngestRequest = z.infer<typeof UsageAccountRuntimeEventIngestRequestSchema>;
+
+/** The HTTP endpoint's additive receipt arm has no Session socket or native batch representation. */
+export const UsageEventHttpIngestRequestSchema = lazyZodSchema(() => z.union([
+  UsageEventIngestRequestSchema,
+  UsageAccountRuntimeEventIngestRequestSchema,
+]));
 
 export const USAGE_NATIVE_EVENT_INGEST_BATCH_PATH = '/v2/usage-events/batch';
 
