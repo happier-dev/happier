@@ -6,8 +6,9 @@ import { createProviderProbeRequestFingerprintV1 } from '@happier-dev/protocol/p
 import { ProviderOriginRelativePathSchema } from '@happier-dev/protocol/providers/originRelativePathSchema';
 import { ProviderUsageParseResultV1Schema } from '@happier-dev/protocol/providers/contributions';
 import type { ProviderUsageParseResultV1 } from '@happier-dev/protocol/providers/contributions';
-import { validateProviderProbeResponseMetadata } from '@happier-dev/protocol/providers/safety/response';
+import { classifyProviderProbeHttpStatus, readProviderProbeRetryAfterMs, validateProviderProbeResponseMetadata } from '@happier-dev/protocol/providers/safety/response';
 import { containsProviderRegisteredSensitiveValue } from '@happier-dev/protocol/providers/sensitive-value-redaction';
+import { collectProviderCatalogPages, mergeSupplementalProviderCatalog } from '@happier-dev/protocol/providers/catalog/response';
 import { ProviderModelIdSchema } from '@happier-dev/protocol/providers/ids';
 import { normalizeProviderCredentialHeaderName, normalizeProviderPublicHeaders, normalizeProviderQueryParameterName } from '@happier-dev/protocol/providers/credential-headers';
 import type { ProviderCatalogParserV1, AssessedProviderEndpoint, ProviderErrorCodeV1, ProviderProbeRequestFingerprintV1 } from '@happier-dev/protocol';
@@ -214,16 +215,6 @@ function headerValue(headers: Readonly<Record<string, string | undefined>>, name
     if (key.toLowerCase() === target) return value;
   }
   return undefined;
-}
-
-function retryAfterMs(value: string | undefined, now: number): number | undefined {
-  if (!value) return undefined;
-  const seconds = Number(value.trim());
-  const delay = Number.isFinite(seconds)
-    ? Math.max(0, Math.floor(seconds * 1_000))
-    : Math.max(0, Date.parse(value) - now);
-  if (!Number.isFinite(delay)) return undefined;
-  return delay;
 }
 
 function decodeResponseBody(body: Uint8Array, encoding: string): Buffer {
@@ -597,26 +588,18 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
         currentUrl = redirectTarget;
         continue;
       }
-      if (response.status === 401 || response.status === 403) {
-        // A custom models route can return either status for the wrong path.
-        if (input.customEndpoint || input.credentialPolicy === 'none') {
-          throw new ProviderProbeClientError('provider_probe_response_invalid');
-        }
-        throw new ProviderProbeClientError(
-          credential ? 'provider_endpoint_unauthorized' : 'provider_endpoint_auth_required',
-          { httpStatus: response.status },
-        );
-      }
-      if (response.status === 429) {
-        throw new ProviderProbeClientError('provider_endpoint_rate_limited', {
-          retryAfterMs: retryAfterMs(headerValue(response.headers, 'retry-after'), now()),
+      const statusError = classifyProviderProbeHttpStatus(response.status, {
+        credentialSent: Boolean(credential),
+        // A custom models route can return either authentication status for the wrong path.
+        authenticationFailureIsInvalid: input.customEndpoint || input.credentialPolicy === 'none',
+      });
+      if (statusError) {
+        throw new ProviderProbeClientError(statusError, {
+          ...(statusError === 'provider_endpoint_unauthorized' || statusError === 'provider_endpoint_auth_required'
+            ? { httpStatus: response.status } : {}),
+          ...(statusError === 'provider_endpoint_rate_limited'
+            ? { retryAfterMs: readProviderProbeRetryAfterMs(headerValue(response.headers, 'retry-after'), now()) } : {}),
         });
-      }
-      if (response.status >= 500 && response.status <= 599) {
-        throw new ProviderProbeClientError('provider_endpoint_unavailable');
-      }
-      if (response.status < 200 || response.status >= 300) {
-        throw new ProviderProbeClientError('provider_probe_response_invalid');
       }
       let metadata;
       try {
@@ -677,50 +660,15 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
     const result = await getProjectedJson(input, credentialScope,
       body => parseProviderCatalogResponse(input.parser, body, input.contributedCatalogParsers),
       catalogContainsSensitiveRequestValue);
-    const { pagination } = result.value;
-    if (pagination) {
-      const url = new URL(input.path, input.endpointUrl);
-      const { requestParameter, totalItems } = pagination;
-      const firstPosition = 'page' in pagination ? pagination.page : 0;
-      const defaultPosition = 'page' in pagination ? '1' : '0';
-      if (result.finalUrl !== url.href || (url.searchParams.get(requestParameter) ?? defaultPosition) !== String(firstPosition)) {
-        throw new ProviderProbeClientError('provider_probe_response_invalid');
-      }
-      const models = new Map(result.value.models.map(model => [model.id, model]));
-      const loadStates = [...result.value.loadStates];
-      let compatibilityDiagnostic = result.compatibilityDiagnostic;
-      let pageInfo = pagination;
-      let position = firstPosition;
-      let itemsRead = pagination.itemsOnPage;
-      while (itemsRead < totalItems) {
-        if (pageInfo.itemsOnPage === 0) throw new ProviderProbeClientError('provider_probe_response_invalid');
-        position += 'page' in pageInfo ? 1 : pageInfo.itemsOnPage;
-        url.searchParams.set(requestParameter, String(position));
-        const { value, compatibilityDiagnostic: pageDiagnostic } = await getProjectedJson({
-          ...input, path: `${url.pathname}${url.search}`, followRedirects: false,
-        }, credentialScope, body => parseProviderCatalogResponse(input.parser, body, input.contributedCatalogParsers),
-        catalogContainsSensitiveRequestValue);
-        if (value.pagination?.requestParameter !== requestParameter || value.pagination.totalItems !== totalItems
-          || ('page' in pageInfo
-            ? !('page' in value.pagination) || value.pagination.page !== position
-            : 'page' in value.pagination)) {
-          throw new ProviderProbeClientError('provider_probe_response_invalid');
-        }
-        pageInfo = value.pagination;
-        itemsRead += pageInfo.itemsOnPage;
-        compatibilityDiagnostic ||= pageDiagnostic;
-        for (const model of value.models) {
-          if (models.has(model.id)) throw new ProviderProbeClientError('provider_probe_response_invalid');
-          models.set(model.id, model);
-        }
-        loadStates.push(...value.loadStates);
-      }
-      if (itemsRead !== totalItems) throw new ProviderProbeClientError('provider_probe_response_invalid');
-      return { requestFingerprint, finalUrl: result.finalUrl, compatibilityDiagnostic,
-        catalog: { models: [...models.values()], loadStates } };
-    }
-    return { requestFingerprint, finalUrl: result.finalUrl,
-      compatibilityDiagnostic: result.compatibilityDiagnostic, catalog: result.value };
+    const catalog = await collectProviderCatalogPages({
+      requestUrl: new URL(input.path, input.endpointUrl).href,
+      first: result,
+      invalidResponse: () => new ProviderProbeClientError('provider_probe_response_invalid'),
+      readPage: path => getProjectedJson({ ...input, path, followRedirects: false }, credentialScope,
+        body => parseProviderCatalogResponse(input.parser, body, input.contributedCatalogParsers),
+        catalogContainsSensitiveRequestValue),
+    });
+    return { requestFingerprint, ...catalog };
   }
 
   return {
@@ -728,22 +676,18 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
       return withProbeCredential(input.resolveCredential, async (credentialScope) => {
         const primary = await getCatalogPages(input, credentialScope);
         if (supplements.length === 0 || new URL(primary.finalUrl).origin !== new URL(input.endpointUrl).origin) return primary;
-        const models = new Map(primary.catalog.models.map(model => [model.id, model]));
-        const loadStates = [...primary.catalog.loadStates];
+        let catalog = primary.catalog;
         let compatibilityDiagnostic = primary.compatibilityDiagnostic;
         for (const supplement of supplements) {
           try {
             const result = await getCatalogPages({ ...input, ...supplement, followRedirects: false }, credentialScope);
             compatibilityDiagnostic ||= result.compatibilityDiagnostic;
-            loadStates.push(...result.catalog.loadStates.filter(state => !models.has(state.modelId)));
-            for (const model of result.catalog.models) {
-              if (!models.has(model.id)) models.set(model.id, model);
-            }
+            catalog = mergeSupplementalProviderCatalog(catalog, result.catalog);
           } catch (error) {
             if (!(error instanceof ProviderProbeClientError) || (error.httpStatus !== 401 && error.httpStatus !== 403)) throw error;
           }
         }
-        return { ...primary, compatibilityDiagnostic, catalog: { models: [...models.values()], loadStates } };
+        return { ...primary, compatibilityDiagnostic, catalog };
       });
     },
     getUsage(input: ProviderUsageGetRequest): Promise<ProviderUsageParseResultV1> {
@@ -798,7 +742,7 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
         }
         if (response.status === 429) {
           throw new ProviderProbeClientError('provider_endpoint_rate_limited', {
-            retryAfterMs: retryAfterMs(headerValue(response.headers, 'retry-after'), now()),
+            retryAfterMs: readProviderProbeRetryAfterMs(headerValue(response.headers, 'retry-after'), now()),
           });
         }
         if (response.status >= 500 && response.status <= 599) {

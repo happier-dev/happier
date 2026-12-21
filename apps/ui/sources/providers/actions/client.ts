@@ -9,7 +9,7 @@ import { PROVIDER_ACTION_INPUT_SCHEMAS_V1, PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 as 
 import { PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { ProviderBatchRequestV1Schema, ProviderBatchResultV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { createProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailure } from '@happier-dev/protocol/providers/errors';
-import { DaemonProviderProfileMigrationPreviewResponseV1Schema, DaemonProviderProfileMigrationConfirmResponseV1Schema,
+import { DaemonProviderBindingStatusResponseV1Schema, DaemonProviderProfileMigrationPreviewResponseV1Schema, DaemonProviderProfileMigrationConfirmResponseV1Schema,
     DaemonProviderProfileMigrationConflictConfirmResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import type { UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -292,7 +292,11 @@ export const mutateProviderConnection = (input: Readonly<{ serverId: string | nu
     PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1[input.request.action], input.request,
     outputs['providers.connections.update'], input, approval,
 );
-export const probeProviderConnection: ProviderActionMethod<'probeProviderConnection'> = async (input, approval) => {
+type SavedProviderProbeInput = Exclude<ProviderActionInput<'providers.probe'>, { kind: 'draft' }>;
+export const probeProviderConnection = async (
+    input: SavedProviderProbeInput & Pick<InvocationScope, 'serverId'>,
+    approval?: ProviderActionApprovalOptions,
+) => {
     const { serverId, ...request } = input;
     return invoke('providers.probe', request, outputs['providers.probe'], { serverId }, approval);
 };
@@ -320,7 +324,7 @@ export const describeProviderModels = async (input: ProviderActionInput<'provide
     }
     return result;
 };
-export const refreshProviderConnectionModels = async (input: Readonly<{ machineId: string; connectionId: string; serverId: string | null }>, approval?: ProviderActionApprovalOptions) => {
+export const refreshProviderConnectionModels = async (input: SavedProviderProbeInput & Pick<InvocationScope, 'serverId'>, approval?: ProviderActionApprovalOptions) => {
     const { serverId, ...request } = input;
     const result = await invoke('providers.models.refresh', { ...request, forceRefresh: true }, outputs['providers.models.refresh'], { serverId }, approval);
     if (result.status === 'success' && !('connectionId' in result)) throw createProviderErrorV1('provider_rpc_response_invalid');
@@ -364,7 +368,7 @@ export const setProviderDefaultModelSelection = async (input: ProviderActionInpu
     return invoke('providers.defaults.set', request, outputs['providers.defaults.set'], { serverId }, approval);
 };
 export const describeProviderBindingStatus: ProviderActionMethod<'describeProviderBindingStatus'> = (input, approval) => invoke(
-    'providers.binding.status', input.request, outputs['providers.binding.status'], input, approval,
+    'providers.binding.status', input.request, DaemonProviderBindingStatusResponseV1Schema, input, approval,
 );
 export const prepareLegacyProfileMigrationSource: ProviderActionMethod<'prepareLegacyProfileMigrationSource'> = (input, approval) => invoke(
     'providers.legacy.prepare', input.request, outputs['providers.legacy.prepare'], input, approval,

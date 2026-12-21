@@ -17,7 +17,8 @@ import {
   DaemonProviderProfileMigrationPrepareSourceRequestV1Schema, DaemonProviderProfileMigrationPrepareSourceResponseV1Schema,
 } from '../rpc/providers.js';
 import { ProviderDefaultModelSelectionMutationV1Schema } from './selection/v1.js';
-import { ProviderConnectionIdSchema, ProviderMachineIdSchema } from './ids.js';
+import { ProviderConnectionIdSchema, ProviderMachineIdSchema, ProviderModelIdSchema } from './ids.js';
+import { ProviderBindingCompatibilityV1Schema } from './compatibility/v1.js';
 import { PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 as batchAction, isProviderBatchActionIdV1, isProviderModelLoadActionIdV1, type ProviderActionIdV1, type ProviderBatchActionIdV1, type ProviderModelLoadActionIdV1 } from './providerActionIdsV1.js';
 import { PROVIDER_BATCH_INPUT_SCHEMAS_V1, ProviderBatchResultV1Schema } from './batchV1.js';
 import { ProviderGatewayChoiceInputV1Schema, ProviderGatewayChoiceResultV1Schema } from './gatewayContributionsV1.js';
@@ -86,6 +87,13 @@ export const PROVIDER_MODEL_SETTINGS_ACTION_ID_BY_OPERATION_V1 = {
   bulkVisibility: 'providers.models.visibility.bulk', confirmExperimental: 'providers.models.experimental.confirm',
 } as const satisfies Record<ModelSettingsAction, ProviderActionIdV1>;
 
+const accountConnectionOperationFields = {
+  scope: z.literal('account'),
+  connectionId: ProviderConnectionIdSchema,
+  machineId: z.optional(z.never()),
+};
+const accountConnectionOperationInput = lazyZodSchema(() => z.strictObject(accountConnectionOperationFields));
+
 export const PROVIDER_ACTION_INPUT_SCHEMAS_V1 = {
   [batchAction.submit]: PROVIDER_BATCH_INPUT_SCHEMAS_V1.submit,
   [batchAction.status]: PROVIDER_BATCH_INPUT_SCHEMAS_V1.status,
@@ -116,7 +124,10 @@ export const PROVIDER_ACTION_INPUT_SCHEMAS_V1 = {
   'providers.models.list': lazyZodSchema(() => accountInput(DaemonProviderModelsRequestV1Schema)),
   // Refresh contacts external Providers and cannot be smuggled into a safe read.
   'providers.models.projection': lazyZodSchema(() => accountInput(z.safeExtend(DaemonProviderModelProjectionRequestV1Schema, { forceRefresh: z.optional(z.never()) }))),
-  'providers.models.refresh': DaemonProviderModelRefreshRequestV1Schema,
+  'providers.models.refresh': lazyZodSchema(() => z.union([
+    DaemonProviderModelRefreshRequestV1Schema,
+    z.strictObject({ ...accountConnectionOperationFields, forceRefresh: z.literal(true) }),
+  ])),
   'providers.models.manual.add': lazyZodSchema(() => accountInput(modelSettingsInput('manualAdd'))),
   'providers.models.manual.remove': lazyZodSchema(() => accountInput(modelSettingsInput('manualRemove'))),
   'providers.models.visibility.set': lazyZodSchema(() => accountInput(modelSettingsInput('setVisibility'))),
@@ -129,10 +140,12 @@ export const PROVIDER_ACTION_INPUT_SCHEMAS_V1 = {
   'providers.models.load': modelLoadInput('load'),
   'providers.models.cancel_load': modelLoadInput('cancel'),
   'providers.models.unload': modelLoadInput('unload'),
-  'providers.probe': DaemonProviderProbeRequestV1Schema,
-  'providers.usage.refresh': DaemonProviderUsageRefreshRequestV1Schema,
+  'providers.probe': lazyZodSchema(() => z.union([DaemonProviderProbeRequestV1Schema, accountConnectionOperationInput])),
+  'providers.usage.refresh': lazyZodSchema(() => z.union([DaemonProviderUsageRefreshRequestV1Schema, accountConnectionOperationInput])),
   'providers.binding.status': lazyZodSchema(() => z.union([
     DaemonProviderBindingStatusRequestV1Schema,
+    z.strictObject({ ...accountConnectionOperationFields, agentTargetKey: DaemonProviderBindingStatusRequestV1Schema.shape.agentTargetKey,
+      modelId: ProviderModelIdSchema }),
     z.strictObject({ machineId: ProviderMachineIdSchema, sessionId: SessionProviderBindingSecurityChangeConfirmationV1Schema.shape.sessionId }),
   ])),
   'providers.legacy.prepare': DaemonProviderProfileMigrationPrepareSourceRequestV1Schema,
@@ -173,6 +186,7 @@ export const PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 = {
   'providers.usage.refresh': DaemonProviderUsageRefreshResponseV1Schema,
   'providers.binding.status': lazyZodSchema(() => z.union([
     DaemonProviderBindingStatusResponseV1Schema,
+    z.strictObject({ status: z.literal('account_compatibility'), compatibility: ProviderBindingCompatibilityV1Schema }),
     z.safeExtend(DaemonProviderBindingStatusChangedResponseV1Schema, {
       providerBindingSecurityChangeConfirmationV1: SessionProviderBindingSecurityChangeConfirmationV1Schema,
     }),

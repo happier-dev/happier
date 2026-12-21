@@ -19,7 +19,8 @@ import type { ProviderUsageSourceV1 } from '@happier-dev/protocol/providers/cont
 import { projectProviderUsageSourceSecurityFactsV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import type { ProviderConnectedAccountUsageSourceV1 } from '@happier-dev/protocol/rpc/providers';
 import type { AccountProviderDeclarationV1 } from '@happier-dev/protocol/providers/catalog/accountModelProjectionV1';
-import type { ProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/v1';
+import { resolveEffectiveProviderEndpointV1, type ProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/v1';
+import { classifyProviderEndpointSyntaxScope } from '@happier-dev/protocol/providers/safety/url';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 
 /** Settings and source browsing must join the same exact declaration/key authority. */
@@ -29,13 +30,17 @@ export function providerConnectionUsageAuthority(input: Readonly<{
   declaration: AccountProviderDeclarationV1 | null;
   secretBindings?: SavedSecretSlotBindingsV1;
   machineId: string | null;
-}>): Readonly<{ identity: string; secretBindings: SavedSecretSlotBindingsV1 | undefined }> {
-  const bindings = { ...input.secretBindings?.account,
-    ...(input.machineId ? input.secretBindings?.byMachineId?.[input.machineId] : {}) };
+}>): Readonly<{ identity: string; secretBindings: SavedSecretSlotBindingsV1 | undefined; machineId: string | null }> {
   const definition = input.declaration?.definition;
   const slots = new Set<string>();
+  let machineEndpoint = false;
   const requests = input.sources.map(source => {
     const endpoint = definition?.endpointTemplates.find(endpoint => endpoint.id === source.endpointTemplateId);
+    if (endpoint && input.connection && input.machineId) {
+      const effective = resolveEffectiveProviderEndpointV1({ connection: input.connection, template: endpoint, machineId: input.machineId });
+      machineEndpoint ||= effective.effectiveSource === 'machineOverride' || Boolean(effective.machineOverridePublicHeaders)
+        || Boolean(effective.baseUrl && classifyProviderEndpointSyntaxScope(effective.baseUrl) !== 'account');
+    }
     const credential = source.billingCredential ? null : definition?.credential;
     const transports = credential?.transports.filter(transport => transport.uses.includes('probe')
       && endpoint && transport.protocols.includes(endpoint.protocol)) ?? [];
@@ -62,11 +67,16 @@ export function providerConnectionUsageAuthority(input: Readonly<{
   });
   const select = (values: Readonly<Record<string, string>> | undefined) => Object.fromEntries(
     Object.entries(values ?? {}).filter(([slot]) => slots.has(slot)).sort(([a], [b]) => a.localeCompare(b)));
-  // Keep the binding's original scope for presentation while the identity and
-  // Saved Secret subscription both use only this read's declared credentials.
-  const secretBindings = input.secretBindings ? { account: select(input.secretBindings.account),
-    ...(input.machineId ? { byMachineId: { [input.machineId]: select(input.secretBindings.byMachineId?.[input.machineId]) } } : {}) } : undefined;
-  return { identity: stableJsonStringify([input.declaration?.contributionKey, input.connection?.deployment, requests, select(bindings)]), secretBindings };
+  const deviceBindings = input.machineId ? select(input.secretBindings?.byMachineId?.[input.machineId]) : {};
+  const portable = definition?.accountParsers && input.connection?.deployment.kind === 'external'
+    && !machineEndpoint && Object.keys(deviceBindings).length === 0;
+  const machineId = portable ? null : input.machineId;
+  // The key and Saved Secret subscription both use only this read's declared credentials.
+  const accountBindings = select(input.secretBindings?.account);
+  const secretBindings = input.secretBindings ? { account: accountBindings,
+    ...(machineId ? { byMachineId: { [machineId]: deviceBindings } } : {}) } : undefined;
+  const bindings = machineId ? { ...accountBindings, ...deviceBindings } : accountBindings;
+  return { machineId, identity: stableJsonStringify([input.declaration?.contributionKey, input.connection?.deployment, requests, bindings]), secretBindings };
 }
 
 type Invoke = Parameters<typeof acquireProviderConnectionUsageRefreshResource>[0]['invoke'];
@@ -126,7 +136,7 @@ export function useProviderConnectionUsage(
     ? observeSavedSecretCatalog(scope, { includeMaterial: false }) : undefined,
   [scope?.serverId, scope?.accountId, input.active, refsKey]);
   const identity =
-    scope && machineId && credentialIdentity !== null && binding?.isCurrent() && ready && accountLifetime?.isCurrent()
+    scope && (machineId !== null || !input.connectedAccountSource) && credentialIdentity !== null && binding?.isCurrent() && ready && accountLifetime?.isCurrent()
       && areServerAccountScopesEqual(accountLifetime.scope, scope) && areServerAccountScopesEqual(binding.scope, scope)
       ? JSON.stringify([
           scope.serverId,
@@ -140,7 +150,7 @@ export function useProviderConnectionUsage(
       : null;
   const [held, setHeld] = React.useState<Held | null>(null);
   React.useEffect(() => {
-    if (!identity || !scope || !machineId || !accountLifetime || !binding) return;
+    if (!identity || !scope || !accountLifetime || !binding) return;
     const acquired = acquireProviderConnectionUsageRefreshResource({
       serverId: scope.serverId,
       accountId: scope.accountId,

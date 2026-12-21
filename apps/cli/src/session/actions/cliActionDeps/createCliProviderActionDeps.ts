@@ -214,15 +214,17 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
         if (isProviderBatchActionRequestV1(request) || isProviderModelLoadActionRequestV1(request)
           || request.actionId === 'providers.connections.describe' || request.actionId === 'providers.connections.enabled.set'
           || request.actionId === 'providers.models.list'
-          || request.actionId === 'providers.probe' && !('kind' in request.input)
           || request.actionId === 'providers.binding.status' && 'selection' in request.input) {
           return params.executeProviderForAccount!(request, context);
         }
+        if (request.actionId === 'providers.probe' && !('kind' in request.input)) {
+          return params.executeProviderForAccount!({ actionId: request.actionId, input: { ...request.input, machineId } }, context);
+        }
         if (request.actionId === 'providers.models.refresh' && 'connectionId' in request.input) {
-          return params.executeProviderForAccount!({ actionId: request.actionId, input: request.input }, context);
+          return params.executeProviderForAccount!({ actionId: request.actionId, input: { ...request.input, machineId } }, context);
         }
         if (request.actionId === PROVIDER_USAGE_REFRESH_ACTION_ID_V1 && 'connectionId' in request.input) {
-          return params.executeProviderForAccount!({ actionId: request.actionId, input: request.input }, context);
+          return params.executeProviderForAccount!({ actionId: request.actionId, input: { ...request.input, machineId } }, context);
         }
         if ((request.actionId === 'providers.models.projection' || request.actionId === 'providers.models.refresh') && !('connectionId' in request.input)) {
           return params.projectModelsForAccount!({ ...request.input, machineId }, context);

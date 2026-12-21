@@ -10,7 +10,7 @@ import type { DaemonProviderModelsResponseV1 } from '../../rpc/providers.js';
 import { ProviderModelDescriptorV1Schema, projectProviderModelGenerationSettings } from '../../models/descriptor.js';
 import { createProviderErrorV1 } from '../errors.js';
 import { resolveProviderBindingDeclarationCompatibilityV1 } from '../compatibility/resolve.js';
-import { mergeProviderCatalogV1, providerCatalogPermitsUnlistedModelIdV1 } from './merge.js';
+import { mergeProviderCatalogV1, providerCatalogPermitsUnlistedModelIdV1, type ProviderCatalogTransitionStateV1 } from './merge.js';
 import { resolveProviderCurrentSelectionRecoveryV1 } from './currentSelectionRecoveryV1.js';
 import { projectProviderCatalogForPicker } from './pickerProjectionV1.js';
 import type { ProviderConnectionCatalog } from './pickerTypesV1.js';
@@ -58,13 +58,15 @@ type AccountConnectionCatalogInputV1 = Readonly<{
   catalog: ProviderConnectionsCatalogV1;
   connection: ProviderConnectionV1;
   source: ProviderContributionV1 | CustomProviderTemplateV1;
+  probeState?: ProviderCatalogTransitionStateV1;
 }>;
 
-function mergeAccountConnectionCatalog(source: AccountConnectionCatalogInputV1['source'], manualModels: readonly ProviderManualModelV1[] = []) {
+function mergeAccountConnectionCatalog(source: AccountConnectionCatalogInputV1['source'], manualModels: readonly ProviderManualModelV1[] = [],
+  probeState: ProviderCatalogTransitionStateV1 = { snapshot: null, staleProbeModels: [] }) {
   return mergeProviderCatalogV1({
     staticModels: 'staticModels' in source.catalog ? source.catalog.staticModels : [],
     manualModels,
-    probeState: { snapshot: null, staleProbeModels: [] },
+    probeState,
     ...('membershipPolicy' in source.catalog ? { membershipPolicy: source.catalog.membershipPolicy } : {}),
   });
 }
@@ -76,14 +78,19 @@ function isAccountConnectionModelHidden(visibility: ProviderConnectionsCatalogV1
   })) === 'hidden';
 }
 
+export function readAccountProviderConnectionCatalogV1(input: AccountConnectionCatalogInputV1) {
+  return mergeAccountConnectionCatalog(input.source, readOwnRecordValue(input.catalog.manualModelsByConnectionId, input.connection.id),
+    input.probeState);
+}
+
 /** Account management rows; machine probes and runtime availability are separate observations. */
 export function projectAccountProviderConnectionModelsV1(input: AccountConnectionCatalogInputV1):
   Extract<DaemonProviderModelsResponseV1, { status: 'success' }>['models'] {
-  const { catalog, connection, source } = input;
-  return mergeAccountConnectionCatalog(source, readOwnRecordValue(catalog.manualModelsByConnectionId, connection.id)).rows.map(row => ({
-    id: row.descriptor.id, name: row.descriptor.name, source: row.sources.manual ? 'manual' : 'static',
+  const { catalog, connection } = input;
+  return readAccountProviderConnectionCatalogV1(input).rows.map(row => ({
+    id: row.descriptor.id, name: row.descriptor.name, source: row.sources.manual ? 'manual' : row.sources.probe ? 'probe' : 'static',
     // Account-only reads also carry searchable descriptions and exact model facts for editors.
-    ...(row.descriptor.description || row.descriptor.modelOptions || row.descriptor.inlineCompletion || row.descriptor.nextEdit ? {
+    ...(row.sources.probe || row.descriptor.description || row.descriptor.modelOptions || row.descriptor.inlineCompletion || row.descriptor.nextEdit ? {
       descriptor: ProviderModelDescriptorV1Schema.parse(projectProviderModelGenerationSettings(
         row.descriptor, connection.modelSettings?.[row.descriptor.id],
       )),
@@ -144,7 +151,7 @@ export function projectAccountProviderModelsV1(input: AccountProviderModelProjec
       ? declarations.get(canonicalizeProviderContributionKeyV1(connection.source.contributionKey)) : undefined;
     const source = connection.source.kind === 'custom' ? connection.source.template : declaration?.definition;
     if (!source) continue;
-    const merged = mergeAccountConnectionCatalog(source, readOwnRecordValue(input.catalog.manualModelsByConnectionId, connection.id));
+    const merged = readAccountProviderConnectionCatalogV1({ catalog: input.catalog, connection, source });
     const runtimeCredentialConfigured = connection.deployment.kind === 'external'
       && source.credential?.required === false
       && readSavedSecretSlotBindingIdAtScopeV1(

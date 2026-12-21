@@ -8,7 +8,8 @@ import type { PluginProjectedActionV2, PluginProjectedDragSourceEntryV1, PluginP
 import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginAccountApi, PluginClientApi } from '@happier-dev/plugin-sdk';
 import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
-import type { PluginUiResourceProjection, PluginUiConnectedAccountDescriptorProjection } from '@/sync/domains/plugins/ui/projection';
+import type { ProviderCatalogParser, ProviderUsageParser } from '@happier-dev/plugin-sdk/providers';
+import type { PluginUiResourceProjection, PluginUiConnectedAccountDescriptorProjection, PluginUiAccountProviderParserProjection } from '@/sync/domains/plugins/ui/projection';
 import type { PluginDragSourceRuntime, PluginDropTargetRuntime } from '@happier-dev/plugin-sdk';
 import type { PluginProjectedWorkItemsEntryV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -149,6 +150,49 @@ export function resolvePluginUiAccountResourceRefusal(input: Readonly<{
         .readRefusal?.(resolved.address, { kind: 'account', serverId, accountId, custodyId }) ?? null;
 }
 
+async function prepareAccountFamilyRegistration(input: Readonly<{
+    family: 'connectedAccountDescriptors' | 'providers';
+    projection: PluginUiConnectedAccountDescriptorProjection | PluginUiAccountProviderParserProjection;
+    platform: PluginContributionClientPlatform;
+    target?: Readonly<{ artifactId: string; exportName: string }>;
+    reader?: PluginUiClientExecutableRegistrationReader;
+    signal?: AbortSignal;
+}>): Promise<PluginUiClientExecutableRegistration | null> {
+    const { family, projection, target } = input;
+    const origin = readPluginUiAccountExecutableOrigin(projection);
+    if (!target || !origin || projection.occurrenceId !== origin.custodyId) return null;
+    const registration = (input.reader ?? getInstalledPluginUiClientExecutableComposition()).read({
+        family, pluginId: projection.pluginId, localId: projection.id, target: { realm: 'account', ...target, platform: input.platform },
+        executionOrigin: null, occurrenceId: origin.custodyId,
+    });
+    if (!registration || registration.registration.family !== family
+        || registration.right.target.realm !== 'account' || !registration.authority || !('kind' in registration.authority)
+        || registration.authority.serverId !== origin.serverId || registration.authority.accountId !== origin.accountId
+        || registration.authority.custodyId !== origin.custodyId) return null;
+    await registration.prepare?.(input.signal);
+    return registration;
+}
+
+export async function resolvePluginUiAccountProviderParsers(input: Readonly<{
+    provider: PluginUiAccountProviderParserProjection;
+    platform: PluginContributionClientPlatform;
+    signal?: AbortSignal;
+}>): Promise<Readonly<{
+    registration: PluginUiClientExecutableRegistration;
+    catalogParsers?: Readonly<Record<string, ProviderCatalogParser>>;
+    usageParsers?: Readonly<Record<string, ProviderUsageParser>>;
+}> | null> {
+    const registration = await prepareAccountFamilyRegistration({ ...input, projection: input.provider, family: 'providers',
+        target: input.provider.definition.accountParsers });
+    if (!registration) return null;
+    // The registration scope checks each parser id and callback against its declaration.
+    const parsers = registration.registration.value as Readonly<{
+        catalogParsers?: Readonly<Record<string, ProviderCatalogParser>>;
+        usageParsers?: Readonly<Record<string, ProviderUsageParser>>;
+    }>;
+    return { registration, ...parsers };
+}
+
 /** The selected Account authentication uses the same committed lazy index as Resources and Actions. */
 export async function resolvePluginUiAccountConnectedAccountRegistration(input: Readonly<{
     descriptor: PluginUiConnectedAccountDescriptorProjection;
@@ -159,20 +203,9 @@ export async function resolvePluginUiAccountConnectedAccountRegistration(input: 
     registration: PluginUiClientExecutableRegistration;
     runtime: Parameters<PluginAccountApi['connectedAccounts']['register']>[1];
 }> | null> {
-    const { descriptor } = input;
-    const target = descriptor.definition.authentication.account;
-    const origin = readPluginUiAccountExecutableOrigin(descriptor);
-    if (!target || !origin || descriptor.occurrenceId !== origin.custodyId) return null;
-    const registration = (input.reader ?? getInstalledPluginUiClientExecutableComposition()).read({
-        family: 'connectedAccountDescriptors', pluginId: descriptor.pluginId, localId: descriptor.id,
-        target: { realm: 'account', ...target, platform: input.platform },
-        executionOrigin: null, occurrenceId: origin.custodyId,
-    });
-    if (!registration || registration.registration.family !== 'connectedAccountDescriptors'
-        || registration.right.target.realm !== 'account' || !registration.authority || !('kind' in registration.authority)
-        || registration.authority.serverId !== origin.serverId || registration.authority.accountId !== origin.accountId
-        || registration.authority.custodyId !== origin.custodyId) return null;
-    await registration.prepare?.(input.signal);
+    const registration = await prepareAccountFamilyRegistration({ ...input, projection: input.descriptor,
+        family: 'connectedAccountDescriptors', target: input.descriptor.definition.authentication.account });
+    if (!registration) return null;
     return Object.freeze({ registration, get runtime() {
         // The SDK scope owns validation of the registered authentication ABI.
         return registration.registration.value as Parameters<PluginAccountApi['connectedAccounts']['register']>[1];

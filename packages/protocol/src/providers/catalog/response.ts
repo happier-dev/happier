@@ -190,3 +190,69 @@ export function parseProviderCatalogResponse(
   if (!parse) throw new ProviderCatalogFormatUnavailableError(parserId);
   return normalizeParsedCatalog(parse(input));
 }
+
+type ProjectedCatalogPage = Readonly<{
+  value: ParsedProviderCatalogResponse;
+  finalUrl: string;
+  compatibilityDiagnostic: boolean;
+}>;
+
+/** Complete the parser's exact page contract using the caller's admitted transport. */
+export async function collectProviderCatalogPages(input: Readonly<{
+  requestUrl: string;
+  first: ProjectedCatalogPage;
+  readPage(path: string): Promise<ProjectedCatalogPage>;
+  invalidResponse(): Error;
+}>): Promise<Readonly<{ finalUrl: string; compatibilityDiagnostic: boolean; catalog: ParsedProviderCatalogResponse }>> {
+  const result = input.first;
+  const { pagination } = result.value;
+  if (pagination) {
+    const url = new URL(input.requestUrl);
+    const { requestParameter, totalItems } = pagination;
+    const firstPosition = 'page' in pagination ? pagination.page : 0;
+    const defaultPosition = 'page' in pagination ? '1' : '0';
+    if (result.finalUrl !== url.href || (url.searchParams.get(requestParameter) ?? defaultPosition) !== String(firstPosition)) {
+      throw input.invalidResponse();
+    }
+    const models = new Map(result.value.models.map(model => [model.id, model]));
+    const loadStates = [...result.value.loadStates];
+    let compatibilityDiagnostic = result.compatibilityDiagnostic;
+    let pageInfo = pagination;
+    let position = firstPosition;
+    let itemsRead = pagination.itemsOnPage;
+    while (itemsRead < totalItems) {
+      if (pageInfo.itemsOnPage === 0) throw input.invalidResponse();
+      position += 'page' in pageInfo ? 1 : pageInfo.itemsOnPage;
+      url.searchParams.set(requestParameter, String(position));
+      const { value, compatibilityDiagnostic: pageDiagnostic } = await input.readPage(`${url.pathname}${url.search}`);
+      if (value.pagination?.requestParameter !== requestParameter || value.pagination.totalItems !== totalItems
+        || ('page' in pageInfo
+          ? !('page' in value.pagination) || value.pagination.page !== position
+          : 'page' in value.pagination)) {
+        throw input.invalidResponse();
+      }
+      pageInfo = value.pagination;
+      itemsRead += pageInfo.itemsOnPage;
+      compatibilityDiagnostic ||= pageDiagnostic;
+      for (const model of value.models) {
+        if (models.has(model.id)) throw input.invalidResponse();
+        models.set(model.id, model);
+      }
+      loadStates.push(...value.loadStates);
+    }
+    if (itemsRead !== totalItems) throw input.invalidResponse();
+    return { finalUrl: result.finalUrl, compatibilityDiagnostic,
+      catalog: { models: [...models.values()], loadStates } };
+  }
+  return { finalUrl: result.finalUrl, compatibilityDiagnostic: result.compatibilityDiagnostic, catalog: result.value };
+}
+
+/** Primary rows win, including the load state for each model they own. */
+export function mergeSupplementalProviderCatalog(primary: ParsedProviderCatalogResponse,
+  supplement: ParsedProviderCatalogResponse): ParsedProviderCatalogResponse {
+  const known = new Set(primary.models.map(model => model.id));
+  return {
+    models: [...primary.models, ...supplement.models.filter(model => !known.has(model.id))],
+    loadStates: [...primary.loadStates, ...supplement.loadStates.filter(state => !known.has(state.modelId))],
+  };
+}

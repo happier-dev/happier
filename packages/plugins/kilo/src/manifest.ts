@@ -28,7 +28,7 @@ import {
   KILO_CLOUD_PURPOSE, KILO_CLOUD_SELECTED_KEY_ENV,
 } from './connectedAccounts/cloudIdentity.js';
 import { KILO_GATEWAY_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
-import { KILO_BALANCE_PARSER_ID, parseKiloProfileBalance } from './provider/usage.js';
+import { accountParsers, usageParsers } from './accountProviderParsers.js';
 
 const {
   id: KILO_AGENT_SETTINGS_CONTRIBUTION_ID,
@@ -47,8 +47,7 @@ export const KILO_PLUGIN = definePlugin({
   version: '0.0.0',
   displayName: 'Kilo',
   entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
-  providers: { 'kilo-gateway': { declaration: KILO_GATEWAY_PROVIDER_CONTRIBUTION,
-    usageParsers: { [KILO_BALANCE_PARSER_ID]: parseKiloProfileBalance } } },
+  providers: { 'kilo-gateway': { declaration: { ...KILO_GATEWAY_PROVIDER_CONTRIBUTION, accountParsers }, usageParsers } },
   connectedAccountDescriptors: { [KILO_CLOUD_ACCOUNT.localId]: kiloCloudAccountDescriptor },
   hostAccess: {
     required: [{

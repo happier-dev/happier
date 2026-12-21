@@ -110,7 +110,8 @@ export function createProviderActionExecuteV1(host: Readonly<{
 }>): NonNullable<ActionExecutorDeps['providerActionExecute']> {
   return async (request, context): Promise<ActionExecuteResult> => {
     host.assertCurrent(context, request);
-    if (resolveProviderActionOwnerV1(request) === 'accountCatalog' && host.account) {
+    const owner = resolveProviderActionOwnerV1(request);
+    if (owner === 'accountCatalog' && host.account) {
       const saved = await host.account(request, context);
       if (!saved.ok) return saved;
       return { ...saved, result: await verifySavedProviderConnectionV1(request, saved.result, {
@@ -133,7 +134,7 @@ export function createProviderActionExecuteV1(host: Readonly<{
         : `account_settings_mutation_${outcome.status}`;
       return { ok: false, errorCode, error: errorCode, details: outcome };
     }
-    if (resolveProviderActionOwnerV1(request) !== 'machine') {
+    if (owner !== 'machine') {
       return { ok: false, errorCode: 'provider_account_action_unavailable', error: 'provider_account_action_unavailable' };
     }
     let bindingConfirmation: Omit<SessionProviderBindingSecurityChangeConfirmationV1, 'nextBindingSecurityFingerprint'> | undefined;

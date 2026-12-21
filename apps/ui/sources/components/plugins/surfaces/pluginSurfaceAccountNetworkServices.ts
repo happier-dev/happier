@@ -3,7 +3,7 @@ import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actio
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import type { ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
-import { createFetchPluginHttpRuntime, createStablePluginHttpHost, createProviderRedactionLease,
+import { createFetchPluginHttpRuntime, createPluginHttpService, createStablePluginHttpHost, createProviderRedactionLease,
     redactPluginHttpResponse, wrapPluginHttpStream, readCredentialRedactionValues,
     createConnectedAccountHttpPurposeHost } from '@happier-dev/cli-common/plugins/http';
 import { resolveAccountSettingsPluginSecretBinding } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
@@ -16,20 +16,24 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { scopedPluginSettingsAdapter, resolveScopedPluginSettingsServerIdentity } from '@/sync/domains/plugins/settings/scopedPluginSettingsRuntime';
 import { formatPluginSettingsAdministrationRevision } from '@/sync/domains/plugins/settings/scopedPluginSettingsAdapter';
 
-/** Physical Account custody only; binding and resource envelopes keep their existing owners. */
-export function createPluginSurfaceAccountNetworkServices(input: Readonly<{
-    pluginId: string;
+type AccountNetworkInput = Readonly<{
+    pluginId: string | null;
     accountLifetime: ActiveServerAccountScopeLifetime;
     signal: AbortSignal;
     isCurrent(): boolean;
     connectedAccounts?: () => Pick<ConnectedAccountsService, 'materialize'>;
-}>): Readonly<{ http: HttpService;
-    secrets: SecretsService;
+}>;
+type AccountNetworkServices<Http> = Readonly<{ http: Http; secrets: SecretsService;
     /** Host invocation custody only; never exposed through plugin services. */
     registerRawForRedaction(value: string): void;
     redactDiagnosticText(value: string): string;
     snapshotRedactor(): (value: string) => string;
-    dispose(): void }> {
+    dispose(): void }>;
+
+/** Physical Account custody only; binding and resource envelopes keep their existing owners. */
+export function createPluginSurfaceAccountNetworkServices(input: AccountNetworkInput & { pluginId: string }): AccountNetworkServices<HttpService>;
+export function createPluginSurfaceAccountNetworkServices(input: AccountNetworkInput): AccountNetworkServices<Pick<HttpService, 'request' | 'requestStream'>>;
+export function createPluginSurfaceAccountNetworkServices(input: AccountNetworkInput): AccountNetworkServices<Pick<HttpService, 'request' | 'requestStream'>> {
     const lease = createProviderRedactionLease({ values: [] });
     const register = (value: string) => lease.add(readCredentialRedactionValues({ rawCredential: value }));
     const unavailable = (): never => { throw new PluginError({ code: 'plugin_secret_custody_unavailable' }); };
@@ -60,12 +64,13 @@ export function createPluginSurfaceAccountNetworkServices(input: Readonly<{
     });
     const secretId = (id: string) => PluginDirectSecretDeclarationV1Schema.parse({ id }).id;
     const binding = async (id: string, context: Awaited<ReturnType<typeof captureLazyActionAccountContext>>) => {
+        if (!input.pluginId) return unavailable();
         const snapshot = await context.readRawSettingsSnapshot();
         return resolveAccountSettingsPluginSecretBinding(snapshot.raw, { pluginId: input.pluginId, localId: secretId(id) });
     };
     const settingsInput = (id: string) => {
         const serverIdentityId = resolveScopedPluginSettingsServerIdentity(input.accountLifetime.scope.serverId);
-        if (!serverIdentityId) return unavailable();
+        if (!serverIdentityId || !input.pluginId) return unavailable();
         return { pluginId: input.pluginId, scope: { kind: 'account' as const }, target: { kind: 'account' as const, serverIdentityId },
             fields: [{ key: secretId(id), redacted: true }], signal: input.signal };
     };
@@ -110,11 +115,7 @@ export function createPluginSurfaceAccountNetworkServices(input: Readonly<{
         async saveShared() { throw new PluginError({ code: 'plugin_secret_save_not_admitted' }); },
     };
     const transport = createFetchPluginHttpRuntime(runtimeFetchManualResponse);
-    const http = createStablePluginHttpHost({
-        ...(input.connectedAccounts ? { purposeHost: createConnectedAccountHttpPurposeHost({
-            bind: input.connectedAccounts,
-        }) } : {}),
-        adapter: {
+    const adapter: typeof transport = {
         ...transport,
         async request(request, options) {
             try { return redactPluginHttpResponse(await transport.request(request, options), lease.redact); }
@@ -130,8 +131,12 @@ export function createPluginSurfaceAccountNetworkServices(input: Readonly<{
                 headers: Object.fromEntries(Object.entries(response.headers).map(([name, value]) => [lease.redact(name), lease.redact(value)])) },
                 { signal: options?.signal, sanitizer: lease.createStreamingSanitizer() });
         },
-    }, containsRegisteredSecret: ({ value }) => lease.containsSensitiveValue(value) })
-        .bind({ plugin: { id: input.pluginId }, signal: input.signal, isOccurrenceCurrent: input.isCurrent }, {});
+    };
+    const http = input.pluginId ? createStablePluginHttpHost({
+        ...(input.connectedAccounts ? { purposeHost: createConnectedAccountHttpPurposeHost({ bind: input.connectedAccounts }) } : {}),
+        adapter, containsRegisteredSecret: ({ value }) => lease.containsSensitiveValue(value),
+    }).bind({ plugin: { id: input.pluginId }, signal: input.signal, isOccurrenceCurrent: input.isCurrent }, {})
+        : createPluginHttpService({ adapter, containsRegisteredSecret: value => lease.containsSensitiveValue(value) });
     return { http, secrets, registerRawForRedaction: register, redactDiagnosticText: lease.redact,
         snapshotRedactor: lease.snapshotRedactor, dispose: lease.close };
 }

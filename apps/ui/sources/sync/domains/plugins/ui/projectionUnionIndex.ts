@@ -5,7 +5,7 @@ export const DECLARATION_MAP_KEYS = ['translationsByPluginId', 'sessionHeaderAct
     'actionsById', 'voiceProvidersById', 'dragSourcesById', 'workItemsById', 'dropTargetsById',
     'atmospherePicturesById', 'themesById', 'soundsById', 'registrySourcesById', 'subjectKindsById', 'storeKindsById', 'backupDestinationsById', 'machineRecipesById', 'machineSetupPresetsById', 'notificationCategoriesById', 'skillsById', 'listExtensionsById', 'unknownEntriesById', 'inputTypesById',
     'composerControlsById', 'composerRegionsById', 'composerReferencesById'] as const;
-export const UNION_MAP_KEYS = [...DECLARATION_MAP_KEYS, 'resourcesById', 'connectedAccountDescriptorsById', 'installedPackagesById'] as const;
+export const UNION_MAP_KEYS = [...DECLARATION_MAP_KEYS, 'resourcesById', 'connectedAccountDescriptorsById', 'accountProviderParsersById', 'installedPackagesById'] as const;
 export type UnionMapKey = typeof UNION_MAP_KEYS[number];
 /** Typed fallback for the optional connected-account family; canonical frozen families win. */
 const EMPTY_UNION_FAMILY: Readonly<Record<string, never>> = Object.freeze({});
@@ -83,6 +83,7 @@ const EMPTY_DECLARATION_ENTRIES: readonly unknown[] = Object.freeze([]);
 const COLD_SLICE_MODEL_BASE = Object.freeze({
     ...EMPTY_PLUGIN_UI_PROJECTION,
     connectedAccountDescriptorsById: EMPTY_PLUGIN_UI_PROJECTION.connectedAccountDescriptorsById ?? EMPTY_UNION_FAMILY,
+    accountProviderParsersById: EMPTY_PLUGIN_UI_PROJECTION.accountProviderParsersById ?? EMPTY_UNION_FAMILY,
 });
 
 /** Attach exact packages to a projection whose other families already have a declaration index. */
@@ -298,6 +299,8 @@ export function prepareSinglePluginSlice(
 
     const nextSliceModel = Object.freeze({
         ...(previousSlice?.model ?? EMPTY_PLUGIN_UI_PROJECTION),
+        accountProviderParsersById: previousSlice?.model.accountProviderParsersById
+            ?? EMPTY_PLUGIN_UI_PROJECTION.accountProviderParsersById ?? EMPTY_UNION_FAMILY,
         connectedAccountDescriptorsById: previousSlice?.model.connectedAccountDescriptorsById
             ?? EMPTY_PLUGIN_UI_PROJECTION.connectedAccountDescriptorsById ?? EMPTY_UNION_FAMILY,
         ...maps,
@@ -588,6 +591,8 @@ export function prepareProjectionPluginIndex(model: PluginUiProjectionModel, pre
         // Slices contain only plugin dictionaries. Global readiness/diagnostics
         // always come from the actual next root at the publication owner.
         const sliceModel = Object.freeze({ ...old.model,
+            accountProviderParsersById: old.model.accountProviderParsersById
+                ?? EMPTY_PLUGIN_UI_PROJECTION.accountProviderParsersById ?? EMPTY_UNION_FAMILY,
             connectedAccountDescriptorsById: old.model.connectedAccountDescriptorsById
                 ?? EMPTY_PLUGIN_UI_PROJECTION.connectedAccountDescriptorsById ?? EMPTY_UNION_FAMILY, ...maps }) as PluginUiProjectionModel;
         // A replica changes its installation facts while sharing the declaration vector.

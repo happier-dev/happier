@@ -511,20 +511,24 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         }, () => removeManualModel(removeConnectionId, modelId));
     }, [accountStillCurrent, catalog.connectionRevision, connectionId, machineId, runModelSettingsMutation]);
 
+    const accountProbe = machineId === null && savedConnection?.deployment.kind === 'external'
+        && connection?.probeCapability === 'catalog';
     const refreshCatalog = React.useCallback(async () => {
         const target = resolveCurrentTarget();
-        if (input.active === false || !accountStillCurrent() || !machineId || refreshingCatalog || !target || target.machineId !== machineId) return;
+        if (input.active === false || !accountStillCurrent() || refreshingCatalog) return;
+        if (!accountProbe && (!target || target.machineId !== machineId)) return;
         pendingProbe.current?.abort();
         const controller = new AbortController();
         pendingProbe.current = controller;
         setRefreshingCatalog(true);
         try {
-            if (catalog.snapshot?.sourceCatalogs !== undefined) {
+            if (accountProbe || catalog.snapshot?.sourceCatalogs !== undefined) {
                 const result = await catalog.forceRefresh();
                 if (result?.status === 'error') showError(result.error, { retry: refreshCatalog });
                 else if (result?.status === 'success') setOperationError(null);
                 return;
             }
+            if (!target) return;
             const result = await probeProviderConnection({
                 machineId: target.machineId,
                 serverId: target.serverId,
@@ -551,7 +555,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
                 if (accountStillCurrent()) setRefreshingCatalog(false);
             }
         }
-    }, [accountStillCurrent, catalog.forceRefresh, catalog.refresh, catalog.snapshot, connectionId, input.active, machineId, probeProviderConnection, refreshingCatalog, resolveCurrentTarget, showError, showTransportError]);
+    }, [accountProbe, accountStillCurrent, catalog.forceRefresh, catalog.refresh, catalog.snapshot, connectionId, input.active, machineId, probeProviderConnection, refreshingCatalog, resolveCurrentTarget, showError, showTransportError]);
 
     const retryCatalog = React.useCallback(async (): Promise<void> => {
         if (!accountStillCurrent()) return;
@@ -572,7 +576,8 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         errorLoadModel: operationError?.loadModel,
         errorReviewCurrentState: operationError?.reviewCurrentState
             ?? (generationSettings.error?.code === 'provider_rpc_mutation_outcome_unknown' ? reviewCurrentState : undefined),
-        canRefreshCatalog: machineId !== null && connection !== null && (catalog.snapshot?.sourceCatalogs !== undefined || connection.probeCapability !== 'none'),
+        canRefreshCatalog: accountProbe || (machineId !== null && connection !== null
+            && (catalog.snapshot?.sourceCatalogs !== undefined || connection.probeCapability !== 'none')),
         refreshingCatalog,
         showHidden,
         loadingModelKey: modelLoad.loadingModelKey,

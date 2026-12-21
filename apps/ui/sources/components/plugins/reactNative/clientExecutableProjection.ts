@@ -47,7 +47,7 @@ export type PluginUiClientExecutableProjectionSource = Readonly<{
 
 type ClientExecutableProjectionFacts = Pick<PluginUiProjectionModel,
     'generation' | 'installedPackagesById' | 'reactNativeBundlesById' | 'actionsById' | 'resourcesById'
-    | 'connectedAccountDescriptorsById' | 'dragSourcesById' | 'dropTargetsById' | 'workItemsById' | 'voiceProvidersById'>;
+    | 'connectedAccountDescriptorsById' | 'accountProviderParsersById' | 'dragSourcesById' | 'dropTargetsById' | 'workItemsById' | 'voiceProvidersById'>;
 type ExecutableProjectionSource = Omit<PluginUiClientExecutableProjectionSource, 'projection'> & Readonly<{
     projection: ClientExecutableProjectionFacts;
 }>;
@@ -61,6 +61,7 @@ export function readPluginUiClientExecutableProjectionFacts(projection: PluginUi
         actionsById: projection.actionsById,
         resourcesById: projection.resourcesById,
         connectedAccountDescriptorsById: projection.connectedAccountDescriptorsById,
+        accountProviderParsersById: projection.accountProviderParsersById,
         dragSourcesById: projection.dragSourcesById,
         dropTargetsById: projection.dropTargetsById,
         workItemsById: projection.workItemsById,
@@ -81,7 +82,7 @@ export type PluginUiClientExecutableArtifactAnchor =
     }>
     | Readonly<{
         artifactOwnerKind: 'clientContribution';
-        clientContribution: Readonly<{ family: 'resources' | 'connectedAccountDescriptors' | 'dragSources' | 'dropTargets' | 'workItems'; contribution: Readonly<{ pluginId: string; localId: string }> }>;
+        clientContribution: Readonly<{ family: 'resources' | 'connectedAccountDescriptors' | 'providers' | 'dragSources' | 'dropTargets' | 'workItems'; contribution: Readonly<{ pluginId: string; localId: string }> }>;
     }>
     | Readonly<{
         artifactOwnerKind: 'voiceProvider';
@@ -128,7 +129,7 @@ type ProjectedExecutableOrigin = Readonly<{
 }>;
 
 type ResolvedProjectedClientExecutableContribution = Readonly<{
-    family: 'actions' | 'resources' | 'connectedAccountDescriptors' | 'voiceProviders' | 'dragSources' | 'dropTargets' | 'workItems';
+    family: 'actions' | 'resources' | 'connectedAccountDescriptors' | 'providers' | 'voiceProviders' | 'dragSources' | 'dropTargets' | 'workItems';
     localId: string;
     pluginId: string;
     occurrenceId: string;
@@ -150,6 +151,7 @@ type ResolvedProjectedClientExecutableContribution = Readonly<{
     action?: PluginUiProjectionModel['actionsById'][string];
     resource?: PluginUiProjectionModel['resourcesById'][string];
     connectedAccountDescriptor?: NonNullable<PluginUiProjectionModel['connectedAccountDescriptorsById']>[string];
+    accountProviderParser?: NonNullable<PluginUiProjectionModel['accountProviderParsersById']>[string];
     entityDeclaration?: PluginProjectedDragSourceEntryV1['definition'] | PluginProjectedDropTargetEntryV1['definition'] | PluginProjectedWorkItemsEntryV1['definition'];
     voiceProvider?: PluginUiProjectedClientExecutableVoiceProvider;
 }>;
@@ -326,6 +328,7 @@ function isProjectionImmutableForExecutableCache(projection: ClientExecutablePro
         && isFrozenOrAbsent(projection.actionsById)
         && isFrozenOrAbsent(projection.resourcesById)
         && isFrozenOrAbsent(projection.connectedAccountDescriptorsById)
+        && isFrozenOrAbsent(projection.accountProviderParsersById)
         && isFrozenOrAbsent(projection.dragSourcesById)
         && isFrozenOrAbsent(projection.dropTargetsById)
         && isFrozenOrAbsent(projection.workItemsById)
@@ -370,6 +373,19 @@ function extractSourceCandidates(
                 const candidate = readClientContributionCandidate({ family: 'connectedAccountDescriptors', entry: descriptor,
                     localId: descriptor.id, contributionId: `connectedAccountDescriptors/${descriptor.id}`, client,
                     connectedAccountDescriptor: descriptor, source, platform });
+                if (candidate) baseCandidates.push(candidate);
+            }
+        }
+        const providers = projection.accountProviderParsersById;
+        if (providers) {
+            for (const key in providers) {
+                if (!Object.hasOwn(providers, key)) continue;
+                const provider = providers[key]!;
+                const client = provider.definition.accountParsers;
+                if (!client) continue;
+                const candidate = readClientContributionCandidate({ family: 'providers', entry: provider,
+                    localId: provider.id, contributionId: `providers/${provider.id}`, client,
+                    accountProviderParser: provider, source, platform });
                 if (candidate) baseCandidates.push(candidate);
             }
         }
@@ -493,7 +509,7 @@ export function isProjectedPluginUiClientActionTarget(input: Readonly<{
 
 /** The same artifact/currentness admission serves every client callback family. */
 function readClientContributionCandidate(input: Readonly<{
-    family: 'actions' | 'resources' | 'connectedAccountDescriptors' | 'dragSources' | 'dropTargets' | 'workItems';
+    family: 'actions' | 'resources' | 'connectedAccountDescriptors' | 'providers' | 'dragSources' | 'dropTargets' | 'workItems';
     entry: UnknownRecord & Readonly<{ pluginId: string; occurrenceId?: string }>;
     localId: string;
     contributionId: string;
@@ -503,6 +519,7 @@ function readClientContributionCandidate(input: Readonly<{
     action?: PluginUiProjectionModel['actionsById'][string];
     resource?: PluginUiProjectionModel['resourcesById'][string];
     connectedAccountDescriptor?: NonNullable<PluginUiProjectionModel['connectedAccountDescriptorsById']>[string];
+    accountProviderParser?: NonNullable<PluginUiProjectionModel['accountProviderParsersById']>[string];
     entityDeclaration?: PluginProjectedDragSourceEntryV1['definition'] | PluginProjectedDropTargetEntryV1['definition'] | PluginProjectedWorkItemsEntryV1['definition'];
 }>): ResolvedProjectedClientExecutableContribution | null {
     const { entry, localId, contributionId, client } = input;
@@ -510,7 +527,7 @@ function readClientContributionCandidate(input: Readonly<{
     const origin = readCurrentProjectedExecutableOrigin({ entry, source: input.source });
     if (!origin || !originServesPlugin(origin, entry.pluginId)) return null;
     const accountRealm = input.action?.execution.target === 'account' || input.resource?.execution?.target === 'account'
-        || input.connectedAccountDescriptor !== undefined;
+        || input.connectedAccountDescriptor !== undefined || input.accountProviderParser !== undefined;
     if ((accountRealm && !('kind' in origin.authority))
         || ('kind' in origin.authority && entry.occurrenceId !== origin.authority.custodyId)) return null;
     const bundle = input.source.projection.reactNativeBundlesById[
@@ -600,6 +617,7 @@ function readClientContributionCandidate(input: Readonly<{
         ...(input.action ? { action: input.action } : {}),
         ...(input.resource ? { resource: input.resource } : {}),
         ...(input.connectedAccountDescriptor ? { connectedAccountDescriptor: input.connectedAccountDescriptor } : {}),
+        ...(input.accountProviderParser ? { accountProviderParser: input.accountProviderParser } : {}),
         ...(input.entityDeclaration ? { entityDeclaration: input.entityDeclaration } : {}),
     };
 }
@@ -848,6 +866,8 @@ function resolveProjectedPluginUiClientExecutablesUncached(input: Readonly<{
                 candidate.voiceProvider ? [candidate.voiceProvider] : []
             )));
             const contributes = Object.freeze({
+                providers: Object.freeze(contributions.flatMap(candidate => candidate.accountProviderParser
+                    ? [candidate.accountProviderParser.definition] : [])),
                 connectedAccountDescriptors: Object.freeze(contributions.flatMap(candidate => candidate.connectedAccountDescriptor
                     ? [candidate.connectedAccountDescriptor.definition] : [])),
                 resources: Object.freeze(contributions.flatMap(candidate => candidate.resource ? [{

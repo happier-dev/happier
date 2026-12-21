@@ -2357,6 +2357,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/prompts/sessionTitleInstructionsV1',
     '@happier-dev/protocol/prompts/systemPromptBaseV1',
     '@happier-dev/protocol/providers',
+    '@happier-dev/protocol/providers/acquireProviderConnectionUsageV1',
     '@happier-dev/protocol/providers/active-model-selection',
     '@happier-dev/protocol/providers/agy/oauth',
     '@happier-dev/protocol/providers/anthropic-models',

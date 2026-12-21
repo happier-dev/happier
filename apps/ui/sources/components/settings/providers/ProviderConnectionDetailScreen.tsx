@@ -327,6 +327,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const usageDeclaration = storedContributionKey
         ? readAccountProviderDeclaration(storedContributionKey, query.declarationContext) : null;
     const usageSources = usageDeclaration?.definition.usageSources ?? NO_USAGE_SOURCES;
+    const accountProbe = machineId === null && storedConnection?.deployment.kind === 'external'
+        && connection?.probeCapability === 'catalog' && accountAddressAvailable;
     const pickerVisibility = useProviderModelPickerVisibility(connection ? props.connectionId : null,
         pickerSourceKind ? { kind: pickerSourceKind, serverId, enabled: focused } : undefined);
     // The Connection section's Models row opens the connection's Models page (lab PD1).
@@ -434,9 +436,9 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const runProbe = React.useCallback(async (placement?: Readonly<{ machineId: string; refresh: () => Promise<unknown> }>) => {
         // Re-resolve immediately before the probe: the rendered target may have
         // moved to another machine or server profile since this row rendered.
-        const target = resolveCurrentTarget();
-        if (!focused || !machineId || !target || target.machineId !== machineId) return;
-        const probeMachineId = placement?.machineId ?? target.machineId;
+        const target = accountProbe && !placement ? null : resolveCurrentTarget();
+        if (!focused || (!accountProbe && (!target || target.machineId !== machineId))) return;
+        const probeMachineId = placement?.machineId ?? target?.machineId;
         const refreshPlacement = placement && placement.machineId !== machineId ? placement.refresh : null;
         const generation = ++probeGenerationRef.current;
         pendingProbe.current?.abort();
@@ -447,8 +449,8 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         setProbeError(null);
         try {
             const result = await probeProviderConnection({
-                machineId: probeMachineId,
-                serverId: target.serverId,
+                ...(probeMachineId ? { machineId: probeMachineId } : { scope: 'account' as const }),
+                serverId: target?.serverId ?? serverId,
                 connectionId: props.connectionId,
             }, { signal: controller.signal });
             if (probeGenerationRef.current !== generation || activeProbeScopeRef.current !== requestScope) return;
@@ -458,7 +460,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
             } else {
                 setProbeState(result.status === 'success' ? 'success' : 'notSupported');
             }
-            await Promise.all([query.refresh(), refreshPlacement?.()]);
+            if (probeMachineId) await Promise.all([query.refresh(), refreshPlacement?.()]);
         } catch (caught) {
             if (probeGenerationRef.current !== generation || activeProbeScopeRef.current !== requestScope) return;
             setProbeState('idle');
@@ -469,7 +471,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         } finally {
             if (pendingProbe.current === controller) pendingProbe.current = null;
         }
-    }, [focused, machineId, probeProviderConnection, probeScope, props.connectionId, query.refresh, resolveCurrentTarget]);
+    }, [accountProbe, focused, machineId, probeProviderConnection, probeScope, props.connectionId, query.refresh, resolveCurrentTarget, serverId]);
 
     // One Saved Secret writer for every declared slot: the inference key and a usage source's billing key.
     const bindSecret = React.useCallback((scope: 'account' | 'machine', targetMachineId: string | null, credentialSlotId = 'apiKey') => {
@@ -1173,6 +1175,29 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         ? [...new Set(connection.endpoints.flatMap((endpoint) => endpoint.baseUrl ? [endpointHost(endpoint.baseUrl)] : []))]
         : [];
 
+    const connectionTestRow = (
+        <Item
+            testID="provider-connection-test-row"
+            title={t('settingsProviders.detail.testConnection')}
+            subtitle={probeDetail ? (
+                <ProviderProbeResult testID="provider-connection-probe-result" text={probeDetail} failed={probeFailed} />
+            ) : undefined}
+            subtitleLines={0}
+            showChevron={false}
+            rightElement={connection.probeCapability !== 'none' ? (
+                <RoundButton
+                    testID="provider-connection-test"
+                    size="small"
+                    display="secondary"
+                    title={t('settingsProvidersCollection.test')}
+                    accessibilityLabel={t('settingsProviders.detail.testConnection')}
+                    loading={probeState === 'probing'}
+                    onPress={() => void runProbe()}
+                />
+            ) : undefined}
+            rightElementOutsidePressable
+        />
+    );
     const onThisComputerRows = machineId ? (
         <>
             {query.machineError ? <ProviderErrorItems error={query.machineError} layout="inline" retry={refreshConnectionQuery} /> : null}
@@ -1193,27 +1218,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                     detail={t('settingsProvidersCollection.endpointAccessDirectValue')}
                 />
             ) : null}
-            <Item
-                testID="provider-connection-test-row"
-                title={t('settingsProviders.detail.testConnection')}
-                subtitle={probeDetail ? (
-                    <ProviderProbeResult testID="provider-connection-probe-result" text={probeDetail} failed={probeFailed} />
-                ) : undefined}
-                subtitleLines={0}
-                showChevron={false}
-                rightElement={connection.probeCapability !== 'none' ? (
-                    <RoundButton
-                        testID="provider-connection-test"
-                        size="small"
-                        display="secondary"
-                        title={t('settingsProvidersCollection.test')}
-                        accessibilityLabel={t('settingsProviders.detail.testConnection')}
-                        loading={probeState === 'probing'}
-                        onPress={() => void runProbe()}
-                    />
-                ) : undefined}
-                rightElementOutsidePressable
-            />
+            {connectionTestRow}
             {localCandidate || localInstallation ? (
                 <Item
                     testID={localCandidate ? 'provider-connection-local-candidate' : 'provider-connection-local-runtime'}
@@ -1414,8 +1419,10 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                                 title={t('settingsProvidersCollection.test')}
                                 accessibilityLabel={t('settingsProviders.detail.testConnection')}
                                 loading={probeState === 'probing'}
-                                disabled={!connectionEnabled || gatewayUnavailableMachineName !== null || !selectedTargetServerMatchesActiveAccount}
-                                onPress={() => void runProbe({ machineId: gatewayHubMachineId ?? machineId!, refresh: gatewayHubQuery.refresh })}
+                                disabled={!connectionEnabled || (!accountProbe
+                                    && (gatewayUnavailableMachineName !== null || !selectedTargetServerMatchesActiveAccount))}
+                                onPress={() => void runProbe(accountProbe ? undefined
+                                    : { machineId: gatewayHubMachineId ?? machineId!, refresh: gatewayHubQuery.refresh })}
                             />
                         ) : null}
                         {/* Share is a header action, as on an account or a pool (lab crDetail). */}
@@ -1601,6 +1608,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                         {keyUrl && !keySaved ? <ProviderExternalLinkItem kind="getApiKey" url={keyUrl} /> : null}
                     </>
                 ) : null}
+                {accountProbe ? connectionTestRow : null}
                 <Item
                     testID="provider-connection-models-row"
                     title={t('settingsProviders.detail.modelsTitle')}
@@ -1624,7 +1632,6 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                     providerName={presentation.title}
                     serverId={serverId}
                     scope={addressedScope}
-                    machineId={machineId}
                     sources={usageSources}
                     active={focused}
                     onChooseBillingKey={apiKeyActionsDisabled ? null : chooseBillingKey}

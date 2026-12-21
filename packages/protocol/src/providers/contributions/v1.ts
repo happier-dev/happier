@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { CanonicalHttpOriginSchema } from '../../http/canonicalHttpOrigin.js';
+import { PluginClientExecutionReferenceV1Schema } from '../../plugins/contributions/clientExecution.js';
 
 export { ProviderBatchJobV1Schema, ProviderBatchOperationV1Schema, ProviderBatchRequestV1Schema,
   ProviderBatchResultV1Schema, ProviderBatchResultsV1Schema } from '../batchV1.js';
@@ -642,6 +643,7 @@ export const ProviderContributionV1Schema = lazyZodSchema(() => z.strictObject({
   inlineCompletion: z.optional(z.array(ProviderInlineCompletionOperationV1Schema)),
   batch: z.optional(z.strictObject({ endpointTemplateId: ProviderLocalIdSchema, credentialTransportId: z.optional(ProviderLocalIdSchema) })),
   usageSources: z.optional(z.array(ProviderUsageSourceV1Schema)),
+  accountParsers: z.optional(PluginClientExecutionReferenceV1Schema),
   /** Provider quota metadata stripped from inference when the share hides quota. */
   quotaTelemetry: z.optional(z.strictObject({
     /** Lowercase header names with at most one wildcard. */

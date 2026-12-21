@@ -65,7 +65,8 @@ import {
 } from './connectedAccounts/claudeSubscriptionNativeRuntime.js';
 
 import { ANTHROPIC_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
-import { ANTHROPIC_EFFORT_LEVELS, parseClaudeModelCatalog } from './provider/catalog.js';
+import { ANTHROPIC_EFFORT_LEVELS } from './provider/catalog.js';
+import { accountParsers, catalogParsers } from './provider/accountParsers.js';
 import { CLAUDE_CONNECTED_ACCOUNT_SERVICE, ANTHROPIC_CONNECTED_ACCOUNT_SERVICE, ANTHROPIC_API_KEY_ENV } from './connectedAccounts/service.js';
 import { prepareClaudeConnectedAccountLaunchEnvironment, CLAUDE_MODEL_SOURCE_ACCOUNTS, CLAUDE_KIMI_ENVIRONMENT_USES, CLAUDE_KIMI_PURPOSE, prepareClaudeConnectedAccountKeyPreflight } from './agent/runtime/connectedAccountKeys.js';
 
@@ -227,8 +228,8 @@ export const CLAUDE_PLUGIN = definePlugin({
   },
   providers: {
     [ANTHROPIC_PROVIDER_CONTRIBUTION_ID]: {
-      declaration: ANTHROPIC_PROVIDER_DECLARATION,
-      catalogParsers: { 'claude-models': parseClaudeModelCatalog },
+      declaration: { ...ANTHROPIC_PROVIDER_DECLARATION, accountParsers },
+      catalogParsers,
     },
   },
   connectedAccountDescriptors: {

@@ -2359,6 +2359,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/prompts/sessionTitleInstructionsV1': () => import('../../prompts/sessionTitleInstructionsV1.js'),
     '@happier-dev/protocol/prompts/systemPromptBaseV1': () => import('../../prompts/systemPromptBaseV1.js'),
     '@happier-dev/protocol/providers': () => import('../../providers/index.js'),
+    '@happier-dev/protocol/providers/acquireProviderConnectionUsageV1': () => import('../../providers/acquireProviderConnectionUsageV1.js'),
     '@happier-dev/protocol/providers/active-model-selection': () => import('../../providers/selection/activeSelectionValidationV1.js'),
     '@happier-dev/protocol/providers/agy/oauth': () => import('../../providers/agy/oauth.js'),
     '@happier-dev/protocol/providers/anthropic-models': () => import('../../providers/catalog/anthropic.js'),

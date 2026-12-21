@@ -169,7 +169,10 @@ function providerFields(id: ProviderActionIdV1): readonly ActionInputFieldHint[]
     ...(id === batchAction.results ? [{ path: 'batch.cursor', title: 'Next results page', widget: 'text' }] as const : []),
   ];
   if (id === 'providers.binding.status') return [
-    { path: 'machineId', title: 'Computer', widget: 'text', required: true },
+    { path: 'machineId', title: 'Computer', widget: 'text' },
+    { path: 'scope', title: 'Account scope', widget: 'text' },
+    { path: 'connectionId', title: 'Saved Provider connection', widget: 'text' },
+    { path: 'modelId', title: 'Model', widget: 'text' },
     { path: 'sessionId', title: 'Owned Session', widget: 'text' },
     { path: 'agentTargetKey', title: 'Agent for an explicit pairing', widget: 'text' },
     { path: 'selection', title: 'Explicit model selection', widget: 'json' },
@@ -335,9 +338,9 @@ function createProviderActionSpecsV1() {
   providerSpec('providers.probe', 'Test Provider connection',
     'Check that a Provider connection, saved or still being set up, can be reached and signs in.', { danger: true, external: true }),
   providerSpec('providers.usage.refresh', 'Refresh Provider usage',
-    'Read current spend and credits for a saved Provider connection or a selected personal connected account source.', { read: true }),
+    'Read current spend and credits for a saved Provider connection or a selected personal connected account source. Use Account scope for a saved connection with Account credentials.', { read: true }),
   providerSpec('providers.binding.status', 'Check agent and Provider pairing',
-    'Check the Provider pairing. Supply machineId and sessionId to read the owned Session pairing and, when changed, receive the exact providerBindingSecurityChangeConfirmationV1 for session.runtime.refresh.', { read: true }),
+    'Check compatibility for a saved Account connection, or provide a Machine and owned Session to check the exact launch pairing and obtain its runtime refresh confirmation if changed.', { read: true }),
   providerSpec('providers.legacy.prepare', 'Prepare credentials from an earlier version',
     'Get the credentials of a profile from an earlier version of Happier ready to become a Provider connection.', { danger: true }),
   providerSpec('providers.defaults.set', 'Set default Provider model',

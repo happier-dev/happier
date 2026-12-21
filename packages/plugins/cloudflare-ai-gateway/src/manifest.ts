@@ -5,7 +5,7 @@ import {
   CLOUDFLARE_AI_GATEWAY_OPENROUTER_PROVIDER_CONTRIBUTION,
   CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION,
 } from './provider/contribution.js';
-import { CLOUDFLARE_AI_CATALOG_FORMAT, parseCloudflareAccountCatalog } from './provider/catalog.js';
+import { accountParsers, catalogParsers } from './provider/accountParsers.js';
 
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: 'happier.provider.cloudflare-ai-gateway',
@@ -20,8 +20,8 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   hostAccess: { required: [], optional: [] },
   providers: {
     'cloudflare-ai-gateway': {
-      declaration: CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION,
-      catalogParsers: { [CLOUDFLARE_AI_CATALOG_FORMAT]: parseCloudflareAccountCatalog },
+      declaration: { ...CLOUDFLARE_AI_GATEWAY_PROVIDER_CONTRIBUTION, accountParsers },
+      catalogParsers,
     },
     'cloudflare-ai-gateway-account': { declaration: CLOUDFLARE_AI_GATEWAY_ACCOUNT_PROVIDER_CONTRIBUTION },
     'cloudflare-ai-gateway-auto-router': { declaration: CLOUDFLARE_AI_GATEWAY_AUTO_ROUTER_CONTRIBUTION },

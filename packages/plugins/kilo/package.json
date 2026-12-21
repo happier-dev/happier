@@ -6,6 +6,10 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./happier-plugin-ui/provider-parsers": {
+      "happier-source": "./src/accountProviderParsers.ts",
+      "default": "./dist/accountProviderParsers.js"
+    },
     "./happier-plugin-ui/connected-account-authentication": {
       "happier-source": "./src/connectedAccounts/cloudAccount.ts",
       "types": "./dist/connectedAccounts/cloudAccount.d.ts",

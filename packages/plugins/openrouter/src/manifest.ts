@@ -5,9 +5,8 @@ import { openRouterAccountAuthentication } from './auth/account.js';
 import { connectedApiKey, OPENROUTER_CONNECTED_ACCOUNT_ID } from './auth/connectedAccountRuntime.js';
 import { runOpenRouterBatch } from './provider/batch.js';
 import { OPENROUTER_ORIGIN, OPENROUTER_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
-import { OPENROUTER_MODEL_CATALOG_FORMAT, parseOpenRouterModelCatalog } from './provider/models.js';
-import { OPENROUTER_PRESET_CATALOG_FORMAT, parseOpenRouterPresetCatalog } from './provider/presets.js';
-import { parseOpenRouterCredits, parseOpenRouterKeyUsage, parseOpenRouterRequestCost } from './provider/usage/parsers.js';
+import { accountParsers, catalogParsers, usageParsers } from './accountProviderParsers.js';
+import { parseOpenRouterRequestCost } from './provider/usage/parsers.js';
 
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: 'happier.provider.openrouter',
@@ -42,14 +41,11 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   },
   providers: {
     openrouter: {
-      declaration: OPENROUTER_PROVIDER_CONTRIBUTION,
+      declaration: { ...OPENROUTER_PROVIDER_CONTRIBUTION, accountParsers },
       batch: runOpenRouterBatch,
-      catalogParsers: {
-        [OPENROUTER_MODEL_CATALOG_FORMAT]: parseOpenRouterModelCatalog,
-        [OPENROUTER_PRESET_CATALOG_FORMAT]: parseOpenRouterPresetCatalog,
-      },
+      catalogParsers,
       requestCostParser: parseOpenRouterRequestCost,
-      usageParsers: { 'openrouter-key-usage': parseOpenRouterKeyUsage, 'openrouter-account-credits': parseOpenRouterCredits },
+      usageParsers,
     },
   },
 });

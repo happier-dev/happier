@@ -17,6 +17,7 @@ import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAc
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { readUiOwnedSessionForAction } from './botTemplateActionDeps';
+import { createUiAccountProviderUsage } from '@/providers/actions/accountProviderUsage';
 
 export function createUiProviderActionExecuteV1(account: LazyActionAccountContext,
   options?: Readonly<{ onRpcDispatched?: () => void }>,
@@ -74,6 +75,7 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
         context.signal?.throwIfAborted(); account.assertCurrent();
         return inputs?.pluginProjectionV2 ?? null;
       };
+      const usage = createUiAccountProviderUsage(account);
       const execute = createAccountProviderActionExecuteV1({
         assertCurrent: () => { context.signal?.throwIfAborted(); account.assertCurrent(); },
         // Reads own first-use admission even without a mounted catalog observer.
@@ -96,6 +98,13 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
           return readAccountProviderDeclarations({ kind: 'account', projection, disabledPluginIds });
         },
         readAgentProviderRequirements: async agentTargetKey => readAccountAgentProviderRequirements(agentTargetKey, providerDeclarationContext(machineId, await readDeclarationProjection())),
+        usage: {
+          ...usage,
+          read: request => withActionAccountRequestSignal(account, request.signal,
+            signal => usage.read({ ...request, signal })),
+        },
+        probe: request => withActionAccountRequestSignal(account, request.signal,
+          signal => usage.probe({ ...request, signal })),
         now: Date.now,
       });
       return execute(request, context);

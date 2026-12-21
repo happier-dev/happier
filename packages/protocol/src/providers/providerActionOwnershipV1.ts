@@ -34,17 +34,22 @@ export function resolveProviderActionOwnershipV1(
     case batchAction.results:
     case batchAction.cancel: return { owner: 'machine', placements: ['machine'], requesterMachineRole: 'use' };
     case 'providers.models.load':
-    case 'providers.models.cancel_load':
-    case 'providers.binding.status': return {
+    case 'providers.models.cancel_load': return {
       owner: 'machine', placements: ['machine'], requesterMachineRole: 'use', requesterMachineCatalog: () => true,
     };
+    case 'providers.models.refresh':
     case 'providers.probe':
-    case 'providers.usage.refresh': return {
-      owner: 'machine', placements: ['machine'], requesterMachineRole: 'use', requesterMachineCatalog: input => 'connectionId' in input,
+    case 'providers.usage.refresh':
+    case 'providers.binding.status': return {
+      owner: request.input && 'scope' in request.input && request.input.scope === 'account' ? 'accountCatalog' : 'machine',
+      placements: ['account', 'machine'],
+      ...(request.actionId === 'providers.models.refresh' ? {} : {
+        requesterMachineRole: 'use',
+        requesterMachineCatalog: request.actionId === 'providers.binding.status' ? () => true : input => 'connectionId' in input,
+      }),
     };
     case 'providers.connections.enable_detected':
     case 'providers.connections.start_local':
-    case 'providers.models.refresh':
     case 'providers.models.unload':
     case 'providers.legacy.prepare': return { owner: 'machine', placements: ['machine'] };
     default: return { owner: 'accountCatalog', placements: ['account'] };

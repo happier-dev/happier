@@ -275,8 +275,19 @@ export function createPluginRegistrationScope(
         assertRegistrationOpen();
         assertRegistrationLocalId(localId);
         const key = registrationKey(REGISTRATION_FAMILY.providers, localId);
-        if (!rightsByKey.has(key)) {
+        const right = rightsByKey.get(key);
+        if (!right) {
             fail(`Plugin '${params.pluginId}' cannot register undeclared contribution 'providers/${localId}'`);
+        }
+        if (right.target.realm === 'account') {
+            for (const [field, ids] of [['usageParsers', right.providerArms?.usageParserIds],
+                ['catalogParsers', right.providerArms?.catalogParserIds]] as const) {
+                for (const [id, parse] of Object.entries((fields[field] as Readonly<Record<string, unknown>> | undefined) ?? {})) {
+                    if (!ids?.includes(id) || typeof parse !== 'function') {
+                        fail(`Plugin '${params.pluginId}' registered an invalid Account Provider parser '${localId}/${id}'`);
+                    }
+                }
+            }
         }
         const existing = stagedByKey.get(key);
         if (existing && existing.family !== REGISTRATION_FAMILY.providers) {
@@ -606,8 +617,13 @@ export function createPluginRegistrationScope(
         dragSources: Object.freeze({ register: (id: string, runtime: unknown) => register(REGISTRATION_FAMILY.dragSources, id, runtime) }),
         dropTargets: Object.freeze({ register: (id: string, runtime: unknown) => register(REGISTRATION_FAMILY.dropTargets, id, runtime) }),
     });
-    const accountApi = Object.freeze({ actions: accountActions, resources: daemonApi.resources,
-        connectedAccounts: daemonApi.connectedAccounts });
+    const accountApi = Object.freeze({
+        actions: accountActions, resources: daemonApi.resources, connectedAccounts: daemonApi.connectedAccounts,
+        providers: Object.freeze({
+            registerCatalogParser: daemonApi.providers.registerCatalogParser,
+            registerUsageParser: daemonApi.providers.registerUsageParser,
+        }),
+    });
     const api = params.target.realm === 'account'
         ? accountApi : params.target.realm === 'client'
         ? clientApi
@@ -651,6 +667,16 @@ export function createPluginRegistrationScope(
                 }
                 if (staged.family === REGISTRATION_FAMILY.providers) {
                     const value = staged.value as StagedProviderRuntimeRegistration;
+                    const right = rightsByKey.get(registrationKey(staged.family, staged.localId));
+                    if (right?.target.realm === 'account') {
+                        for (const [field, ids] of [['usageParsers', right.providerArms?.usageParserIds],
+                            ['catalogParsers', right.providerArms?.catalogParserIds]] as const) {
+                            const parsers = (value[field] as Readonly<Record<string, unknown>> | undefined) ?? {};
+                            if (ids?.some(id => !Object.hasOwn(parsers, id))) {
+                                fail(`Plugin '${params.pluginId}' activation is missing an Account Provider parser for '${staged.localId}'`);
+                            }
+                        }
+                    }
                     if (value.managedRuntime === undefined) return staged;
                     try {
                         return freezeRegistration(staged.family, staged.localId, {

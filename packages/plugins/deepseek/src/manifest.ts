@@ -1,8 +1,7 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
 
 import { DEEPSEEK_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
-import { parseDeepSeekModels } from './provider/models.js';
-import { parseDeepSeekBalance } from './provider/usage/parsers.js';
+import { accountParsers, catalogParsers, usageParsers } from './accountProviderParsers.js';
 
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   id: 'happier.provider.deepseek',
@@ -16,8 +15,8 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
   },
   hostAccess: { required: [], optional: [] },
   providers: {
-    deepseek: { declaration: DEEPSEEK_PROVIDER_CONTRIBUTION,
-      catalogParsers: { 'deepseek-models': parseDeepSeekModels },
-      usageParsers: { 'deepseek-balance': parseDeepSeekBalance } },
+    deepseek: { declaration: { ...DEEPSEEK_PROVIDER_CONTRIBUTION, accountParsers },
+      catalogParsers,
+      usageParsers },
   },
 });

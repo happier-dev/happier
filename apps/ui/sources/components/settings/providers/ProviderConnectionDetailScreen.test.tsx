@@ -1776,6 +1776,32 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(findTestRow(screen)).toBeDefined();
     });
 
+    it('tests a saved external Provider through Account execution with no Machine', async () => {
+        await account.publishMachines(account.serverId, []);
+        await account.selectMachine(account.serverId, null);
+        state.connection = connection({ probeCapability: 'catalog' });
+        const catalog = installDetailCatalog({ catalogSource: 'probe' });
+        await enableDetailAccountConnection(catalog);
+        const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
+        const requestedPaths: string[] = [];
+        const removeFetchOverlay = pushRuntimeFetchOverlay(next => async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.origin !== 'https://acme.test') return next(input, init);
+            requestedPaths.push(url.pathname);
+            return Response.json({ object: 'list', data: [{ id: 'fixture-external-model' }] });
+        });
+        try {
+            const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId="pc_a" />);
+            expect(findTestRow(screen)).toBeDefined();
+            await pressAndFlush(findTestRow(screen));
+            await waitForHomeGovernance(() => {
+                expect(findTestRow(screen)?.props.subtitle).toContain('settingsProviders.detail.testSucceeded');
+            });
+            expect(requestedPaths).toEqual(['/v1/models']);
+            expect(probeProviderConnection).not.toHaveBeenCalled();
+        } finally { removeFetchOverlay(); }
+    });
+
     it('labels only an externally sourced Provider connection as experimental', async () => {
         state.connection = connection({ provenance: 'external' });
         const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');

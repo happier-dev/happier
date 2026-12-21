@@ -133,6 +133,7 @@ export async function projectBundledPluginUiFirstPaintDeclaration(declaration) {
     actions,
     resources: contributes.resources,
     connectedAccountDescriptors: contributes.connectedAccountDescriptors,
+    providers: (contributes.providers ?? []).filter(provider => provider.accountParsers),
     secretSources: contributes.secretSources,
     ui: emptyUi,
   } };

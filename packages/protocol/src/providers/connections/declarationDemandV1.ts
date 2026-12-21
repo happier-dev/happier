@@ -13,7 +13,9 @@ export function readAccountProviderDeclarationDemandV1(
   }
   if (request.actionId === 'providers.connections.create_custom' || request.actionId === 'providers.connections.delete') return [];
   const needsSource = request.actionId.startsWith('providers.connections.') || request.actionId === 'providers.models.list'
-    || request.actionId === 'providers.models.manual.add' || request.actionId === 'providers.models.manual.remove';
+    || request.actionId === 'providers.models.manual.add' || request.actionId === 'providers.models.manual.remove'
+    || request.actionId === 'providers.usage.refresh' || request.actionId === 'providers.probe'
+    || request.actionId === 'providers.models.refresh' || request.actionId === 'providers.binding.status';
   if (!needsSource || !('connectionId' in request.input)) return [];
   const connectionId = request.input.connectionId;
   const connection = catalog.connections.find(connection => connection.id === connectionId);

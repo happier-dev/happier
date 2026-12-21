@@ -619,7 +619,10 @@ function extractNestedReferences(family: string, value: Readonly<Record<string, 
     const dependencies = managedRuntime?.kind === 'managed' && Array.isArray(managedRuntime.dependencies)
       ? managedRuntime.dependencies : [];
     const connectedAccounts = Array.isArray(value.connectedAccounts) ? value.connectedAccounts : [];
+    const accountParsers = PluginClientExecutionReferenceV1Schema.safeParse(value.accountParsers);
     return [
+      ...(accountParsers.success ? [{ targetFamily: 'generated.uiArtifacts', reference: accountParsers.data.artifactId,
+        path: ['accountParsers', 'artifactId'] }] : []),
       ...dependencies.map((dependency, index) => ({
         targetFamily: 'managedDependencies',
         reference: dependency,
@@ -1410,7 +1413,8 @@ const REGISTRATION_CATALOG_ALL: readonly PluginContributionCatalogEntryV2[] = Ob
 const REGISTRATION_CATALOG_BY_HOST: Readonly<Record<Exclude<PluginContributionCatalogEntryV2['registrationHost'], null>, readonly PluginContributionCatalogEntryV2[]>> = Object.freeze({
   daemon: Object.freeze(REGISTRATION_CATALOG_ALL.filter((entry) => entry.registrationHost === 'daemon' || entry.registrationHost === 'discriminated')),
   client: Object.freeze(REGISTRATION_CATALOG_ALL.filter((entry) => entry.registrationHost === 'client' || entry.registrationHost === 'discriminated')),
-  account: Object.freeze(REGISTRATION_CATALOG_ALL.filter((entry) => entry.registrationHost === 'account' || entry.registrationHost === 'discriminated' || entry.manifestKey === 'connectedAccountDescriptors')),
+  account: Object.freeze(REGISTRATION_CATALOG_ALL.filter((entry) => entry.registrationHost === 'account'
+    || entry.registrationHost === 'discriminated' || entry.manifestKey === 'connectedAccountDescriptors' || entry.manifestKey === 'providers')),
   discriminated: Object.freeze(REGISTRATION_CATALOG_ALL.filter((entry) => entry.registrationHost === 'discriminated')),
 });
 const LOCAL_ID_CATALOG_ENTRIES: readonly PluginContributionCatalogEntryV2[] = Object.freeze(
@@ -1532,10 +1536,10 @@ function appendRegistrationRight(
       localId,
       target,
       providerArms: Object.freeze({
-        managedRuntime: declaresProviderManagedRuntimeV1(record),
+        managedRuntime: target.realm === 'daemon' && declaresProviderManagedRuntimeV1(record),
         catalogParserIds: readContributedProviderCatalogParserIds(record),
         usageParserIds: readContributedProviderUsageParserIds(record),
-        requestCostParser: record.requestCost !== undefined,
+        requestCostParser: target.realm === 'daemon' && record.requestCost !== undefined,
       }),
     });
     return;
@@ -1574,19 +1578,19 @@ function derivePluginContributionRegistrationRightsForHost(
     const values = entry.readEntries(contributes);
     if (values.length === 0) continue;
     const isConnectedAccount = entry.manifestKey === 'connectedAccountDescriptors';
+    const isProvider = entry.manifestKey === 'providers';
     for (let j = 0; j < values.length; j += 1) {
       const value = values[j];
       if (!value || typeof value !== 'object' || !entry.requiresRegistration(value as Readonly<Record<string, unknown>>)) continue;
       const record = value as Readonly<Record<string, unknown>>;
       const primaryTarget = entry.runtimeRegistrationTarget(record);
       appendRegistrationRight(rights, entry, record, primaryTarget, host, clientTarget, accountTarget);
-      if (isConnectedAccount) {
-        const authentication = record.authentication as Readonly<{ account?: unknown }> | undefined;
-        if (authentication?.account !== undefined) {
-          const ref = parseClientExecutionRefFast(authentication.account);
-          if (ref) {
-            appendRegistrationRight(rights, entry, record, { realm: 'account', artifactId: ref.artifactId, exportName: ref.exportName }, host, clientTarget, accountTarget);
-          }
+      const accountReference = isProvider ? record.accountParsers
+        : isConnectedAccount ? (record.authentication as Readonly<{ account?: unknown }> | undefined)?.account : undefined;
+      if (accountReference !== undefined && (host === undefined || host === 'account')) {
+        const ref = parseClientExecutionRefFast(accountReference);
+        if (ref) {
+          appendRegistrationRight(rights, entry, record, { realm: 'account', artifactId: ref.artifactId, exportName: ref.exportName }, host, clientTarget, accountTarget);
         }
       }
     }

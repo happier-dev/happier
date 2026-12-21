@@ -716,8 +716,10 @@ the parser returns the existing Q1 meter shape, not a second balance model.
 The runtime registry admits the declared parser once per finite probe or usage
 read. That operation keeps its captured implementation through HTTP or command
 completion; plugin replacement or withdrawal affects the next acquisition.
-`providers.usage.refresh` reaches the selected Machine's admitted Provider HTTP
-client and returns existing Provider Account Usage snapshots per source. No
+`providers.usage.refresh` uses the Account parser artifact and Account Saved
+Secret binding for an Account-scoped public connection. A Machine-scoped
+refresh reaches the selected Machine's admitted Provider HTTP client. Both
+paths return existing Provider Account Usage snapshots per source. No
 background polling, Session ledger or Account-settings observation writer is added.
 The shared Action classifies this as a safe read on every surface, without default
 approval. Explicit approval preferences still apply to a person's Refresh action.
@@ -1188,12 +1190,13 @@ of reachability. Older observations without a cause remain readable and use the
 Provider error-code fallback. This additive development shape requires matching
 strict-schema UI and daemon peers; it does not change the runtime-state version.
 
-In 0.3 development, an explicit Account connection model refresh awaits the
-existing manual-refresh probe and projects its new observation. Static and
-manual model rows remain available alongside observed rows. A failed refresh
-returns its typed endpoint cause even when older rows remain available for an
-ordinary catalog read. A placed gateway uses the same admitted probe and model
-reader on its hub.
+In 0.3 development, an explicit model refresh for a saved Account-scoped
+public connection invokes its admitted catalog parser and returns the fresh
+observation with the same model merge policy. A failed refresh returns its typed
+endpoint cause. The Account binding-status Action describes the declared
+compatibility of the saved connection, Agent and model. A Session binding check
+continues to use the exact Machine and persisted launch binding. A placed
+gateway uses its admitted probe and model reader on its hub.
 
 In unreleased 0.3, a manual Provider model can declare its context window in
 tokens through `providers.models.manual.add`. An explicit context window from
@@ -1226,8 +1229,8 @@ bindings, manual models, visibility and confirmation persistence use the shared
 `connections/accountProviderActionV1.ts` semantic owner. UI and CLI adapters capture
 the Account catalog and write through its revision-checked CAS boundary; these
 operations do not require a selected machine or fall back to machine-RPC writes.
-Machine-scoped grants and bindings, detection, DNS/network checks, probing, loading
-and execution still require their machine authority. A successful Account write
+Machine-scoped grants, bindings, probes and model refreshes use their Machine
+authority. Local detection, model loading and execution also use that authority. A successful Account write
 does not prove runtime access or endpoint health.
 
 Provider settings read the Account projection independently before requesting
@@ -4278,8 +4281,8 @@ Opening the saved Gateway uses that current, purpose-tagged list. A connected
 purpose launch uses the catalog that admitted its selected model.
 
 Refreshing saved Provider usage (`providers.usage.refresh`) reads current
-spend and credits on the selected Machine using the shared read approval defaults.
-It does not change Provider configuration or credentials.
+spend and credits at the connection's requested scope using the shared read
+approval defaults. The operation has no Provider configuration or credential effects.
 
 The canonical model catalog merges sources in this order:
 

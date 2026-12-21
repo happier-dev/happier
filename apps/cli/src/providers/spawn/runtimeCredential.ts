@@ -1,4 +1,5 @@
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { renderProviderCredentialDestinationV1 } from '@happier-dev/protocol/providers/credentials/v1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveProviderSecretBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -142,13 +143,7 @@ export function renderProviderProbeCredential(
   value: string,
   transport: ProviderCredentialTransportV1,
 ): ProviderProbeCredential {
-  const format = transport.destination.format;
-  const rendered = format === 'raw'
-    ? value
-    : format === 'bearer'
-      ? `Bearer ${value}`
-      : format.template.replace('{secret}', value);
-  return { kind: transport.destination.kind, name: transport.destination.name, value: rendered };
+  return renderProviderCredentialDestinationV1(value, transport.destination);
 }
 
 export function readProviderLaunchCredentialRedactionValues(

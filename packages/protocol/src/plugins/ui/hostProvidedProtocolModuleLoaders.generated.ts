@@ -2358,6 +2358,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/prompts/sessionTitleInstructionsV1': () => require('@happier-dev/protocol/prompts/sessionTitleInstructionsV1'),
     '@happier-dev/protocol/prompts/systemPromptBaseV1': () => require('@happier-dev/protocol/prompts/systemPromptBaseV1'),
     '@happier-dev/protocol/providers': () => require('@happier-dev/protocol/providers'),
+    '@happier-dev/protocol/providers/acquireProviderConnectionUsageV1': () => require('@happier-dev/protocol/providers/acquireProviderConnectionUsageV1'),
     '@happier-dev/protocol/providers/active-model-selection': () => require('@happier-dev/protocol/providers/active-model-selection'),
     '@happier-dev/protocol/providers/agy/oauth': () => require('@happier-dev/protocol/providers/agy/oauth'),
     '@happier-dev/protocol/providers/anthropic-models': () => require('@happier-dev/protocol/providers/anthropic-models'),

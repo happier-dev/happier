@@ -440,6 +440,7 @@ export interface PluginClientApi {
 
 /** Portable Account artifact uses the same activate(api) registration ABI. @realm any */
 export interface PluginAccountApi {
+    readonly providers: Pick<ProvidersRegistrationApi, 'registerCatalogParser' | 'registerUsageParser'>;
     readonly resources: ResourcesRegistrationApi;
     readonly connectedAccounts: {
         register(id: string, runtime: ConnectedAccountPortableRuntime): void;
