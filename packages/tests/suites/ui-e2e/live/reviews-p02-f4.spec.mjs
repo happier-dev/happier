@@ -11,7 +11,9 @@ async function optOutOfEncryption(page, open) {
   const mode = visible(page, 'settings-account-encryption-mode').and(page.getByRole('switch'));
   await expect(mode).toBeChecked();
   await mode.click();
-  await page.getByRole('dialog', { name: 'Turn off end-to-end encryption' }).getByTestId('web-modal-confirm').click();
+  const consent = visible(page, 'actions.confirmation-review.decision-approve')
+    .and(page.getByRole('button', { name: 'Turn off end-to-end encryption', exact: true }));
+  await consent.click();
   await expect(mode).not.toBeChecked();
 }
 
