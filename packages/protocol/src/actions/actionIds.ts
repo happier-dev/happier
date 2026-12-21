@@ -20,6 +20,7 @@ export { isProjectCheckoutRemovalActionIdV1 } from './projectActionIdsV1.js';
 export const SESSION_HANDOFF_ACTION_ID_V1 = 'session.handoff' as const;
 export const EXECUTION_RUN_START_ACTION_ID_V1 = 'execution.run.start' as const;
 export const EXECUTION_RUN_GET_ACTION_ID_V1 = 'execution.run.get' as const;
+export const EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 = 'execution.run.permission.respond' as const;
 export const EXECUTION_RUN_WAIT_ACTION_ID_V1 = 'execution.run.wait' as const;
 export const SESSION_FOLDERS_REORDER_ACTION_ID_V1 = 'session.folders.reorder' as const;
 
@@ -1009,7 +1010,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'execution.run.stop',
     'execution.run.cancel_turn',
     'execution.run.action',
-    'execution.run.permission.respond',
+    EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1,
     EXECUTION_RUN_WAIT_ACTION_ID_V1,
   ],
   session_targeting: [

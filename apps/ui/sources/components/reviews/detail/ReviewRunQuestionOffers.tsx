@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -44,7 +45,7 @@ export function ReviewRunQuestionOffers(props: Readonly<{
 }>) {
     const { executeValue, ready } = useMountedActionExecution(props.binding?.scope, { accountLifetime: props.binding });
     const answer = React.useCallback<AnswerOffer>(async (row, response) => {
-        await executeValue('execution.run.permission.respond', { runId: row.runId, ...response },
+        await executeValue(EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, { runId: row.runId, ...response },
             { executionRunTargetMachineId: row.machineId });
     }, [executeValue]);
     return <>{props.offers.map(row => <ReviewRunQuestionCard key={row.key} row={row}

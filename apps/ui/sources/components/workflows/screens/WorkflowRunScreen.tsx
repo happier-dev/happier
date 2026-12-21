@@ -33,6 +33,7 @@ import type {
 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowRunAcceptedContextV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { createWorkflowRunUsageAccumulatorV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ClipboardWriteResultSchema } from '@happier-dev/protocol/actions/clipboardActionFamily';
 import { WorkflowResultContractSchema } from '@happier-dev/protocol/workflows/workflowV1';
@@ -1880,7 +1881,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         let responseFailure: Error | null = null;
         try {
             try {
-                const response = await executeUiAction('execution.run.permission.respond', {
+                const response = await executeUiAction(EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, {
                     runId: selectedExecutionRunId,
                     requestId: request.requestId,
                     ...('nativeChoice' in request ? { nativeChoice: request.nativeChoice }
