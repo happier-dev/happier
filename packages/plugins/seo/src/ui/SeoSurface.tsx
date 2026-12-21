@@ -45,8 +45,9 @@ import {
   type SeoAgentIntent,
   type SeoAuditRead,
   type SeoCrawlList,
+  type SeoCrawledPage,
+  type SeoDiff,
   type SeoGrowthFilters,
-  type SeoIssue,
   type SeoKeywordMetric,
   type SeoPeriod,
   type SeoReport,
@@ -60,11 +61,11 @@ import {
 } from './Overview.js';
 import { SeoAudit, type SeoAuditMode } from './Audit.js';
 import { SeoGrowthTab, type SeoGrowthSubtab, type SeoPlaybooksProps } from './Growth.js';
-import { readCrawlDiff, readCrawlPages, useSeoHistory } from './historyReads.js';
+import { mergeCrawlDiff, useSeoHistory } from './historyReads.js';
 import { useSeoSites } from './siteReads.js';
 import { SeoSiteForm } from './SiteForm.js';
 import { useSeoPlaybooks } from './useSeoPlaybooks.js';
-import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
+import { errorCode, errorMessage, useSeoPagedRead, useSeoRead } from './useSeoRead.js';
 import { SeoLinkGraph, SeoAiBots, SeoUrlInspection, SeoSearchSources } from './Crawl.js';
 import { findingSummary, indexNowReceipts, inspectionView, type SeoIndexNowReceiptRow } from './crawlModel.js';
 import { SeoSiteMoveSurface } from './SiteMove.js';
@@ -77,6 +78,18 @@ import { SOURCE_SETUP } from './sources.js';
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
 export { SEO_HISTORY_RESOURCE } from './historyReads.js';
 const OFFLINE_CODE = 'seo_history_machine_unavailable';
+
+type CrawlPages = { items: SeoCrawledPage[]; nextCursor: string | null };
+type ReceiptCursor = { key: string; host: string };
+type ReceiptPage = { items: SeoIndexNowReceiptRow[]; nextCursor: ReceiptCursor | null; placement?: 'cloud' | 'machine' };
+
+function MoreSeoRows({ title, paging }: Readonly<{
+  title: string;
+  paging: { hasMore: boolean; busy: boolean; failure?: { message: string; code: string }; loadMore: () => void };
+}>) {
+  if (paging.failure) return <ErrorState title={paging.failure.message} details={paging.failure.code} onRetry={paging.loadMore} />;
+  return paging.hasMore ? <Button title={title} size="small" variant="plain" busy={paging.busy} onPress={paging.loadMore} /> : null;
+}
 
 /** What `indexnow/submit` answered when it sent nothing, in words. */
 const INDEXNOW_NOTES: Readonly<Record<string, string>> = {
@@ -242,20 +255,34 @@ export function SeoSiteSurface(
       : null,
     [exec, site?.id, historyBaseline.auditRevision],
   );
-  const [diffRead, retryDiff] = useSeoRead(
+  const diffPaging = useSeoPagedRead<SeoDiff, string>(
     site && tab === 'audit' && auditMode === 'diff' && diffCrawlId
-      ? signal => readCrawlDiff(exec, siteId, diffCrawlId, signal) : null,
-    [exec, site?.id, diffCrawlId], true,
+      ? (after, signal) => exec(SEO_ACTION_IDS.crawlDiff, { siteId, crawlId: diffCrawlId, ...(after ? { after } : {}) }, signal) : null,
+    mergeCrawlDiff, [exec, site?.id, diffCrawlId],
   );
+  const { result: diffRead, retry: retryDiff } = diffPaging;
 
-  // What the open issue's pages send, read from the latest crawl's pages only when a social-card issue is open.
-  const openCode = openIssueId === 'missing_og_card' ? openIssueId : null;
-  const needCrawlPages = tab === 'audit' && auditMode === 'audit' && !!openCode || tab === 'growth' && growthTab === 'crawled';
-  const [crawlPagesRead, retryCrawlPages] = useSeoRead(
-    site && needCrawlPages && latestCrawlId
-      ? signal => readCrawlPages(exec, siteId, latestCrawlId, signal) : null,
-    [exec, site?.id, latestCrawlId], true,
+  const baselineAudit = auditRead.kind === 'ready' ? auditRead.value : null;
+  const audit = React.useMemo(() => baselineAudit?.crawl && extensions?.crawl?.crawlId === baselineAudit.crawl.crawlId
+    ? { ...baselineAudit, extensions: extensions.extensions, sourceErrors: extensions.sourceErrors }
+    : baselineAudit, [baselineAudit, extensions]);
+  const issues = React.useMemo(() => audit ? auditIssues(audit) : [], [audit]);
+  const openCard = issues.find(issue => issue.id === openIssueId && issue.code === 'missing_og_card');
+  const auditedCrawlId = audit?.crawl?.crawlId;
+  const cardPaging = useSeoPagedRead<CrawlPages, string>(
+    site && tab === 'audit' && auditMode === 'audit' && openCard && auditedCrawlId
+      ? (after, signal) => exec(SEO_ACTION_IDS.pagesList, {
+          siteId, crawlId: auditedCrawlId, urls: openCard.pages, ...(after ? { after } : {}),
+        }, signal) : null,
+    (previous, next) => ({ ...next, items: [...previous.items, ...next.items] }), [exec, site?.id, auditedCrawlId, openCard],
   );
+  const cardPagesRead = cardPaging.result;
+  const crawlPaging = useSeoPagedRead<CrawlPages, string>(
+    site && tab === 'growth' && growthTab === 'crawled' && latestCrawlId
+      ? (after, signal) => exec(SEO_ACTION_IDS.pagesList, { siteId, crawlId: latestCrawlId, ...(after ? { after } : {}) }, signal) : null,
+    (previous, next) => ({ ...next, items: [...previous.items, ...next.items] }), [exec, site?.id, latestCrawlId],
+  );
+  const { result: crawlPagesRead, retry: retryCrawlPages } = crawlPaging;
 
   // URL Inspection is read only and runs when the person opens a page's inspection, never on render.
   const [inspectionRead, retryInspection] = useSeoRead(
@@ -266,26 +293,25 @@ export function SeoSiteSurface(
     [exec, site?.id, inspectUrl, connectedAccount?.accountId], true,
   );
 
-  // IndexNow receipts are read only while Search sources is open, every page of them.
-  const [receiptsRead, retryReceipts] = useSeoRead(
+  const receiptPaging = useSeoPagedRead<ReceiptPage, ReceiptCursor>(
     site && showSources && site.indexNowKey
-      ? async (signal) => {
-          const rows: SeoIndexNowReceiptRow[] = [];
-          let placement: 'cloud' | 'machine' = 'machine';
-          let after: { key: string; host: string } | null = null;
-          do {
-            const page: { items: SeoIndexNowReceiptRow[]; nextCursor: { key: string; host: string } | null; placement?: 'cloud' | 'machine' } =
-              await exec(SEO_ACTION_IDS.indexNowReceipts, after ? { siteId, after } : { siteId }, signal);
-            rows.push(...page.items);
-            placement = page.placement ?? placement;
-            after = page.nextCursor;
-          } while (after);
-          return { rows, placement };
-        }
+      ? (after, signal) => exec(SEO_ACTION_IDS.indexNowReceipts, after ? { siteId, after } : { siteId }, signal)
       : null,
-    [exec, site?.id, showSources, site?.indexNowKey],
-    true,
+    (previous, next) => ({ ...next, items: [...previous.items, ...next.items], placement: next.placement ?? previous.placement }),
+    [exec, site?.id, site?.indexNowKey],
   );
+  const { result: receiptsRead, retry: retryReceipts } = receiptPaging;
+  const report = reportRead.kind === 'ready' ? reportRead.value : null;
+  const latestDeploy = React.useMemo(() => showSources ? [...(report?.deploys ?? [])].sort((a, b) =>
+    (b.deploymentObservedAt ?? b.startedAt) - (a.deploymentObservedAt ?? a.startedAt))[0] : undefined,
+  [showSources, report]);
+  const machineReceipts = receiptsRead.kind === 'ready' && (receiptsRead.value.placement ?? 'machine') === 'machine'
+    ? receiptsRead.value : undefined;
+  const lastDeployHasReceipt = machineReceipts?.items.some(receipt => receipt.deploymentId === latestDeploy?.deploymentId);
+  const checkLatestDeploy = showSources && machineReceipts && latestDeploy && receiptPaging.hasMore && !lastDeployHasReceipt;
+  const [latestReceipts, retryLatestReceipts] = useSeoRead<ReceiptPage>(checkLatestDeploy
+    ? (signal) => exec(SEO_ACTION_IDS.indexNowReceipts, { siteId, deploymentId: latestDeploy.deploymentId }, signal)
+    : null, [exec, siteId, latestDeploy?.deploymentId], true);
 
   const crawl = useExecutePluginAction(action(SEO_ACTION_IDS.crawlRun));
   const indexNow = useExecutePluginAction(action(SEO_ACTION_IDS.indexNowSubmit));
@@ -345,12 +371,6 @@ export function SeoSiteSurface(
     ) ||
     (historyResource.error !== undefined &&
       errorCode(historyResource.error) === OFFLINE_CODE);
-  const report = reportRead.kind === 'ready' ? reportRead.value : null;
-  const baselineAudit = auditRead.kind === 'ready' ? auditRead.value : null;
-  const audit = baselineAudit?.crawl && extensions?.crawl?.crawlId === baselineAudit.crawl.crawlId
-    ? { ...baselineAudit, extensions: extensions.extensions, sourceErrors: extensions.sourceErrors }
-    : baselineAudit;
-  const issues: readonly SeoIssue[] = audit ? auditIssues(audit) : [];
   const header = siteHeader(site, {
     machineName,
     machineOnline: !offline,
@@ -359,7 +379,6 @@ export function SeoSiteSurface(
   const hasSelection = device !== 'all' || country !== null;
   const chartReport = hasSelection && filteredReport.kind === 'ready' ? filteredReport.value : report;
   const days = chartReport ? chartDays(chartReport.daily, period) : [];
-
   const history: SeoOverviewHistory = chartReport
     ? {
         kind: 'ready',
@@ -421,9 +440,7 @@ export function SeoSiteSurface(
   });
   if (showSources) {
     const deploys = report?.deploys ?? [];
-    const receipts = receiptsRead.kind === 'ready' ? indexNowReceipts(receiptsRead.value.rows, deploys) : null;
-    const latestDeploy = [...deploys].sort((a, b) =>
-      (b.deploymentObservedAt ?? b.startedAt) - (a.deploymentObservedAt ?? a.startedAt))[0];
+    const receipts = receiptsRead.kind === 'ready' ? indexNowReceipts(receiptsRead.value.items, deploys) : null;
     const sendIndexNow = async (input: Record<string, unknown>, target: string) => {
       setIndexNowNote(null);
       setIndexNowTarget(target);
@@ -431,8 +448,10 @@ export function SeoSiteSurface(
       setIndexNowTarget(null);
       if (outcome.status !== 'success') return;
       const { status } = outcome.result as { status: string };
-      if (status === 'settled') retryReceipts();
-      else setIndexNowNote(INDEXNOW_NOTES[status] ?? 'Nothing was sent to IndexNow.');
+      if (status === 'settled') {
+        retryReceipts();
+        if (checkLatestDeploy) retryLatestReceipts();
+      } else setIndexNowNote(INDEXNOW_NOTES[status] ?? 'Nothing was sent to IndexNow.');
     };
     const indexNowError = indexNow.execution.status === 'error' || indexNow.execution.status === 'outcomeUnknown'
       ? indexNow.execution : null;
@@ -441,6 +460,8 @@ export function SeoSiteSurface(
         <Button title="Back to the site" variant="plain" size="small" onPress={() => setShowSources(false)} />
         {receiptsRead.kind === 'failed' && site.indexNowKey ? <ErrorState title="IndexNow receipts could not be read"
           description={receiptsRead.message} details={receiptsRead.code} onRetry={retryReceipts} /> : null}
+        {checkLatestDeploy && latestReceipts.kind === 'failed' ? <ErrorState title="The latest deploy’s IndexNow receipt could not be read"
+          description={latestReceipts.message} details={latestReceipts.code} onRetry={retryLatestReceipts} /> : null}
         {indexNowError ? <ErrorState title={indexNowError.message} details={indexNowError.code} /> : null}
         {indexNowNote ? <ErrorState kind="unavailable" layout="line" title={indexNowNote} /> : null}
         <SeoSearchSources
@@ -453,8 +474,8 @@ export function SeoSiteSurface(
           }}
           receipts={receipts}
           retrying={indexNowTarget}
-          submit={receiptsRead.kind === 'ready' && receiptsRead.value.placement === 'machine'
-            && receipts && latestDeploy && !receipts.some((receipt) => receipt.deploymentId === latestDeploy.deploymentId)
+          submit={machineReceipts && latestDeploy && !lastDeployHasReceipt
+            && (!receiptPaging.hasMore || (latestReceipts.kind === 'ready' && latestReceipts.value.items.length === 0))
             ? {
                 title: latestDeploy.commitSha
                   ? `Submit changed pages from ${latestDeploy.commitSha.slice(0, 7)}`
@@ -469,6 +490,7 @@ export function SeoSiteSurface(
             void sendIndexNow({ deploymentId, host, retry: true,
               ...(receiptRevision === undefined ? {} : { receiptRevision }) }, `${deploymentId}:${host}`)}
         />
+        <MoreSeoRows title="Load more receipts" paging={receiptPaging} />
         {siteFormSheet}
       </Stack>
     );
@@ -605,8 +627,8 @@ export function SeoSiteSurface(
           severity={severity}
           onSeverityChange={setSeverity}
           detail={(issue) => {
-            const cardPages = issue.code === 'missing_og_card' && crawlPagesRead.kind === 'ready'
-              ? crawlPagesRead.value.filter((page) => issue.pages.includes(page.url)) : null;
+            const cardPages = issue === openCard && cardPagesRead.kind === 'ready'
+              ? cardPagesRead.value.items : null;
             const sample = cardPages?.find(page => page.ogImage) ?? cardPages?.[0];
             return {
               share: sample ? {
@@ -655,6 +677,8 @@ export function SeoSiteSurface(
             onRecrawl: crawlNow,
           }}
         />
+        {auditMode === 'diff' ? <MoreSeoRows title="Load more changes" paging={diffPaging} /> : null}
+        {auditMode === 'audit' && openCard ? <MoreSeoRows title="Load more social previews" paging={cardPaging} /> : null}
         {auditMode === 'audit' && audit?.crawl && !openIssueId ? (
           <>
             <SeoLinkGraph
@@ -688,11 +712,12 @@ export function SeoSiteSurface(
             queries={report && growthTab === 'queries' ? report.queries.map(row => queryRow(row, keywordMetrics?.[row.key])) : []}
             searchPages={report && growthTab === 'pages' ? report.pages.map(row => searchPageRow(row, site.baseUrl)) : []}
             crawledPages={growthTab === 'crawled' && crawlPagesRead.kind === 'ready'
-              ? crawlPagesRead.value.map(page => crawledPageRow(page, site.baseUrl)) : []}
+              ? crawlPagesRead.value.items.map(page => crawledPageRow(page, site.baseUrl)) : []}
             crawlPagesFeedback={latestCrawlId && growthTab === 'crawled' && crawlPagesRead.kind === 'loading'
               ? <LoadingState title="Reading crawled pages" rows={4} />
               : crawlPagesRead.kind === 'failed' ? <ErrorState title={crawlPagesRead.message}
-                  details={crawlPagesRead.code} onRetry={retryCrawlPages} /> : null}
+                  details={crawlPagesRead.code} onRetry={retryCrawlPages} /> : growthTab === 'crawled'
+                ? <MoreSeoRows title="Load more crawled pages" paging={crawlPaging} /> : null}
             onOptimize={(row) =>
               openAgent({
                 skill: 'seo-growth',

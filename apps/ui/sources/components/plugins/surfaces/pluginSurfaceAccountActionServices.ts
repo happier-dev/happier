@@ -379,13 +379,19 @@ export function createPluginSurfaceAccountActionServices(input: Readonly<{
         },
         async listSiteRows(siteId, kind, page, options) {
             assertCurrent();
-            const transport = await captureActionAccountTransport(input.accountLifetime.scope, options?.signal ?? invocation.signal);
+            const signal = options?.signal ?? invocation.signal;
+            const transport = await captureActionAccountTransport(input.accountLifetime.scope, signal);
             try {
-                const query = new URLSearchParams({ kind, take: String(page.take),
-                    ...(page.afterId === undefined ? {} : { afterId: page.afterId }),
-                    ...(page.idPrefix === undefined ? {} : { idPrefix: page.idPrefix }) });
-                const response = await transport.request(`/v1/growth/sites/${encodeURIComponent(siteId)}/rows?${query}`,
-                    { signal: options?.signal ?? invocation.signal }, { includeAuth: true });
+                const path = `/v1/growth/sites/${encodeURIComponent(siteId)}/rows`;
+                const response = 'ids' in page
+                    ? await transport.request(path, {
+                        method: 'POST', headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({ kind, ids: page.ids }), signal,
+                    }, { includeAuth: true })
+                    : await transport.request(`${path}?${new URLSearchParams({ kind, take: String(page.take),
+                        ...(page.afterId === undefined ? {} : { afterId: page.afterId }),
+                        ...(page.idPrefix === undefined ? {} : { idPrefix: page.idPrefix }),
+                    })}`, { signal }, { includeAuth: true });
                 if (response.status === 409) throw new PluginError({ code: 'placement_conflict' });
                 const parsed = growthSiteRowsPageSchema.safeParse(await response.json());
                 if (!response.ok || !parsed.success || parsed.data.rows.some(row => row.kind !== kind)) {

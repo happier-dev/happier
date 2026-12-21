@@ -34,6 +34,7 @@ import {
     type GrowthPlacementDestination,
     type GrowthRow,
     type GrowthSiteEraseResult,
+    type GrowthSiteRowsSelection,
 } from '@happier-dev/protocol/growth/growthPlacementV1';
 import { SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
 
@@ -84,8 +85,8 @@ export interface GrowthStore {
         expected: GrowthRow | null, next: Extract<GrowthRow, { kind: 'seoHistory' }>): Promise<boolean>;
     readSiteRow(siteId: string, kind: GrowthRow['kind'], id: string): Promise<GrowthRow | null>;
     writeGscSnapshot(siteId: string, revision: number, property: string, rows: readonly GrowthRow[]): Promise<WriteResult>;
-    listSiteRows(siteId: string, kind: GrowthRow['kind'], page: Page): Promise<GrowthRow[]>;
-    listPlacedSiteRows(siteId: string, kind: GrowthRow['kind'], page: Page): Promise<GrowthRow[] | null>;
+    listSiteRows(siteId: string, kind: GrowthRow['kind'], page: GrowthSiteRowsSelection): Promise<GrowthRow[]>;
+    listPlacedSiteRows(siteId: string, kind: GrowthRow['kind'], page: GrowthSiteRowsSelection): Promise<GrowthRow[] | null>;
     countPlacedSiteRows(siteId: string, kind: GrowthRow['kind'], idPrefix: string): Promise<number | null>;
 }
 
@@ -349,19 +350,31 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
         return { ok: true, placement, revision: current.revision + 1 };
     }
 
-    async function listInTx(tx: Tx, prefix: string, page: Page): Promise<GrowthRow[]> {
+    const decodeHistoryRow = ({ key, value }: { key: string; value: Uint8Array | null }) => {
+        if (!value) throw new Error('Growth history row is missing content');
+        return storedRowSchema.parse(JSON.parse(decryptString(keyPath(accountId, key), new Uint8Array(value)))).row;
+    };
+
+    async function listInTx(tx: Tx, prefix: string, page: GrowthSiteRowsSelection): Promise<GrowthRow[]> {
+        if ('ids' in page) {
+            const keys = [...new Set(page.ids.map(id => prefix + encodeId(id)))].sort();
+            const selected: GrowthRow[] = [];
+            await runBatches(portableQueryChunks({ values: keys, bindingsPerValue: 1, fixedBindings: 1 }), async batch => {
+                const rows = await tx.userKVStore.findMany({ where: { accountId, key: { in: [...batch] } },
+                    orderBy: { key: 'asc' }, select: { key: true, value: true } });
+                selected.push(...rows.map(decodeHistoryRow));
+            });
+            return selected;
+        }
         const afterKey = page.afterId === undefined ? undefined : prefix + encodeId(page.afterId);
         const rows = await tx.userKVStore.findMany({
             where: { accountId, key: { startsWith: prefix + (page.idPrefix === undefined ? '' : encodeId(page.idPrefix)), gt: afterKey } },
             orderBy: { key: 'asc' }, take: page.take, select: { key: true, value: true },
         });
-        return rows.map(({ key, value }) => {
-            if (!value) throw new Error('Growth history row is missing content');
-            return storedRowSchema.parse(JSON.parse(decryptString(keyPath(accountId, key), new Uint8Array(value)))).row;
-        });
+        return rows.map(decodeHistoryRow);
     }
 
-    const list = (prefix: string, page: Page) => inReadSnapshot(tx => listInTx(tx, prefix, page));
+    const list = (prefix: string, page: GrowthSiteRowsSelection) => inReadSnapshot(tx => listInTx(tx, prefix, page));
 
     function beginMove(siteId: string, revision: number, requested: GrowthPlacementDestination,
         termsAcceptance?: HostedTermsAcceptance) {

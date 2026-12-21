@@ -325,7 +325,8 @@ async function hostFixture(baseUrl: string, options: { request?: HttpService['re
             ...(options.cloudHistoryMoving ? { async read() { return { revision: 2, placement: {
                 kind: 'moving', from: { kind: 'cloud' }, to: { kind: 'machine', machineId: 'history' }, imported: false,
             } }; } } : {}),
-            async listSiteRows(_siteId: string, kind: GrowthRow['kind'], page: { take: number; afterId?: string; idPrefix?: string }) {
+            async listSiteRows(_siteId: string, kind: GrowthRow['kind'], page: Parameters<GrowthPlacementService['listSiteRows']>[2]) {
+                if ('ids' in page) return options.cloudRows?.filter(row => row.kind === kind && page.ids.includes(row.id)) ?? [];
                 options.cloudHistoryReads?.push({ kind, ...(page.idPrefix === undefined ? {} : { idPrefix: page.idPrefix }),
                     ...(page.afterId === undefined ? {} : { afterId: page.afterId }) });
                 if (options.refuseCloudHistoryRead?.(kind, page.idPrefix)) {
@@ -487,6 +488,7 @@ it('roundtrips retained SEO history through Cloud and reconciles the daily trigg
         },
         async listSiteRows(_siteId, kind, page) {
             if (kind === 'seoHistory') cloudHistoryPageReads += 1;
+            if ('ids' in page) return rows.filter(row => row.kind === kind && page.ids.includes(row.id));
             return rows.filter(row => row.kind === kind && (page.afterId === undefined || row.id > page.afterId)
                         && (page.idPrefix === undefined || row.id.startsWith(page.idPrefix)))
                 .sort((a, b) => a.id.localeCompare(b.id)).slice(0, page.take);
@@ -992,6 +994,7 @@ it('keeps Bing observation dates source-specific and inspects the exact URL incl
     );
     const listSiteRows: GrowthPlacementService['listSiteRows'] = async (siteId, kind, page) => {
         expect(siteId).toBe(site.id);
+        if ('ids' in page) return rows.filter(row => row.kind === kind && page.ids.includes(row.id));
         return rows.filter(row => row.kind === kind && (page.idPrefix === undefined || row.id.startsWith(page.idPrefix)));
     };
     const offline = { surface: 'ui' as const, requesterAccount: { accountId: 'requester' }, services: {

@@ -218,6 +218,32 @@ it('counts only the requested Cloud history prefix for its Account', async () =>
     expect((await app.inject({ method: 'GET', url: path })).statusCode).toBe(401);
 });
 
+it('reads selected Cloud crawl pages in one history query under the Account placement', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const neighbor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const siteId = randomUUID();
+    const store = createHostedGrowthStore(owner.id);
+    const rows = ['a', 'a-other', 'b', 'c'].map(suffix => ({
+        kind: 'crawlPage' as const, id: `crawl-1/${suffix}`,
+        value: { crawlId: 'crawl-1', page: { url: `https://example.com/${suffix}` } },
+    }));
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    await store.writeSiteRows(siteId, 1, rows);
+    const read = async (accountId: string) => app.inject({ method: 'POST', url: `/v1/growth/sites/${siteId}/rows`,
+        headers: { authorization: `Bearer ${await createAccountTokenForTests(accountId,
+            { kind: 'account', authority: 'present_user' })}` },
+        payload: { kind: 'crawlPage', ids: ['crawl-1/b', 'crawl-1/a', 'crawl-1/a', 'crawl-1/missing'] } });
+    let historyReads = 0;
+    const stop = observeSqliteRequests({ before: request => {
+        if (request.model === 'UserKVStore' && request.action === 'findMany') historyReads++;
+    } });
+    const response = await read(owner.id).finally(stop);
+    expect(historyReads).toBe(1);
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ rows: [rows[0], rows[2]] });
+    expect((await read(neighbor.id)).statusCode).toBe(409);
+});
+
 async function scheduleGsc(accountId: string, siteId: string, target: {
     gscProperty: string; connectedAccountId: string; secret: { resourceId: string; revision: number };
 }) {

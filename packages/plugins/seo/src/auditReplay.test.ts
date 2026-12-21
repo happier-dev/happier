@@ -1,7 +1,10 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import type { GrowthRow } from '@happier-dev/plugin-sdk/protocol';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { auditCrawl } from './audit.js';
-import { cloudCrawlRows, createCrawlRecord, readCloudAuditSnapshot, type CloudHistoryReader } from './crawlRepository.js';
+import { cloudCrawlRows, createCrawlRecord, readCloudAuditSnapshot, readCloudCrawlRow, seoHistoryRowId, type CloudHistoryReader } from './crawlRepository.js';
 import { crawlSite } from './crawler.js';
+import { listCloudPages } from './history.js';
 
 it('replays a selected Cloud crawl with its observed graph and current check policy', async () => {
     const root = 'http://93.184.216.34/';
@@ -18,13 +21,15 @@ it('replays a selected Cloud crawl with its observed graph and current check pol
         servingUrl: root, trigger: 'manual', startedAt: index, finishedAt: index + 1,
         deploymentId: null, environmentId: null, receiptRevision: null, deploymentObservedAt: null, commitSha: null,
     }, output)));
-    const service: CloudHistoryReader = {
-        async listSiteRows(_siteId, kind, page) {
-            return rows.filter(row => row.kind === kind && (page.idPrefix === undefined || row.id.startsWith(page.idPrefix)));
-        },
-    };
+    const listSiteRows = vi.fn<CloudHistoryReader['listSiteRows']>(async (_siteId, kind, page) => {
+        return rows.filter(row => row.kind === kind && ('ids' in page
+            ? page.ids.includes(row.id) : page.idPrefix === undefined || row.id.startsWith(page.idPrefix)));
+    });
+    const service: CloudHistoryReader = { listSiteRows };
     const snapshot = await readCloudAuditSnapshot(service, 'site', signal, 'old');
     expect(snapshot?.crawl.crawlId).toBe('old');
+    expect(listSiteRows.mock.calls.filter(([, kind]) => kind === 'crawl').map(([, , selection]) => selection))
+        .toEqual([{ ids: ['old'] }]);
     if (!snapshot) throw new Error('Stored crawl is unavailable');
     expect(snapshot.pages[0].analysis?.edges).toContainEqual(expect.objectContaining({
         kind: 'link', sourceUrl: root, targetUrl: destination, anchor: 'Docs',
@@ -42,4 +47,74 @@ it('replays a selected Cloud crawl with its observed graph and current check pol
     }));
     expect(replay.findings.map(finding => finding.code)).not.toContain('missing_meta_description');
     expect(auditCrawl(snapshot, policy)).toEqual(replay);
+
+    listSiteRows.mockClear();
+    const listed = await listCloudPages({ siteId: 'site', crawlId: 'old', urls: [destination, root] }, service, signal);
+    expect(listed.items.map(page => page.url)).toEqual([root, destination]);
+    expect(listSiteRows.mock.calls.filter(([, kind]) => kind === 'crawlPage')).toHaveLength(1);
+});
+
+it.each(['native', 'imported'] as const)('pages selected %s Cloud crawl URLs without draining headers or future pages', async source => {
+    const root = 'https://example.com/';
+    const crawlId = 'selected';
+    const signal = new AbortController().signal;
+    const paths = ['alpha', 'beta', 'gamma', 'omega', 'zeta'];
+    const output = await crawlSite({ baseUrl: root, noSitemapPageLimit: 10, sitemapPageLimit: 10 }, {
+        async request({ url }) {
+            const html = url === root ? paths.map(path => `<a href="/${path}">${path}</a>`).join('')
+                : paths.some(path => url === root + path) ? '<title>Crawled</title>' : '';
+            return { status: html ? 200 : 404, finalUrl: url, headers: {}, body: Buffer.from(html) };
+        },
+    }, signal, undefined, { minHostDelayMs: 0 });
+    const nativeRows = cloudCrawlRows(createCrawlRecord(crawlId, {
+        servingUrl: root, trigger: 'manual', startedAt: 1, finishedAt: 2,
+        deploymentId: null, environmentId: null, receiptRevision: null, deploymentObservedAt: null, commitSha: null,
+    }, output));
+    const nativeHeader = nativeRows.find(row => row.kind === 'crawl');
+    if (!nativeHeader) throw new Error('Stored crawl header expected');
+    const importedRows = nativeRows.flatMap((item): GrowthRow[] => {
+        const decoded = readCloudCrawlRow(item, 'site');
+        if (decoded?.table === 'crawls') {
+            return [{ kind: 'seoHistory', id: seoHistoryRowId('crawls', crawlId),
+                value: { table: 'crawls', row: decoded.row } }];
+        }
+        if (decoded?.table === 'crawl_pages') {
+            return [{ kind: 'seoHistory', id: seoHistoryRowId('crawl_pages', crawlId, decoded.row.url),
+                value: { table: 'crawl_pages', row: decoded.row } }];
+        }
+        return [];
+    });
+    const unrelated = Array.from({
+        length: 1 + PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows,
+    }, (_, i): GrowthRow => ({ ...nativeHeader, id: `prior-${String(i).padStart(6, '0')}` }));
+    const rows = [...unrelated, ...importedRows, ...(source === 'native' ? nativeRows : [])];
+    const listSiteRows = vi.fn<CloudHistoryReader['listSiteRows']>(async (_siteId, kind, page) => {
+        const matching = rows.filter(row => row.kind === kind && ('ids' in page
+            ? page.ids.includes(row.id) : (page.idPrefix === undefined || row.id.startsWith(page.idPrefix))
+                && (page.afterId === undefined || row.id > page.afterId)));
+        return matching.sort((a, b) => a.id < b.id ? -1 : Number(a.id !== b.id))
+            .slice(0, 'ids' in page ? undefined : page.take);
+    });
+    const service = { listSiteRows };
+    const urls = ['zeta', 'alpha', '0-missing', 'gamma', 'beta', 'omega', 'alpha'].map(path => root + path);
+    const input = { siteId: 'site', crawlId, urls, limit: 2 };
+    const first = await listCloudPages(input, service, signal);
+    const second = await listCloudPages({ ...input, after: first.nextCursor ?? undefined }, service, signal);
+    const third = await listCloudPages({ ...input, after: second.nextCursor ?? undefined }, service, signal);
+    expect([first, second, third].map(({ items, nextCursor }) => ({ urls: items.map(page => page.url), nextCursor }))).toEqual([
+        { urls: [root + 'alpha', root + 'beta'], nextCursor: root + 'beta' },
+        { urls: [root + 'gamma', root + 'omega'], nextCursor: root + 'omega' },
+        { urls: [root + 'zeta'], nextCursor: null },
+    ]);
+    const pageId = (url: string) => source === 'native'
+        ? JSON.stringify([crawlId, url]) : seoHistoryRowId('crawl_pages', crawlId, url);
+    const pageKind = source === 'native' ? 'crawlPage' : 'seoHistory';
+    const readHeaders = [[input.siteId, 'crawl', { ids: [crawlId] }, { signal }],
+        ...(source === 'imported' ? [[input.siteId, 'seoHistory', { ids: [seoHistoryRowId('crawls', crawlId)] }, { signal }]] : [])];
+    const pageRead = (...paths: string[]) => [input.siteId, pageKind, { ids: paths.map(path => pageId(root + path)) }, { signal }];
+    expect(listSiteRows.mock.calls).toEqual([
+        ...readHeaders, pageRead('0-missing', 'alpha', 'beta'), pageRead('gamma'),
+        ...readHeaders, pageRead('gamma', 'omega', 'zeta'),
+        ...readHeaders, pageRead('zeta'),
+    ]);
 });

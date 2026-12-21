@@ -3,7 +3,7 @@ import { optional } from 'zod/mini';
 import { HostedTermsAcceptanceSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { growthCloudImportPageSchema, growthIndexNowResultSchema, growthIndexNowRetryInputSchema, growthPlacementAdmissionRefusalSchema, growthPlacementRevisionSchema,
     growthPlacementWriteResultSchema, growthRowKindSchema, growthSeoCrawlAdmissionSchema, growthSiteEraseResultSchema,
-    growthSiteRowsCountSchema, growthSiteRowsPageSchema, growthSpeedInputSchema, growthSpeedRefusalSchema, growthSpeedResultSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
+    growthSiteRowSelectionSchema, growthSiteRowsCountSchema, growthSiteRowsPageSchema, growthSpeedInputSchema, growthSpeedRefusalSchema, growthSpeedResultSchema } from '@happier-dev/protocol/growth/growthPlacementV1';
 
 import type { Fastify } from '@/app/api/types';
 import { isPresentUserAuthTokenKind, requirePresentUser } from '@/app/api/utils/requirePresentUser';
@@ -126,6 +126,20 @@ export function growthPlacementRoutes(app: Fastify): void {
         const store = createHostedGrowthStore(request.userId);
         const rows = await store.listPlacedSiteRows(request.params.siteId, request.query.kind,
             { take: request.query.take, afterId: request.query.afterId, idPrefix: request.query.idPrefix });
+        if (rows === null) return reply.code(409).send({ ok: false, error: 'placement_conflict' });
+        return reply.code(200).send({ rows });
+    });
+
+    app.post('/v1/growth/sites/:siteId/rows', {
+        preHandler: app.authenticate,
+        schema: {
+            params: z.strictObject({ siteId: z.string().min(1) }),
+            body: growthSiteRowSelectionSchema,
+            response: { 200: growthSiteRowsPageSchema, 409: syncFailure },
+        },
+    }, async (request, reply) => {
+        const { kind, ids } = request.body;
+        const rows = await createHostedGrowthStore(request.userId).listPlacedSiteRows(request.params.siteId, kind, { ids });
         if (rows === null) return reply.code(409).send({ ok: false, error: 'placement_conflict' });
         return reply.code(200).send({ rows });
     });

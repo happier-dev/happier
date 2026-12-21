@@ -487,7 +487,7 @@ describe('the site surface', () => {
     })).toHaveLength(0);
   });
 
-  it('uses the bound Search Console account and walks every diff page', async () => {
+  it('uses the bound Search Console account and requests the next diff page on demand', async () => {
     const boundary = handlers(false, []);
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
@@ -515,8 +515,14 @@ describe('the site surface', () => {
     const deploy = (await mounted.kit.getAllByRole('button')).find(({ name }) => name?.includes('After 4f2a91c deploy'));
     expect(deploy).toBeDefined();
     await act(async () => mounted!.kit.press(deploy!));
+    const diffRequests = () => executeAction.mock.calls.filter(([{ action }]) =>
+      (action as { localId?: string }).localId === SEO_ACTION_IDS.crawlDiff);
+    await vi.waitFor(() => expect(diffRequests()).toHaveLength(1));
+    expect(mounted.text()).not.toContain('/later-regression');
+    await mounted.pressByName('Load more changes');
     await settle(mounted, '/later-regression');
     expect(mounted.text()).toContain('/later-regression');
+    expect(diffRequests()).toHaveLength(2);
   });
 
   it('saves edits and removes the current site from the mounted page', async () => {
@@ -680,8 +686,9 @@ describe('the site surface', () => {
   it('shows the harvested image in the mounted audit preview', async () => {
     const boundary = handlers(false, []);
     const ogImage = 'https://fathom.dev/share.png';
-    const executeAction = async (call: { action: unknown }) => (call.action as { localId?: string }).localId === SEO_ACTION_IDS.pagesList
-      ? json({ items: [{ ...CARD_PAGES[0], ogImage }], nextCursor: null }) : boundary.executeAction(call);
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) =>
+      (call.action as { localId?: string }).localId === SEO_ACTION_IDS.pagesList
+        ? json({ items: [{ ...CARD_PAGES[0], ogImage }], nextCursor: null }) : boundary.executeAction(call));
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: 'site-fathom' });
     await settle(mounted, '11.7k');
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Audit' })));
@@ -690,6 +697,12 @@ describe('the site surface', () => {
     expect(issue).toBeDefined();
     await act(async () => mounted!.kit.press(issue!));
     await vi.waitFor(() => expect(document.querySelector(`img[src="${ogImage}"]`)).not.toBeNull());
+    const reads = executeAction.mock.calls.map(([call]) => call)
+      .filter(call => (call.action as { localId?: string }).localId === SEO_ACTION_IDS.pagesList);
+    expect(reads).toHaveLength(1);
+    expect(reads[0]?.input).toEqual(expect.objectContaining({
+      urls: [...new Set(AUDIT.findings.filter(finding => finding.code === 'missing_og_card').flatMap(finding => finding.urls))],
+    }));
   });
 
   it('browses registry playbooks, installs one and opens a session to add a URL', async () => {
@@ -1915,6 +1928,34 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     await mounted.pressByName('Submit changed pages from 4f2a91c');
     await vi.waitFor(() => expect(submits).toHaveLength(2));
     expect(submits[1]).toEqual({ siteId: site.id, deploymentId: 'dpl-142' });
+  });
+
+  it('checks one exact deploy receipt without advancing the IndexNow history page', async () => {
+    const boundary = handlers(false, []);
+    const site = { ...SITES[0]!, indexNowKey: 'fathom-indexnow-key' };
+    const reads: unknown[] = [];
+    const executeAction = async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId?: string };
+      if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site], nextCursor: null });
+      if (localId === SEO_ACTION_IDS.indexNowReceipts) {
+        reads.push(call.input);
+        const { deploymentId, after } = call.input as { deploymentId?: string; after?: unknown };
+        if (deploymentId === 'dpl-142' || after) {
+          return json({ nextCursor: null, placement: 'machine', items: [] });
+        }
+        return json({ nextCursor: { key: 'dpl-141', host: 'fathom.dev' },
+          placement: 'machine', items: [{ key: 'dpl-141', deploymentId: 'dpl-141', host: 'fathom.dev',
+            status: 'accepted', submitted: 12, total: 12 }] });
+      }
+      return boundary.executeAction(call);
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: site.id });
+    await settle(mounted, '11.7k');
+    await selectSiteAction(mounted, 'Search sources');
+    await settle(mounted, 'Submit changed pages from 4f2a91c');
+    expect(reads).toEqual([{ siteId: site.id }, { siteId: site.id, deploymentId: 'dpl-142' }]);
+    expect(mounted.text()).toContain('Submit changed pages from 4f2a91c');
+    expect(mounted.text()).toContain('Load more receipts');
   });
 
   it('sets the IndexNow key from the site form', async () => {

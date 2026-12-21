@@ -55,6 +55,7 @@ export const siteInput = defineProtocolObject({ siteId: text }, { policy: 'close
 export const listSitesInput = defineProtocolObject({ cursor: text.optional() }, { policy: 'closed' });
 export type Site = ReturnType<typeof siteSchema.parse>;
 type SiteActionContext = PluginInvocationContext | PluginAccountActionContext;
+type GrowthPlacementService = NonNullable<SiteActionContext['services']['growthPlacement']>;
 
 export function saveInputForSite(site: Site, expectedMachineId: string) {
     const allowed = new Set(['id', ...Object.keys(settings)]);
@@ -110,7 +111,10 @@ export async function readSite(siteId: string, context: SiteActionContext, onHom
 }
 
 /** Home owns the site's history placement, including when its history remains on a Machine. */
-export async function readHistoryPlacement(siteId: string, context: SiteActionContext) {
+export async function readHistoryPlacement(siteId: string, context: SiteActionContext): Promise<{
+    service: GrowthPlacementService;
+    placement: Awaited<ReturnType<GrowthPlacementService['read']>>;
+}> {
     const service = context.services.growthPlacement;
     if (!service) throw new PluginError({ code: 'growth_placement_unavailable' });
     return { service, placement: await service.read(siteId, { signal: context.signal }) };

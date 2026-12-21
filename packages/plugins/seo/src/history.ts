@@ -9,14 +9,14 @@ import { noindex } from './robots.js';
 import { collectPages, DIFF_HEADER_SQL, DIFF_PAGE_SQL, jsonRow, openSeoDatabase, readJsonPage } from './database.js';
 import {
     cloudCrawlHeaders, projectCrawl, projectPage,
-    crawlMemberPrefix, previousSuccessfulCloudCrawl, readCloudCrawlPage, readCloudCrawlPageRows, readCrawlPages,
+    crawlMemberPrefix, previousSuccessfulCloudCrawl, readCloudCrawlHeader, readCloudCrawlPage, readCloudCrawlPageRows, readCrawlPages,
     readPage, transferPrefix, type CloudHistoryReader, type Crawl, type CrawlRecord, type PageRow,
 } from './crawlRepository.js';
 import { httpUrl, readSite, text, type Site } from './sites.js';
 
 export const crawlSelection = defineProtocolObject({ siteId: text, crawlId: text, after: text.optional() }, { policy: 'closed' });
 export const pagesInput = defineProtocolObject({ siteId: text, crawlId: text, after: text.optional(),
-    limit: defineProtocolNumber({ integer: true, minimum: 1 }).optional() }, { policy: 'closed' });
+    limit: defineProtocolNumber({ integer: true, minimum: 1 }).optional(), urls: defineProtocolArray(text).optional() }, { policy: 'closed' });
 export const redirectSuggestionInput = defineProtocolObject({ siteId: text, urls: defineProtocolArray(text) }, { policy: 'closed' });
 export const CRITICAL_NOTIFICATION = 'critical-regression';
 
@@ -38,7 +38,7 @@ export async function listCrawls(site: Site, db: DaemonDatabase, signal: AbortSi
 }
 
 export async function listPages(input: ReturnType<typeof pagesInput.parse>, db: DaemonDatabase, signal: AbortSignal) {
-    const page = await readCrawlPages(db, input.siteId, input.crawlId, input.after ?? '', signal, input.limit);
+    const page = await readCrawlPages(db, input.siteId, input.crawlId, input.after ?? '', signal, input.limit, input.urls);
     return { items: page.items.map(row => projectPage(readPage(row))), nextCursor: page.hasMore ? page.items.at(-1)!.url : null };
 }
 
@@ -51,10 +51,9 @@ function cloudResultPage<T extends { url: string }>(rows: readonly T[], after: s
 }
 
 export async function listCloudPages(input: ReturnType<typeof pagesInput.parse>, service: CloudHistoryReader, signal: AbortSignal) {
-    const headers = await cloudCrawlHeaders(service, input.siteId, signal);
-    const crawl = headers.find(({ row }) => row.id === input.crawlId);
+    const crawl = await readCloudCrawlHeader(service, input.siteId, input.crawlId, signal);
     const page = crawl ? await readCloudCrawlPage(service, input.siteId, crawl, signal,
-        input.after ?? '', input.limit ?? PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows)
+        input.after ?? '', input.limit ?? PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows, input.urls)
         : { items: [], hasMore: false };
     return { items: page.items.map(row => projectPage(readPage(row))), nextCursor: page.hasMore ? page.items.at(-1)!.url : null };
 }

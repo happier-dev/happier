@@ -1,10 +1,8 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import { usePluginHostApi, usePluginHostReadiness, usePluginSurfaceActivity } from '@happier-dev/plugin-ui';
 import { createPluginUiHostApiResourceClient, createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
-import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
-import type { SeoCrawledPage, SeoDiff } from './model.js';
-
-type ReadAction = <T>(id: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<T>;
+import { SEO_PLUGIN_ID } from '../seoActionIds.js';
+import type { SeoDiff } from './model.js';
 
 export const SEO_HISTORY_RESOURCE = { pluginId: SEO_PLUGIN_ID, localId: 'history' } as const;
 
@@ -41,39 +39,14 @@ export function useSeoHistory(siteId: string) {
   return { resource, refresh: entry.refresh };
 }
 
-async function* pages<T extends { nextCursor: string | null }>(
-  read: ReadAction, id: string, siteId: string, crawlId: string, signal: AbortSignal,
-) {
-  let after: string | null = null;
-  do {
-    signal.throwIfAborted();
-    const page: T = await read(id, { siteId, crawlId, ...(after ? { after } : {}) }, signal);
-    yield page;
-    after = page.nextCursor;
-  } while (after);
-}
-
-export async function readCrawlPages(read: ReadAction, siteId: string, crawlId: string, signal: AbortSignal) {
-  const result: SeoCrawledPage[] = [];
-  for await (const page of pages<{ items: SeoCrawledPage[]; nextCursor: string | null }>(read, SEO_ACTION_IDS.pagesList, siteId, crawlId, signal)) {
-    result.push(...page.items);
-  }
-  return result;
-}
-
-export async function readCrawlDiff(read: ReadAction, siteId: string, crawlId: string, signal: AbortSignal) {
-  let result: SeoDiff | undefined;
-  for await (const page of pages<SeoDiff>(read, SEO_ACTION_IDS.crawlDiff, siteId, crawlId, signal)) {
-    if (!result) {
-      result = page;
-      continue;
-    }
-    result.changes.push(...page.changes);
-    result.counts.critical += page.counts.critical;
-    result.counts.warning += page.counts.warning;
-    result.counts.info += page.counts.info;
-    result.nextCursor = page.nextCursor;
-  }
-  if (!result) throw new Error('The crawl comparison was unavailable.');
-  return result;
+export function mergeCrawlDiff(previous: SeoDiff, next: SeoDiff): SeoDiff {
+  return {
+    ...next,
+    changes: [...previous.changes, ...next.changes],
+    counts: {
+      critical: previous.counts.critical + next.counts.critical,
+      warning: previous.counts.warning + next.counts.warning,
+      info: previous.counts.info + next.counts.info,
+    },
+  };
 }

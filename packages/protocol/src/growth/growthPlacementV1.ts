@@ -128,6 +128,12 @@ export type GrowthIndexNowResult = z.infer<typeof growthIndexNowResultSchema>;
 export type GrowthIndexNowRetryInput = z.infer<typeof growthIndexNowRetryInputSchema>;
 
 export const growthSiteRowsPageSchema = z.object({ rows: z.array(growthRowSchema) });
+export const growthSiteRowSelectionSchema = z.strictObject({
+    kind: growthRowKindSchema,
+    ids: z.array(z.string().min(1)),
+});
+export type GrowthSiteRowsSelection = Readonly<{ take: number; afterId?: string; idPrefix?: string }>
+    | Readonly<{ ids: readonly string[] }>;
 export const growthSiteRowsCountSchema = z.object({ count: z.number().int().nonnegative() });
 export const growthCloudImportPageSchema = z.strictObject({
     revision: growthPlacementRevisionSchema,

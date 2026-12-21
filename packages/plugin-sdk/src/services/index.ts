@@ -6,7 +6,8 @@ import type { PluginMediaSourceSearchInputV1, PluginMediaSourceSearchResultV1,
     PluginMediaSourceAcquireInputV1, PluginMediaSourceAcquireResultV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacementResult,
     GrowthPlacementTransfer, GrowthPlacementWriteResult, GrowthRow,
-    GrowthIndexNowResult, GrowthIndexNowRetryInput, GrowthSeoCrawlResponse, GrowthSiteEraseResult, GrowthSpeedInput, GrowthSpeedResult } from '@happier-dev/protocol/growth/growthPlacementV1';
+    GrowthIndexNowResult, GrowthIndexNowRetryInput, GrowthSeoCrawlResponse, GrowthSiteEraseResult,
+    GrowthSiteRowsSelection, GrowthSpeedInput, GrowthSpeedResult } from '@happier-dev/protocol/growth/growthPlacementV1';
 import type { DatabaseEnginesServiceV1 } from '../databaseEngines.js';
 /** @moduleRealm daemon */
 export type { DeploymentSourceMaterializationRequestV1, DeploymentSourceMaterializationV1, DeploymentSourceMaterializationPortV1, DeploymentTelemetryAssignmentV1, DeploymentTelemetryServiceV1 } from './deployments.js';
@@ -445,7 +446,7 @@ export type GrowthPlacementService = Readonly<{
         options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthSpeedResult>;
     retryIndexNow?(siteId: string, input: GrowthIndexNowRetryInput,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<GrowthIndexNowResult>;
-    listSiteRows(siteId: string, kind: GrowthRow['kind'], page: Readonly<{ take: number; afterId?: string; idPrefix?: string }>,
+    listSiteRows(siteId: string, kind: GrowthRow['kind'], page: GrowthSiteRowsSelection,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly GrowthRow[]>;
     countSiteRows(siteId: string, kind: GrowthRow['kind'], idPrefix: string,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<number>;

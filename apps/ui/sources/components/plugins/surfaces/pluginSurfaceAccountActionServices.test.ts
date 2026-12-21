@@ -199,6 +199,49 @@ const readSetSource = definePlugin({ id: 'example.read-set-source', version: '1.
     personal: readSetProtocol.contribute({ operations: { readSessions: readSetProtocol.operations.readSessions.bind('read-sessions') } }),
 } } } });
 
+describe('mounted Account Growth History row reads', () => {
+    it('sends exact IDs to the signed Home and continues to page through other rows', async () => {
+        const selected = { kind: 'crawlPage', id: 'crawl/selected', value: { crawlId: 'crawl', page: { title: 'Selected page' } } };
+        const paged = { kind: 'crawlPage', id: 'crawl/paged', value: { crawlId: 'crawl', page: { title: 'Paged result' } } };
+        const home = await serveAccountHomes({
+            homes: [{ key: 'home', serverUrl: 'https://placed-history.test', accountId: 'alice' }],
+            route: request => {
+                if (request.path !== '/v1/growth/sites/site%2Fone/rows') return undefined;
+                if (request.accountId !== 'alice') return Response.json({ error: 'invalid_token' }, { status: 401 });
+                if (request.method === 'POST' && request.headers.get('content-type') === 'application/json') {
+                    expect(request.body).toEqual({ kind: 'crawlPage', ids: [selected.id, 'crawl/missing'] });
+                    expect(request.url.search).toBe('');
+                    return Response.json({ rows: [selected] });
+                }
+                if (request.method === 'GET') {
+                    const query = request.url.searchParams;
+                    if (query.get('kind') === 'crawlPage' && query.get('take') === '1'
+                        && query.get('afterId') === 'crawl/earlier' && query.get('idPrefix') === 'crawl/') {
+                        return Response.json({ rows: [paged] });
+                    }
+                }
+                return Response.json({ error: 'invalid-params' }, { status: 400 });
+            },
+        });
+        let owner: ReturnType<typeof createPluginSurfaceAccountActionServices> | undefined;
+        try {
+            const lifetime = captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected Account lifetime');
+            owner = createPluginSurfaceAccountActionServices({ surface: 'ui', pluginId: 'happier.seo', occurrenceId: 'site-history',
+                accountLifetime: lifetime, signal: new AbortController().signal, isCurrent: () => true, execute: async () => null });
+            const placement = owner.services.growthPlacement;
+            if (!placement?.listSiteRows) throw new Error('Expected mounted Growth History service');
+            await expect(placement.listSiteRows('site/one', 'crawlPage', {
+                take: 1, afterId: 'crawl/earlier', idPrefix: 'crawl/',
+            })).resolves.toEqual([paged]);
+            await expect(placement.listSiteRows('site/one', 'crawlPage', { ids: [selected.id, 'crawl/missing'] })).resolves.toEqual([selected]);
+        } finally {
+            await owner?.dispose();
+            await home.dispose();
+        }
+    });
+});
+
 describe('Account Action targeted-contribution services', () => {
     it('ends native build observation when the Account invocation is disposed', async () => {
         const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: 'https://account-native-observation.test', accountId: 'alice' }], route: () => undefined });

@@ -208,11 +208,14 @@ export function cloudCrawlRows(record: CrawlRecord): GrowthRow[] {
     return rows;
 }
 
-export function readCrawlPages(db: DaemonDatabase, siteId: string, crawlId: string, after: string, signal: AbortSignal, limit?: number) {
+export function readCrawlPages(db: DaemonDatabase, siteId: string, crawlId: string, after: string,
+    signal: AbortSignal, limit?: number, urls?: readonly string[]) {
+    const filter = urls === undefined ? [] : [JSON.stringify(urls)];
     return readJsonPage<PageRow>(db, `
         SELECT p.url, ${pageJson('p')} AS value FROM crawl_pages p JOIN crawls c ON c.id=p.crawl_id
         WHERE c.site_id=? AND p.crawl_id=? AND p.url>?
-    `, [siteId, crawlId, after], 'url', signal, limit);
+        ${urls === undefined ? '' : 'AND p.url IN (SELECT value FROM json_each(?))'}
+    `, [siteId, crawlId, after, ...filter], 'url', signal, limit);
 }
 
 type StoredLink = { source_url: string; target_url: string };
@@ -262,21 +265,33 @@ export function seoHistoryRowId(table: SeoHistoryTable, ...keys: DaemonDatabaseV
     return JSON.stringify([SEO_HISTORY_ORDER.indexOf(table), table, ...keys]);
 }
 
+type CloudCrawlSelection = { row: Crawl; native: boolean };
+
+function readCloudHeader(item: GrowthRow, siteId: string): CloudCrawlSelection | undefined {
+    if (item.kind === 'seoHistory' && item.value.table === 'crawls') {
+        const row = record(item.value.row) as Crawl;
+        return row.site_id === siteId ? { row, native: false } : undefined;
+    }
+    const decoded = readCloudCrawlRow(item, siteId);
+    return decoded?.table === 'crawls' ? { row: decoded.row, native: true } : undefined;
+}
+
+export async function readCloudCrawlHeader(service: CloudHistoryReader, siteId: string, crawlId: string, signal: AbortSignal) {
+    const [native] = await service.listSiteRows(siteId, 'crawl', { ids: [crawlId] }, { signal });
+    if (native) return readCloudHeader(native, siteId);
+    const [imported] = await service.listSiteRows(siteId, 'seoHistory', { ids: [seoHistoryRowId('crawls', crawlId)] }, { signal });
+    return imported ? readCloudHeader(imported, siteId) : undefined;
+}
+
 export async function cloudCrawlHeaders(service: CloudHistoryReader, siteId: string, signal: AbortSignal) {
     const [heads, imported] = await Promise.all([
         listCloudHistory(service, siteId, 'crawl', signal),
         listCloudHistory(service, siteId, 'seoHistory', signal, transferPrefix('crawls')),
     ]);
-    const crawls = new Map<string, { row: Crawl; native: boolean }>();
-    for (const item of imported) {
-        if (item.kind === 'seoHistory' && item.value.table === 'crawls') {
-            const row = record(item.value.row) as Crawl;
-            if (row.site_id === siteId) crawls.set(row.id, { row, native: false });
-        }
-    }
-    for (const item of heads) {
-        const decoded = readCloudCrawlRow(item, siteId);
-        if (decoded?.table === 'crawls') crawls.set(decoded.row.id, { row: decoded.row, native: true });
+    const crawls = new Map<string, CloudCrawlSelection>();
+    for (const item of [...imported, ...heads]) {
+        const selection = readCloudHeader(item, siteId);
+        if (selection) crawls.set(selection.row.id, selection);
     }
     return [...crawls.values()].sort((a, b) => b.row.started_at - a.row.started_at || Number(b.row.id > a.row.id) - Number(b.row.id < a.row.id));
 }
@@ -286,8 +301,6 @@ export async function listCloudCrawls(service: CloudHistoryReader, siteId: strin
     return { items: headers.map(({ row }) => projectCrawl(row)),
         searchSyncedAt: null };
 }
-
-type CloudCrawlSelection = Awaited<ReturnType<typeof cloudCrawlHeaders>>[number];
 
 export function previousSuccessfulCloudCrawl(
     headers: readonly CloudCrawlSelection[], crawlId: string, startedAt: number,
@@ -318,13 +331,27 @@ export async function readCloudCrawlPageRows(service: CloudHistoryReader, siteId
 }
 
 export async function readCloudCrawlPage(service: CloudHistoryReader, siteId: string,
-    { row: crawl, native }: CloudCrawlSelection, signal: AbortSignal, after: string, limit: number) {
+    { row: crawl, native }: CloudCrawlSelection, signal: AbortSignal, after: string, limit: number, urls?: readonly string[]) {
     const kind = native ? 'crawlPage' : 'seoHistory';
+    const maxRows = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
+    const take = Math.min(limit, maxRows);
+    if (urls !== undefined) {
+        const pending = [...new Set(urls)].filter(url => url > after).sort();
+        const items: PageRow[] = [];
+        for (let start = 0; start < pending.length && items.length <= take;) {
+            // Reserve one lookahead match. An absent URL leaves room for the next exact key.
+            const end = start + Math.min(maxRows, take + 1 - items.length);
+            const ids = pending.slice(start, end).map(url =>
+                native ? JSON.stringify([crawl.id, url]) : seoHistoryRowId('crawl_pages', crawl.id, url));
+            const rows = await service.listSiteRows(siteId, kind, { ids }, { signal });
+            items.push(...projectCloudCrawlPages(rows, siteId, crawl.id));
+            start = end;
+        }
+        return { items: items.slice(0, take), hasMore: items.length > take };
+    }
     const idPrefix = native ? crawlMemberPrefix(crawl.id) : transferPrefix('crawl_pages', crawl.id);
     const afterId = after ? native ? JSON.stringify([crawl.id, after])
         : JSON.stringify([SEO_HISTORY_ORDER.indexOf('crawl_pages'), 'crawl_pages', crawl.id, after]) : undefined;
-    const maxRows = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
-    const take = Math.min(limit, maxRows);
     const rows = await service.listSiteRows(siteId, kind, { take: Math.min(take + 1, maxRows), idPrefix, afterId }, { signal });
     const items = rows.slice(0, take);
     const lastId = items.at(-1)?.id;
@@ -334,9 +361,10 @@ export async function readCloudCrawlPage(service: CloudHistoryReader, siteId: st
 }
 
 export async function readCloudAuditSnapshot(service: CloudHistoryReader, siteId: string, signal: AbortSignal, crawlId?: string) {
-    const headers = await cloudCrawlHeaders(service, siteId, signal);
-    const selection = headers.find(({ row }) => row.state === 'succeeded' && (crawlId === undefined || row.id === crawlId));
-    if (!selection) return null;
+    const selection = crawlId === undefined
+        ? (await cloudCrawlHeaders(service, siteId, signal)).find(({ row }) => row.state === 'succeeded')
+        : await readCloudCrawlHeader(service, siteId, crawlId, signal);
+    if (!selection || selection.row.state !== 'succeeded') return null;
     const { row: crawl, native } = selection;
     const links: StoredLink[] = [];
     const [rows, linkRows] = await Promise.all([

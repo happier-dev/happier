@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { SOURCE_NAMES } from './sources.js';
 
 type Read<T> =
@@ -51,4 +51,49 @@ export function useSeoRead<T>(
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the caller names the read's inputs.
   }, [...deps, attempt, read === null, resetOnRead]);
   return [state, useCallback(() => setAttempt((value) => value + 1), [])];
+}
+
+/** A continuation belongs to the first page that supplied it. Keep prior rows visible during retries. */
+export function useSeoPagedRead<T extends { nextCursor: C | null }, C>(
+  read: ((cursor: C | null, signal: AbortSignal) => Promise<T>) | null,
+  merge: (previous: T, next: T) => T,
+  deps: readonly unknown[],
+) {
+  const [first, retry] = useSeoRead(read && (signal => read(null, signal)), deps, true);
+  const [continuation, setContinuation] = useState<{
+    first: T; page: T; busy?: boolean; failure?: { code: string; message: string };
+  }>();
+  const inFlight = useRef<AbortController | null>(null);
+  const firstPage = first.kind === 'ready' ? first.value : undefined;
+  useEffect(() => {
+    return () => {
+      inFlight.current?.abort();
+      inFlight.current = null;
+    };
+  }, [firstPage, read === null]);
+  const current = continuation && continuation.first === firstPage ? continuation : undefined;
+  const page = current?.page ?? firstPage;
+  async function loadMore() {
+    if (!read || !firstPage || !page || page.nextCursor === null || inFlight.current) return;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    setContinuation({ first: firstPage, page, busy: true });
+    try {
+      const next = await read(page.nextCursor, controller.signal);
+      if (!controller.signal.aborted) setContinuation({ first: firstPage, page: merge(page, next) });
+    } catch (error) {
+      if (!controller.signal.aborted) setContinuation({
+        first: firstPage, page, failure: { code: errorCode(error), message: errorMessage(error) },
+      });
+    } finally {
+      if (inFlight.current === controller) inFlight.current = null;
+    }
+  }
+  const result = page && read ? { kind: 'ready' as const, value: page } : first;
+  return {
+    result, retry, loadMore,
+    hasMore: read !== null && page !== undefined && page.nextCursor !== null,
+    busy: current?.busy ?? false,
+    failure: current?.failure,
+  };
 }
