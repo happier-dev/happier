@@ -2,7 +2,7 @@ import { usePaneGeometry, writePaneGeometry } from '@/sync/domains/state/paneGeo
 import { useShellColumnVisibility, writeShellColumnVisibility } from '@/sync/domains/state/shellColumnUiState';
 import * as React from 'react';
 import { Stack, usePathname } from 'expo-router';
-import { View, useWindowDimensions, Platform } from 'react-native';
+import { View, Platform } from 'react-native';
 import { useActiveServerAccountScope, useLocalSetting, useStorage, useAccountInventoryDemand } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { StorageState } from '@/sync/store/types';
@@ -54,6 +54,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useWindowFoldMetrics } from '@/utils/platform/useWindowFoldMetrics';
+import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import { NavigatorSafeAreaBleed, useHorizontalSafeArea } from '@/components/navigation/safeArea/HorizontalSafeArea';
 import { renderAppStackScreen } from '@/components/navigation/appStackScreenLayout';
 import { DeferredMobileBottomChromeShellPortal } from '@/components/navigation/mobile/chrome/DeferredMobileBottomChromeShellPortal';
@@ -259,7 +260,7 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
         const destination = catalog.find((candidate) => candidate.id === destinationId);
         return destination ? resolveAppRailEntryColumn(destination) : null;
     }, [catalog]);
-    const { width: windowWidth } = useWindowDimensions();
+    const windowWidth = useWindowWidth();
     const foldMetrics = useWindowFoldMetrics();
     const horizontalSafeArea = useHorizontalSafeArea();
     const sidebarVisible = useShellColumnVisibility('navigation');

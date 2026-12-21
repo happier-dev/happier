@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import type { ScaledSize } from 'react-native';
+import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { installReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import type { DesktopWindowState } from '@/utils/platform/desktopWindowBridge';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -18,7 +20,8 @@ import { installNavigationShellCommonModuleMocks } from './navigationShellTestHe
 const hoistedState = vi.hoisted(() => ({
     mockPathname: '/' as string,
     mockSegments: ['(app)'] as string[],
-    mockWindowDimensions: { width: 1200, height: 900 },
+    mockWindowDimensions: { width: 1200, height: 900, scale: 1, fontScale: 1 },
+    windowDimensionListeners: new Set<(change: { window: ScaledSize; screen: ScaledSize }) => void>(),
     routeStackRenders: 0,
     mainViewMounts: 0,
     activeListMounts: new Set<number>(),
@@ -32,6 +35,24 @@ const hoistedState = vi.hoisted(() => ({
         async () => async () => {},
     ),
 }));
+
+function readWindowDimensions() {
+    return hoistedState.mockWindowDimensions;
+}
+
+function addWindowDimensionListener(_event: 'change', listener: (change: { window: ScaledSize; screen: ScaledSize }) => void) {
+    hoistedState.windowDimensionListeners.add(listener);
+    return { remove: () => { hoistedState.windowDimensionListeners.delete(listener); } };
+}
+
+function subscribeWindowDimensions(listener: () => void) {
+    return addWindowDimensionListener('change', listener).remove;
+}
+
+function publishWindowDimensions(next: Partial<ScaledSize>) {
+    const window = hoistedState.mockWindowDimensions = { ...readWindowDimensions(), ...next };
+    for (const listener of hoistedState.windowDimensionListeners) listener({ window, screen: window });
+}
 
 type RegisteredDocumentListener = Readonly<{
     type: string;
@@ -95,18 +116,8 @@ function resolveMainContentMouseDownListener(records: RegisteredDocumentListener
 
 installNavigationShellCommonModuleMocks({
     reactNative: installReactNativeWebMock({
-        Dimensions: {
-            get: () => ({
-                width: hoistedState.mockWindowDimensions.width,
-                height: hoistedState.mockWindowDimensions.height,
-                scale: 1,
-                fontScale: 1,
-            }),
-        },
-        useWindowDimensions: () => ({
-            width: hoistedState.mockWindowDimensions.width,
-            height: hoistedState.mockWindowDimensions.height,
-        }),
+        Dimensions: { get: readWindowDimensions, addEventListener: addWindowDimensionListener },
+        useWindowDimensions: () => React.useSyncExternalStore(subscribeWindowDimensions, readWindowDimensions),
         Platform: {
             OS: 'web',
             select: (options: any) => options?.web ?? options?.default ?? options?.ios ?? options?.android,
@@ -294,6 +305,7 @@ afterEach(async () => {
     hoistedState.listenDesktopWindowState.mockReset();
     hoistedState.listenDesktopWindowState.mockResolvedValue(async () => {});
     await standardCleanup();
+    hoistedState.mockWindowDimensions = { width: 1200, height: 900, scale: 1, fontScale: 1 };
     storage.setState(initialStorageState, true);
 });
 
@@ -357,6 +369,34 @@ describe('SidebarNavigator real sidebar render stability', () => {
         await screen.update(render(inactive));
         expect(presentation()?.presented).toBe(true);
         expect(presentation()?.identity).toBe(identity);
+    });
+
+    it('keeps the chrome frame stable when the viewport changes height at the same width', async () => {
+        const counts = createCommittedFiberRenderCounter();
+        let readRoot: ReturnType<typeof readTestRendererRoot> | undefined;
+        const screen = await renderScreen(
+            <React.Profiler id="shell" onRender={() => { if (readRoot) counts.onCommitRoot(readRoot()); }}>
+                <AppPaneProvider><SidebarNavigator /></AppPaneProvider>
+            </React.Profiler>,
+        );
+        readRoot = readTestRendererRoot(screen.tree.root);
+        const frame = () => screen.findByType(AppShellMaterialFrame);
+        const before = frame()?.props;
+        expect(before?.columnShown).toBe(true);
+        expect(before?.column).toBeTruthy();
+        const resizer = () => screen.findAllByType(ResizableDockedPane)
+            .find(pane => pane.props.resizeEdge === 'right' && pane.props.collapse === true);
+        expect(resizer()?.props.maxWidthPx).toBe(600);
+
+        counts.start();
+        await act(async () => { publishWindowDimensions({ height: 840 }); });
+        counts.stop();
+        expect(counts.read().renders.get('DesktopSidebarChromeBridge') ?? 0).toBe(0);
+        expect(counts.read().renders.get('SidebarNavigatorShellFrame') ?? 0).toBe(0);
+        expect(frame()?.props.column).toBe(before?.column);
+
+        await act(async () => { publishWindowDimensions({ width: 1000 }); });
+        expect(resizer()?.props.maxWidthPx).toBe(500);
     });
 
     it('follows a sidebar resize drag without re-rendering the route tree beside it', async () => {
