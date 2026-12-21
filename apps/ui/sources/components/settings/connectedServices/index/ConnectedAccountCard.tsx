@@ -21,7 +21,6 @@ import {
 import { useConnectedAccountIndexUsage } from './ConnectedServicesSummaryLine';
 import { Collection, useHappierCollection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { CARD_GRID } from '@/components/ui/cardGrid/cardGridMetrics';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { ConnectedAccountIdentityText } from '../ConnectedAccountIdentityText';
@@ -107,8 +106,7 @@ const readConnectedAccountCardKey = (item: ConnectedAccountCardItem) => item.tes
  * service's mark, the account, its name and plan; the marks of the agents that use it in the right slot (at
  * most four, then "+N"), or its Sign in when it needs one; its usage as the card's one band; the pools it is in
  * on the facts line, ★ and ↻ at its end. Resets live one press away, on the account. A phone's two-per-row card
- * (R7, lab phone-system `p4-creds`) keeps the mark, the account, its kind and its agents' marks; its Needs-you card
- * stands across the row with why in the band and Sign in in the right slot.
+ * (R7, lab phone-system `p4-creds`) keeps the mark, the account, its kind and its agents' marks.
  */
 export const ConnectedAccountCards = React.memo(function ConnectedAccountCards(props: Readonly<{
     testID: string;
@@ -159,30 +157,28 @@ export const ConnectedAccountCards = React.memo(function ConnectedAccountCards(p
             ...(band ? { body: { render: (item: ConnectedAccountCardItem) => <ConnectedAccountCardBand item={item} /> } } : {}),
         },
     }), [band, compact, now, props.accessibilityLabel]);
-    // The grid draws its own gutter inside the section's content: pull it back out so the cards stand on the page's edge.
+    // The page column tells the grid its edge (`CoreCollectionScope`), so the cards already stand on the sheet edge.
     return (
-        <View style={styles.cards}>
-            <CoreCollectionScope renderPageScroller={passThroughScroller}>
-                {/* Every card stays mounted: each holds its account's live facts, which "Refresh all" reads again. A
-                    windowed grid would leave the accounts below the fold with their old usage. */}
-                <PluginUiScrollActivityProvider tracker={null}>
-                    <Collection<ConnectedAccountCardItem>
-                        testID={props.testID}
-                        model={model}
-                        anatomy={anatomy}
-                        accessibilityLabel={props.accessibilityLabel}
-                        presentation="grid"
-                        detail="none"
-                        scroll="page"
-                        minListWidth={CARD_GRID.minColumnWidthPx}
-                        minDetailWidth={0}
-                        preferredListRatio={1}
-                        // Two bandless cards fit a phone's row; a card with a band takes the Collection's own width (the whole row).
-                        {...(compact && !band ? { minCardWidth: CARD_GRID.compactMinColumnWidthPx } : {})}
-                    />
-                </PluginUiScrollActivityProvider>
-            </CoreCollectionScope>
-        </View>
+        <CoreCollectionScope renderPageScroller={passThroughScroller}>
+            {/* Every card stays mounted: each holds its account's live facts, which "Refresh all" reads again. A
+                windowed grid would leave the accounts below the fold with their old usage. */}
+            <PluginUiScrollActivityProvider tracker={null}>
+                <Collection<ConnectedAccountCardItem>
+                    testID={props.testID}
+                    model={model}
+                    anatomy={anatomy}
+                    accessibilityLabel={props.accessibilityLabel}
+                    presentation="grid"
+                    detail="none"
+                    scroll="page"
+                    minListWidth={CARD_GRID.minColumnWidthPx}
+                    minDetailWidth={0}
+                    preferredListRatio={1}
+                    // Two bandless cards fit a phone's row; a card with a band takes the Collection's own width (the whole row).
+                    {...(compact && !band ? { minCardWidth: CARD_GRID.compactMinColumnWidthPx } : {})}
+                />
+            </PluginUiScrollActivityProvider>
+        </CoreCollectionScope>
     );
 });
 
@@ -200,8 +196,5 @@ const styles = StyleSheet.create((theme) => ({
     },
     band: {
         gap: theme.space.s12,
-    },
-    cards: {
-        marginHorizontal: -HAPPIER_PAGE_METRICS.sheetInsetPx,
     },
 }));

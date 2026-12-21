@@ -255,12 +255,10 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
     };
 
     // A card names the agents that use this account (its marks), its live facts mounted once around it.
-    const cardItemFor = (
-        sheet: ConnectedServicesIndexSheet,
-        account: ConnectedServicesIndexAccount,
-        entry: ConnectedAccountIndexEntry = { ...entryFor(sheet, account), fixProminence: 'secondary' },
-    ): ConnectedAccountCardItem => ({
-        ...entry,
+    const cardItemFor = (sheet: ConnectedServicesIndexSheet, account: ConnectedServicesIndexAccount): ConnectedAccountCardItem => ({
+        ...entryFor(sheet, account),
+        // Cards sit beside their siblings: a sign-in to repair stays bordered (the one filled fix is Needs you's first row).
+        fixProminence: 'secondary',
         legacyServiceMarkId: sheet.legacyServiceId,
         agentIds: sheet.usedByByAccountId?.[account.accountId]?.usedByAgentIds ?? sheet.usedByAgentIds,
         agentNames: sheet.usedByByAccountId?.[account.accountId]?.usedBy ?? sheet.usedBy,
@@ -326,29 +324,10 @@ export const ConnectedServicesIndexView = React.memo(function ConnectedServicesI
             />
         ));
 
-    // A phone's cards (R7 p4-creds): each account that needs you is one card across the row, Sign in in its right slot.
-    const renderNeedsYouCards = () => {
-        const settled = props.settled && needsYou.some(({ sheet, account }) =>
-            sheet.serviceKey === props.settled!.serviceKey && account.accountId === props.settled!.accountId) ? props.settled.node : null;
-        return (
-            <>
-                <ConnectedAccountCards
-                    testID="connected-services-index:needs-you:cards"
-                    accessibilityLabel={t('connectedServicesCollection.needsYouGroup')}
-                    items={needsYou.map(({ sheet, account }, index) => index === 0
-                        ? cardItemFor(sheet, account, entryFor(sheet, account))
-                        : cardItemFor(sheet, account))}
-                    compact
-                    band
-                    now={props.now}
-                />
-                {settled ? <View style={styles.gridSettle}>{settled}</View> : null}
-            </>
-        );
-    };
     const needsYouGroup = needsYou.length > 0 ? (
         <ItemGroup testID="connected-services-index:needs-you" title={t('connectedServicesCollection.needsYouGroup')} surface="none">
-            {kindCards ? renderNeedsYouCards() : renderRows(needsYou, true)}
+            {/* One group of compact rows on every width (lab crHome a): the kinds' cards below stay cards. */}
+            {renderRows(needsYou, true)}
         </ItemGroup>
     ) : null;
 

@@ -326,39 +326,28 @@ describe('ConnectedServicesIndexView grid', () => {
     await screen.unmount();
   });
 
-  it('draws a phone\'s Needs-you accounts as the one Collection card, each across the row: Sign in top right, the reason in the band', async () => {
+  it('lists a phone\'s Needs-you accounts as one group of compact rows (lab crHome a): the reason under the name, Sign in at the end', async () => {
     const signedOut = model(undefined, ['work', 'expired', 'lapsed'], undefined, [], {
       expired: 'needs_reauth',
       lapsed: 'needs_reauth',
     });
-    expect(signedOut.sheets[0]?.canAdd).toBe(true);
     const screen = await render(undefined, { model: signedOut, presentation: 'grid', compact: true,
       summary: { needsYouCount: 2, asOf: null } });
     await measureMountedCollections(screen, { width: 390 });
-    const { WidgetFrame } = await import('@/components/widgets/frame/WidgetFrame');
-    const cardID = (id: string) => `connected-services-account:${CODEX.pluginId}/${CODEX.localId}:${id}`;
+    const rowID = (id: string) => `connected-services-account:${CODEX.pluginId}/${CODEX.localId}:${id}`;
     const has = (node: ReturnType<typeof screen.findHostByTestId>, testID: string) => node!.findAll((child) => child.props?.testID === testID).length > 0;
     const needsYou = screen.findHostByTestId('connected-services-index:needs-you');
     for (const id of ['expired', 'lapsed']) {
-      const testID = cardID(id);
-      expect(screen.findAllByType(WidgetFrame).filter((frame) => frame.props.testID === testID)).toHaveLength(0);
-      expect(has(needsYou, `${testID}:chrome`)).toBe(true);
-      const chrome = screen.findHostByTestId(`${testID}:chrome`);
-      const band = screen.findHostByTestId(`${testID}:chrome.body`);
-      // Sign in is the card's right slot, never inside the band, where a native press cannot reach it.
-      expect(has(chrome, `${testID}:sign-in-again`)).toBe(true);
-      expect(band!.findAll((node) => typeof node.props?.onPress === 'function')).toHaveLength(0);
-      expect(has(band, `${testID}:sign-in-reason`)).toBe(true);
-      expect(has(chrome, `${testID}:agent:codex`)).toBe(false);
+      // A row, not a card: nine tall cards pushed the page down where the lab lists them in one group.
+      expect(has(needsYou, `${rowID(id)}:chrome`)).toBe(false);
+      expect(has(needsYou, `${rowID(id)}:sign-in-again`)).toBe(true);
+      expect(has(needsYou, `${rowID(id)}:sign-in-reason`)).toBe(true);
     }
     // One primary per view: only the first fix is filled.
-    const display = (id: string) => screen.findAll((node) => node.props?.testID === `${cardID(id)}:sign-in-again` && node.props.display !== undefined)[0]?.props.display;
+    const display = (id: string) => screen.findAll((node) => node.props?.testID === `${rowID(id)}:sign-in-again` && node.props.display !== undefined)[0]?.props.display;
     expect(['expired', 'lapsed'].map(display)).toEqual(['default', 'secondary']);
-    // Across the row on a phone, while the kinds below keep two per row.
-    const width = (id: string) => ([screen.findHostByTestId(`${cardID(id)}:card`)!.props.style].flat(Infinity) as Array<{ width?: unknown } | null>)
-      .reduce<number>((found, style) => typeof style?.width === 'number' ? style.width : found, 0);
-    expect(width('expired')).toBeGreaterThan(300);
-    expect(width('work')).toBeLessThan(195);
+    // The kinds below keep their two-per-row cards.
+    expect(screen.findHostByTestId(`${rowID('work')}:card`)).not.toBeNull();
     await screen.unmount();
   });
 });
