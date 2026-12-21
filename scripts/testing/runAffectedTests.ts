@@ -97,28 +97,31 @@ async function selectRelated(params: Readonly<{
     ...(params.include ? { include: [...params.include] } : {}),
   });
   try {
-    // One related walk per test file, so a file that cannot be transformed (another lane's
-    // mid-edit in the shared tree, a copied non-source file) fails only the walks through it.
-    // Those tests are reported, not run: selecting every importer of one broken module ran 147
-    // files instead of 9 for one server file (2026-11-16). The nightly full run still covers them.
+    // Let Vitest share the graph across the suite. Split only failed walks so one file
+    // mid-edit cannot hide healthy tests. Nightly still covers unreadable importers.
     const candidates = await vitest.globTestSpecifications([...(params.filters ?? [])]);
     const selected = new Set<string>();
     const unreadable = new Map<string, number>();
-    let next = 0;
-    await Promise.all(Array.from({ length: 8 }, async () => {
-      while (next < candidates.length) {
-        const { moduleId } = candidates[next++];
-        try {
-          if ((await vitest.getRelevantTestSpecifications([moduleId])).some(spec => spec.moduleId === moduleId)) selected.add(moduleId);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          const broken = /^(\/[^\s:]+):\d+:\d+: ERROR/mu.exec(message)?.[1] ?? message.split('\n')[0];
-          unreadable.set(broken, (unreadable.get(broken) ?? 0) + 1);
+    async function walk(files: string[], filters = files): Promise<void> {
+      try {
+        const specs = await vitest.getRelevantTestSpecifications(filters);
+        const requested = new Set(files);
+        for (const spec of specs) if (requested.has(spec.moduleId)) selected.add(spec.moduleId);
+      } catch (error) {
+        if (files.length > 1) {
+          const middle = Math.floor(files.length / 2);
+          await walk(files.slice(0, middle));
+          await walk(files.slice(middle));
+          return;
         }
+        const message = error instanceof Error ? error.message : String(error);
+        const broken = /^(\/[^\s:]+):\d+:\d+: ERROR/mu.exec(message)?.[1] ?? message.split('\n')[0];
+        unreadable.set(broken, (unreadable.get(broken) ?? 0) + 1);
       }
-    }));
+    }
+    if (candidates.length) await walk(candidates.map(spec => spec.moduleId), [...(params.filters ?? [])]);
     for (const [broken, count] of unreadable) {
-      process.stderr.write(`[affected] not selected: ${count} test file(s) import ${relative(params.rootDir, broken) || broken}, which does not transform\n`);
+      process.stderr.write(`[affected] not selected: ${count} test file(s) failed dependency selection: ${broken}\n`);
     }
     process.stderr.write(`[affected] ${params.workspaceDir}: ${selected.size} of ${candidates.length} test file(s) reach the change (${Math.round((Date.now() - started) / 1000)}s)\n`);
     return [...selected].map(moduleId => relative(params.rootDir, moduleId).split(sep).join('/')).sort();

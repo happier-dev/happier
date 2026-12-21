@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, mkdir, writeFile, cp, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, cp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -156,6 +156,45 @@ test('Deployment and device journeys include owners loaded by their child proces
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('journeys share one environment graph and a broken sibling cannot hide affected tests', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'affected-journeys-'));
+  const dir = join(root, 'packages/tests');
+  const suite = join(dir, 'suites/contracts');
+  try {
+    await mkdir(suite, { recursive: true });
+    await cp('packages/tests/fixtures/cli-backends', join(dir, 'fixtures/cli-backends'), { recursive: true });
+    await writeFile(join(dir, 'vitest.core.config.ts'), `
+      import { appendFileSync } from 'node:fs';
+      export default { test: { environment: 'journey', resolveSnapshotPath(file, ext) {
+        if (file.endsWith('unreadable.test.ts')) throw new Error('unreadable snapshot path');
+        return file + ext;
+      } }, plugins: [{
+        name: 'fixture-environment', enforce: 'pre',
+        resolveId(id) {
+          if (id !== 'vitest-environment-journey') return;
+          appendFileSync(${JSON.stringify(join(dir, 'walks'))}, 'x');
+          return ${JSON.stringify(join(dir, 'environment.ts'))};
+        }
+      }] };
+    `);
+    await writeFile(join(dir, 'environment.ts'), 'export default {};');
+    await writeFile(join(dir, 'changed.ts'), 'export const value = 1;');
+    await writeFile(join(dir, 'shared.ts'), "export * from './changed';");
+    await writeFile(join(suite, 'a.test.ts'), "import '../../shared';");
+    await writeFile(join(suite, 'b.test.ts'), "export const load = () => import('../../shared');");
+    await writeFile(join(suite, 'other.test.ts'), 'export {};');
+    const select = async () => (await selectAffectedTests(root, ['packages/tests/changed.ts'], { journeysOnly: true })).journeyFiles;
+    const expected = ['packages/tests/suites/contracts/a.test.ts', 'packages/tests/suites/contracts/b.test.ts'];
+    assert.deepEqual(await select(), expected);
+    assert.equal(await readFile(join(dir, 'walks'), 'utf8'), 'x');
+    await writeFile(join(suite, 'broken.test.ts'), 'export const bad = ;');
+    await writeFile(join(suite, 'unreadable.test.ts'), 'export {};');
+    // Vitest selects failed transforms to surface them. A thrown resolver error
+    // isolates only the failing file and leaves that selection intact.
+    assert.deepEqual(await select(), [...expected, 'packages/tests/suites/contracts/broken.test.ts']);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 // Real Vitest graph on a small repository fixture; subprocess edges use the real stub specs.
