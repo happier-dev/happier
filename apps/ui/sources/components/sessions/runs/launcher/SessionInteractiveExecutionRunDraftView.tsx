@@ -252,6 +252,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     comparisonReview?: ComparisonReviewDraftInput | null;
     /** Host selection authors through this form without starting a Review. */
     reviewSelectionProjection?: ReviewInputSelectionProjection;
+    capturedSubjectLabel?: string | undefined;
     selectionIsCurrent?: () => boolean;
     onLaunchSelection?: (selection: ReviewInputSelection) => void;
     launchOrigin?: DiscussionSelectionSourceV1 & Readonly<{ draftCorrelationId: string }>;
@@ -1021,7 +1022,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         : null,
     [hasSelectedBackend, inheritedModelSelection, inheritedTeamCredentialModel, inheritedRoutePresentation, intent, options.targetMatchesParent, resolveInheritedModelLabel, routeFollowed]);
 
-    const reviewScopeField = intent === 'review' && !props.comparisonReview && actionInput.scope !== 'repository'
+    const capturedScopeLabel = props.comparisonReview?.scopeLabel ?? props.capturedSubjectLabel;
+    const reviewScopeField = intent === 'review' && capturedScopeLabel === undefined && actionInput.scope !== 'repository'
         ? options.fields.find(field => field.path === 'changeType') : undefined;
 
     // A phone sheet's footer holds only its actions, so the Machine stays in the body there.
@@ -1354,7 +1356,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         <ReviewStartBranchBase sessionId={props.sessionId} serverId={serverId} workspace={workspace}
             head={branchFacts.head} value={base} onChange={onChange} disabled={!editable} />
     ), [branchFacts.head, editable, props.sessionId, serverId, workspace]);
-    const capturedScopeLabel = props.comparisonReview?.scopeLabel;
     const capturedScopeDetail = props.comparisonReview?.scopeDetail;
     const reviewSubject = React.useMemo<React.ComponentProps<typeof ReviewStartBody>['subject']>(() => {
         if (intent === 'review' && capturedScopeLabel !== undefined) {

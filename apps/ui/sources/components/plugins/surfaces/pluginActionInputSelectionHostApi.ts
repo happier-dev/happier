@@ -355,6 +355,7 @@ export function createPluginActionInputSelector(input: PluginActionInputSelectio
                         );
                         const presentation = presentReviewExecutionRunLaunchSelection({ sessionId: parsed.data.sessionId,
                             serverId, draft: parsed.data.draft, projection: parsed.data.hostAction.projection,
+                            capturedSubjectLabel: 'capturedSubjectLabel' in parsed.data ? parsed.data.capturedSubjectLabel : undefined,
                             isCurrent: input.isCurrent, anchor: input.anchor });
                         const cancel = () => presentation.close();
                         signal?.addEventListener('abort', cancel, { once: true });

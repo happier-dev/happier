@@ -13374,6 +13374,14 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the closed plugin UI V1 `review.start` composition request
+accepts an optional `capturedSubjectLabel` for a caller-bound subject. The App
+validates the label and displays it read-only. The label never enters the
+returned Review composition or any Action input. Earlier strict development
+readers reject the extra field, so the App and Triage plugin load matching
+Protocol and SDK projections under the unpublished direct cut. Requests that
+omit the label, stored data and released 0.2 contracts are unchanged.
+
 In unreleased 0.3, `projects.context.update` accepts a `set_keyword_lists`
 intent with its own revision and returns the acknowledged list IDs. The
 `project-keyword-lists` Account row is keyed by Home and Project, independently

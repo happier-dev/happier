@@ -44,6 +44,7 @@ export async function prepareTriagePullRequestReviewContinuationV1(
             const selected = await host.selectActionInput({
                 hostAction: { action: REVIEW_START_ACTION_ID, projection: 'composition' },
                 sessionId: pending.sessionId, serverId: pending.review.workspace.serverId,
+                capturedSubjectLabel: pending.review.lastKnownLocator.displayPath?.trim() || pending.review.entryRef.entryId,
                 // Review inputs are objects; the canonical transport projection preserves that root kind.
                 draft: projectNativeJsonValueForTransport(options?.draft ?? { instructions: pending.instructions }) as Readonly<Record<string, JsonValue>>,
             }, cancellation);

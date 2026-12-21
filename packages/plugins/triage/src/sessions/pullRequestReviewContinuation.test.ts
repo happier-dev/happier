@@ -37,6 +37,7 @@ it('keeps the shared composer mixed roster and steps in the selected-PR Action i
     expect(TriageStartPullRequestReviewInputV1Schema.parse(prepared.input)).toEqual(prepared.input);
     expect(selections).toEqual([{ hostAction: { action: 'review.start', projection: 'composition' },
         sessionId: pending.sessionId, serverId: pending.review.workspace.serverId,
+        capturedSubjectLabel: 'example/repository #17',
         draft: { instructions: pending.instructions } }]);
 });
 it('preserves the configured roster and launch choice in the selected-PR operand', async () => {
@@ -61,6 +62,7 @@ it('projects optional native draft members before crossing the host selection bo
     expect(selections).toEqual([{
         hostAction: { action: 'review.start', projection: 'composition' },
         sessionId: pending.sessionId, serverId: pending.review.workspace.serverId,
+        capturedSubjectLabel: 'example/repository #17',
         draft: expectedDraft,
     }]);
     expect(selections[0]).not.toHaveProperty('draft.optionalExtension');

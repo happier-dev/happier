@@ -1100,6 +1100,8 @@ export const PluginUiSelectActionInputHostRequestV1Schema = lazyZodSchema(() => 
     hostAction: z.strictObject({ action: z.literal('review.start'), projection: z.literal('composition') }),
     sessionId: z.string().check(z.minLength(1)),
     serverId: z.optional(z.string().check(z.minLength(1))),
+    /** A subject already bound by the caller. The label is display-only and carries no execution authority. */
+    capturedSubjectLabel: z.optional(z.string().check(z.trim(), z.minLength(1))),
     /** An incomplete authoring seed; the completed result uses the canonical start schema. */
     draft: PluginUiSelectionDraftV1Schema,
   }),

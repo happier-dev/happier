@@ -19,6 +19,7 @@ export type ReviewInputSelectionRequest = Readonly<{
     serverId: string;
     workspace?: React.ComponentProps<typeof SessionInteractiveExecutionRunDraftView>['workspace'];
     draft: Readonly<Record<string, unknown>>;
+    capturedSubjectLabel?: string | undefined;
     /** Omitting a projection starts the authored Review; projections return input without invoking it. */
     projection?: ReviewInputSelectionProjection;
     isCurrent: () => boolean;
@@ -39,7 +40,7 @@ export function ReviewExecutionRunLaunchSelectionModal(props: CustomModalInjecte
     useModalCardChrome(setChrome, React.useMemo(() => ({ ...createReviewStartSheetChrome(props.anchor), footer }), [footer, props.anchor]));
     return <View testID="review-execution-run-launch-selection">
         <SessionInteractiveExecutionRunDraftView sessionId={props.sessionId} serverId={props.serverId} workspace={props.workspace}
-            intent="review" initialActionInput={initialActionInput}
+            intent="review" initialActionInput={initialActionInput} capturedSubjectLabel={props.capturedSubjectLabel}
             reviewSelectionProjection={props.projection} selectionIsCurrent={props.isCurrent} onLaunchSelection={onResolve}
             onStartAccepted={cancel} onRunStarted={cancel} sheet={sheet} />
     </View>;

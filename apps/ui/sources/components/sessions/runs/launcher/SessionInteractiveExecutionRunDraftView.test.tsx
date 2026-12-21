@@ -994,6 +994,15 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(outbound).toEqual([]);
     });
 
+    it('shows the captured PR as the fixed subject of a Review selection', async () => {
+        await mount({ intent: 'review', sessionId: 'session_1', reviewSelectionProjection: 'composition',
+            capturedSubjectLabel: 'acme/invoices #17',
+            initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+
+        expect(screen.getTextContent()).toContain('acme/invoices #17');
+        expect(screen.findHostByTestId('review-start-subject-field.trigger')?.props['aria-readonly']).toBe(true);
+    });
+
     it('keeps an actual Review start unavailable on a stopped Session without resumable state', async () => {
         getStorage().setState(state => ({ sessions: { session_1: { ...state.sessions.session_1!, active: false } } }));
         await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
