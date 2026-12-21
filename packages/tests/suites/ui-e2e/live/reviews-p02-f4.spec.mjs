@@ -8,12 +8,11 @@ async function optOutOfEncryption(page, open) {
   await open(page, '/settings/account');
   await visible(page, 'settings-account-more-security').click();
   await visible(page, 'settings-catalog-page-item.accountSecurity').click();
-  const mode = visible(page, 'settings-account-encryption-mode-switch');
-  await expect(mode).toHaveAttribute('aria-checked', 'true');
+  const mode = visible(page, 'settings-account-encryption-mode').and(page.getByRole('switch'));
+  await expect(mode).toBeChecked();
   await mode.click();
-  const confirm = page.getByRole('dialog').getByRole('button', { name: /turn off|disable|confirm|continue/i }).last();
-  await confirm.click();
-  await expect(mode).toHaveAttribute('aria-checked', 'false');
+  await page.getByRole('dialog', { name: 'Turn off end-to-end encryption' }).getByTestId('web-modal-confirm').click();
+  await expect(mode).not.toBeChecked();
 }
 
 const requestedMode = process.env.HAPPIER_REVIEW_JOURNEY_SHARING_MODE;
