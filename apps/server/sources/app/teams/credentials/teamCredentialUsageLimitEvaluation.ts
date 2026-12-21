@@ -1,6 +1,7 @@
 import {
     TEAM_CREDENTIAL_USAGE_LIMIT_DECIMAL_PLACES_V1,
     TeamCredentialUsageLimitMetricV1Schema,
+    TeamCredentialUsageLimitV1Schema,
     type TeamCredentialUsageLimitV1,
     TeamCredentialUsageLimitPeriodV1Schema,
     TeamCredentialUsageLimitSubjectKindV1Schema,
@@ -113,8 +114,12 @@ export type TeamCredentialUsageLimitEvaluation = Readonly<
     }
 >;
 
+const retainedMaximumDecimal = new RegExp(
+    `^\\d+(?:\\.\\d{1,${TEAM_CREDENTIAL_USAGE_LIMIT_DECIMAL_PLACES_V1}})?$`, 'u',
+);
+
 export function parseMaximum(value: string): number | null {
-    if (!/^\d+(?:\.\d{1,8})?$/u.test(value)) return null;
+    if (!retainedMaximumDecimal.test(value)) return null;
     const number = Number(value);
     return Number.isFinite(number) && number > 0 ? number : null;
 }
@@ -304,7 +309,7 @@ export function evaluateTeamCredentialUsageLimits(input: Readonly<{
 
 export function canonicalUsageLimitMaximum(value: string, metric: TeamCredentialUsageLimitMetricV1): string | null {
     const trimmed = value.trim();
-    if (!/^(?:0|[1-9]\d*)(?:\.\d{1,8})?$/u.test(trimmed)) return null;
+    if (!TeamCredentialUsageLimitV1Schema.shape.maximum.safeParse(trimmed).success) return null;
     if (metric !== 'cost_usd' && !/^\d+$/u.test(trimmed)) return null;
     const parsed = Number(trimmed);
     if (!Number.isSafeInteger(parsed) && metric !== 'cost_usd') return null;
