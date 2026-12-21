@@ -24,3 +24,16 @@ it('preserves canonical SVG tag and attribute casing when importing pasted marku
         attributes: { gradientUnits: 'userSpaceOnUse' },
     }));
 });
+
+it('retains supported frame and layer styles when reporting unsupported repo declarations', () => {
+    const issues: string[] = [];
+    const readFrameStyles: Record<string, string>[] = [];
+    const tree = importDesignHtml(
+        '<div data-design-repo-frame="" style="background: url(https://example.test/frame.png); color: navy">' +
+        '<p style="background: url(https://example.test/layer.png); font-weight: 700">Launch day</p></div>',
+        { repo: { issue: (_offset, message) => issues.push(message), frameStyles: styles => readFrameStyles.push(styles) } },
+    );
+    expect(readFrameStyles).toEqual([{ color: 'navy' }]);
+    expect(tree.nodes[tree.roots[0]!]).toMatchObject({ styles: { 'font-weight': '700' } });
+    expect(issues).toHaveLength(2);
+});

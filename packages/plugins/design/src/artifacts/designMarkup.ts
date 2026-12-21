@@ -84,8 +84,11 @@ export function designReferenceId(token: valueParser.FunctionNode): string | und
     return DESIGN_REFERENCE_ID_PATTERN.test(id) ? id : undefined;
 }
 
+const isDesignCssDeclaration = ([property, value]: [string, string]) =>
+    isDesignCssProperty(property) && isDesignCssValue(value);
+
 export const DesignStylesV1Schema = z.record(z.string(), z.string()).refine(styles =>
-    Object.entries(styles).every(([property, value]) => isDesignCssProperty(property) && isDesignCssValue(value)));
+    Object.entries(styles).every(isDesignCssDeclaration));
 export type DesignStylesV1 = z.infer<typeof DesignStylesV1Schema>;
 
 export function parseDesignStylesheet(source: string, report?: (line: number, message: string) => void) {
@@ -148,15 +151,20 @@ function tryParseDesignCssDeclarationsFast(source: string): FastDeclarationsOutc
 }
 
 export function parseDesignCssDeclarations(source: string): DesignStylesV1 | undefined {
+    return readDesignCssDeclarations(source, false);
+}
+
+function readDesignCssDeclarations(source: string, retainSupported: boolean): DesignStylesV1 | undefined {
     const fast = tryParseDesignCssDeclarationsFast(source);
     if (fast.kind === 'parsed') return fast.styles;
-    if (fast.kind === 'invalid') return undefined;
+    if (fast.kind === 'invalid' && !retainSupported) return undefined;
     const stylesheet = parseDesignStylesheet(source);
     if (!stylesheet || stylesheet.nodes.some(node => node.type !== 'decl' && node.type !== 'comment')) return undefined;
     const entries: [string, string][] = [];
     stylesheet.walkDecls(declaration => {
         const name = declaration.prop.startsWith('--') ? declaration.prop : declaration.prop.toLowerCase();
-        entries.push([name, declaration.value + (declaration.important ? ' !important' : '')]);
+        const entry: [string, string] = [name, declaration.value + (declaration.important ? ' !important' : '')];
+        if (!retainSupported || isDesignCssDeclaration(entry)) entries.push(entry);
     });
     const parsed = DesignStylesV1Schema.safeParse(Object.fromEntries(entries));
     return parsed.success ? parsed.data : undefined;
@@ -355,7 +363,7 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
             }
             const styles = parseDesignCssDeclarations(wrapper.attribs.style ?? '');
             if (!styles) report(wrapper, 'Unsupported frame styles.');
-            repo.frameStyles(styles ?? {});
+            repo.frameStyles(styles ?? readDesignCssDeclarations(wrapper.attribs.style ?? '', true) ?? {});
             roots = wrapper.children;
         }
     }
@@ -430,7 +438,10 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
                             const declarations = parsedForReject
                                 ?? (fast.kind === 'invalid' ? undefined : parseDesignCssDeclarations(node.attribs.style));
                             if (declarations) Object.assign(styles, declarations);
-                            else report(node, 'Unsupported inline styles.');
+                            else {
+                                report(node, 'Unsupported inline styles.');
+                                Object.assign(styles, readDesignCssDeclarations(node.attribs.style, true));
+                            }
                         } else {
                             const rules = sanitizeDesignCss(`x {${node.attribs.style}}`, svgIssue ? (_line, message) => report(node, message) : undefined);
                             rules?.walkDecls(declaration => {
