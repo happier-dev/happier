@@ -2091,20 +2091,59 @@ export function createOpenCodeServerRuntime(params: {
     retireNativeChildAttention(remoteSessionId);
     const tasks = Array.from(backgroundTasksByRemoteSessionId.get(remoteSessionId)?.values() ?? []);
     backgroundTasksByRemoteSessionId.delete(remoteSessionId);
-    const tasksToSettle: typeof tasks = [];
+    const settledEntries: Array<Readonly<{
+      task: NonNullable<ReturnType<typeof parseOpenCodeToolPart>>;
+      callKey: string;
+      parentSidechainId: string | null;
+    }>> = [];
     for (const task of tasks) {
       const taskCallKey = buildOpenCodeToolCallKey(task.sessionID, task.callID);
       completedBackgroundTaskCallKeys.add(taskCallKey);
       if (toolResultSentByCallId.has(taskCallKey)) continue;
       toolResultSentByCallId.add(taskCallKey);
-      tasksToSettle.push(task);
+      settledEntries.push({
+        task,
+        callKey: taskCallKey,
+        parentSidechainId: resolveSidechainIdForRemoteSession(task.sessionID),
+      });
     }
     await flushStreamWritersForSidechainBoundary(sidechainId);
-    for (const task of tasksToSettle) {
-      const taskCallKey = buildOpenCodeToolCallKey(task.sessionID, task.callID);
-      const pendingCallForwarding = toolCallForwardingByCallKey.get(taskCallKey);
-      if (pendingCallForwarding) await pendingCallForwarding;
-      const parentSidechainId = resolveSidechainIdForRemoteSession(task.sessionID);
+    for (const { task, callKey: taskCallKey, parentSidechainId } of settledEntries) {
+      let pendingCallForwarding = toolCallForwardingByCallKey.get(taskCallKey);
+      if (!pendingCallForwarding) {
+        const toolNameForAcp = resolveOpenCodeToolNameForAcp(normalizeString(task.tool).trim());
+        const meta = buildSidechainMeta(
+          { opencodeMessageId: task.messageID, opencodeRemoteSessionId: task.sessionID },
+          task.sessionID,
+          parentSidechainId,
+        );
+        const rawInput = (task.state as any).input ?? {};
+        pendingCallForwarding = flushStreamWritersForSidechainBoundary(parentSidechainId)
+          .catch((flushError) => {
+            logger.debug('[OpenCodeServer] tool-call boundary transcript flush failed (non-fatal)', {
+              error: flushError,
+              sessionId: task.sessionID,
+              messageId: task.messageID,
+              callId: task.callID,
+            });
+          })
+          .then(() => {
+            params.session.sendAgentMessage(
+              provider,
+              {
+                type: 'tool-call',
+                callId: task.callID,
+                name: toolNameForAcp,
+                input: rawInput,
+                id: randomUUID(),
+                ...(parentSidechainId ? { sidechainId: parentSidechainId } : null),
+              },
+              { meta },
+            );
+          });
+        toolCallForwardingByCallKey.set(taskCallKey, pendingCallForwarding);
+      }
+      await pendingCallForwarding;
       params.session.sendAgentMessage(provider, {
         type: 'tool-result', callId: task.callID, id: randomUUID(),
         output: { status: error ? (isAbortLikeError(error) ? 'cancelled' : 'failed') : 'completed',

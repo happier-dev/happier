@@ -11171,6 +11171,30 @@ describe('createOpenCodeServerRuntime', () => {
     await runtime.reset();
   });
 
+  it('publishes tool-call before tool-result when a background subagent settles from an empty-input progress frame', async () => {
+    const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
+    const emitNative = async (type: string, data: Record<string, unknown>) => {
+      const normalized = normalizeOpenCodeV2Event(type, data);
+      await client.__emit({ directory: '/tmp', payload: { type: normalized.type, properties: normalized.properties } });
+    };
+    const progressOnlyCall = { sessionID: 'ses_1', assistantMessageID: 'parent-progress-msg', id: 'progress-only-subagent-call' };
+    await emitNative('session.tool.input.started', { ...progressOnlyCall, name: 'subagent' });
+    await emitNative('session.tool.progress', { ...progressOnlyCall, metadata: { sessionID: 'ses_progress_child', status: 'running' } });
+    await emitNative('session.execution.succeeded', { sessionID: 'ses_progress_child' });
+
+    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')
+      .filter((value) => (value as { callId?: string }).callId === progressOnlyCall.id)).toHaveLength(1);
+    await emitNative('session.tool.success', { ...progressOnlyCall, content: [{ type: 'text', text: 'working in background' }], metadata: { sessionID: 'ses_progress_child', status: 'running' }, executed: true });
+    const messages = (session.sendAgentMessage as any).mock.calls
+      .map((call: any[]) => call[1])
+      .filter((msg: any) => msg?.callId === progressOnlyCall.id);
+    expect(messages.map((msg: any) => msg.type)).toEqual(['tool-call', 'tool-result']);
+
+    await emitTerminalAssistantAndIdle(client, { messageId: 'parent-progress-complete' });
+    await promptPromise;
+    await runtime.reset();
+  });
+
   it('retires only a terminal child’s pending attention through the real permission owner', async () => {
     let agentState: AgentState = { requests: {}, completedRequests: {} };
     const session = { ...createFakeSession(), getAgentStateSnapshot: () => agentState };
