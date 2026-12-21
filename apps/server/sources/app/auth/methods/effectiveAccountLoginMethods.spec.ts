@@ -84,6 +84,27 @@ describe("effective Account recovery viability", () => {
             .toEqual({ ok: false, reason: "account_would_lose_all_login_routes" });
     });
 
+    it("does not count keyed certificate provisioning as an existing Account's authentication evidence", () => {
+        const facts = {
+            encryptionMode: "e2ee" as const,
+            accountActive: true,
+            hasPasswordCredential: false,
+            hasNativeEmailIdentity: false,
+            providerIdentities: [{ providerId: "mtls", blocked: false }],
+            hasKeyChallengeCapableCredential: false,
+            isLastHomeAdministrator: false,
+        };
+        const decisions = [{
+            id: "mtls",
+            actions: [{ id: "provision" as const, enabled: true, mode: "keyed" as const }],
+            allowedProvisionModes: ["e2ee" as const],
+            recommendedProvisionMode: "e2ee" as const,
+        }];
+        expect(resolveAvailableAccountAuthenticationMethodIdsForDecisions(decisions, facts)).toEqual([]);
+        expect(checkAccountRetainsLoginRouteForDecisions(decisions, facts))
+            .toEqual({ ok: false, reason: "account_would_lose_all_login_routes" });
+    });
+
     it("derives post-removal native aliases and current identity eligibility once", () => {
         const source = {
             status: "active",

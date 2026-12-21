@@ -336,7 +336,7 @@ export function resolveAvailableAccountAuthenticationMethodIdsForDecisions(
     const routes = resolveAccountAuthenticationRoutesForDecisions(
         decisions,
         factsAfterMutation,
-        (action) => action.enabled,
+        (action) => action.enabled && (action.id === "login" || action.id === "connect"),
     ).routes;
     return Object.freeze([...new Set(routes.map(accountLoginRouteMethodId))]);
 }
