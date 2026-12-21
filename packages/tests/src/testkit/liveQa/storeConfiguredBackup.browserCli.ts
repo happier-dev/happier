@@ -390,6 +390,23 @@ async function replay(config: ReturnType<typeof configuration>) {
         assert.equal(failed.lastSuccessfulBackup?.operationId, run.operationId);
         assert.equal(failed.history.entries.find(item => item.operationId === failure.operationId)?.state, 'failed');
         note({ result: 'typed-verification-failure', operationId: failure.operationId, code: failure.code, failureStep: failure.step });
+        const backupPage = new URL(page.url());
+        const noticeRow = (phase: 'failed' | 'recovered') => page.getByTestId(/^inbox\.item\.notice:/)
+            .filter({ visible: true, hasText: `${name}: backup verify ${phase}` }).first();
+        const openNotice = async (phase: 'failed' | 'recovered', operationId: string) => {
+            await open('/inbox?view=updates');
+            const notice = noticeRow(phase);
+            await notice.waitFor();
+            const key = await notice.getAttribute('data-testid');
+            assert(key?.startsWith('inbox.item.notice:'));
+            await notice.click();
+            await visible('inbox.notice.header').getByText(new RegExp(operationId)).waitFor();
+            await visible('inbox.notice.dismiss').waitFor();
+            return key;
+        };
+        step = 'read the failed Verify Account notice in native Inbox Updates';
+        const noticeKey = await openNotice('failed', failure.operationId);
+        note({ result: 'native-open-verify-notice', noticeKey, failureOperationId: failure.operationId });
 
         step = 'run a new backup without clearing the separate Verify failure';
         const nextRun = DeploymentBackupRunResultV1Schema.parse(await invoke(runAction, recorded.backupTarget, [...target, '--yes']));
@@ -399,6 +416,8 @@ async function replay(config: ReturnType<typeof configuration>) {
         assert.equal(afterRun.lastSuccessfulBackup?.operationId, nextRun.operationId);
         assert.equal(afterRun.lastVerification?.operationId, failure.operationId);
         assert.equal(afterRun.lastVerification?.result, 'failed');
+        step = 'confirm a different successful backup left the exact Verify notice open';
+        assert.equal(await openNotice('failed', failure.operationId), noticeKey);
 
         step = 'repair the Verify result with the exact next snapshot, then reopen native Backups';
         const recovered = DeploymentBackupVerifyResultV1Schema.parse(await invoke(verifyAction, {
@@ -408,7 +427,10 @@ async function replay(config: ReturnType<typeof configuration>) {
         assert.equal(afterVerify.lastVerification?.operationId, recovered.operationId);
         assert.equal(afterVerify.lastVerification?.result, 'verified');
         assert.equal(afterVerify.history.entries.find(item => item.operationId === failure.operationId)?.state, 'failed');
-        await page.reload({ waitUntil: 'domcontentloaded' });
+        step = 'reopen the same notice with recovered Verify evidence and return to native Backups';
+        assert.equal(await openNotice('recovered', recovered.operationId), noticeKey);
+        note({ result: 'native-recovered-verify-notice', noticeKey, verifyOperationId: recovered.operationId });
+        await open(backupPage.pathname + backupPage.search);
         await visible('project-deployments.environment.settings.backups.sources').waitFor();
         await visible(`project-deployments.environment.settings.backups.history.${nextRun.operationId}`).waitFor();
         note({ result: 'passed', environmentId: row.id, projectSourceId: row.projectSourceId, machineId,
