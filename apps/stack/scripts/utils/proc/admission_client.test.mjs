@@ -1583,6 +1583,8 @@ test('an exact admission offer carries the same identity and judgment without se
       ['focused-validation', ['node', '--input-type=module', '-e', secret], [], 'GREEN', 'node'],
       ['focused-validation', ['node', '--input-type', 'commonjs', '-e', secret], [], 'GREEN', 'node'],
       ['focused-validation', ['node', '--enable-source-maps', 'scripts/compiler.mjs'], [], 'GREEN', 'node scripts/compiler.mjs'],
+      ['focused-validation', ['node', '../../packages/tests/scripts/run-extended-db-docker.mjs', '--db', 'postgres'],
+        [], 'GREEN', 'node @repo/packages/tests/scripts/run-extended-db-docker.mjs'],
       ['focused-validation', ['node', '--max-old-space-size=4096', 'scripts/compiler.mjs'], [], 'GREEN', 'node scripts/compiler.mjs'],
       ['compilation-cli', ['node', 'scripts/compiler.mjs', '--singleThreaded'], [], 'GREEN', 'node scripts/compiler.mjs'],
       ['compilation-cli', ['node', 'scripts/compiler.mjs', '--singleThreaded=false'], [], 'GREEN', 'node scripts/compiler.mjs'],
@@ -1625,6 +1627,7 @@ test('an exact admission offer carries the same identity and judgment without se
     assert.ok(seen.at(-2).cpuCost < seen.at(-1).cpuCost);
     for (const command of [
       ['bash', '-c', secret],
+      ['node', '../../../outside.mjs'],
       ['node', '--env-file', 'private.env', 'scripts/compiler.mjs'],
       ['node', '--input-type', '--env-file', 'private.env', '-e', secret],
     ]) {

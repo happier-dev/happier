@@ -1090,6 +1090,16 @@ export function admissionCommandIdentity({ repoDir = process.cwd(), cwd = proces
       if (forPlacement) break;
       continue;
     }
+    // A package can invoke a sibling's runner (e.g. Server → PostgreSQL).
+    // Only the scheduling identity is repo-relative. Keep the actual argv
+    // in the judgment and payload, and reject paths outside the checkout.
+    if (node && token.startsWith('../')) {
+      const script = relative(repoDir, resolve(cwd, token)).replaceAll('\\', '/');
+      if (isSafeIdentityToken(script) && !isAbsolute(script)) {
+        entry.push(`@repo/${script}`);
+        break;
+      }
+    }
     if (forExactOffer && !isSafeIdentityToken(token)) return null;
     entry.push(token);
     if (!['run', 'exec', 'x', 'dlx'].includes(token)) break;

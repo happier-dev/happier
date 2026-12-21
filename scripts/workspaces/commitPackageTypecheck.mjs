@@ -2520,7 +2520,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       const { admissionCommandIdentity } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
       const { diagnosticRequester } = await import('../../apps/stack/scripts/utils/dev_targets/execution_provenance.mjs');
       const [command, ...args] = request.command;
-      const { entry } = admissionCommandIdentity({ command, args, forPlacement: true });
+      const { entry } = admissionCommandIdentity({ repoDir: repo, cwd: resolve(repo, request.component), command, args, forPlacement: true });
       const requester = diagnosticRequester(request.component, entry);
       exact = { component: request.component, requiredTools: request.requiredTools, entry: requester.entry?.split(' ') ?? [],
         preparationScope: request.cliTestPreparations?.[request.red ?? request.green]?.scope };
