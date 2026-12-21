@@ -15410,6 +15410,7 @@ const ca: ReviewWalkthroughTranslations = {
         required: 'Obligatori',
         optional: 'Opcional',
         glanceRunning: 'Revisant…',
+        glanceRunningProgress: ({ done, total }) => `Revisant · ${done} de ${total} revisors han acabat`,
         glanceFailed: 'La revisió no ha pogut acabar',
         glanceToDecide: ({ count }) => count === 1 ? '1 troballa per decidir' : `${count} troballes per decidir`,
         quality: ({ score }) => `Qualitat ${score}/5`,

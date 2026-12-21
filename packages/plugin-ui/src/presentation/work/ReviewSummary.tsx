@@ -5,6 +5,7 @@ import { HappierPressable } from '../interaction/Pressable.js';
 import { useOptionalHappierUiTheme } from '../../environment/context.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import type { HappierReviewSeverity } from '../status/ReviewSeverity.js';
+import { HappierStatusDot } from '../status/StatusDot.js';
 import { HappierFactLine } from './FactLine.js';
 import { resolveHappierWorkStatusWordColor } from './workStatus.js';
 import {
@@ -22,6 +23,8 @@ export type HappierReviewGlance = Readonly<{
   sentence: string;
   tone: HappierReviewTone;
   facts: readonly string[];
+  /** The Review is still at work: the sentence leads with the live mark in the tone mark's place (lab detail-running). */
+  live?: true;
 }>;
 
 /** The Review row's single fact, shared by collection rows and both native and plugin glances. */
@@ -43,6 +46,8 @@ export function projectHappierReviewGlance(
   words: Readonly<{
     running: string; failed: string; noFindings: string; partialNoFindings: string; allDecided: string; requestedFromYou: string;
     toDecide: (count: number) => string;
+    /** A failed round's one cause in words, said once on the verdict's facts line under `failed` (lab detail-failed). */
+    failedCause?: string | null;
     /** The total as a fact; omitted where the counts live elsewhere (the Review page's filter chips). */
     findingsCount?: (count: number) => string;
   }>,
@@ -54,8 +59,8 @@ export function projectHappierReviewGlance(
   const total = review?.counts.total ?? 0;
   if (fact?.tone === 'attention') return { sentence: fact.label, tone: 'attention',
     facts: [...(words.findingsCount && total > 0 && total !== review?.counts.needsDecision ? [words.findingsCount(total)] : []), ...facts] };
-  if (state === 'running') return { sentence: words.running, tone: 'quiet', facts: [] };
-  if (state === 'failed') return { sentence: words.failed, tone: 'failed', facts: [] };
+  if (state === 'running') return { sentence: words.running, tone: 'quiet', facts: [], live: true };
+  if (state === 'failed') return { sentence: words.failed, tone: 'failed', facts: words.failedCause ? [words.failedCause] : [] };
   if (!review) return round?.summary ? { sentence: round.summary, tone: 'quiet', facts: [] } : null;
   if (!fact) return null;
   return { sentence: fact.label, tone: 'quiet',
@@ -175,7 +180,9 @@ export const HappierReviewGlanceLine = memo(function HappierReviewGlanceLine(
   return (
     <View testID={props.testID} style={{ gap: 4 }}>
       <View style={styles.sentence}>
-        {dot ? <View style={[styles.dot, { backgroundColor: dot }]} /> : null}
+        {props.glance.live
+          ? <View style={styles.dot}><HappierStatusDot color={theme.colors.secondaryText} size={8} isPulsing /></View>
+          : dot ? <View style={[styles.dot, { backgroundColor: dot }]} /> : null}
         <Text
           role="pageSectionTitle"
           style={{ color: theme.colors.text, flexShrink: 1 }}

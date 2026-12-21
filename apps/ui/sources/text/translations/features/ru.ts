@@ -15452,6 +15452,7 @@ const ru: ReviewWalkthroughTranslations = {
         required: 'Обязательно',
         optional: 'Необязательно',
         glanceRunning: 'Идёт обзор…',
+        glanceRunningProgress: ({ done, total }) => `Идёт обзор · готово ${done} из ${total} рецензентов`,
         glanceFailed: 'Обзор не удалось завершить',
         glanceToDecide: ({ count }) => count === 1 ? '1 замечание ждёт решения' : `Замечаний ждут решения: ${count}`,
         quality: ({ score }) => `Качество ${score}/5`,

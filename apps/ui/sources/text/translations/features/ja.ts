@@ -15362,6 +15362,7 @@ const ja: ReviewWalkthroughTranslations = {
         required: '必須',
         optional: '任意',
         glanceRunning: 'レビュー中…',
+        glanceRunningProgress: ({ done, total }) => `レビュー中 · ${total} 件中 ${done} 件のレビュアーが完了`,
         glanceFailed: 'レビューを完了できませんでした',
         glanceToDecide: ({ count }) => `判断待ちの指摘${count}件`,
         quality: ({ score }) => `品質 ${score}/5`,

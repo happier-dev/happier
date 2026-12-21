@@ -14,15 +14,20 @@ import type { ReviewDetailGlance } from './ReviewDetailView';
  */
 export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | undefined, review: ReviewListItemV1 | null,
   options?: Readonly<{ countsOnChips?: boolean; fixedCount?: number; needsYou?: ReviewNeedsYouV1; workflowFailureCode?: string | null;
-    /** The failed round's one recorded cause in words, from its reviewers' settled reasons. */
-    failureReason?: string | null; workflowTranscript?: boolean }>): ReviewDetailGlance | null {
+    /** The failed round's one recorded cause in words, from its reviewers' settled reasons: the verdict's one fact. */
+    failureReason?: string | null; workflowTranscript?: boolean;
+    /** A running round's reviewers so far, from the opened round's runs ("1 of 2 reviewers done"). */
+    reviewersDone?: Readonly<{ done: number; total: number }> }>): ReviewDetailGlance | null {
+  const progress = options?.reviewersDone && options.reviewersDone.total > 1 ? options.reviewersDone : null;
   const glance = projectHappierReviewGlance(round, review ? { ...review, needsYou: options?.needsYou } : null, {
-    running: t('reviewWalkthrough.detail.glanceRunning'),
-    failed: presentSessionStartupFailureCause(options?.workflowFailureCode) ?? options?.failureReason ?? (
+    running: progress ? t('reviewWalkthrough.detail.glanceRunningProgress', progress) : t('reviewWalkthrough.detail.glanceRunning'),
+    // The sentence says what happened to the review; its one cause follows on the facts line (J5 N2, lab detail-failed).
+    failed: presentSessionStartupFailureCause(options?.workflowFailureCode) ?? (
       options?.workflowTranscript && review
         ? t('reviewWalkthrough.detail.findingsCount', { count: review.counts.total })
         : t('reviewWalkthrough.detail.glanceFailed')
     ),
+    failedCause: options?.failureReason ?? null,
     requestedFromYou: t('reviewWalkthrough.detail.requestedFromYou'),
     noFindings: t('reviewWalkthrough.detail.glanceNoFindings'),
     partialNoFindings: t('reviewWalkthrough.detail.glancePartialNoFindings'), allDecided: t('reviewWalkthrough.detail.glanceAllDecided'),

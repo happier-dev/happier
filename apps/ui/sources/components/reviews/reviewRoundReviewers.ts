@@ -9,7 +9,7 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 
 import { normalizeAgentCatalogId, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveAgentIdFromFlavor, type AgentId } from '@/agents/catalog/catalog';
-import { presentExecutionRunFailureSummary } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentExecutionRunFailureSummary, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { reviewStateLabel } from './list/reviewStateLabel';
@@ -27,6 +27,11 @@ export type ReviewRoundReviewerOutcome =
 export type ReviewRoundReviewer = Readonly<{
   reviewerId: string;
   name: string;
+  /**
+   * Its name inside its own step's group, when `name` names the step ("Claude · step 2" reads "Claude" under
+   * "Step 2"); omitted when `name` already reads the same there.
+   */
+  nameInStep?: string;
   /** The round recorded a name for it; false when `name` is only its place ("Reviewer 2"). */
   named: boolean;
   /** The recorded Agent resolved through its catalog for the mark; null when the Agent is unknown. */
@@ -80,11 +85,20 @@ export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefine
   if (issue?.code === PAIRING_CONTENT_RELINK_REQUIRED) {
     return presentExecutionRunFailureSummary({ code: issue.code, runtimeIssueV1: issue }).summary;
   }
-  if (reason.errorCode) {
-    const message = resolveActionExecutionFailureMessage({ ...reason, ok: false,
-      errorCode: reason.errorCode, error: reason.error ?? reason.errorCode }, '');
-    if (message) return message;
-  }
+  // A runtime issue the run-failure owner names is the reviewer's own cause ("This model isn't available."). Without
+  // one, the action owner's words for the code lead ("Choose another model…"), unless they are only the producer's
+  // composed text, which carries the code inline and its CLI recovery (J5 N2): then a code the run-failure owner names
+  // takes its words ("Provider is rate limited"). The code stays in Details.
+  const named = (code: string | undefined) => code && presentSessionStartupFailureCause(code, issue) !== null
+    ? presentExecutionRunFailureSummary({ code, ...(issue ? { runtimeIssueV1: issue } : {}) }).summary : null;
+  const issueWords = named(issue?.code);
+  if (issueWords) return issueWords;
+  const message = reason.errorCode ? resolveActionExecutionFailureMessage({ ...reason, ok: false,
+    errorCode: reason.errorCode, error: reason.error ?? reason.errorCode }, '') : null;
+  if (message && message !== reason.error?.trim()) return message;
+  const codeWords = named(reason.errorCode);
+  if (codeWords) return codeWords;
+  if (message) return message;
   const failure = issue || reason.errorCode ? presentExecutionRunFailureSummary({ code: reason.errorCode ?? issue!.code,
     ...(issue ? { runtimeIssueV1: issue } : {}) }) : null;
   if (failure?.summary) return failure.summary;
@@ -238,7 +252,7 @@ function getRosterIndex(roster: NamedRound): RosterIndex {
  * ("step-1-reviewer-1") is an internal key and is never shown.
  */
 export function reviewRoundReviewerIdentity(round: NamedRound, reviewerId: string,
-  roster: NamedRound = round): Readonly<{ name: string; named: boolean; agentId: AgentId | null }> {
+  roster: NamedRound = round): Readonly<{ name: string; nameInStep?: string; named: boolean; agentId: AgentId | null }> {
   const rosterIndex = getRosterIndex(roster);
   const own = round === roster
     ? (rosterIndex.recordedById.get(reviewerId) ?? recordedReviewer(round, reviewerId))
@@ -254,9 +268,9 @@ export function reviewRoundReviewerIdentity(round: NamedRound, reviewerId: strin
   const group = rosterIndex.namesakeGroupsByBase.get(base);
   const position = group?.positions.get(reviewerId);
   if (!group || position === undefined) return { name: base, named: true, agentId };
-  return { agentId, named: true, name: group.byStep
-    ? t('reviewWalkthrough.detail.reviewerInStep', { name: base, step: group.steps[position]! + 1 })
-    : t('reviewWalkthrough.detail.reviewerOrdinal', { name: base, count: position + 1 }) };
+  return group.byStep
+    ? { agentId, named: true, name: t('reviewWalkthrough.detail.reviewerInStep', { name: base, step: group.steps[position]! + 1 }), nameInStep: base }
+    : { agentId, named: true, name: t('reviewWalkthrough.detail.reviewerOrdinal', { name: base, count: position + 1 }) };
 }
 
 export function reviewRoundReviewerName(round: NamedRound, reviewerId: string, roster?: NamedRound): string {

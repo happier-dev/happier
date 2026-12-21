@@ -15448,6 +15448,7 @@ const fr: ReviewWalkthroughTranslations = {
         required: 'Obligatoire',
         optional: 'Facultatif',
         glanceRunning: 'Revue en cours…',
+        glanceRunningProgress: ({ done, total }) => `Revue en cours · ${done} relecteurs sur ${total} ont terminé`,
         glanceFailed: 'La revue n’a pas pu se terminer',
         glanceToDecide: ({ count }) => count === 1 ? '1 constat à trancher' : `${count} constats à trancher`,
         quality: ({ score }) => `Qualité ${score}/5`,

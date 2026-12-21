@@ -15322,6 +15322,7 @@ const zhHant: ReviewWalkthroughTranslations = {
         required: '必要',
         optional: '選用',
         glanceRunning: '正在審查…',
+        glanceRunningProgress: ({ done, total }) => `正在審查 · ${total} 位審查者中已完成 ${done} 位`,
         glanceFailed: '審查未能完成',
         glanceToDecide: ({ count }) => `${count} 項發現待決定`,
         quality: ({ score }) => `品質 ${score}/5`,

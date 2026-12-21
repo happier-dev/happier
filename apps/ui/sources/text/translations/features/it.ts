@@ -15417,6 +15417,7 @@ const it: ReviewWalkthroughTranslations = {
         required: 'Obbligatorio',
         optional: 'Facoltativo',
         glanceRunning: 'Revisione in corso…',
+        glanceRunningProgress: ({ done, total }) => `Revisione in corso · ${done} di ${total} revisori completati`,
         glanceFailed: 'La revisione non è riuscita a finire',
         glanceToDecide: ({ count }) => count === 1 ? '1 rilievo da decidere' : `${count} rilievi da decidere`,
         quality: ({ score }) => `Qualità ${score}/5`,

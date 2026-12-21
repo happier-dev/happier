@@ -164,15 +164,19 @@ export function projectRound(
   // Places alone ("Reviewer 1 · Reviewer 2") repeat the count above them; the row names reviewers only when the round
   // recorded a name or a reviewer has an outcome to say.
   const saysMore = reviewers.some(reviewer => reviewer.named || reviewer.outcome !== null);
-  const participantOf = (reviewer: ReviewRoundReviewer): ReviewDetailParticipant => ({
+  // The round's one cause is the glance's fact; a reviewer that ended for that same cause only says it didn't finish.
+  const roundCause = round.state === 'failed' ? reviewRoundFailureReason(reviewers) : null;
+  const participantOf = (reviewer: ReviewRoundReviewer, inStep = false): ReviewDetailParticipant => ({
     id: reviewer.reviewerId,
-    label: reviewer.name,
+    // Under its step's row a reviewer goes by its name alone; the row already names the step (J5 N5).
+    label: inStep ? reviewer.nameInStep ?? reviewer.name : reviewer.name,
     mark: reviewer.run || reviewer.agentId ? <ReviewerMark reviewer={reviewer} /> : null,
     // An older one-reviewer round that didn't finish says so on its card too, as its notice and Runs do (U8 R6 P11).
     state: reviewer.outcome === null ? unfinished.has(reviewer.reviewerId) ? reviewRoundReviewerOutcomeLabel('partial') : null
       : reviewer.outcome === 'completed' && reviewer.findingsCount !== null
         ? t('reviewWalkthrough.detail.findingsCount', { count: reviewer.findingsCount })
-        : reviewRoundReviewerStateLabel(reviewer),
+        : roundCause !== null && reviewer.outcome === 'failed' && reviewer.reason === roundCause
+          ? reviewRoundReviewerOutcomeLabel('failed') : reviewRoundReviewerStateLabel(reviewer),
     tone: reviewer.outcome === 'failed' ? 'failed'
       : reviewer.outcome === 'partial' || unfinished.has(reviewer.reviewerId) ? 'attention' : null,
   });
@@ -190,7 +194,7 @@ export function projectRound(
       status: members.some(reviewer => reviewer.outcome === 'running' || (reviewer.outcome === null && round.state === 'running')) ? 'running'
         : members.some(reviewer => reviewer.outcome === 'failed' || reviewer.outcome === 'partial' || unfinished.has(reviewer.reviewerId))
           ? 'failed' : 'done',
-      participants: members.map(participantOf),
+      participants: members.map(reviewer => participantOf(reviewer, true)),
     })) };
   return {
     ordinal: round.ordinal,
@@ -207,10 +211,16 @@ export function projectRound(
             : round.state === 'failed' || round.state === 'partial'
               ? 'failed'
               : 'done',
-        participants: !saysMore ? [] : reviewers.map(participantOf),
+        participants: !saysMore ? [] : reviewers.map(reviewer => participantOf(reviewer)),
       },
     ],
   };
+}
+
+/** How many of a running round's reviewers have ended (lab detail-running "1 of 2 reviewers done"). */
+function reviewersDoneOf(reviewers: readonly ReviewRoundReviewer[] | undefined) {
+  return reviewers ? { done: reviewers.filter(reviewer => reviewer.outcome !== null && reviewer.outcome !== 'running').length,
+    total: reviewers.length } : undefined;
 }
 
 /** A failed round's one cause, when its reviewers ended for one recorded reason ("Usage limit reached"); else none. */
@@ -780,9 +790,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const requesterByline = formatReviewRequesterByline(requester, names, scope?.accountId);
   const meta = React.useMemo(() => {
     if (!record) return [];
+    const subjectFact = review ? reviewSubjectFact(review.subjectKind, record.rounds.at(-1)?.comparisonCapture?.input.source) : null;
     return [
-      // What it read: a branch Review by its refs ("04996b5 vs main", U8 R5 L1), others by their subject word.
-      ...(review ? [{ key: 'subject', ...reviewSubjectFact(review.subjectKind, record.rounds.at(-1)?.comparisonCapture?.input.source) }] : []),
+      // What it read: a branch Review by its refs ("04996b5 vs main", U8 R5 L1), a PR or repository by its subject word.
+      ...(subjectFact ? [{ key: 'subject', ...subjectFact }] : []),
       ...(record.rounds.length > 0 ? [{ key: 'round', text: t('reviewWalkthrough.detail.round', { round: lastOrdinal }) }] : []),
       ...(record.rounds[0] ? [{ key: 'started', text: t('reviewWalkthrough.detail.startedAt', {
         time: formatShortRelativeTime(record.rounds[0].startedAt) }) }] : []),
@@ -794,7 +805,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   }, [audience?.shared, audience?.team, lastOrdinal, record, requesterByline, review]);
   const glance = React.useMemo(
     () => (record ? projectReviewGlance(round, review, { countsOnChips: true, fixedCount, needsYou: human?.roundOrdinal === round?.ordinal ? human?.needsYou : undefined,
-      failureReason: round?.state === 'failed' ? reviewRoundFailureReason(selectedRoundProjection?.reviewers) : null }) : null),
+      failureReason: round?.state === 'failed' ? reviewRoundFailureReason(selectedRoundProjection?.reviewers) : null,
+      reviewersDone: round?.state === 'running' ? reviewersDoneOf(selectedRoundProjection?.reviewers) : undefined }) : null),
     [fixedCount, human?.needsYou, human?.roundOrdinal, record, review, round, selectedRoundProjection?.reviewers],
   );
 

@@ -323,6 +323,24 @@ describe('page header facts line', () => {
   });
 });
 
+describe('page header mark when navigation chrome takes the title', () => {
+  it('takes a title-span mark with the hidden title, so the facts start on the column edge (J5 N1)', () => {
+    const marks = (markSpan: 'title' | 'identity') => {
+      let renderer!: ReactTestRenderer;
+      act(() => {
+        renderer = create(<HappierPageHeader testID="header" title="Session changes" showTitle={false} markSpan={markSpan}
+          leading={<View testID="mark" />} meta={[{ key: 'round', text: 'Round 1' }]} />);
+      });
+      const count = renderer.root.findAll(node => node.props.testID === 'mark' && node.type === 'View').length;
+      act(() => renderer.unmount());
+      return count;
+    };
+    expect(marks('title')).toBe(0);
+    // An identity mark leads the whole identity block, so it stays when only the title leaves.
+    expect(marks('identity')).toBe(1);
+  });
+});
+
 describe('page header status without actions', () => {
   it('gives a lone status its own line under the summary at every title width, not a block beside the title', () => {
     // FIN-DESIGN-ACCEPT-4 A: on a phone the actions leave for the navigation bar; "Saved" floated beside a short

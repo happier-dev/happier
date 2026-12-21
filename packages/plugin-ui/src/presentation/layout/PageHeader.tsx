@@ -264,6 +264,9 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
   const renderText = props.renderText ?? defaultRenderText;
   const renderInlineTitle = useContext(HappierPageHeaderInlineTitleContext);
   const showTitle = props.showTitle !== false;
+  // A mark that spans only the title goes with it: where navigation chrome takes the title, the mark leaves the
+  // body too, so the purpose and facts start on the column's edge instead of hanging beside a lone mark (J5 N1).
+  const leading = props.markSpan === 'title' && !showTitle ? undefined : props.leading;
   // An empty list of facts is no facts: the header draws no meta line and keeps no gap for one.
   const meta = props.meta !== undefined && props.meta.length > 0 ? props.meta : undefined;
   // Inside a column that already draws part of the edge (a detail's body), the title keeps the text edge.
@@ -398,7 +401,7 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
   const hangsFromTitle = hangIdentity && !stackActions && (shrinkActions || !hangLeavesNoName);
   const inlineActions = hangsFromTitle || (!centered && props.actionsLayout === 'inline');
   // The mark keeps to the title's row; what supports the title runs under both, from the column's edge.
-  const markOnTitleRow = props.markSpan === 'title' && Boolean(props.leading) && showTitle && !centered;
+  const markOnTitleRow = props.markSpan === 'title' && Boolean(leading) && showTitle && !centered;
   const backPlacement = resolveHappierPageBackPlacement({
     paneWidthPx: props.initialFrameWidthPx ?? detailWidthPx ?? measuredWidthPx, columnMaxWidthPx, backShown: showsBack,
   });
@@ -411,7 +414,7 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
   // gutter elsewhere), so nothing moves on arrival.
   const measuring = showsBack && backPlacement === null;
   const measuringOnLine = measuring && resolveHappierPageBackMeasuringLine({ backShown: showsBack, collectionMode, detailWidthPx });
-  const titleRole = props.largeTitle === true && !props.leading ? 'heroTitle' : 'pageTitle';
+  const titleRole = props.largeTitle === true && !leading ? 'heroTitle' : 'pageTitle';
   const titleLineHeight = HAPPIER_PAGE_TEXT[titleRole].lineHeight;
   const backOnLine = Boolean(renderBack) && !centered && (backPlacement === 'above-title' || measuringOnLine);
   const actionsOnBackLine = props.overflowOnly === true && Boolean(props.actions) && backOnLine;
@@ -439,7 +442,7 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
           marginRight: HAPPIER_PAGE_METRICS.backGutterGapPx,
           justifyContent: 'center',
         },
-        props.leading ? { top: 0, bottom: 0 } : { top: 0, height: titleLineHeight },
+        leading ? { top: 0, bottom: 0 } : { top: 0, height: titleLineHeight },
         measuring ? { opacity: 0 } : null,
       ]}
     >
@@ -528,7 +531,7 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
     : Math.max(0, Math.min(measuredWidthPx, columnMaxWidthPx) - textInsetPx * 2 - contentInsetPx);
   // A mark sharing the identity's row consumes this part of the column. If it wraps onto its own
   // row, the identity already spans the column and the wrapped actions need no horizontal escape.
-  const leadingInsetPx = props.leading && columnContentWidthPx !== null && splitWidthPx !== null
+  const leadingInsetPx = leading && columnContentWidthPx !== null && splitWidthPx !== null
     ? Math.max(0, columnContentWidthPx - splitWidthPx) : 0;
   const sharedLeadingHeightPx = leadingInsetPx > 0 ? leadingHeightPx : 0;
   const identityOffsetTopPx = Math.max(0, sharedLeadingHeightPx - identityHeightPx) / 2;
@@ -569,7 +572,7 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
 
   // The kicker names what the page is over its title. Beside a mark it leads the title's own column, so the mark
   // stands level with the kicker, title and facts as one identity (lab session-orchestration G2: "Bot template").
-  const kickerInColumn = Boolean(props.leading) && !centered;
+  const kickerInColumn = Boolean(leading) && !centered;
   const kicker = props.kicker && showTitle ? (
     <View testID={props.testID ? `${props.testID}-kicker` : undefined}>
       {renderText({ role: 'meta', text: props.kicker, header: false })}
@@ -615,13 +618,13 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
             // A compact centred identity keeps back at the pane's top-left corner.
             ? <View style={{ position: 'absolute', left: 0, top: 0 }}>{renderBack({})}</View>
             : null}
-          {props.leading ? (
+          {leading ? (
             <View
               onLayout={stackActions ? undefined : handleLeadingLayout}
               // Hanging, the mark hangs from the title's line: centred on it, its overflow inside the header's padding.
               style={[{ flexShrink: 0, position: 'relative' }, hangIdentity && showTitle ? { height: hangsFromTitle ? Math.max(titleLineHeight, HAPPIER_PAGE_METRICS.controlHeightPx) : titleLineHeight, justifyContent: 'center' } : null]}
             >
-              {wrapPart ? wrapPart('mark', props.leading) : props.leading}
+              {wrapPart ? wrapPart('mark', leading) : leading}
               {gutterBack}
             </View>
           ) : null}
@@ -647,7 +650,7 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
                   onLayout={measureSplit && !actionsBelowIdentity ? handleTitleBoxLayout : undefined}
                   style={{ position: 'relative', flexGrow: centered ? 0 : 1, flexShrink: shrinkActions ? 0 : 1, flexBasis: splitTitleLine || centered || shrinkActions ? 'auto' : hangsFromTitle ? 0 : HAPPIER_PAGE_METRICS.sectionTextMinWidthPx, minWidth: 0, ...(centered ? { width: '100%', alignItems: 'center' } : {}), ...(titleOnControlLine ? { minHeight: HAPPIER_PAGE_METRICS.controlHeightPx, justifyContent: 'center' } : {}) }}
                 >
-                  {props.leading ? null : gutterBack}
+                  {leading ? null : gutterBack}
                   {/* One wrapper at every layout: switching between inline and wrapped controls (a phone
                       recomposing) keeps the title's element, so an editable name keeps focus and caret. */}
                   <View onLayout={measureSplit ? handleTitleNaturalLayout : undefined}

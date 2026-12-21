@@ -75,17 +75,36 @@ describe('Review page people', () => {
     expect(round.groups.map(group => group.id)).toEqual(['reviewers']);
   });
 
-  it('says a failed round\'s one recorded cause in its glance instead of a generic "couldn\'t finish"', () => {
+  it('says a failed round\'s outcome, then its one cause once; a reviewer that ended for it only says it didn\'t finish (J5 N2)', () => {
     // The settled round as the round owner records it: both reviewers ended launch_failed (their recorded reason).
     const round = { ordinal: 1, state: 'failed' as const, startedAt: 1, finishedAt: 2, reviewerIds: ['step-1-reviewer-1', 'step-1-reviewer-2'], runs: [],
       reviewerOutcomes: ['step-1-reviewer-1', 'step-1-reviewer-2'].map(reviewerId => ({ reviewerId, outcome: 'failed' as const,
         reason: { run: 'launch_failed' as const } })) };
     const reviewers = projectReviewRoundReviewers(round, undefined);
     expect(reviewRoundFailureReason(reviewers)).toBe('reviewWalkthrough.detail.reasonLaunchFailed');
-    expect(projectReviewGlance(round, null, { failureReason: reviewRoundFailureReason(reviewers) })?.sentence)
-      .toBe('reviewWalkthrough.detail.reasonLaunchFailed');
-    // Two different causes: no single cause to state, so the generic sentence stays.
+    const glance = projectReviewGlance(round, null, { failureReason: reviewRoundFailureReason(reviewers) });
+    expect(glance?.sentence).toBe('reviewWalkthrough.detail.glanceFailed');
+    expect(glance?.facts).toEqual(['reviewWalkthrough.detail.reasonLaunchFailed']);
+    expect(projectRound(round).groups[0]?.participants.map(person => person.state)).toEqual([
+      'reviewWalkthrough.collection.stateFailed', 'reviewWalkthrough.collection.stateFailed']);
+    // Two different causes: no single cause to state, so each reviewer keeps its own.
     const mixed = [{ ...reviewers[0]!, reason: 'Usage limit reached' }, reviewers[1]!];
     expect(reviewRoundFailureReason(mixed)).toBeNull();
+  });
+
+  it('names a reviewer by its name alone under its step\'s row, though the Review tells namesakes apart by step (J5 N5)', () => {
+    const [a, b] = [reviewReviewerIdForSelectionV1(0, 0), reviewReviewerIdForSelectionV1(0, 1)];
+    const round = projectRound({ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [a!, b!], runs: [],
+      reviewerDisplayNames: { [a!]: 'OpenCode', [b!]: 'OpenCode' },
+      reviewerOutcomes: [{ reviewerId: a!, outcome: 'completed' }, { reviewerId: b!, outcome: 'completed' }] });
+    expect(round.groups.map(group => group.participants.map(person => person.label))).toEqual([['OpenCode'], ['OpenCode']]);
+  });
+
+  it('leads a running round\'s verdict with the live mark and how many reviewers are done (J5 N3)', () => {
+    const round = { ordinal: 1, state: 'running' as const, startedAt: 1, reviewerIds: ['a', 'b'], runs: [] };
+    const glance = projectReviewGlance(round, null, { reviewersDone: { done: 1, total: 2 } });
+    expect(glance).toMatchObject({ live: true, sentence: 'reviewWalkthrough.detail.glanceRunningProgress(done=1,total=2)' });
+    // One reviewer has no progress to count: the plain running sentence.
+    expect(projectReviewGlance(round, null, { reviewersDone: { done: 0, total: 1 } })?.sentence).toBe('reviewWalkthrough.detail.glanceRunning');
   });
 });

@@ -60,6 +60,7 @@ const passThrough = (children: React.ReactNode) => children;
 type ReviewRow = ReviewListResponseV1['items'][number];
 const EMPTY_ITEMS: readonly ReviewRow[] = Object.freeze([]);
 const EMPTY_STRINGS: readonly string[] = Object.freeze([]);
+const RUNNING_GLYPH_BADGE = Object.freeze({ live: true } as const);
 /** The Reviews destination's glyph (its rail entry), so the empty page reads as Reviews rather than an Inbox. */
 const REVIEWS_GLYPH = 'check-square';
 const REVIEWS_ROUTE = '/reviews';
@@ -184,6 +185,8 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
                 {children}
             </WorkspaceDestinationRow>,
             glyph: item => <Icon name={reviewSubjectIcon(item, comparisonSubjects.get(item.reviewId))} size={ICON_SIZE.sm} color={glyphColor} />,
+            // A Review still at work carries the shared live mark on its glyph (J5 D6).
+            glyphBadge: item => item.state === 'running' ? RUNNING_GLYPH_BADGE : null,
             title: titleOf,
             // A long title ellipsizes on its one line on every Reviews list; the row keeps its height (N3).
             titleTruncates: true,

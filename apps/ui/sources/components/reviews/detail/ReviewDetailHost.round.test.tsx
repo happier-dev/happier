@@ -221,8 +221,10 @@ it('names two same-Agent reviewers by step everywhere, counts Runs by its rows a
   const first = t('reviewWalkthrough.detail.reviewerInStep', { name: 'Claude', step: 1 });
   const second = t('reviewWalkthrough.detail.reviewerInStep', { name: 'Claude', step: 2 });
   try {
-    await vi.waitFor(() => expect(textOf('review-detail:participant:step-1-reviewer-1')).toContain(first));
-    expect(textOf('review-detail:participant:step-2-reviewer-1')).toContain(second);
+    // Inside its step group a reviewer reads by its Agent alone: the group already says the step (J5 N5).
+    await vi.waitFor(() => expect(textOf('review-detail:participant:step-1-reviewer-1')).toContain('Claude'));
+    expect(textOf('review-detail:participant:step-1-reviewer-1')).not.toContain(first);
+    expect(textOf('review-detail:participant:step-2-reviewer-1')).not.toContain(second);
     expect(textOf('review-detail:participant:step-1-reviewer-1')).toContain(t('reviewWalkthrough.collection.statePartial'));
     // Retry stays in the coverage line; no second warning repeats the round card.
     expect(screen.findHostByTestId('review-detail:partial')).toBeNull();

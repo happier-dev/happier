@@ -32,7 +32,7 @@ import {
 import { useContainingHappierMaterialRole, useHappierMaterialColorResolver } from '../presentation/layout/Surface.js';
 import { HappierBodyEdgeContext, HappierColumnEdgeContext, useHappierColumnEdgePx, useHappierColumnEdgeRemainder } from '../presentation/layout/columnEdge.js';
 import { HAPPIER_PAGE_METRICS, isHappierPageRowNarrow, readHappierVisibleLayoutWidth } from '../presentation/layout/pageMetrics.js';
-import { HAPPIER_PAGE_TEXT, resolveHappierPageTextStyle, resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
+import { resolveHappierPageTextStyle, resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
 import { HAPPIER_ROW_TITLE_META_GAP_PX, resolveHappierRowTitleMetaPlacement } from '../presentation/layout/pageRowMetrics.js';
 import {
   type HappierPageSheetColors,
@@ -2085,8 +2085,9 @@ function ListCells<Item>(props: Readonly<{
   const kindLabel = catalog ? anatomy.kindLabel?.(item) : null;
   // A mixed list's kind word runs on in the name's own line, right after it on its baseline (S10 catalogRow): it
   // wraps with the name and never floats to the row's end or squeezes the name.
-  // The list row's title step (a page row's, or the collection list's), shared by the title and its pending bar.
-  const listTitleStep = page ? HAPPIER_PAGE_TEXT.rowTitle : HAPPIER_COLLECTION_LIST_TEXT.listRowTitle;
+  // The two-line list row's title step, shared by the title and its pending bar: one row anatomy at every width, so a
+  // record's name keeps its weight when the column becomes a phone page (J5 M2, lab list-home 390).
+  const listTitleStep = HAPPIER_COLLECTION_LIST_TEXT.listRowTitle;
   const titleIdentifier = typeof anatomy.titleIdentifier === 'function' ? anatomy.titleIdentifier(item) : anatomy.titleIdentifier === true;
   const titleTruncates = typeof anatomy.titleTruncates === 'function' ? anatomy.titleTruncates(item) : anatomy.titleTruncates === true;
   const suffixOnTitle = !catalog && anatomy.titleSuffixOnTitleLine?.(item) === true;

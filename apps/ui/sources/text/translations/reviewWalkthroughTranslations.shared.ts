@@ -223,6 +223,7 @@ export type ReviewWalkthroughTranslations = {
         required: string;
         optional: string;
         glanceRunning: string;
+        glanceRunningProgress: (params: Readonly<{ done: number; total: number }>) => string;
         glanceFailed: string;
         glanceToDecide: (params: Count) => string;
         quality: (params: Readonly<{ score: number }>) => string;
@@ -570,6 +571,7 @@ export const en: ReviewWalkthroughTranslations = {
         required: 'Required',
         optional: 'Optional',
         glanceRunning: 'Reviewing…',
+        glanceRunningProgress: ({ done, total }) => `Reviewing · ${done} of ${total} reviewers done`,
         glanceFailed: 'The review couldn’t finish',
         glanceToDecide: ({ count }) => count === 1 ? '1 finding to decide' : `${count} findings to decide`,
         quality: ({ score }) => `Quality ${score}/5`,

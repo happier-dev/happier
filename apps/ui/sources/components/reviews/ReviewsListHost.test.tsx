@@ -619,7 +619,11 @@ describe('/reviews live host', () => {
                 subjectKind: 'repository', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1,
                 startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 3, needsDecision: 1 },
                 needsYou: { reviewId: 'review-live', roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
-                    requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } }], cursor: 'next-page' } };
+                    requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
+                { reviewId: 'review-running', projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+                    state: 'running', currentRoundOrdinal: 1, startedAt: 1, finishedAt: null, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 },
+                    needsYou: { reviewId: 'review-running', roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
+                        requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } }], cursor: 'next-page' } };
         } });
         const page = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active} presentationActive={active}>
             <WorkspaceRouteBody />
@@ -633,6 +637,9 @@ describe('/reviews live host', () => {
             await waitForHomeGovernance(() => expect(getReviewListSnapshot(key).items?.[0]?.reviewId).toBe('review-live'));
             await reportCollectionLayout(screen, 'reviews:list');
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:row:review-live')).not.toBeNull());
+            // A Review still at work carries the shared live mark on its glyph; a settled one carries none (J5 D6).
+            expect(screen.findByTestId('reviews:row:review-running:glyph-badge')).not.toBeNull();
+            expect(screen.findByTestId('reviews:row:review-live:glyph-badge')).toBeNull();
             // Its sealed title hasn't opened yet: the title's place holds a skeleton bar, never the word "Review" (U8 R8 L3).
             expect(screen.findByTestId('reviews:row:review-live:title-pending')).not.toBeNull();
             // One fact: what needs the person, never the total beside it (U8 A2).

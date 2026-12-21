@@ -15413,6 +15413,7 @@ const de: ReviewWalkthroughTranslations = {
         required: 'Erforderlich',
         optional: 'Optional',
         glanceRunning: 'Wird überprüft…',
+        glanceRunningProgress: ({ done, total }) => `Wird überprüft · ${done} von ${total} Prüfern fertig`,
         glanceFailed: 'Die Überprüfung konnte nicht abgeschlossen werden',
         glanceToDecide: ({ count }) => count === 1 ? '1 Befund zu entscheiden' : `${count} Befunde zu entscheiden`,
         quality: ({ score }) => `Qualität ${score}/5`,

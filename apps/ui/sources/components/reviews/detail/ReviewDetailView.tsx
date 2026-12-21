@@ -35,7 +35,7 @@ import {
 } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ItemLoadStateRows, type ItemLoadState } from '@/components/ui/lists/ItemLoadStateRows';
-import { SkeletonSectionTitle, SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
+import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { Text } from '@/components/ui/text/Text';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
@@ -405,7 +405,9 @@ function ReviewDetailRoundSection(props: Readonly<{
     // A single round is already named by the header's facts ("Round 1"); its section needs a title only to pick a round.
     ) : undefined;
     return (
-        <ItemGroup testID="review-detail:round" title={title}>
+        // Untitled, a single round stands with the verdict above it: its leading space is the page column's gap,
+        // not a section's (J5 N4, lab verdict → steps).
+        <ItemGroup testID="review-detail:round" title={title} header={title ? undefined : 'none'}>
             {props.round.groups.map(group => (
                 <Item
                     key={group.id}
@@ -472,7 +474,7 @@ function toneStyle(
 function ReviewDetailRoundPending() {
   const rowMetrics = usePageRowMetrics();
   return (
-    <ItemGroup testID="review-detail:loading:round" title={<SkeletonSectionTitle />}>
+    <ItemGroup testID="review-detail:loading:round" header="none">
       <Item title={<SkeletonTitle lineHeight={rowMetrics.title.lineHeight} />} showChevron={false} bottomElementInset="text"
         bottomElement={<View style={styles.participantPending}><SkeletonTitle lineHeight={PARTICIPANT_LINE_HEIGHT} line="meta" /></View>} />
     </ItemGroup>
