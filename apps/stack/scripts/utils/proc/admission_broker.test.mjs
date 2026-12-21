@@ -5900,13 +5900,48 @@ test('discounts only disk blocks already written in the running job scratch', li
   await holder.release();
 });
 
+test('an inherited cold install uses measured checkout blocks before refusing the write window', linux, async t => {
+  const floor = 1_000_000;
+  const checkout = workerDiskAdditionalBytes('validation');
+  const install = 512 * 1024;
+  let availableBytes = floor + checkout + install;
+  const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+    observeFilesystem: () => ({ device: String(fs.statSync(request.repoDir).dev), availableBytes }),
+  });
+  const { root } = await fixture(t, { admitDisk: disk, checkDisk: disk });
+  const scratch = join(root, 'checkout');
+  await mkdir(scratch, { mode: 0o700 });
+  const parent = await (await acquire(root, 10, t, { resourceClass: 'focused-validation-ui',
+    minimumFreeBytes: floor, diskScratch: scratch })).admit();
+  const allocated = join(scratch, 'tree');
+  await writeFile(allocated, Buffer.alloc(128 * 1024));
+  availableBytes -= fs.statSync(allocated).blocks * 512;
+  const child = () => acquire(root, 10, t, { className: 'dependency-install', inheritedDiskSlot: process.pid,
+    minimumFreeBytes: floor, requiredAdditionalBytes: install });
+  const nested = await (await child()).admit();
+  assert.equal(nested.reserved.diskParentSlot, process.pid);
+  assert.equal(nested.reserved.floorKiB, 0);
+  assert.equal(nested.reserved.diskReservations[0].bytes, install);
+  await nested.release();
+  assert.equal((await requestAdmissionSample(root)).activeCount, 1);
+  // The unwritten part of the checkout remains reserved, even after the scan.
+  availableBytes -= install;
+  const refused = await (await child()).next();
+  assert.equal(refused.reason, 'HSTACK_DISK_UNAVAILABLE');
+  assert.equal(refused.cause, 'worker disk headroom reserved by live grants');
+  await parent.release();
+});
+
 test('a running disk scan leaves broker status responsive and wakes its disk waiter', { ...linux, timeout: 5000 }, async t => {
   const bytes = 128 * 1024;
+  const childObserved = Promise.withResolvers();
   const diskBudget = ({ reservations = new Map(), repoDir, className }) => {
     if (className === 'compilation') return { admitted: true, requiredAdditionalBytes: 0, filesystems: [] };
     const device = String(fs.statSync(repoDir).dev);
     const admitted = (reservations.get(device) ?? 0) < bytes / 2;
+    if (className === 'dependency-install') childObserved.resolve();
     return { admitted, waitingForReservations: !admitted, requiredAdditionalBytes: bytes,
+      ...(!admitted ? { reservedCapacity: { device, requiredBytes: bytes, availableBytes: 0 } } : {}),
       filesystems: [{ device, path: repoDir }] };
   };
   const { root } = await fixture(t, { admitDisk: () => ({ admitted: true }), checkDisk: diskBudget, readCpuPressure: () => 0 });
@@ -5934,8 +5969,12 @@ test('a running disk scan leaves broker status responsive and wakes its disk wai
     const sample = await requestAdmissionSample(root);
     const unrelated = await acquire(root, 10, t, { className: 'compilation', noWait: true });
     const running = await unrelated.admit();
+    const child = await acquire(root, 10, t, { className: 'dependency-install', inheritedDiskSlot: process.pid,
+      requiredAdditionalBytes: bytes });
+    await childObserved.promise;
     await running.release();
-    return sample;
+    assert.equal((await requestAdmissionSample(root)).activeCount, 1);
+    return { sample, child };
   };
   const observations = observe();
   try {
@@ -5949,7 +5988,9 @@ test('a running disk scan leaves broker status responsive and wakes its disk wai
       await writeFile(release, '');
     }
     await observations;
-    assert.equal(observed?.waitingCount, 1, 'status and new admission must answer while du is still held');
+    assert.equal(observed?.sample.waitingCount, 1, 'status and new admission must answer while du is still held');
+    assert.equal((await observed.child.next()).reason, 'HSTACK_ADMISSION_INHERITANCE_REQUIRED',
+      'an orphaned install cannot take the newly measured capacity after its parent exits');
     await (await waiting.admit()).release();
   } finally {
     waiting.socket.destroy();

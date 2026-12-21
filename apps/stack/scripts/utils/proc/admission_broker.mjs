@@ -1666,8 +1666,43 @@ export function createAdmissionBroker({ root,
     // Outstanding offers keep their grant while siblings update the estimates.
     sizeWaitingItem(item);
   }
+  async function reserveInheritedDisk(item) {
+    const { socket, diskParent: parentSlot } = item;
+    if (socket.destroyed || item.settled) return;
+    if (!slots.has(parentSlot.address)) {
+      refuse(item, 'HSTACK_ADMISSION_INHERITANCE_REQUIRED');
+      return;
+    }
+    let disk;
+    try { disk = await observeDiskAtOffer(item); }
+    catch (error) {
+      recordFailure(error);
+      refuse(item, 'HSTACK_DISK_UNAVAILABLE', error.code ?? error.name);
+      return;
+    }
+    // Free space already excludes materialized checkout blocks. Finish the
+    // broker's in-flight measurement before charging those blocks again.
+    // Never wait on another grant while retaining the parent's capacity.
+    if (disk.reservedCapacity && diskScratchScan) {
+      diskScratchScan.inherited.push(item);
+      return;
+    }
+    if (!disk.admitted || !(disk.requiredAdditionalBytes > 0)) {
+      refuse(item, 'HSTACK_DISK_UNAVAILABLE', disk.reason);
+      return;
+    }
+    const slotId = randomUUID();
+    const address = slotAddress(root, item.pid, 0, slotId, 0, false, true);
+    const diskReservations = disk.filesystems.map(({ device }) => ({ device, bytes: disk.requiredAdditionalBytes }));
+    item.slot = { address, pid: item.pid, floorKiB: 0, cpuCores: 0, slotId,
+      className: item.className, resourceClass: item.resourceClass,
+      diskReservations, diskRequest: diskSlotRequest(item), control: socket };
+    slots.set(address, item.slot);
+    send(socket, { kind: 'reserved', slotAddress: address, floorKiB: 0, cpuCores: 0, diskReservations,
+      diskParentSlot: parentSlot.pid, workers: parentSlot.workers ?? parentSlot.cpuCores });
+  }
   async function scanDiskScratch(running) {
-    const scan = { abort: new AbortController(), invalidated: new WeakSet() };
+    const scan = { abort: new AbortController(), invalidated: new WeakSet(), inherited: [] };
     diskScratchScan = scan;
     const { signal } = scan.abort;
     const credits = new WeakMap();
@@ -1695,6 +1730,7 @@ export function createAdmissionBroker({ root,
       diskScratchCredits = credits;
       nextDiskScratchScanAt = Date.now() + DISK_SCRATCH_SCAN_INTERVAL_MS;
       diskScratchScan = undefined;
+      for (const item of scan.inherited) await reserveInheritedDisk(item);
       await drain();
     });
   }
@@ -2931,26 +2967,7 @@ export function createAdmissionBroker({ root,
         item.diskParent = parentSlot;
         item.noWait = true;
         item.observation = createWorkspaceBuildResourceObservation({ locks: item.locks });
-        let disk;
-        try { disk = await observeDiskAtOffer(item); }
-        catch (error) {
-          recordFailure(error);
-          refuse(item, 'HSTACK_DISK_UNAVAILABLE', error.code ?? error.name);
-          return;
-        }
-        if (!disk.admitted || !(disk.requiredAdditionalBytes > 0)) {
-          refuse(item, 'HSTACK_DISK_UNAVAILABLE', disk.reason);
-          return;
-        }
-        const slotId = randomUUID();
-        const address = slotAddress(root, item.pid, 0, slotId, 0, false, true);
-        const diskReservations = disk.filesystems.map(({ device }) => ({ device, bytes: disk.requiredAdditionalBytes }));
-        item.slot = { address, pid: item.pid, floorKiB: 0, cpuCores: 0, slotId,
-          className: item.className, resourceClass: item.resourceClass,
-          diskReservations, diskRequest: diskSlotRequest(item), control: socket };
-        slots.set(address, item.slot);
-        send(socket, { kind: 'reserved', slotAddress: address, floorKiB: 0, cpuCores: 0, diskReservations,
-          diskParentSlot: parentSlot.pid, workers: parentSlot.workers ?? parentSlot.cpuCores });
+        await reserveInheritedDisk(item);
         return;
       }
       item.headPriority = Math.max(item.ownPriority, item.preparedPriority);
