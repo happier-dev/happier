@@ -479,14 +479,20 @@ export async function createDiscussionInTx(
             ...(anchor.kind === 'session' ? { anchorSessionId: anchor.sessionId } : {}) } : {}),
     }, select: { id: true } });
     await applyInitialDiscussionGrantsInTx(tx, { actorAccountId: input.actorAccountId, discussionId: row.id, initial: initial.value });
+    // For a generated id, only the initial Account grants contribute to the
+    // Discussion audience. The final publication already includes those readers.
+    const deferReaderPublication = anchorId === undefined;
+    let publishInitialBindingChanges = false;
     // Bind through the same current control/disclosure/key owner as a later Invite.
     // A typed decline unwinds this entire transaction, including earlier slots.
     for (const participant of request.participants ?? []) {
         if (participant.kind !== 'session') continue;
         const invited = await bindDiscussionExecutableParticipantInTx(tx, { actorAccountId: input.actorAccountId,
             authentication: creatorAuthentication, discussionId: row.id,
-            participant: { kind: 'session', sessionId: participant.sessionId }, answerPolicy: participant.answerPolicy });
+            participant: { kind: 'session', sessionId: participant.sessionId }, answerPolicy: participant.answerPolicy,
+            ...(deferReaderPublication ? { deferReaderPublicationUntilCreation: true } : {}) });
         if (!invited.ok) throw new DiscussionCreationRejectedError(invited.error);
+        publishInitialBindingChanges ||= deferReaderPublication && invited.value.changed;
     }
     const createdSourceAdapter = newDiscussionContextStorageAdapter({
         resourceId: row.id, ownerAccountId, encryptionMode: mode,
@@ -517,7 +523,8 @@ export async function createDiscussionInTx(
     const projected = await projectDiscussionForViewerInTx(tx, { context, discussion,
         viewerAccountId: input.actorAccountId, authentication: input.authentication, messageAdmissions });
     if (!projected.ok) throw new Error(`Created Discussion projection failed: ${projected.error}`);
-    await publishChangedInTx(tx, row.id, false, { audienceAccountIds: [...readers], skipPublicationAudienceRecheck: true });
+    await publishChangedInTx(tx, row.id, publishInitialBindingChanges, { audienceAccountIds: [...readers],
+        skipPublicationAudienceRecheck: !publishInitialBindingChanges });
     const actors = await projectDiscussionAccountActorsInTx(tx, [admitted.value]);
     const [firstMessage] = await projectDiscussionMessageDeliveriesInTx(tx, [projectDiscussionMessageV1(admitted.value, input.actorAccountId,
         actors.messages[0]?.accountActor ?? null, actors.messages[0]?.requesterAccountActor ?? null)]);

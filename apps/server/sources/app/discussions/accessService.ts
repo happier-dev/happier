@@ -297,6 +297,7 @@ export async function inviteDiscussionParticipantInTx(tx: Tx, input: DiscussionA
 export async function bindDiscussionExecutableParticipantInTx(tx: Tx, input: DiscussionActorInput & Readonly<{
     participant: Exclude<DiscussionInviteRequestV1["participant"], { kind: "account" }>;
     answerPolicy?: DiscussionAnswerPolicyV1;
+    deferReaderPublicationUntilCreation?: true;
 }>): Promise<DiscussionResult<{
     ownerAccountId: string;
     changed: boolean;
@@ -356,13 +357,14 @@ export async function bindDiscussionExecutableParticipantInTx(tx: Tx, input: Dis
     const changed = readmitting || existing?.answerPolicy !== answerPolicy;
     if (readmitting) {
         await tx.discussionParticipant.update({ where, data: { removedAt: null, answerPolicy } });
-        await markDiscussionReadersChangedInTx({ tx, discussionId: input.discussionId, accessChanged: true });
     } else if (existing && changed && requestedAnswerPolicy !== undefined) {
         const updated = await setDiscussionParticipantPolicyInTx(tx, { ...input, request: { participant, answerPolicy: requestedAnswerPolicy } });
         if (!updated.ok) return updated;
     } else if (!existing) {
         await tx.discussionParticipant.create({ data: { ...where.discussionId_sessionId,
             participantSlotId: participant.sessionId, answerPolicy } });
+    }
+    if ((!existing || readmitting) && !input.deferReaderPublicationUntilCreation) {
         await markDiscussionReadersChangedInTx({ tx, discussionId: input.discussionId, accessChanged: true });
     }
     await attachDiscussionFollowSourceInTx(tx, { discussionId: input.discussionId, destinationSessionId: participant.sessionId });
