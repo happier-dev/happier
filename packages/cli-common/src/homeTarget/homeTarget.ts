@@ -184,6 +184,39 @@ export function resolveHomeTargetFromDescriptor(params: Readonly<{
   };
 }
 
+export type HomeCertificateTarget =
+  | Readonly<{ status: 'ready'; applicationUrl: string }>
+  | Readonly<{ status: 'unavailable'; reason: 'no_approved_application_origin' }>;
+
+/** Resolve the application destination that is allowed to receive a certificate operation. */
+export function resolveHomeCertificateTarget(input: Readonly<{
+  selectedApplicationUrl?: string | null;
+  savedApplicationUrl?: string | null;
+  descriptor?: HomeConnectionDescriptorV1 | null;
+  credentialDestination?: HomeCredentialDestinationV1 | null;
+}>): HomeCertificateTarget {
+  const unavailable = { status: 'unavailable', reason: 'no_approved_application_origin' } as const;
+  const admittedDescriptor = input.descriptor ? HomeConnectionDescriptorV1Schema.safeParse(input.descriptor) : null;
+  if (admittedDescriptor && !admittedDescriptor.success) return unavailable;
+  const descriptor = admittedDescriptor?.data;
+  const destination = input.credentialDestination ?? (descriptor ? createHomeCredentialDestinationV1(descriptor) : null);
+  const readApprovedOrigin = (candidate: string | null | undefined): string | null => {
+    const parsed = HomeApplicationOriginV1Schema.safeParse(candidate);
+    if (!parsed.success) return null;
+    const applicationUrl = parseApplicationUrl(parsed.data);
+    if (!applicationUrl.startsWith('https://')) return null;
+    return !destination || isHomeCredentialDestinationAllowedV1(destination, { kind: 'https', applicationUrl })
+      ? applicationUrl : null;
+  };
+  // An explicit choice must itself be approved. A profile's default address may be
+  // an audience only, in which case the already admitted descriptor supplies the gateway.
+  const applicationUrl = input.selectedApplicationUrl != null
+    ? readApprovedOrigin(input.selectedApplicationUrl)
+    : readApprovedOrigin(input.savedApplicationUrl)
+      ?? (descriptor ? readApprovedOrigin(resolveDescriptorApplicationOrigin(descriptor)) : null);
+  return applicationUrl === null ? unavailable : { status: 'ready', applicationUrl };
+}
+
 export async function resolveHomeTarget(params: Readonly<{
   input: HomeTargetInput;
   readSavedProfile: (profileRef: string) => Promise<SavedHomeTargetProfile | null>;
@@ -233,8 +266,8 @@ export async function resolveHomeTarget(params: Readonly<{
 }
 
 export function assertResolvedHomeTargetIdentity(
-  target: ResolvedHomeTarget,
-  observedHomeServerIdentityId: string,
+  target: Pick<ResolvedHomeTarget, 'homeServerIdentityId'>,
+  observedHomeServerIdentityId: string | null | undefined,
 ): string {
   const observed = nonEmptyString(observedHomeServerIdentityId);
   if (!observed) {
