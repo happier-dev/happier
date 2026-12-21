@@ -85,8 +85,11 @@ export const scheduledPosts = defineAccountCollection({
 
 export function selectedScheduledDraft(value: ReturnType<typeof scheduledPosts.schema.parse>, triggerRevision: number) {
     const revisions = value.approvedDrafts;
-    if (!revisions) return { parts: value.parts, scheduledAt: value.scheduledAt,
-        contentHash: value.contentHash, cloudCredential: value.cloudCredential };
+    if (!revisions) return {
+        parts: value.parts, scheduledAt: value.scheduledAt,
+        ...(value.contentHash === undefined ? {} : { contentHash: value.contentHash }),
+        ...(value.cloudCredential === undefined ? {} : { cloudCredential: value.cloudCredential }),
+    };
     return revisions.find(draft => draft.triggerRevision === triggerRevision) ?? null;
 }
 

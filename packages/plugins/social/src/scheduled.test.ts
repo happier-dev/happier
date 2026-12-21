@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { definePlugin, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/plugin-sdk/manifest';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
@@ -208,6 +209,61 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
 async function schedulePost(fixture: ReturnType<typeof harness>, parts = [{ text: 'Ready to ship' }]) {
     return social.actions['post-schedule'].run({ account, project, parts, scheduledAt: 2000 }, fixture.context(1000));
 }
+
+it.each(['current', 'legacy', 'grouped'] as const)(
+    'reschedules %s Machine rows through strict Account Collection storage',
+    async shape => {
+        const fixture = harness();
+        const validate = compilePluginJsonSchema(scheduledPosts.schema.jsonSchema);
+        fixture.collection.put.mockImplementation((value, options) => {
+            if (!isValidPluginJsonSchemaValue(validate, value)) {
+                return Promise.reject(new PluginError({ code: 'plugin_collection_invalid_value' }));
+            }
+            return fixture.store.put(value, options);
+        });
+        const scheduled = shape === 'grouped' ? await social.actions[SOCIAL_ACTIONS.schedule].run({
+            project, scheduledAt: 2000, targets: [
+                { account, parts: [{ text: 'Ready to ship' }] },
+                { account: { ...account, accountId: 'bob' }, parts: [{ text: 'Peer copy' }] },
+            ],
+        }, fixture.context(1000)) : await schedulePost(fixture);
+        const [selected, ...peers] = 'targets' in scheduled ? scheduled.targets.map(target => target.outcome) : [scheduled];
+        const { scheduledPostId, automationId } = selected!;
+        if (shape === 'legacy') {
+            const saved = (await fixture.store.get(scheduledPostId))!;
+            const { contentHash, ...legacy } = saved.value;
+            expect(contentHash).toBeDefined();
+            await fixture.store.put(legacy, { expectedRevision: saved.revision });
+        }
+
+        await expect(social.actions[SOCIAL_ACTIONS.scheduledUpdate].run({
+            account, scheduledPostId, scheduledAt: 3000,
+        }, fixture.context(1500))).resolves.toMatchObject({ scheduledPostId, scheduledAt: 3000 });
+
+        const row = (await fixture.store.get(scheduledPostId))!.value;
+        const trigger = fixture.automations.get(automationId)?.triggers[0];
+        expect(trigger).toMatchObject({ revision: 1, schedule: { kind: 'once', scheduledAt: 3000 } });
+        expect(row).toMatchObject({
+            scheduledAt: 3000, activeDraftRevision: trigger?.revision,
+            approvedDrafts: [
+                { triggerRevision: 0, scheduledAt: 2000, parts: [{ text: 'Ready to ship' }] },
+                { triggerRevision: 1, scheduledAt: 3000, parts: [{ text: 'Ready to ship' }] },
+            ],
+        });
+        if (shape === 'grouped') {
+            expect(peers).toHaveLength(1);
+            const peer = (await fixture.store.get(peers[0]!.scheduledPostId))!.value;
+            expect(peer).toMatchObject({
+                scheduledAt: 3000, activeDraftRevision: trigger?.revision,
+                approvedDrafts: [
+                    { triggerRevision: 0, scheduledAt: 2000, parts: [{ text: 'Peer copy' }] },
+                    { triggerRevision: 1, scheduledAt: 3000, parts: [{ text: 'Peer copy' }] },
+                ],
+            });
+        }
+        expect(fixture.calls).toHaveLength(0);
+    },
+);
 
 it('admits two qualified targets into one scheduled occurrence and settles both targets when it fires', async () => {
     let requests = 0;

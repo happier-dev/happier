@@ -872,7 +872,8 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
         }
     } else if (contentHash !== undefined && contentHash !== updatedHash) throw refusal('content_hash_mismatch');
     const store = postStore(context, row);
-    const next = { ...row, parts: updatedParts, contentHash: updatedHash,
+    const next = { ...row, parts: updatedParts,
+        ...(updatedHash === undefined ? {} : { contentHash: updatedHash }),
         scheduledAt: scheduledAt ?? (trigger.schedule.kind === 'once' ? trigger.schedule.scheduledAt : row.scheduledAt), outcome: null,
         ...(selectedCredential === undefined ? {} : { cloudCredential: selectedCredential }),
         ...(campaign === undefined ? {} : { campaign }), ...(keywordListIds === undefined ? {} : { keywordListIds }),
@@ -894,9 +895,11 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
                 throw refusal('scheduled_post_revision_conflict');
             }
             const isEdited = previous.rowId === saved.rowId;
+            const { contentHash: _contentHash, cloudCredential: _cloudCredential, ...retained } = value;
             const nextDraft = isEdited ? next : {
-                ...value, parts: currentDraft.parts, contentHash: currentDraft.contentHash,
-                cloudCredential: currentDraft.cloudCredential, scheduledAt: next.scheduledAt, outcome: currentOutcome,
+                ...retained, parts: currentDraft.parts, scheduledAt: next.scheduledAt, outcome: currentOutcome,
+                ...(currentDraft.contentHash === undefined ? {} : { contentHash: currentDraft.contentHash }),
+                ...(currentDraft.cloudCredential === undefined ? {} : { cloudCredential: currentDraft.cloudCredential }),
             };
             const approvedDrafts = [...(value.approvedDrafts?.map(draft =>
                 draft.triggerRevision === trigger.revision ? { ...draft, outcome: currentOutcome } : draft) ?? [{
