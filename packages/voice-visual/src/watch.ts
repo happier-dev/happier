@@ -140,7 +140,7 @@ export function createVoiceWatch(attempt: AbortSignal) {
     }
 
     return (publish: WatchSurface['publish'], reportCleanupError: WatchSurface['reportCleanupError'], signal?: AbortSignal) => {
-        const surface = { publish, reportCleanupError, signal };
+        const surface: WatchSurface = signal ? { publish, reportCleanupError, signal } : { publish, reportCleanupError };
         return {
             start<K extends WatchKind>(source: WatchSource<K>) { start(source, surface); },
             stop() { if (active?.surface === surface) active.stop(true); },
