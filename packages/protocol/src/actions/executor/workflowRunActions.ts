@@ -3836,7 +3836,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (target?.kind === 'machine' && target.project) throw workflowError('target_unavailable');
       }
       try {
-        if (args.input.includeTriggerDispositions && target !== undefined) throw workflowError('target_unavailable');
+        if (args.input.includeTriggerDispositions && target?.kind === 'machine' && target.project) throw workflowError('target_unavailable');
         const underSessionIds = args.input.underSessionId === undefined ? null
           : deps.sessionList ? await readActionCallerLedSubtreeSessionIds({ sessionList: deps.sessionList }, args.context, args.input.underSessionId) : null;
         if (args.input.underSessionId !== undefined && underSessionIds === null) throw workflowError('target_unavailable');

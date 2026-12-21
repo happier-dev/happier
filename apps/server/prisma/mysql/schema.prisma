@@ -3858,6 +3858,9 @@ model AutomationTriggerDisposition {
     disposition    String?
     reasonCode     String?
     filterRuleIndex Int?
+    /// Captured only on newly admitted evaluations without a Run.
+    sourceMachineId String?
+    sourceTeamId    String?
     runId          String?
     run            AutomationRun? @relation(fields: [runId], references: [id], onDelete: SetNull)
 

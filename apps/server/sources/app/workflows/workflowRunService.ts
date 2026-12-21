@@ -2162,12 +2162,13 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                 : null;
             const visibility = await readVisibility(tx, triggerAudience ?? undefined);
             const callerScope = visibility.length === 0 ? { accountId } : workflowRunVisibilityWhere(accountId, visibility);
-            const visibleTriggerAutomationId = triggerAudience && visibility.some(scope => scope.sourceArtifactId === triggerAudience.sourceArtifactId
-                && scope.visibleTeamIds.includes(triggerAudience.visibleTeamId)) ? triggerAudience.automationId : undefined;
+            const visibleTriggerAudience = triggerAudience && visibility.some(scope => scope.sourceArtifactId === triggerAudience.sourceArtifactId
+                && scope.visibleTeamIds.includes(triggerAudience.visibleTeamId)) ? triggerAudience : undefined;
             const batch = await captureBatch(tx, callerScope, readPageKeys, afterDate, afterId, wanted);
             const triggerDispositions = dispositionTriggerId !== undefined
                 ? await listAutomationTriggerDispositionsInSnapshot(tx, { accountId, triggerId: dispositionTriggerId,
-                    automationId: params.automationId, visibleTriggerAutomationId, visibleRunScope: workflowSummaryVisibilitySql(accountId, visibility) })
+                    automationId: params.automationId, machineId: params.machineId, visibleTriggerAudience,
+                    visibleRunScope: workflowSummaryVisibilitySql(accountId, visibility) })
                 : undefined;
             return { callerScope, readPageKeys, batch, triggerDispositions };
         },

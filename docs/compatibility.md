@@ -6760,9 +6760,15 @@ client code is required for this closed request and summary extension.
 The first private, exact-trigger Run page can request `includeTriggerDispositions`.
 Home includes the bounded outcomes in that response only, keeping existing
 continuation cursors valid. Non-Run dispositions are visible to the owning
-Account. A linked Run follows its established audience. The durable table is
-additive on PostgreSQL, MySQL and SQLite and records outcomes from deployment
-forward. There is no backfill of earlier observations. Existing Runs and their
+Account and the currently authorized Workflow Team. New non-Run outcomes
+record the admitted source Machine and selected Team when present. An exact
+Machine request includes only outcomes recorded for that Machine, with Team
+visibility limited to the recorded Team and current Artifact access. A linked
+Run follows its established audience and assignment. Project-scoped Trigger
+History continues to return `target_unavailable` because the admitted event
+source does not carry a workspace reference. Nullable source columns are
+additive on PostgreSQL, MySQL and SQLite. Earlier outcomes remain visible in
+unscoped History under its existing audience rules. Existing Runs and their
 history cursors retain their formats. Reload matching development Home and
 clients for the strict request extension. The 0.2 predecessor has no Workflow
 Run list contract.

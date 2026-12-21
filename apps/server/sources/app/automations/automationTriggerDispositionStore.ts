@@ -26,10 +26,16 @@ export type AutomationTriggerDispositionWrite = Readonly<{
 export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Readonly<{
     accountId: string;
     observedAt: Date;
+    sourceMachineId?: string;
     entries: readonly AutomationTriggerDispositionWrite[];
 }>): Promise<void> {
     if (params.entries.length === 0) return;
-    for (const entries of portableQueryChunks({ values: params.entries, bindingsPerValue: 8 })) {
+    // A linked evaluation uses its Run's audience. A bodyless one freezes
+    // the same selected Team used for its existing invalidation.
+    const nonRunEntries = params.entries.filter(entry => 'disposition' in entry);
+    const audiences = await readSharedWorkflowTriggerRecipientsInTx(tx, nonRunEntries.map(entry => entry.automationId));
+    const audienceByAutomation = new Map(audiences.map(audience => [audience.automationId, audience]));
+    for (const entries of portableQueryChunks({ values: params.entries, bindingsPerValue: 10 })) {
         await tx.automationTriggerDisposition.createMany({ data: entries.map(entry => ({
             automationId: entry.automationId,
             triggerId: entry.triggerId,
@@ -38,6 +44,8 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
             reasonCode: 'reasonCode' in entry ? entry.reasonCode : null,
             filterRuleIndex: 'filterRuleIndex' in entry ? entry.filterRuleIndex : null,
             runId: 'runId' in entry ? entry.runId : null,
+            sourceMachineId: 'disposition' in entry ? params.sourceMachineId : null,
+            sourceTeamId: 'disposition' in entry ? audienceByAutomation.get(entry.automationId)?.visibleTeamId : null,
         })) });
     }
 
@@ -59,11 +67,8 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
     }
 
     // Linked evaluations wake through their Run. Non-run outcomes otherwise have no publisher.
-    const nonRunEntries = params.entries.filter(entry => 'disposition' in entry);
-    const audiences = await readSharedWorkflowTriggerRecipientsInTx(tx, nonRunEntries.map(entry => entry.automationId));
-    const recipientsByAutomation = new Map(audiences.map(audience => [audience.automationId, audience.recipients]));
     const changes = new Map(nonRunEntries.map(entry => [buildAutomationTriggerDispositionChangeEntityIdV1(entry.triggerId),
-        recipientsByAutomation.get(entry.automationId) ?? [params.accountId]]));
+        audienceByAutomation.get(entry.automationId)?.recipients ?? [params.accountId]]));
     await markAccountProjectionChanges(tx, 'automation', changes);
 }
 
@@ -71,9 +76,10 @@ type TriggerDispositionSelection = Readonly<{
     accountId: string;
     /** The Workflow Run reader's authorized scope, with `r` as the AutomationRun alias. */
     visibleRunScope?: Prisma.Sql;
+    machineId?: string;
     limit?: number;
-}> & (Readonly<{ triggerId: string; automationId?: string; visibleTriggerAutomationId?: string }>
-    | Readonly<{ triggerId?: undefined; automationId: string; visibleTriggerAutomationId?: never }>);
+}> & (Readonly<{ triggerId: string; automationId?: string; visibleTriggerAudience?: Readonly<{ automationId: string; visibleTeamId: string }> }>
+    | Readonly<{ triggerId?: undefined; automationId: string; visibleTriggerAudience?: never }>);
 
 type TriggerDispositionRow = Readonly<{
     id: string;
@@ -96,9 +102,22 @@ export async function listAutomationTriggerDispositionsInSnapshot(
 ): Promise<AutomationTriggerDispositionEntryV1[]> {
     const { sql, empty } = prismaRuntime;
     const ownerScope = sql`a.${id('accountId')} = ${params.accountId}`;
-    const nonRunScope = params.visibleTriggerAutomationId === undefined ? ownerScope
-        : sql`(${ownerScope} OR d.${id('automationId')} = ${params.visibleTriggerAutomationId})`;
+    const audience = params.visibleTriggerAudience;
+    const machineId = params.machineId;
+    const nonRunScope = audience === undefined ? ownerScope
+        : sql`(${ownerScope} OR (
+            d.${id('automationId')} = ${audience.automationId}
+            AND (d.${id('sourceTeamId')} = ${audience.visibleTeamId}
+                ${machineId === undefined ? sql`OR d.${id('sourceTeamId')} IS NULL` : empty})
+        ))`;
     const runScope = params.visibleRunScope ?? sql`r.${id('accountId')} = ${params.accountId}`;
+    const nonRunMachineScope = machineId === undefined ? empty
+        : sql`AND d.${id('sourceMachineId')} = ${machineId}`;
+    const runMachineScope = machineId === undefined ? empty
+        : sql`AND EXISTS (
+            SELECT 1 FROM ${id('AutomationRunAssignment')} assignment
+            WHERE assignment.${id('runId')} = r.${id('id')} AND assignment.${id('machineId')} = ${machineId}
+        )`;
     const triggerFilter = params.triggerId === undefined ? empty : sql`AND d.${id('triggerId')} = ${params.triggerId}`;
     const automationFilter = params.automationId === undefined ? empty : sql`AND d.${id('automationId')} = ${params.automationId}`;
     const terminal = workflowRunSqlEnumList('AutomationRunState', AUTOMATION_RUN_TERMINAL_STATES);
@@ -113,8 +132,8 @@ export async function listAutomationTriggerDispositionsInSnapshot(
         JOIN ${id('Automation')} a ON a.${id('id')} = d.${id('automationId')}
         JOIN ${id('Account')} o ON o.${id('id')} = a.${id('accountId')}
         LEFT JOIN ${id('AutomationRun')} r ON r.${id('id')} = d.${id('runId')}
-        WHERE ((d.${id('disposition')} IS NOT NULL AND ${nonRunScope})
-            OR (r.${id('state')} IN (${terminal}) AND ${runScope}))
+        WHERE ((d.${id('disposition')} IS NOT NULL AND ${nonRunScope} ${nonRunMachineScope})
+            OR (r.${id('state')} IN (${terminal}) AND ${runScope} ${runMachineScope}))
             ${triggerFilter} ${automationFilter}
         ORDER BY d.${id('observedAt')} DESC, d.${id('id')} DESC
         LIMIT ${limit}

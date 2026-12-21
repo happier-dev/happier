@@ -288,24 +288,36 @@ it('shows all five bodyless trigger outcomes only to the selected Workflow Team 
             workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: 'unopened retained content' };
     }) });
     await db.automationRunAssignment.createMany({ data: [succeededId, failedId].map(runId => ({ runId, machineId: machine.id, priority: 0 })) });
-    const record = (disposition: 'filter_rejected' | 'source_unavailable') => inTx(tx => appendAutomationTriggerDispositionsInTx(tx, {
-        accountId: owner.id, observedAt, entries: [{ automationId: automation.id, triggerId, disposition }],
-    }));
-    await inTx(tx => appendAutomationTriggerDispositionsInTx(tx, { accountId: owner.id, observedAt, entries: [
-        { automationId: automation.id, triggerId, disposition: 'filter_rejected', filterRuleIndex: 1 },
-        { automationId: automation.id, triggerId, disposition: 'no_matching_event' },
-        { automationId: automation.id, triggerId, disposition: 'source_unavailable' },
+    const newDispositionEntries = [
+        { automationId: automation.id, triggerId, disposition: 'filter_rejected' as const,
+            filterRuleIndex: 1 },
+        { automationId: automation.id, triggerId, disposition: 'no_matching_event' as const },
+        { automationId: automation.id, triggerId, disposition: 'source_unavailable' as const },
         { automationId: automation.id, triggerId, runId: succeededId },
         { automationId: automation.id, triggerId, runId: failedId },
-    ] }));
+    ];
+    const legacy = await db.automationTriggerDisposition.create({ data: {
+        automationId: automation.id, triggerId, observedAt: new Date(observedAt.getTime() - 1),
+        disposition: 'source_unavailable', reasonCode: 'legacy_without_recorded_scope',
+    } });
+    const record = (disposition: 'filter_rejected' | 'source_unavailable') => inTx(tx => appendAutomationTriggerDispositionsInTx(tx, {
+        accountId: owner.id, observedAt, sourceMachineId: machine.id, entries: [{ automationId: automation.id, triggerId, disposition }],
+    }));
+    await inTx(tx => appendAutomationTriggerDispositionsInTx(tx, {
+        accountId: owner.id, observedAt, sourceMachineId: machine.id, entries: newDispositionEntries,
+    }));
 
     const app = createAuthenticatedTestApp();
     registerWorkflowRunStorageRoutes(app);
     await app.ready();
-    const read = async (accountId: string): Promise<Awaited<ReturnType<typeof listWorkflowRuns>>> => {
-        const response = await app.inject({ method: 'POST', url: '/v3/automations/runs/workflow-storage',
-            headers: { 'x-test-user-id': accountId }, payload: { operation: 'list', pageByteLimit: 1_000_000,
-                request: { automationId: automation.id, triggerId, includeTriggerDispositions: true } } });
+    const requestHistory = (accountId: string, machineId?: string) => app.inject({
+        method: 'POST', url: '/v3/automations/runs/workflow-storage', headers: { 'x-test-user-id': accountId },
+        payload: { operation: 'list', pageByteLimit: 1_000_000,
+            request: { automationId: automation.id, triggerId, includeTriggerDispositions: true,
+                ...(machineId ? { machineId } : {}) } },
+    });
+    const read = async (accountId: string, machineId?: string): Promise<Awaited<ReturnType<typeof listWorkflowRuns>>> => {
+        const response = await requestHistory(accountId, machineId);
         expect(response.statusCode, response.body).toBe(200);
         return response.json();
     };
@@ -316,7 +328,7 @@ it('shows all five bodyless trigger outcomes only to the selected Workflow Team 
         const own = await read(owner.id);
         expect(own.runs.map(run => run.id).sort()).toEqual([succeededId, failedId].sort());
         const matching = own.triggerDispositions ?? [];
-        expect(matching).toHaveLength(5);
+        expect(matching).toHaveLength(6);
         expect(matching.every(entry => entry.triggerId === triggerId && entry.contentLocked)).toBe(true);
         expect(matching).toEqual(expect.arrayContaining([
             expect.objectContaining({ disposition: 'filter_rejected', filterRuleIndex: 1 }),
@@ -328,6 +340,13 @@ it('shows all five bodyless trigger outcomes only to the selected Workflow Team 
         const teamRead = await read(viewer.id);
         expect(teamRead.runs.map(run => run.id).sort()).toEqual([succeededId, failedId].sort());
         expect(teamRead.triggerDispositions).toEqual(matching);
+        const machineRead = await read(viewer.id, machine.id);
+        expect(machineRead.runs.map(run => run.id).sort()).toEqual([succeededId, failedId].sort());
+        const originalScope = matching.filter(entry => entry.id !== legacy.id);
+        expect(machineRead.triggerDispositions).toEqual(originalScope);
+        const unrelatedMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: 'test' } });
+        expect(await read(viewer.id, unrelatedMachine.id)).toMatchObject({ runs: [], triggerDispositions: [] });
+        expect(await read(other.id, machine.id)).toMatchObject({ runs: [], triggerDispositions: [] });
         const teamPayload = JSON.stringify(teamRead);
         expect(teamPayload).not.toContain(privatePath);
         expect(eventCiphertexts.some(ciphertext => teamPayload.includes(ciphertext))).toBe(false);
@@ -336,6 +355,43 @@ it('shows all five bodyless trigger outcomes only to the selected Workflow Team 
         expect(wakes.map(wake => wake.accountId).sort()).toEqual([owner.id, viewer.id].sort());
         expect((await read(viewer.id)).triggerDispositions).toEqual(matching);
         expect(await readWakes()).toEqual(wakes);
+
+        // The trigger stays on the authored Machine even after a retained Run is assigned elsewhere.
+        await db.automationRunAssignment.updateMany({ where: { runId: failedId, machineId: machine.id },
+            data: { machineId: unrelatedMachine.id } });
+        const afterAssignment = await read(viewer.id, machine.id);
+        expect(afterAssignment.runs.map(run => run.id)).toEqual([succeededId]);
+        expect(afterAssignment.triggerDispositions).toEqual(originalScope.filter(entry => entry.runId !== failedId));
+        expect((await read(viewer.id)).triggerDispositions).toEqual(matching);
+
+        await db.automationTrigger.update({ where: { id: triggerId }, data: {
+            watcherMachineId: unrelatedMachine.id, revision: { increment: 1 },
+        } });
+        const afterMove = await read(viewer.id, machine.id);
+        expect(afterMove.triggerDispositions).toEqual(originalScope.filter(entry => entry.runId !== failedId));
+        const newScope = await read(viewer.id, unrelatedMachine.id);
+        expect(newScope.triggerDispositions).toEqual([expect.objectContaining({ runId: failedId })]);
+
+        const newRecipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+            v: 2, templateVersion: 1, workflow: { t: 'encrypted', c: 'retained private recipe' },
+            visibleTeamId: otherTeam.id, triggerEvidence: null,
+        });
+        if (newRecipe.kind !== 'available') throw new Error('Expected the new selected Team');
+        await db.automation.update({ where: { id: automation.id }, data: { templateCiphertext: newRecipe.serialized } });
+        await inTx(tx => appendAutomationTriggerDispositionsInTx(tx, {
+            accountId: owner.id, observedAt: new Date(observedAt.getTime() + 1), sourceMachineId: unrelatedMachine.id,
+            entries: [{ automationId: automation.id, triggerId, disposition: 'source_unavailable', reasonCode: 'new_source_scope' }],
+        }));
+        expect((await read(other.id, unrelatedMachine.id)).triggerDispositions).toEqual([
+            expect.objectContaining({ reasonCode: 'new_source_scope' }),
+        ]);
+        expect((await read(other.id, machine.id)).triggerDispositions).toEqual([]);
+        expect((await read(owner.id, machine.id)).triggerDispositions).toEqual(
+            originalScope.filter(entry => entry.runId !== failedId),
+        );
+        expect((await read(viewer.id, machine.id)).triggerDispositions).toEqual([
+            expect.objectContaining({ runId: succeededId }),
+        ]);
 
         await db.artifactGrant.deleteMany({ where: { artifactId: artifact.id, teamId: team.id } });
         await record('source_unavailable');

@@ -327,7 +327,7 @@ export const WorkflowRunListRequestV1Schema = lazyZodSchema(() => z.strictObject
     return;
   }
   if (value.includeTriggerDispositions && (!value.triggerId || Object.keys(value).some(key =>
-    key !== 'triggerId' && key !== 'automationId' && key !== 'limit' && key !== 'includeTriggerDispositions'))) {
+    key !== 'triggerId' && key !== 'automationId' && key !== 'limit' && key !== 'includeTriggerDispositions' && key !== 'machineId'))) {
     context.addIssue({ code: 'custom', path: ['includeTriggerDispositions'], message: 'Dispositions require the first private page of an exact trigger' });
   }
   if (value.includeActiveWaits && !value.originSessionId && !value.subject) {

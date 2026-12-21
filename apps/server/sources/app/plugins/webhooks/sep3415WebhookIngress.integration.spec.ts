@@ -518,7 +518,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                     definitionEnvelope,
                 },
             });
-            return { account, automation, triggerId, opaqueRouteId, endpointId, sourceIdentity };
+            return { account, automation, triggerId, opaqueRouteId, endpointId, sourceIdentity, machineId };
         };
 
         const app = createAuthenticatedTestApp();
@@ -637,6 +637,12 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             });
             expect(noAssignmentRes.statusCode).toBe(503);
             expect(await db.automationRun.findMany({ where: { automationId: noAssignmentFixture.automation.id } })).toHaveLength(0);
+            await expect(db.automationTriggerDisposition.findMany({
+                where: { triggerId: noAssignmentFixture.triggerId },
+                select: { sourceMachineId: true, reasonCode: true, runId: true },
+            })).resolves.toEqual([{
+                sourceMachineId: noAssignmentFixture.machineId, reasonCode: "noEnabledAssignment", runId: null,
+            }]);
 
             // 4. E2EE account fails closed (503) -> 0 runs admitted
             const e2eeFixture = await seedHttpEndpoint({

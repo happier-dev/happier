@@ -177,6 +177,7 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
             accountId: params.endpoint.accountId,
             event: {
                 endpointId: params.endpoint.endpointId,
+                sourceMachineId: params.endpoint.targetMaterialization.machineId || undefined,
                 sourceIdentity: untrustedEvent.sourceIdentity,
                 routingSourceInstanceId: params.endpoint.sourceInstanceId,
                 eventId: untrustedEvent.eventId,

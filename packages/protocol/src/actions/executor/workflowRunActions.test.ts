@@ -3266,6 +3266,37 @@ describe('shared Account workflow run owner', () => {
     } finally { decode.mockRestore(); encode.mockRestore(); }
   });
 
+  it('returns only admitted-Machine trigger History when the caller omits machineId', async () => {
+    const triggerId = crypto.randomUUID();
+    const history = ['machine-a', 'machine-b'].map(machineId => ({
+      machineId,
+      entry: { v: 1, id: `outcome-${machineId}`, triggerId, automationId: 'automation-1',
+        disposition: 'filter_rejected', observedAt: 1, contentLocked: true },
+    }));
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
+      if (operation.operation !== 'list') throw new Error('expected_workflow_run_list');
+      const { machineId } = WorkflowRunListRequestV1Schema.parse(operation.request);
+      return {
+        runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {},
+        triggerDispositions: history.filter(row => machineId === undefined || row.machineId === machineId).map(row => row.entry),
+      };
+    } }));
+    const input = { triggerId, includeTriggerDispositions: true };
+    const externalActionTarget = { kind: 'machine', machineId: 'machine-a' } as const;
+    await expect(owner.execute({ actionId: 'workflow.run.list', input, context: { externalActionTarget } }))
+      .resolves.toMatchObject({ triggerDispositions: [history[0]!.entry] });
+    await expect(owner.execute({ actionId: 'workflow.run.list', input, context: {} }))
+      .resolves.toMatchObject({ triggerDispositions: history.map(row => row.entry) });
+    await expect(owner.execute({
+      actionId: 'workflow.run.list', input, context: {
+        externalActionTarget: { ...externalActionTarget, project: { machineId: externalActionTarget.machineId, directory: '/repo' } },
+      },
+    })).rejects.toMatchObject({ code: 'target_unavailable' });
+    await expect(owner.execute({
+      actionId: 'workflow.run.list', input, context: { externalActionTarget: { kind: 'session', sessionId: 'session-a' } },
+    })).rejects.toMatchObject({ code: 'target_unavailable' });
+  });
+
   it('opens an E2EE Run page from its batched census without depending on per-Run census reads', async () => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     const { encryption, census: accountCensus } = await currentE2eeRunAccountFixture();
