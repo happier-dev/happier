@@ -95,6 +95,16 @@ export const ProviderContributionV1Schema: Readonly<{
 }> = canonicalProviderContributionV1Schema;
 export { ProviderEndpointUrlSyntaxSchema } from '@happier-dev/protocol/providers/endpoint-url';
 export { ProviderPublicHeadersV1Schema } from '@happier-dev/protocol/providers/public-headers';
+
+/** Public Happier attribution used by gateway Provider contributions. */
+export const HAPPIER_PROVIDER_ATTRIBUTION_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+    'http-referer': 'https://happier.dev',
+    'x-title': 'Happier',
+});
+
+export function isHappierProviderAttributionHeader(name: string, value: unknown): boolean {
+    return typeof value === 'string' && HAPPIER_PROVIDER_ATTRIBUTION_HEADERS[name.toLowerCase()] === value;
+}
 export { SessionModelSelectionResolutionError, SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
 export type {
     SessionModelSelectionResolutionErrorCode,

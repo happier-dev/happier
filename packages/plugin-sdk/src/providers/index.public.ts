@@ -76,7 +76,7 @@ export type { ProviderProfileMigrationConflictConfirmRequest } from './projectio
 export type { ProviderProfileMigrationConflictConfirmResult } from './projections.js';
 export type { ProviderProfileMigrationPreviewRequest } from './projections.js';
 export type { ProviderProfileMigrationPreviewResult } from './projections.js';
-export { ProviderPublicHeadersV1Schema } from './projections.js';
+export { HAPPIER_PROVIDER_ATTRIBUTION_HEADERS, isHappierProviderAttributionHeader, ProviderPublicHeadersV1Schema } from './projections.js';
 export type { ProviderWireProtocol } from './projections.js';
 export type { ProvidersRegistrationApi } from './projections.js';
 export type { ProvidersService } from './projections.js';

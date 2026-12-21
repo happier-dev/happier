@@ -1,5 +1,6 @@
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentExecutionRunOpenRequest, AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isHappierProviderAttributionHeader } from '@happier-dev/plugin-sdk/providers';
 
 export const DEEPSEC_PROVIDER_ENV_KEYS = Object.freeze([
   'AI_GATEWAY_API_KEY', 'VERCEL_OIDC_TOKEN',
@@ -31,12 +32,6 @@ export type DeepSecProviderRoute = Readonly<{
 
 function isConfigObject(value: JsonValue | undefined): value is Readonly<Record<string, JsonValue>> {
   return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value);
-}
-
-function isHappierAttribution(name: string, value: unknown): boolean {
-  const header = name.toLowerCase();
-  return (header === 'http-referer' && value === 'https://happier.dev')
-    || (header === 'x-title' && value === 'Happier');
 }
 
 export function resolveDeepSecProviderRoute(input: Readonly<{
@@ -81,7 +76,7 @@ export function readDeepSecProviderLaunch(binding: Pick<AgentSessionProviderBind
     const customHeaders = values.ANTHROPIC_CUSTOM_HEADERS ?? '';
     if (!forwardsHeaders && customHeaders.split('\n').filter(line => line.trim()).some(line => {
       const separator = line.indexOf(':');
-      return separator < 0 || !isHappierAttribution(line.slice(0, separator).trim(), line.slice(separator + 1).trim());
+      return separator < 0 || !isHappierProviderAttributionHeader(line.slice(0, separator).trim(), line.slice(separator + 1).trim());
     })) throw unsupported();
     const route: DeepSecProviderRoute = { agent: 'claude', provider: 'anthropic', model: binding.model.id, baseUrl };
     return { route, environment: buildDeepSecLaunchEnvironment({ ...nativeValues,
@@ -98,7 +93,7 @@ export function readDeepSecProviderLaunch(binding: Pick<AgentSessionProviderBind
     // The pinned Codex SDK generates its own config and drops the host's header maps.
     const { http_headers: headers, env_http_headers: envHeaders } = provider;
     if (headers !== undefined && (!isConfigObject(headers)
-      || Object.entries(headers).some(([name, value]) => !isHappierAttribution(name, value)))) throw unsupported();
+      || Object.entries(headers).some(([name, value]) => !isHappierProviderAttributionHeader(name, value)))) throw unsupported();
     if (envHeaders !== undefined && (!isConfigObject(envHeaders) || Object.keys(envHeaders).length > 0)) throw unsupported();
     key = values[provider.env_key];
   } else if (binding.materialization.kind !== 'spawnEnv') throw unsupported();

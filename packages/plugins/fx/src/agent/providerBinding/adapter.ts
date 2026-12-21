@@ -1,6 +1,6 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentProviderBindingAdapter, AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-sdk/agents/runtime';
-import { buildProviderThinkingControlBody, isProviderThinkingSwitchValue, readProviderReasoningEffortOption } from '@happier-dev/plugin-sdk/providers';
+import { buildProviderThinkingControlBody, isHappierProviderAttributionHeader, isProviderThinkingSwitchValue, readProviderReasoningEffortOption } from '@happier-dev/plugin-sdk/providers';
 
 export const FX_GATEWAY_CONNECTION_URL = 'https://ai-gateway.vercel.sh/coding-agent/v1';
 export const FX_PROVIDER_OWNED_ENV_KEYS = [
@@ -44,8 +44,7 @@ export const FX_PROVIDER_BINDING_ADAPTER = Object.freeze({
     const gateway = binding.contributionKey === 'happier.provider.vercel-ai-gateway/vercel-ai-gateway'
       && binding.endpoint.endpointTemplateId === 'vercel-chat'
       && binding.endpoint.normalizedUrl === FX_GATEWAY_CONNECTION_URL;
-    const attribution: Readonly<Record<string, string>> = { 'http-referer': 'https://happier.dev', 'x-title': 'Happier' };
-    if (Object.entries(binding.endpoint.publicHeaders).some(([name, value]) => !gateway || attribution[name.toLowerCase()] !== value)) throw unsupported();
+    if (Object.entries(binding.endpoint.publicHeaders).some(([name, value]) => !gateway || !isHappierProviderAttributionHeader(name, value))) throw unsupported();
     if (credential.kind === 'apiKey') {
       if (!credential.value.trim() || credential.additionalCredentials?.length || credential.transport.additionalCredentials?.length
         || !credential.transport.protocols.includes('openai-chat') || !credential.transport.uses.includes('runtime')
