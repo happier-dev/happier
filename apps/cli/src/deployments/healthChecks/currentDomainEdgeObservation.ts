@@ -118,7 +118,7 @@ export function createCurrentDomainEdgeObservation() {
                 && previous.observerMachineId === input.observer.machineId ? previous : undefined;
             const observation: DeploymentHealthObservationV1 | null = !input.result ? previousCurrent?.observation ?? null
                 : input.kind === 'http'
-                && vantage === 'outside' && edgeMachineId ? {
+                && input.check.binding.kind === 'environmentHealth' && vantage === 'outside' && edgeMachineId ? {
                 environmentId: environment.id, targetLinkId: input.targetLink.id,
                 targetLinkRevision: input.targetLink.revision, machineId: edgeMachineId,
                 installationId: input.targetLink.members.find(member => member.state === 'active' && member.machineId === edgeMachineId)?.installationId,

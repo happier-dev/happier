@@ -67,6 +67,39 @@ describe('current saved Domain observations', () => {
         expect(wakes).toBe(2);
     });
 
+    it('keeps an independent outside HTTP failure on its Domain and gives only the default edge check to the Environment', () => {
+        const observer = { machineId: 'controller', installationId: 'controller-installation' };
+        const environment = createDeploymentEnvironmentHeaderV1({ controllerMachineId: observer.machineId,
+            ingress: { kind: 'edgeCaddy', edgeMachineId: 'edge' } });
+        const targetLink = createDeploymentTargetLinkHeaderV1({ id: environment.runtimeTargetLinkId,
+            environmentId: environment.id, machines: ['runtime'],
+            members: [{ machineId: 'runtime', installationId: 'runtime-installation', state: 'active' }] });
+        const domain = DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'public-domain', environmentId: environment.id,
+            targetLinkId: targetLink.id, revision: 1, state: 'active', contentArtifactId: 'domain-content',
+            contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1 });
+        const current = createCurrentDomainEdgeObservation();
+        const domainRef = { domainId: domain.id, targetLinkId: targetLink.id };
+        const manual = HealthCheckDefinitionV1Schema.parse({ checkId: 'operator-check',
+            kind: { pluginId: 'happier.machine.services', localId: 'http' },
+            binding: { kind: 'domain', ...domainRef, condition: 'domain_probe_failed' },
+            config: { keyword: 'expected-page' }, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 });
+        const defaults = HealthCheckDefinitionV1Schema.parse({ ...manual, checkId: 'edge-coverage',
+            binding: { kind: 'environmentHealth', ...domainRef }, config: {} });
+        const publish = (check: typeof manual, status: 'up' | 'down') => current.publish({
+            sourceInstanceId: 'saved', sourceRevision: '1', checkId: check.checkId, kind: 'http',
+            caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'loaded' },
+            occurrenceId: 'observer', check, environment, targetLink, domain, observer,
+            result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'http', 1, 1, status, { httpStatus: 200 }),
+        });
+        publish(manual, 'down');
+        expect.soft(current.read(environment.id, targetLink.id)).toBeNull();
+        expect(current.readDomainProofs(environment.id, targetLink.id)).toMatchObject([
+            { checkId: manual.checkId, domainObservation: { vantage: 'outside', result: { status: 'down' } } },
+        ]);
+        publish(defaults, 'up');
+        expect(current.read(environment.id, targetLink.id)).toMatchObject({ machineId: 'edge', status: 'up' });
+    });
+
     it('reads only the exact saved source and observer while preserving outside provenance', () => {
         const environment = createDeploymentEnvironmentHeaderV1({ controllerMachineId: 'outside-observer' });
         const targetLink = createDeploymentTargetLinkHeaderV1({ environmentId: environment.id,
