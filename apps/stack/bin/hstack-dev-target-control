@@ -553,6 +553,12 @@ case "${1-}" in
       printf '%s\n' 'hstack-dev-target-control: MUTAGEN_DATA_DIRECTORY is required for sync flush' >&2
       exit 64
     }
+    # The forced cycle and its observer both need the controller's Mutagen.
+    # Refuse before publishing a flight so a missing client cannot race the observer.
+    if ! command -v mutagen >/dev/null 2>&1; then
+      printf '%s\n' 'hstack-dev-target-control: controller synchronization requires mutagen on PATH; install Mutagen or restore the controller PATH' >&2
+      exit 127
+    fi
     lock_dir=$(sync_control_state_dir)
     mkdir -p -m 700 -- "$lock_dir" || exit 1
     if command -v flock >/dev/null 2>&1; then

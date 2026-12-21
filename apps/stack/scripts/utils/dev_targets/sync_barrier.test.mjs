@@ -1,7 +1,8 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 
@@ -9,6 +10,30 @@ import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 
 const control = resolve(import.meta.dirname, '../../../bin/hstack-dev-target-control');
+
+test('a missing controller Mutagen fails before a causal flush is admitted', { skip: process.platform === 'win32' }, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-sync-missing-mutagen-' });
+  const dataDir = fixture.path('mutagen/data');
+  const stateDir = `/tmp/happier-sync-control-${process.getuid()}${dirname(dataDir)}`;
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const binDir = fixture.path('bin');
+  await mkdir(binDir);
+  // Retain the native tools the barrier needs, even on a host with Mutagen in /usr/bin.
+  for (const command of ['id', 'mkdir', 'sed', 'sleep']) {
+    const tool = spawnSync('/bin/sh', ['-c', 'command -p -v "$1"', 'sh', command], { encoding: 'utf8' });
+    assert.equal(tool.status, 0, tool.stderr);
+    await symlink(tool.stdout.trim(), fixture.path(`bin/${command}`));
+  }
+  const session = 'happier-missing-mutagen';
+  const result = spawnSync(control, ['--sync-flush', session, '--', 'mutagen', 'sync', 'flush', session], {
+    env: { ...process.env, PATH: binDir, DBUS_SESSION_BUS_ADDRESS: '', MUTAGEN_DATA_DIRECTORY: dataDir,
+      HAPPIER_STACK_SYNC_PREPARE_TOOLING: '0' },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 127, result.stderr);
+  assert.match(result.stderr, /mutagen on PATH/i);
+  await assert.rejects(stat(stateDir), { code: 'ENOENT' });
+});
 
 for (const family of ['scan', 'transition']) {
   for (const persistent of [false, true]) {
