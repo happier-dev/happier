@@ -1463,6 +1463,59 @@ describe('Project Design tab (native)', () => {
     expect(view.calls.filter((call) => call.id === 'artifact.get' && (call.input as { artifactId: string }).artifactId === 'hero')).toHaveLength(1);
   });
 
+  it('starts the attached System read while Project metadata is still in flight', async () => {
+    const sourceRead = Promise.withResolvers<{ ok: true; source: ProjectSourceV1; canManage: boolean }>();
+    const view = await mount(renderProject, respond({
+      'projects.sources.read': () => sourceRead.promise,
+    }), { target });
+    const systemReads = () => view.calls.filter((call) =>
+      call.id === 'artifact.get' && (call.input as { artifactId: string }).artifactId === 'northstar');
+    try {
+      expect(view.calls.filter((call) => call.id === 'projects.sources.read')).toHaveLength(1);
+      expect(systemReads()).toHaveLength(1);
+      expect(systemReads()[0]?.input).toMatchObject({ artifactId: 'northstar', projectSourceId: source.id });
+    } finally {
+      await act(async () => sourceRead.resolve({ ok: true, source, canManage: true }));
+      await view.settle();
+    }
+    expect(await view.page.getByRole('button', { name: 'Open preview' })).toBeDefined();
+    expect(systemReads()).toHaveLength(1);
+  });
+
+  it.each(['before', 'after'] as const)('shows the current System when its old attachment finishes %s Project metadata', async (delivery) => {
+    const sourceRead = Promise.withResolvers<{ ok: true; source: ProjectSourceV1; canManage: boolean }>();
+    const oldSystem = Promise.withResolvers<unknown>();
+    const original = respond();
+    const view = await mount(renderProject, respond({
+      'projects.sources.read': () => sourceRead.promise,
+      'artifact.get': input => {
+        if (input.artifactId === 'northstar') return oldSystem.promise;
+        const { artifact } = original('artifact.get', input) as { artifact: Record<string, unknown> };
+        return { artifact: { ...artifact, artifactId: 'alpine', header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Alpine' } } };
+      },
+    }), { target });
+    try {
+      if (delivery === 'before') {
+        await act(async () => oldSystem.resolve(original('artifact.get', { artifactId: 'northstar' })));
+        await view.settle();
+        expect(view.text()).not.toContain('Northstar');
+      }
+      await act(async () => sourceRead.resolve({ ok: true, source: { ...source, revision: 4, attachments: [{
+        ...source.attachments[0]!, ref: { kind: 'design_system', artifactId: 'alpine' },
+      }] }, canManage: true }));
+      await view.settle();
+      expect(view.text()).toContain('Alpine');
+      await act(async () => oldSystem.resolve(original('artifact.get', { artifactId: 'northstar' })));
+      await view.settle();
+      expect(view.text()).toContain('Alpine');
+      expect(view.text()).not.toContain('Northstar');
+      expect(view.calls.filter(call => call.id === 'artifact.get').map(({ input }) => (input as { artifactId: string }).artifactId))
+        .toEqual(expect.arrayContaining(['northstar', 'alpine']));
+    } finally {
+      oldSystem.resolve(original('artifact.get', { artifactId: 'northstar' }));
+    }
+  });
+
   it('opens the Soul preview, the system flows and linked Works in the Studio with the Project’s short name', async () => {
     const view = await mount(renderProject, respond(), { target });
     await view.press('Open preview');

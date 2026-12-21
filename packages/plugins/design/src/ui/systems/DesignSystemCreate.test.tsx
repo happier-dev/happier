@@ -517,6 +517,7 @@ describe('ProjectDesignSystemFlow', () => {
             await flush();
             await act(async () => view.button('Extract').click());
             await flush();
+            expect(sourceReadAttempts).toBe(0);
             await act(async () => view.button('Save to Landing').click());
             await flush();
             expect(onSaved).not.toHaveBeenCalled();
@@ -527,7 +528,7 @@ describe('ProjectDesignSystemFlow', () => {
             allowSourceRead = true;
             await act(async () => view.button('Save to Landing').click());
             await flush();
-            expect(sourceReadAttempts).toBe(3);
+            expect(sourceReadAttempts).toBe(2);
             expect(calls.filter(id => id === 'artifact.create')).toHaveLength(1);
             expect(calls.filter(id => id === DESIGN_ACTION_IDS.attach)).toHaveLength(1);
             expect(onSaved.mock.calls.map(([artifactId]) => artifactId)).toEqual(['sys-1']);

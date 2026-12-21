@@ -2,7 +2,7 @@
  * Extract from sources or a registry listing, preview the result, then save it.
  * The native Project tab supplies the Project facts for attaching the saved System.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import {
   isPluginActionApprovalRequestCreated,
@@ -90,58 +90,24 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
   const [view, setView] = useState<FlowView>(
     carriedRepoEvidence ? { kind: 'blending' } : start,
   );
-  const sourceRef = useRef<ProjectSourceV1 | undefined>(undefined);
-  const sourceReadRef = useRef<Promise<ProjectSourceV1> | undefined>(undefined);
-
   const sourceId = project?.sourceId;
   const projectName = project?.name;
-  const readProjectSource = useCallback((): Promise<ProjectSourceV1 | undefined> => {
-    if (!sourceId) return Promise.resolve(undefined);
-    if (sourceRef.current) return Promise.resolve(sourceRef.current);
-    if (sourceReadRef.current) return sourceReadRef.current;
-    const read = Promise.resolve()
-      .then(() =>
-        executeAction(
-          PROJECT_SOURCE_READ_ACTION_ID_V1,
-          { serverId, sourceId },
-          options,
-        ),
-      )
-      .then((result) => {
-        if (isPluginActionApprovalRequestCreated(result)) {
-          throw new Error(
-            'Approve reading the Project before saving the design system.',
-          );
-        }
-        const parsed = result as {
-          ok?: boolean;
-          source?: ProjectSourceV1;
-        } | null;
-        if (!parsed?.ok || !parsed.source) {
-          throw new Error(
-            `Could not read ${projectName} to attach the design system. Try saving again.`,
-          );
-        }
-        sourceRef.current = parsed.source;
-        return parsed.source;
-      })
-      .catch((error) => {
-        if (sourceReadRef.current === read) sourceReadRef.current = undefined;
-        throw error;
-      });
-    sourceReadRef.current = read;
-    return read;
-  }, [executeAction, options, projectName, sourceId, serverId]);
-
-  useEffect(() => {
-    void readProjectSource().catch(() => undefined);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps -- warm one Project Source read when the flow opens
-
   const title = projectName ? `${projectName} design system` : 'New design system';
   const save = async (outcome: DesignBlendOutcome) => {
     const folderId = await chooseDesignArtifactFolder(props.folderHost, signal);
     if (folderId === undefined) return;
-    const targetSource = await readProjectSource();
+    let targetSource: ProjectSourceV1 | undefined;
+    if (sourceId) {
+      const read = await executeAction(PROJECT_SOURCE_READ_ACTION_ID_V1, { serverId, sourceId }, options);
+      if (isPluginActionApprovalRequestCreated(read)) {
+        throw new Error('Approve reading the Project before saving the design system.');
+      }
+      const result = read as { ok?: boolean; source?: ProjectSourceV1 } | null;
+      if (!result?.ok || !result.source) {
+        throw new Error(`Could not read ${projectName} to attach the design system. Try saving again.`);
+      }
+      targetSource = result.source;
+    }
     const created = await createDesignSystemArtifact(executeAction, title, outcome.result.system, signal);
     if (targetSource) {
       const attached = await executeAction(
