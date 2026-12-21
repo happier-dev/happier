@@ -8,10 +8,15 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Icon } from '@/components/ui/icons/Icon';
+import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { Text } from '@/components/ui/text/Text';
-import { HomeClientCertificatePasswordInput, type HomeClientCertificateControl } from '@/hooks/home/useHomeClientCertificate';
+import {
+    HomeClientCertificatePasswordInput,
+    type HomeClientCertificateControl,
+    type HomeClientCertificateDisplay,
+} from '@/hooks/home/useHomeClientCertificate';
 import { t } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 
@@ -37,23 +42,34 @@ export function HomeAddressCertificateLink(props: Readonly<{ onPress: () => void
 /**
  * What sits under the address once a certificate is in play: the device's password question (iOS PKCS#12), the chosen
  * certificate as a card the address's width, or why adding it failed with the one way out.
+ *
+ * A saved Home's surfaces (Home settings → This device) pass `onRemove`: the card then shows the certificate this
+ * device keeps for the Home, or the one being checked to replace it, and Remove means the saved one.
  */
 export function HomeAddressCertificatePanel(props: Readonly<{
     certificate: HomeClientCertificateControl;
     /** Choose (again): the host decides whether Connect then carries on by itself. */
     onChoose: () => void;
+    /** Remove the certificate this device keeps for a saved Home; the host asks first. */
+    onRemove?: () => void;
     testID: string;
 }>) {
-    const { certificate, onChoose, testID } = props;
+    const { certificate, onChoose, onRemove, testID } = props;
     if (certificate.phase === 'password_required') {
         return <CertificatePassword certificate={certificate} onChoose={onChoose} testID={`${testID}.password`} />;
     }
-    if (certificate.candidate) {
-        return <CertificateCard certificate={certificate} onChoose={onChoose} testID={`${testID}.card`} />;
-    }
+    const shown = certificate.candidate ?? (onRemove ? certificate.binding : null);
+    const card = shown ? (
+        <CertificateCard
+            certificate={certificate}
+            display={shown}
+            onChoose={onChoose}
+            onRemove={onRemove ?? certificate.cancel}
+            testID={`${testID}.card`}
+        />
+    ) : null;
     const copy = certificate.phase === 'idle' && certificate.failure ? describeHomeCertificateFailure(certificate.failure.code) : null;
-    if (!copy) return null;
-    return (
+    const notice = copy ? (
         <View style={styles.notice} testID={`${testID}.failure`}>
             <Text variant="body" emphasis="semiBold" style={styles.noticeTitle} accessibilityRole="alert" accessibilityLiveRegion="polite">{copy.title}</Text>
             <Text variant="body" style={styles.secondary}>{copy.body}</Text>
@@ -61,24 +77,40 @@ export function HomeAddressCertificatePanel(props: Readonly<{
                 <TextLinkButton testID={`${testID}.choose-another`} label={t('homesJourneys.certificate.chooseAnother')} onPress={onChoose} />
             ) : null}
         </View>
-    );
+    ) : null;
+    // A chosen certificate on the address step stands alone; a saved one keeps its card above why a change failed.
+    if (card && (!notice || !onRemove)) return card;
+    if (!card) return notice;
+    return <View style={styles.stack}>{card}{notice}</View>;
 }
 
-function CertificateCard(props: Readonly<{ certificate: HomeClientCertificateControl; onChoose: () => void; testID: string }>) {
+function CertificateCard(props: Readonly<{
+    certificate: HomeClientCertificateControl;
+    display: HomeClientCertificateDisplay;
+    onChoose: () => void;
+    onRemove: () => void;
+    testID: string;
+}>) {
     const { theme } = useUnistyles();
-    const { candidate, origin, cancel } = props.certificate;
-    const { onChoose } = props;
-    const label = candidate?.label.trim() || t('homesJourneys.certificate.unnamed');
+    const { origin, phase } = props.certificate;
+    const { display, onChoose, onRemove } = props;
+    const label = display.label.trim() || t('homesJourneys.certificate.unnamed');
     const host = boundHost(origin);
-    const issuer = candidate?.issuer?.trim();
+    const issuer = display.issuer?.trim();
+    const checking = phase === 'checking';
+    const expired = display.status === 'expired';
     const actions = React.useMemo((): ItemAction[] => [
         { id: 'replace', title: t('homesJourneys.certificate.replace'), icon: 'arrows-clockwise', onPress: onChoose },
-        { id: 'remove', title: t('homesJourneys.certificate.remove'), icon: 'trash', destructive: true, onPress: cancel },
-    ], [cancel, onChoose]);
-    if (!candidate) return null;
+        { id: 'remove', title: t('homesJourneys.certificate.remove'), icon: 'trash', destructive: true, onPress: onRemove },
+    ], [onChoose, onRemove]);
     const about = issuer
         ? t('homesJourneys.certificate.aboutIssuer', { issuer, host })
         : t('homesJourneys.certificate.about', { host });
+    const date = display.expiresAt !== null ? formatCalendarDate(display.expiresAt) : null;
+    const state = checking ? t('homesJourneys.certificate.checking')
+        : expired && date ? t('homesJourneys.certificate.expiredOn', { date })
+            : date ? t('homesJourneys.certificate.validUntil', { date })
+                : issuer ?? null;
     return (
         <SurfaceCard padding="sm" testID={props.testID}>
             <View style={styles.cardRow}>
@@ -87,25 +119,39 @@ function CertificateCard(props: Readonly<{ certificate: HomeClientCertificateCon
                 </View>
                 <View style={styles.cardText} accessible accessibilityHint={about}>
                     <Text variant="body" emphasis="semiBold" style={styles.primary} numberOfLines={2}>{label}</Text>
-                    {candidate.expiresAt !== null ? (
-                        <Text variant="meta" style={styles.secondary} numberOfLines={1}>
-                            {t('homesJourneys.certificate.validUntil', { date: formatCalendarDate(candidate.expiresAt) })}
-                        </Text>
-                    ) : issuer ? <Text variant="meta" style={styles.secondary} numberOfLines={1}>{issuer}</Text> : null}
+                    {/* Checking → valid / expired changes in place, with the short word fade (none under reduced motion). */}
+                    {state ? (
+                        <WordCrossFade wordKey={checking ? 'checking' : expired ? 'expired' : 'settled'}>
+                            <Text
+                                variant="meta"
+                                style={expired && !checking ? styles.expired : styles.secondary}
+                                numberOfLines={1}
+                                accessibilityLiveRegion={checking ? 'polite' : undefined}
+                            >
+                                {state}
+                            </Text>
+                        </WordCrossFade>
+                    ) : null}
                     {host ? (
                         <Text variant="meta" style={styles.secondary} numberOfLines={1} ellipsizeMode="middle">
                             {t('homesJourneys.certificate.forAddress', { address: host })}
                         </Text>
                     ) : null}
+                    {display.managed ? (
+                        <Text variant="meta" style={styles.secondary} numberOfLines={1}>{t('homesJourneys.certificate.managed')}</Text>
+                    ) : null}
                 </View>
-                <ItemRowActions
-                    title={label}
-                    actions={actions}
-                    overflowOnly
-                    overflowTriggerTestID={`${props.testID}.options`}
-                    overflowTriggerAccessibilityLabel={t('homesJourneys.certificate.options')}
-                    overflowPhoneSheet={{ subtitle: about }}
-                />
+                {/* Nothing to change while the Home checks a replacement, or on a certificate the organization manages. */}
+                {checking || display.locked ? null : (
+                    <ItemRowActions
+                        title={label}
+                        actions={actions}
+                        overflowOnly
+                        overflowTriggerTestID={`${props.testID}.options`}
+                        overflowTriggerAccessibilityLabel={t('homesJourneys.certificate.options')}
+                        overflowPhoneSheet={{ subtitle: about }}
+                    />
+                )}
             </View>
         </SurfaceCard>
     );
@@ -193,6 +239,12 @@ const styles = StyleSheet.create((theme) => ({
     },
     secondary: {
         color: theme.colors.text.secondary,
+    },
+    expired: {
+        color: theme.colors.state.warning.textForeground,
+    },
+    stack: {
+        gap: theme.space.s12,
     },
     notice: {
         gap: theme.space.s4,

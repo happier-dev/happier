@@ -10589,6 +10589,12 @@ const ja: HomesJourneysTranslation = {
         untrustedTitle: 'この Home を確認できません',
         untrustedBody: 'このデバイスは Home 自身の証明書を信頼していません。管理している人に確認してください。',
         installBody: 'この Home 用に渡された証明書をこのデバイスにインストールしてから、もう一度お試しください。',
+        thisDevice: 'このデバイス',
+        checking: 'Home で確認しています…',
+        expiredOn: ({ date }) => `${date} に期限切れ`,
+        managed: '組織によって管理されています',
+        removeTitle: 'この証明書を削除しますか？',
+        removeBody: ({ host }) => `Happier は ${host} でこの証明書を使用しなくなります。再接続するには証明書を選択する必要があります。`,
     },
 };
 

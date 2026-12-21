@@ -189,6 +189,12 @@ export type HomesJourneysTranslation = Readonly<{
         untrustedTitle: string;
         untrustedBody: string;
         installBody: string;
+        thisDevice: string;
+        checking: string;
+        expiredOn: (params: Readonly<{ date: string }>) => string;
+        managed: string;
+        removeTitle: string;
+        removeBody: (params: Readonly<{ host: string }>) => string;
     }>;
 }>;
 
@@ -367,6 +373,12 @@ export const en: HomesJourneysTranslation = {
         untrustedTitle: 'This Home can’t be verified',
         untrustedBody: 'This device doesn’t trust the Home’s own certificate. Ask the person who runs it.',
         installBody: 'Install the certificate provided for this Home on this device, then try again.',
+        thisDevice: 'This device',
+        checking: 'Checking it with the Home…',
+        expiredOn: ({ date }) => `Expired ${date}`,
+        managed: 'Managed by your organization',
+        removeTitle: 'Remove this certificate?',
+        removeBody: ({ host }) => `Happier stops using it for ${host}. To connect again, you’ll need to choose a certificate.`,
     },
 };
 

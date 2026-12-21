@@ -10529,6 +10529,12 @@ const zhHans: HomesJourneysTranslation = {
         untrustedTitle: '无法验证此 Home',
         untrustedBody: '此设备不信任该 Home 自己的证书。请询问管理它的人。',
         installBody: '在此设备上安装为此 Home 提供的证书，然后重试。',
+        thisDevice: '此设备',
+        checking: '正在与 Home 核对…',
+        expiredOn: ({ date }) => `已于 ${date} 过期`,
+        managed: '由你的组织管理',
+        removeTitle: '移除此证书？',
+        removeBody: ({ host }) => `Happier 将不再为 ${host} 使用它。若要重新连接，你需要选择一个证书。`,
     },
 };
 

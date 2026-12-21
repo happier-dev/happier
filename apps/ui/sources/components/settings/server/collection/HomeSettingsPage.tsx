@@ -9,6 +9,7 @@ import { homeAdministrationOverviewPath, homeAdministrationRuntimePath } from '@
 import { resolveHomeDisplayAddress, resolveHomeDisplayName, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { useHomeSignIn } from '@/components/settings/server/navigation/useHomeSignIn';
 import { HomeDeviceApprovalSection } from '@/components/settings/server/sections/HomeDeviceApprovalSection';
+import { HomeDeviceCertificateSection } from '@/components/settings/server/sections/HomeDeviceCertificateSection';
 import { resolveCurrentHomeAttention, resolveHomeRowActions, type HomeRowMenuAction } from '@/components/settings/server/sections/homeRowActions';
 import { ServerRetentionSection } from '@/components/settings/server/sections/ServerRetentionSection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -43,7 +44,7 @@ const MENU_TITLES: Readonly<Record<HomeRowMenuAction, () => string>> = {
 /**
  * A Home's page in Settings → Homes: which Home it is (its mark, name, address and state), the one
  * action its state needs (use it here, sign in again, retry), its administration when this account may
- * administer it, the devices waiting to join it and its retention. Rarer operations sit in `⋯`.
+ * administer it, the certificate this device keeps for it, the devices waiting to join it and its retention. Rarer operations sit in `⋯`.
  */
 export const HomeSettingsPage = React.memo(function HomeSettingsPage(props: Readonly<{ homeId: string }>) {
     const { collection } = useHomesCollection();
@@ -189,6 +190,7 @@ const HomeSettingsPageContent = React.memo(function HomeSettingsPageContent(prop
                 </ItemGroup>
             ) : null}
 
+            <HomeDeviceCertificateSection home={profile} testID="settings.homes.home.certificate" />
             <HomeDeviceApprovalSection homes={homes} />
             <ServerRetentionSection serverId={row.id} />
         </ItemList>

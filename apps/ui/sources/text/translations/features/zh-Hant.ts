@@ -10549,6 +10549,12 @@ const zhHant: HomesJourneysTranslation = {
         untrustedTitle: '無法驗證此 Home',
         untrustedBody: '此裝置不信任該 Home 自己的憑證。請詢問管理它的人。',
         installBody: '在此裝置上安裝為此 Home 提供的憑證，然後再試一次。',
+        thisDevice: '此裝置',
+        checking: '正在與 Home 核對…',
+        expiredOn: ({ date }) => `已於 ${date} 過期`,
+        managed: '由你的組織管理',
+        removeTitle: '移除此憑證？',
+        removeBody: ({ host }) => `Happier 將不再為 ${host} 使用它。若要重新連線，你需要選擇一個憑證。`,
     },
 };
 

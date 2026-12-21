@@ -10530,6 +10530,12 @@ const es: HomesJourneysTranslation = {
         untrustedTitle: 'No se puede verificar este Home',
         untrustedBody: 'Este dispositivo no confía en el certificado propio del Home. Pregunta a quien lo administra.',
         installBody: 'Instala en este dispositivo el certificado proporcionado para este Home y vuelve a intentarlo.',
+        thisDevice: 'Este dispositivo',
+        checking: 'Comprobándolo con el Home…',
+        expiredOn: ({ date }) => `Caducó el ${date}`,
+        managed: 'Gestionado por tu organización',
+        removeTitle: '¿Quitar este certificado?',
+        removeBody: ({ host }) => `Happier dejará de usarlo para ${host}. Para volver a conectarte, tendrás que elegir un certificado.`,
     },
 };
 
