@@ -2,6 +2,7 @@ import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/
 import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
+import { isExternalActionRootHostChildOriginV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { MachineInstallationPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { readExternalActionInstalledMachine } from '@/api/externalActionExecutionAuthorization';
@@ -27,7 +28,10 @@ export function createHostApprovalOriginCurrentness(params: Readonly<{
     const authorization = origin.externalActionExecutionAuthorization;
     if (authorization && (request.v !== 2 || !origin.machineId || !origin.target || !origin.externalActionInputSignature
       || origin.actionId !== request.actionId
-      || (authorization.binding.actionId !== request.actionId && authorization.binding.actionId !== 'approval.request.create')
+      || (authorization.binding.actionId !== request.actionId && authorization.binding.actionId !== 'approval.request.create'
+        // The origin owner admits a host child step under its root; its own
+        // installation signature below binds the child Action and operands.
+        && !isExternalActionRootHostChildOriginV1(origin, authorization.binding))
       || (origin.caller.kind === 'session' ? request.createdBy.sessionId !== origin.caller.sessionId
         : origin.caller.kind !== 'host'))) return false;
     if (signal?.aborted) return false;

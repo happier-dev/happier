@@ -268,6 +268,23 @@ export const ApprovalExecutionOriginCallerV1Schema = lazyZodSchema(() => z.discr
 export type ApprovalExecutionOriginCallerV1 = z.infer<typeof ApprovalExecutionOriginCallerV1Schema>;
 
 /**
+ * A host child of the admitted root (Guard Undo's way back, a Second opinion
+ * step) opens its own Ask under its own derived ID. The installation signature
+ * over the child Action, operands and target binds it; it never carries the
+ * root envelope. Only a host-invoked Account root qualifies; PAT, Session and
+ * Workflow roots keep their own caller-bound identities.
+ */
+export function isExternalActionRootHostChildOriginV1(
+  origin: Readonly<{ caller: Readonly<{ kind: string }>; actionId: string; originalActionEnvelope?: unknown }>,
+  binding: z.infer<typeof ExternalActionExecutionAuthorizationV1Schema>['binding'],
+): boolean {
+  return origin.caller.kind === 'host' && 'authentication' in binding
+    && !binding.sessionActionOrigin && !binding.workflowActionOrigin
+    && binding.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1
+    && origin.actionId !== binding.actionId && origin.originalActionEnvelope === undefined;
+}
+
+/**
  * Immutable authority and routing facts captured when a durable approval is
  * admitted. External invocation authorization is Machine-bound authorization
  * material; it contains no PAT bearer and cannot authenticate without that
@@ -434,15 +451,7 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
     const retainedWorkflowRoot = value.caller.kind === 'workflowRun'
       && binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
       && sameStrictJsonValue(value.caller.authorization.externalActionExecutionAuthorization, authorization);
-    // A host child of the admitted root (Guard Undo's way back) opens its own
-    // Ask under its own derived ID. The installation signature over the child
-    // Action, operands and target binds it; it never carries the root envelope.
-    // Only a host-invoked Account root qualifies; PAT, Session and Workflow
-    // roots keep their own caller-bound identities.
-    const hostChildOfRoot = value.caller.kind === 'host' && 'authentication' in binding
-      && !binding.sessionActionOrigin && !binding.workflowActionOrigin
-      && binding.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1
-      && value.actionId !== binding.actionId && value.originalActionEnvelope === undefined;
+    const hostChildOfRoot = isExternalActionRootHostChildOriginV1(value, binding);
     const admittedTarget = value.target !== undefined
       && isExternalActionResolvedTargetAllowedV1({
         authorizedTarget: binding.target,
