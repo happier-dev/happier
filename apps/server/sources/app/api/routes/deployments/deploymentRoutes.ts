@@ -578,10 +578,12 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
         }));
         if (binding?.actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1 && stopAccepted && result.ok)
             reply.header(DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, '1');
-        const settled = result.ok && 'environmentRemoved' in result && result.environmentRemoved
-            && !(await finishHostedAnalyticsEnvironmentErasure(result.environmentId, process.env))
-            ? deploymentFailure('deployment_conflict') : result;
-        return reply.code(status(settled)).send(settled);
+        // The committed removal answers as committed; a pending Analytics erasure keeps its stored marker,
+        // which the retention sweep finishes, as for delete and empty-history teardown.
+        if (result.ok && 'environmentRemoved' in result && result.environmentRemoved) {
+            await finishHostedAnalyticsEnvironmentErasure(result.environmentId, process.env);
+        }
+        return reply.code(status(result)).send(result);
     });
     app.post(DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, {
         preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,

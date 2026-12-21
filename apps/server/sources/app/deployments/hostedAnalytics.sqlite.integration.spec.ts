@@ -18,6 +18,7 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { computeDeploymentTransitionRequestDigestV1, signMachineInstallationProof, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
 import { db } from '@/storage/db';
 import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/plugins-telemetry/analytics';
 import { inTx } from '@/storage/inTx';
@@ -35,6 +36,7 @@ import { startSocket } from '@/app/api/socket';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 
 import { createHostedAnalyticsService, finishPendingHostedAnalyticsEnvironmentErasures } from './hostedAnalyticsService';
+import { createDeploymentAcceptedExecution, deploymentAcceptedExecutionColumns } from './deploymentAcceptedExecution';
 import { deleteDeploymentEnvironmentInTx } from './deploymentDispositionService';
 import { createHostedDeploymentStoredContentInTx } from './deploymentStoredContent';
 
@@ -410,8 +412,9 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                         payload: { serverId, environmentId: environment.id, expectedRevision: environment.revision,
                             requestKey: randomUUID(), teardownDeploymentIds: [] },
                     });
-                    expect(removal.statusCode, removal.body).toBe(409);
-                    expect(removal.json()).toMatchObject({ ok: false, error: 'deployment_conflict' });
+                    // The committed deletion answers as committed; its partition clear waits for the admitted insert.
+                    expect(removal.statusCode, removal.body).toBe(200);
+                    expect(removal.json()).toMatchObject({ ok: true, environmentId: environment.id });
                     await expect(db.deploymentEnvironment.findUniqueOrThrow({ where: { id: environment.id } }))
                         .resolves.toMatchObject({ deletedAt: expect.any(Date) });
                 }
@@ -513,7 +516,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(rows.size).toBe(0);
     });
 
-    it('keeps Environment erasure pending when an aged admitted insert is still in transit', async () => {
+    it('keeps the committed Environment partition until an aged admitted insert in transit settles', async () => {
         await start();
         registerDeploymentRoutes(app);
         const f = await fixture(false);
@@ -538,14 +541,15 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 where: { key: { startsWith: `hosted-analytics.inflight.v1:source:${f.sourceId}:` } },
                 data: { createdAt: new Date(0) },
             });
-            expect((await remove()).statusCode).toBe(409);
+            expect((await remove()).statusCode).toBe(200);
             expect((await ingest(f)).statusCode).toBe(401);
+            expect(await db.simpleCache.count({ where: { key: { startsWith: 'hosted-analytics.environment-erasure' } } })).toBe(1);
         } finally {
             release();
             await inserting;
         }
         expect((await inserting).statusCode).toBe(200);
-        expect((await remove()).statusCode).toBe(200);
+        await finishPendingHostedAnalyticsEnvironmentErasures(process.env);
         expect(rows.size).toBe(0);
     });
 
@@ -567,7 +571,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect([...rows.values()].filter(row => row.partition === `hosted:source:${f.sourceId}:${f.environmentId}`)).toHaveLength(1);
     });
 
-    it('clears only a removed Environment partition before reporting deletion', async () => {
+    it('answers a committed Environment deletion while the retention sweep clears only its partition', async () => {
         await start();
         registerDeploymentRoutes(app);
         const removed = await fixture(false);
@@ -584,8 +588,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             headers: { authorization: `Bearer ${removed.token}` }, payload: body });
         failClear = true;
         const pending = await sendDelete();
-        expect(pending.statusCode, pending.body).toBe(409);
-        expect(pending.json()).toMatchObject({ ok: false, error: 'deployment_conflict' });
+        expect(pending.statusCode, pending.body).toBe(200);
+        expect(pending.json()).toMatchObject({ ok: true, environmentId: removed.environmentId });
         expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: removed.environmentId } })).deletedAt).not.toBeNull();
         expect([...rows.values()].filter(row => row.partition === `hosted:source:${removed.sourceId}:${removed.environmentId}`)).toHaveLength(1);
         failClear = false;
@@ -602,20 +606,19 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         }));
         try {
             const stalled = await sendDelete();
-            expect(stalled.statusCode, stalled.body).toBe(409);
+            expect(stalled.statusCode, stalled.body).toBe(200);
+            expect(stalled.json()).toMatchObject({ ok: true, environmentId: removed.environmentId });
             expect([...rows.values()].filter(row => row.partition === `hosted:source:${removed.sourceId}:${removed.environmentId}`)).toHaveLength(1);
         } finally {
             timeout.mockRestore();
             onClear = undefined;
         }
-        const deletion = await sendDelete();
-        expect(deletion.statusCode, deletion.body).toBe(200);
-        expect(deletion.json()).toMatchObject({ ok: true, environmentId: removed.environmentId });
+        await finishPendingHostedAnalyticsEnvironmentErasures(process.env);
         expect([...rows.values()].filter(row => row.partition === `hosted:source:${removed.sourceId}:${removed.environmentId}`)).toHaveLength(0);
         expect([...rows.values()].filter(row => row.partition === `hosted:source:${neighbor.sourceId}:${neighbor.environmentId}`)).toHaveLength(1);
     });
 
-    it('keeps empty-history teardown pending until its committed Environment partition is cleared', async () => {
+    it('answers a committed empty-history teardown while the retention sweep clears its partition', async () => {
         await start();
         registerDeploymentRoutes(app);
         const f = await fixture(false);
@@ -637,14 +640,58 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             headers: { authorization: `Bearer ${f.token}` }, payload: body });
         failClear = true;
         const pending = await send();
-        expect(pending.statusCode, pending.body).toBe(409);
-        expect(pending.json()).toMatchObject({ ok: false, error: 'deployment_conflict' });
+        expect(pending.statusCode, pending.body).toBe(200);
+        expect(pending.json()).toMatchObject({ ok: true, nothingDeployed: true, environmentRemoved: true });
         expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environmentId } })).deletedAt).not.toBeNull();
         expect([...rows.values()].filter(row => row.partition === `hosted:source:${f.sourceId}:${f.environmentId}`)).toHaveLength(1);
         failClear = false;
-        const settled = await send();
-        expect(settled.statusCode, settled.body).toBe(200);
-        expect(settled.json()).toMatchObject({ ok: true, nothingDeployed: true, environmentRemoved: true });
+        await finishPendingHostedAnalyticsEnvironmentErasures(process.env);
+        expect([...rows.values()].filter(row => row.partition === `hosted:source:${f.sourceId}:${f.environmentId}`)).toHaveLength(0);
+    });
+
+    it('answers a committed controller teardown receipt while the retention sweep clears its partition', async () => {
+        await start();
+        registerDeploymentRoutes(app);
+        const f = await fixture(false);
+        expect((await ingest(f)).statusCode).toBe(200);
+        const keys = tweetnacl.sign.keyPair();
+        const saved = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environmentId } });
+        const machine = await db.machine.update({ where: { id: saved.controllerMachineId! },
+            data: { installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey) } });
+        const reference = { contentArtifactId: saved.contentArtifactId, contentHeaderVersion: saved.contentHeaderVersion,
+            contentBodyVersion: saved.contentBodyVersion };
+        const link = await db.deploymentTargetLink.create({ data: { ...reference, environmentId: f.environmentId,
+            createdByAccountId: f.ownerId, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
+            targetKind: 'ownServer', state: 'configured',
+            machines: { create: [{ machineId: machine.id, installationId: machine.installationId!, position: 0, state: 'active' }] } } });
+        await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: { runtimeTargetLinkId: link.id } });
+        // The receipt row stands in for the admitted removal; the signed controller transition below is the real entry point.
+        const receipt = await db.deployment.create({ data: { ...reference, environmentId: f.environmentId, targetLinkId: link.id,
+            state: 'running', operation: 'teardown', requestKey: randomUUID(), actionOperationId: randomUUID(),
+            requestedByAccountId: f.ownerId, startedAt: new Date(), teardownProof: { removeEnvironment: true },
+            ...deploymentAcceptedExecutionColumns(createDeploymentAcceptedExecution({
+                controller: { machineId: machine.id, installationId: machine.installationId! } })) } });
+        const body: Omit<DeploymentTransitionInputV1, 'proof'> = { serverId, environmentId: f.environmentId,
+            deploymentId: receipt.id, expectedRevision: receipt.revision, actionOperationId: receipt.actionOperationId,
+            machineId: machine.id, installationId: machine.installationId!, kind: 'settle', state: 'succeeded',
+            teardownProof: { targetLinkRevision: link.revision, machines: [{ machineId: machine.id, installationId: machine.installationId! }],
+                workloadAbsent: true, retainedProviderResource: false, removeEnvironment: true,
+                steps: ['admit', 'settleDeploy', 'removeTarget', 'removeDomain', 'removeRelease', 'withdrawBindings', 'verify'] } };
+        const proof = signMachineInstallationProof({ payload: { version: 1, machineId: machine.id, installationId: machine.installationId!,
+            accountId: f.ownerId, deploymentTransition: { serverId, environmentId: f.environmentId, deploymentId: receipt.id,
+                actionOperationId: receipt.actionOperationId, expectedRevision: receipt.revision,
+                requestBodyDigest: computeDeploymentTransitionRequestDigestV1(body) } }, privateKey: keys.secretKey });
+        const send = () => app.inject({ method: 'POST',
+            url: `/v1/deployments/environments/${f.environmentId}/deployments/${receipt.id}/transitions`,
+            headers: { authorization: `Bearer ${f.token}` }, payload: { ...body, proof } });
+        failClear = true;
+        const committed = await send();
+        expect(committed.statusCode, committed.body).toBe(200);
+        expect(committed.json()).toMatchObject({ ok: true, state: 'succeeded', environmentRemoved: true });
+        expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environmentId } })).deletedAt).not.toBeNull();
+        expect([...rows.values()].filter(row => row.partition === `hosted:source:${f.sourceId}:${f.environmentId}`)).toHaveLength(1);
+        failClear = false;
+        await finishPendingHostedAnalyticsEnvironmentErasures(process.env);
         expect([...rows.values()].filter(row => row.partition === `hosted:source:${f.sourceId}:${f.environmentId}`)).toHaveLength(0);
     });
 
