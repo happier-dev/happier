@@ -1309,6 +1309,7 @@ export async function probeServerFeaturesAtUrl(
             canonicalEntry?.kind === 'success'
             && canonicalEntry.value.status === 'ready'
             && cache.isFresh(canonicalEntry)
+            && !transientRetryAtByHome.has(canonicalKey)
             && normalizeExplicitEndpointUrl(publicSnapshotServerUrl(canonicalKey) ?? '') === endpointUrl
         ) {
             return canonicalEntry.value;

@@ -62,4 +62,42 @@ describe('serverFeaturesClient probeServerFeaturesAtUrl canonical cache reuse (B
         expect(other.status).toBe('ready');
         expect(otherReads).toBe(1);
     });
+
+    it('does not reuse a canonical snapshot retained over a transient failure', async () => {
+        const homeUrl = 'https://b3-transient.example.test';
+        const { id: serverId } = await upsertAndActivateServer({ serverUrl: homeUrl });
+
+        let publicReads = 0;
+        let failNext = false;
+        setRuntimeFetch(async (input) => {
+            const url = new URL(String(input));
+            if (url.origin === homeUrl && url.pathname === '/v1/features') {
+                publicReads += 1;
+                if (failNext) {
+                    failNext = false;
+                    return new Response(null, { status: 503 });
+                }
+                return Response.json(createRootLayoutFeaturesResponse());
+            }
+            return new Response(null, { status: 404 });
+        });
+
+        // 1. Initial ready snapshot populates canonical cache.
+        const first = await getServerFeaturesSnapshot({ serverId });
+        expect(first.status).toBe('ready');
+        expect(publicReads).toBe(1);
+
+        // 2. Forced refresh fails with transient 503 -> canonical cache retains previous ready value
+        //    with transientRetryAtByHome set.
+        failNext = true;
+        const retained = await getServerFeaturesSnapshot({ serverId, force: true });
+        expect(retained.status).toBe('ready');
+        expect(publicReads).toBe(2);
+
+        // 3. Non-forced probeServerFeaturesAtUrl must NOT reuse the transient-retained entry;
+        //    it must probe live to observe the endpoint.
+        const probed = await probeServerFeaturesAtUrl({ endpointUrl: homeUrl, serverId });
+        expect(probed.status).toBe('ready');
+        expect(publicReads, 'probeServerFeaturesAtUrl must not reuse a transient-retained canonical snapshot').toBe(3);
+    });
 });
