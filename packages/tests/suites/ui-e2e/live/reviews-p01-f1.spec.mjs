@@ -63,18 +63,29 @@ await replayReviewJourney('P01-F1', async fixture => {
 
   await appendFile(codePath, 'second round marker\n');
   const path = `/artifacts/${reviewId}?reviewServerId=${encodeURIComponent(homeId)}`;
-  await browser('start the next attached round in the mounted Review', async page => {
+  const second = await browser('start the next attached round and follow its Workflow', async page => {
     await open(page, path);
     await openNewRound(page);
     await visible(page, 'review-new-round:start').click();
     await expect(visible(page, 'review-detail:round:2')).toBeVisible();
+    await visible(page, 'review-detail:tab:runs').click();
+    await visible(page, 'review-detail:runs:workflow').click();
+    await page.waitForURL(url => /^\/workflows\/runs\/[^/]+$/.test(url.pathname));
+    await expect(visible(page, 'workflow-run-screen')).toBeVisible();
+    const runId = new URL(page.url()).pathname.split('/').at(-1);
+    await page.goBack({ waitUntil: 'domcontentloaded' });
+    await page.waitForURL(url => url.pathname === `/artifacts/${reviewId}`);
+    await expect(visible(page, 'review-detail:round:2')).toBeVisible();
+    return runId;
   });
   const during = (await action('review.get', { reviewId })).review;
   assert.equal(during.currentRoundOrdinal, 2);
-  assert.notEqual(during.workflowRunId, first);
-  await workflowTerminal(action, during.workflowRunId, 'succeeded');
+  assert.notEqual(second, first);
+  await workflowTerminal(action, second, 'succeeded');
   const artifact = await readReviewArtifact(action, reviewId);
   assert.deepEqual(artifact.rounds.map(round => round.state), ['completed', 'completed']);
+  assert.ok(artifact.rounds.find(round => round.ordinal === 1)?.runs.some(run => run.runId === first));
+  assert.ok(artifact.rounds.find(round => round.ordinal === 2)?.runs.some(run => run.runId === second));
   assert.ok(artifact.rounds.every(round => Object.values(round.reviewerEngineIds ?? {}).includes('opencode')
     && Object.values(round.reviewerEngineIds ?? {}).includes('codex')));
   assert.equal(turns.opencode.length, 2);
