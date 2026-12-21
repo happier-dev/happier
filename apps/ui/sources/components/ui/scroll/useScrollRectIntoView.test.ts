@@ -171,6 +171,35 @@ it('follows a once-revealed row whose content grows before the scroll arrives, t
     await hook.unmount();
 });
 
+it('follows a once-revealed row when a scroll event reports the grown content first', async () => {
+    const hook = await renderHook(() => useScrollRectIntoViewRegistry({ activeKey: 'last', once: true, padding: 0 }));
+    const offsets: number[] = [];
+    let rowTop = 700;
+    const box = (top: () => number, height: number) => ({ getBoundingClientRect: () => ({ left: 0, top: top(), width: 120, height }) });
+    const scroll = hook.getCurrent();
+    // Physical scrolling and measured geometry are the ScrollView boundary.
+    scroll.scrollRef.current = {
+        getInnerViewNode: () => box(() => 0, rowTop + 40),
+        scrollTo: ({ y }: { y: number }) => offsets.push(y),
+    } as unknown as import('react-native').ScrollView;
+
+    await act(async () => {
+        scroll.onViewportLayout({ nativeEvent: { layout: { height: 100 } } });
+        scroll.onContentSizeChange(120, 740);
+        scroll.registerItemLayout('last', { current: box(() => rowTop, 40) })({ nativeEvent: { layout: { y: 0, height: 40 } } });
+    });
+    expect(offsets).toEqual([640]);
+
+    // On web the animated scroll's next event already carries the taller content.
+    await act(async () => {
+        rowTop = 804;
+        scroll.onScroll({ nativeEvent: { contentOffset: { y: 300 }, layoutMeasurement: { height: 100 }, contentSize: { height: 844 } } });
+        scroll.onContentSizeChange(120, 844);
+    });
+    expect(offsets).toEqual([640, 744]);
+    await hook.unmount();
+});
+
 it('waits for native row geometry in scroll-content coordinates before revealing it', async () => {
     const hook = await renderHook(() => useScrollRectIntoViewRegistry({ activeKey: 'worktree', once: true, animated: false }));
     const content = {};

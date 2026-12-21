@@ -257,6 +257,7 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
         const offsetY = event.nativeEvent?.contentOffset?.y;
         const viewportHeight = event.nativeEvent?.layoutMeasurement?.height;
         const contentHeight = event.nativeEvent?.contentSize?.height;
+        const previousContentHeight = metricsRef.current.contentHeight;
         metricsRef.current = {
             offsetY: typeof offsetY === 'number' ? offsetY : metricsRef.current.offsetY,
             viewportHeight: typeof viewportHeight === 'number' ? viewportHeight : metricsRef.current.viewportHeight,
@@ -274,10 +275,14 @@ export function useScrollRectIntoViewRegistry(params: Readonly<{
             if (arrived || reversed) {
                 settledActiveKeyRef.current = reveal.key;
                 revealInFlightRef.current = null;
+            } else if (extent !== previousContentHeight) {
+                // A scroll event can carry the grown content before onContentSizeChange reports it, which then
+                // sees no change: follow the row from here.
+                ensureActiveItemVisible();
             }
         }
         notifyViewport();
-    }, [notifyViewport]);
+    }, [ensureActiveItemVisible, notifyViewport]);
 
     React.useEffect(() => {
         activeKeyRef.current = params.activeKey;
