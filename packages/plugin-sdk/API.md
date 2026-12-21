@@ -657,6 +657,8 @@
 | `./actions` | `InventoryActionResultById` | type | any |
 | `./actions` | `JSONType` | type | any |
 | `./actions` | `LanguageIntelligenceDocumentSymbol` | type | any |
+| `./actions` | `LaunchProfilesActionInputById` | type | any |
+| `./actions` | `LaunchProfilesActionResultById` | type | any |
 | `./actions` | `ListReorderActionInputById` | type | any |
 | `./actions` | `ListReorderActionResultById` | type | any |
 | `./actions` | `LocalDaemonServicesActionInputById` | type | any |
@@ -900,8 +902,6 @@
 | `./actions` | `SessionOrganizationResourcesActionResultById` | type | any |
 | `./actions` | `SessionPermissionsActionInputById` | type | any |
 | `./actions` | `SessionPermissionsActionResultById` | type | any |
-| `./actions` | `SessionPresetsActionInputById` | type | any |
-| `./actions` | `SessionPresetsActionResultById` | type | any |
 | `./actions` | `SessionReadStateActionInputById` | type | any |
 | `./actions` | `SessionReadStateActionResultById` | type | any |
 | `./actions` | `SessionTargetingActionInputById` | type | any |

@@ -1783,6 +1783,7 @@ export type WorkflowsActionResultById = {
                 ownerAccountId: string;
                 access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
             };
+            environmentScheduleAttachment?: true | undefined;
             sourceStatus?: null | undefined | ActionDtoShape_b739ae955769b80b;
             sourceCatalogStatus?: null | undefined | ActionDtoShape_f046ca667316aa41;
             lastRun?: null | undefined | ActionDtoShape_26bc45b9885c42c9;
