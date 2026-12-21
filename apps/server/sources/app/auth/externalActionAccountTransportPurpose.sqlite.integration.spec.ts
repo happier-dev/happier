@@ -1622,7 +1622,7 @@ describe('signed Account Action transport purpose', () => {
       enableAuthentication(app);
       artifactsRoutes(app);
       const send = (machine: typeof requester, root: Awaited<ReturnType<typeof requester.mint>>, method: 'GET' | 'POST',
-        url: string, effectActionId: string, payload?: unknown, reviewedChild?: ReviewedActionChildHttpProofV1) => app.inject({
+        url: string, effectActionId: string, payload?: object, reviewedChild?: ReviewedActionChildHttpProofV1) => app.inject({
         method, url, ...(payload === undefined ? {} : { payload }), headers: {
           ...currentAccountStoredContentCompatibilityHeaders,
           ...machine.signedHeaders(root, method, url, payload, effectActionId, reviewedChild),
