@@ -89,6 +89,17 @@ describe('Review roster Agent admission', () => {
     } });
   });
 
+  it('uses the exact retained model when a Workflow reviewer has a legacy backend key', () => {
+    const model = { agentTargetKey: engineId, providerConnectionId: null, modelId: 'retained-model' };
+    const resolved = resolveActionAgentStartRequestsV1({
+      actionId: 'review.start', input: { reviewers: [{ kind: 'engine', engineId }], instructions: 'Review' },
+      context: {}, baseline, effectiveSelection: { selection: { agentTarget,
+        modelSelection: { v: 1, updatedAt: 0, ref: { ...model, agentTargetKey: 'backend:native.agent/agent' } },
+      } },
+    });
+    expect(resolved).toMatchObject({ ok: true, requests: [{ facts: { agentTarget, modelSelection: model } }] });
+  });
+
   it.each([false, true])('inherits Workflow configuration while preserving an explicit reviewer model: override=%s', overrideEngine => {
     const resolved = resolveActionAgentStartRequestsV1({ actionId: 'review.start', input: {
       reviewers: [{ kind: 'engine', engineId, modelId: 'reviewer-model' }],

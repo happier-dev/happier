@@ -8,7 +8,7 @@ export { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './act
 export type { ActionStartDiagnosticV1, ActionStartPhaseV1 } from './actionStartDiagnostics.js';
 import { admitAgentStartV1, readAgentMachineReachRefusalV1, AgentStartSessionCallerV1Schema, type AgentStartFactsV1, type AgentStartContextV1, type AgentStartRequestV1, type Unresolved } from '../../account/settings/admitAgentStartV1.js';
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
-import { BackendTargetKeyV2InputSchema, PersistedBackendTargetRefV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { BackendTargetKeyV2InputSchema, PersistedBackendTargetRefV2Schema, buildBackendTargetKeyV2, normalizeBackendTargetKeyV2Input, parseBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortSelection } from '../../providers/catalog/reasoningEffort.js';
 import { AgentStartBaselineSelectionErrorV1, resolveAgentStartBaselineSelectionV1 } from './agentStartBaselineSelectionV1.js';
@@ -255,6 +255,14 @@ export function readActionWorkflowTargetInputFieldV1(actionId: string): 'agentTa
 function projectStartConnectedServicesV1<Connected>(value: Connected, kind: 'spawn_new' | 'execution_run') {
     return kind === 'spawn_new' && value === null ? { v: 2 as const, bindingsByServiceId: {} } : value;
 }
+/** Retained Workflow selections can bind a model with a legacy spelling of its Agent target. */
+function normalizeWorkflowStartModelSelectionV1<T extends SessionModelSelection | null | undefined>(model: T): T {
+    if (!model) return model;
+    const agentTargetKey = normalizeBackendTargetKeyV2Input(model.ref.agentTargetKey);
+    return typeof agentTargetKey === 'string' && agentTargetKey !== model.ref.agentTargetKey
+        ? { ...model, ref: { ...model.ref, agentTargetKey } }
+        : model;
+}
 /** Workflow selection fields shared by static validation and native admission. */
 export function projectActionWorkflowSelectionInputV1(
     actionId: string,
@@ -283,7 +291,7 @@ export function projectActionWorkflowSelectionInputV1(
         projected.agentModeId = selected.acpSessionModeId;
     // Review inherits model references per reviewer; a native reset applies to every target.
     if (projected.modelSelection === undefined && projected.modelId === undefined && projected.teamCredentialModel === undefined) {
-        const model = readAuthoredSessionModelSelection(selected);
+        const model = normalizeWorkflowStartModelSelectionV1(readAuthoredSessionModelSelection(selected));
         if (actionId === 'session.spawn_new') {
             const binding = selected.modelSelection?.v !== 2 && model?.v === 2
                 ? findAssignedProviderModelCredentialBinding(selected.teamCredentialBindings) : null;
@@ -373,10 +381,11 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
         }] };
     }
     const selected = params.effectiveSelection?.selection;
+    const workflowModel = selected && normalizeWorkflowStartModelSelectionV1(readAuthoredSessionModelSelection(selected));
     const overrideEngine = params.effectiveSelection?.overrideEngine === true;
     let inheritWorkflowModel = true;
     const selectedModelForTarget = (target: AgentStartFactsV1['agentTarget']) => {
-        const model = selected && readAuthoredSessionModelSelection(selected);
+        const model = workflowModel;
         if (model === undefined || model === null)
             return model;
         if (!target || target.kind === 'unresolved')
@@ -425,7 +434,7 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
         const projected = projectAgentStartSelectionV1(input, { engine: { agentTargetKey: buildBackendTargetKeyV2(selected.agentTarget),
                 ...(selected.modelSelection ? { modelId: selected.modelSelection.ref.modelId } : {}), ...(effort !== undefined ? { effort } : {}) },
             ...(kind === 'spawn_new' && selected.profileId ? { profileId: selected.profileId } : {}),
-        }, kind, baseline, selected.modelSelection);
+        }, kind, baseline, normalizeWorkflowStartModelSelectionV1(selected.modelSelection));
         // A native Execution Action profile is plugin-owned execution policy, not
         // the portable Launch Profile used to materialize Workflow Agent settings.
         return kind === 'spawn_new' ? projected : { ...projected,
