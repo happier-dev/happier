@@ -2585,9 +2585,11 @@ admission checks the worker filesystem independently.
 For a native Windows CLI source check, configure a `platform: windows` dev
 target with an SSH alias, an `sshConfigFile`, and a writable absolute `repoDir`
 for temporary checkouts. Point `HAPPIER_EXEC_CONFIG_PATH` at that execution
-configuration. The Windows host needs Git for Windows and Node on PATH. The
-runner prepares the tree’s locked dependencies on that host and runs the
-command from `apps/cli` with a fresh Happier home.
+configuration. The Windows host needs Git for Windows, Node, Go and rustup on
+PATH. The runner prepares the tree’s locked dependencies and that Machine's CLI
+native custody (the process-custody helper and the Session holder, through the
+same preparation Linux workers run) on that host, then runs the command from
+`apps/cli` with a fresh Happier home.
 
 ```bash
 node scripts/testing/runExactTree.mjs --foreground --base "$revision" \

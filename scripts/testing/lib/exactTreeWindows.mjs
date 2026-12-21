@@ -21,6 +21,14 @@ const checkoutTree = [
   "unlinkSync('source.pack')",
   "console.log(JSON.stringify({ platform: process.platform, arch: process.arch, node: process.version }))",
 ].join('; ');
+// Linux workers prepare this through remote_validation_workspace; a CLI source run needs this
+// Machine's process-custody helper and Session holder (placed-Session targets stay Linux-only).
+const prepareHostNativeCustody = [
+  "const { pathToFileURL } = await import('node:url')",
+  "const { resolve } = await import('node:path')",
+  "const { prepareCliSourceNativeCustody } = await import(pathToFileURL(resolve('apps/stack/scripts/utils/dev_targets/native_custody_preparation.mjs')).href)",
+  "await prepareCliSourceNativeCustody(process.cwd(), process.env, { sessionTargets: false })",
+].join('; ');
 
 export async function runExactWindowsTree({ repo, green: tree, command, windowsTarget }, { signal, env = process.env } = {}) {
   const base = { target: windowsTarget, tree };
@@ -94,6 +102,8 @@ export async function runExactWindowsTree({ repo, green: tree, command, windowsT
       '--execution-placement=remote', '--validation-kind=source-test', '--component-relative-dir=apps/cli']);
     if (result.code !== 0) return { ...base, phase, ...result };
     result = await step('feature-policies', checkout, ['node', './packages/protocol/scripts/generate-embedded-feature-policies.mjs']);
+    if (result.code !== 0) return { ...base, phase, ...result };
+    result = await step('native-custody', checkout, ['node', '--input-type=module', '-e', prepareHostNativeCustody]);
     if (result.code !== 0) return { ...base, phase, ...result };
     result = await step('payload', checkout, command, { cwd: 'apps/cli' });
     return { ...base, phase, ...result };
