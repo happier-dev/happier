@@ -211,11 +211,11 @@ export type DeploymentsActionInputById = {
             directory: ActionDtoShape_57f4261280d9de66;
             agentTarget: ActionDtoShape_b219889d3bedadb8;
             executionTarget: ActionDtoShape_453f80457e2b9e28;
+            identity?: ActionDtoShape_74faeb0eb8dcfca5;
             profileId?: string | undefined;
             title?: string | undefined;
             terminal?: ActionDtoShape_f5d883072f32068b;
             primaryTeamId?: null | string | undefined;
-            identity?: ActionDtoShape_74faeb0eb8dcfca5;
             memoryEnabled?: boolean | undefined;
             approvalProfileId?: null | string | undefined;
             permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;

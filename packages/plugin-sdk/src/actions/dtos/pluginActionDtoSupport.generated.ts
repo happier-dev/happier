@@ -115,12 +115,12 @@ export type SessionSpawnNewInputV2 = {
     unlistedTools?: 'ask' | 'deny' | undefined;
 };
 export type SessionServerStartSpawnDraftV1 = {
+    identity?: ActionDtoShape_74faeb0eb8dcfca5;
     profileId?: string | undefined;
     title?: string | undefined;
     terminal?: ActionDtoShape_f5d883072f32068b;
     directory: ActionDtoShape_57f4261280d9de66;
     primaryTeamId?: null | string | undefined;
-    identity?: ActionDtoShape_74faeb0eb8dcfca5;
     memoryEnabled?: boolean | undefined;
     approvalProfileId?: null | string | undefined;
     permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
