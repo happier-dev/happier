@@ -673,6 +673,8 @@ function generatorReadsPath(generator, path) {
   return generator.includes(JSON.stringify(path)) || generator.includes("'" + path + "'");
 }
 
+const workspacePackageArtifactBuilder = 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
+
 async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths, bundled, mixedPacket, observe,
   readView = createRevisionViewReader(repo, { trackedOnly: true, observe }) }) {
   const result = new Set();
@@ -701,13 +703,13 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
     }
     if (!runtimePaths.length) continue;
     if (rootsDependingOnSources({ roots: generatorRoots, changed: runtimePaths, view, runtimeOnly: true,
-      follow: (path, importer, callback) => {
-        // The source writer never requests --package-artifacts.
-        if (importer === 'apps/cli/scripts/build-owned/bundledPlugins/runtimeWorkspaces.mjs'
-          && path === 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs') return false;
-        return !path.startsWith('packages/plugins/') && !isPluginProductOutput(path)
-          && followBundledCommandImport(path, importer, callback);
-      },
+      // The source writer never requests --package-artifacts. An eager
+      // import, even from this same module, remains a writer input.
+      ignoreEdge: (path, importer, callback) => path === workspacePackageArtifactBuilder
+        && importer === 'apps/cli/scripts/build-owned/bundledPlugins/runtimeWorkspaces.mjs'
+        && callback === 'prepareCanonicalRuntimeWorkspacePackages',
+      follow: (path, importer, callback) => !path.startsWith('packages/plugins/') && !isPluginProductOutput(path)
+        && followBundledCommandImport(path, importer, callback),
     }).length) return new Set(bundled.keys());
 
     // Fixture directories and *.testSupport files also host SDK testkits.
@@ -1625,9 +1627,15 @@ function completedBundledWalk(observe) {
 
 // A retry may have captured entire apps just to resolve imports. Compare the
 // actual merged trees so imports added by the packet participate in replay.
-async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
+async function planBundledReplay({ repo, git, base, tree, paths, previous, toolingReloaded }) {
   if (!previous?.sourceTree || previous.sourcePaths.symmetricDifference(new Set(paths)).size) return;
   const changes = commitChangedPaths({ repo, base: previous.sourceTree, tree });
+  // A reloaded planner cannot inherit observations produced by changed
+  // planning code. An edit to the artifact builder is still checked against
+  // the source writer's reachable imports below.
+  if (toolingReloaded && changes.some(({ path, status }) => path.startsWith('scripts/workspaces/')
+    && path !== 'scripts/workspaces/commitGate.mjs' && !TEST_OR_DOC.test(path)
+    && !(status === 'M' && path === workspacePackageArtifactBuilder))) return;
   // An empty selection has no outputs to replay. It stays empty only while
   // the complete reverse walk still describes the same import graph.
   if (previous.selected?.size === 0) {
@@ -1693,9 +1701,10 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous }) {
   return { plan, reuse: !affected.size, walk: completedBundledWalk(observe) };
 }
 
-export async function renderBundledProductOutputs({ repo, base, tree, paths, env, scopedOnly, previous, recordRefusedInputs }) {
+export async function renderBundledProductOutputs({ repo, base, tree, paths, env, scopedOnly, previous,
+  toolingReloaded, recordRefusedInputs }) {
   const git = gitAt(repo);
-  const replay = await planBundledReplay({ repo, git, base, tree, paths, previous });
+  const replay = await planBundledReplay({ repo, git, base, tree, paths, previous, toolingReloaded });
   if (replay?.reuse) return replay.walk ? { ...previous, sourceTree: tree, walk: replay.walk } : previous;
   const has = path => git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
   if (!has(BUNDLED_MANIFEST_GRAPH.entry)) return;

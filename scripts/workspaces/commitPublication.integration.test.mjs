@@ -1072,6 +1072,8 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
   'unrelated CLI source', 'unrelated Stack source', 'reload unrelated Stack source', 'reload imported CLI source',
   'reload publication gate source',
   'unrelated fixture source', 'read fixture source', 'reload workspace planner', 'packaging-only source', 'also imported tooling source',
+  'reload packaging only', 'reload packaging with eager import', 'reload packaging with lockfile',
+  'reload packaging with manifest', 'reload packaging with plugin input',
   'unrelated plugin source', 'packet-imported plugin source', 'unselected reader of CLI source',
   'unrelated SDK declaration source', 'packet-imported SDK declaration source',
   'unrelated database source', 'packet-imported database source',
@@ -1089,8 +1091,11 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
     const sdkReplay = scenario.endsWith(' SDK declaration source');
     const databaseReplay = scenario.endsWith(' database source');
     const packetImportsSource = scenario.startsWith('packet-imported ');
-    const alsoImported = scenario === 'also imported tooling source';
-    const packaging = scenario === 'packaging-only source' || alsoImported;
+    const packagingReload = scenario.startsWith('reload packaging ');
+    const eagerPackagingImport = scenario === 'reload packaging with eager import';
+    const committedReload = packagingReload || scenario === 'reload workspace planner';
+    const alsoImported = scenario === 'also imported tooling source' || eagerPackagingImport;
+    const packaging = scenario === 'packaging-only source' || alsoImported || packagingReload;
     const eagerCommand = scenario === 'eager and lazy CLI source';
     const lazyCommand = scenario.endsWith('lazy CLI source');
     const fixtureReplay = scenario.endsWith(' fixture source');
@@ -1117,6 +1122,7 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
     const unrelatedStack = 'apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs';
     const fixturePath = 'packages/tests/src/testkit/liveQa/fixtures/example/plugin-package.json';
     const compiler = 'scripts/workspaces/commitPackageTypecheck.mjs';
+    const workspaceBuilder = 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
     const importedCli = 'apps/cli/src/unrelated/generatorInput.mjs';
     const packetInput = sdkReplay ? 'packages/plugin-sdk/src/actions/dtos/example.generated.ts'
       : databaseReplay ? 'packages/databases/src/connection/postgresql.mjs'
@@ -1127,7 +1133,7 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
     const [, , , schemaOutputs] = standaloneProductFixtures.find(([family]) => family === 'server schema');
     const [, viewerWriter, , viewerOutputs] = standaloneProductFixtures.find(([family]) => family === 'artifact viewers');
     const entrySource = title => 'export const bundledTitle = ' + JSON.stringify(title) + ';';
-    const { repo, git, base, commit } = fixture(t, {
+    const files = {
       [input]: source('before'),
       ...(newImporter && {
         'packages/protocol/src/unused.ts': 'export {};',
@@ -1160,16 +1166,19 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
         'apps/cli/src/cli/handler.mjs': 'export { suffix } from "../unrelated/generatorInput.mjs"; export function run() {}',
       }),
       [unrelatedStack]: 'export const unrelated = 0;',
-      ...(scenario === 'reload workspace planner' && { [compiler]: 'export const previous = true;' }),
       ...(scenario === 'reload publication gate source' && {
         'scripts/workspaces/commitGate.mjs': 'export const previous = true;',
         'scripts/workspaces/commitPublication.integration.test.mjs': 'export const original = true;',
       }),
       ...(packaging && {
         [compiler]: 'export const suffix = "";',
-        'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs': 'export { suffix } from "./commitPackageTypecheck.mjs";',
-        'apps/cli/scripts/build-owned/bundledPlugins/runtimeWorkspaces.mjs':
-          'export const prepare = () => import("../../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs");',
+        [workspaceBuilder]: 'export { suffix } from "./commitPackageTypecheck.mjs";',
+        'apps/cli/scripts/build-owned/bundledPlugins/runtimeWorkspaces.mjs': `
+          export async function prepareCanonicalRuntimeWorkspacePackages() {
+            return await import("../../../../../${workspaceBuilder}");
+          }
+          ${eagerPackagingImport ? 'export { suffix } from "../../../../../' + workspaceBuilder + '";' : ''}
+        `,
       }),
       [importedCli]: 'export const suffix = "";',
       ...(sdkReplay && { 'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
@@ -1208,6 +1217,7 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
       ...(fixtureReplay && { 'packages/tests/package.json': '{"name":"@fixture/tests"}', [fixturePath]: '""' }),
       'apps/ui/package.json': '{"name":"@fixture/ui"}',
       'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
+      ...(scenario === 'reload packaging with lockfile' && { 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n" }),
       'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
       'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
       'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
@@ -1215,9 +1225,10 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
       'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
         import { appendFileSync, writeFileSync } from 'node:fs';
         import { pathToFileURL } from 'node:url';
-        ${packaging ? 'import "./bundledPlugins/runtimeWorkspaces.mjs";' : ''}
+        ${packaging && !eagerPackagingImport ? 'import "./bundledPlugins/runtimeWorkspaces.mjs";' : ''}
         ${readFixture ? `import { readFileSync } from 'node:fs'; const suffix = JSON.parse(readFileSync(${JSON.stringify(fixturePath)}, 'utf8'));` : ''}
-        import { suffix as ${readFixture ? 'unusedSuffix' : 'suffix'} } from '${alsoImported ? '../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs'
+        import { suffix as ${readFixture ? 'unusedSuffix' : 'suffix'} } from '${eagerPackagingImport ? './bundledPlugins/runtimeWorkspaces.mjs'
+          : alsoImported ? '../../../../' + workspaceBuilder
           : lazyCommand ? '../../src/cli/commandDescriptors.ts' : '../../src/unrelated/generatorInput.mjs'}';
         const { renderIndexedBundledDeclaration } = await import(pathToFileURL(${JSON.stringify(codec)}).href);
         if (${scenario === 'membership changed'} && !process.argv.includes('--workspace')) {
@@ -1240,7 +1251,10 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
         }));
         writeFileSync(${JSON.stringify(entry)}, 'export const bundledTitle = ' + JSON.stringify((label === 'initial' ? sourceTitle : sourceTitle + label) + suffix + packetSuffix) + ';');
       `,
-    });
+    };
+    const { repo, git, base, commit } = committedReload
+      ? committedToolingFixture(t, { ...files, [viewerWriter]: null }) : fixture(t, files);
+    if (committedReload) symlinkSync(new URL('../../node_modules', import.meta.url), join(repo, 'node_modules'), 'junction');
     const ref = 'refs/heads/v0.3';
     git('update-ref', ref, base);
     if (shared) {
@@ -1278,8 +1292,25 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
       } else if (scenario === 'reload publication gate source') {
         commit('scripts/workspaces/commitPublication.integration.test.mjs', 'export const original = false;');
         parent = commit('scripts/workspaces/commitGate.mjs', 'export const previous = false;');
-      } else if (scenario === 'reload workspace planner') {
-        parent = commit(compiler, 'export const previous = false;');
+      } else if (committedReload) {
+        const planner = 'scripts/workspaces/commitTreeEntryLoads.mjs';
+        const diskPolicy = 'apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs';
+        if (packagingReload) {
+          const builderChange = commit(workspaceBuilder, 'export const suffix = " latest";');
+          parent = commit(diskPolicy, readFileSync(join(repo, diskPolicy), 'utf8') + '\n// changed disk policy\n', builderChange);
+          if (scenario === 'reload packaging with lockfile') {
+            parent = commit('pnpm-lock.yaml', "lockfileVersion: '9.0'\nsettings:\n  autoInstallPeers: false\n", parent);
+          }
+          if (scenario === 'reload packaging with manifest') {
+            parent = commit('packages/plugins/design/package.json',
+              '{"name":"@happier-dev/plugins-design","version":"1.0.1"}', parent);
+          }
+          if (scenario === 'reload packaging with plugin input') {
+            parent = commit(pluginMetadata, 'export const label = " latest";', parent);
+          }
+        } else {
+          parent = commit(planner, readFileSync(join(repo, planner), 'utf8') + '\n// changed workspace planner\n');
+        }
       } else if (fixtureReplay) {
         commit(fixturePath + '.txt', 'new source fixture');
         parent = commit(fixturePath, '" latest"');
@@ -1311,7 +1342,8 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
     const publication = {};
     t.after(() => publication.releasePreparation?.());
     let waitingRender;
-    const publish = verifyTooling => finalizeFrozenCommit({ repo, candidate, ref, publication, verifyTooling }, undefined, async (options, run) => {
+    const publish = (finalize, verifyTooling, attemptPublication = publication) => finalize({ repo, candidate, ref,
+      publication: attemptPublication, verifyTooling }, undefined, async (options, run) => {
       releases.splice(0).forEach(release => release());
       if (turns++ === 0 && parent && !conflictingManifest) git('update-ref', ref, parent, base);
       else if (turns === 2 && anotherParent) git('update-ref', ref, anotherParent, parent);
@@ -1325,11 +1357,21 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
       }
       return withCommitLock(options, run);
     });
-    if (reload) {
-      const first = await publish(head => head === base);
-      assert.equal(first.gate?.reason?.code, 'stale_publication_tooling');
+    let result;
+    if (committedReload) {
+      let attempts = 0;
+      result = await withCommittedCommitGate({ repo, toolingRepo: repo, ref }, (tooling, verifyTooling, attemptPublication) => {
+        attempts++;
+        return publish(tooling.finalizeFrozenCommit, verifyTooling, attemptPublication);
+      });
+      assert.equal(attempts, 2, JSON.stringify(result));
+    } else {
+      if (reload) {
+        const first = await publish(finalizeFrozenCommit, head => head === base);
+        assert.equal(first.gate?.reason?.code, 'stale_publication_tooling');
+      }
+      result = await publish(finalizeFrozenCommit, reload ? head => head === parent : undefined);
     }
-    const result = await publish(reload ? head => head === parent : undefined);
     if (waitingRender) {
       publication.releasePreparation?.();
       delete publication.releasePreparation;
@@ -1364,7 +1406,8 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
         assert.equal(readFileSync(renderLog + '.viewer', 'utf8').trim().split('\n').length, changedViewer ? 2 : 1);
       }
       assert.equal(git('show', result.commit + ':' + entry), entrySource(
-        viewerReplay || importedCliSource || conflictingManifest || scenario === 'rerender bundle' ? 'after latest' : 'after'));
+        viewerReplay || importedCliSource || conflictingManifest || scenario === 'rerender bundle'
+          || scenario === 'reload packaging with plugin input' ? 'after latest' : 'after'));
       if (shared) {
         const { rollingGenerated } = await import('./commitPackageTypecheck.mjs');
         assert.equal(await rollingGenerated(repo), 0);
@@ -1375,7 +1418,8 @@ for (const scenario of ['source only', 'shared dependency', 'new workspace impor
       if (retry) {
         assert.equal(result.head, parent);
         const runs = readFileSync(renderLog, 'utf8').trim().split('\n');
-        assert.equal(runs.length, newImporter || suppliedManifest || scenario === 'reuse bundle' || (appSourceReplay && !importedCliSource) ? 1 : 2,
+        assert.equal(runs.length, newImporter || suppliedManifest || scenario === 'reuse bundle' || scenario === 'reload packaging only'
+          || (appSourceReplay && !importedCliSource) ? 1 : 2,
           'a parent move only reruns the bundle when it changes an input');
       }
     }
@@ -1949,7 +1993,7 @@ const gatePath = 'scripts/workspaces/commitGate.mjs';
 const bootstrapPath = 'scripts/workspaces/commitGateBootstrap.mjs';
 const ref = 'refs/heads/v0.3';
 
-function committedToolingFixture(t) {
+function committedToolingFixture(t, files = {}) {
   const { repo, git } = fixture(t);
   const wrapperPath = '.project/scripts/p03/cw-head/commit-partial.sh';
   const source = fileURLToPath(new URL('../..', import.meta.url));
@@ -1963,9 +2007,18 @@ function committedToolingFixture(t) {
   const actionInputs = 'scripts/workspaces/actionDtoCommitInputs.mjs';
   const treeLoader = 'scripts/workspaces/commitTreeEntryLoads.mjs';
   for (const path of [gatePath, wrapperPath, bootstrapPath, actionInputs, treeLoader, 'scripts/git/commitFromPrivateIndex.mjs',
+    'scripts/workspaces/commitProducerClosure.mjs',
     'scripts/workspaces/commitGateStatus.mjs', 'scripts/workspaces/commitWriterLock.mjs', 'scripts/workspaces/commitCheckoutHunks.mjs']) {
     const file = join(source, path);
     if (existsSync(file)) writeFileSync(join(repo, path), readFileSync(file));
+  }
+  for (const [path, content] of Object.entries(files)) {
+    const target = join(repo, path);
+    if (content === null) rmSync(target, { force: true });
+    else {
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, content);
+    }
   }
   git('add', '--all');
   git('commit', '-qm', 'publish gate tooling');
@@ -1986,7 +2039,7 @@ function committedToolingFixture(t) {
     git('remote', 'add', 'origin', origin);
     git('push', '-q', 'origin', ref);
   };
-  return { repo, git, base, freeze, origin, attachOrigin, wrapperPath };
+  return { repo, git, base, commit: freeze, freeze, origin, attachOrigin, wrapperPath };
 }
 
 test('commit-partial uses committed tooling while the shared gate has an unpublished edit', {

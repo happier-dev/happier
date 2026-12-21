@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { commitLane } from '../board/postBoardEntry.mjs';
-import { TEST_OR_DOC } from './actionDtoCommitInputs.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
 import { BUNDLED_MANIFEST_ASSET, INDEXED_DECLARATION_READER, changedBundledManifestFindings,
   commitPluginManifests, selectBundledManifestChecks } from './commitPluginManifests.mjs';
@@ -641,16 +640,9 @@ async function publishFrozenCommit({
         try {
           const options = { repo, base: head, tree, paths: changedPaths, env: process.env,
             recordRefusedInputs: inputs => { refusedInputs = inputs; } };
-          // Reload gate policy, but let the bundle planner judge its own inputs.
-          // Discard observations if the workspace planner itself could have changed.
-          const prior = publication?.previousBundle;
-          if (!previousBundle && prior?.sourceTree
-            && git(['diff', '--no-renames', '--name-only', '-z', prior.sourceTree, tree, '--', 'scripts/workspaces'])
-              .split('\0').every(path => !path || path === gatePath || TEST_OR_DOC.test(path))) {
-            previousBundle = prior;
-          }
           const bundled = preparedBundle ?? await renderBundledProductOutputs({
-            ...options, scopedOnly, previous: previousBundle,
+            ...options, scopedOnly, previous: previousBundle ?? publication?.previousBundle,
+            toolingReloaded: !previousBundle,
           });
           if (bundled?.requiresFullPreparation) return bundled;
           if (bundled?.findings?.length) return { gate: refusal('bundled manifest generation', bundled.findings) };

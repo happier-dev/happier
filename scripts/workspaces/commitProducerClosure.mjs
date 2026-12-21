@@ -26,6 +26,7 @@ const nul = text => text.split('\0').filter(Boolean);
 // of the same target can coexist. Only the walker knows which callbacks run.
 function callbackOwner(node) {
   for (let parent = node.parent; parent; parent = parent.parent) {
+    if (ts.isFunctionDeclaration(parent)) return parent.name?.text;
     if (!ts.isArrowFunction(parent)) continue;
     const owner = parent.parent;
     if (ts.isCallExpression(owner) && ts.isIdentifier(owner.expression) && owner.arguments[0] === parent)
@@ -941,7 +942,7 @@ export function commitChangedPaths({ repo, base, tree, git = gitIn(repo) }) {
   return paths;
 }
 
-export function rootsDependingOnSources({ roots, changed, view, follow = () => true, matched, runtimeOnly }) {
+export function rootsDependingOnSources({ roots, changed, view, follow = () => true, ignoreEdge, matched, runtimeOnly }) {
   if (!roots.length || !changed.length) return [];
   const parents = new Map();
   let frontier = roots.filter(path => COMMIT_SOURCE_PATH.test(path));
@@ -951,6 +952,9 @@ export function rootsDependingOnSources({ roots, changed, view, follow = () => t
     const next = [];
     for (const file of frontier) {
       for (const target of view.importTargets(file, runtimeOnly)) {
+        // A terminal dependency can still make its importer stale. An import
+        // unreachable in this writer's mode is absent from both directions.
+        if (ignoreEdge?.(target.path, file, target.callback)) continue;
         const readers = parents.get(target.path);
         if (readers) readers.add(file);
         else parents.set(target.path, new Set([file]));
