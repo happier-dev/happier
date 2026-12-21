@@ -870,11 +870,13 @@ export type WorkflowsActionResultById = {
                     title: string;
                     definition: WorkflowsActionDefinition2;
                     automations: ActionDtoShape_884f2d1fe7144c8b[];
+                    description?: string | undefined;
                 };
                 current?: undefined | {
                     title: string;
                     definition: WorkflowsActionDefinition2;
                     automations: ActionDtoShape_884f2d1fe7144c8b[];
+                    description?: string | undefined;
                 };
             }[];
         };
