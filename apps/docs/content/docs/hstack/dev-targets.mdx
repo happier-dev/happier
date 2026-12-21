@@ -1104,6 +1104,11 @@ state without an SSH attempt. Cleanup on that worker requires reaching it separa
 Retirement retains replicas when worker process visibility is unavailable, including hosts
 without Linux process observation. A later dispatch recreates a retired replica.
 
+In 0.3 development, releasing a registered lane worktree also retires its command-only
+sync sessions if it has no routed reservations. The controller checks that the sessions
+belong to the lane's current project and leaves the project running if another project is
+still syncing that checkout.
+
 Creating a replica below the target's configured disk floor returns
 `WORKER_DISK_FLOOR_NOT_MET` with the floor and observed free space. Existing ready replicas
 skip this creation check; ordinary command placement and resource admission still apply.

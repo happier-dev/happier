@@ -244,10 +244,11 @@ export async function retireReleasedCommandReplicaSessions(
       if (listed?.code !== 0) throw new Error('command replica session inventory unavailable');
       const sessions = JSON.parse(listed.out || '[]');
       // An earlier Mutagen project can still be syncing this checkout.
-      if (sessions.some(session => session.paused !== true && session.alpha?.protocol === 'local'
+      if (sessions.some(session => session.paused !== true && session.labels?.['io.mutagen.project'] !== projectId
+        && session.alpha?.protocol === 'local'
         && resolve(session.alpha.path ?? '') === source)) return;
       const owned = sessions.filter(session => session.labels?.['io.mutagen.project'] === projectId);
-      if (!owned.length || owned.some(session => session.paused !== true || !targets.some(target =>
+      if (!owned.length || owned.some(session => !targets.some(target =>
         matchesCommandReplicaSession(session, source, target) && session.beta.host === mutagenSshHost(target.ssh)))) return;
       const sessionIds = new Set(owned.map(session => session.identifier));
       // Mutagen resolves each argument against both identifiers and names.

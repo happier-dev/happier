@@ -163,6 +163,8 @@ else if (operation === 'terminate') {
   assert.ok(messages.some(message => message.includes('command replica session termination failed')));
   assert.deepEqual(await observed(), ['idle-command', 'worker-mirror']);
   delete env.FIXTURE_TERMINATE_FAILED;
+  // A command project can still be watching after the lane has released it.
+  await writeFile(inventory, JSON.stringify([{ ...paused, paused: false }, mirror]));
   await run('release', lane.path);
 
   assert.deepEqual(await observed(), ['worker-mirror'], messages.join('\n'));
