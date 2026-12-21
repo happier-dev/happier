@@ -36,6 +36,7 @@ const { Modal } = await import('@/modal/ModalManager');
 const { PersonalizeSheetModal } = await import('@/components/onboarding/personalize/useOpenPersonalize');
 const { personalizeSheetChrome } = await import('@/components/onboarding/personalize/personalizeSheetChrome');
 const { showWorkflowRepositoryCopySheet } = await import('@/components/workflows/library/WorkflowRepositoryCopySheet');
+const { ItemList } = await import('@/components/ui/lists/ItemList');
 const { PresentationNoticeHost } = await import('./PresentationNoticeHost');
 const { publishPresentationNotice, retirePresentationNotice } = await import('./presentationNotices');
 
@@ -144,6 +145,44 @@ it('keeps the workflow copy sheet footer clear of the notice and pressable', asy
         expect(write.top, 'Copy stands in the frame footer').toBeGreaterThanOrEqual(footer.top);
         expect(notice.bottom, 'the notice ends above the footer').toBeLessThanOrEqual(footer.top);
         expect(write.receivesPointer).toBe(true);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+/**
+ * Without a dialog the notice docks over the page's bottom edge. The page scroll owner reserves the dock's reach once,
+ * so the page's last row can scroll clear of the notice instead of staying under it.
+ */
+it('lets a page scroll its last row clear of the docked notice', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(<ModalProvider>
+            <View style={{ height: 844 }}>
+                <ItemList testID="page-scroll">
+                    {Array.from({ length: 30 }, (_, index) => <View key={index} style={{ height: 48 }} />)}
+                    <View testID="last-row" style={{ height: 48 }} />
+                </ItemList>
+            </View>
+            <PresentationNoticeHost />
+        </ModalProvider>));
+        await showNotice();
+        const scrollElement = host.querySelector('[data-testid="page-scroll"]');
+        if (!scrollElement?.firstElementChild) throw new Error('Expected the page scroll content');
+        scrollElement.firstElementChild.setAttribute('data-testid', 'test-page-scroll-content');
+        const layout = await measureWebLayout(document.body, options);
+        const notice = layout.rect('current-session-presentation-notice');
+        const scroll = layout.rect('page-scroll');
+        const content = layout.rect('test-page-scroll-content');
+        const lastRow = layout.rect('last-row');
+        expect(notice.height, 'the notice is on screen').toBeGreaterThan(0);
+        expect(content.height, 'the page scrolls').toBeGreaterThan(scroll.height);
+        // Scrolled to its end, the content's bottom meets the scroll view's bottom.
+        const lastRowBottomAtEnd = scroll.bottom - (content.bottom - lastRow.bottom);
+        expect(lastRowBottomAtEnd, 'the last row scrolls clear of the notice').toBeLessThanOrEqual(notice.top);
     } finally {
         await act(async () => root.unmount());
         host.remove();

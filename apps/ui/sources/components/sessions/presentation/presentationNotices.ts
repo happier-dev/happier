@@ -1,4 +1,5 @@
 import type * as React from 'react';
+import { useSyncExternalStore } from 'react';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 
 export type PresentationNoticeSeverity = 'info' | 'warning' | 'error';
@@ -84,6 +85,31 @@ export function readPresentationNotice(): PresentationNotice | null {
 
 export function readPresentationNotices(): readonly PresentationNotice[] {
     return current;
+}
+
+// How far the docked notices reach up from the window's bottom edge (0 while none shows). The host publishes it and the
+// page scroller reserves it, so a page's last content can scroll clear of the dock.
+let dockExtentPx = 0;
+const dockListeners = new Set<() => void>();
+
+export function publishPresentationNoticeDockExtent(extentPx: number): void {
+    const next = Math.max(0, Math.ceil(extentPx));
+    if (next === dockExtentPx) return;
+    dockExtentPx = next;
+    for (const listener of dockListeners) listener();
+}
+
+function subscribeDockExtent(listener: () => void): () => void {
+    dockListeners.add(listener);
+    return () => {
+        dockListeners.delete(listener);
+    };
+}
+
+const readDockExtent = () => dockExtentPx;
+
+export function usePresentationNoticeDockExtent(): number {
+    return useSyncExternalStore(subscribeDockExtent, readDockExtent, readDockExtent);
 }
 
 export function subscribePresentationNotices(listener: () => void): () => void {

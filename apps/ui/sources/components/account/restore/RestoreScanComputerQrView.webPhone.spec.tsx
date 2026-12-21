@@ -482,6 +482,22 @@ describe('RestoreScanComputerQrView (web phone)', () => {
             http.complete.mockReset().mockImplementation(() => Response.json({}));
         }
     });
+    it('lets a newer requester question replace the previous device’s outcome line', async () => {
+        await trustTargetHome();
+        const first = await mount();
+        const added = await beginRequesterApproval(first, await reverseInvite('Marta’s phone'));
+        await added.completion;
+        await vi.waitFor(() => expect(readPresentationNotices()).toEqual([expect.objectContaining({ key: 'requester-device-added' })]));
+        await first.unmount();
+
+        http.complete.mockImplementation(() => Response.json({ error: 'already_completed' }, { status: 409 }));
+        const second = await mount();
+        const problem = await beginRequesterApproval(second, await reverseInvite('Marta’s phone'));
+        await problem.completion;
+        expect(second.getTextContent()).toContain('connect.requesterAlreadyAddedTitle');
+        expect(readPresentationNotices()).toEqual([]);
+        await second.unmount();
+    });
     it.each(['scan', 'paste', 'native', 'desktop', 'transcript'] as const)('never asks about a new device’s expired code from %s and offers a fresh scan', async origin => {
         await trustTargetHome();
         const invite = await reverseInvite();

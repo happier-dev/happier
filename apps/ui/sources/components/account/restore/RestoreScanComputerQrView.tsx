@@ -9,7 +9,7 @@ import { useRouter } from 'expo-router';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { useIsFocused, usePreventRemove } from 'expo-router/build/react-navigation/native/index';
-import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -1296,8 +1296,6 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
         onHeadingChange?.(heading);
     }, [heading, onHeadingChange]);
 
-    if (requesterApproved) return null;
-
     // A new device's question and everything after it until the person leaves: one connect family sheet.
     const requesterInvite = requesterApproval?.invite
         ?? (activeInvite?.direction === 'requester_displays' ? activeInvite : null);
@@ -1308,6 +1306,16 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 : phase !== 'idle' ? { kind: 'adding' } : null
         : initialRequesterLink && !enrollmentResult && phase === 'idle' && (pairingState === 'enabled' || pairingState === 'unknown')
             ? { kind: 'checking' } : null;
+    // A new question replaces the previous device's outcome notice: one message per state.
+    const requesterQuestionOpen = requesterStage !== null;
+    React.useEffect(() => {
+        if (!requesterQuestionOpen) return;
+        retirePresentationNotice('requester-device-added');
+        retirePresentationNotice('requester-device-not-added');
+    }, [requesterQuestionOpen]);
+
+    if (requesterApproved) return null;
+
     if (requesterStage) {
         return (
             <RequesterApprovalQuestion

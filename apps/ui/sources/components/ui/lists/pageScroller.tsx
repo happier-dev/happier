@@ -33,6 +33,7 @@ import { useScrollViewWheelScrollTo } from '@/components/ui/scroll/useScrollView
 import { createScrollViewNearViewportTracker } from '@/components/widgets/nearViewport';
 import { useSessionCockpitPageBottomClearance, useSessionCockpitPageFloatingCover } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
+import { usePresentationNoticeDockExtent } from '@/components/sessions/presentation/presentationNotices';
 
 import {
   ListPresentationProvider,
@@ -76,7 +77,7 @@ export type PageScroller = Readonly<{
   style: readonly StyleProp<ViewStyle>[];
   /** A card modal's body is the page's column (R-APP-7). */
   contained: boolean;
-  /** How far the phone's floating tab bar covers the page's bottom (0 when none). */
+  /** How far bottom chrome covers the page's bottom: the phone's floating tab bar, a docked card or notice (0 when none). */
   bottomChromeHeight: number;
   handlers: Readonly<{
     onScroll: (event: ScrollEvent) => void;
@@ -128,11 +129,12 @@ export function usePageScroller(input: PageScrollerInput): PageScroller {
   );
   // A list standing on the navigation plane (a navigation column, a side panel on the canvas) draws no ground.
   const onNavigationPlane = useContainingGlassSurfaceGroup() === 'sidebar';
-  // A card floating over the page (the docked New session composer) covers its bottom from the page's own edge, bar
-  // included, so a page clears whichever reaches higher. A navigation column, a dialog or a menu's list is never under it.
+  // A card floating over the page (the docked New session composer) or the docked notices cover its bottom from the
+  // page's own edge, bar included, so a page clears whichever reaches higher. A navigation column, a dialog or a menu's list is never under it.
+  const noticeDock = usePresentationNoticeDockExtent();
   const bottomChromeHeight = presentation !== 'page' || onNavigationPlane || isInsideModalBoundary
     ? chromeClearance
-    : Math.max(chromeClearance, floatingCover);
+    : Math.max(chromeClearance, floatingCover, noticeDock);
   const ground = onNavigationPlane
     ? 'transparent'
     : materialRole === undefined

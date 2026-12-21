@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
-import { Animated, Platform, View, type ViewStyle } from 'react-native';
+import { Animated, Platform, View, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 
@@ -41,6 +41,7 @@ import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprov
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 
 import {
+    publishPresentationNoticeDockExtent,
     readPresentationNotices,
     type PresentationNotice,
     retirePresentationNotice,
@@ -169,6 +170,11 @@ function PositionedNoticeStack(props: StackProps) {
     const composerTopFromBottom = useSessionCockpitComposerChromeTop();
     const keyboardHeight = useKeyboardHeight();
     const [sheetBounds, setSheetBounds] = React.useState<SheetBounds | null>(null);
+    const [stackHeight, setStackHeight] = React.useState(0);
+    const onStackLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const { height } = event.nativeEvent.layout;
+        setStackHeight((previous) => previous === height ? previous : height);
+    }, []);
 
     React.useLayoutEffect(() => {
         if (!desktopPane) {
@@ -193,9 +199,8 @@ function PositionedNoticeStack(props: StackProps) {
     const chromeBottom = resolveVoicePresenceContentBottom({ safeAreaBottom: safeArea.bottom, bottomChromeHeight,
         composerChromeHeight, composerTopFromBottom, keyboardHeight, petOffset: 0 });
     // Off the bare window edge it keeps the toast's own margin; above chrome that carries actions, the gap a footer keeps.
-    const vertical: ViewStyle = {
-        bottom: Math.max(safeArea.bottom + theme.space.s24, Math.max(footerExtent, chromeBottom) + theme.space.s12),
-    };
+    const dockBottom = Math.max(safeArea.bottom + theme.space.s24, Math.max(footerExtent, chromeBottom) + theme.space.s12);
+    const vertical: ViewStyle = { bottom: dockBottom };
     const position: ViewStyle = sheetBounds && desktopPane
         ? {
             ...vertical,
@@ -208,10 +213,21 @@ function PositionedNoticeStack(props: StackProps) {
             right: safeArea.right + horizontalGutter,
         };
 
-    const content = <NoticeStack {...props} position={position} web={web} />;
+    // The dock's reach from the window's bottom edge, with the gap a page keeps above it: pages reserve it (pageScroller).
+    const dockExtent = props.visible && stackHeight > 0 ? dockBottom + stackHeight + theme.space.s12 : 0;
+    return <DockedNoticeStack {...props} position={position} web={web} dockExtent={dockExtent} onStackLayout={onStackLayout} />;
+}
+
+function DockedNoticeStack(props: StackProps & Readonly<{ position: ViewStyle; web: boolean; dockExtent: number;
+    onStackLayout: (event: LayoutChangeEvent) => void }>) {
+    const { dockExtent } = props;
+    React.useLayoutEffect(() => { publishPresentationNoticeDockExtent(dockExtent); }, [dockExtent]);
+    React.useLayoutEffect(() => () => publishPresentationNoticeDockExtent(0), []);
+    const content = <NoticeStack notices={props.notices} visible={props.visible} position={props.position} web={props.web}
+        onLayout={props.onStackLayout} />;
     // Keep the shell's overlay reachable above dialogs and outside its hidden retained navigator.
     return tryRenderWebPortal({
-        shouldPortalWeb: web,
+        shouldPortalWeb: props.web,
         portalTargetOnWeb: 'body',
         modalPortalTarget: null,
         getBoundaryDomElement: () => null,
@@ -219,7 +235,8 @@ function PositionedNoticeStack(props: StackProps) {
     }) ?? content;
 }
 
-function NoticeStack({ notices, visible, position, web }: StackProps & Readonly<{ position: ViewStyle; web: boolean }>) {
+function NoticeStack({ notices, visible, position, web, onLayout }: StackProps & Readonly<{ position: ViewStyle; web: boolean;
+    onLayout: (event: LayoutChangeEvent) => void }>) {
     const frameRef = React.useRef<React.ComponentRef<typeof Animated.View>>(null);
     const motion = useOverlayMotionAnimation({ visible, preset: NOTICE_MOTION, elementRef: frameRef });
     const pointer = resolveOverlayPointerEvents('box-none');
@@ -234,6 +251,7 @@ function NoticeStack({ notices, visible, position, web }: StackProps & Readonly<
                 pointer.webStyle,
             ]}
             pointerEvents={pointer.nativePointerEvents}
+            onLayout={onLayout}
             testID="presentation-notice-stack"
             {...{ dataSet: themeSurfaceDataSet('toast', 'stack', 'default') }}
         >
