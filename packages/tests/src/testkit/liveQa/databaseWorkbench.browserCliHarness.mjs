@@ -159,7 +159,7 @@ export async function createDatabaseWorkbenchAccountFixture() {
     return { testDir, cliHome, cleanupFailures, recordEnvironmentRetirementFailure, finish };
 }
 
-export async function withDatabaseWorkbenchAccount({ app, home, values }, run, { accountMode = 'e2ee' } = {}) {
+export async function withDatabaseWorkbenchAccount({ app, home, values }, run, { accountMode = 'e2ee', prepareDaemonEnv } = {}) {
     assert.ok(accountMode === 'e2ee' || accountMode === 'plain');
     const capture = await readSelectedSourceRuntimeRecord({ stackBaseDir: values['daemon-stack'], component: 'daemon' });
     assert.equal(capture.sourceCapture.revision, values['loaded-sha']);
@@ -191,9 +191,10 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
         const signed = await seedCliAuthForTestAccount({
             cliHome, serverUrl: home, expectedHomeServerIdentityId: homeId, mode, auth: terminal,
         });
+        const daemonEnv = await prepareDaemonEnv?.(testDir);
         const env = await sourceDaemonCommandEnv({ cliHomeDir: cliHome, cliLaunchSpec: spec,
             env: applyCliRuntimeLaunchProvenanceEnv({ cliLaunchSpec: spec, env: {
-                ...process.env, HAPPIER_HOME_DIR: cliHome, HAPPIER_SERVER_URL: home, HAPPIER_PUBLIC_SERVER_URL: home,
+                ...process.env, ...daemonEnv, HAPPIER_HOME_DIR: cliHome, HAPPIER_SERVER_URL: home, HAPPIER_PUBLIC_SERVER_URL: home,
                 HAPPIER_LOCAL_SERVER_URL: home, HAPPIER_WEBAPP_URL: app, HAPPIER_NO_BROWSER_OPEN: '1',
                 HAPPIER_MANAGED_TOOLS_ROOT: join(testDir, 'tools'), XDG_CONFIG_HOME: join(testDir, 'agent-config'),
                 XDG_DATA_HOME: join(testDir, 'agent-data'), OPENCODE_AUTH_CONTENT: '{}',

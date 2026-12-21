@@ -7,6 +7,7 @@ import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './
 import { assertDatabaseWorkbenchMarker } from './databaseWorkbenchStatementMarker.ts';
 import { databaseWorkbenchConnectedAccount } from './databaseWorkbenchConnectedAccount.mjs';
 import { queryNeonFixture as sql } from './databaseWorkbenchNeonNativeSql.mjs';
+import { withDisposableNeonProject } from './databaseWorkbenchNeonProject.mjs';
 import { openOwnedAppRoute } from '../uiE2e/pageNavigation.ts';
 
 const neon = { pluginId: 'happier.deploy.neon', localId: 'neon' };
@@ -16,44 +17,8 @@ const after = 'neon-selected-after';
 const neighbor = 'neon-neighbor';
 const statement = 'SELECT label FROM public.dbw_invoices WHERE id = 1';
 
-async function withNeonProject(providerAccountId, token, run) {
-    const name = 'dbw-p1p2-neon-' + randomUUID().slice(0, 8);
-    async function request(path, method = 'GET', body) {
-        const response = await fetch(new URL(path, 'https://console.neon.tech/api/v2/'), { method, redirect: 'error',
-            headers: { authorization: 'Bearer ' + token, ...(body ? { 'content-type': 'application/json' } : {}) },
-            ...(body ? { body: JSON.stringify(body) } : {}),
-        });
-        return { status: response.status, data: await response.json().catch(() => undefined) };
-    }
-    function owned(project) {
-        return project?.name === name && project.org_id === providerAccountId && /^[a-z0-9-]+$/u.test(project.id);
-    }
-    const org = await request('organizations/' + providerAccountId);
-    const organization = org.data?.organization ?? org.data;
-    assert(org.status === 200 && organization?.id === providerAccountId && organization.plan === 'free');
-    const list = () => request('projects?' + new URLSearchParams({ org_id: providerAccountId, search: name }));
-    async function assertAbsent() {
-        const { status, data } = await list();
-        assert(status === 200 && Array.isArray(data?.projects) && !data?.pagination?.cursor);
-        assert(!data.projects.some(project => project.name === name));
-    }
-    await assertAbsent();
-    let projectId;
-    let failed = false;
-    try {
-        console.log('Neon fixture name', name);
-        const created = await request('projects', 'POST', { project: { name, org_id: providerAccountId, region_id: 'aws-us-east-2',
-            branch: { database_name: 'neondb', role_name: 'dbwqa' } } });
-        assert([200, 201].includes(created.status) && owned(created.data?.project), 'Neon create ' + created.status);
-        projectId = created.data.project.id;
-        const branchId = created.data.branch?.id;
-        assert.match(branchId, /^br-[a-z0-9-]+$/u);
-        const path = 'projects/' + projectId;
-        const { status, data } = await request(path + '/connection_uri?' + new URLSearchParams({ branch_id: branchId,
-            database_name: 'neondb', role_name: 'dbwqa', pooled: 'false' }));
-        assert.equal(status, 200);
-        const admin = new URL(data.uri);
-        assert(admin.hostname.endsWith('.neon.tech') && admin.username === 'dbwqa' && admin.pathname === '/neondb');
+async function withNeonContinuityFixture(providerAccountId, token, run) {
+    await withDisposableNeonProject(providerAccountId, token, async ({ admin, ...project }) => {
         const readerPassword = randomBytes(24).toString('hex');
         const writerPassword = randomBytes(24).toString('hex');
         await sql(admin, `CREATE TABLE public.dbw_invoices(id integer PRIMARY KEY, label text NOT NULL);
@@ -79,26 +44,8 @@ async function withNeonProject(providerAccountId, token, run) {
         writer.search = new URLSearchParams({ sslmode: 'verify-full' }).toString();
         const witness = async () => ({ markers: await sql(admin, 'SELECT string_agg(label, \',\' ORDER BY id) FROM public.dbw_invoices'),
             writes: Number(await sql(admin, 'SELECT count(*) FROM public.dbw_edit_witness')) });
-        await run({ name, projectId, branchId, providerAccountId, readerPassword, writer, witness });
-    } catch (error) {
-        failed = true;
-        throw error;
-    } finally {
-        if (projectId) {
-            try {
-                const path = 'projects/' + projectId;
-                const initial = await request(path);
-                assert(initial.status === 200 && owned(initial.data?.project) && initial.data.project.id === projectId);
-                assert([200, 202, 204].includes((await request(path, 'DELETE')).status));
-                assert.equal((await request(path)).status, 404);
-                await assertAbsent();
-                console.log('Owned Neon project retired, provider GET 404 and search empty');
-            } catch (error) {
-                console.error('Owned Neon project retirement failed', name);
-                if (!failed) throw error;
-            }
-        }
-    }
+        await run({ ...project, readerPassword, writer, witness });
+    });
 }
 
 // Model the browser receiving no effect receipt only after an independent native commit readback.
@@ -361,7 +308,7 @@ if (!config.values['check-config']) {
             console.log('Carrying public CLI connected the disposable Neon Account');
             let failed = false;
             try {
-                await withNeonProject(providerAccountId, token, fixture => replay(resources, fixture, connection));
+                await withNeonContinuityFixture(providerAccountId, token, fixture => replay(resources, fixture, connection));
             } catch (error) {
                 failed = true;
                 throw error;
