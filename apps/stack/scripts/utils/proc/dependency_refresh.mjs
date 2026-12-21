@@ -24,9 +24,10 @@ import { assertDependencyGenerationInstalled, createDependencyGeneration, CURREN
 
 const REFRESH_STATE_VERSION = 7;
 const REFRESH_MARKER = '.happier-stack-dependencies-ready';
-// Prerequisite owners can nest inside the installer in the same asynchronous
-// operation. Independent calls in this process still acquire the real lock.
-const dependencyWriters = new AsyncLocalStorage();
+// Exact validation loads this module from both the launcher and the tested
+// checkout. Share the async context so a nested reader sees its own writer.
+// Independent calls in the same process still acquire the real lock.
+const dependencyWriters = globalThis[Symbol.for('happier.dependencyWriters')] ??= new AsyncLocalStorage();
 
 export function isDependencyRefreshDisabled(env = process.env) {
   return String(env?.HAPPIER_STACK_SKIP_REFRESH_DEPS ?? '').trim() === '1'
