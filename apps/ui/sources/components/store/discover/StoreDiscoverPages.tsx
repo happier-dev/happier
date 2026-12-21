@@ -479,7 +479,7 @@ export const StoreDiscoverView = React.memo(function StoreDiscoverView(props: Re
           })}
         />
         <DiscoverBody curation={props.curation} page={page} nav={nav} presented={props.presented === true} />
-        <StoreFollowingSection onOpenListing={nav.openFollowingListing} />
+        {props.presented && <StoreFollowingSection onOpenListing={nav.openFollowingListing} />}
     </DiscoverFrame>
     </View>
   );

@@ -236,6 +236,7 @@ async function renderDiscoverWithOneJob(options?: { view: string; focused: boole
   });
   const catalogReads: string[] = [];
   const itemReads: string[] = [];
+  let followingReads = 0;
   const failureProbe = { failing: !allHealthy };
   const homeUrl = `https://store-discover-navigation-${++fixtureSequence}.test`;
   const fixture = await createPlainPromptLibraryCatalogHomeFixture(
@@ -258,10 +259,13 @@ async function renderDiscoverWithOneJob(options?: { view: string; focused: boole
       handleRequest: async path => {
         if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)
           return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } });
-        if (options?.communityFollowing && path === '/v1/community-index/following') return Response.json({ listings: [{
-          sourceId: 'community-following', kind: 'asset', itemId: 'nightly-triage', title: 'Nightly Triage', version: '2',
-          publisher: { name: 'Ana Ruiz', accountId: 'creator-ana' }, assetPackMetadata: { itemType: 'sticker', itemCount: 1 },
-        }] });
+        if (options?.communityFollowing && path === `${COMMUNITY_INDEX_HTTP_PATH_V1}/following`) {
+          followingReads += 1;
+          return Response.json({ listings: [{
+            sourceId: 'community-following', kind: 'asset', itemId: 'nightly-triage', title: 'Nightly Triage', version: '2',
+            publisher: { name: 'Ana Ruiz', accountId: 'creator-ana' }, assetPackMetadata: { itemType: 'sticker', itemCount: 1 },
+          }] });
+        }
         return null;
       },
       handleExternalRequest: async (url) => {
@@ -310,7 +314,7 @@ async function renderDiscoverWithOneJob(options?: { view: string; focused: boole
   </NavigationContext.Provider>;
   const screen = await renderScreen(tree(options?.focused, options?.visible));
   if (options) await waitForHomeGovernance(() => expect(sourcesReady).toBe(true));
-  return { screen, reference, tree, catalogReads, itemReads, failureProbe, fixture };
+  return { screen, reference, tree, catalogReads, itemReads, followingReads: () => followingReads, failureProbe, fixture };
 }
 
 it('holds Discover\'s card places while its curation first arrives: cards, not list rows', async () => {
@@ -370,9 +374,13 @@ it('puts Installed, Updates and every kind on the phone chip row, each one press
   expect((await opens('store.discover.chips.kind.bot')).pathname).toBe('/plugins/bots');
 });
 
-it('mounts Following on Discover and opens its canonical registry listing', async () => {
-  const { screen } = await renderDiscoverWithOneJob({ view: 'discover', focused: true, visible: true, communityFollowing: true });
+it('reads Following once when Discover presents and opens its canonical registry listing', async () => {
+  const { screen, tree, followingReads } = await renderDiscoverWithOneJob({ view: 'discover', focused: true, visible: false, communityFollowing: true });
+  await flushHookEffects();
+  expect(followingReads()).toBe(0);
+  await screen.update(tree(true, true));
   await waitForHomeGovernance(() => expect(screen.findAllByTestId('store.following.row.nightly-triage').length).toBeGreaterThan(0));
+  expect(followingReads()).toBe(1);
   await press(screen, 'store.following.row.nightly-triage');
   expect(nav.top()).toMatchObject({
     pathname: '/plugins',
