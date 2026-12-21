@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { fetchHomeAuthEntry, readHomeAuthEntryRefusal, type HomeAuthEntryRefusal, type HomeAuthEntryFetchResult } from '@/auth/entry/authEntryClient';
-import { probeServerFeaturesAtUrl, type ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { probeServerFeaturesAtUrl, type ServerFeaturesSnapshot, type VerifiedHomeServerFeaturesObservation } from '@/sync/api/capabilities/serverFeaturesClient';
 import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 
 import { createUsableAuthEntryObservation, type UsableAuthEntryObservation } from './useAuthEntryOptions';
@@ -15,6 +15,7 @@ export type ExactSavedHomeAuthenticationCatalog = Readonly<{
     /** The Home's own advertised methods; empty until `ready`. */
     actions: AuthenticationActions;
     transport: HomeAuthTransport | null;
+    verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
     keyChallengeV2Available: boolean;
     /** Whether an `unavailable` Home answered as incompatible rather than unreachable. */
     incompatible: boolean;
@@ -32,6 +33,7 @@ type EntryObservation = Readonly<{
     transport: HomeAuthTransport | null;
     entry: HomeAuthEntryFetchResult;
     featuresSnapshot: ServerFeaturesSnapshot | null;
+    verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
 }>;
 
 const NO_ACTIONS: AuthenticationActions = [];
@@ -84,8 +86,21 @@ export function useExactSavedHomeAuthenticationCatalog(
             ]);
             if (features.status === 'rejected') throw features.reason;
             if (entry.status === 'rejected') throw entry.reason;
-            if (!signal.aborted) setObservation({
-                target, transport: acquired.transport, entry: entry.value, featuresSnapshot: features.value,
+            if (signal.aborted) return;
+            const snapshot = features.value;
+            setObservation({
+                target,
+                transport: acquired.transport,
+                entry: entry.value,
+                featuresSnapshot: snapshot,
+                verifiedServerFeatures: snapshot.status === 'ready' ? {
+                    snapshot,
+                    endpointUrl: requestTarget.endpointUrl,
+                    runtimeOrigin: requestTarget.runtimeOrigin ?? undefined,
+                    homeCarrierEndpointId: requestTarget.homeCarrier?.endpointId,
+                    serverId: requestTarget.serverId,
+                    source: 'endpoint_probe',
+                } : undefined,
             });
         })().catch(() => {
             if (!signal.aborted) setObservation({ target, transport: null, entry: { kind: 'unavailable' }, featuresSnapshot: null });
@@ -133,6 +148,7 @@ export function useExactSavedHomeAuthenticationCatalog(
         state: 'ready',
         actions: usable.options.authenticationActions,
         transport: current.transport,
+        verifiedServerFeatures: current.verifiedServerFeatures,
         keyChallengeV2Available: usable.options.keyChallengeV2Available,
         incompatible: false,
         retry,

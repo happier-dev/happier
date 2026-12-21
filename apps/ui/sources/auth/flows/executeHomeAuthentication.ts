@@ -308,12 +308,13 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
                     });
                     if (!mayStart) return;
                     secret ??= await getRandomBytesAsync(32);
-                    const verifiedServerFeaturesSnapshot = certificateEndpoint ? null : resolveCurrentVerifiedServerFeaturesSnapshotForTarget({
+                    const verifiedServerFeaturesSnapshot = resolveCurrentVerifiedServerFeaturesSnapshotForTarget({
                         verified: options.verifiedServerFeatures,
                         endpointUrl: resolvedTarget.endpointUrl,
                         ...transportFields(options.transport),
                         serverId: resolvedTarget.serverId,
                         serverIdentityId: resolvedTarget.serverIdentityId,
+                        certificateEndpoint,
                     });
                     credentials ??= await authGetTokenAtEndpoint({
                         ...resolvedTarget,

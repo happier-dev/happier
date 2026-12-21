@@ -1425,6 +1425,7 @@ export function resolveCurrentVerifiedServerFeaturesSnapshotForTarget(params: Re
     endpointUrl: string;
     runtimeOrigin?: string | null;
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     serverId?: string;
     serverIdentityId?: string;
 }>): Extract<ServerFeaturesSnapshot, { status: 'ready' }> | null {
@@ -1460,6 +1461,7 @@ export function resolveCurrentVerifiedServerFeaturesSnapshotForTarget(params: Re
             verifiedRuntimeOrigin,
             params.homeCarrier,
             String(verified.serverId ?? expectedIdentity ?? '').trim() || undefined,
+            params.certificateEndpoint?.endpoint.leaseId,
         );
         const entry = endpointCache.get(endpointKey);
         if (
@@ -1473,6 +1475,7 @@ export function resolveCurrentVerifiedServerFeaturesSnapshotForTarget(params: Re
         return verified.snapshot;
     }
 
+    if (params.certificateEndpoint) return null;
     const cacheKey = getCacheKey(params.serverId ?? verified.serverId ?? expectedIdentity ?? undefined);
     if (transientRetryAtByHome.has(cacheKey)) return null;
     const entry = cache.get(cacheKey);

@@ -159,6 +159,7 @@ export function HomeSignInPane(props: Readonly<{
                 actions={[wayAction]}
                 openChosenAction
                 transport={catalog.transport ?? undefined}
+                verifiedServerFeatures={catalog.verifiedServerFeatures}
                 keyChallengeV2Available={catalog.keyChallengeV2Available}
                 homeLabel={label}
                 returnTo="/"
@@ -203,6 +204,7 @@ export function HomeSignInPane(props: Readonly<{
                     actions={[chosen]}
                     openChosenAction
                     transport={catalog.transport ?? undefined}
+                    verifiedServerFeatures={catalog.verifiedServerFeatures}
                     keyChallengeV2Available={catalog.keyChallengeV2Available}
                     homeLabel={label}
                     returnTo="/"

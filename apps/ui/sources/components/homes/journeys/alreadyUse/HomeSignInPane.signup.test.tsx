@@ -8,6 +8,17 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { JourneyPanePresentationContext, type JourneyPanePrimary } from './journeyPaneKit';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+const certificate = vi.hoisted(() => ({ origin: '' }));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        async prepareBinding(origin: string) {
+            return origin === certificate.origin ? { status: 'ready', bindingId: 'approved' } : { status: 'unbound' };
+        },
+        async startEndpoint() { return { handle: 'signup-certificate', capability: 'approved-route', port: 49152 }; },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+    },
+}));
 installTokenStorageTestIsolation('home-sign-in-signup');
 await initializeAuthRouteRuntimeForTests();
 const { Modal } = await import('@/modal');
@@ -20,14 +31,16 @@ const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilit
 
 afterEach(async () => {
     await standardCleanup();
+    certificate.origin = '';
     resetRuntimeFetch();
     resetServerFeaturesClientForTests();
     vi.clearAllMocks();
 });
 
-it.each(['success', 'refusal', 'leave'] as const)('one First time click settles without replay after %s', async (outcome) => {
+it.each(['success', 'refusal', 'leave', 'certificate'] as const)('one First time click settles without replay after %s', async (outcome) => {
     onboardingAuthHistoryState.remove('completed');
     const profile = await profiles.upsertServerProfile({ serverUrl: 'https://signup-loop.example.test', name: 'Signup test' });
+    if (outcome === 'certificate') certificate.origin = profile.serverUrl;
     await profiles.setServerProfileIdentityForUrl(profile.serverUrl, 'srv_signup_loop');
     const saved = profiles.getServerProfileById('srv_signup_loop')!;
     const base = createRootLayoutFeaturesResponse();
@@ -50,12 +63,23 @@ it.each(['success', 'refusal', 'leave'] as const)('one First time click settles 
     let signupSignal: AbortSignal | null | undefined;
     const pendingSignup = createDeferred<Response>();
     const requests: string[] = [];
+    const featuresRequestsBeforeSignup: string[] = [];
+    let signupStarted = false;
+    let signupUsedCertificate = false;
     const token = `x.${Buffer.from(JSON.stringify({ sub: 'signup-loop-account' })).toString('base64url')}.sig`;
     setRuntimeFetch(async (input, init) => {
-        const path = new URL(String(input)).pathname;
+        const url = new URL(String(input));
+        const path = url.pathname;
         requests.push(path);
-        if (path === '/v1/features') return Response.json(features);
+        const usedCertificate = url.origin === 'http://127.0.0.1:49152'
+            && new Headers(init?.headers).get('x-happier-home-client-certificate-admission') === 'approved-route';
+        if (path === '/v1/features') {
+            if (!signupStarted) featuresRequestsBeforeSignup.push(usedCertificate ? 'certificate' : 'ordinary');
+            return Response.json(features);
+        }
         if (path === '/v1/auth' && init?.method === 'POST') {
+            signupStarted = true;
+            signupUsedCertificate = usedCertificate;
             posts++;
             signupSignal = init.signal;
             // Stop the defective path at the fake network boundary, without creating real Accounts.
@@ -98,6 +122,10 @@ it.each(['success', 'refusal', 'leave'] as const)('one First time click settles 
     await vi.waitFor(() => expect(done.mock.calls.length > 0 || posts > 1, JSON.stringify(requests)).toBe(true));
     expect(posts).toBe(1);
     expect(done).toHaveBeenCalledOnce();
+    if (outcome === 'certificate') {
+        expect(signupUsedCertificate).toBe(true);
+        expect(featuresRequestsBeforeSignup).toEqual(['certificate']);
+    }
 });
 
 it('keeps the entered recovery key when the last-used way moves to the first row', async () => {

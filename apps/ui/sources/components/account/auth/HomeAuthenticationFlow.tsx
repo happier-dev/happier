@@ -49,6 +49,7 @@ type HomeAuthenticationFlowProps = Readonly<{
     target: HomeTargetInput;
     actions: readonly HomeAuthenticationAction[];
     transport?: AccountDirectoryAuthTransport;
+    verifiedServerFeatures?: ExecuteHomeAuthenticationOptions['verifiedServerFeatures'];
     keyChallengeV2Available?: boolean;
     returnTo: string;
     /** Optional Team entry context carried into the existing Home OAuth owner. */
@@ -202,6 +203,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
             loginWithCredentials: auth.loginWithCredentials,
             returnTo: props.returnTo,
             transport: props.transport,
+            verifiedServerFeatures: props.verifiedServerFeatures,
             keyChallengeV2Available: props.keyChallengeV2Available,
             accountContinuation: props.accountContinuation,
             teamAdmission: props.teamAdmission,
