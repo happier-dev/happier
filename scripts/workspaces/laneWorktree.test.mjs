@@ -147,6 +147,9 @@ else if (operation === 'terminate') {
   await run('release', lane.path);
   assert.deepEqual(await observed(), ['idle-command', 'worker-mirror']);
   await rm(join(loadDir, 'worker.active.fixture'));
+  await writeFile(inventory, JSON.stringify([paused, mirror, { ...peer, labels: { 'io.mutagen.project': 'previous-project' } }]));
+  await run('release', lane.path);
+  assert.deepEqual(await observed(), ['idle-command', 'worker-mirror', 'unknown-peer']);
   await writeFile(inventory, JSON.stringify([paused, mirror, peer]));
   await run('release', lane.path);
   assert.deepEqual(await observed(), ['idle-command', 'worker-mirror', 'unknown-peer']);
