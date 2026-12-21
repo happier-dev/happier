@@ -1,7 +1,6 @@
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import type { EnrollMachineFlowExecutor } from '../flows/enrollMachineFlow.js';
 import type {
-  RemoteBootstrapMachineParams,
   RemoteSshAuth,
   RemoteSshBootstrapHappierJsonExecutor,
   RemoteSshBootstrapMachineDeps,
@@ -58,7 +57,7 @@ function requireOk(result: RemoteCommandResult, label: string): Record<string, u
 }
 
 export function createEnrollMachineFlowExecutorFromRemoteCommandRunner(params: Readonly<{
-  parsed: RemoteBootstrapMachineParams;
+  parsed: Parameters<RemoteSshBootstrapMachineDeps['runRemoteCommand']>[0]['parsed'];
   auth: RemoteSshAuth;
   knownHostsMode: 'app' | 'system';
   localServerUrl?: string;
@@ -127,7 +126,7 @@ function readMachineRegistrationState(value: unknown): 'no-local-id' | 'local-on
 }
 
 export function createRemoteEnrollMachineFlowHappierExecutor(params: Readonly<{
-  parsed: RemoteBootstrapMachineParams;
+  parsed: Parameters<RemoteSshBootstrapMachineDeps['runRemoteCommand']>[0]['parsed'];
   auth: RemoteSshAuth;
   knownHostsMode: 'app' | 'system';
   localServerUrl?: string;

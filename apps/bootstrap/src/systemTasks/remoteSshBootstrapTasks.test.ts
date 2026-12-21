@@ -2,7 +2,6 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { RemoteBootstrapMachineParams } from '@happier-dev/cli-common/systemTasks';
 import { createOpenSshRemoteCliTransport } from '@happier-dev/cli-common/systemTasks';
 import { installRemoteCli } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { describe, expect, it, vi } from 'vitest';
@@ -155,7 +154,9 @@ process.exit(Number(scenario.status ?? 0));
     };
 }
 
-function createParsedRemoteBootstrapParams(channel: RemoteBootstrapMachineParams['channel'] = 'stable'): RemoteBootstrapMachineParams {
+type ParsedRemoteSshBootstrapParams = Parameters<typeof runRemoteBootstrapCommandDefault>[0]['parsed'];
+
+function createParsedRemoteBootstrapParams(channel: ParsedRemoteSshBootstrapParams['channel'] = 'stable'): ParsedRemoteSshBootstrapParams {
     return {
         ssh: {
             target: 'dev@example.test',

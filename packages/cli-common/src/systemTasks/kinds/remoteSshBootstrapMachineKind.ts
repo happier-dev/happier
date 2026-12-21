@@ -55,6 +55,9 @@ type RemoteCommandResult = Readonly<{
 
 // The SSH install path still supports the three pre-alpha lanes.
 export type RemoteSshTaskChannel = Exclude<PublicReleaseRingLabel, 'alpha'>;
+type ParsedRemoteSshBootstrapMachineParams = Omit<RemoteBootstrapMachineParams, 'channel'> & Readonly<{
+  channel: RemoteSshTaskChannel;
+}>;
 
 export function readRemoteSshTaskChannel(raw: unknown): RemoteSshTaskChannel {
   const channel = normalizePublicReleaseRingLabel(raw);
@@ -400,7 +403,7 @@ export type RemoteSshBootstrapMachineDeps = Readonly<{
       | 'daemon.service.uninstallAll'
       | 'daemon.service.start'
       | 'relay.runtime.install';
-    parsed: RemoteBootstrapMachineParams;
+    parsed: ParsedRemoteSshBootstrapMachineParams;
     auth: RemoteSshAuth;
     knownHostsMode: 'app' | 'system';
     data?: Record<string, unknown>;
@@ -634,7 +637,7 @@ const DeploymentAppMachineBindingSchema = z.strictObject({
 });
 const MachineDisplayNameSchema = z.string();
 
-export async function parseRemoteBootstrapMachineParamsAsync(params: unknown): Promise<RemoteBootstrapMachineParams> {
+export async function parseRemoteBootstrapMachineParamsAsync(params: unknown): Promise<ParsedRemoteSshBootstrapMachineParams> {
   const base = parseRemoteBootstrapMachineParamsBase(params);
   const value = params as Record<string, unknown>;
   if (value.managedEnrollment === undefined && value.initialMachineMetadata === undefined) {
@@ -649,7 +652,7 @@ export async function parseRemoteBootstrapMachineParamsAsync(params: unknown): P
   };
 }
 
-export function parseRemoteBootstrapMachineParams(params: unknown): RemoteBootstrapMachineParams {
+export function parseRemoteBootstrapMachineParams(params: unknown): ParsedRemoteSshBootstrapMachineParams {
   const base = parseRemoteBootstrapMachineParamsBase(params);
   const value = params as Record<string, unknown>;
   if (value.managedEnrollment !== undefined || value.initialMachineMetadata !== undefined) {
@@ -661,7 +664,7 @@ export function parseRemoteBootstrapMachineParams(params: unknown): RemoteBootst
   return base;
 }
 
-function parseRemoteBootstrapMachineParamsBase(params: unknown): RemoteBootstrapMachineParams {
+function parseRemoteBootstrapMachineParamsBase(params: unknown): ParsedRemoteSshBootstrapMachineParams {
   if (!params || typeof params !== 'object' || Array.isArray(params)) {
     throw new SystemTaskExecutionError('invalid_params', 'Invalid remote bootstrap params.');
   }
