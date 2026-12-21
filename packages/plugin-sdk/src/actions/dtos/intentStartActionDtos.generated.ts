@@ -78,10 +78,6 @@ export type IntentStartActionInputById = {
         };
         previousRoundContext?: unknown;
     };
-    readonly "review.settle_round": {
-        reviewRound: ActionDtoShape_b5243c8c4dd0ce0a;
-        reviewerResults: unknown[];
-    };
     readonly "review.new_round": {
         reviewId: string;
         scope?: 'all_changes' | 'new_commits' | undefined;
@@ -178,10 +174,6 @@ export type IntentStartActionResultById = {
     readonly "review.human.get": ActionDtoShape_14eb08a2d7d60c14;
     readonly "review.reviewers.set": ActionDtoShape_14eb08a2d7d60c14;
     readonly "review.prepare_round": ActionDtoShape_4f46e924bc8c751d;
-    readonly "review.settle_round": {
-        reviewId: string;
-        roundOrdinal: number;
-    };
     readonly "review.new_round": {
         [x: string]: unknown;
         reviewRound: ActionDtoShape_b5243c8c4dd0ce0a;
