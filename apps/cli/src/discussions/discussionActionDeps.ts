@@ -1,3 +1,4 @@
+import { readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { projectDiscussionGrantRecipientPreparationFailureV1 } from '@happier-dev/protocol/discussions/errors';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -262,10 +263,11 @@ export function createDiscussionActionDeps(options: Readonly<{
       && (context.externalActionCredential || context.externalActionExecutionAuthorization)) {
       return failure('discussion_attachment_upload_authority_unavailable');
     }
-    const agentOrigin = context.surface === 'agent' || context.actionCaller?.kind === 'session';
+    const initiatingCaller = readInitiatingActionCallerV1(context.actionCaller);
+    const agentOrigin = context.surface === 'agent' || initiatingCaller?.kind === 'session';
     const workflowReturn = context.discussionReplyReturn && 'kind' in context.discussionReplyReturn
       ? context.discussionReplyReturn : undefined;
-    const admittedSessionId = context.actionCaller?.kind === 'session' ? context.actionCaller.sessionId : context.defaultSessionId;
+    const admittedSessionId = initiatingCaller?.kind === 'session' ? initiatingCaller.sessionId : context.defaultSessionId;
     const source = context.sessionInputSource !== null && typeof context.sessionInputSource === 'object'
       ? context.sessionInputSource as Record<string, unknown> : null;
     const protectedDiscussionContext = hasProtectedDiscussionActionContextV1(context);

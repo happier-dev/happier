@@ -42,10 +42,14 @@ import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 
 const { axiosRequest, axiosGet, axiosPost } = vi.hoisted(() => ({ axiosRequest: vi.fn(), axiosGet: vi.fn(), axiosPost: vi.fn() }));
-// The credential transport registers proxy support and reads defaults before issuing a request.
-vi.mock('axios', () => ({ default: {
-  defaults: {}, interceptors: { request: { use: vi.fn() } }, request: axiosRequest, get: axiosGet, post: axiosPost,
-} }));
+// Keep Axios URL resolution real for the credential transport. Substitute the network calls.
+vi.mock('axios', async importOriginal => {
+  const { default: axios } = await importOriginal<typeof import('axios')>();
+  return { default: {
+    defaults: {}, getUri: axios.getUri.bind(axios), interceptors: { request: { use: vi.fn() } },
+    request: axiosRequest, get: axiosGet, post: axiosPost,
+  } };
+});
 
 import { createDiscussionActionDeps, createDiscussionAutonomousCheckInReader } from './discussionActionDeps';
 import { DiscussionAgentPublisherRequestV1Schema } from './discussionAgentPublisher';
@@ -1955,15 +1959,23 @@ describe('Home Discussion resource transport', () => {
     expect(axiosRequest).not.toHaveBeenCalled();
   });
 
-  it('refuses an Agent create when no atomic trusted first-message publisher exists', async () => {
+  const discussionAgentCaller = { kind: 'session' as const, sessionId: 'participant-session', starterDepth: 0, turnDepth: 0 };
+  const nestedDiscussionAgentCaller = { kind: 'plugin' as const, pluginId: 'happier.design', originSurface: 'agent' as const,
+    initiatingCaller: discussionAgentCaller };
+
+  it.each([discussionAgentCaller, nestedDiscussionAgentCaller])('refuses an Agent create from $kind without the trusted publisher', async actionCaller => {
     const result = await action()({ actionId: 'discussion.create', input: createInput,
       context: { ...context, surface: 'mcp', authority: 'present_user', defaultSessionId: 'participant-session',
-        actionCaller: { kind: 'session', sessionId: 'participant-session', starterDepth: 0, turnDepth: 0 } } });
+        actionCaller } });
     expect(result).toMatchObject({ ok: false, errorCode: 'discussion_action_session_publisher_missing' });
     expect(axiosRequest).not.toHaveBeenCalled();
   });
 
-  it.each(['plain', 'e2ee'] as const)('atomically seals an admitted MCP Agent create through its sole trusted %s publisher', async mode => {
+  it.each([
+    { mode: 'plain', surface: 'mcp', actionCaller: discussionAgentCaller },
+    { mode: 'e2ee', surface: 'mcp', actionCaller: discussionAgentCaller },
+    { mode: 'e2ee', surface: 'plugin', actionCaller: nestedDiscussionAgentCaller },
+  ] as const)('atomically seals an admitted $surface Agent publication through its sole trusted $mode publisher', async ({ mode, surface, actionCaller }) => {
     const { caller, homeId, currentnessResponse } = await discussionCreateFixture(mode);
     axiosRequest.mockImplementation(async (request: { url: string; method: string }) => {
       if (request.url.endsWith('/encryption/currentness')) return { status: 200, data: currentnessResponse };
@@ -1984,9 +1996,9 @@ describe('Home Discussion resource transport', () => {
           producerV1: { v: 1, kind: 'agent', sessionId: request.sessionId, toolCallId: request.toolCallId } } } };
     });
     const result = await action({ credentials: caller, serverIdentityId: homeId, postAgentMessage })({
-      actionId: 'discussion.create', input: createInput, context: { ...context, surface: 'mcp', authority: 'present_user',
-        defaultSessionId: 'participant-session', actionRequestId: 'create-tool',
-        actionCaller: { kind: 'session', sessionId: 'participant-session', starterDepth: 0, turnDepth: 0 } },
+      actionId: 'discussion.create', input: createInput, context: { ...context, surface, authority: 'present_user',
+        ...(actionCaller.kind === 'session' ? { defaultSessionId: 'participant-session' } : {}),
+        actionRequestId: 'create-tool', actionCaller },
     });
     expect(result).toMatchObject({ discussion: { title: 'Title' }, firstMessage: { content,
       producerV1: { sessionId: 'participant-session' }, messageRef: { kind: 'discussion', messageId: 'message-1' } } });
