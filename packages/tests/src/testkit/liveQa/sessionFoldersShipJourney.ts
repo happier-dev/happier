@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Page, type Request } from '@playwright/test';
 import assert from 'node:assert/strict';
 import { sessionListRowTestId } from '../uiE2e/sessionListRowTestId.ts';
 import { writeFile } from 'node:fs/promises';
@@ -18,6 +18,29 @@ import {
   readSessionOrganizationBatchResponseV1,
 } from '@happier-dev/protocol/sessions/organization/batch';
 import type { TestAuth } from '../auth';
+
+export async function readFolderWriteAttempts(
+  page: Pick<Page, 'on' | 'off'>,
+  homeUrl: string,
+  operation: () => Promise<void>,
+): Promise<readonly string[]> {
+  const writes: string[] = [];
+  const recordWrite = (request: Request) => {
+    const { origin, pathname } = new URL(request.url());
+    const method = request.method();
+    if (origin === homeUrl && method !== 'GET' && (pathname === SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1
+      || pathname === '/v2/session-organization/folders' || pathname.startsWith('/v2/session-organization/folders/'))) {
+      writes.push(`${method} ${pathname}`);
+    }
+  };
+  page.on('request', recordWrite);
+  try {
+    await operation();
+    return writes;
+  } finally {
+    page.off('request', recordWrite);
+  }
+}
 
 export async function runSessionFoldersShipJourney({
   page, appUrl, homeUrl, bundleUrl, serverId, recovery, machineId, machineLabel, workspace,
@@ -385,22 +408,13 @@ export async function runSessionFoldersShipJourney({
     console.log('PASS sidebar reordered, moved and deleted a nested Folder with persisted reload');
   });
   await checkpoint('folder cycle refusal', async () => {
-    const folderWrites: string[] = [];
-    const recordFolderWrite = (request: import('@playwright/test').Request) => {
-      if (request.method() !== 'GET' && /\/v2\/session-organization\/(?:folders|batch)/.test(request.url())) {
-        folderWrites.push(`${request.method()} ${new URL(request.url()).pathname}`);
-      }
-    };
-    page.on('request', recordFolderWrite);
-    try {
+    const folderWrites = await readFolderWriteAttempts(page, homeUrl, async () => {
       await drag(hotfix.node, child.testId, /A folder can[’']t go inside itself/i);
       const afterCycle = await currentSnapshot();
-      assert.deepEqual(folderWrites, []);
       assert.equal(afterCycle.folders.find(folder => folder.folderId === hotfix.record.folderId)?.parentFolderId, release.record.folderId);
       assert.equal(afterCycle.folders.find(folder => folder.folderId === child.record.folderId)?.parentFolderId, hotfix.record.folderId);
-    } finally {
-      page.off('request', recordFolderWrite);
-    }
+    });
+    assert.deepEqual(folderWrites, []);
     console.log('PASS folder into its own child refused with no write and unchanged ancestry');
   });
   await checkpoint('stable Move to search', async () => {
@@ -570,11 +584,12 @@ export async function runSessionFoldersShipJourney({
       .or(page.getByText('New folder', { exact: true })).filter({ visible: true }).first().click({ timeout: 12_000 });
     await finishFolderDraft('Spikes');
     const spikes = await named('Spikes');
-    const refusedWrite = expectedMove();
-    const refused = await drag(row(seeded[3].sessionId), spikes.testId, /A session stays with the project it runs in/i);
-    assert.equal(await refusedWrite, undefined);
-    assert.equal(await readAssignment(seeded[3].sessionId), undefined);
-    console.log('PASS cross-Project pointer drop refused with no write and unchanged assignment', JSON.stringify(refused));
+    const folderWrites = await readFolderWriteAttempts(page, homeUrl, async () => {
+      await drag(row(seeded[3].sessionId), spikes.testId, /A session stays with the project it runs in/i);
+      assert.equal(await readAssignment(seeded[3].sessionId), undefined);
+    });
+    assert.deepEqual(folderWrites, []);
+    console.log('PASS cross-Project pointer drop refused with no write and unchanged assignment');
   });
   let filingTargetId: string | undefined;
   let filingInstructionSessionId: string | undefined;
