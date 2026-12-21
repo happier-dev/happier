@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { storage } from '@/sync/domains/state/storage';
 import * as currentAuthModule from '@/auth/context/currentAuth';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 import * as connectedAccountDaemonModule from '@/sync/ops/connectedAccounts/connectedAccountDaemon';
 import * as deleteCurrentAccountModule from '@/sync/api/account/deleteCurrentAccount';
 import * as presentFirstKeyModule from '@/components/account/presentFirstKeyCredentialLifecycle';
@@ -23,6 +24,9 @@ const connectedAccount = (accountId: string, extra: Record<string, unknown> = {}
 async function eraseWith(rows: unknown[], revoke: (account: unknown) => unknown, machineIds: readonly string[] = ['m-1']) {
   const previous = storage.getState().machineListByServerId;
   storage.setState({ machineListByServerId: { ...previous, [SERVER]: machineIds.map(id => ({ id })) as never } });
+  // Device credential store boundary: deletion records native erasure under the Home's stored keys, which this
+  // harness does not seed (the shared test platform is not web). The deletion lifecycle above it stays real.
+  vi.spyOn(TokenStorage, 'rememberNativeConfirmedAccountErasure').mockResolvedValue();
   vi.spyOn(currentAuthModule, 'getCurrentAuth').mockReturnValue({
     logout: async (options?: { beforeMutation?: () => Promise<void> }) => { await options?.beforeMutation?.(); return { kind: 'completed' }; },
   } as never);

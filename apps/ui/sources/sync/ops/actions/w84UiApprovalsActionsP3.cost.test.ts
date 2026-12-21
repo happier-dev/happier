@@ -27,6 +27,7 @@ import { loadSyncSingletonForTests } from "@/dev/testkit/harness/syncSingletonLo
 import { resolveServerProfileScopeIdForIdentifier } from "@/sync/domains/server/serverProfiles";
 import { storage } from "@/sync/domains/state/storage";
 import * as currentAuthModule from "@/auth/context/currentAuth";
+import { TokenStorage } from "@/auth/storage/tokenStorage";
 import * as connectedAccountDaemonModule from "@/sync/ops/connectedAccounts/connectedAccountDaemon";
 import * as deleteCurrentAccountModule from "@/sync/api/account/deleteCurrentAccount";
 import * as presentFirstKeyModule from "@/components/account/presentFirstKeyCredentialLifecycle";
@@ -340,6 +341,9 @@ describe("W84 UI Approvals & Actions P3 cost contracts", () => {
       },
     });
 
+    // Device credential store boundary: deletion records native erasure under the Home's stored keys, which this
+    // harness does not seed (the shared test platform is not web). The deletion lifecycle above it stays real.
+    vi.spyOn(TokenStorage, "rememberNativeConfirmedAccountErasure").mockResolvedValue();
     vi.spyOn(currentAuthModule, "getCurrentAuth").mockReturnValue({
       logout: async (opts?: { beforeMutation?: () => Promise<void> }) => { await opts?.beforeMutation?.(); return { kind: "completed" }; },
     } as never);
