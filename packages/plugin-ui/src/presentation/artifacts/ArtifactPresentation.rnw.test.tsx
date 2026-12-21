@@ -16,7 +16,7 @@ function publicLink(overrides: Partial<HappierPublicLinkCardProps> = {}) {
     title="Public link" status="On" hiddenLabel="Created elsewhere" detail="Read only" description="Share this"
     expiresLabel="Expiry" usesLabel="Uses" consentTitle="Consent" consentDescription="Ask first" replacementNote="Replaces the link"
     colors={{ border: 'gray', inset: 'white', surface: 'white', text: 'black', secondary: 'gray', success: 'green' }}
-    typography={{ title: {}, subtitle: {}, emphasizedSubtitle: {}, mono: {}, consentTitle: {} }} Text={Text}
+    typography={{ title: {}, subtitle: {}, emphasizedSubtitle: {}, mono: {}, label: {} }} Text={Text}
     linkMark={<Text>Link</Text>} statusMark={<Text>Active</Text>}
     newControl={<Text>New</Text>} turnOffControl={<Text>Turn off</Text>} createControl={<Text>Create</Text>}
     expiryControl={<Text>Seven days</Text>} usesControl={<Text>Unlimited</Text>} consentControl={<Text>Enabled</Text>}

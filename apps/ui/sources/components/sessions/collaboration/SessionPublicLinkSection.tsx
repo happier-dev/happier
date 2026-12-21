@@ -350,7 +350,7 @@ export function SessionPublicLinkCard(props: Readonly<{
                 subtitle: { ...Typography.default(), ...ITEM_SUBTITLE_TEXT_METRICS.compact },
                 emphasizedSubtitle: { ...Typography.default('semiBold'), ...ITEM_SUBTITLE_TEXT_METRICS.compact },
                 mono: { ...Typography.mono(), ...ITEM_SUBTITLE_TEXT_METRICS.compact },
-                consentTitle: { ...Typography.default(), ...ITEM_TITLE_TEXT_METRICS.compact } }}
+                label: Typography.variant('label') }}
             Text={Text}
             linkMark={<Icon name="link" size={15} color={theme.colors.text.secondary} />}
             statusMark={<StatusDot color={theme.colors.state.success.foreground} size={6} />}
