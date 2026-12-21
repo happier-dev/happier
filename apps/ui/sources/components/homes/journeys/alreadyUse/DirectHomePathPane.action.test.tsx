@@ -46,6 +46,7 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', async () => {
         async startEndpoint() { return { handle: 'fixture', capability: 'local-only', port: 49152 }; },
         async stopEndpoint() {},
         async isEndpointListening() { return true; },
+        async removeBinding() { return { status: 'removed', previousBindingId: null }; },
         addListener() { return { remove() {} }; },
     },
     };
@@ -57,6 +58,7 @@ await loadSyncSingletonForTests();
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { DirectHomePathPane } = await import('./DirectHomePathPane');
 const { useHomeAddressConnection } = await import('../../add/useHomeAddressConnection');
+const { removeServerProfileUiAction } = await import('@/components/serverProfiles/removeServerProfileUiAction');
 const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
 const { HomeClientCertificateSavedSelectionProvider, useHomeClientCertificate } = await import('@/hooks/home/useHomeClientCertificate');
 
@@ -89,6 +91,38 @@ it.each([true, false])('checks signed-in Action admission before probing (disabl
     expect(probes.sort()).toEqual(disabled ? [] : ['/health', '/v1/features']);
 });
 
+it('only rerenders memoized certificate and address consumers when their values change', async () => {
+    await account.restore({ machines: [], currentAccount: false });
+    const address = 'https://stable-certificate-home.test:8443';
+    type Connection = ReturnType<typeof useHomeAddressConnection>;
+    const renderCertificate = vi.fn((_props: { control: Connection['certificate'] }) => null);
+    const renderConnection = vi.fn((_props: { control: Connection }) => null);
+    const CertificateConsumer = React.memo(renderCertificate);
+    const AddressConsumer = React.memo(renderConnection);
+    let current!: Connection;
+
+    function Parent(_props: { unrelated: string }) {
+        current = useHomeAddressConnection({ manualCertificateAddress: address });
+        return <>
+            <CertificateConsumer control={current.certificate} />
+            <AddressConsumer control={current} />
+        </>;
+    }
+    const screen = await renderScreen(<Parent unrelated="first" />);
+    await vi.waitFor(() => expect(current.ready).toBe(true));
+    renderCertificate.mockClear();
+    renderConnection.mockClear();
+
+    await screen.update(<Parent unrelated="second" />);
+    expect(renderCertificate).not.toHaveBeenCalled();
+    expect(renderConnection).not.toHaveBeenCalled();
+
+    await act(async () => { await expect(current.certificate.choose()).resolves.toBe('selected'); });
+    expect(renderCertificate).toHaveBeenCalled();
+    expect(renderConnection).toHaveBeenCalled();
+    expect(current.certificate.candidate?.label).toBe('Fixture certificate');
+});
+
 it('uses the certificate selected for the displayed origin before signed-in Home discovery', async () => {
     await account.restore({ machines: [], currentAccount: true });
     const address = 'https://another-home.test:8443';
@@ -117,7 +151,7 @@ it('uses the certificate selected for the displayed origin before signed-in Home
 it('keeps a saved verification visible on the collection row and shows the result when details reopen', async () => {
     await account.restore({ machines: [], currentAccount: false });
     const address = 'https://saved-home.test:8443';
-    await upsertServerProfile({ serverUrl: address, source: 'manual' });
+    const profile = await upsertServerProfile({ serverUrl: address, source: 'manual' });
     let finishGateway!: () => void;
     const pendingGateway = new Promise<void>(resolve => { finishGateway = resolve; });
     const discovery: string[] = [];
@@ -140,8 +174,8 @@ it('keeps a saved verification visible on the collection row and shows the resul
         row = useHomeClientCertificate({ address, mode: 'saved', enabled: true, observeBinding: false });
         return null;
     }
-    const layout = (showDetail: boolean) => <HomeClientCertificateSavedSelectionProvider>
-        <CollectionRow />
+    const layout = (showDetail: boolean, showRow = true) => <HomeClientCertificateSavedSelectionProvider>
+        {showRow ? <CollectionRow /> : null}
         {showDetail ? <Detail /> : null}
     </HomeClientCertificateSavedSelectionProvider>;
     const screen = await renderScreen(layout(true));
@@ -160,6 +194,15 @@ it('keeps a saved verification visible on the collection row and shows the resul
         expect(detail.phase).toBe('idle');
         expect(detail.failure).toEqual({ code: 'http_bad_request' });
         expect(detail.candidate).toBeNull();
+        await act(async () => {
+            await expect(removeServerProfileUiAction({
+                profileId: profile.id, serverUrl: address, thisComputer: 'disconnected',
+            })).resolves.toEqual({ kind: 'completed' });
+        });
+        await screen.update(layout(false, false));
+        await upsertServerProfile({ serverUrl: address, source: 'manual' });
+        await screen.update(layout(true));
+        expect(detail.failure).toBeNull();
     } finally {
         finishGateway();
         await outcome;

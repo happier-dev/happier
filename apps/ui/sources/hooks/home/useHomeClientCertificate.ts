@@ -39,10 +39,23 @@ export type HomeClientCertificateControl = HomeClientCertificateSelectionSnapsho
 const EMPTY_USES: HomeClientCertificateControl['otherUses'] = [];
 const readNoUses = () => EMPTY_USES;
 const SavedHomeCertificateSelections = createContext<Map<string, Selection> | null>(null);
+const mountedSavedSelections = new Set<Map<string, Selection>>();
+
+export function forgetSavedHomeCertificateSelection(origin: string): void {
+    for (const selections of mountedSavedSelections) {
+        const selection = selections.get(origin);
+        selections.delete(origin);
+        selection?.discard();
+    }
+}
 
 /** The Homes collection outlives its detail pages while a saved candidate is being checked. */
 export function HomeClientCertificateSavedSelectionProvider({ children }: Readonly<{ children: ReactNode }>) {
     const selections = useMemo(() => new Map<string, Selection>(), []);
+    useEffect(() => {
+        mountedSavedSelections.add(selections);
+        return () => { mountedSavedSelections.delete(selections); };
+    }, [selections]);
     return createElement(SavedHomeCertificateSelections.Provider, { value: selections }, children);
 }
 
@@ -130,25 +143,27 @@ export function useHomeClientCertificate(input: Readonly<{
         };
     }, [currentAddress, origin, showUses]);
     const otherUses = useSyncExternalStore(showUses ? subscribeServerProfiles : subscribeEmpty, readOtherUses, readNoUses);
-    const availability = !origin ? 'unavailable' as const
-        : native ? 'native' as const : Platform.OS === 'web' ? 'browser' as const : 'unavailable' as const;
+    const availability = !origin ? 'unavailable' : native ? 'native' : Platform.OS === 'web' ? 'browser' : 'unavailable';
+    const remedy = useMemo(
+        () => resolveHomeCertificateRemedy(state.failure, availability, state.binding?.locked),
+        [state.failure, availability, state.binding?.locked],
+    );
+    const readCertificateAttempt = useCallback(() => selection?.getSnapshot().certificateAttempt ?? null, [selection]);
 
-    return {
+    return useMemo(() => ({
         ...state,
         otherUses,
         origin,
         availability,
-        remedy: useMemo(
-            () => resolveHomeCertificateRemedy(state.failure, availability, state.binding?.locked),
-            [state.failure, availability, state.binding?.locked],
-        ),
+        remedy,
         choose,
         cancel: selection?.cancel ?? ignore,
         remove,
-        readCertificateAttempt: useCallback(() => selection?.getSnapshot().certificateAttempt ?? null, [selection]),
+        readCertificateAttempt,
         registerImportPasswordInput,
         submitImportPassword,
-    };
+    }), [state, otherUses, origin, availability, remedy, choose, selection, remove,
+        readCertificateAttempt, registerImportPasswordInput, submitImportPassword]);
 }
 
 async function chooseUnavailable(): Promise<'failed'> { return 'failed'; }

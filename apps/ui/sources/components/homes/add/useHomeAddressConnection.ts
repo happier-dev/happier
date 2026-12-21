@@ -51,5 +51,6 @@ export function useHomeAddressConnection(options?: Readonly<{ manualCertificateA
         if (!delivery.result) throw new Error('Missing Home address outcome');
         return delivery.result;
     }, [execute, origin, readCertificateAttempt, requiresAction, runSignedOutDraft]);
-    return { certificate, connect, ready: actionReady && certificate.phase === 'idle' };
+    const ready = actionReady && certificate.phase === 'idle';
+    return React.useMemo(() => ({ certificate, connect, ready }), [certificate, connect, ready]);
 }

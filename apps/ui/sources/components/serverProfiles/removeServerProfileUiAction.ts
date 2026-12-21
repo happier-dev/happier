@@ -11,6 +11,7 @@ import {
 import { resolveRetainedHomeAddresses } from '@/sync/domains/server/homeAddressSelection';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { forgetUnusedHomeClientCertificate } from '@/sync/runtime/homeClientCertificates/runtime';
+import { forgetSavedHomeCertificateSelection } from '@/hooks/home/useHomeClientCertificate';
 import { loadExpoPushTokensToUnregister } from '@/sync/domains/state/pushTokenRegistration';
 import { unregisterPushTokenForHomeBestEffort } from '@/sync/engine/account/syncAccount';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -117,7 +118,10 @@ async function forgetServerProfile(
     if (origins.size > 0) {
         const remainingOrigins = new Set(listServerProfiles().flatMap(remaining =>
             resolveRetainedHomeAddresses(remaining).map(address => resolveHomeClientCertificateOrigin(address))));
-        await Promise.all([...origins].filter(origin => !remainingOrigins.has(origin)).map(forgetUnusedHomeClientCertificate));
+        await Promise.all([...origins].filter(origin => !remainingOrigins.has(origin)).map(origin => {
+            forgetSavedHomeCertificateSelection(origin);
+            return forgetUnusedHomeClientCertificate(origin);
+        }));
     }
     fireAndForget(Promise.allSettled(
         pushCleanupTargets.map(async (target) =>
