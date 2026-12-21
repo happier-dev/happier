@@ -335,7 +335,7 @@ export function createHetznerNativeClient(options: HetznerNativeClientOptions) {
     },
     async options() {
       const [sizes, images, locations, pricingReply] = await Promise.all([
-        list('/server_types', 'server_types', sizeSchema), list('/images', 'images', imageSchema),
+        list('/server_types', 'server_types', sizeSchema), list('/images', 'images', imageSchema, 'type=system&status=available'),
         list('/locations', 'locations', locationSchema), request('/pricing'),
       ]);
       const { pricing } = decode(mini.object({ pricing: pricingSchema }), pricingReply);
