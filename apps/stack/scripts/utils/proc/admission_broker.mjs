@@ -145,6 +145,10 @@ function slotResidentKiB(slot, residentByRoot) {
   return slot.workingSetKiB ?? residentByRoot?.get(slot.pid) ?? 0;
 }
 
+// MemAvailable already accounts for resident pages. A started payload can
+// still grow to its admitted peak, even after a temporary working-set dip.
+const growthKiB = (slot, residentKiB) => Math.max(0, slot.floorKiB - residentKiB);
+
 const EPHEMERAL_REPO_ANCHOR = /(?:^|\/)((?:apps|packages|scripts|node_modules)\/.+)$/;
 const EPHEMERAL_TMP_PATH = /^(?:(?:\/private)?\/tmp|\/var\/tmp|\/dev\/shm|(?:\.\.\/)*(?:var\/)?tmp)\/(.+)$/;
 const EMBEDDED_EPHEMERAL_TMP = /(?:file:\/\/)?(?:(?:\/private)?\/tmp|\/var\/tmp|\/dev\/shm)\/[^\s"\x27`)]+/g;
@@ -239,8 +243,8 @@ async function socketListening(address) {
   } finally { peer.destroy(); }
 }
 
-/** Physical availability already excludes resident pages. Only a granted
- * launch that has not signalled payload start still needs its reservation. */
+/** Physical availability already excludes resident pages. Charge only
+ * the growth still possible within each grant. */
 export async function readAdmissionMemorySample({ slots = [],
   readProcesses = () => readLinuxWorkerProcesses({ includeEnvironment: false }),
   readMemory = readLinuxAdmissionMemory } = {}) {
@@ -279,10 +283,8 @@ export async function readAdmissionMemorySample({ slots = [],
     throw Object.assign(new Error('Memory observation unavailable'), { code: 'HSTACK_MEMORY_UNAVAILABLE' });
   }
   const residentMemoryKiB = [...residentByRoot.values()].reduce((sum, value) => sum + value, 0);
-  // MemAvailable already includes the cost of running payloads. Keep their
-  // resident usage for release projections, never as an additional hold.
   const creditedResidentMemoryKiB = residentMemoryKiB;
-  const pendingKiB = slots.reduce((sum, slot) => sum + (slot.hasPayload === false ? slot.floorKiB : 0), 0);
+  const pendingKiB = slots.reduce((sum, slot) => sum + growthKiB(slot, slotResidentKiB(slot, residentByRoot)), 0);
   const reservedMemoryKiB = pendingKiB + residentMemoryKiB;
   const availableKiB = Math.min(memory.availableMemoryKiB, hostRoomKiB(memory));
   const achievableMemoryKiB = Math.max(0, Math.min(memory.totalMemoryKiB, availableKiB + residentMemoryKiB));
@@ -706,7 +708,7 @@ export function createAdmissionBroker({ root,
     let pendingKiB = 0;
     let reservedCpuCores = 0;
     for (const slot of slots.values()) {
-      if (!hasSlotPayload(slot)) pendingKiB += slot.floorKiB;
+      pendingKiB += growthKiB(slot, residentOf(slot));
       reservedCpuCores += slotCharges.get(slot) ?? slot.cpuCores;
     }
     const availableKiB = Math.min(sample.availableMemoryKiB, hostRoomKiB(sample));
@@ -815,7 +817,7 @@ export function createAdmissionBroker({ root,
   // alone cannot spend a grant still waiting to launch.
   const hasSlotPayload = slot => slot.payloadStarted === true;
   const residentOf = slot => hasSlotPayload(slot) ? slotResidentKiB(slot, sampledResidentByRoot) : 0;
-  const slotMemoryChargeKiB = slot => hasSlotPayload(slot) ? residentOf(slot) : slot.floorKiB;
+  const slotMemoryChargeKiB = slot => Math.max(slot.floorKiB, residentOf(slot));
   function hasCommitEntry() {
     return [...slots.values()].some(isCommitEntry);
   }
@@ -1834,12 +1836,11 @@ export function createAdmissionBroker({ root,
     let heldCores = 0;
     for (const slot of slots.values()) {
       const residentKiB = residentOf(slot);
-      const chargeKiB = slotMemoryChargeKiB(slot);
-      const launchKiB = hasSlotPayload(slot) ? 0 : slot.floorKiB;
+      const launchKiB = growthKiB(slot, residentKiB);
+      const chargeKiB = residentKiB + launchKiB;
       pendingKiB += launchKiB;
       heldCores += slot.cpuCores;
-      // A release can make room through the running job’s resident pages
-      // or a pending launch, never both.
+      // Release frees resident pages and cancels outstanding growth.
       if (!requiredRelease && retainsCompilerMemoryFloor(slot) && (remainingSlotTimeMs(slot, now) ?? 0) <= 0
         && headFloorKiB + chargeKiB > sample.achievableMemoryKiB) {
         requiredRelease = { residentKiB, launchKiB, cpuCores: slot.cpuCores };

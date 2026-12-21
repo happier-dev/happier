@@ -845,8 +845,9 @@ a free lock, the wait diagnostic identifies that queued owner explicitly.
 
 In current 0.3 development, Linux worker admission uses live host
 `MemAvailable`. Each grant must leave the smaller of 10 GB (9,765,625 KiB) and 15% of `MemTotal`
-after its own peak and any grants whose payloads have yet to start.
-Once a payload starts, its actual use counts through live available memory.
+after its own peak and the outstanding growth of every active grant.
+Live available memory already accounts for resident pages. The broker holds
+only the positive difference between each grant and its current working set.
 `MemTotal` bounds physical capacity. The jobs slice's `memory.high` and
 `memory.max` are kernel crash guards. They do not reduce the admission budget.
 Existing broker processes load this change only on replacement through the
@@ -1676,10 +1677,9 @@ budget. An offered job keeps its reservation through launcher setup.
 The client reports payload start on its existing slot connection. For older
 clients, the existing stall observer can also establish CPU progress between
 scope readings. A successor measures running scopes when it adopts them.
-After payload start, only live `MemAvailable` accounts for the running job.
-The broker still observes its working set to forecast what a release can
-free and records late peaks for future grants. Simultaneous growth after
-start can consume headroom, so new offers still check current pressure.
+Starting a payload does not release its memory commitment. A working-set
+dip restores the corresponding growth charge until the slot ends. Missing
+measurements retain the full grant. The broker records peaks for future grants.
 Before each subsequent fitting offer, the
 broker samples memory and pressure again. Waiters that cannot fit still
 share the same observation.
@@ -1960,7 +1960,7 @@ The broker's published `unreservedMemoryKiB` deducts the pledge, so AUTO and
 read-only checks see capacity available without a duration-qualified backfill.
 Full commit-coherence comparisons rank their existing worker pool by the
 coherence compiler's admission class. As with other jobs, the broker charges
-the peak until the payload starts, then uses live host memory.
+the peak less current resident use until the slot ends.
 Retained clients may still send host reserves.
 The broker ignores them.
 The wait bound activates on existing release/recovery events, without a new
@@ -1988,7 +1988,7 @@ source observations keep their nonblocking policy.
 
 The host observation publishes resident shared memory (`shmemKiB`) and swap
 usage. These are diagnostic values. Queued clients' resident pages stay
-charged in `MemAvailable`. The broker reserves pending launches and checks
+charged in `MemAvailable`. The broker reserves outstanding growth and checks
 physical headroom and full memory pressure again at READY.
 When full memory PSI avg10 in `happier-jobs.slice` exceeds 10%, new grants
 wait on the broker's existing observation path. Sibling slices throttling
