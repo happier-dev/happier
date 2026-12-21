@@ -137,15 +137,16 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run) {
             } }),
         });
         daemon = await startTestDaemon({ testDir, happyHomeDir: cliHome, requireMachineControlReady: true, env, cliLaunchSpec: spec });
-        const cli = async (label, args, stdin) => {
-            const response = await runCliJson({ testDir, cliHomeDir: cliHome, serverUrl: home, webappUrl: app,
-                label: label + '-' + randomUUID(), args: [...args, '--json'], cliLaunchSpec: spec, env,
-                ...(stdin === undefined ? {} : { stdin }), acceptedExitCodes: [1] });
+        const invokeCli = (label, args, stdin) => runCliJson({ testDir, cliHomeDir: cliHome, serverUrl: home, webappUrl: app,
+            label: label + '-' + randomUUID(), args: [...args, '--json'], cliLaunchSpec: spec, env,
+            ...(stdin === undefined ? {} : { stdin }), acceptedExitCodes: [1] });
+        async function cli(label, args, stdin) {
+            const response = await invokeCli(label, args, stdin);
             if (!response.ok || response.data?.ok === false) {
                 throw new Error(label + ' failed (' + (response.error?.code ?? response.data?.errorCode ?? response.kind) + ')');
             }
             return response.data;
-        };
+        }
         let storage;
         const browserStep = async (operation, { restoreAccount = false } = {}) => {
             const browser = await chromium.launch({ args: ['--renderer-process-limit=3'] });
@@ -171,10 +172,12 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run) {
                 await browser.close();
             }
         };
-        const action = (id, input, { onMachine = true, change = false, wait = false } = {}) => cli(id, [
+        const actionArgs = (id, input, { onMachine = true, change = false, wait = false } = {}) => [
             'actions', 'invoke', id, '--input-json', JSON.stringify(input), '--server-id', signed.serverId,
             ...(onMachine ? ['--machine-id', signed.machineId] : []), ...(change ? ['--yes'] : []), ...(wait ? ['--wait'] : []),
-        ]);
+        ];
+        const action = (id, input, options) => cli(id, actionArgs(id, input, options));
+        const invokeAction = (id, input, options) => invokeCli(id, actionArgs(id, input, options));
         async function reviewed(actionId, call, matches) {
             const first = await call;
             if (first?.kind !== 'approval_request_created') return first;
@@ -193,7 +196,8 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run) {
         }
         const { installationId } = JSON.parse(await readFile(join(cliHome, 'installation-identity.json'), 'utf8'));
         assert.ok(installationId);
-        await run({ action, reviewed, cli, browserStep, signed, accountId, homeId, home, app, installationId, testDir, spec, env, capture, auth });
+        await run({ action, invokeAction, reviewed, cli, browserStep, signed, accountId, homeId, home, app, installationId, testDir, spec, env, capture, auth,
+            daemonState: daemon.state });
     } catch (error) {
         failed = true;
         throw error;

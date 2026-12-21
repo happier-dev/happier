@@ -2,23 +2,16 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import nacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import {
   DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_ROWS_EXPORT_ACTION_ID_V1,
-  DATABASE_STATEMENT_RUN_ACTION_ID_V1, type DatabaseSelectedRowsExportInputV1,
+  type DatabaseSelectedRowsExportInputV1,
 } from '@happier-dev/database-protocol';
-import { DatabaseReadStatementInputV1Schema } from '@happier-dev/plugin-sdk/database';
 import {
   ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema,
 } from '@happier-dev/protocol/account/encryptionMode';
 import { ACTION_INVOKE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
-import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import {
-  ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema, readActionOperationTerminalResultV1,
-} from '@happier-dev/protocol/actions/operations/v1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_SETUP_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -27,6 +20,7 @@ import {
   WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema,
 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/actions/actionInvokeInput';
+import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import {
   doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1,
 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -37,7 +31,6 @@ import {
   openExternalActionResponseV2, sealExternalActionRequestV2,
 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import {
   ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1,
   ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
@@ -46,13 +39,8 @@ import {
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ConnectedAccountAttemptResponseSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
-import { AccountPqEnrollmentMutationResponseV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import {
-  PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
-} from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import {
   DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentEnvironmentCreateResultV1Schema,
   DeploymentEnvironmentGetResultV1Schema,
@@ -60,21 +48,20 @@ import {
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
-import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createClientCredential } from '../../../sdk/src/clientCredential';
 import { connect } from '../../../sdk/src/index';
 import { createTestAccountRecoveryAuth, createTestAuth } from '../../src/testkit/auth';
 import { startDatabaseWorkbenchInsightsFixture } from '../../src/testkit/databaseWorkbench';
+import {
+  assertDatabaseWorkbenchStopPolicy, readJson, requestJson, withEncryptedMint, withExternalPatMcpClient,
+} from '../../src/testkit/databaseWorkbenchCallers';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { startDeploymentProvidersHttp } from '../../src/testkit/deploymentProvidersHttp';
-import { connectStdioMcp, parseMcpActionExecuteResult, type ExternalMcpClient } from '../../src/testkit/externalMcp';
-import { fetchJson } from '../../src/testkit/http';
+import { parseMcpActionExecuteResult } from '../../src/testkit/externalMcp';
 import { repoRootDir } from '../../src/testkit/paths';
-import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { startServerLight } from '../../src/testkit/process/serverLight';
-import { waitFor } from '../../src/testkit/timing';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 
 const neonReadAction = { pluginId: 'happier.deploy.neon', localId: 'projects-list-read' };
@@ -89,65 +76,7 @@ function neonReadGrant(machineId: string) {
   };
 }
 
-function requestJson(endpoint: string, bearer: string, path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST') {
-  return fetchJson<unknown>(new URL(path, endpoint).href, {
-    method, headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-}
-
-async function readJson(...args: Parameters<typeof requestJson>) {
-  const response = await requestJson(...args);
-  if (response.status < 200 || response.status >= 300) throw new Error(`${args[2]} returned HTTP ${response.status}`);
-  return response.data;
-}
-
 type ProjectHome = Awaited<ReturnType<typeof startProjectDaemonFixture>>;
-type ProjectOwner = Awaited<ReturnType<ProjectHome['createAccount']>>;
-
-async function withEncryptedMint(
-  home: ProjectHome,
-  owner: ProjectOwner,
-  use: (mint: {
-    tokenId: string;
-    label: Awaited<ReturnType<typeof prepareCliPrivateLabel>>;
-    access: Awaited<ReturnType<typeof wrapApiTokenEncryptionAccessV2>>;
-    formatCredential: (bearer: string) => string;
-  }) => Promise<void>,
-) {
-  const { actionServerApiUrl: endpoint, serverId } = home;
-  const accountId = readAccountIdFromToken(owner.auth.token);
-  if (!accountId) throw new Error('Missing fixture Account ID');
-  const enrollment = AccountPqEnrollmentMutationResponseV1Schema.parse(await readJson(
-    endpoint, owner.auth.token, '/v1/account/encryption', { operation: 'prepare_pq_enrollment' }, 'PATCH',
-  ));
-  if (enrollment.status !== 'enrolled') throw new Error(`Expected enrolled content keys, got ${enrollment.status}`);
-  const contentPublicKey = Buffer.from(nacl.box.keyPair.fromSecretKey(owner.auth.accountMachineKey).publicKey).toString('base64');
-  const context = {
-    serverIdentityId: serverId, accountId, contentPublicKey, accountXWingPublicKey: enrollment.enrollment.binding.xWingDraft11Pk,
-  };
-  const tokenId = randomUUID();
-  const label = await prepareCliPrivateLabel({
-    endpoint, token: owner.auth.token, accountId, accountMode: 'e2ee',
-    readXWingPublicKey: () => readOwnAccountXWingPublicKey(owner.credentials),
-    recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
-    binding: { entity: 'account_api_token', field: 'label', id: tokenId }, value: 'Neon caller fixture',
-  });
-  const wrappingSecret = randomBytes(32);
-  const contentRoot = deriveAccountContentRootV2(owner.auth.accountSigningSeed);
-  try {
-    const access = await wrapApiTokenEncryptionAccessV2({
-      context: { ...context, tokenId }, wrappingSecret, contentRoot,
-      contentPrivateKey: owner.auth.accountMachineKey, randomBytes,
-    });
-    await use({ tokenId, label, access, formatCredential: bearer => formatAccountApiTokenCredentialV1({
-      ...context, bearer, wrappingSecret: wrappingSecret.toString('base64url'),
-    }) });
-  } finally {
-    wrappingSecret.fill(0);
-    contentRoot.fill(0);
-  }
-}
 
 const providerPreload = new URL('../../src/testkit/deploymentProvidersHttpPreload.mjs', import.meta.url).href;
 
@@ -577,141 +506,26 @@ it('honors standalone MCP Stop policy while the public API can stop and recover'
   const testDir = await mkdtemp(join(tmpdir(), 'happier-dbw-callers-stop-'));
   let fixture: Awaited<ReturnType<typeof startDatabaseWorkbenchInsightsFixture>> | undefined;
   try {
-    const home = await startDatabaseWorkbenchInsightsFixture({ testDir });
-    fixture = home;
-    const { owner, machine, postgres, targets, actionServerApiUrl: endpoint } = home;
-    const target = targets.selected;
+    fixture = await startDatabaseWorkbenchInsightsFixture({ testDir });
+    const { owner, machine, postgres, sourceOptions } = fixture;
     const cli = await owner.actionsFromEnrolledCli(machine);
-    const machineTarget = { kind: 'machine', machineId: machine.target.machineId } as const;
-    const statement = (sql: string) => DatabaseReadStatementInputV1Schema.parse({
-      operation: 'statement.run', target, mode: 'read', statement: { sql, parameters: [] },
-    });
-    await withEncryptedMint(home, owner, async ({ tokenId, label, access, formatCredential }) => {
-      const { token } = AccountApiTokensCreateActionOutputV1Schema.parse(await readJson(
-        endpoint, owner.auth.token, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, { tokenId, label, encryption: { access } },
-      ));
-      const credential = formatCredential(token);
-      const sdk = connect({ endpoint, token: credential });
-      const withRunningStatement = async (
-        stop: (operationId: string, activeCount: () => Promise<number>) => Promise<void>,
-      ) => {
-        const requestId = randomUUID();
-        const queryTag = `DBW_API_STOP_${requestId.replaceAll('-', '')}`;
-        const queryMatch = `FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active' AND query LIKE '%${queryTag}%'`;
-        const activeCount = async () => Number(await postgres.sql('dbw_selected', `SELECT count(*) ${queryMatch}`));
-        const waiter = new AbortController();
-        const executing = sdk.actions.invoke(DATABASE_STATEMENT_RUN_ACTION_ID_V1,
-          statement(`SELECT pg_sleep(600) /* ${queryTag} */`), { target: machineTarget, requestId, signal: waiter.signal });
-        void executing.catch(() => undefined);
-        try {
-          await waitFor(async () => await activeCount() === 1, { context: 'API statement is active in PostgreSQL before Stop' });
-          const listed = ActionOperationListV1ResponseSchema.parse(await sdk.actions.execute(
-            ACTION_OPERATION_LIST_ACTION_ID_V1, machine.target, { target: machineTarget },
-          ));
-          const operations = listed.items.filter(operation => operation.requestId === requestId);
-          expect(operations).toHaveLength(1);
-          await stop(operations[0]!.operationId, activeCount);
-          await waitFor(async () => await activeCount() === 0, { context: 'Stop removed the exact native PostgreSQL statement' });
-        } finally {
-          try {
-            await postgres.sql('dbw_selected', `SELECT pg_cancel_backend(pid) ${queryMatch}`);
-          } finally {
-            waiter.abort();
-            await executing.catch(() => undefined);
-          }
-        }
-      };
-      const policy = { actionId: ACTION_OPERATION_CANCEL_ACTION_ID_V1, audience: 'mcp' } as const;
-      const setPolicy = async (mode: 'ask_first' | 'off' | 'default') => {
-        const changed = await cli.executeReviewed('actions.policy.set', { ...policy, mode });
-        expect(changed).toMatchObject({ ok: true, result: { ...policy, mode } });
+    const policy = { actionId: ACTION_OPERATION_CANCEL_ACTION_ID_V1, audience: 'mcp' } as const;
+    await assertDatabaseWorkbenchStopPolicy({
+      testDir, sourceOptions, home: fixture, owner, address: machine.target, target: fixture.targets.selected,
+      recovery: { sql: "SELECT 'after_stop' AS result", value: 'after_stop' },
+      executeAsPerson: (id, input) => owner.execute(id, input),
+      sql: query => postgres.sql('dbw_selected', query),
+      async setPolicy(mode) {
+        expect(await cli.executeReviewed('actions.policy.set', { ...policy, mode }))
+          .toMatchObject({ ok: true, result: { ...policy, mode } });
         expect(await cli.execute('actions.policy.get', policy))
           .toMatchObject({ ok: true, result: { ...policy, mode } });
-      };
-      try {
-        await setPolicy('off');
-        await withRunningStatement(async operationId => {
-          await expect(sdk.actions.execute(ACTION_OPERATION_CANCEL_ACTION_ID_V1, {
-            ...machine.target, operationId,
-          }, { target: machineTarget })).resolves.toEqual({ kind: 'requested' });
-        });
-        await withExternalPatMcpClient({ testDir, endpoint, sourceOptions: home.sourceOptions, token: credential }, async client => {
-          await withRunningStatement(async (operationId, activeCount) => {
-            const stopFromMcp = async () => parseMcpActionExecuteResult(await client.callTool({
-              name: ACTION_EXECUTE_TOOL_NAME,
-              arguments: { actionId: ACTION_OPERATION_CANCEL_ACTION_ID_V1,
-                input: { ...machine.target, operationId }, machineId: machine.target.machineId },
-            }));
-            await setPolicy('ask_first');
-            const ask = await stopFromMcp();
-            expect(ask).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-            if (!ask.ok) throw new Error(`Standalone MCP Stop refused (${ask.errorCode})`);
-            const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(ask.result);
-            expect(await owner.execute('approval.request.get', { artifactId }))
-              .toMatchObject({ ok: true, result: { artifactId, request: { actionId: policy.actionId, status: 'open' } } });
-            expect(await activeCount()).toBe(1);
-
-            await setPolicy('off');
-            expect(await stopFromMcp()).toMatchObject({ ok: false, errorCode: 'action_disabled' });
-            expect(await activeCount()).toBe(1);
-
-            await setPolicy('default');
-            expect(await stopFromMcp()).toEqual({ ok: true, result: { kind: 'requested' } });
-          });
-        });
-        const recovery = await sdk.actions.invoke(DATABASE_STATEMENT_RUN_ACTION_ID_V1,
-          statement("SELECT 'after_stop' AS result"), { target: machineTarget });
-        const accepted = ActionOperationAcceptedResultSchema.safeParse(recovery);
-        let result: unknown = recovery;
-        if (accepted.success) {
-          const observed = await owner.execute('action.operations.get', {
-            ...machine.target, operationId: accepted.data.operationId, waitForTerminal: true,
-          });
-          if (!observed.ok) throw new Error(`Recovery query observation failed (${observed.errorCode})`);
-          const settled = ActionOperationGetV1ResponseSchema.parse(observed.result);
-          if (settled.kind !== 'found') throw new Error('Missing recovery query operation');
-          const terminal = readActionOperationTerminalResultV1(settled.operation);
-          if (terminal?.ok !== true) throw new Error('Recovery query did not succeed');
-          result = terminal.result;
-        }
-        expect(result).toMatchObject({
-          ok: true, operation: 'statement.run', results: [{ rows: [{ cells: [{ type: 'text', value: 'after_stop' }] }] }],
-        });
-      } finally {
-        await sdk.close();
-      }
+      },
     });
   } finally {
     try { await fixture?.stop(); } finally { await rm(testDir, { recursive: true, force: true }); }
   }
 }, 0);
-
-async function withExternalPatMcpClient(params: Readonly<{
-  testDir: string; endpoint: string; sourceOptions: string; token: string;
-}>, use: (client: ExternalMcpClient) => Promise<void>) {
-  // Use the CLI's actual stdio protocol dependency and launch the public command
-  // from a fresh Home directory with no signed-in terminal credential.
-  const env = {
-    CI: '1', NODE_ENV: process.env.NODE_ENV, PATH: process.env.PATH ?? '', NODE_OPTIONS: params.sourceOptions,
-    HAPPIER_HOME_DIR: join(params.testDir, 'external-mcp'), HAPPIER_SERVER_URL: params.endpoint,
-    HAPPIER_TOKEN: params.token, HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-    HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
-  };
-  const launch = await resolveCliTestLaunchSpec({ testDir: params.testDir, env }, { preferSourceEntrypoint: true });
-  try {
-    const { client } = await connectStdioMcp({
-      command: launch.command, args: [...launch.args, 'mcp', 'serve', '--server-url', params.endpoint], cwd: launch.cwd,
-      env: { ...launch.env, ...env },
-    });
-    try {
-      await use(client);
-    } finally {
-      await client.close();
-    }
-  } finally {
-    await launch.cleanup?.();
-  }
-}
 
 async function checkExternalMcp(params: Readonly<{
   testDir: string; endpoint: string; sourceOptions: string; token: string; input: unknown;
