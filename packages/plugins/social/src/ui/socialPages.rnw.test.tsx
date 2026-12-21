@@ -579,6 +579,27 @@ describe('Social native surfaces', () => {
     expect(reads).toContain(SOCIAL_ACTIONS.scheduledList);
   });
 
+  it('presents the mounted scheduled Action refusal and its Add Machine remediation in Settings', async () => {
+    const { default: surface } = await import('./SocialSettingsSurface.js');
+    const message = 'Add a machine to run this action';
+    const remediation = { kind: 'openSettings', path: '/settings/machines/add' } as const;
+    const presentActionFailure = vi.fn(() => ({ reason: message, nextStep: null, technicalDetails: [] }));
+    await mountNative(surface, {
+      executeAction: ({ action }) => {
+        if (action === 'connectedServices.accounts.list') return { accounts: [] };
+        if (typeof action !== 'string' && action.localId === SOCIAL_ACTIONS.providersList) return { providers: [] };
+        throw new PluginError({ code: 'unavailable', message, remediation,
+          diagnostics: [{ code: 'plugin_surface_action_projection_unavailable', severity: 'error' }] });
+      },
+      presentActionFailure,
+    });
+    expect(document.body.textContent).toContain(message);
+    expect(document.body.textContent).not.toContain('Some Social details could not be loaded');
+    expect(presentActionFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ failure: expect.objectContaining({ errorCode: 'unavailable', message, remediation }) }),
+    );
+  });
+
   it('scrolls as one page in its column, its read notice under the header and no empty Accounts box', async () => {
     const { default: surface } = await import('./SocialSettingsSurface.js');
     await mountNative(surface, {

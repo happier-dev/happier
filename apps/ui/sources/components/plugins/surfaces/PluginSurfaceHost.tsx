@@ -1363,7 +1363,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     const hostQuietStateActions = useSurfaceStateQuietActions();
     const { readMachineResourceRecovery } = props;
     const addMachineAction = useAddMachineAction(useRouter());
-    const isAppPage = canonicalIdentity.mount.kind === 'destination' && canonicalIdentity.mount.container === 'appPage';
+    const presentsActionFailureRecovery = destinationContainer === 'appPage' || destinationContainer === 'settingsPage';
     const destinationRowRenderer = usePluginDestinationRowRenderer();
     const findRegistrationHost = useFindSurfaceRegistrationHost();
     const mediaStage = usePluginUiMediaStage();
@@ -1436,7 +1436,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
                 ...(hostStateSize === undefined ? {} : { stateSize: hostStateSize }),
                 ...(hostQuietStateActions ? { stateActions: 'quiet' as const } : {}),
                 readMachineResourceRecovery,
-                ...(isAppPage ? {
+                ...(presentsActionFailureRecovery ? {
                     renderActionFailureRecovery: failure => {
                         const remediation = failure.remediation;
                         if (remediation?.kind !== 'openSettings' || remediation.path !== MACHINES_ADD_ROUTE) return undefined;
@@ -1459,7 +1459,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
             props.entityDragBinding,
             hostStateSize,
             hostQuietStateActions,
-            isAppPage,
+            presentsActionFailureRecovery,
             addMachineAction,
             readMachineResourceRecovery,
             detailsPaneBinding,

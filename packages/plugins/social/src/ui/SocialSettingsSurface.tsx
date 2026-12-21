@@ -1,5 +1,7 @@
 import { useMemo } from 'react';
-import { defineUiSurface, ErrorState, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { Action, defineUiSurface, ErrorState, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { projectPluginActionRejectionV1 } from '@happier-dev/plugin-ui/hostApi';
 import { SOCIAL_POSTS_PAGE } from '../actionIds.js';
 import type { SocialAccountFacts } from './model.js';
 import { renderNetworkMark } from './posts/postWords.js';
@@ -16,16 +18,27 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     : [], [accountsRead, providers]);
   const accountsFailed = accountsRead?.status === 'rejected';
   const [attentionRead, reloadAttention] = useSocialRead(hostApi, accountsRead ? readScheduledAttention : null);
+  const attentionRecovery = useMemo(() => {
+    const error = attentionRead?.status === 'rejected' ? attentionRead.reason : undefined;
+    return isPluginError(error) && error.remediation?.kind === 'openSettings'
+      ? projectPluginActionRejectionV1(error, t) : null;
+  }, [attentionRead, t]);
+  const attentionFailed = attentionRead?.status === 'rejected' && attentionRecovery === null;
+  const readFailed = accountsFailed || attentionFailed;
   const retryFailedReads = () => {
     if (accountsFailed) reloadAccounts();
-    if (attentionRead?.status === 'rejected') reloadAttention();
+    if (attentionFailed) reloadAttention();
   };
   const openAccount = ({ network, id, service }: SocialAccountFacts) =>
     hostApi.openConnectedAccounts({ service: service ?? socialRef(network), accountId: id }).then(reloadAccounts);
   return (
     <SocialSettingsPage
-      notice={accountsFailed || attentionRead?.status === 'rejected'
-        ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')} onRetry={retryFailedReads} /> : null}
+      notice={readFailed || attentionRecovery ? <>
+        {readFailed
+          ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')} onRetry={retryFailedReads} />
+          : null}
+        {attentionRecovery ? <Action.Failure execution={attentionRecovery} kind="unavailable" /> : null}
+      </> : undefined}
       accounts={accounts}
       providers={providers}
       needsYou={attentionRead?.status === 'fulfilled' ? attentionRead.value ?? 0 : 0}

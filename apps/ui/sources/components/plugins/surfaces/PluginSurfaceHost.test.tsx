@@ -4288,10 +4288,11 @@ describe('PluginSurfacePlacementHost', () => {
         }
     });
 
-    it('lets a page Action failure claim the host Add a machine recovery', async () => {
+    it.each(['appPage', 'settingsPage'] as const)(
+        'lets a %s Action failure claim the host Add a machine recovery', async container => {
         const { Action, LoadingState } = await import('@happier-dev/plugin-ui');
         const { projectPluginActionRejectionV1 } = await import('@happier-dev/plugin-ui/hostApi');
-        const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+        const { PluginSettingsPageHost, PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
         const { router } = await import('expo-router');
         const { storage } = await import('@/sync/domains/state/storage');
         const pluginId = 'acme.browser';
@@ -4328,11 +4329,21 @@ describe('PluginSurfacePlacementHost', () => {
             renderer: { kind: 'reactNative', contributionId: 'native-panel', requiredHostMethods: ['executeAction'] },
         });
         const placement = { ...declaration, hostSupplies: [], hostCompatibility: 'compatible' as const };
+        const settingsBinding = normalizePluginUiSettingsPageBindingV1({
+            pluginId, pageId: 'page', rendererId: 'native-panel',
+        });
+        if (!settingsBinding) throw new Error('Expected the Settings binding');
+        const page: PluginUiSettingsPageProjection = {
+            ...placement, id: `settingsPage:${pluginId}:page`, contributionKind: 'settingsPage', descriptorId: 'page',
+            page: { id: { pluginId, localId: 'page' }, group: { kind: 'host', id: 'general' }, title: 'Index' },
+            binding: settingsBinding,
+        };
         const projection = { ...generatedReactNativeProjection, generation: 1,
             installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Index plugin', version: '1.0.0',
                 enabled: true, source: { kind: 'bundled' as const, locator: pluginId },
                 declaredExecution: { daemonActions: true, contributionPoints: false } } },
-            surfacePlacementsById: { [placement.id]: placement },
+            surfacePlacementsById: container === 'appPage' ? { [placement.id]: placement } : {},
+            settingsPagesById: container === 'settingsPage' ? { [page.id]: page } : {},
             actionsById: { [`${pluginId}/read-index`]: projectedDaemonUiAction({
                 pluginId, localId: 'read-index', machineId: 'machine_1', materializationId: 'index-installation',
             }) },
@@ -4341,8 +4352,12 @@ describe('PluginSurfacePlacementHost', () => {
             pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
             machineId: null, serverId: lifetime.scope.serverId, platform: 'web', accountLifetime: lifetime,
             reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
-        }}><PluginSurfacePlacementHost placement={placement} pluginUiProjection={projection} platform="web"
-            reactNativeLoaderBackend={{ backendId: 'commonJs', available: true }} />
+        }}>
+            {container === 'settingsPage'
+                ? <PluginSettingsPageHost page={page} pluginUiProjection={projection} platform="web"
+                    reactNativeLoaderBackend={{ backendId: 'commonJs', available: true }} />
+                : <PluginSurfacePlacementHost placement={placement} pluginUiProjection={projection} platform="web"
+                    reactNativeLoaderBackend={{ backendId: 'commonJs', available: true }} />}
         </AppShellPluginUiProjectionValueProvider>);
         try {
             await vi.waitFor(() => expect(screen.findByTestId('read-index'), surfaceFixtureDiagnostics(screen, pluginId)).not.toBeNull());
