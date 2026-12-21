@@ -1,10 +1,27 @@
 import { test, expect, type Page } from '@playwright/test';
+import { ConnectedAccountAttemptResponseSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
+import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION, CONNECTED_SERVICES_ACCOUNTS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
+import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
+import { resolveScmHostingConnectedAccountPurposeV1 } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
+import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/projectUsageQueryDelivery';
+import { execFileSync } from 'node:child_process';
+import { GITHUB_PLUGIN_ID, GITHUB_CONNECTED_ACCOUNT_SERVICE } from '../../../plugins/scm-github/src/observations/githubProviderContracts';
+import { GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID } from '../../../plugins/scm-github/src/adapter';
+import { startGithubCliBoundary } from '../../src/testkit/githubCliBoundary';
+import { prepareSourceCliPluginUiArtifacts } from '../../../../apps/cli/scripts/prepareSourcePluginUiArtifacts.mjs';
+import { prepareNativeCustody } from '../../../../apps/cli/src/test-setup';
+import { writeExecutableShim } from '../../../../apps/cli/src/testkit/fs/executableShim';
+import { repoRootDir } from '../../src/testkit/paths';
+import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
+import { USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { recordCanvasPngText } from '../../src/testkit/uiE2e/recordCanvasPngText';
 import { createUsageWidgetPresets, flattenWidgetLayoutWidgetsV1, WidgetAreaPresetV1Schema, type UsageWidgetPresetId } from '@happier-dev/protocol/widgets';
 import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -18,7 +35,7 @@ import {
 } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { usageViewReadyExpression } from '../../../../apps/stack/scripts/perf/journeys/usage.mjs';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
@@ -42,7 +59,7 @@ import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../src/t
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { enrollProjectDaemonHome } from '../../src/testkit/daemon/projectDaemonEnrollment';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
-import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
+import { FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
 import { waitForTerminalConnectReadySurface } from '../../src/testkit/uiE2e/terminalConnectApprovalFlow';
 import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
 
@@ -169,6 +186,195 @@ test.describe('ui e2e: usage dashboard', () => {
     });
 
     test('reads and customizes Usage, admits an outside source, and saves a private Recap', readsAndCustomizesUsage);
+    let githubAccountRuntime: ReturnType<typeof prepareSourceCliPluginUiArtifacts> | undefined;
+    let nativeSessionRuntime: ReturnType<typeof prepareNativeCustody> | undefined;
+    for (const mode of ['plain', 'e2ee'] as const) {
+      test(`links the merged change to the cost of the Session that produced it (${mode})`, { tag: '@usage' }, async ({ page }) => {
+        test.setTimeout(540_000);
+        if (!uiBaseUrl) throw new Error('missing Web fixture');
+        if (process.platform === 'linux') {
+          nativeSessionRuntime ??= prepareNativeCustody(join(repoRootDir(), 'apps', 'cli'), undefined, { sessionTargets: false });
+          await nativeSessionRuntime;
+        }
+        const { baseUrl: serverUrl } = await selectUsageHome(mode);
+        const webUrl = uiBaseUrl;
+        const account = await createUsageAccount(serverUrl, mode);
+        const { headers, authSnapshot } = account;
+        const testDir = run.testDir(`merged-usage-work-${mode}`);
+        // This fixture launches the CLI from source. Prepare the real bundled Account graph before authentication.
+        githubAccountRuntime ??= prepareSourceCliPluginUiArtifacts({
+          repoRoot: repoRootDir(), workspaceNames: ['plugins-scm-github'],
+          inputCacheDir: join(testDir, 'plugin-graph-cache'),
+        });
+        expect(await githubAccountRuntime).toMatchObject({ pluginFailures: [] });
+        const cliHomeDir = join(testDir, 'cli-home');
+        const directory = join(testDir, 'workspace');
+        const file = join(directory, 'release.txt');
+        const fixtureScript = join(repoRootDir(), 'packages/tests/src/fixtures/fake-grok-usage-work.mjs');
+        const shellQuote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+        const isWindows = process.platform === 'win32';
+        const vendorPath = await writeExecutableShim({
+          dir: testDir,
+          fileName: isWindows ? 'grok.cmd' : 'grok',
+          contents: isWindows
+            ? `@echo off\r\n"${process.execPath}" "${fixtureScript}" %*\r\n`
+            : `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(fixtureScript)} "$@"\n`,
+        });
+        const repository = 'usage-fixture/merged-work';
+        const repositoryPath = `/repos/${repository}`;
+        const title = 'Fix the reconnect report';
+        const sessionTitle = 'Release report Session';
+        await initGitRepo({ repoDir: directory });
+        await writeFile(file, 'original\n');
+        execGit(directory, ['add', '--', 'release.txt']);
+        execGit(directory, ['commit', '-m', 'Initial work']);
+        execGit(directory, ['branch', '-M', 'main']);
+        execGit(directory, ['remote', 'add', 'origin', `https://github.com/${repository}.git`]);
+        const sha = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: directory, encoding: 'utf8' }).trim();
+        const baseSha = sha();
+        execGit(directory, ['branch', 'work']);
+        execGit(directory, ['symbolic-ref', 'HEAD', 'refs/heads/work']);
+        let merged: { headSha: string; mergeSha: string; at: string } | undefined;
+        const github = await startGithubCliBoundary({ responseForRequest: request => {
+          const path = new URL(request.path, 'https://api.github.com');
+          if (path.pathname === repositoryPath) return { statusCode: 200, body: {
+            full_name: repository, html_url: `https://github.com/${repository}`, default_branch: 'main', private: true,
+          } };
+          if (path.pathname !== `${repositoryPath}/pulls`) return undefined;
+          return { statusCode: 200, body: merged && path.searchParams.get('state') !== 'open' ? [{
+            number: 1, title, state: 'closed', merged: true, draft: false, merged_at: merged.at,
+            html_url: `https://github.com/${repository}/pull/1`, merge_commit_sha: merged.mergeSha,
+            base: { ref: 'main', sha: baseSha }, head: { ref: 'work', sha: merged.headSha },
+          }] : [] };
+        } });
+        try {
+          await installAuthBootstrapStorageSnapshot(page, authSnapshot);
+          const { machineId } = await enrollUsageTerminal(page, testDir, cliHomeDir, account);
+          const env = {
+            ...withWorkspaceSourceRuntime({ ...process.env, ...github.env }), CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
+            HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_SERVER_URL: serverUrl, HAPPIER_WEBAPP_URL: webUrl,
+            HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+            PATH: [testDir, process.env.PATH].filter(Boolean).join(delimiter),
+            HAPPIER_GROK_PATH: vendorPath,
+            GROK_CONNECTED_ACCOUNT_MODE: 'api-key', XAI_API_KEY: 'synthetic-only', XAI_BASE_URL: 'http://127.0.0.1:1',
+            GH_CONFIG_DIR: join(testDir, 'gh'), GH_TOKEN: '', GITHUB_TOKEN: '', GH_ENTERPRISE_TOKEN: '', GITHUB_ENTERPRISE_TOKEN: '',
+          };
+          const daemon = await startTestDaemon({
+            testDir, happyHomeDir: cliHomeDir, env, requireMachineControlReady: true,
+          });
+          try {
+            const invoke = async (action: string, input: unknown, options?: { local?: boolean; acceptHeld?: boolean }) => {
+              const result = await runCliJson({
+                testDir, cliHomeDir, serverUrl, webappUrl: webUrl, env,
+                label: `usage-work-${action}-${randomUUID()}`, acceptedExitCodes: [1],
+                args: ['actions', 'invoke', action, ...(options?.local ? [] : ['--machine-id', machineId]),
+                  '--input-json', JSON.stringify(input), '--yes', '--json'],
+              });
+              const error = result.error;
+              if (options?.acceptHeld && !result.ok && error && typeof error === 'object' && 'code' in error && error.code === 'approval_result_held') {
+                return;
+              }
+              if (!result.ok) {
+                const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+                  && /^[a-z][a-z0-9_.-]+$/u.test(error.code) ? error.code : 'unknown';
+                throw new Error(`Fixture Action ${action} refused (${code})`);
+              }
+              return result.data;
+            };
+            const service = GITHUB_CONNECTED_ACCOUNT_SERVICE;
+            const readConnected = async () => {
+              const value = await invoke(CONNECTED_SERVICES_ACCOUNTS_LIST_ACTION_ID_V1, { service });
+              return CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1[CONNECTED_SERVICES_ACCOUNTS_LIST_ACTION_ID_V1].parse(value).accounts;
+            };
+            expect(await readConnected()).toHaveLength(0);
+            const authentication = CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION;
+            const begun = ConnectedAccountAttemptResponseSchema.parse(await invoke(authentication.beginConnect, {
+              service, modeId: 'fine-grained-pat',
+            }));
+            if (begun.status !== 'awaitingManual') throw new Error(`Fixture forge connection settled as ${begun.status}`);
+            await invoke(authentication.submitManual, {
+              attemptId: begun.attemptId, fields: { token: 'constructed-usage-work-forge-credential' },
+            }, { acceptHeld: true });
+            const accounts = await readConnected();
+            expect(accounts).toHaveLength(1);
+            const connected = accounts[0];
+            if (!connected) throw new Error('Fixture forge Account was not connected');
+            const { purpose } = resolveScmHostingConnectedAccountPurposeV1({
+              pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID,
+            }, GITHUB_CONNECTED_ACCOUNT_SERVICE);
+            expect(await invoke('connectedServices.purposes.default.set', {
+              purpose, machineId, target: { kind: 'account', account: connected.account.ref },
+            })).toMatchObject({ applied: true });
+
+            const session = await startUsageSession({
+              testDir, cliHomeDir, serverUrl, webappUrl: webUrl, env,
+            }, directory, ['--machine-id', machineId, '--prompt', 'Write the release report.']);
+            const readTurn = async () => {
+              const reply = await fetchJson<unknown>(`${serverUrl}/v1/sessions/${session}/turns`, { headers });
+              expect(reply.status).toBe(200);
+              return SessionTurnsProjectionV1Schema.parse(reply.data).turns[0];
+            };
+            await expect.poll(async () => (await readTurn())?.status, { timeout: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS }).toBe('completed');
+            const turn = await readTurn();
+            if (!turn?.terminalAt) throw new Error('Scripted Work turn did not finish');
+            expect(await readFile(file, 'utf8')).toBe('Written by the Work provider');
+            await invoke('session.title.set', { sessionId: session, title: sessionTitle });
+            execGit(directory, ['add', '--', 'release.txt']);
+            execGit(directory, ['commit', '-m', title]);
+            const headSha = sha();
+            // The daemon remains on the feature checkout. The fixture forge observes its real merge into main.
+            const mergeSha = execFileSync('git', ['commit-tree', `${headSha}^{tree}`, '-p', baseSha, '-p', headSha, '-m', title], {
+              cwd: directory, encoding: 'utf8',
+            }).trim();
+            execGit(directory, ['update-ref', 'refs/heads/main', mergeSha, baseSha]);
+            const mergeAndParents = execFileSync('git', ['rev-list', '--parents', '-1', mergeSha], { cwd: directory, encoding: 'utf8' }).trim();
+            expect(mergeAndParents.split(' ')).toEqual([mergeSha, baseSha, headSha]);
+            const query = { queries: [{
+              session, period: { relative: '30days' }, includeWorkEvidence: true, includeSessionEvidence: true,
+              includeContributions: true, includeComparison: false, includeQuota: false, includeQuotaHistory: false,
+            }] };
+            const readUsage = async (local: boolean) =>
+              UsageQueryBatchResultSchema.parse(await invoke(USAGE_QUERY_ACTION_ID_V1, query, { local })).results[0];
+            await expect.poll(async () => {
+              const rows = (await readUsage(false))?.accounting?.contributions ?? [];
+              return rows.filter(row => row.turnId === turn.turnId && row.cost.costSource === 'provider_reported')
+                .map(row => row.cost.reportedUsd);
+            }, { timeout: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS }).toEqual([1.25]);
+            const readOutcome = async () => {
+              const result = await readUsage(true);
+              const outcome = result?.work?.outcomes.find(candidate => candidate.pullRequest.mergeCommitSha === mergeSha);
+              const linkedContributions = new Set(outcome?.contributionIds);
+              const allocatedCost = (result?.accounting?.contributions ?? [])
+                .filter(row => linkedContributions.has(row.id) && row.turnId === turn.turnId && row.cost.costSource === 'provider_reported')
+                .reduce((total, row) => total + (row.cost.reportedUsd ?? 0), 0);
+              return { state: outcome?.pullRequest.state, allocatedCost };
+            };
+            expect(await readOutcome()).toEqual({ state: undefined, allocatedCost: 0 });
+            merged = { headSha, mergeSha, at: new Date().toISOString() };
+            await expect.poll(readOutcome, { timeout: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS })
+              .toEqual({ state: 'merged', allocatedCost: 1.25 });
+
+            const workUrl = `${webUrl}/settings/usage?happier_hmr=0&layoutId=work&metric=cost`;
+            const valueWidget = widget('work', 'usage_session_value');
+            await gotoDomContentLoadedWithRetries(page, workUrl, 420_000);
+            await waitForAuthenticatedRouteUi({
+              page, targetUrl: workUrl, expectedPathname: '/settings/usage',
+              requiredTestIds: ['usage-page.header', `${valueWidget}.frame.title`],
+            });
+            await page.getByTestId(valueWidget).scrollIntoViewIfNeeded();
+            const mergedSession = page.getByTestId(/\.body\.merged-row-[0-9]+$/u).filter({ hasText: sessionTitle });
+            await expect(mergedSession.getByText('$1.25', { exact: true })).toBeVisible({ timeout: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS });
+            expect(await readOutcome()).toEqual({ state: 'merged', allocatedCost: 1.25 });
+            await expect(mergedSession.getByText(sessionTitle, { exact: true })).toBeVisible();
+          } finally {
+            await daemon.stop();
+          }
+        } finally {
+          await github.stop();
+        }
+      });
+    }
+
     test('generates a story from native Usage and exports the same total as PNG', { tag: '@usage' }, async ({ page }) => {
       test.setTimeout(540_000);
       if (!server || !uiBaseUrl) throw new Error('missing fixtures');
@@ -357,6 +563,31 @@ test.describe('ui e2e: usage dashboard', () => {
     expect(result.ok, action).toBe(true);
     return result.data;
   }
+
+  async function startUsageSession(
+    params: Omit<Parameters<typeof runCliJson>[0], 'label' | 'args'>,
+    directory: string,
+    options: readonly string[],
+  ): Promise<string> {
+    const result = await runCliJson({ ...params, label: 'usage-session-create', acceptedExitCodes: [1],
+      args: ['session', 'create', '--path', directory, '--agent', 'grok', '--terminal-json', '{"mode":"plain"}',
+        '--json', ...options],
+    });
+    if (!result.ok) {
+      const error = result.error;
+      const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+        ? error.code : 'unknown';
+      const cause = ActionFailureCauseV1Schema.safeParse(
+        error && typeof error === 'object' && 'failureCause' in error ? error.failureCause : undefined,
+      );
+      const reason = cause.success && cause.data.errorCode ? `, ${cause.data.phase} ${cause.data.errorCode}` : '';
+      throw new Error(`CLI could not start the Usage Session (${code}${reason})`);
+    }
+    const sessionId = (result.data as { session?: { id?: unknown } } | undefined)?.session?.id;
+    if (typeof sessionId !== 'string' || sessionId.length === 0) throw new Error('CLI did not return a created Session');
+    return sessionId;
+  }
+
 
   async function readsAndCustomizesUsage({ page }: { page: Page }) {
     test.setTimeout(540_000);
@@ -752,6 +983,21 @@ test.describe('ui e2e: usage dashboard', () => {
     const day = 86_400_000;
     const account = await createUsageAccount(serverUrl, mode);
     const { headers, authSnapshot } = account;
+    const signIn = async (browserPage: Page) => {
+      if (mode === 'plain') {
+        await installAuthBootstrapStorageSnapshot(browserPage, authSnapshot);
+        return;
+      }
+      await test.step('Sources: sign in through Account recovery', async () => {
+        const restoreUrl = new URL('/restore/manual', webUrl);
+        restoreUrl.search = new URLSearchParams({ happier_hmr: '0', server: serverUrl, returnTo: '/' }).toString();
+        await gotoDomContentLoadedWithRetries(browserPage, restoreUrl.href);
+        const recoveryInput = browserPage.getByTestId('restore-manual-secret-input');
+        await recoveryInput.fill(formatRecoveryKey(account.auth.accountSigningSeed));
+        await browserPage.getByTestId('restore-manual-submit').click();
+        await recoveryInput.waitFor({ state: 'detached' });
+      });
+    };
     const cliHome = join(testDir, 'usage-cli');
     const claudeHome = join(testDir, 'claude-native');
     const codexHome = join(testDir, 'codex-native');
@@ -791,7 +1037,7 @@ test.describe('ui e2e: usage dashboard', () => {
       };
     };
     const beforeImport = { total: 0, claudeNative: 0, codexNative: 0 };
-    if (page) await installAuthBootstrapStorageSnapshot(page, authSnapshot);
+    if (page) await signIn(page);
     const enrollment = await enrollUsageTerminal(page, testDir, cliHome, account);
     const daemonEnv = {
       ...process.env, CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
@@ -900,7 +1146,7 @@ test.describe('ui e2e: usage dashboard', () => {
           });
           await test.step('Sources: scroll the frame and reveal its Machine row', async () => {
             await page.getByTestId(title).scrollIntoViewIfNeeded();
-            await page.getByTestId(machine).scrollIntoViewIfNeeded();
+            await page.getByTestId(machine).scrollIntoViewIfNeeded({ timeout: 0 });
           });
         };
         if (mode === 'e2ee') {
@@ -926,52 +1172,47 @@ test.describe('ui e2e: usage dashboard', () => {
       if (!page) return;
       expect(await totals()).toEqual(beforeImport);
       const imported = { ...beforeImport, total: 64, codexNative: 64 };
-      if (mode === 'plain') {
-        await test.step('Sources: cancel consent, then import from the same found row', async () => {
-          const sourcesWidget = widget(sources, 'usage_sources');
-          const source = `${sourcesWidget}.body.machine.${enrollment.machineId}.source.${codex.sourceId}`;
-          const add = page.getByTestId(`${source}.add`);
-          const confirm = page.getByTestId('actions.confirmation-review.decision-approve')
-            .or(page.getByTestId('web-modal-confirm')).filter({ visible: true });
-          const cancel = page.getByTestId('actions.confirmation-review.decision-reject')
-            .or(page.getByTestId('web-modal-cancel')).filter({ visible: true });
+      await test.step('Sources: cancel consent, then import from the same found row', async () => {
+        const sourcesWidget = widget(sources, 'usage_sources');
+        const source = `${sourcesWidget}.body.machine.${enrollment.machineId}.source.${codex.sourceId}`;
+        const add = page.getByTestId(`${source}.add`);
+        const confirm = page.getByTestId('actions.confirmation-review.decision-approve')
+          .or(page.getByTestId('web-modal-confirm')).filter({ visible: true });
+        const cancel = page.getByTestId('actions.confirmation-review.decision-reject')
+          .or(page.getByTestId('web-modal-cancel')).filter({ visible: true });
 
-          await add.click();
-          await expect(confirm).toBeVisible();
-          await cancel.click();
-          await expect(confirm).toBeHidden();
-          await expect(add).toBeVisible();
-          const stillFound = UsageSourcesActionListV1Schema.parse(await invokeNativeUsage(cli, USAGE_SOURCE_GET_ACTION_ID, codex));
-          expect(stillFound.sources).toMatchObject([{ sourceId: codex.sourceId, consent: 'disabled', status: 'found' }]);
-          expect(await totals()).toEqual(beforeImport);
+        await add.click();
+        await expect(confirm).toBeVisible();
+        await cancel.click();
+        await expect(confirm).toBeHidden();
+        await expect(add).toBeVisible();
+        const stillFound = UsageSourcesActionListV1Schema.parse(await invokeNativeUsage(cli, USAGE_SOURCE_GET_ACTION_ID, codex));
+        expect(stillFound.sources).toMatchObject([{ sourceId: codex.sourceId, consent: 'disabled', status: 'found' }]);
+        expect(await totals()).toEqual(beforeImport);
 
-          await add.click();
-          await confirm.click();
-          await expect.poll(totals).toEqual(imported);
-
-          const browser = page.context().browser();
-          if (!browser) throw new Error('Missing browser for the independent source read');
-          const cold = await browser.newContext({ viewport: { width: 390, height: 844 } });
-          try {
-            const reopened = await cold.newPage();
-            await installAuthBootstrapStorageSnapshot(reopened, authSnapshot);
-            const query = new URLSearchParams({ happier_hmr: '0', layoutId: sources, server: serverUrl });
-            const targetUrl = `${webUrl}/settings/usage?${query}`;
-            await gotoDomContentLoadedWithRetries(reopened, targetUrl);
-            await waitForAuthenticatedRouteUi({ page: reopened, targetUrl, expectedPathname: '/settings/usage',
-              requiredTestIds: ['usage-page.header', `${sourcesWidget}.frame.title`] });
-            const counted = reopened.getByTestId(`${source}.counted`);
-            await counted.scrollIntoViewIfNeeded();
-            await expect(counted).toHaveAttribute('aria-checked', 'true');
-            expect(await totals()).toEqual(imported);
-          } finally {
-            await cold.close();
-          }
-        });
-      } else {
-        await invokeNativeUsage(cli, USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...codex, enabled: true });
+        await add.click();
+        await confirm.click();
         await expect.poll(totals).toEqual(imported);
-      }
+
+        const browser = page.context().browser();
+        if (!browser) throw new Error('Missing browser for the independent source read');
+        const cold = await browser.newContext({ viewport: { width: 390, height: 844 } });
+        try {
+          const reopened = await cold.newPage();
+          await signIn(reopened);
+          const query = new URLSearchParams({ happier_hmr: '0', layoutId: sources, server: serverUrl });
+          const targetUrl = `${webUrl}/settings/usage?${query}`;
+          await gotoDomContentLoadedWithRetries(reopened, targetUrl);
+          await waitForAuthenticatedRouteUi({ page: reopened, targetUrl, expectedPathname: '/settings/usage',
+            requiredTestIds: ['usage-page.header', `${sourcesWidget}.frame.title`] });
+          const counted = reopened.getByTestId(`${source}.counted`);
+          await counted.scrollIntoViewIfNeeded({ timeout: 0 });
+          await expect(counted).toHaveAttribute('aria-checked', 'true');
+          expect(await totals()).toEqual(imported);
+        } finally {
+          await cold.close();
+        }
+      });
       await invokeNativeUsage(cli, USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...claude, enabled: true });
       const bothSources = { ...imported, total: 79, claudeNative: 15 };
       await expect.poll(totals).toEqual(bothSources);
