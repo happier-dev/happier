@@ -355,6 +355,38 @@ describe('Windows protected ACL boundary', () => {
     expect(message).not.toContain('sensitive-invalid-output');
   });
 
+  it.each(['async', 'sync'] as const)('protects %s paths beyond the Windows MAX_PATH limit and UNC paths', async mode => {
+    const longPath = `C:\\Users\\user\\AppData\\Local\\Temp\\${'a'.repeat(100)}\\.happier\\plugins\\state\\${'f'.repeat(64)}.json.7476.${'0'.repeat(36)}.tmp`;
+    expect(longPath.length).toBeGreaterThan(260);
+    const opened: string[] = [];
+    // Mirrors windows1: icacls.exe and Windows PowerShell report "path not found" for a plain
+    // drive path past MAX_PATH and open the same file through its extended-length form.
+    const runCommand = (command: string, args: readonly string[]) => {
+      if (command === 'whoami.exe') return { exitCode: 0, stdout: '"USER","S-1-5-21-123"', stderr: '' };
+      const target = command === 'icacls.exe' ? args[0] : args[4];
+      if (!target || (target.length >= 260 && !target.startsWith('\\\\?\\'))) {
+        return { exitCode: 3, stdout: '', stderr: `${target}: The system cannot find the path specified.` };
+      }
+      opened.push(target);
+      if (command === 'icacls.exe' || args[3]?.includes('Set-Acl')) return { exitCode: 0, stdout: '', stderr: '' };
+      return { exitCode: 0, stdout: JSON.stringify({ ownerSid: 'S-1-5-21-123', protected: true, reparsePoint: false, rules: [
+        { sid: 'S-1-5-21-123', type: 'Allow', inherited: false, rights: 'FullControl' },
+        { sid: 'S-1-5-18', type: 'Allow', inherited: false, rights: 'FullControl' },
+      ] }), stderr: '' };
+    };
+    const boundary = mode === 'async'
+      ? createWindowsProtectedAclBoundary({ runCommand: async (command, args) => runCommand(command, args) })
+      : createWindowsProtectedAclBoundarySync({ runCommand });
+
+    await boundary.applyAndVerify({ path: longPath, kind: 'file' });
+    await boundary.verify({ path: '\\\\server\\share\\private.json', kind: 'file' });
+
+    expect(opened).toEqual([
+      `\\\\?\\${longPath}`, `\\\\?\\${longPath}`, `\\\\?\\${longPath}`,
+      '\\\\?\\UNC\\server\\share\\private.json',
+    ]);
+  });
+
   it('reports command, exit code, and bounded stderr without exposing stdout', () => {
     const longStderr = `Access denied. ${'x'.repeat(600)}`;
     const boundary = createWindowsProtectedAclBoundarySync({
