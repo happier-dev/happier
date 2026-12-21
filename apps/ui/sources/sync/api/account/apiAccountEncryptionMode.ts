@@ -147,9 +147,11 @@ function publishAccountEncryptionInvalidation(options: AccountEncryptionInvalida
     if (event.home) {
         accountEncryptionModeReads.invalidate(event.home.profileId);
         accountEncryptionIdentityReads.invalidate(event.home.profileId);
-        for (const [key, entry] of preSocketBootWitnesses) {
-            if (entry.scope === event.home.profileId || (event.home.portableIdentity && entry.scope === event.home.portableIdentity)) {
-                preSocketBootWitnesses.delete(key);
+        if (event.reason !== 'transport-withdrawal') {
+            for (const [key, entry] of preSocketBootWitnesses) {
+                if (entry.scope === event.home.profileId || (event.home.portableIdentity && entry.scope === event.home.portableIdentity)) {
+                    preSocketBootWitnesses.delete(key);
+                }
             }
         }
         if (event.home.portableIdentity) {
@@ -159,7 +161,7 @@ function publishAccountEncryptionInvalidation(options: AccountEncryptionInvalida
     } else {
         accountEncryptionModeReads.reset();
         accountEncryptionIdentityReads.reset();
-        preSocketBootWitnesses.clear();
+        if (event.reason !== 'transport-withdrawal') preSocketBootWitnesses.clear();
     }
     for (const projection of accountEncryptionModeHomeRevisions.values()) {
         if (accountEncryptionInvalidationAffectsHome(projection.home, event.home)) {
@@ -246,9 +248,8 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
         const obsProfile = getServerProfileById(canonicalServerId);
         const obsEndpoint = obsProfile ? canonicalizeServerUrl(obsProfile.canonicalServerUrl ?? obsProfile.serverUrl) : '';
         const obsScopeId = obsHome?.portableIdentity ?? obsHome?.profileId ?? canonicalServerId;
-        const obsRevision = getAccountEncryptionModeCacheRevision(canonicalServerId);
         const preKey = obsEndpoint
-            ? JSON.stringify(['home-identity-v1', obsScopeId, obsEndpoint, resolveAuthCredentialsScopeKey(options.credentials), obsRevision])
+            ? JSON.stringify(['home-identity-v1', obsScopeId, obsEndpoint, resolveAuthCredentialsScopeKey(options.credentials)])
             : null;
         const preEntry = preKey ? preSocketBootWitnesses.get(preKey) : undefined;
         if (preKey && preEntry) {
@@ -512,18 +513,21 @@ async function readPendingAccountEncryptionCurrentness(
     const canonicalIdentityKey = sharesCanonicalHomeRead
         ? JSON.stringify(['home-identity-v1', homeScopeId, canonicalEndpoint, credScopeKey, revision])
         : null;
+    const preSocketKey = sharesCanonicalHomeRead
+        ? JSON.stringify(['home-identity-v1', homeScopeId, canonicalEndpoint, credScopeKey])
+        : null;
     const result = await accountEncryptionIdentityReads.run(
         canonicalIdentityKey ?? JSON.stringify([transportKey, credScopeKey, revision]),
         physicalSignal => readAccountEncryptionCurrentness(credentials, { request: physicalRequest, signal: physicalSignal }, 'identity'),
         { scope: sharesCanonicalHomeRead ? homeScopeId : (readTransport?.scope ?? transportKey ?? request), signal },
     );
     if (
-        canonicalIdentityKey
+        preSocketKey
         && effectiveServerId
         && getAccountEncryptionModeCacheRevision(effectiveServerId) === revision
         && !sync?.getAccountEncryptionObservationBinding(credentials, effectiveServerId)
     ) {
-        preSocketBootWitnesses.set(canonicalIdentityKey, { scope: homeScopeId, witness: result });
+        preSocketBootWitnesses.set(preSocketKey, { scope: homeScopeId, witness: result });
     }
     return result;
 }
@@ -541,7 +545,15 @@ export async function fetchAccountEncryptionIdentity(
     const binding = options.usage === 'identity' ? options.request
         ? readAccountEncryptionObservationBinding(options.request, credentials)
         : sync?.getAccountEncryptionObservationBinding(credentials) ?? null : null;
-    if (binding) return await binding.read(options.signal);
+    if (binding) {
+        const bootCtrl = resolveSocketBootWitnessController(binding, credentials);
+        const bootWitness = bootCtrl?.peekBootWitness();
+        if (bootWitness) {
+            admitReportedAccountMode({ reported: bootWitness.mode, custody: readAccountE2eeCustody(credentials) });
+            return projectAccountEncryptionIdentity(bootWitness);
+        }
+        return await binding.read(options.signal);
+    }
     return projectAccountEncryptionIdentity(options.usage === 'identity'
         ? await readPendingAccountEncryptionCurrentness(credentials, options)
         : await fetchAccountEncryptionCurrentness(credentials, options));

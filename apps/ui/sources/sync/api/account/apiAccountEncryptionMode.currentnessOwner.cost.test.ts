@@ -228,6 +228,9 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
         expect(w1.mode).toBe("plain");
         expect(currentnessCalls).toBe(1);
 
+        // Transport-withdrawal during initial socket setup must not discard the pre-socket boot witness.
+        invalidateAccountEncryptionModeCache({ serverId: home.id, reason: "transport-withdrawal" });
+
         // 2. Socket observation initializes and adopts the pre-socket boot witness.
         const observation = createSocketAccountEncryptionObservation({
             credentials,
