@@ -1063,10 +1063,13 @@ export function createExtensionController(chromeApi) {
     if (!activeTab || typeof activeTab.id !== 'number') {
       return { ok: false, errorCode: 'no_active_tab', error: 'No active tab available.' };
     }
-    return await submitPopupRequest({
+    const result = await submitPopupRequest({
       kind: 'tab_handoff', tabId: activeTab.id, title: activeTab.title, url: activeTab.url,
       ...(typeof sessionId === 'string' && sessionId.trim() ? { sessionId: sessionId.trim() } : {}),
     });
+    // The accepted handoff continues in the App after the toolbar closes.
+    if (result.ok) explicitlyConnected = true;
+    return result;
   }
 
   async function authorizeDragInWithDaemon({ tabId, ownerSessionId, url }) {

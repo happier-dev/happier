@@ -80,6 +80,55 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(mock.nativePort.disconnect).toHaveBeenCalledTimes(1);
   });
 
+  it('attaches the handed-off tab after the toolbar closes, with access limited to its custodian', async () => {
+    const accountId = 'browser-owner';
+    const sessionId = 'selected-session';
+    const mock = createMockChrome();
+    mock.tabs.set(77, { id: 77, url: 'https://example.test/', title: 'Signed-in tab', groupId: -1, windowId: 1 });
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
+    const actions = createExtensionBridgeActionHandler({ bridge, custodianAccountId: accountId });
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    const detached = bridge.attachBridgeWriter(mock.emitNativeMessage, { id: 'native-browser', close: () => {} });
+    mock.nativePort.disconnect.mockImplementation(detached);
+    const app = vi.fn<Parameters<typeof bridge.setTabHandoff>[0]>().mockResolvedValue({ ok: true });
+    const removeHandoff = bridge.setTabHandoff(app);
+    // Chrome Native Messaging is the machine boundary. Keep the actual daemon
+    // admission, bridge connection identity and delayed attach Action below it.
+    mock.nativePort.postMessage.mockImplementation(message => {
+      if (typeof message !== 'object' || message === null || !('kind' in message)) return;
+      if (message.kind !== 'tab_handoff') {
+        bridge.handleIncomingBridgeMessage(message);
+        return;
+      }
+      if (!('requestId' in message) || typeof message.requestId !== 'string') return;
+      const requestId = message.requestId;
+      void bridge.handleTabHandoff({ ...message }).then(result => {
+        mock.emitNativeMessage({ kind: 'tab_handoff_ack', requestId, ...result });
+      });
+    });
+    const attach = (requester: string) => actions.execute('browser.bridge.attachTab', {
+      browserSessionId: sessionId, tabId: 77, connectionId: 'native-browser',
+    }, { authenticatedLocalRootCustody: {
+      accountId: requester, machineId: 'browser-machine', installationId: 'browser-installation', serverIdentityId: 'browser-home',
+    } });
+    try {
+      await controller.init();
+      const closePopup = mock.openPopup(() => {});
+      mock.emitNativeMessage({ kind: 'bridge_ready' });
+      expect(controller.isConnected()).toBe(true);
+      await expect(mock.sendPopupMessage({ kind: 'popup_new_group' })).resolves.toEqual({ ok: true });
+      expect(app).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'native-browser', tabId: 77 }));
+      closePopup();
+      expect(mock.alarms.size).toBe(0);
+      await expect(attach('different-account')).resolves.toMatchObject({ status: 'failed', errorCode: 'permission_denied' });
+      expect(mock.tabs.get(77)?.groupId).toBe(-1);
+      await expect(attach(accountId)).resolves.toMatchObject({ status: 'attached', mine: false });
+      expect(bridge.readAttachedTabCount()).toBe(1);
+      expect(mock.tabs.get(77)?.groupId).toBeGreaterThanOrEqual(100);
+    } finally { removeHandoff(); controller.disconnect(); detached(); actions.dispose(); bridge.dispose(); }
+  });
+
   it('pushes popup status only when its debugger error count changes', async () => {
     const mock = createMockChrome();
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
