@@ -369,34 +369,38 @@ export async function replayReviewJourney(journey, run, options = {}) {
         void bindProfile(response);
       };
       page.on('response', observeProfile);
-      const requiresHomeConfirmation = canonicalHome && canonicalHome.origin !== home;
-      let observedHomeChallenge = false;
-      const confirmKnownHome = async () => {
-        if (!requiresHomeConfirmation) return;
-        // The ordinary sign-up owns readiness. Listen across cold App
-        // navigation and begin the modal assertion when Home issues the challenge.
-        const issued = await page.waitForResponse(response => {
+      const verifyHomeSignup = async () => {
+        if (!canonicalHome || canonicalHome.origin === home) return;
+        // Register both listeners before navigation. The App's Home selection can
+        // make the exact canonical challenge redeemable without a second prompt.
+        const homePost = path => response => {
           const url = new URL(response.url());
-          return url.origin === home && url.pathname === '/v1/auth/challenge' && response.ok();
-        }, { timeout: 0 });
-        observedHomeChallenge = true;
+          return url.origin === home && url.pathname === path && response.request().method() === 'POST' && response.ok();
+        };
+        const redeemed = page.waitForResponse(homePost('/v1/auth'), { timeout: 0 });
+        void redeemed.catch(() => {});
+        const issued = await page.waitForResponse(homePost('/v1/auth/challenge'), { timeout: 0 });
         const { audience } = await issued.json();
         assert.equal(audience.serverIdentityId, homeId);
         assert.equal(audience.origin, canonicalHome.origin);
-        const dialog = page.getByRole('dialog').filter({ hasText: home }).filter({ hasText: canonicalHome.origin });
-        await expect(dialog).toBeVisible({ timeout: browserTimeout });
-        await dialog.getByTestId('web-modal-confirm').click();
-        console.log(JSON.stringify({ journey, step, confirmedCanonicalHome: canonicalHome.origin }));
+        const dialog = page.getByRole('dialog', { name: 'Is this the right Home?' })
+          .filter({ hasText: home }).filter({ hasText: canonicalHome.origin });
+        await Promise.race([redeemed, dialog.waitFor({ state: 'visible' }).then(async () => {
+          await dialog.getByTestId('web-modal-confirm').click();
+          await redeemed;
+        })]);
+        console.log(JSON.stringify({ journey, step, redeemedCanonicalHome: canonicalHome.origin }));
       };
+      const verifiedSignup = verifyHomeSignup();
       await Promise.all([
-        confirmKnownHome(),
+        verifiedSignup,
         authenticateAndStartDaemon({ page, testDir: cliHomeDir, cliHomeDir,
           serverUrl: home, uiBaseUrl: app, initialUiUrl: uiUrl(), cliLaunchSpec, extraEnv: cliEnv,
           requireMachineControlReady: true,
           beforeTerminalConnect: async () => {
             // Let sign-up reach the signed Home before starting any wait for its Profile.
             await (profile ?? bindProfile(await page.waitForResponse(isSignedHomeProfile)));
-            assert.ok(!requiresHomeConfirmation || observedHomeChallenge, 'Sign-up must prove the selected Home');
+            await verifiedSignup;
             await prepareAccount?.(page, open);
           } }).then(daemon => { record.daemon = daemon; }),
       ]);
