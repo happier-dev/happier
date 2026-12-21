@@ -258,10 +258,8 @@ describe('SessionSpawnNewInputV2Schema', () => {
     // Server-start drafts describe birth, never the transport observer's preference.
     expect(sessionSpawnInput.SessionServerStartSpawnDraftV1Schema.safeParse(observed).success).toBe(false);
   });
-  it('keeps transport observation out of both Agent authoring contracts', () => {
-    expect(sessionSpawnInput.SessionSpawnNewAgentAuthoringInputV2Schema.safeParse(input).success).toBe(true);
+  it('keeps transport observation out of the Agent authoring contract', () => {
     expect(sessionSpawnInput.SessionSpawnNewActionAgentAuthoringInputV2Schema.safeParse(input).success).toBe(true);
-    expect(sessionSpawnInput.SessionSpawnNewAgentAuthoringInputV2Schema.safeParse({ ...input, observeSessionCommit: true }).success).toBe(false);
     expect(sessionSpawnInput.SessionSpawnNewActionAgentAuthoringInputV2Schema.safeParse({ ...input, observeSessionCommit: true }).success).toBe(false);
   });
   it('admits private authoring provenance for negotiated spawn while excluding server-visible drafts', () => {

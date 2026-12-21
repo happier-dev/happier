@@ -432,12 +432,6 @@ export const SessionSpawnNewActionAgentAuthoringInputV2Schema = lazyZodSchema(()
   agentTarget: true,
 }).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudSessionSpawn)));
 
-/** Session Agents may inherit these choices; the start owner resolves them before creation admission. */
-export const SessionSpawnNewAgentAuthoringInputV2Schema = lazyZodSchema(() => z.partial(z.omit(SessionSpawnNewInputV2BaseSchema, { observeSessionCommit: true, isolationOverride: true, sideChatUiRouteV1: true }), {
-  executionTarget: true,
-  agentTarget: true,
-}).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineDiscussionParticipantSpawn), z.superRefine(refineSessionPlacementSpawn), z.superRefine(refineCloudSessionSpawn)));
-
 /**
  * Browser-safe omission of host-sealed creation facts. The daemon-only
  * server-start transport consumes this exact projection without owning a
