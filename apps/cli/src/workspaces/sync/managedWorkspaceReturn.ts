@@ -540,6 +540,9 @@ export async function prepareManagedWorkspaceReturnFromStage(input: Readonly<{
       const fileGroups = new Map<string, string[]>();
       const conflictGroups = new Map<string, ManagedWorkspaceReturnConflict[]>();
       for (const path of targetChanged) if (different.has(path)) {
+        // A removed directory can stay on the host while its eligible children are returned independently.
+        if (rawBeforeEntries.get(path)?.kind === 'directory' && !afterEntries.has(path)
+          && !ancestors(path).some(ancestor => entries.has(ancestor))) continue;
         const group = path.split('/')[0]!;
         const files = fileGroups.get(group) ?? [];
         files.push(path); fileGroups.set(group, files);
