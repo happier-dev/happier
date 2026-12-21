@@ -869,25 +869,6 @@ type HomeGovernanceReadInput = Readonly<{ viewerAccountId: string }> & (
     | (HomeGovernanceAdministrationInputs & Readonly<{ projection?: 'administration_with_ownership' }>)
     | (Partial<HomeGovernanceAdministrationInputs> & Readonly<{ projection: 'session_defaults' }>)
 );
-/**
- * How the administration read answers one viewer. Eligibility reports the same answer as
- * `homeAdministration`, so clients ask only a Home that will answer them.
- */
-async function admitHomeGovernanceAdministrationReadInTx(tx: Tx, viewerAccountId: string) {
-    // Ownerless Homes are a deployment-recovery state, not an authorization
-    // opportunity. Return only the typed setup signal before reading policy,
-    // provider/network configuration, or any other administration fact.
-    const activeOwnerCount = await countActiveHomeOwnersInTx(tx);
-    if (activeOwnerCount === 0) {
-        return { activeOwnerCount, authorization: { status: "rejected", code: "home_governance_setup_required" } as const };
-    }
-    const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
-        actorAccountId: viewerAccountId,
-        request: { operation: "view" },
-    });
-    return { activeOwnerCount, authorization };
-}
-
 export function readHomeGovernanceProjectionInTx(tx: Tx, input: HomeGovernanceReadInput & { projection: 'session_defaults' }): Promise<HomeGovernanceResult<HomeSessionDefaultsProjectionV1>>;
 export function readHomeGovernanceProjectionInTx(tx: Tx, input: HomeGovernanceReadInput & { projection?: 'administration_with_ownership' }): Promise<HomeGovernanceResult<HomeGovernanceProjectionV1>>;
 export function readHomeGovernanceProjectionInTx(tx: Tx, input: HomeGovernanceReadInput): Promise<HomeGovernanceResult<HomeGovernanceProjectionV1 | HomeSessionDefaultsProjectionV1>>;
@@ -900,14 +881,26 @@ export async function readHomeGovernanceProjectionInTx(tx: Tx, input: HomeGovern
         const policy = await readHomeGovernancePolicyInTx(tx);
         return { status: 'ok', result: { homeDefaults: policy.sessionDefaults ?? null } };
     }
-    const { activeOwnerCount, authorization } = await admitHomeGovernanceAdministrationReadInTx(tx, input.viewerAccountId);
+    const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
+        actorAccountId: input.viewerAccountId,
+        request: { operation: "view" },
+    });
+    const owners = input.projection === 'administration_with_ownership'
+        && authorization.status === "authorized" && authorization.authority.manageAccounts
+        ? await tx.account.findMany({
+            where: ACTIVE_HOME_OWNER_WHERE,
+            select: ACCOUNT_DISPLAY_PROFILE_SELECT,
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        })
+        : undefined;
+    const activeOwnerCount = owners?.length ?? await countActiveHomeOwnersInTx(tx);
+    // Report setup before the authorization result and before reading policy or provider configuration.
+    if (activeOwnerCount === 0) return { status: "rejected", code: "home_governance_setup_required" };
     if (authorization.status === "rejected") return authorization;
     const viewer = authorization.actor;
     const policy = await readHomeGovernancePolicyInTx(tx);
     const authenticationOptions = await projectHomeAuthenticationOptionsV1(tx, input.env, input.emailDeliveryReady, policy);
-    const ownership = input.projection === 'administration_with_ownership' && authorization.authority.manageAccounts
-        ? await readHomeOverviewOwnershipInTx(tx)
-        : undefined;
+    const ownership = owners ? await readHomeOverviewOwnershipInTx(tx, owners) : undefined;
     return { status: "ok", result: {
         ...ownership,
         identityServices: projectHomeIdentityDeploymentServicesV1(input.env),
@@ -919,21 +912,14 @@ export async function readHomeGovernanceProjectionInTx(tx: Tx, input: HomeGovern
         }),
         policy: projectHomeGovernancePolicyV1(policy),
         setupState: "owned",
-        activeOwnerCount: ownership?.activeOwners.length ?? activeOwnerCount,
+        activeOwnerCount,
         teamsEnabled: input.teamsEnabled,
         authenticationOptions,
     } };
 }
 
-async function readHomeOverviewOwnershipInTx(tx: Tx) {
-    const [owners, counts] = await Promise.all([
-        tx.account.findMany({
-            where: ACTIVE_HOME_OWNER_WHERE,
-            select: ACCOUNT_DISPLAY_PROFILE_SELECT,
-            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        }),
-        tx.account.groupBy({ by: ["homeRole"], _count: { _all: true } }),
-    ]);
+async function readHomeOverviewOwnershipInTx(tx: Tx, owners: readonly AccountDisplayProfileRow[]) {
+    const counts = await tx.account.groupBy({ by: ["homeRole"], _count: { _all: true } });
     return {
         activeOwners: owners.map(owner => ({
             accountId: owner.id,
