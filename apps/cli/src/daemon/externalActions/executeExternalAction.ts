@@ -1230,10 +1230,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     : undefined;
   const nativeContributedDeployment = actionId.data === ACTION_INVOKE_ACTION_ID_V1
     && needsDaemonDeploymentActionDeps(actionId.data, admittedAuthorization?.binding.deploymentReadAdmission);
-  if (admittedAuthorization && (requesterContext
+  const protectedAttachedReview = hasProtectedTokenContentAccess
+    && actionId.data === REVIEW_START_ACTION_ID_V1 && target.kind === 'session';
+  if (admittedAuthorization && (requesterContext || protectedAttachedReview
     || managedControllerCodec && (logsOperands.resourceContinuation || nativeContributedDeployment))) {
-    // Retain the receiving native executor for scoped controller calls whose
-    // resource or deployment child runs through the installed plugin host.
+    // Keep admitted native children on the receiving executor, including the
+    // comparison reads of a protected attached Review.
     // HTTP projection is immutable; preserve its private ports on the local carrier.
     admittedAuthorization = Object.defineProperties({ ...admittedAuthorization }, Object.getOwnPropertyDescriptors(admittedAuthorization));
     Object.defineProperty(admittedAuthorization, 'requesterAccountExecutor', { value: requesterContext?.executor ?? input.executor, enumerable: false });
