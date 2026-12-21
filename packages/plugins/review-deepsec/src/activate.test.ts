@@ -264,14 +264,24 @@ function readStructuredOutput(events: readonly AgentExecutionRunEvent[]) {
 }
 
 describe('activate', () => {
+  // Allowlisted fields from the completed DeepSec 2.3.16 process record.
+  const capturedClaudeProcess = {
+    projectId: 'rev-f-engines-journeys-1219.DgLbqbXa',
+    runId: '20261220082636-20f60316c97c15fc',
+    type: 'process',
+    phase: 'done',
+    processorConfig: { agentType: 'claude-agent-sdk', invocationMode: 'direct' },
+    stats: { totalInputTokens: 14924, totalOutputTokens: 1457, totalCostUsd: 0.1213624 },
+  } as const;
+
   it.each([
-    { agentType: 'claude', reported: true, exitCode: 0, terminal: 'run-complete' },
-    { agentType: 'claude', reported: true, exitCode: 1, terminal: 'run-failed' },
+    { agentType: capturedClaudeProcess.processorConfig.agentType, reported: true, exitCode: 0, terminal: 'run-complete' },
+    { agentType: capturedClaudeProcess.processorConfig.agentType, reported: true, exitCode: 1, terminal: 'run-failed' },
     { agentType: 'codex', reported: true, exitCode: 0, terminal: 'run-complete' },
     { agentType: 'codex', reported: false, exitCode: 1, terminal: 'run-failed' },
   ])('reports $agentType Usage before $terminal when measured ($reported)', async ({ agentType, reported, exitCode, terminal }) => {
-    const projectId = 'captured-review';
-    const runId = '20261220082636-20f60316c97c15fc';
+    const { projectId, runId } = capturedClaudeProcess;
+    const isClaude = agentType === capturedClaudeProcess.processorConfig.agentType;
     const fixture = createRuntimeContext({
       async run(request) {
         const dataRoot = request.env?.DEEPSEC_DATA_ROOT;
@@ -279,8 +289,8 @@ describe('activate', () => {
         const runs = join(dataRoot, projectId, 'runs');
         await mkdir(runs, { recursive: true });
         await writeFile(join(runs, `${runId}.json`), JSON.stringify({
-          projectId, runId, type: 'process', phase: 'done', processorConfig: { agentType }, stats: reported
-            ? { totalInputTokens: 14924, totalOutputTokens: 1457, totalCostUsd: 0.1213624 }
+          ...capturedClaudeProcess, processorConfig: { ...capturedClaudeProcess.processorConfig, agentType }, stats: reported
+            ? capturedClaudeProcess.stats
             : { filesProcessed: 0, totalInputTokens: 0, totalOutputTokens: 0, totalCostUsd: 0 },
         }));
         return { ...processResult(exitCode), stdout: new TextEncoder().encode(
@@ -301,7 +311,7 @@ describe('activate', () => {
           observationId: `deepsec:${runId}`,
           scope: 'turn_delta',
           tokens: { input: 14924, output: 1457, reasoning: null, cacheRead: null, cacheWrite: null, total: null },
-          cost: agentType === 'claude'
+          cost: isClaude
             ? { reportedUsd: 0.1213624, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported_api_equivalent' }
             : { reportedUsd: null, estimatedUsd: 0.1213624, currency: 'USD', costSource: 'pricing_estimate' },
         })]);

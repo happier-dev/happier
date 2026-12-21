@@ -177,8 +177,8 @@ async function readProcessUsage(
   const agentType = processor && typeof processor === 'object' && 'agentType' in processor ? processor.agentType : undefined;
   let cost: DeepSecUsageEvent['cost'];
   if (typeof amount === 'number' && Number.isFinite(amount) && amount > 0) {
-    // Claude supplies the SDK's API-equivalent figure. DeepSec prices Codex itself.
-    if (agentType === 'claude') {
+    // DeepSec records the Claude SDK backend and its API-equivalent cost. It prices Codex itself.
+    if (agentType === 'claude-agent-sdk') {
       cost = { reportedUsd: amount, estimatedUsd: null, currency: 'USD', costSource: 'provider_reported_api_equivalent' };
     } else if (agentType === 'codex') {
       cost = { reportedUsd: null, estimatedUsd: amount, currency: 'USD', costSource: 'pricing_estimate' };
