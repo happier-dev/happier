@@ -37417,6 +37417,9 @@ export type ActionDtoShape_9d5c87c6ea12c567 = [
         warnBeforeMs?: number | undefined;
     }
 ][0];
+export type ActionDtoShape_9d6a72aa0c8115b0 = [
+    ActionDtoShape_afec2fb5d65e2821 | ActionDtoShape_b380b9a7967adb10
+][0];
 export type ActionDtoShape_9d700779ca11d976 = [
     {
         kind: 'defaults_file_env';
@@ -41675,6 +41678,12 @@ export type ActionDtoShape_afdcb2c4883938c0 = [
 ][0];
 export type ActionDtoShape_afe53f1cc6889d43 = [
     undefined | ActionDtoShape_7099d9c882efbea5[]
+][0];
+export type ActionDtoShape_afec2fb5d65e2821 = [
+    {
+        serverId: string;
+        draft: true;
+    }
 ][0];
 export type ActionDtoShape_aff2ed5863337f0b = [
     {
