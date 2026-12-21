@@ -90,8 +90,12 @@ export function useTouchCompactRow(compact: boolean): boolean {
  * The leading glyph of a one-line work row (a Session's agent, a Run, a Discussion or Review kind mark): the shared
  * compact identity's mark, touch-sized on a phone, so every kind in one list draws its mark at one size.
  */
+export function useCompactRowIdentityMetrics() {
+  return resolveHappierCollectionRowIdentityMetrics('compact', useTouchCompactRow(true));
+}
+
 export function useCompactRowMarkPx(): number {
-  return resolveHappierCollectionRowIdentityMetrics('compact', useTouchCompactRow(true)).markSize;
+  return useCompactRowIdentityMetrics().markSize;
 }
 
 const styles = StyleSheet.create((theme) => ({

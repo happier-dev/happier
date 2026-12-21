@@ -21,7 +21,7 @@ import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDispla
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
-import { useCompactRowMarkPx } from '@/components/ui/lists/collection/CollectionRowContent';
+import { useCompactRowIdentityMetrics } from '@/components/ui/lists/collection/CollectionRowContent';
 import { Typography } from '@/constants/Typography';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -78,12 +78,12 @@ const ReviewWorkRow = React.memo(function ReviewWorkRow({ review, run, showKindM
     const title = review.openedTitle || t('detailsSurface.review.title');
     const age = useSessionRowActivityAge(item.updatedAt);
     const href = artifactViewRoute(item.reviewId, { serverId: scope.serverId });
-    // The Discussion and Session rows beside it draw theirs at this size; a page Item would grow a bare glyph to its own.
-    const markPx = useCompactRowMarkPx();
+    const { markSize, slotSize } = useCompactRowIdentityMetrics();
     return <WorkspaceDestinationRow href={href} entityTitle={title} entityItem={{ kind: 'artifact', scope, artifactId: item.reviewId }}>
         <Item {...SESSION_LIST_GROUP_ROW_PROPS} testID={`my-work-review:${item.reviewId}`} title={title} density="compact" showDivider={false} showChevron={false}
+            iconBoxSize={slotSize}
             icon={showKindMark ? <View testID={`my-work-review:${item.reviewId}:kind-mark`}>
-                <Icon name="check-square" size={markPx} />
+                <Icon name="check-square" size={markSize} />
             </View> : undefined}
             subtitle={reviewRowFact(item) ? <ReviewRowFactText item={item} suffix={reviewSubjectLabel(item.subjectKind)} /> : reviewSubjectLabel(item.subjectKind)}
             detail={age} detailStyle={styles.age} detailTestID={`my-work-review:${item.reviewId}:age`}

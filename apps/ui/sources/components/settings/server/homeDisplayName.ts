@@ -103,6 +103,11 @@ export function resolveHomeDisplayLabel(
     return resolveHomeLabel(profile, fallbackId, currentServerId, 'title');
 }
 
+/** The same Home name for the list heading and its narrow row qualifier. An unnamed peer keeps its saved host and route. */
+export function resolveHomeListDisplayLabel(profile: HomeDisplayProfile | null | undefined, serverId: string): string {
+    return resolveHomeLabel(profile, serverId, undefined, 'title', 'compact');
+}
+
 /** The same label inside a sentence ("Sign out of this Home"): only the current unnamed Home's words change case. */
 export function resolveHomeSentenceLabel(
     profile: HomeDisplayProfile | null | undefined,
@@ -117,6 +122,7 @@ function resolveHomeLabel(
     fallbackId: string,
     currentServerId: string | undefined,
     form: 'title' | 'sentence',
+    addressStyle: 'full' | 'compact' = 'full',
 ): string {
     const name = resolveHomeDisplayName(profile);
     if (name) return name;
@@ -125,7 +131,8 @@ function resolveHomeLabel(
     if (profile?.id === currentId || areServerProfileIdentifiersEquivalent(homeId, currentId)) {
         return form === 'sentence' ? t('settingsAccount.thisHome') : t('settingsAccount.thisHomeTitle');
     }
-    return (profile ? resolveHomeDisplayAddress(profile) : '') || t('common.homeProductName');
+    const address = profile ? resolveHomeDisplayAddress(profile) : '';
+    return (addressStyle === 'compact' ? address.replace(/^[a-z][a-z0-9+.-]*:\/\//iu, '') : address) || t('common.homeProductName');
 }
 
 /**

@@ -20,8 +20,8 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { Item } from '@/components/ui/lists/Item';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { collectionListStyles, useCollectionRowSelectedOnPlaneFill } from '@/components/ui/lists/collection/CollectionList';
-import { useCompactRowMarkPx } from '@/components/ui/lists/collection/CollectionRowContent';
-import { HAPPIER_COLLECTION_ROW_METRICS, resolveHappierCollectionListRowPadding } from '@happier-dev/plugin-ui/presentation';
+import { useCompactRowIdentityMetrics } from '@/components/ui/lists/collection/CollectionRowContent';
+import { resolveHappierCollectionListRowPadding } from '@happier-dev/plugin-ui/presentation';
 import { TabBadge } from '@/components/ui/navigation/tabBadge/TabBadge';
 import { ITEM_SUBTITLE_TEXT_METRICS, ITEM_TITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { Text } from '@/components/ui/text/Text';
@@ -39,11 +39,6 @@ import { WorkspaceDestinationRow } from '@/components/appShell/workspace/Workspa
 
 /** The protocol supplies at most three recent authors. */
 const AUTHOR_AVATAR_PX = 20;
-/**
- * A column row's leading mark: the shared compact row's identity slot, as a Sessions row's, so a glyph stands on the
- * section label's edge and the title on the column's one text edge (owner, 2026-11-11).
- */
-const COLUMN_MARK_PX = HAPPIER_COLLECTION_ROW_METRICS.identity.compact.slotSize;
 
 const styles = StyleSheet.create((theme) => ({
     title: {
@@ -294,7 +289,7 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
         labels: rowLabels,
     });
     const column = props.geometry === 'column';
-    const columnMarkPx = useCompactRowMarkPx();
+    const { markSize: columnMarkPx, slotSize: columnSlotPx } = useCompactRowIdentityMetrics();
     // The column shows up to two faces in one leading slot, so a row with nobody else in it reserves nothing extra
     // and every title keeps one edge (owner 2026-11-05). In a pane the row leads with one mark, its latest author, in
     // the pane's icon column, so the title shares the text edge of every other row there; the second line says who wrote.
@@ -335,7 +330,7 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
     </CollectionRequestPeek> : statusContent;
     const mark = column ? <AvatarStack
                 testID={`session-discussion-row-recent-authors-${discussion.id}`}
-                size={COLUMN_MARK_PX}
+                size={columnSlotPx}
                 slot
                 entries={glyph ? [{ key: 'glyph', avatar: false, testID: `session-discussion-row-glyph-${discussion.id}`,
                     content: <Icon name={glyph} size={columnMarkPx} color={theme.colors.text.secondary} /> }]
@@ -344,7 +339,7 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
                     return {
                         key: accountId,
                         testID: `session-discussion-row-recent-author-${discussion.id}-${accountId}`,
-                        content: <Avatar id={avatar.id} imageUrl={avatar.imageUrl} size={COLUMN_MARK_PX} />,
+                        content: <Avatar id={avatar.id} imageUrl={avatar.imageUrl} size={columnSlotPx} />,
                     };
                 })}
             /> : null;
@@ -385,7 +380,7 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
             {...(column ? {
                 pressableStyle: selected ? [collectionListStyles.row, selectedFill] : collectionListStyles.row,
                 style: resolveHappierCollectionListRowPadding(0),
-                iconBoxSize: COLUMN_MARK_PX,
+                iconBoxSize: columnSlotPx,
             } : {})}
             density="compact"
             showChevron={false}
@@ -425,14 +420,15 @@ export function DiscussionRowSkeleton(props: Readonly<{ index: number; column?: 
     const { theme } = useUnistyles();
     const reducedMotion = useReducedMotionPreference();
     const color = theme.colors.surface.skeleton;
+    const { slotSize: columnSlotPx } = useCompactRowIdentityMetrics();
     return (
         <View testID={props.testID} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
             <Item
                 rowRole="item"
                 mode="info" density="compact" showChevron={false} showDivider={false}
-                {...(props.column ? { pressableStyle: collectionListStyles.row, style: resolveHappierCollectionListRowPadding(0), iconBoxSize: COLUMN_MARK_PX, leftElement: <AvatarStack size={COLUMN_MARK_PX} slot entries={[{
+                {...(props.column ? { pressableStyle: collectionListStyles.row, style: resolveHappierCollectionListRowPadding(0), iconBoxSize: columnSlotPx, leftElement: <AvatarStack size={columnSlotPx} slot entries={[{
                     key: 'author', avatar: false,
-                    content: <HappierSkeletonBlock color={color} width={COLUMN_MARK_PX} height={COLUMN_MARK_PX} radius={COLUMN_MARK_PX / 2} reducedMotion={reducedMotion} />,
+                    content: <HappierSkeletonBlock color={color} width={columnSlotPx} height={columnSlotPx} radius={columnSlotPx / 2} reducedMotion={reducedMotion} />,
                 }]} /> } : {
                     // The row's face slot, where its one author arrives.
                     icon: <HappierSkeletonBlock color={color} width={AUTHOR_AVATAR_PX} height={AUTHOR_AVATAR_PX} radius={AUTHOR_AVATAR_PX / 2} reducedMotion={reducedMotion} />,

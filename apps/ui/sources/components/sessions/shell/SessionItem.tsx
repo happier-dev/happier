@@ -447,20 +447,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderRadius: 6,
         backgroundColor: theme.colors.surface.elevated,
     },
-    serverBadgeContainer: {
-        borderRadius: 999,
-        paddingHorizontal: theme.space.s8,
-        paddingVertical: theme.space.s2,
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        // Ink, not a plane colour: the chip reads on the navigation canvas and on a selected row alike.
-        backgroundColor: theme.colors.surface.selected,
-        maxWidth: 140,
-    },
-    serverBadgeText: {
-        ...Typography.variant('micro', 'semiBold'),
-        color: theme.colors.text.secondary,
-    },
     // The `manager` tree: a report sits one step in, on its lead's quiet rail, one hairline down the reports with no
     // elbow (lab session-orchestration `list-L1`: `--faint`, which the lab lifts to `--line2` on dark).
     // The rail runs the report row's whole height, past the row's own top and bottom insets, so the reports read as one
@@ -1448,7 +1434,8 @@ const SessionItemContent = React.memo(
             ? t('status.updatedAtTime', { time: formatWithCachedDateTimeFormatter(noteDate, getPreferredLanguage(), {
                 year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
             }) }) : null;
-        const rowAccessibilityLabel = [sessionNameResolved, leavingLabel, rowContext?.accessibleLabel, reportsAccessibilityLabel, rowAttentionAccessibilityLabel,
+        const homeQualifier = showServerBadge ? serverName : undefined;
+        const rowAccessibilityLabel = [sessionNameResolved, leavingLabel, homeQualifier, rowContext?.accessibleLabel, reportsAccessibilityLabel, rowAttentionAccessibilityLabel,
             draft?.hasPreview ? t('sessionDrafts.badge') : null,
             botPausedLine,
             nowLine ? [nowLine, noteTimeLabel].filter(Boolean).join(', ') : null,
@@ -1996,13 +1983,6 @@ const SessionItemContent = React.memo(
                         {leavingLabel ? (
                             <SessionRowLineText tone="secondary">{leavingLabel}</SessionRowLineText>
                         ) : null}
-                        {showServerBadge && serverName ? (
-                            <View style={styles.serverBadgeContainer}>
-                                <Text style={styles.serverBadgeText} numberOfLines={1}>
-                                    {serverName}
-                                </Text>
-                            </View>
-                        ) : null}
                         {reminder ? (
                             <View
                                 testID={`session-list-reminder-indicator:${occurrenceTestId}`}
@@ -2020,9 +2000,12 @@ const SessionItemContent = React.memo(
                         {/* One line (lab ideas-1118-shell scene 7, Lines 1): the title, then its one count; the Project's name
                             only where the leading mark cannot show the Project (owner 11-19). */}
                         {!rowLayout && rowLines === 1 ? progressChip : null}
-                        {!rowLayout && rowLines === 1 && contextProjectLabel ? (
+                        {homeQualifier || (!rowLayout && rowLines === 1 && contextProjectLabel) ? (
                             <CollectionRowBadges>
-                                <CollectionRowBadge testID={`session-list-row-context-project-${occurrenceTestId}`} label={contextProjectLabel} />
+                                {homeQualifier ? <CollectionRowBadge
+                                    testID={`session-list-row-home-${occurrenceTestId}`} label={homeQualifier} /> : null}
+                                {!rowLayout && rowLines === 1 && contextProjectLabel ? <CollectionRowBadge
+                                    testID={`session-list-row-context-project-${occurrenceTestId}`} label={contextProjectLabel} /> : null}
                             </CollectionRowBadges>
                         ) : null}
                 </>}

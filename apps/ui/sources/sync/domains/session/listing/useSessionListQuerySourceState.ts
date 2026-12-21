@@ -1,5 +1,5 @@
 import { retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import * as React from 'react';
 import { useSessionListAgentTargetDemand } from './useSessionListAgentTargetDemand';
 import { featureRequiresServerSnapshot, type FeatureId } from '@happier-dev/protocol/features/catalog';
@@ -967,7 +967,7 @@ export function useSessionListQuerySourceState(input: SessionListQueryInput & Re
                     machines: machineDisplaysByServerId[home.serverId] ?? {},
                     layoutV1,
                     serverId: home.serverId,
-                    serverName: resolveHomeDisplayLabel(getServerProfileById(home.serverId), home.serverId),
+                    serverName: resolveHomeListDisplayLabel(getServerProfileById(home.serverId), home.serverId),
                     previousIndex: Array.isArray(previousIndex) ? previousIndex : null,
                 });
             }

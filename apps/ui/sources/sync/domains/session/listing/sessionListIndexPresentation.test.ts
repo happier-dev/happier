@@ -427,6 +427,14 @@ describe('applySessionListIndexPresentation', () => {
             deleteServerFeaturesSnapshot({ serverId: profile.id });
         }
     });
+    it('uses the saved host and port as the compact label of an unnamed peer Home', async () => {
+        const profile = await upsertServerProfile({ serverUrl: 'https://peer-label.test:4875', name: 'peer-label.test:4875' });
+        const result = applySessionListIndexPresentation([
+            makeSession('s1', profile.id, 'https://peer-label.test:4875'), makeSession('s2', 'other-home', 'Work Home'),
+        ], { enabled: true, presentation: 'grouped' });
+        expect(result[0]).toMatchObject({ type: 'header', title: 'peer-label.test:4875', serverName: 'peer-label.test:4875' });
+    });
+
     it('groups by server when concurrent grouped presentation is enabled', () => {
         const data: SessionListIndexItem[] = [
             makeHeader('Today', { headerKind: 'date' }),
