@@ -630,7 +630,9 @@ test('one command starts a paired bed at the revision acquired by the worker and
       'case "$last" in',
       '  *"/proc/meminfo"*) case "$host" in nl1) m=130000000;; *) m=80000000;; esac; printf "linux\\n%s\\n%s.test\\n%s-worker.test\\n.2\\n" "$m" "$host" "$host";;',
       '  "node --input-type=module -e "*"\'demo\' \'current\' "*" \'current\'"*) if [ "$host" != nl1 ]; then exit 86; fi; printf "%s\\n" https://nl1.test:9480 19480 none https://nl1.test:9481 19481 "SOURCE $TEST_REVISION";;',
-      '  "node --input-type=module -e "*"\'viewer\' \'current\' "*"\'HAPPIER_PUBLIC_SERVER_URL=https://viewer.test:10004\'"*) printf "%s\\n" https://nl1.test:9480 19480 none "SOURCE $TEST_REVISION";;',
+      '  "node --input-type=module -e "*"\'viewer\' \'current\' "*"\'HAPPIER_PUBLIC_SERVER_URL=https://viewer.test:10004\'"*)',
+      '    cat "$TEST_REPLACEMENT_LAUNCHER" > "$TEST_ACTIVE_LAUNCHER" || exit 89',
+      '    printf "%s\\n" https://nl1.test:9480 19480 none "SOURCE $TEST_REVISION";;',
       '  "node --input-type=module -e "*"\'named\' \'home-cut\' "*)',
       '    cp "$TEST_NEXT_HOME_RELOAD" "$TEST_HOME_RELOAD"',
       '    printf "HSTACK_SEAT_HOME_CUT\\n"',
@@ -675,9 +677,26 @@ test('one command starts a paired bed at the revision acquired by the worker and
   assert.match(start.stdout, /APP https:\/\/nl1\.test:9481/);
   assert.deepEqual(start.stdout.split('\n').filter(line => line.includes(revision)), [`SOURCE ${revision} overlay=none`]);
   assert.equal(execFileSync('cat', [probes], { encoding: 'utf8' }), 'https://nl1.test:9480/health\nhttps://nl1.test:9481/\n');
-  const viewer = flow('start', '--only=home', '--home-env=HAPPIER_PUBLIC_SERVER_URL=https://viewer.test:10004', 'viewer');
+  // The remote launch returns only after the open controller script was edited.
+  // Rewriting the scratch file preserves its inode, unlike an atomic rename.
+  const activeLauncher = join(root, 'app-seat.sh');
+  const replacementLauncher = join(root, 'replacement.sh');
+  const launcherSource = readFileSync(launcher);
+  writeFileSync(activeLauncher, launcherSource);
+  writeFileSync(replacementLauncher, '#!/usr/bin/env bash\n' + '\n'.repeat(launcherSource.length) + 'exit 127\n');
+  for (const name of ['app-seat-placement.mjs', 'app-seat-admission.mjs', 'app-seat-worker.sh']) {
+    symlinkSync(join(dirname(launcher), name), join(root, name));
+  }
+  const viewer = spawnSync('bash', [
+    activeLauncher, 'start', '--only=home', '--home-env=HAPPIER_PUBLIC_SERVER_URL=https://viewer.test:10004',
+    '--owner=lane-a', 'viewer',
+  ], {
+    cwd: root, encoding: 'utf8',
+    env: { ...env, TEST_ACTIVE_LAUNCHER: activeLauncher, TEST_REPLACEMENT_LAUNCHER: replacementLauncher },
+  });
   assert.equal(viewer.status, 0, viewer.stderr || viewer.stdout);
   assert.match(viewer.stdout, /HOME https:\/\/nl1\.test:9480/);
+  assert.match(viewer.stdout, new RegExp(`^SOURCE ${revision} overlay=none$`, 'm'));
   const named = flow('start', '--only=app', '--home=https://nl1.test:9480', '--home-stack=home-x', 'named');
   assert.equal(named.status, 0, named.stderr || named.stdout);
   assert.deepEqual(named.stdout.split('\n').filter(line => line.includes(nextRevision)), [`SOURCE ${nextRevision} overlay=none`]);

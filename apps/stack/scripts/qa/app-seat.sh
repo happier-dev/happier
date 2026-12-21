@@ -2,6 +2,9 @@
 # Controller launcher for exact-revision App and Home QA seats.
 set -euo pipefail
 
+# Parse the whole launcher before SSH can block on admission. Keep the final
+# exit on the call line so Bash has nothing left to read after main returns.
+main() {
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 usage() {
   printf '%s\n' "Usage: $0 start --owner=LANE [--target=NAME] [--only=home|app] [--home=URL|--app=URL] LABEL" \
@@ -255,3 +258,5 @@ witness=${HAPPIER_QA_APP_WITNESS:-__d(}
 grep -aFq -- "$witness" "$scratch/app.js" || fail "Served bundle lacks witness: $witness"
 printf 'READY %s\nTarget %s\nMetro port %s\nCommit %s overlay=none\nHome %s\nBundle %s\nWitness %s\nInstall warning %s\n' \
   "$app_url" "$target" "$metro_port" "$revision" "$home_origin" "$metrics" "$witness" "$warning"
+}
+main "$@"; exit
