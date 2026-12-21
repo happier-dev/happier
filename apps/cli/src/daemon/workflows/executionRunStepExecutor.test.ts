@@ -8,7 +8,7 @@ import { deriveExecutionRunIdFromActionRequestId } from '@/agent/runtime/bridges
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { ProjectSessionDefaultsContextSelectionV1Schema } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import { ExecutionRunStartActionRequestSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
-import { ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
+import { EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import * as permissionPrivilege from '@happier-dev/protocol/actions/permissionPrivilege';
 
@@ -159,6 +159,38 @@ function baseParams(overrides: Record<string, unknown> = {}) {
 }
 
 describe('workflow detached Execution Run step executor', () => {
+  it('keeps a native Workflow start prompt whole at the limit and classifies an over-limit start before launch', async () => {
+    let localInputId = '';
+    const sentPrompts: string[] = [];
+    // The real Action parses the input. Only the native Run transport is replaced.
+    const actionExecutor = createActionExecutor({
+      executionRunStart: async (_sessionId, request) => {
+        localInputId = String(request.localInputId);
+        sentPrompts.push(request.instructions ?? '');
+        return { runId: 'native', callId: 'call', sidechainId: 'side' };
+      },
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunGet: async () => completedRun('native', localInputId, { done: true }),
+    });
+    const execute = createWorkflowDetachedExecutionRunStepExecutor({
+      actionExecutor, workDepth: 0,
+      buildActionContext: execution => buildWorkflowActionContext(execution),
+      resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null,
+    });
+    const endMarker = 'End of selected part';
+    const prompt = 'x'.repeat(EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS - endMarker.length) + endMarker;
+    const run = (renderedText: string) => execute(baseParams({
+      input: { ...baseParams().input, renderedText },
+      execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default', conversation: { kind: 'fresh' } },
+    }));
+
+    await expect(run(prompt)).resolves.toMatchObject({ kind: 'completed', result: { done: true } });
+    expect(sentPrompts).toEqual([prompt]);
+    await expect(run('x' + prompt)).resolves.toMatchObject({ kind: 'failed', code: 'workflow_input_too_large' });
+    expect(sentPrompts).toHaveLength(1);
+  });
+
   it.each([undefined, null] as const)('uses the admitted external profile for a new detached agent (explicit profile %s)', async approvalProfileId => {
     let localInputId = '';
     const profiles: (string | null | undefined)[] = [];

@@ -1402,6 +1402,9 @@ and marks the context as truncated, but never truncates the goal. If that is
 still too large, the step fails before sending input. A context binding requires
 an originating Session.
 
+A native Agent step can also exceed the Agent Run instruction limit after
+preparation. Happier reports that the input is too large before the Agent starts.
+
 Parallel groups and item loops may include `maxConcurrent` as a positive integer.
 Omitting it means the Workflow adds no concurrency cap; the selected Session,
 provider, and machine still enforce their own real limits. A Session step may

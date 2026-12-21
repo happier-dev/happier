@@ -2,7 +2,7 @@ import { areWorkflowRetainedRuntimeSelectionsEqualV1, projectWorkflowRetainedRun
 import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunResumeHandleProviderSessionV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { HappierStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -185,6 +185,14 @@ function classifyActionFailure(
   if ((start && readExecutionRunStartRunCreation(result.details) !== 'noRunCreated')
     || isActionOutcomeUnknownErrorCodeV1(result.errorCode)) {
     return { kind: 'outcome_uncertain', code: result.errorCode, ...diagnostic };
+  }
+  if (start && result.errorCode === 'invalid_parameters') {
+    const refusal = ExecutionRunStartFailureDetailsV1Schema.safeParse(result.details);
+    const issues = refusal.success ? refusal.data.issues : undefined;
+    const issue = issues?.length === 1 ? issues[0] : undefined;
+    if (issue?.code === 'too_big' && issue.path.length === 1 && issue.path[0] === 'instructions') {
+      return { kind: 'failed', code: 'workflow_input_too_large', ...diagnostic };
+    }
   }
   if (result.errorCode === 'execution_run_initial_input_outcome_unknown') {
     return { kind: 'needs_attention', code: result.errorCode, ...diagnostic };

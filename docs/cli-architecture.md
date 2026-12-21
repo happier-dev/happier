@@ -6941,6 +6941,8 @@ Trailing strikes are computed from committed loop results, without a stored
 counter. Session-context input drops oldest turns to fit the canonical 256 KiB
 materialized-input bound, keeps the goal, and marks `truncated`; if no turns remain
 and input is still too large, preparation fails with `workflow_input_too_large`.
+When a native Agent step exceeds the Execution Run instruction limit, Workflow
+reports `workflow_input_too_large` before launching the Agent.
 Context bindings and `origin_session` inputs without an origin are refused at
 Run admission, before leaf effects. The Session-step producer renders the exact
 input, including frozen role and result-contract instructions, into admitting

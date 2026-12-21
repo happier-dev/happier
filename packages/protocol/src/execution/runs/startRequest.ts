@@ -766,10 +766,18 @@ export function refineExecutionRunStartRequest(
   if (value.intent === 'agent') {
     const instructions = typeof value.instructions === 'string' ? value.instructions.trim() : '';
     const defersToSessionPending = value.initialInput?.kind === 'deferred_session_pending';
-    if (!defersToSessionPending && (!instructions || instructions.length > EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS)) {
+    if (!defersToSessionPending && !instructions) {
       ctx.addIssue({
         code: "custom",
-        message: `agent instructions must be between 1 and ${EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS} characters`,
+        message: 'agent instructions must be non-empty',
+        path: ['instructions'],
+      });
+    } else if (!defersToSessionPending && instructions.length > EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS) {
+      ctx.addIssue({
+        code: 'too_big',
+        origin: 'string',
+        maximum: EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS,
+        inclusive: true,
         path: ['instructions'],
       });
     }
