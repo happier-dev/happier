@@ -233,7 +233,7 @@ export function createCliArtifactActions(params: Readonly<{
         case 'artifact.delete': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
           await params.beforeDelete({ artifactId: input.artifactId, expectedRevision: input.expectedRevision,
-            admittedArtifactKind: 'admittedDeleteKind' in args ? args.admittedDeleteKind : undefined, ...(signal ? { signal } : {}) });
+            admittedArtifactKind: ('admittedDeleteKind' in args ? args.admittedDeleteKind : undefined) ?? undefined, ...(signal ? { signal } : {}) });
           const result = await params.store.delete(input.artifactId, { expectedRevision: input.expectedRevision, ...(signal ? { signal } : {}) });
           return result.ok ? { artifactId: input.artifactId, deleted: true } : result;
         }

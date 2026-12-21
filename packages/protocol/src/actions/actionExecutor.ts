@@ -6467,7 +6467,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           && !isSharedSetupCreateInput && !isNoticeUpdateInput && !isAcceptedSetupCreate && !isViewDefinitionWrite
           || artifactActionId === 'artifact.publish_from_file' && 'kind' in artifactInput
             && !getArtifactKindPolicyV1(artifactInput.kind).browserListed) return internalKindRefusal;
-        let admittedDeleteKind: string | undefined;
+        let admittedDeleteKind: string | null | undefined;
         // The local workspace host admits the same row it opens for the write.
         // A signed requester or a client download still crosses the host read boundary here.
         const exportNeedsHostRead = artifactActionId === 'artifact.export'
@@ -6488,7 +6488,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (!admitted.data.artifact) return { ok: false, errorCode: 'not_found', error: 'not_found' };
           const current = admitted.data.artifact;
           const policy = getArtifactKindPolicyV1(current.header.kind);
-          if (artifactActionId === 'artifact.delete' && typeof current.header.kind === 'string') admittedDeleteKind = current.header.kind;
+          if (artifactActionId === 'artifact.delete') admittedDeleteKind = typeof current.header.kind === 'string' ? current.header.kind : null;
           const ownerDelete = artifactActionId === 'artifact.delete' && current.access === 'owner' && policy.ownerDeleteAllowed;
           if (isViewDefinitionWrite && current.header.kind !== ANALYTICS_VIEW_ARTIFACT_KIND_V1) return internalKindRefusal;
           if ((!policy.browserListed && !ownerDelete && !isViewDefinitionWrite) || isNoticeUpdateInput) {

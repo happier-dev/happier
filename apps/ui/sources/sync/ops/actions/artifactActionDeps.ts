@@ -572,9 +572,11 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 }
                 case 'artifact.delete': {
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
-                    const admittedArtifactKind = 'admittedDeleteKind' in invocation ? invocation.admittedDeleteKind : undefined;
+                    // null: the executor admitted an untyped document, so there is no kind left to read.
+                    const admittedDeleteKind = 'admittedDeleteKind' in invocation ? invocation.admittedDeleteKind : undefined;
+                    const admittedArtifactKind = admittedDeleteKind ?? undefined;
                     let targetKind: Promise<string | undefined> | undefined;
-                    const readTargetArtifactKind = () => admittedArtifactKind ?? (targetKind ??= (async () => {
+                    const readTargetArtifactKind = () => admittedDeleteKind !== undefined ? admittedArtifactKind : (targetKind ??= (async () => {
                         const header = (await account.readArtifactHeader(args.artifactId, { signal }))?.rawHeader;
                         return typeof header?.kind === 'string' ? header.kind : undefined;
                     })());

@@ -217,8 +217,8 @@ export type ArtifactHostActionInvocationV1 = Readonly<{
   actionId: ArtifactActionIdV1;
   input: unknown;
   readOnly?: true;
-  /** Kind opened by the executor's Artifact deletion admission. */
-  admittedDeleteKind?: string;
+  /** Kind opened by the executor's Artifact deletion admission; null when the admitted document is untyped. */
+  admittedDeleteKind?: string | null;
 }>
   | Readonly<{ actionId: 'doc.edit.accept'; input: DocEditAcceptHostInputV1 }>
   | Readonly<{ actionId: 'doc.edit.decline'; input: DocEditDeclineInputV1 }>;
