@@ -335,13 +335,22 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   process.exitCode = await runRemoteCommandPolicyCli();
 }
 `);
-  const workspaceAdmissionWorker = pathToFileURL(join(sourceRoot, 'apps/stack/scripts/utils/proc/workspace_build_admission.mjs')).href;
-  await writeFile(join(proc, 'workspace_build_admission.mjs'), `export * from ${JSON.stringify(workspaceAdmissionWorker)};
-import { execFileSync } from 'node:child_process';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { runWorkspaceBuildAdmissionWorker, runWorkspaceBuildAdmission as runOwner } from ${JSON.stringify(workspaceAdmissionWorker)};
-export async function runWorkspaceBuildAdmission(options) { return await runOwner({ ...options, launcherPath: ${JSON.stringify(launcher)} }); }
+  // Keep the genuine adapter beside the private admission client. Forward its
+  // other owners the same way as the fixture's process and dependency modules.
+  for (const path of [
+    'apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs',
+    'apps/stack/scripts/utils/process/resolveCommandInvocation.mjs',
+    'packages/cli-common/workspaceBundleLock.mjs',
+    'packages/cli-common/workspaceLockLease.mjs',
+    'scripts/workspaces/resolveTypeScriptCliInvocation.mjs',
+  ]) {
+    const target = join(checkout, path);
+    await mkdir(dirname(target), { recursive: true });
+    const owner = pathToFileURL(join(sourceRoot, path)).href;
+    await writeFile(target, `export * from ${JSON.stringify(owner)};\n`);
+  }
+  const workspaceAdmissionSource = await readFile(join(sourceRoot, 'apps/stack/scripts/utils/proc/workspace_build_admission.mjs'), 'utf8');
+  await writeFile(join(proc, 'workspace_build_admission.mjs'), `import { execFileSync } from 'node:child_process';
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   // A simulated Darwin shell and its real Node worker share one OS boundary.
   // Keep standalone policy real; Linux admission and imported adapters retain
@@ -350,9 +359,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     && execFileSync('uname', ['-s'], { encoding: 'utf8' }).trim() === 'Darwin') {
     Object.defineProperty(process, 'platform', { value: 'darwin' });
   }
-  await runWorkspaceBuildAdmissionWorker(process.argv.slice(2));
 }
-`);
+${workspaceAdmissionSource}`);
   const diskObserver = pathToFileURL(join(sourceRoot, 'apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs')).href;
   await writeFile(join(targets, 'worker_disk_budget.mjs'), `import { runWorkerDiskBudgetCommand } from ${JSON.stringify(diskObserver)}; await runWorkerDiskBudgetCommand();\n`);
   if (prepareDependencies) {

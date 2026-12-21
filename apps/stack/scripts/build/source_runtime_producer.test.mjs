@@ -5,6 +5,7 @@ import test from 'node:test';
 import { mkdir, readFile, writeFile, symlink, chmod, readdir, lstat, utimes, rename } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
+import { Socket } from 'node:net';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { startRunningStackOwner } from '../testkit/core/running_stack_owner.mjs';
@@ -19,6 +20,7 @@ import { isDevStartupSourceDrift } from '../utils/dev/devReloadCoordinator.mjs';
 import { Writable } from 'node:stream';
 import { prepareDevDaemonSourceRuntime, startDevDaemon } from '../utils/dev/daemon.mjs';
 import { sanitizeStackTestRunnerEnv } from '../utils/test/test_env.mjs';
+import { brokerAddress, HOST_ADMISSION_ROOT } from '../utils/proc/admission_socket.mjs';
 
 test('reload defaults to last-green adoption and preserves an explicit fix boundary', async () => {
   const { resolveSourceRuntimeReloadArguments } = await import('../runtime/launch/prepareSourceRuntimeReload.mjs');
@@ -573,7 +575,8 @@ test('a queued component worker from before the producer cutover translates to t
     const refused = await invoke();
     assert.equal(refused.status, 1);
     const refusal = refused.stderr.split('\n').map(line => parseSourceReloadRefusalLine(line, env)).find(Boolean);
-    assert.equal(refusal.code, 'source_runtime_producer_failed',
+    assert.equal(refusal.code, 'source_runtime_producer_unavailable');
+    assert.equal(refusal.reason, 'HSTACK_WORKSPACE_RESOURCE_BUSY',
       'inherited fingerprint custody must settle instead of waiting for a busy producer lock');
     assert.equal(refusal.sourceStack, 'repo-producer');
     assert.equal(isDevStartupSourceDrift({ code: refused.status, message: refused.stderr }, 'daemon'), false,
@@ -962,19 +965,28 @@ test('QA stacks run the committed revision plus only their declared overlay, bui
   await writeFile(entry, 'export const value = "other-lane";');
   const options = { repoDir, component: 'daemon', env, waitForSourceChanges: false };
   const { sourceRuntimeProducerBuildLockPath } = await import(pathToFileURL(native.runtimePath));
+  const hostBroker = brokerAddress(HOST_ADMISSION_ROOT);
+  const connect = Socket.prototype.connect;
+  t.mock.method(Socket.prototype, 'connect', function (...args) {
+    const [destination] = Array.isArray(args[0]) ? args[0] : args;
+    assert.notEqual(destination?.path ?? destination, hostBroker, 'the source fixture must use its private broker');
+    return connect.apply(this, args);
+  });
   const { promise: queued, resolve: reportQueued } = Promise.withResolvers();
-  const stderrStream = new Writable({ write(chunk, _encoding, done) {
+  const writeStderr = process.stderr.write;
+  t.mock.method(process.stderr, 'write', function (chunk, ...args) {
     if (chunk.toString().includes('waiting for admission (class=source-bundle')) reportQueued('queued');
-    done();
-  } });
+    return writeStderr.call(this, chunk, ...args);
+  });
   let replacement;
   await withWorkspaceBundleLock(async () => {
     // Simulate the incumbent producer's custody through final retirement.
     replacement = native.build({
-      ...options, stackBaseDir: stacks[0], sourceRevision: { rev: head }, signal: t.signal, stderrStream,
+      ...options, stackBaseDir: stacks[0], sourceRevision: { rev: head }, signal: t.signal,
     });
     const outcome = await Promise.race([queued, replacement.then(() => 'built')]);
     assert.equal(outcome, 'queued', 'a committed candidate must wait for the incumbent producer to finish');
+    assert.equal((await native.brokerStatus()).waitingCount, 1, 'the candidate is queued on the private broker');
     assert.equal(await compiles(), 0, 'waiting revision builds no payload');
   }, { lockPath: sourceRuntimeProducerBuildLockPath(stacks[0]), env, signal: t.signal });
   const [first, peer] = await Promise.all([replacement, native.build({
