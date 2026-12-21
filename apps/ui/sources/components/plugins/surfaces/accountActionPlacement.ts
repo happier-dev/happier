@@ -18,6 +18,7 @@ import { bindPresentUserActionConfirmation } from '@/sync/ops/actions/presentUse
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readRuntimeFetchHost } from '@/utils/system/runtimeFetch';
+import { resumeActionExecutionResult } from '@/components/approvals/actionApprovalContinuation';
 
 type ContributedActionRuntimePlacement = Readonly<{
     accountScope: ServerAccountScope;
@@ -105,14 +106,16 @@ export function executeContributedActionAtRuntimeHost(params: ContributedActionR
                 mountedHostedUiAction: params.activeOwnHostedUi && account.credentialAuthorityKind === 'account' ? true : undefined,
             };
             const execute = createUiAccountAction({ account });
-            // The Account carrier already unwraps successful execution results.
-            // Recognize its refusals; the plugin runtime owns payload validation.
+            // The carrier unwraps successful results, including deferred approval receipts.
             const dispatch = async (context: ActionExecutorContext) => {
                 const response = await execute({ actionId: ACTION_INVOKE_ACTION_ID_V1, input, signal: params.signal, context });
                 const parsed = ActionExecuteResultSchema.safeParse(response);
-                return parsed.success && !parsed.data.ok
-                    ? { ...parsed.data, requestId: parsed.data.requestId ?? context.actionRequestId }
-                    : { ok: true as const, result: response };
+                if (parsed.success && !parsed.data.ok) {
+                    return { ...parsed.data, requestId: parsed.data.requestId ?? context.actionRequestId };
+                }
+                return await resumeActionExecutionResult({ result: { ok: true, result: response },
+                    actionId: ACTION_INVOKE_ACTION_ID_V1, actionInput: input, requestId: context.actionRequestId ?? undefined,
+                    scope: params.accountScope });
             };
             const result = await dispatch(context);
             // Present the receiver's exact review before projecting it into an author error.

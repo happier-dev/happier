@@ -256,7 +256,7 @@ async function createMountedSurface(
 }
 
 describe('mounted plugin surface live resource invalidation (EU-4b)', () => {
-    it('follows a selected foreign Insight Resource with private mounted custody and retires its stream', async () => {
+    it.each(['opened', 'review refused'] as const)('follows a selected foreign Insight Resource with private mounted custody (%s)', async mode => {
         const { PluginUiSelectedActionInputCarrierV1Schema } = await import('@happier-dev/protocol/plugins/ui/selectedActionInput');
         const operation = { point: { pointId: 'insights', protocol: { id: 'insights', version: 1 } },
             contributor: { pluginId: 'acme.insights', contributionId: 'queries', occurrenceId: 'source-1',
@@ -280,6 +280,8 @@ describe('mounted plugin surface live resource invalidation (EU-4b)', () => {
         const transport = { ...createFakeDaemon().transport,
             follow: async (_machine: string, options: Parameters<NonNullable<PluginSurfaceResourceWatchTransport['follow']>>[1]) => {
                 followed.push(options);
+                if (mode === 'review refused') return { supported: true as const,
+                    result: { ok: false as const, reason: 'unavailable' as const, code: 'action_interactive_review_required' } };
                 options.onOpen(DIGEST_A);
                 options.onEvent({ version: 1, subscriptionId: options.subscriptionId, kind: 'invalidated', digest: DIGEST_B });
                 return new Promise<MachinePluginUiResourceWatchOpenResult>(resolve => options.signal.addEventListener('abort',
@@ -289,9 +291,11 @@ describe('mounted plugin surface live resource invalidation (EU-4b)', () => {
             resource: { machineId: 'machine-1', serverId: 'home', expectedCallerOccurrenceId: 'database-1' },
             canWatchPluginResources: () => false, transport, deliver: event => events.push(event) });
         try {
-            await expect(handlers.watchResource({ requestId: 'selected', method: 'watchResource', payload: {
+            const result = await handlers.watchResource({ requestId: 'selected', method: 'watchResource', payload: {
                 subscriptionId: 'selected', resource: { pluginId: 'acme.insights', localId: 'changes' }, input: draft,
-            } }, { targetedOperation: carrier.operation, selectedActionInput: carrier.result })).resolves.toEqual({ subscriptionId: 'selected', digest: DIGEST_A });
+            } }, { targetedOperation: carrier.operation, selectedActionInput: carrier.result });
+            if (mode === 'opened') expect(result).toEqual({ subscriptionId: 'selected', digest: DIGEST_A });
+            else expect(result).toMatchObject({ code: 'action_interactive_review_required' });
             expect(followed).toHaveLength(1);
             expect(followed[0]!.resource).toEqual({ hostRead: 'database.insightSource',
                 resource: { pluginId: 'acme.insights', localId: 'changes' },
@@ -300,9 +304,12 @@ describe('mounted plugin surface live resource invalidation (EU-4b)', () => {
                 pluginInvocation: { kind: 'mountedPluginSurface', mountedBinding },
                 selectedActionInput: { carrier, input: { action: { pluginId: 'happier.database', localId: 'insights/sources/read' },
                     input: { ...draft, role: operation.role, sourceSelection: carrier.result.selection } } } });
-            expect(events).toEqual([{ version: 1, subscriptionId: 'selected', kind: 'invalidated', digest: DIGEST_B }]);
-            await handlers.disposeHostResource({ requestId: 'dispose', method: 'disposeHostResource', payload: { subscriptionId: 'selected' } });
-            expect(followed[0]!.signal.aborted).toBe(true);
+            expect(events).toEqual(mode === 'opened'
+                ? [{ version: 1, subscriptionId: 'selected', kind: 'invalidated', digest: DIGEST_B }] : []);
+            if (mode === 'opened') {
+                await handlers.disposeHostResource({ requestId: 'dispose', method: 'disposeHostResource', payload: { subscriptionId: 'selected' } });
+                expect(followed[0]!.signal.aborted).toBe(true);
+            }
         } finally { handlers.dispose(); }
     });
     it('withdraws read authority when its mounted transport binding is replaced', async () => {

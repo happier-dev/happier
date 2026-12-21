@@ -4625,6 +4625,33 @@ describe('Account Action placement through the executable dispatcher', () => {
         } finally { lifetime.retire(); }
     });
 
+    it('keeps a deferred approval out of the selected Machine Action result', async () => {
+        const { executeContributedActionAtRuntimeHost } = await import('./accountActionPlacement');
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const home = rpcHomes.get('server-client-action')!;
+        const lifetime = clientAccountLifetime(home.id);
+        const action = { pluginId: 'acme.releases', localId: 'publish' };
+        const requestId = 'account-pending-request-1';
+        const execute = vi.fn(() => ({
+            kind: 'approval_request_created', artifactId: 'pending-approval', actionId: 'action.invoke',
+        }));
+        const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://server-client-action',
+            serverIdentityId: 'srv_client_action', accountId: lifetime.scope.accountId, machineId: 'machine-local',
+            actionId: 'action.invoke', tokenEpoch: 0, execute,
+        });
+        network.setHttpResponder(async (url, init) => await boundary.handle(new URL(String(url)), init)
+            ?? createEmptyAccountBootstrapHttpResponse(new URL(String(url)).pathname, init));
+        try {
+            await expect(executeContributedActionAtRuntimeHost({ accountScope: lifetime.scope, action,
+                execution: { target: 'account', account: { artifactId: 'fixture', exportName: 'publish' } }, input: {},
+                context: { surface: 'plugin', authority: 'account_automation', actionRequestId: requestId,
+                    externalActionTarget: { kind: 'machine', machineId: boundary.machine.id } },
+                signal: new AbortController().signal, executeLocal: () => { throw new Error('Expected relay'); },
+            })).rejects.toMatchObject({ code: 'approval_request_created', details: { artifactId: 'pending-approval', requestId } });
+            expect(execute).toHaveBeenCalledOnce();
+        } finally { lifetime.retire(); }
+    });
+
     it.each([
         { code: 'plugin_action_current_intent_unavailable', actionHandlerInvocation: 'notStarted', kind: 'refused' },
         { code: 'plugin_action_outcome_unknown', actionHandlerInvocation: undefined, kind: 'uncertain' },
@@ -5817,7 +5844,7 @@ describe('Account Action placement through the executable dispatcher', () => {
         } finally { await activation.composition.unload(); accountLifetime.retire(); }
     });
 
-    it.each(['cancel', 'detach'] as const)('settles real Design background removal after Inspector %s without confusing view lifetime with Stop', async mode => {
+    it.each(['cancel', 'detach', 'approve', 'reject'] as const)('settles real Design background removal after Inspector %s', async mode => {
         const { JSDOM } = await import('jsdom');
         const { act: domAct } = await import('react');
         const { mkdtemp, rm } = await import('node:fs/promises');
@@ -5844,6 +5871,10 @@ describe('Account Action placement through the executable dispatcher', () => {
         const { projectLoadedPluginContributes } = await import('../../../../../cli/src/plugins/projection/registry/fullProjection');
         const { createResolvedContributionRegistry } = await import('../../../../../cli/src/plugins/projection/registry/createResolvedContributionRegistry');
         const { createDaemonExternalActionContributedInvoker } = await import('../../../../../cli/src/daemon/externalActions/createDaemonExternalActionContributedInvoker');
+        const { executeExternalAction } = await import('../../../../../cli/src/daemon/externalActions/executeExternalAction');
+        const { createDaemonExternalActionTargetResolver } = await import('../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver');
+        const { createCliActionExecutorFromCredentials } = await import('../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials');
+        const { AccountSettingsSchema } = await import('@happier-dev/protocol');
         const { decodeStoredCredentials } = await import('../../../../../cli/src/persistence');
         const { projectRequesterAccountActionAuthorization } = await import('../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection');
         const { projectActionFailureCauseV1, readActionFailureCauseV1 } = await import('@happier-dev/protocol/actions/actionExecutionResult');
@@ -5869,6 +5900,24 @@ describe('Account Action placement through the executable dispatcher', () => {
         const mountedMachineId = 'offline-design-mount';
         const selectedMachineId = 'selected-design-runner';
         const identity = { pluginId: manifest.id, localId: DESIGN_ACTION_IDS.assetsRemoveBackground };
+        const asks = mode === 'approve' || mode === 'reject';
+        const installedAccountId = asks ? 'design-runner-custodian' : lifetime.scope.accountId;
+        const settings = normalizeActionsSettingsV1({ v: 1, actions: asks
+            ? { [formatQualifiedPluginActionId(identity)]: { approvalRequiredSurfaces: ['ui'] } } : {} });
+        const requesterSettings = createActionSettingsProvider({
+            getAccountSettings: () => AccountSettingsSchema.parse({ actionsSettingsV1: settings }),
+        });
+        if (asks) {
+            const previous = getStorage().getState().settings.actionsSettingsV1;
+            getStorage().setState(state => ({ settings: { ...state.settings, actionsSettingsV1: settings } }));
+            onTestFinished(() => getStorage().setState(state => ({ settings: { ...state.settings, actionsSettingsV1: previous } })));
+        }
+        const shown = createDeferred<{ approve: () => void; reject: () => void }>();
+        const prompt = vi.fn((approve: () => void, reject: () => void) => shown.resolve({ approve, reject }));
+        if (asks) {
+            nestedActionConfirmation.onShow = prompt;
+            onTestFinished(() => { nestedActionConfirmation.onShow = null; });
+        }
         const temp = await mkdtemp(join(tmpdir(), 'design-cancel-inspector-'));
         const previousHome = process.env.HAPPIER_HOME_DIR;
         process.env.HAPPIER_HOME_DIR = temp;
@@ -5975,11 +6024,13 @@ describe('Account Action placement through the executable dispatcher', () => {
             fixtureFailures.push({ stage, fixtureReason: fixtureReason || undefined,
                 cause: projectActionFailureCauseV1(error, 'fixture') });
         };
+        const receivedContexts: ActionExecutorContext[] = [];
+        const outsiderResponses: unknown[] = [];
         const receiverFailures: { errorCode: string; failureCause: unknown }[] = [];
         const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: home.serverUrl,
             serverIdentityId: homeIdentity, accountId: lifetime.scope.accountId, machineId: selectedMachineId,
             actionId: 'action.invoke', tokenEpoch: 0,
-            custodian: { accountId: lifetime.scope.accountId, displayName: 'Test Account' }, sharedMachineRole: 'manage',
+            custodian: { accountId: installedAccountId, displayName: 'Installed Account' }, sharedMachineRole: 'manage',
             failure: value => { const result = ActionExecuteFailureSchema.safeParse(value); return result.success ? result.data : null; },
             execute: async (value, context) => {
                 reportStage('requester_opened');
@@ -5991,11 +6042,59 @@ describe('Account Action placement through the executable dispatcher', () => {
                 const authorization = await projectRequesterAccountActionAuthorization({
                     authorization: context.authorization, invocation: context.invocation, serverIdentityId: homeIdentity,
                     bootstrap: { credentials, serverHttpBaseUrl: home.serverUrl, isCurrent: async () => true,
-                        attribution: { accountId: lifetime.scope.accountId, serverId: homeIdentity, machineId: selectedMachineId,
+                        ...(asks ? { readAccountSettings: async () => ({ actionsSettingsV1: settings }) } : {}),
+                        attribution: { accountId: lifetime.scope.accountId, serverId: asks ? home.id : homeIdentity, machineId: selectedMachineId,
                             installationId: boundary.machine.installationId! } },
                 });
                 if (!authorization) throw new Error('Expected the receiving requester Account projection');
                 boundaryStages.push('requester_projected');
+                if (asks) {
+                    const cli = createCliActionExecutorFromCredentials({
+                        credentials, readCredentials: async () => credentials,
+                        resolveAuthenticatedAccountId: async () => lifetime.scope.accountId,
+                        admittedAccountEncryptionMode: 'plain', actionsSettingsProvider: requesterSettings,
+                        serverId: home.id, serverIdentityId: homeIdentity, serverApiUrl: home.serverUrl,
+                        machineId: selectedMachineId, pluginActionExecutionOwner: 'current_process',
+                        runActionOperation: operationHost.runActionOperation,
+                        invokeContributedAction: request => invoke(request, credentials),
+                    });
+                    const executor = { execute: (...args: Parameters<typeof cli.execute>) => {
+                        if (args[2]) receivedContexts.push(args[2]);
+                        return cli.execute(...args);
+                    } };
+                    const requesterPrincipal = { authority: 'present_user' as const, accountId: lifetime.scope.accountId,
+                        authentication: { kind: 'account' as const, tokenEpoch: 0 } };
+                    const resolveRequesterTarget = createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: home.serverUrl });
+                    const receive = (accountId: string) => executeExternalAction({
+                        actionId: 'action.invoke', envelope: context.envelope, principal: { ...requesterPrincipal, accountId },
+                        currentMachineId: selectedMachineId, currentAccountId: installedAccountId, currentServerId: home.id,
+                        currentInstallationId: context.authorization.binding.installationId,
+                        externalActionMachineRequestPrivateKey: boundary.installationPrivateKey,
+                        executionAuthorization: context.authorization, verifyExecutionAuthorization: async () => true,
+                        prepareRequesterAccountContext: async () => ({ authorization, executor,
+                            invocation: context.invocation, actionsSettings: settings,
+                            resolveTarget: resolveRequesterTarget, resolveEncryption: async () => null, dispose: async () => {} }),
+                        resolveTarget: async ({ target }) => target ?? null, executor,
+                        acquirePluginRuntimeRegistryLease: async () => {
+                            const lease = fixture.controller.tryAcquireRuntimeRegistry();
+                            if (!lease) throw new Error('Expected the receiving Design registry');
+                            return lease;
+                        },
+                        resolvePluginExecutionOriginContext: () => ({ serverIdentityId: homeIdentity, machineId: selectedMachineId }),
+                        ...(context.signal ? { signal: context.signal } : {}),
+                    });
+                    if (context.invocation.presentUserConfirmation) {
+                        outsiderResponses.push(await receive('outsider'));
+                    }
+                    const result = await receive(lifetime.scope.accountId);
+                    if (result.kind !== 'response' || !('execution' in result.response)) {
+                        if ('errorCode' in result) receiverFailures.push({ errorCode: result.errorCode, failureCause: result.failureCause });
+                        return { ok: false, errorCode: 'invalid_envelope', error: 'invalid_envelope' };
+                    }
+                    const execution = result.response.execution;
+                    if (!execution.ok) receiverFailures.push({ errorCode: execution.errorCode, failureCause: execution.failureCause });
+                    return execution.ok ? execution.result : execution;
+                }
                 const receiver = createActionExecutor(createActionExecutorBoundaryFixture({ invokeContributedAction: request => invoke(request, credentials) }));
                 const result = await runWithServerHttpBaseUrl(home.serverUrl, () => receiver.execute('action.invoke', value, {
                     surface: 'ui', actionCaller: context.invocation.caller, authority: context.invocation.authority,
@@ -6021,7 +6120,7 @@ describe('Account Action placement through the executable dispatcher', () => {
                     loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external' }));
             },
             runtimeOptions: { localInference: inference.service,
-                scopedActionRuntime: { credentials: artifacts.credentials, actionsSettingsProvider: createActionSettingsProvider() },
+                scopedActionRuntime: { credentials: artifacts.credentials, actionsSettingsProvider: asks ? requesterSettings : createActionSettingsProvider() },
                 externalActionHomeBinding: { serverId: homeIdentity, serverIdentityId: homeIdentity,
                     externalActionMachineRequestPrivateKey: boundary.installationPrivateKey,
                     externalActionMachineInstallationId: boundary.machine.installationId! },
@@ -6092,7 +6191,8 @@ describe('Account Action placement through the executable dispatcher', () => {
         const offlineMountMachine = createHydratedPlainMachineFixture({
             id: mountedMachineId, accountId: lifetime.scope.accountId, machine: { active: false },
         });
-        await publishManageMachine(lifetime.scope, selectedMachineId, { activeAt: Date.now() }, [offlineMountMachine]);
+        await publishManageMachine(lifetime.scope, selectedMachineId, { activeAt: Date.now(),
+            ...(asks ? { access: boundary.machine.access } : {}) }, [offlineMountMachine]);
         expect(resolveCurrentUiActionMachineId(lifetime.scope, mountedMachineId)).toMatchObject({ errorCode: 'machine_unreachable' });
         expect(resolveCurrentUiActionMachineId(lifetime.scope, selectedMachineId)).toBe(selectedMachineId);
         // A retained mount and the newly selected receiver represent two
@@ -6168,8 +6268,21 @@ describe('Account Action placement through the executable dispatcher', () => {
                 // B is the explicit request input. Only the receiver produces its
                 // operationId/scope/cancellation metadata consumed by the watcher.
                 executeAction: (id, value, options) => {
-                    const result = carrier.api.executeAction(id, value, id === identity.localId
-                        ? { ...options, externalActionTarget: { kind: 'machine', machineId: selectedMachineId } } : options);
+                    const target = { kind: 'machine' as const, machineId: selectedMachineId };
+                    const execute = () => carrier.api.executeAction(id, value, id === identity.localId
+                        ? { ...options, externalActionTarget: target } : options);
+                    const result = mode === 'reject' && id === identity.localId
+                        ? (async () => {
+                            const forged = executeActionRequest({ action: identity, input: PluginUiJsonValueV1Schema.parse(value),
+                                externalActionTarget: target, presentUserIntent: 'confirmed' });
+                            await expect(controller.hostApi.handleRequest({ ...forged, surface: controller.surfaceContext }))
+                                .resolves.toMatchObject({ code: 'invalid_payload' });
+                            expect(receivedContexts).toEqual([]);
+                            expect(prompt).not.toHaveBeenCalled();
+                            expect(inference.signal()).toBeUndefined();
+                            return await execute();
+                        })()
+                        : execute();
                     if (id === identity.localId) {
                         reportStage('guest_action_issued');
                         issued = result;
@@ -6199,6 +6312,73 @@ describe('Account Action placement through the executable dispatcher', () => {
                 } : null;
                 throw new Error('Design settled before entering external model: ' + JSON.stringify({ refusal, receiverFailures, boundaryStages, fixtureFailures }));
             };
+            if (asks) {
+                const beforeDecision = await Promise.race([
+                    shown.promise.then(decision => ({ kind: 'review' as const, decision })),
+                    inference.entered.then(() => ({ kind: 'effect' as const })),
+                    issued!.then(
+                        result => ({ kind: 'success' as const, result }),
+                        (error: unknown) => ({ kind: 'refusal' as const, code: safeOutcome(error) }),
+                    ),
+                ]);
+                expect(beforeDecision, JSON.stringify({
+                    receiverFailures, boundaryStages, fixtureFailures, artifactKinds: [...artifacts.rows.values()].map(row => row.kind),
+                })).toMatchObject({ kind: 'review' });
+                if (beforeDecision.kind !== 'review') throw new Error('Expected a person decision');
+                expect(receivedContexts).toEqual([]);
+                expect(inference.signal()).toBeUndefined();
+                expect((await reopen()).revision).toEqual(opened.revision);
+                await domAct(() => mode === 'approve' ? beforeDecision.decision.approve() : beforeDecision.decision.reject());
+                if (mode === 'reject') {
+                    await expect(issued).rejects.toMatchObject({
+                        code: 'denied',
+                        diagnostics: expect.arrayContaining([expect.objectContaining({ code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE })]),
+                        data: expect.objectContaining({ effectAttempted: false }),
+                    });
+                    expect(prompt).toHaveBeenCalledTimes(1);
+                    expect(receivedContexts).toEqual([]);
+                    expect(inference.signal()).toBeUndefined();
+                    expect((await reopen()).revision).toEqual(opened.revision);
+                    return;
+                }
+                await Promise.race([inference.entered, issued!.then(() => stoppedBeforeModel(), stoppedBeforeModel)]);
+                const operation = operationHost.store.list(operationScope).items.find(item => item.actionId === buildQualifiedPluginContributionKey(identity));
+                await vi.waitFor(() => expect(guestRequestId).toBeDefined());
+                expect(operation).toMatchObject({
+                    requestId: expect.stringContaining(guestRequestId!),
+                    scope: { accountId: lifetime.scope.accountId, machineId: selectedMachineId },
+                });
+                inference.release();
+                await expect(issued).resolves.toBeDefined();
+                expect(prompt).toHaveBeenCalledTimes(1);
+                expect(receivedContexts.map(({ surface, authority, actionCaller, runtimeAccountId,
+                    presentUserConfirmation, mountedHostedUiAction, externalActionExecutionAuthorization }) => ({
+                    surface, authority, runtimeAccountId, presentUserConfirmation, mountedHostedUiAction,
+                    callerKind: actionCaller?.kind,
+                    callerPluginId: actionCaller?.kind === 'plugin' ? actionCaller.pluginId : undefined,
+                    requesterAccountId: externalActionExecutionAuthorization?.binding.accountId,
+                    custodianAccountId: externalActionExecutionAuthorization?.binding.custodianAccountId,
+                }))).toEqual([{
+                    surface: 'ui', authority: 'account_automation', mountedHostedUiAction: true,
+                    callerKind: 'plugin', callerPluginId: identity.pluginId,
+                    runtimeAccountId: lifetime.scope.accountId,
+                    requesterAccountId: lifetime.scope.accountId, custodianAccountId: installedAccountId,
+                    presentUserConfirmation: expect.objectContaining({
+                        inputDigest: expect.any(String), requestId: operation?.requestId,
+                        target: { kind: 'machine', machineId: selectedMachineId },
+                    }),
+                }]);
+                expect(outsiderResponses).toEqual([expect.objectContaining({ kind: 'invalid_request', errorCode: 'invalid_envelope',
+                    failureCause: expect.objectContaining({ nativeErrorReason: 'authorization_principal' }),
+                })]);
+                const reopened = await reopen();
+                expect(reopened.revision).toEqual({
+                    headerVersion: opened.revision.headerVersion + 1, bodyVersion: opened.revision.bodyVersion + 1,
+                });
+                const cutout = createDesignPackageAssetV1('image/png', BACKGROUND_REMOVAL_OUTPUT_PNG);
+                expect(reopened.work.frames[frame.frameId]!.layerTree.nodes[nodeId]).toMatchObject({ assetId: cutout.assetId });
+                return;
+            }
             await Promise.race([inference.entered, issued!.then(() => stoppedBeforeModel(), stoppedBeforeModel)]);
             reportStage('engine_entered');
             const admitted = operationHost.store.list(operationScope).items.find(item => item.actionId === buildQualifiedPluginContributionKey(identity));

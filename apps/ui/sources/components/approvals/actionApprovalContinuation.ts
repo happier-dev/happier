@@ -108,15 +108,20 @@ export async function resumeActionExecutionResult(input: Readonly<{
     signal?: AbortSignal;
     /** Cancels only this caller's interest; the Artifact retains its own lifecycle. */
     aborted?: () => ActionExecuteResult;
-    onApprovalPending(registration: ActionApprovalContinuation): void;
+    onApprovalPending?(registration: ActionApprovalContinuation): void;
 }> & ({ actionInput: unknown; requestId?: string } | { requestId: string; actionInput?: never })): Promise<ActionExecuteResult> {
     if (!input.result.ok) return input.result;
     const pending = ActionApprovalRequestCreatedResultSchema.safeParse(input.result.result);
     if (!pending.success) return input.result;
+    const { onApprovalPending } = input;
+    if (!onApprovalPending) {
+        return { ok: false, errorCode: pending.data.kind, error: pending.data.kind,
+            requestId: input.requestId, details: { artifactId: pending.data.artifactId } };
+    }
     return await awaitActionApprovalResult<unknown, ActionExecuteResult>({
         signal: input.signal,
         execute: async callbacks => {
-            input.onApprovalPending(createActionApprovalContinuation({
+            onApprovalPending(createActionApprovalContinuation({
                 artifactId: pending.data.artifactId, actionId: input.actionId,
                 scope: input.scope,
                 ...(Object.prototype.hasOwnProperty.call(input, 'actionInput') ? { expectedInput: input.actionInput } : {}),

@@ -1341,13 +1341,8 @@ export async function machinePluginStructuredMessageActionExecute(
                     ...(opts.timeoutMs == null ? {} : { timeoutMs: opts.timeoutMs }), onTransportIssued: onSignedTransportIssued });
                 stopObservingCheckoutApproval?.();
                 stopObservingCheckoutApproval = undefined;
-                if (onApprovalPending) {
-                    result = await resumeActionExecutionResult({ result, actionId: ACTION_INVOKE_ACTION_ID_V1, actionInput,
-                        requestId, scope: account.accountLifetime.scope, signal: opts.signal,
-                        onApprovalPending });
-                } else if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
-                    return { supported: true, result: { ok: false, code: 'approval_request_created' } };
-                }
+                result = await resumeActionExecutionResult({ result, actionId: ACTION_INVOKE_ACTION_ID_V1, actionInput,
+                    requestId, scope: account.accountLifetime.scope, signal: opts.signal, onApprovalPending });
                 if (!result.ok && isActionOutcomeUnknownErrorCodeV1(result.errorCode)) return { supported: false, reason: 'outcomeUnknown' };
                 return { supported: true, result: projectMachinePluginActionExecutionResponse(result) };
             } finally {

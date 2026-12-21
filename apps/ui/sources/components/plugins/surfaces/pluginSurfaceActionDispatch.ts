@@ -8,7 +8,7 @@ import { DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/render-actions';
 import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import { isPortableRelativePath } from '@happier-dev/protocol/filesystem/portablePathSegment';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { fingerprintPluginAccountActionConfirmation, readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
+import { fingerprintPluginAccountActionConfirmation, pluginActionConfirmationDependsOnInput, readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
 import { getActionSpec, isPluginActionCallerPolicySatisfied, PluginInvocableActionIdSchema, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, createPluginActionInvocation, createPluginActionPresentUserGate, pluginActionRequiresPresentUserIntent, type PluginActionCurrentIntentRequest, type PluginActionCurrentIntentResult } from '@happier-dev/protocol/plugins/actions/invocation';
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -1322,15 +1322,21 @@ async function settleDaemonActionPresentUserIntent(
     settledInput: PluginUiJsonValueV1 | undefined,
     preparedInput?: Readonly<{ input: unknown }>,
     requestedByDaemon = false,
-): Promise<Readonly<{ ok: true; presentUserIntent?: 'confirmed' }> | PluginSurfaceActionDispatchFailure> {
+    selectedAccountScope?: ServerAccountScope,
+): Promise<Readonly<{
+    ok: true;
+    presentUserIntent?: 'confirmed';
+    confirmedInvocation?: Readonly<{
+        input: Readonly<{ action: PluginContributionIdentityV1; input?: unknown }>;
+        inputDigest: string;
+    }>;
+}> | PluginSurfaceActionDispatchFailure> {
     // Match the daemon's physical-origin policy; nested plugin admission does
     // not waive the originating surface's current-intent requirement.
     const invocationSurface = readActionOriginSurface(input) ?? 'plugin';
     // A caller-owned writer (admission only) validates its own input; the ordinary
     // per-Action default reads those operands rather than a no-input fallback.
     let normalizedInput: unknown = preparedInput?.input ?? (input.admissionOnly ? settledInput : undefined);
-    const readsInput = projectedAction.confirmationWhen !== undefined || projectedAction.confirmation?.inputFields?.length
-        || projectedAction.confirmation?.variant !== undefined;
     const hostContext = input.hostAction?.context;
     const isReviewedChild = !input.admissionOnly && invocationSurface === 'ui' && hostContext?.surface === 'ui'
         && isPresentUserHostInvocation(hostContext)
@@ -1341,9 +1347,32 @@ async function settleDaemonActionPresentUserIntent(
         if (!isContributedActionEnabled(identity, invocationSurface, hostContext)) return failure('denied', 'plugin_action_disabled');
         return { ok: true };
     }
+    const invocationAuthority = await contributedInvocationAuthority(input);
+    let declarationAuthority = invocationAuthority;
+    if (selectedAccountScope) {
+        const { account, authority } = await captureOwnMountedDeclarationAuthority(selectedAccountScope.serverId, selectedAccountScope, input.signal);
+        account.dispose();
+        // A token session cannot mint present-user confirmation.
+        if (authority !== 'present_user') return { ok: true };
+        if (isActiveOwnMountedAction(input, identity, hostContext, projectedAction)) declarationAuthority = authority;
+    }
+    // Source dispatch admits the schema here. Addressed execution validates at the receiver.
+    const readsInput = (selectedAccountScope
+        ? pluginActionConfirmationDependsOnInput(projectedAction, invocationSurface, declarationAuthority)
+        : projectedAction.confirmationWhen !== undefined)
+        || projectedAction.confirmation?.inputFields?.length || projectedAction.confirmation?.variant !== undefined;
     if (!preparedInput && readsInput && !input.admissionOnly) {
         const binding = input.contributedAction;
         if (!binding) return contributedActionUnavailableFailure('binding_missing');
+        if (selectedAccountScope) {
+            const acquired = await acquirePluginSurfaceMachineAction(input, identity, binding);
+            if (acquired && 'ok' in acquired) return acquired;
+            const selectedAction = acquired && resolveProjectedContributedAction(acquired, identity);
+            if (selectedAction?.execution.target !== 'daemon') {
+                return failure('unavailable', 'plugin_surface_action_projection_unavailable');
+            }
+            projectedAction = selectedAction;
+        }
         const projectionScope = { machineId: binding.machineId, serverId: binding.accountLifetime?.scope.serverId ?? binding.serverId ?? null };
         const projectionRevision = getMachineContributionRegistryProjectionRevision(projectionScope);
         const schemas = await machinePluginActionSchemasRead(binding.machineId, {
@@ -1368,6 +1397,11 @@ async function settleDaemonActionPresentUserIntent(
     }
     if (!isContributedActionEnabled(identity, invocationSurface, hostContext)) return failure('denied', 'plugin_action_disabled');
     const reviewedInput = normalizedInput === undefined ? settledInput : normalizedInput;
+    const approvedInvocation = { action: identity, ...(reviewedInput === undefined ? {} : { input: reviewedInput }) };
+    const confirmInvocation = (inputDigest: string) => ({
+        ok: true as const, presentUserIntent: 'confirmed' as const,
+        confirmedInvocation: { input: approvedInvocation, inputDigest },
+    });
     // A designed UI review has already entered action.invoke. Carry its admitted
     // child through the existing daemon confirmation path for these exact operands.
     if (isReviewedChild && hostContext) {
@@ -1375,16 +1409,14 @@ async function settleDaemonActionPresentUserIntent(
         const operands = reviewedInput ?? null;
         const admitted = readHostReviewedChildOperationV1(hostContext, actionId, operands);
         return isHostAdmittedReviewedChildPolicyV1(admitted, actionId, operands)
-            ? { ok: true, presentUserIntent: 'confirmed' }
+            ? confirmInvocation(fingerprintPluginAccountActionConfirmation({ input: approvedInvocation, pluginId: identity.pluginId }))
             : clientActionFailure('approval_stale');
     }
     // The receiving daemon owns Environment admission. Its typed no-handler
     // refusal can ask this UI for a person's decision on a fresh request.
     if (projectedAction.approvalScope === 'environment' && !requestedByDaemon) return { ok: true };
-    const invocationAuthority = await contributedInvocationAuthority(input);
     // The own-page policy is available to the person whose Account owns the mount.
     // Saved Ask still uses the invoking authority.
-    let declarationAuthority = invocationAuthority;
     const mountScope = input.actionAccountLifetime?.scope;
     if (input.admissionOnly && mountScope && isActiveOwnMountedAction(input, identity, hostContext, projectedAction)) {
         try {
@@ -1396,13 +1428,12 @@ async function settleDaemonActionPresentUserIntent(
         }
     }
     if (!requiresContributedActionCurrentIntent(identity, invocationSurface, projectedAction, normalizedInput,
-        invocationAuthority, input.hostAction?.context, undefined, requestedByDaemon, declarationAuthority)) {
+        invocationAuthority, hostContext, undefined, requestedByDaemon, declarationAuthority)) {
         return { ok: true };
     }
     if (input.hostAction?.context?.interactivePresentation === 'unavailable') {
         return failure('unavailable', 'action_interactive_review_required');
     }
-    const approvedInvocation = { action: identity, ...(reviewedInput === undefined ? {} : { input: reviewedInput }) };
     const fingerprint = fingerprintPluginAccountActionConfirmation({ input: approvedInvocation, pluginId: identity.pluginId });
     let intent: PluginActionCurrentIntentResult;
     try {
@@ -1433,7 +1464,7 @@ async function settleDaemonActionPresentUserIntent(
     if (intent.status === 'approved') {
         return intent.fingerprint === fingerprint
             && fingerprintPluginAccountActionConfirmation({ input: approvedInvocation, pluginId: identity.pluginId }) === fingerprint
-            ? { ok: true, presentUserIntent: 'confirmed' }
+            ? confirmInvocation(fingerprint)
             : failure('unavailable', 'plugin_action_current_intent_mismatch', {
                 details: { currentIntentMismatch: { field: 'fingerprint_source' } },
             });
@@ -2921,8 +2952,9 @@ async function executeContributedAction(
     // Explicit daemon placement uses the same whole-Action target admission
     // and requester transport as Account Actions. The mounting Machine does
     // not own readiness for an Action addressed to another Machine.
+    const selectedTarget = input.hostAction?.context?.externalActionTarget;
     if (!input.admissionOnly && declaredAction?.execution.target === 'daemon'
-        && input.hostAction?.context?.externalActionTarget?.kind === 'machine'
+        && selectedTarget?.kind === 'machine'
         && !input.resourceCaller && !input.requiredReadOnly && !input.readObservation && !input.actionFile) {
         const selected = settleSelectedTargetedOperation(input, identity, caller);
         if (!selected.ok) return selected;
@@ -2935,11 +2967,23 @@ async function executeContributedAction(
         const accountId = lifetime?.scope.accountId ?? context.expectedAccountId ?? context.runtimeAccountId;
         if (!serverId || !accountId) return clientActionFailure('plugin_surface_account_action_unavailable');
         try {
+            const accountScope = { serverId, accountId };
+            const intent = caller && isDirectActiveMountedUi(input, input.hostAction?.context)
+                ? await settleDaemonActionPresentUserIntent({
+                    ...input, contributedAction: { machineId: selectedTarget.machineId, serverId, accountLifetime: lifetime },
+                }, identity, declaredAction, selected.input, undefined, false, accountScope)
+                : null;
+            if (intent && !intent.ok) return intent;
+            const stopped = preflightFailure(input);
+            if (stopped) return stopped;
             const authority = await contributedInvocationAuthority(input, serverId);
             input.onInvocationAdmitted?.();
-            const result = await executeContributedActionAtRuntimeHost({ accountScope: { serverId, accountId },
-                action: identity, execution: declaredAction.execution, input: selected.input, useSelectedHost: true,
-                activeOwnHostedUi: isActiveOwnMountedAction(input, identity, input.hostAction.context, declaredAction),
+            const confirmedInvocation = intent?.confirmedInvocation;
+            const result = await executeContributedActionAtRuntimeHost({ accountScope,
+                action: identity, execution: declaredAction.execution, useSelectedHost: true,
+                input: confirmedInvocation ? confirmedInvocation.input.input : selected.input,
+                ...(confirmedInvocation ? { confirmedInvocation } : {}),
+                activeOwnHostedUi: isActiveOwnMountedAction(input, identity, input.hostAction?.context, declaredAction),
                 signal: input.signal ?? new AbortController().signal,
                 context: contributedRelayContext(context, input.invocationSurface ?? 'ui', authority),
                 executeLocal: () => { throw new PluginError({ code: 'plugin_surface_contributed_action_unavailable' }); } });
