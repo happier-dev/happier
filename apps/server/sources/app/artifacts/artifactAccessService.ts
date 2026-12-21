@@ -259,10 +259,8 @@ export async function isArtifactAudienceContainedInTx(tx: Tx, input: Readonly<{
         ? await readResourceGrantPrincipalsAudienceInTx(tx, { ownerAccountId: input.actorAccountId, principals: input.principals })
         : [])]);
     const audience = stored ? resolveArtifactAudienceFromFacts(stored) : [];
-    const [recipients, publication] = await Promise.all([
-        tx.artifactKeyEnvelope.findMany({ where: { artifactId: input.artifactId }, select: { recipientAccountId: true } }),
-        tx.publicSessionShare.findUnique({ where: { artifactId: input.artifactId }, select: { expiresAt: true } }),
-    ]);
+    const recipients = await tx.artifactKeyEnvelope.findMany({ where: { artifactId: input.artifactId }, select: { recipientAccountId: true } });
+    const publication = await tx.publicSessionShare.findUnique({ where: { artifactId: input.artifactId }, select: { expiresAt: true } });
     return !isPublicSessionShareActive(publication) && audience.every(id => allowed.has(id))
         && recipients.every(recipient => allowed.has(recipient.recipientAccountId));
 }
@@ -884,9 +882,14 @@ async function readArtifactCandidatePageScopeInTx(tx: Tx, access: ArtifactCandid
     where: Prisma.ArtifactWhereInput, conditions: readonly Prisma.ArtifactWhereInput[], limit: number): Promise<Prisma.ArtifactWhereInput | null> {
     if (access.received.length === 0) return access.owned;
     if (access.owned === null && access.received.length === 1) return access.received[0]!;
-    const positions = mergeResourceGrantArmPages(await Promise.all(access.received.map(arm => tx.artifact.findMany({
-        where: { ...where, AND: [...conditions, arm] }, orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], take: limit,
-        select: { id: true, updatedAt: true } }))), compareArtifactPagePositions, limit);
+    const armPages: Array<Array<{ id: string; updatedAt: Date }>> = [];
+    for (const arm of access.received) {
+        armPages.push(await tx.artifact.findMany({
+            where: { ...where, AND: [...conditions, arm] }, orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], take: limit,
+            select: { id: true, updatedAt: true },
+        }));
+    }
+    const positions = mergeResourceGrantArmPages(armPages, compareArtifactPagePositions, limit);
     const received: Prisma.ArtifactWhereInput | null = positions.length === 0 ? null : { id: { in: positions.map(row => row.id) } };
     return access.owned === null ? received : received === null ? access.owned : { OR: [access.owned, received] };
 }
@@ -1114,13 +1117,16 @@ async function countUnclassifiedArtifactsInTx(tx: Tx, input: Readonly<{
     if (team && input.ownerAccountId === input.actorAccountId) return 0;
     if (access && access.received.length <= 1) {
         const arms = access.owned ? [access.owned] : access.received;
-        const counts = await Promise.all(arms.map(arm => tx.artifact.count({ where: { ...artifactVisibleWhere,
-            ...artifactUnclassifiedWhere(input.coarseOnly, input.includeApprovalState),
-            ...(input.sharedFolderId === undefined ? {} : { sharedFolderId: input.sharedFolderId }),
-            ...(input.ownerAccountId === undefined ? {} : { accountId: input.ownerAccountId }),
-            AND: [arm, ...(input.audience === 'received' ? [{ accountId: { not: input.actorAccountId } }] : [])],
-        } })));
-        return counts.reduce((total, count) => total + count, 0);
+        let total = 0;
+        for (const arm of arms) {
+            total += await tx.artifact.count({ where: { ...artifactVisibleWhere,
+                ...artifactUnclassifiedWhere(input.coarseOnly, input.includeApprovalState),
+                ...(input.sharedFolderId === undefined ? {} : { sharedFolderId: input.sharedFolderId }),
+                ...(input.ownerAccountId === undefined ? {} : { accountId: input.ownerAccountId }),
+                AND: [arm, ...(input.audience === 'received' ? [{ accountId: { not: input.actorAccountId } }] : [])],
+            } });
+        }
+        return total;
     }
 
     // The ordinary three-arm scope is a semi-join: a resource with several live
@@ -1903,11 +1909,9 @@ export async function readArtifactRecipientCensusInTx(tx: Tx, input: Readonly<{ 
     const inspectAudience = mayInspectArtifactAudience(row.kind, access);
     const audience = inspectAudience ? [...new Set([...await resolveArtifactAudienceInTx(tx, input.artifactId),
         ...sourceReaders.map(reader => reader.accountId)])] : [input.actorAccountId];
-    const [accounts, envelopes] = await Promise.all([
-        readArtifactCensusAccountsInTx(tx, audience),
-        tx.artifactKeyEnvelope.findMany({ where: { artifactId: input.artifactId,
-            ...(inspectAudience ? {} : { recipientAccountId: input.actorAccountId }) } }),
-    ]);
+    const accounts = await readArtifactCensusAccountsInTx(tx, audience);
+    const envelopes = await tx.artifactKeyEnvelope.findMany({ where: { artifactId: input.artifactId,
+        ...(inspectAudience ? {} : { recipientAccountId: input.actorAccountId }) } });
     let callerEnvelopes = null;
     if (access.encryptionMode === 'e2ee' && access.level !== 'owner') {
         const caller = accounts.find(({ account }) => account.id === input.actorAccountId);

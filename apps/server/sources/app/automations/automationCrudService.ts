@@ -44,7 +44,7 @@ import {
 } from "@/app/workflows/runs/storedContent";
 import { invocationSelect, projectInvocation, type InvocationRow } from "@/app/workflows/workflowRunService";
 import {
-    readWorkflowRunKeyProjectionInTx,
+    readWorkflowRunKeyProjectionsInTx,
     replaceWorkflowRunKeyEnvelopesInTx,
     WorkflowRunAccessError,
 } from "@/app/workflows/workflowRunAccess";
@@ -539,26 +539,24 @@ async function admitAutomationEventWatcherTx(params: Readonly<{
             "Automation Event watcher must use the Event's declaring plugin",
         );
     }
-    const [materialization, ownedMachine] = await Promise.all([
-        params.tx.pluginMachineMaterialization.findUnique({
-            where: {
-                machineId_materializationId: {
-                    machineId: watcher.machineId,
-                    materializationId: watcher.materializationId,
-                },
+    const materialization = await params.tx.pluginMachineMaterialization.findUnique({
+        where: {
+            machineId_materializationId: {
+                machineId: watcher.machineId,
+                materializationId: watcher.materializationId,
             },
-            select: {
-                accountId: true,
-                pluginId: true,
-                version: true,
-                serverIdentityId: true,
-            },
-        }),
-        params.tx.machine.findFirst({
-            where: { accountId: params.accountId, id: watcher.machineId },
-            select: { installationId: true },
-        }),
-    ]);
+        },
+        select: {
+            accountId: true,
+            pluginId: true,
+            version: true,
+            serverIdentityId: true,
+        },
+    });
+    const ownedMachine = await params.tx.machine.findFirst({
+        where: { accountId: params.accountId, id: watcher.machineId },
+        select: { installationId: true },
+    });
     let watcherAccountId = params.accountId;
     let installationId = ownedMachine?.installationId;
     if (!ownedMachine) {
@@ -2393,24 +2391,22 @@ async function validateAutomationAccountEncryptionTransitionStageBatchInTx(
         AutomationAccountEncryptionTransitionStageItem,
         { kind: "workflow_invocation" }
     > => item.kind === "workflow_invocation");
-    const [definitionRows, runRows, invocationRows, actualSourceMode] = await Promise.all([
-        loadAutomationAccountEncryptionTransitionDefinitionsByIdsInTx(
-            params.tx,
-            params.accountId,
-            definitions.map((item) => item.automationId),
-        ),
-        loadAutomationAccountEncryptionTransitionRunsByIdsInTx(
-            params.tx,
-            params.accountId,
-            runs.map((item) => item.runId),
-        ),
-        loadWorkflowInvocationEncryptionTransitionRowsByIdsInTx(
-            params.tx,
-            params.accountId,
-            workflowInvocations.map((item) => item.invocationRecordId),
-        ),
-        readAutomationMigrationSourceModeInTx(params.tx, params.accountId),
-    ]);
+    const definitionRows = await loadAutomationAccountEncryptionTransitionDefinitionsByIdsInTx(
+        params.tx,
+        params.accountId,
+        definitions.map((item) => item.automationId),
+    );
+    const runRows = await loadAutomationAccountEncryptionTransitionRunsByIdsInTx(
+        params.tx,
+        params.accountId,
+        runs.map((item) => item.runId),
+    );
+    const invocationRows = await loadWorkflowInvocationEncryptionTransitionRowsByIdsInTx(
+        params.tx,
+        params.accountId,
+        workflowInvocations.map((item) => item.invocationRecordId),
+    );
+    const actualSourceMode = await readAutomationMigrationSourceModeInTx(params.tx, params.accountId);
     if (
         actualSourceMode !== params.fromMode
         || definitionRows.length !== definitions.length
@@ -2784,6 +2780,57 @@ function isPreCutWorkflowMigrationRun(row: AutomationAccountEncryptionMigrationR
         && envelope.v !== null && !Array.isArray(envelope.v) && envelope.v.v === 1;
 }
 
+async function loadWorkflowRunInvocationsByRunIdInTx(
+    tx: Tx,
+    runIds: readonly string[],
+    options?: Readonly<{ ordered?: boolean }>,
+): Promise<Map<string, InvocationRow[]>> {
+    const byRunId = new Map<string, InvocationRow[]>();
+    if (runIds.length === 0) return byRunId;
+    const uniqueRunIds = [...new Set(runIds)];
+    for (const chunk of automationPortableQueryChunks({
+        values: uniqueRunIds,
+        bindingsPerValue: 1,
+        fixedBindings: 1,
+    })) {
+        const rows = await tx.workflowRunInvocation.findMany({
+            where: { runId: { in: [...chunk] } },
+            ...(options?.ordered ? { orderBy: [{ sequence: "asc" }, { id: "asc" }] } : {}),
+            select: invocationSelect,
+        });
+        for (const row of rows) {
+            const existing = byRunId.get(row.runId);
+            if (existing) existing.push(row);
+            else byRunId.set(row.runId, [row]);
+        }
+    }
+    return byRunId;
+}
+
+async function loadWorkflowRunDataKeyEnvelopeCountsByRunIdInTx(
+    tx: Tx,
+    runIds: readonly string[],
+): Promise<Map<string, number>> {
+    const countsByRunId = new Map<string, number>();
+    if (runIds.length === 0) return countsByRunId;
+    const uniqueRunIds = [...new Set(runIds)];
+    for (const chunk of automationPortableQueryChunks({
+        values: uniqueRunIds,
+        bindingsPerValue: 1,
+        fixedBindings: 1,
+    })) {
+        const grouped = await tx.workflowRunDataKeyEnvelope.groupBy({
+            by: ["runId"],
+            where: { runId: { in: [...chunk] } },
+            _count: { _all: true },
+        });
+        for (const entry of grouped) {
+            countsByRunId.set(entry.runId, entry._count._all);
+        }
+    }
+    return countsByRunId;
+}
+
 export async function readAutomationAccountEncryptionMigrationInventoryInTx(params: Readonly<{
     tx: Tx;
     accountId: string;
@@ -2796,29 +2843,43 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
     const rows = await loadAutomationAccountEncryptionMigrationRowsInTx(params.tx, params.accountId);
     const runs = (await loadAutomationAccountEncryptionMigrationRunsInTx(params.tx, params.accountId))
         .filter((row) => !isPreCutWorkflowMigrationRun(row));
-    return AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse({
-        templates: rows.map((row) => ({
-            automationId: row.id, expectedTemplateVersion: row.templateVersion,
-            ...transitionInventoryDefinition(row).source,
-        })),
-        runs: await Promise.all(runs.map(async (row) => {
-            assertAutomationRunStoredContentForAccountMode({
-                row, mode: fence.account.currentness.encryptionMode,
-                content: automationRunMigrationStoredContent(row), allowLegacyResultSource: true,
+    const workflowInvocationRunIds = runs
+        .filter((row) => row.workflowAcceptedSnapshotEnvelope !== null)
+        .map((row) => row.id);
+    const invocationsByRunId = await loadWorkflowRunInvocationsByRunIdInTx(
+        params.tx,
+        workflowInvocationRunIds,
+        { ordered: true },
+    );
+    const workflowKeyCensusRunIds: string[] = [];
+    for (const row of runs) {
+        assertAutomationRunStoredContentForAccountMode({
+            row, mode: fence.account.currentness.encryptionMode,
+            content: automationRunMigrationStoredContent(row), allowLegacyResultSource: true,
+        });
+        const invocations = row.workflowAcceptedSnapshotEnvelope === null
+            ? []
+            : (invocationsByRunId.get(row.id) ?? []);
+        for (const invocation of invocations) {
+            assertWorkflowStoredEnvelopeOuterForMode({
+                mode: fence.account.currentness.encryptionMode,
+                raw: invocation.contentEnvelope,
+                binding: workflowInvocationStoredBinding(params.accountId, invocation),
             });
-            const invocations = row.workflowAcceptedSnapshotEnvelope === null ? []
-                : await params.tx.workflowRunInvocation.findMany({
-                    where: { runId: row.id }, orderBy: [{ sequence: "asc" }, { id: "asc" }],
-                    select: invocationSelect,
-                });
-            for (const invocation of invocations) {
-                assertWorkflowStoredEnvelopeOuterForMode({
-                    mode: fence.account.currentness.encryptionMode,
-                    raw: invocation.contentEnvelope,
-                    binding: workflowInvocationStoredBinding(params.accountId, invocation),
-                });
-            }
-            return {
+        }
+        if (row.workflowCustodyState !== null && row.workflowAcceptedSnapshotEnvelope !== null) {
+            workflowKeyCensusRunIds.push(row.id);
+        }
+    }
+    const keyCensusByRunId = await readWorkflowRunKeyProjectionsInTx(params.tx, {
+        actorAccountId: params.accountId,
+        runIds: workflowKeyCensusRunIds,
+    });
+    const inventoryRuns = runs.map((row) => {
+        const invocations = row.workflowAcceptedSnapshotEnvelope === null
+            ? []
+            : (invocationsByRunId.get(row.id) ?? []);
+        return {
             runId: row.id, expectedRunRevision: row.revision,
             ...projectRunTriggerDefinitionForMigration(row),
             triggerEvidenceEnvelope: row.triggerEvidenceEnvelope,
@@ -2833,16 +2894,20 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
                 workflow: {
                     acceptedSnapshotEnvelope: row.workflowAcceptedSnapshotEnvelope,
                     checkpointEnvelope: row.workflowCheckpointEnvelope,
-                    keyCensus: await readWorkflowRunKeyProjectionInTx(params.tx, {
-                        actorAccountId: params.accountId, runId: row.id,
-                    }),
+                    keyCensus: keyCensusByRunId.get(row.id)!,
                     invocations: invocations.map((invocation) => ({
                         index: projectInvocation(invocation), contentEnvelope: invocation.contentEnvelope,
                     })),
                 },
             } : {}),
-            };
+        };
+    });
+    return AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse({
+        templates: rows.map((row) => ({
+            automationId: row.id, expectedTemplateVersion: row.templateVersion,
+            ...transitionInventoryDefinition(row).source,
         })),
+        runs: inventoryRuns,
     });
 }
 
@@ -3969,6 +4034,19 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         typeof validateAutomationTriggerDefinitionMigrationCandidate
     >>();
     const workflowInvocationsByRunId = new Map<string, InvocationRow[]>();
+    const workflowRunIds = runRows
+        .filter((row) => runsById.get(row.id)!.workflow !== undefined
+            && row.workflowCustodyState !== null
+            && row.workflowAcceptedSnapshotEnvelope !== null)
+        .map((row) => row.id);
+    const loadedWorkflowInvocationsByRunId = await loadWorkflowRunInvocationsByRunIdInTx(
+        params.tx,
+        workflowRunIds,
+    );
+    const workflowKeyCensusByRunId = await readWorkflowRunKeyProjectionsInTx(params.tx, {
+        actorAccountId: params.accountId,
+        runIds: workflowRunIds,
+    });
     for (const row of runRows) {
         const workflow = runsById.get(row.id)!.workflow;
         const hasCurrentWorkflow = row.workflowCustodyState !== null
@@ -3980,9 +4058,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             || workflow.sourceCheckpointEnvelope !== row.workflowCheckpointEnvelope) {
             throw new AutomationAccountEncryptionMigrationConflictError();
         }
-        const invocations = await params.tx.workflowRunInvocation.findMany({
-            where: { runId: row.id }, select: invocationSelect,
-        });
+        const invocations = loadedWorkflowInvocationsByRunId.get(row.id) ?? [];
         const byId = new Map(workflow.invocations.map((invocation) => [invocation.id, invocation]));
         if (byId.size !== workflow.invocations.length || byId.size !== invocations.length
             || invocations.some((invocation) => !byId.has(invocation.id))) {
@@ -3995,9 +4071,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
                 throw new AutomationAccountEncryptionMigrationConflictError();
             }
         }
-        const census = await readWorkflowRunKeyProjectionInTx(params.tx, {
-            actorAccountId: params.accountId, runId: row.id,
-        });
+        const census = workflowKeyCensusByRunId.get(row.id)!;
         if (census.encryptionMode === "e2ee" && census.dataEncryptionKey === null) {
             return { status: "invalid_content" };
         }
@@ -4366,6 +4440,23 @@ export async function matchAutomationAccountEncryptionMigrationPostStateInTx(
         const runsById = new Map(
             directiveRuns.map((item) => [item.runId, item] as const),
         );
+        const workflowRunIds = runRows
+            .filter((row) => runsById.get(row.id)!.workflow !== undefined)
+            .map((row) => row.id);
+        const invocationsByRunId = await loadWorkflowRunInvocationsByRunIdInTx(
+            params.tx,
+            workflowRunIds,
+        );
+        const physicalKeyCountByRunId = await loadWorkflowRunDataKeyEnvelopeCountsByRunIdInTx(
+            params.tx,
+            workflowRunIds,
+        );
+        const keyCensusByRunId = params.toMode === "plain"
+            ? null
+            : await readWorkflowRunKeyProjectionsInTx(params.tx, {
+                actorAccountId: params.accountId,
+                runIds: workflowRunIds,
+            });
         for (const row of runRows) {
             assertAutomationRunStoredContentForAccountMode({
                 row,
@@ -4379,9 +4470,7 @@ export async function matchAutomationAccountEncryptionMigrationPostStateInTx(
                     || row.workflowCheckpointEnvelope !== workflow.checkpointEnvelope) {
                     return { status: "mismatch" };
                 }
-                const invocations = await params.tx.workflowRunInvocation.findMany({
-                    where: { runId: row.id }, select: invocationSelect,
-                });
+                const invocations = invocationsByRunId.get(row.id) ?? [];
                 const byId = new Map(workflow.invocations.map((invocation) => [invocation.id, invocation]));
                 if (byId.size !== workflow.invocations.length || byId.size !== invocations.length) {
                     return { status: "mismatch" };
@@ -4393,13 +4482,11 @@ export async function matchAutomationAccountEncryptionMigrationPostStateInTx(
                     assertWorkflowStoredEnvelopeOuterForMode({ raw: invocation.contentEnvelope,
                         mode: params.toMode, binding: workflowInvocationStoredBinding(params.accountId, invocation) });
                 }
-                const physicalKeyCount = await params.tx.workflowRunDataKeyEnvelope.count({ where: { runId: row.id } });
+                const physicalKeyCount = physicalKeyCountByRunId.get(row.id) ?? 0;
                 if (params.toMode === "plain") {
                     if (physicalKeyCount !== 0) return { status: "mismatch" };
                 } else {
-                    const census = await readWorkflowRunKeyProjectionInTx(params.tx, {
-                        actorAccountId: params.accountId, runId: row.id,
-                    });
+                    const census = keyCensusByRunId!.get(row.id)!;
                     const preparedById = new Map(workflow.recipientKeyEnvelopes.map((envelope) => [envelope.recipientAccountId, envelope]));
                     const eligible = census.recipients.filter((recipient) => {
                         const prepared = preparedById.get(recipient.recipientAccountId);
@@ -7479,18 +7566,16 @@ export async function deleteAutomationTx(tx: Tx, params: {
         // Source status is current projection state, not history. Delete every
         // child row, including any row attached to an already-retired trigger;
         // immutable Run causes and trigger tombstones retain historical truth.
-        await Promise.all([
-            tx.automationAssignment.deleteMany({
-                where: { automationId: existing.id },
-            }),
-            tx.automationTrigger.updateMany({
-                where: { automationId: existing.id, deletedAt: null },
-                data: { enabled: false, nextRunAt: null, updatedAt: deletedAt },
-            }),
-            tx.automationEventSourceStatus.deleteMany({
-                where: { trigger: { automationId: existing.id } },
-            }),
-        ]);
+        await tx.automationAssignment.deleteMany({
+            where: { automationId: existing.id },
+        });
+        await tx.automationTrigger.updateMany({
+            where: { automationId: existing.id, deletedAt: null },
+            data: { enabled: false, nextRunAt: null, updatedAt: deletedAt },
+        });
+        await tx.automationEventSourceStatus.deleteMany({
+            where: { trigger: { automationId: existing.id } },
+        });
 
         if (params.onDeletedWebhookConsumer) {
             for (const trigger of existing.triggers) {

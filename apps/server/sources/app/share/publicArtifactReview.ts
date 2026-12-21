@@ -213,12 +213,12 @@ export async function readGuestReviewCommentsInTx(tx: Tx, access: ReviewAccess, 
         ? await readPublicShareGuestGrantIdsInTx(tx, share.id, otherGuestHashes)
         : new Map<string, string>();
     const targetIds = matching.map(({ comment }) => comment.id);
-    const [accountFactsByTarget, guestFactsByTarget] = targetIds.length > 0
-        ? await Promise.all([
-            readMessageReactionsForTargetsInTx(tx, 'discussion_message', targetIds),
-            readPublicShareGuestReactionsForTargetsInTx(tx, targetIds),
-        ])
-        : [new Map(), new Map()];
+    let accountFactsByTarget: Awaited<ReturnType<typeof readMessageReactionsForTargetsInTx>> = new Map();
+    let guestFactsByTarget: Awaited<ReturnType<typeof readPublicShareGuestReactionsForTargetsInTx>> = new Map();
+    if (targetIds.length > 0) {
+        accountFactsByTarget = await readMessageReactionsForTargetsInTx(tx, 'discussion_message', targetIds);
+        guestFactsByTarget = await readPublicShareGuestReactionsForTargetsInTx(tx, targetIds);
+    }
     return {
         ...access.review,
         guestActorId: access.guestGrantId,
@@ -321,12 +321,12 @@ export async function readOwnerReviewCommentsInTx(tx: Tx, share: OwnedArtifactRe
     }) : [];
     const selected = rows.slice(0, page.limit);
     const targetIds = selected.map(row => row.id);
-    const [accountFactsByTarget, guestFactsByTarget] = targetIds.length > 0
-        ? await Promise.all([
-            readMessageReactionsForTargetsInTx(tx, 'discussion_message', targetIds),
-            readPublicShareGuestReactionsForTargetsInTx(tx, targetIds),
-        ])
-        : [new Map(), new Map()];
+    let accountFactsByTarget: Awaited<ReturnType<typeof readMessageReactionsForTargetsInTx>> = new Map();
+    let guestFactsByTarget: Awaited<ReturnType<typeof readPublicShareGuestReactionsForTargetsInTx>> = new Map();
+    if (targetIds.length > 0) {
+        accountFactsByTarget = await readMessageReactionsForTargetsInTx(tx, 'discussion_message', targetIds);
+        guestFactsByTarget = await readPublicShareGuestReactionsForTargetsInTx(tx, targetIds);
+    }
     return {
         comments: selected.map(row => {
             const comment = projectReviewComment(row);

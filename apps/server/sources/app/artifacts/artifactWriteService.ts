@@ -1696,14 +1696,12 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     if (!access || !hasResourceAccessLevelV1(access.level, 'edit')) return { ok: false, error: "not-found" };
     const ownerAccountId = access.ownerAccountId;
     const isEditor = ownerAccountId !== params.actorUserId;
-    const [account, stored] = batch ? [null, null] : await Promise.all([
-        tx.account.findUnique({ where: { id: ownerAccountId }, select: artifactUpdateEncryptionSelect }),
-        tx.artifact.findFirst({
-            where: { id: params.artifactId, accountId: ownerAccountId, ...artifactVisibleWhere },
-            select: { ...artifactUpdateRevisionSelect(!contentless), accountId: true, createdAt: true,
-                keyEnvelopes: artifactRecipientEnvelopesSelect(params.actorUserId) },
-        }),
-    ]);
+    const account = batch ? null : await tx.account.findUnique({ where: { id: ownerAccountId }, select: artifactUpdateEncryptionSelect });
+    const stored = batch ? null : await tx.artifact.findFirst({
+        where: { id: params.artifactId, accountId: ownerAccountId, ...artifactVisibleWhere },
+        select: { ...artifactUpdateRevisionSelect(!contentless), accountId: true, createdAt: true,
+            keyEnvelopes: artifactRecipientEnvelopesSelect(params.actorUserId) },
+    });
     const current = batch ? batch.revisions.get(params.artifactId) : stored;
     if (!current) return { ok: false, error: 'not-found' };
     if (isEditor && current.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 && !await mayManageDeploymentTargetLinkGrantsAsActorInTx(tx, {

@@ -179,21 +179,19 @@ export async function readHomeConfigSnapshotInTx(tx: Tx, base: ServerConfigEnv =
             homeGovernancePolicy,
         };
     }
-    const [record, policyRow] = await Promise.all([
-        readHomeSettingsInTx(tx),
-        tx.homeGovernancePolicy.findUnique({
-            where: { id: HOME_SETTINGS_ID },
-            select: {
-                revision: true,
-                teamCreationPolicy: true,
-                teamsVisibleToMembers: true,
-                authenticationPolicy: true,
-                teamProviderPolicy: true,
-                identityNetworkPolicy: true,
-                sessionDefaults: true,
-            },
-        }),
-    ]);
+    const record = await readHomeSettingsInTx(tx);
+    const policyRow = await tx.homeGovernancePolicy.findUnique({
+        where: { id: HOME_SETTINGS_ID },
+        select: {
+            revision: true,
+            teamCreationPolicy: true,
+            teamsVisibleToMembers: true,
+            authenticationPolicy: true,
+            teamProviderPolicy: true,
+            identityNetworkPolicy: true,
+            sessionDefaults: true,
+        },
+    });
     const homeGovernancePolicy = projectHomeGovernancePolicyRow(policyRow);
     return {
         base: effectiveBase,

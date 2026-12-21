@@ -369,8 +369,10 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
             if (ids) ids.push(id);
             else idsByKind.set(kind, [id]);
         }
-        const relatedContent = (await Promise.all([...idsByKind].map(([storedKind, artifactIds]) =>
-            readProjectSourceContentReferencesInTx(tx, { artifactIds, storedKind })))).flat();
+        const relatedContent: ProjectSourceContentReference[] = [];
+        for (const [storedKind, artifactIds] of idsByKind) {
+            relatedContent.push(...await readProjectSourceContentReferencesInTx(tx, { artifactIds, storedKind }));
+        }
         const references = relatedContent.filter(reference => {
             const id = reference.contentArtifactId;
             if (hostedCandidates.has(id) && reference.hostedDeploymentAuthorAccountId === byId.get(id)?.accountId) hosted.add(id);

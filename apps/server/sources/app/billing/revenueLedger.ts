@@ -164,12 +164,24 @@ async function recordVerifiedPolarOrderEntriesBatchInTx(
             if (row.accountId === null && entry.accountId) payerUpdates.push(entry);
         }
     }
-    if (measuredFeeUpdates.length > 0) {
-        await Promise.all(measuredFeeUpdates.map(entry => recordMeasuredOrderFeeInTx(tx, entry)));
+    for (const entry of measuredFeeUpdates) {
+        await recordMeasuredOrderFeeInTx(tx, entry);
     }
     for (const entry of annualPeriodUpdates) await recordVerifiedRecognitionPeriodInTx(tx, entry);
+    const payerEntryIdsByAccount = new Map<string, string[]>();
     for (const entry of payerUpdates) {
-        await tx.billingRevenueEntry.updateMany({ where: { id: entry.id, accountId: null }, data: { accountId: entry.accountId } });
+        if (!entry.accountId) continue;
+        const ids = payerEntryIdsByAccount.get(entry.accountId);
+        if (ids) ids.push(entry.id);
+        else payerEntryIdsByAccount.set(entry.accountId, [entry.id]);
+    }
+    for (const [accountId, ids] of payerEntryIdsByAccount) {
+        for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 2 })) {
+            await tx.billingRevenueEntry.updateMany({
+                where: { id: { in: [...chunk] }, accountId: null },
+                data: { accountId },
+            });
+        }
     }
     const missing = [...deduplicated.values()].filter((entry) => !existingIds.has(entry.id));
     if (missing.length === 0) return;
