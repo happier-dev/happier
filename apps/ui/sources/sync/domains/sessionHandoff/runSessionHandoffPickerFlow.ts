@@ -62,7 +62,10 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
         acquisition: ManagedMachineAcquisitionDraft;
         machineId?: string;
     } | undefined;
-    const runSelection = async (selection: SessionHandoffPickerResult): Promise<ExecuteSessionHandoffActionResult | null> => {
+    const runSelection = async (
+        selection: SessionHandoffPickerResult,
+        retry?: 'installation' | 'setup',
+    ): Promise<ExecuteSessionHandoffActionResult | null> => {
     if (submitting || !isPickerOpen()) return null;
     submitting = true;
     setAwaitingAdmission(true);
@@ -101,7 +104,12 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
         // Creation failed before the handoff began: the same selection retries with its retained acquisition.
         ...(selection.managedTarget ? { onRetry: () => {
             currentProgress()?.close();
-            void runSelection(selection);
+            const retry = creationProgress?.kind === 'failed'
+                ? creationProgress.retrySetupAvailable
+                    ? 'setup'
+                    : creationProgress.retryInstallationAvailable ? 'installation' : undefined
+                : undefined;
+            void runSelection(selection, retry);
         } } : {}),
         ...(selection.workspaceSyncReviewResource ? { onOpenConflicts: (blockedRelationshipId: string | null) => {
             const verifiedBlockedId = blockedRelationshipId && selection.workspaceSyncReviewRelationshipIds?.includes(blockedRelationshipId)
@@ -185,6 +193,8 @@ export async function runSessionHandoffPickerFlow(args: Readonly<{
                     onAcquisitionChange: value => { attempt.acquisition = value; },
                     onProgress: setCreation,
                     onApprovalPending,
+                    retryInstallation: retry === 'installation',
+                    setupRecovery: retry === 'setup' ? 'retry' : undefined,
                 });
                 if (acquired.kind === 'enrolled') attempt.machineId = acquired.machine.enrolledMachineId;
                 else {
