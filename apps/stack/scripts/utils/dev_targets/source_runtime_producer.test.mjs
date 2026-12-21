@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs/promises';
+import { createHappierTempDir } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
+import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { startDevReloadCoordinator } from '../dev/devReloadCoordinator.mjs';
 import { resolveRemoteCommandPolicy, renderNativeCommandPolicy } from './remote_commands.mjs';
@@ -261,6 +263,18 @@ test('rolling production keeps local activation and other hosts moving through a
   timeout: 10_000,
 }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'source-producer-targets-' });
+  const scratch = await createTempFixture(t);
+  withPatchedProcessEnv(t, { TMPDIR: scratch.root, TMP: scratch.root, TEMP: scratch.root });
+  const purpose = 'hstack-source-revision';
+  const descriptorWitness = new URL('../../../../../packages/cli-common/tempDirOwnership.mjs', import.meta.url).href;
+  const orphan = process.platform === 'win32' ? null : execFileSync(process.execPath, ['--input-type=module', '-e',
+    `import { createHappierTempDir } from ${JSON.stringify(descriptorWitness)};
+    console.log(createHappierTempDir({ purpose: ${JSON.stringify(purpose)} }));`], { encoding: 'utf8' }).trim();
+  const live = orphan && createHappierTempDir({ purpose });
+  if (orphan) {
+    await fs.writeFile(join(orphan, 'descriptor.json.gz'), 'expired');
+    await fs.writeFile(join(live, 'descriptor.json.gz'), 'in use');
+  }
   await fs.writeFile(fixture.path('package.json'), JSON.stringify({ workspaces: [] }));
   const gitIn = (...args) => execFileSync('git', ['-C', fixture.root, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
   gitIn('init', '--quiet');
@@ -332,6 +346,11 @@ test('rolling production keeps local activation and other hosts moving through a
   await peerFailed.promise;
   assert.deepEqual(localAttempts, [], 'the controller has no placed runtime role to build');
   assert.equal(uploads.length, 2, 'each eligible host receives the controller\'s revision description');
+  if (orphan) {
+    await assert.rejects(fs.stat(orphan), { code: 'ENOENT' });
+    assert.equal(await fs.readFile(join(live, 'descriptor.json.gz'), 'utf8'), 'in use');
+    await fs.stat(uploads[0].localPath);
+  }
   assert.ok(requests.every(request => request.args.some(arg => arg.includes('"descriptorPath"'))));
   assert.equal(requests.length, 2, 'eligible command hosts each receive one request; disabled mac receives none');
   assert.ok(requests.some(request => request.args.includes('nl3')), 'commands-only nl3 is prepared without a runtime service');

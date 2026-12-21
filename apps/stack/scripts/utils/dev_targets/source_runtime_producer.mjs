@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { createSourceRevisionArchiveRequests, respondToSourceRevisionArchiveRequest } from './source_revision_archive_transport.mjs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createHappierTempDir, removeHappierTempDirAsync } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
+import { assertControllerDiskFloor } from '../../../../../scripts/workspaces/commitGateDiskFloor.mjs';
 import { resolveRuntimeBuildAuthority } from '../../runtime/shared/runtime_build_authority.mjs';
 import { emitSourceReloadRefusal, formatSourceReloadRefusal, parseSourceReloadRefusalLine } from '../../runtime/shared/source_reload_refusal.mjs';
 import { emitSourceRuntimeSourceTimes } from '../../runtime/shared/source_bundle_record.mjs';
@@ -147,7 +149,12 @@ export async function createSourceRuntimeProducerReload({ repoDir, syncSourceDir
     let descriptorDir;
     let descriptor;
     const describe = async () => {
-      descriptorDir = await mkdtemp(join(tmpdir(), 'hstack-source-revision-'));
+      const scratch = tmpdir();
+      assertControllerDiskFloor(scratch);
+      // The publisher owns this input through all uploads. The existing
+      // process lifetime owner retires inputs abandoned by an exited publisher.
+      descriptorDir = process.platform === 'win32' ? await mkdtemp(join(scratch, 'hstack-source-revision-'))
+        : createHappierTempDir({ purpose: 'hstack-source-revision', root: scratch, lifetime: 'process' });
       return await writeSourceRevisionDescriptor({ repoDir, identity: revision, outputDir: descriptorDir,
         components: ['server', 'daemon', 'expo'] });
     };
@@ -174,7 +181,7 @@ export async function createSourceRuntimeProducerReload({ repoDir, syncSourceDir
       }, executorDependencies, transport);
     };
     void Promise.all(optionalPublishers.map(offer => offer(revision.revision, publish))).then(async () => {
-      if (descriptorDir) await rm(descriptorDir, { recursive: true, force: true });
+      if (descriptorDir) await removeHappierTempDirAsync(descriptorDir);
     }).catch(error => {
       logger.error(`[source-producer] revision ${revision.revision} descriptor cleanup failed: ${redactFailureDiagnostic(error.message, env)}`);
     });

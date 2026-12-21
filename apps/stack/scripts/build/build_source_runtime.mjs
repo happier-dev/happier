@@ -52,7 +52,8 @@ import { REVISION_DEPENDENCIES_MISMATCH_CODE, cloneTree, readRevisionServerClien
 // Link before the finite worker's top-level await: the tree owner imports this
 // module too, so importing it during retirement would await our own completion.
 import { newestPublishedRevisionDir, sweepSourceRevisionBases } from './source_revision_tree.mjs';
-import { CONTROLLER_DISK_FLOOR_BYTES } from '../../../../scripts/workspaces/commitGateDiskFloor.mjs';
+import { assertControllerDiskFloor, COMMIT_GATE_DISK_LOW, CONTROLLER_DISK_FLOOR_BYTES } from '../../../../scripts/workspaces/commitGateDiskFloor.mjs';
+import { resolveRuntimeRemoteServiceObservation } from '../utils/tui/runtime_placement_summary.mjs';
 import { observeSourceRuntimePaths, readSourceRuntimeProcessCommands } from './source_runtime_processes.mjs';
 import { applySourceRevision, canResolveSourceRevisions, parseSourceOverlayPaths, readSourceCaptureBuildInputs, readSourceRevisionDescriptor, resolveSourceRevisionIdentity, sourceRevisionIdentity, writeSourceRevisionDescriptor } from './source_revision.mjs';
 
@@ -504,17 +505,22 @@ export async function assertSourceBundleWriteBudget(path, env, stackName = env.H
   // space; placed producers use the host floor carried by admission.
   const phase = 'source-bundle-disk';
   const nextAction = 'Restore free disk space on the producer and retry';
+  const controller = env.HAPPIER_DEV_TARGET_EXECUTION !== '1';
   let budget;
   try {
     let controllerFloor = 0;
-    if (env.HAPPIER_DEV_TARGET_EXECUTION !== '1' && isRepoStackIdentityName(stackName)) {
+    if (controller && isRepoStackIdentityName(stackName)) {
       const { config } = await loadDevTargetExecutionConfig({ stackName, env });
       if (resolveDevTargetExecutionPolicy(config).commands.mode !== 'local') controllerFloor = resolveSourceBundleRequiredFreeBytes({ need });
     }
     const configuredFloor = Number(env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES ?? 0);
     budget = await inspectWorkerDiskBudget({ commandClass: 'source-bundle', cacheBaseDir: path,
       minimumFreeBytes: Math.max(controllerFloor, configuredFloor) });
+    if (controller) assertControllerDiskFloor(path, budget.filesystems[0]);
   } catch (cause) {
+    if (cause.code === COMMIT_GATE_DISK_LOW) {
+      throw Object.assign(cause, { phase, reason: cause.message, nextAction });
+    }
     throw Object.assign(new Error('[source-bundle] disk observation failed', { cause }), {
       code: 'HSTACK_DISK_UNAVAILABLE', phase, reason: cause.message, nextAction,
     });
@@ -603,7 +609,13 @@ async function readSourceRetentionStack(stackBaseDir) {
     references.push(...sourceRecordReferencePaths(state?.sourceRuntimeLaunch));
   }
   if (active && [state?.ownerPid, state?.processes?.serverPid].some(isPidAlive)) {
-    references.push(...sourceRecordReferencePaths(state?.sourceUiLaunch));
+    const { target } = resolveRuntimeRemoteServiceObservation(state, 'server');
+    const remoteServer = state?.remoteTargets?.[target];
+    // Controller state also mirrors a placed server's observed UI path. Its
+    // worker owns that path. Keep any local server launch and selection pins.
+    const remoteUiDir = !state?.processes?.serverPid && remoteServer?.services?.server === true
+      ? remoteServer.sourceUiLaunch?.uiDir : undefined;
+    references.push(...sourceRecordReferencePaths(state?.sourceUiLaunch).filter(path => path !== remoteUiDir));
   }
   // A Stack's own outputs stay pinned by its selections. A shared bundle stays
   // pinned by a selection only while its Stack runs or prepares, or while a

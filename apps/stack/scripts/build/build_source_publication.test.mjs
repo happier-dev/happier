@@ -8,8 +8,9 @@ import { syncBuiltinESMExports } from 'node:module';
 import { basename, dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { test } from 'node:test';
+import { COMMIT_GATE_DISK_LOW, CONTROLLER_DISK_FLOOR_BYTES } from '../../../../scripts/workspaces/commitGateDiskFloor.mjs';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
-import { activatePreparedSourceRuntimeSelection, reclaimPrivateSourceWebExports, reclaimSourceBundles, sourceBundleBuildLockPath, withSourceBundlePublication } from './build_source_runtime.mjs';
+import { assertSourceBundleWriteBudget, activatePreparedSourceRuntimeSelection, reclaimPrivateSourceWebExports, reclaimSourceBundles, sourceBundleBuildLockPath, withSourceBundlePublication } from './build_source_runtime.mjs';
 import { beginPendingSourceStart } from '../runtime/shared/pending_source_start.mjs';
 import { withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { startRunningStackOwner, writeRunningStackState } from '../testkit/core/running_stack_owner.mjs';
@@ -27,15 +28,25 @@ async function completedBundle(stacksRoot, name, completedMs = Date.now(), sourc
   return { directory, entrypoint };
 }
 
-test('three publications prune the oldest unpinned runtime even when a process exits during observation',
+test('publication prunes an unpinned runtime with a live local selection and inaccessible placed UI',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await createTempFixture(t, { prefix: 'hstack-publish-retention-' });
     const stacksRoot = fixture.path('stacks');
     const stackBaseDir = join(stacksRoot, 'producer');
-    const consumer = join(stacksRoot, 'consumer');
+    const consumer = join(stacksRoot, 'agent-qa-consumer');
     const live = await completedBundle(stacksRoot, 'live', 1000);
     await mkdir(join(consumer, 'source-runtime'), { recursive: true });
-    await writeRunningStackState(t, consumer);
+    const state = await writeRunningStackState(t, consumer);
+    const remoteUi = { uiDir: fixture.path('worker/source-runtime/ui') };
+    await writeFile(join(consumer, 'stack.runtime.json'), JSON.stringify({
+      ...state, sourceUiLaunch: remoteUi, placement: { server: 'worker' },
+      remoteTargets: { worker: { services: { server: true }, sourceUiLaunch: remoteUi } },
+    }));
+    const resolvePath = fs.realpathSync;
+    t.mock.method(fs, 'realpathSync', (path, ...args) => {
+      if (path === remoteUi.uiDir) throw Object.assign(new Error('worker paths are inaccessible'), { code: 'EACCES' });
+      return resolvePath(path, ...args);
+    });
 
     const treesRoot = join(stacksRoot, 'source-revision-trees');
     const revisions = ['a', 'b', 'c', 'd'].map(letter => letter.repeat(40));
@@ -82,6 +93,27 @@ test('three publications prune the oldest unpinned runtime even when a process e
       assert.equal(existsSync(`${base}.guest-payload`), index !== 1, `guest payload ${index}`);
     }
   });
+
+
+test('controller runtime allocation refuses below the shared emergency disk floor', { skip: process.platform === 'win32' }, async t => {
+  const fixture = await createTempFixture(t);
+  const output = fixture.path('source-bundles');
+  const { spawnSync } = childProcess;
+  let freeKiB = Math.ceil(CONTROLLER_DISK_FLOOR_BYTES / 1024);
+  t.mock.method(childProcess, 'spawnSync', (command, args, options) => {
+    if (command !== 'df' || args.at(-1) !== fixture.root) return spawnSync(command, args, options);
+    return { status: 0, stdout: `fixture 1000000000 0 ${freeKiB} 0% ${fixture.root}\n` };
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+
+  await assertSourceBundleWriteBudget(output, {}, 'standalone', { need: 'server' });
+  freeKiB--;
+  await assert.rejects(assertSourceBundleWriteBudget(output, {}, 'standalone', { need: 'server' }),
+    { code: COMMIT_GATE_DISK_LOW, phase: 'source-bundle-disk', floorBytes: CONTROLLER_DISK_FLOOR_BYTES });
+  assert.equal(existsSync(output), false);
+  await assertSourceBundleWriteBudget(output, { HAPPIER_DEV_TARGET_EXECUTION: '1' }, 'standalone', { need: 'server' });
+});
 
 test('shared runtime reclaim pins cwd, fd and maps without pinning a hardlink in a different bundle',
   { skip: process.platform !== 'linux' }, async t => {

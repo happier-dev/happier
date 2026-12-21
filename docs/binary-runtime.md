@@ -2403,16 +2403,23 @@ exited process during inspection releases its pin. An unreadable process
 keeps the affected products. Windows keeps shared products until an equivalent
 process observation is available.
 Source-bundle preparation measures free disk on the producer's write
-filesystem after admission and before creating build data. It reports
-`WORKER_DISK_FLOOR_NOT_MET` with the measured free space when the host floor
-is unmet. Placed producers use the configured worker floor. Local repository producers that route commands to workers observe the controller's 45 GB reserve.
+filesystem after admission and before creating build data. Controller producers
+return `COMMIT_GATE_DISK_LOW` below the same emergency floor as revision archives.
+Local repository producers that route commands to workers also budget the
+measured size of the pending capture. Placed producers keep their configured
+worker floor and report `WORKER_DISK_FLOOR_NOT_MET` when it is unmet.
+The controller's optional revision publisher checks its temporary filesystem
+before describing a revision. It removes the descriptor after its last consumer
+settles. On POSIX, the next descriptor allocation also reclaims inputs whose
+publisher process has exited. Placed upload cleanup remains on the worker.
 A finalized Stack stop invokes the same owner after releasing source selections.
 Reload settlement does so after releasing its rollback incumbent, including
 reloads that adopt an already published product. Local dev daemon launch settlement
 also checks retention on failure, and a failed source-runtime producer checks it after
 the worker releases build custody. Linux reclamation reuses the filesystem
 owner's open-descriptor, mapping and inode census, with no age boundary. Read-only previews
-do not acquire publication locks or create directories. Emitted code remains unchanged between restarts. The existing
+do not acquire publication locks or create directories. Placed servers' reported
+UI paths belong to their worker's retention census. Emitted code remains unchanged between restarts. The existing
 server can also serve a finite source web export with `--ui=export`. Explicit
 `--ui=export` starts and reloads in 0.3 development require a named cut before
 preparation. Systemic runs
