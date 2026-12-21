@@ -409,7 +409,8 @@ describe('private provision broker arm route', () => {
     });
 
     it.each(['success', 'failed bootstrap', 'lost create response', 'canceled by caller',
-        'withdrawn arm', 'erasure before allocation', 'erasure during Broker outage', 'erasure across Broker removal', 'expired allocation never found',
+        'withdrawn arm', 'erasure before allocation', 'erasure during Broker outage', 'erasure across Broker removal',
+        'erasure across incomplete Broker configuration', 'expired allocation never found',
         'expired allocation with provider error',
         'empty wallet', 'Home Stop', 'Broker without funding read', 'uncertain Home create', 'Home plan lapse'] as const)(
         'reconciles the exact funded E2B allocation after %s', async scenario => {
@@ -478,7 +479,8 @@ describe('private provision broker arm route', () => {
                     metadata: { 'happier-managed-id': createdManagedId } });
             }
             if (url.pathname === `/sandboxes/${native.sandboxID}` && request.method === 'DELETE'
-                && (scenario === 'erasure during Broker outage' || scenario === 'erasure across Broker removal') && !sandboxAbsent) {
+                && (scenario === 'erasure during Broker outage' || scenario === 'erasure across Broker removal'
+                    || scenario === 'erasure across incomplete Broker configuration') && !sandboxAbsent) {
                 sandboxAbsent = true;
                 return new Response(null, { status: 204 });
             }
@@ -527,7 +529,9 @@ describe('private provision broker arm route', () => {
         const armWithdrawnBeforeAdmission = scenario === 'withdrawn arm';
         const eraseBeforeAllocation = scenario === 'erasure before allocation';
         const removeBrokerAfterErasure = scenario === 'erasure across Broker removal';
-        const eraseDuringBrokerOutage = scenario === 'erasure during Broker outage' || removeBrokerAfterErasure;
+        const leaveBrokerIncompleteAfterErasure = scenario === 'erasure across incomplete Broker configuration';
+        const eraseDuringBrokerOutage = scenario === 'erasure during Broker outage' || removeBrokerAfterErasure
+            || leaveBrokerIncompleteAfterErasure;
         let home: Awaited<ReturnType<typeof createLightSqliteHarness>> | undefined;
         try {
             if (scenario === 'failed bootstrap' || armWithdrawnBeforeAdmission || eraseBeforeAllocation || eraseDuringBrokerOutage || homeStop || homeLapse || emptyWallet || oldBroker || uncertainHomeCreate) {
@@ -855,6 +859,16 @@ describe('private provision broker arm route', () => {
                         expect(pending.value).not.toContain(arm.envelope.ciphertext);
                         expect(pending.value).not.toContain(arm.accountSignature);
                         expect(pending.value).not.toContain(native.envdAccessToken);
+                        if (leaveBrokerIncompleteAfterErasure) {
+                            // Only the origin is removed: the submit token still names a Broker custody that never acknowledged.
+                            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
+                            billingAvailable = true;
+                            await finishPendingAccountErasures();
+                            expect(accountCloses).toEqual([false]);
+                            const retained = await db.simpleCache.findUniqueOrThrow({ where: marker });
+                            expect(JSON.parse(retained.value)).toMatchObject({ pending: expect.arrayContaining(['deployment_access']) });
+                            return;
+                        }
                         if (removeBrokerAfterErasure) {
                             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
                             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', undefined);

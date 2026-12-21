@@ -9,7 +9,7 @@ import { readPlainDeploymentTargetLinkContentInTx, type DeploymentContentReferen
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { Tx } from '@/storage/inTx';
 
-import { readPrivateDeploymentBrokerOrigin, submitPrivateBrokerRequest } from './submitPrivateBrokerOperation';
+import { submitPrivateBrokerRequest } from './submitPrivateBrokerOperation';
 
 /**
  * The Broker grant close a Link's disposition owes. Home holds only the grant reference in the
@@ -41,9 +41,11 @@ export async function settleDeploymentBrokerGrantCloses<T extends Readonly<{ ok:
     return pending.length ? { ...result, pendingBrokerGrantCloses: pending } : result;
 }
 
-/** Account erasure participant: the Broker withdraws every grant, credential and Data View arm for this Home and Account. */
+/**
+ * Account erasure participant: the Broker withdraws every grant, credential and Data View arm for this Home and Account.
+ * The erasure registry decides when no Broker is configured; once invoked, only the Broker's acknowledgement settles the step.
+ */
 export async function closeDeploymentBrokerAccount(accountId: string, env: NodeJS.ProcessEnv): Promise<boolean> {
-    if (!readPrivateDeploymentBrokerOrigin(env)) return true;
     const homeId = await readCurrentServerIdentityId(env);
     if (!homeId) return false;
     const result = await submitPrivateBrokerRequest(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1,
