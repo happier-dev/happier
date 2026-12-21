@@ -38,21 +38,17 @@ export async function saveReviewHunt({ action, cwd }) {
   } };
 }
 
-async function waitForWorkflowTerminal(action, runId) {
-  const { WorkflowRunWaitResultV1Schema } = await fromRepo('packages/protocol/src/workflows/actionsV1.ts');
-  const observed = WorkflowRunWaitResultV1Schema.parse(await action('workflow.run.wait', {
-    runId, conditions: ['terminal', 'attention', 'paused'],
-  }));
-  assert.equal(observed.run.id, runId);
-  if (observed.observation !== 'terminal') {
-    const error = new Error(`Workflow Run ${runId} requires intervention: ${observed.observation}`);
-    error.code = observed.run.errorCode ?? observed.observation;
+async function waitForWorkflowTerminal(action, runId, expectedState) {
+  const run = await action.observeWorkflow(runId);
+  if (run.state !== expectedState) {
+    const error = new Error(`Workflow Run ${runId} settled as ${run.state}; expected ${expectedState}`);
+    error.code = run.errorCode ?? run.state;
     throw error;
   }
 }
 
 export async function readHuntReview(action, runId) {
-  await waitForWorkflowTerminal(action, runId);
+  await waitForWorkflowTerminal(action, runId, 'succeeded');
   const coldRun = (await action('workflow.run.get', { runId })).run;
   assert.equal(coldRun.id, runId);
   const { items } = await action('reviews.list', { workflowRunId: runId, limit: 10 });
@@ -102,7 +98,7 @@ export async function followReviewRoundWorkflow(page) {
 
 export async function workflowTerminal(action, runId, state) {
   const { WorkflowRunGetResultV1Schema } = await fromRepo('packages/protocol/src/workflows/actionsV1.ts');
-  await waitForWorkflowTerminal(action, runId);
+  await waitForWorkflowTerminal(action, runId, state);
   const { run } = WorkflowRunGetResultV1Schema.parse(await action('workflow.run.get', { runId }));
   assert.equal(run.id, runId);
   assert.equal(run.state, state);

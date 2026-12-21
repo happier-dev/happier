@@ -92,6 +92,8 @@ export async function replayReviewJourney(journey, run, options = {}) {
     { authenticateAndStartDaemon }, { runCliJson }, { resolveCliTestLaunchSpec },
     { fakeClaudeFixturePath }, { createGitRepoWithChanges },
     { ACCOUNT_ERASURE_CONFIRMATION_V1, ACCOUNT_ERASURE_HTTP_PATH_V1 },
+    { spawnLoggedProcess }, { sanitizeCliTestEnv },
+    { WorkflowRunWaitSnapshotV1Schema }, { isTerminalAutomationRunStateV3 },
   ] = await Promise.all([
     fromRepo('apps/stack/scripts/utils/dev_targets/service_placement.mjs'),
     fromRepo('apps/stack/scripts/utils/dev_targets/qa_browser.mjs'),
@@ -102,6 +104,10 @@ export async function replayReviewJourney(journey, run, options = {}) {
     fromRepo('packages/tests/src/testkit/fakeClaude.ts'),
     fromRepo('packages/tests/src/testkit/uiE2e/gitRepoFixtures.ts'),
     fromRepo('packages/protocol/src/auth/accountErasure.ts'),
+    fromRepo('packages/tests/src/testkit/process/spawnProcess.ts'),
+    fromRepo('packages/tests/src/testkit/process/cliTestEnv.ts'),
+    fromRepo('packages/protocol/src/workflows/actionsV1.ts'),
+    fromRepo('packages/protocol/src/automations/automationRunStateV3.ts'),
   ]);
   const features = await fetch(new URL('/v1/features', home), { redirect: 'error' });
   assert.equal(features.status, 200);
@@ -276,6 +282,57 @@ export async function replayReviewJourney(journey, run, options = {}) {
         ...(machine ? ['--machine-id', record.machineId] : []),
         ...(directory ? ['--project-directory', directory] : []),
         '--yes', '--input-json', JSON.stringify(input)], expectRefusal);
+    action.observeWorkflow = async runId => {
+      const input = {
+        target: { kind: 'workflow_run', serverId: homeId, runId },
+        condition: { kind: 'terminal' },
+      };
+      const label = `cli.${++cliStep}-workflow-watch`;
+      let watch;
+      try {
+        return await new Promise((resolve, reject) => {
+          watch = spawnLoggedProcess({
+            command: cliLaunchSpec.command,
+            args: [...cliLaunchSpec.args, 'watch', '--server-id', homeId, '--json', '--input-json', JSON.stringify(input)],
+            cwd: cliLaunchSpec.cwd ?? process.cwd(),
+            env: { ...sanitizeCliTestEnv({ ...cliEnv, ...cliLaunchSpec.env }),
+              CI: '1', HAPPIER_SESSION_AUTOSTART_DAEMON: '0',
+              HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_SERVER_URL: home, HAPPIER_WEBAPP_URL: app,
+              HAPPIER_DISABLE_CAFFEINATE: '1', HAPPIER_VARIANT: 'dev' },
+            stdoutPath: join(testDir, `${label}.stdout.log`),
+            stderrPath: join(testDir, `${label}.stderr.log`),
+            mapOutputLine(line, channel) {
+              if (channel !== 'stdout' || !line.trimStart().startsWith('{')) return line;
+              try {
+                const frame = JSON.parse(line);
+                if (frame.kind !== 'watch') return line;
+                if (frame.ok === false) {
+                  const error = new Error('Signed Workflow Watch refused');
+                  error.code = frame.error?.code;
+                  throw error;
+                }
+                if (!frame.snapshot) return line;
+                const { run } = WorkflowRunWaitSnapshotV1Schema.parse(frame.snapshot);
+                assert.equal(run.id, runId);
+                if (isTerminalAutomationRunStateV3(run.state) || run.state === 'interrupted' || run.state === 'paused') {
+                  resolve(run);
+                }
+              } catch (error) {
+                reject(error);
+              }
+              return line;
+            },
+          });
+          watch.child.once('error', reject);
+          watch.child.once('close', (code, signal) =>
+            reject(new Error(`Signed Workflow Watch closed before the Run settled (${signal ?? code})`)));
+        });
+      } finally {
+        // Close only our observation. The Workflow Run owns its own lifecycle.
+        try { await watch?.stop('SIGINT'); }
+        catch (error) { cleanup.push(error); }
+      }
+    };
     record.erase = async () => {
       // The signed browser Profile proves which disposable Account can be erased.
       assert.ok(record.authorization, 'Sign-up did not expose a scoped cleanup credential');
