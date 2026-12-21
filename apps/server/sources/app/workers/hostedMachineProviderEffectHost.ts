@@ -24,8 +24,6 @@ import { MachineProvisionerNativeExecResultV1Schema, MachineProvisionerOptionsRe
 
 const UTF8_DECODER = new TextDecoder();
 
-const RELEASED_GUEST_INSTALLATION_KEY_COMMAND = 'umask 077; mkdir -p "$HOME/.happier"; test -s "$HOME/.happier/installation-ed25519.pem" || openssl genpkey -algorithm Ed25519 -out "$HOME/.happier/installation-ed25519.pem"; openssl pkey -in "$HOME/.happier/installation-ed25519.pem" -pubout -outform DER | tail -c 32 | base64 | tr "+/" "-_" | tr -d "=\\n"';
-
 type Policy = Readonly<{ allowedOrigins: readonly string[]; allowedHttpsHostSuffixes?: readonly string[];
     allowedMethods: readonly string[] }>;
 type Materialize = PluginInvocationContext['services']['connectedAccounts']['materialize'];
