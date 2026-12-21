@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { spawnTestProcess } from '../../testkit/core/spawn_test_process.mjs';
+import { dependencyWriterEnv } from '../proc/dependency_consumption.mjs';
 import { markDependencyMutation, resolveDependencyRefreshLockPath, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
 
 const owner = new URL('./compiler_test_suites.mjs', import.meta.url);
@@ -30,7 +31,7 @@ async function fixtureFor(t) {
   return { fixture, copy, env };
 }
 
-function launch(t, { fixture, copy, env }, mode, args) {
+function launch(t, { fixture, copy, env }, mode, args, commandEnv) {
   const source = `
     import { registerHooks } from 'node:module';
     const { callerHoldsDependencyConsumption } = await import(${JSON.stringify(new URL('../proc/dependency_refresh.mjs', owner).href)});
@@ -44,10 +45,16 @@ function launch(t, { fixture, copy, env }, mode, args) {
       if (specifier === 'vitest/node') { vitestLoads++; vitestProtected = callerHoldsDependencyConsumption({ installDir: ${JSON.stringify(fixture.root)}, env: process.env }); }
       return next(specifier, context);
     } });
-    const { runRemoteCommandPolicyCli } = await import(${JSON.stringify(policyOwner)});
-    const code = await runRemoteCommandPolicyCli([${JSON.stringify(mode)}, ${JSON.stringify(repo)},
-      ${JSON.stringify(join(repo, 'packages/plugin-sdk'))}, ...${JSON.stringify(args)}]);
-    process.send({ code, vitestLoads, vitestProtected });
+    const { resolvePackageCommandPolicy, runRemoteCommandPolicyCli } = await import(${JSON.stringify(policyOwner)});
+    const args = ${JSON.stringify(args)};
+    const commandEnv = ${JSON.stringify(commandEnv)};
+    const repoRoot = ${JSON.stringify(repo)};
+    const cwd = ${JSON.stringify(join(repo, 'packages/plugin-sdk'))};
+    let policy;
+    let code = 0;
+    if (commandEnv) policy = await resolvePackageCommandPolicy(args, { repoRoot, cwd, env: commandEnv });
+    else code = await runRemoteCommandPolicyCli([${JSON.stringify(mode)}, repoRoot, cwd, ...args]);
+    process.send({ code, vitestLoads, vitestProtected, policy });
     process.exitCode = code;
     process.disconnect();
   `;
@@ -70,6 +77,29 @@ function launch(t, { fixture, copy, env }, mode, args) {
   });
   return { closed, waiting: waiting.promise };
 }
+
+test('Vitest policy inside an exact dependency writer uses the process custody with a separate command environment', async t => {
+  const context = await fixtureFor(t);
+  for (const component of ['ui', 'cli', 'server']) {
+    const directory = context.fixture.path('apps', component);
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'package.json'), '{}');
+  }
+  await symlink(vitestPackage, context.fixture.path('apps/ui/node_modules/vitest'), 'junction');
+  let reader;
+  const first = await withDependencyRefreshLock({ installDir: context.fixture.root, env: context.env }, ({ lockPath, owner }) => {
+    const env = dependencyWriterEnv(lockPath, owner, context.env);
+    reader = launch(t, { ...context, env }, '--package-policy',
+      ['vitest', 'run', '--config', 'vitest.source.config.ts', 'src/plain.test.ts'],
+      { HAPPIER_WORKSPACE_BUILD_NOTICE_AFTER_MS: '0' });
+    return Promise.race([reader.waiting, reader.closed]);
+  });
+  const finished = await reader.closed;
+  assert.equal(first, finished, 'policy inspection must finish while its inherited writer still holds the view');
+  assert.equal(finished.code, 0, finished.stderr);
+  assert.equal(finished.result.policy.heavyClass, 'validation');
+  assert.equal(finished.result.vitestProtected, true);
+});
 
 test('non-Vitest launcher policies load zero Vitest modules while dependencies are unavailable', async t => {
   const context = await fixtureFor(t);

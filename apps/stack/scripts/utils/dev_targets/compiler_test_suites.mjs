@@ -89,7 +89,7 @@ export function sourceTestNativeScope(component, filters, packageRoot) {
 }
 
 const requireVitest = createRequire(new URL('../../../../../apps/ui/package.json', import.meta.url));
-export async function refineCompilerSuiteSelection(policy, facts, repoRoot, skipCompilerSetup = false, env = process.env) {
+export async function refineCompilerSuiteSelection(policy, facts, repoRoot, skipCompilerSetup = false) {
   if (facts.admissionWrapper === '1') return;
   const focusedSource = policy.kind === 'source-test' && policy.workerTool === 'vitest'
     && policy.heavyClass === 'validation';
@@ -97,7 +97,7 @@ export async function refineCompilerSuiteSelection(policy, facts, repoRoot, skip
   const suite = COMPILER_TEST_SUITES.find(candidate =>
     candidate.component === facts.component && candidate.configs.includes(facts.config));
   if (!focusedSource && (!suite || (suite.compilerSetup && !skipCompilerSetup))) return;
-  const filters = await readVitestFileFilters(facts, env);
+  const filters = await readVitestFileFilters(facts);
   if (!filters.length) return;
   const packageRoot = posix.join(repoRoot.replaceAll('\\', '/'), facts.component);
   if (policy.kind === 'source-test' && !policy.preparationScope) {
@@ -126,13 +126,15 @@ const FOCUSED_TEST_CLASS_BY_COMPONENT = Object.freeze({
   'apps/ui': 'focused-validation-ui', 'apps/cli': 'focused-validation-cli',
 });
 
-async function readVitestFileFilters(facts, env) {
+async function readVitestFileFilters(facts) {
   let args = facts.vitestArguments;
   if (facts.entry === 'runVitestShards.mjs' && facts.component === 'apps/cli') {
     args = resolveVitestForwardArgs(['node', facts.entry, ...args]);
   }
   if (!args.length) return [];
-  return await withDependencyConsumption({ installDir: fileURLToPath(new URL('../../../../../', import.meta.url)), env }, async () => {
+  // Vitest loads from this process's tooling checkout. The command being
+  // classified can carry a different environment and dependency custody.
+  return await withDependencyConsumption({ installDir: fileURLToPath(new URL('../../../../../', import.meta.url)) }, async () => {
     // Preserve ESM loading: the source-runtime loader cannot require Vitest's
     // import-only dependency graph. Hold consumption through module evaluation.
     const { parseCLI } = await import(pathToFileURL(requireVitest.resolve('vitest/node')).href);

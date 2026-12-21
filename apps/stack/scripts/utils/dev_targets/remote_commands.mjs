@@ -1346,7 +1346,7 @@ async function resolveComposedCommandPolicy(commandArgs, options) {
   }
   refuseRawProjectCompiler(facts, options.repoRoot ?? COMMAND_REPO_ROOT);
   const { policy, facts: policyFacts, skipCompilerSetup } = resolveCommandPolicyContext(commandArgs, options);
-  await refineCompilerSuiteSelection(policy, policyFacts, options.repoRoot ?? COMMAND_REPO_ROOT, skipCompilerSetup, options.env);
+  await refineCompilerSuiteSelection(policy, policyFacts, options.repoRoot ?? COMMAND_REPO_ROOT, skipCompilerSetup);
   if (policy.kind === 'typecheck' && policy.compilerLeaf === '1' && policy.heavyClass === 'compilation-ui') {
     // The compiler owner selects tsrs/Microsoft, including inherited config and
     // overrides. Both outer command admission and the leaf consume its result.
