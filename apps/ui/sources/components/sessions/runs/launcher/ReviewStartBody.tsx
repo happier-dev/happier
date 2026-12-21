@@ -229,7 +229,9 @@ function StepWho(props: Props & Readonly<{ stepIndex: number; step: ReturnType<t
             return positions.length > 1 ? positions.map(index => reviewReviewerIdForSelectionV1(index))
                 : positions.length === 1 ? [choice.targetKey] : [];
         })),
-        sections: props.source.sections.map(entry => ({ ...entry, section: entry.section.kind !== 'static' ? entry.section : { ...entry.section,
+        sections: props.source.sections.map(entry => ({ category: 'engine' as const,
+            section: entry.section.kind !== 'static' ? entry.section : { ...entry.section,
+            title: entry.section.title ?? t('session.collaboration.discussion.controls.whoFilterEngines'),
             options: entry.section.options.flatMap(option => {
                 const choice = props.choices.find(choice => choice.targetKey === option.id);
                 if (!choice) return [option];
@@ -325,7 +327,7 @@ function ParticipantStepWho(props: Props & Readonly<{
     // A Review step asks for Focus, not a question: the shared participant source's question field stays out.
     const { question: _question, ...participantFields } = participantSource;
     const source: ContextualStartSource = { ...participantFields,
-        sections: [...participantSource.sections, ...props.source.sections.map(entry => ({ ...entry, category: 'engine' as const }))],
+        sections: [...participantSource.sections, ...props.source.sections],
         selectedIds: new Set([...participantSource.selectedIds, ...props.source.selectedIds]),
     };
     const model = useContextualStartComposer(source, ADMISSIBLE);

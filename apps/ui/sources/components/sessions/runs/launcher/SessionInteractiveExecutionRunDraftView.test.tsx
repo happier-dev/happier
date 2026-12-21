@@ -3618,6 +3618,17 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(roleLabels).toEqual(['Reviewer', 'Scout']);
         expect(relayedReviewStarts).toEqual([]);
     });
+    it('heads the review engine choices in the mounted Who picker', async () => {
+        await mount({ intent: 'review' });
+        await showAgentChoices();
+        await waitFor(() => expect(agentRows().length).toBeGreaterThan(0));
+        const engineSection = (whoList().props.rootStep.sections as readonly SelectionListSectionDescriptor[])
+            .find(section => section.kind === 'static' && section.options.some(
+                option => option.testID?.startsWith('contextual-start-agent:')));
+        expect(engineSection?.title).toBe(t('session.collaboration.discussion.controls.whoFilterEngines'));
+        await reviewers(['claude']);
+        expect(selectedAgentIds()).toHaveLength(1);
+    });
     it('edits a mixed review roster through the shared Who picker without dropping its Session or engine', async () => {
         await mount({ intent: 'review', initialActionInput: { reviewers: [
             { kind: 'engine', engineId: 'claude' },
