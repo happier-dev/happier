@@ -5,7 +5,7 @@ import { Modal } from '@/modal';
 import type { PopoverAnchor } from '@/components/ui/popover';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 
-import type { CustomModalInjectedProps } from '@/modal/types';
+import type { CustomModalInjectedProps, ModalCommandBridgeProps } from '@/modal/types';
 
 import type { ReviewInputSelection, ReviewInputSelectionProjection } from './useReviewExecutionRunLaunchOptions';
 import { SessionInteractiveExecutionRunDraftView } from './SessionInteractiveExecutionRunDraftView';
@@ -15,6 +15,7 @@ import { createReviewStartSheetChrome } from './reviewStartSheetChrome';
 type LaunchSelection = ReviewInputSelection;
 export type ReviewInputSelectionRequest = Readonly<{
     anchor?: PopoverAnchor;
+    commandBridge?: React.ComponentType<ModalCommandBridgeProps>;
     sessionId: string | null;
     serverId: string;
     workspace?: React.ComponentProps<typeof SessionInteractiveExecutionRunDraftView>['workspace'];
@@ -64,6 +65,7 @@ export function presentReviewExecutionRunLaunchSelection(request: ReviewInputSel
     modalId = Modal.show({
         component: ReviewExecutionRunLaunchSelectionModal,
         props: { ...request, onResolve: settle },
+        commandBridge: request.commandBridge,
         onRequestClose: close,
         onHostUnmount: close,
         closeOnBackdrop: true,
