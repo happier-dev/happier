@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
@@ -67,6 +67,45 @@ function fixture(t, { component = 'component', setupSource, changeLayout = true 
 }
 
 const command = ['--', 'node', '-e', 'process.exitCode = 0'];
+
+test('warm exact checkout keeps untouched files private and drops prior payload changes', async t => {
+  const { prepareExactGateWorktree } = await import('../workspaces/commitPackageTypecheck.mjs');
+  const { repo, git, base, baseTree, expectedGreen, bytes } = fixture(t);
+  const green = git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit-tree', expectedGreen, '-m', 'Green');
+  const warm = join(repo, 'idle');
+  const checkout = async (name, ref = base, tree = baseTree) => {
+    const state = join(repo, name);
+    const result = await prepareExactGateWorktree({ repo, state, ref, tree, warm });
+    return { state, result, manifest: join(state, 'package.json') };
+  };
+  const first = await checkout('first');
+  const before = statSync(first.manifest);
+  writeFileSync(join(first.state, '.gitignore'), 'leaked');
+  writeFileSync(join(first.state, 'leaked'), 'previous phase');
+  await first.result.release();
+  const next = await checkout('next', green, expectedGreen);
+  assert.equal(next.result.reused, true);
+  assert.equal(statSync(next.manifest).ino, before.ino);
+  assert.equal(existsSync(join(next.state, 'leaked')), false);
+  assert.deepEqual(readFileSync(join(next.state, 'component/value')), bytes);
+  assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: next.state, encoding: 'utf8' }).trim(), green);
+  const concurrent = await checkout('concurrent');
+  assert.notEqual(statSync(concurrent.manifest).ino, before.ino);
+  writeFileSync(next.manifest, 'edited by payload');
+  execFileSync('git', ['add', 'package.json'], { cwd: next.state });
+  await next.result.release();
+  const last = await checkout('last');
+  assert.equal(readFileSync(last.manifest, 'utf8'), '{"private":true}');
+  assert.equal(existsSync(join(last.state, 'component/alias')), false);
+  await concurrent.result.release();
+  await last.result.release();
+  // A stale handle can still write after the earlier process has returned.
+  writeFileSync(join(warm, 'package.json'), 'late edit');
+  writeFileSync(join(warm, 'stale'), 'late output');
+  const recovered = await checkout('recovered');
+  assert.equal(readFileSync(recovered.manifest, 'utf8'), '{"private":true}');
+  assert.equal(existsSync(join(recovered.state, 'stale')), false);
+});
 
 test('an explicit repository selects the named checkout and its patched tree from another checkout', t => {
   const caller = fixture(t);
@@ -1535,6 +1574,7 @@ workerTest('runs the exact worker trees in RED/GREEN order and retires the execu
   assert.equal(result.status, 0, output);
   assert.match(output, /PREP=fixture native owner ran\nPOLICY=red-policy\nBYTES=7265640a[\s\S]*PREP=fixture native owner ran\nPOLICY=green-policy\nBYTES=00ff100d0a/u);
   assert.equal(output.match(/^COLD_INSTALL_TOOLING_READY$/gmu)?.length, 2, output);
+  assert.match(output, /GREEN tree=[^\n]+ reused=true/u);
   for (const [phase, tree] of [['RED', request.red], ['GREEN', request.green]]) {
     assert.match(output, new RegExp(`\\[exact-tree\\] ${phase} wait=[^\\n]*\\n[\\s\\S]*?\\[exact-tree\\] ${phase} tree=${tree} checkout=`, 'u'));
     const records = output.split('\n').filter(line => line.startsWith(`[exact-tree] ${phase} `));

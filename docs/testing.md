@@ -2671,6 +2671,13 @@ selects and pins dependencies from the materialized tree. A cache miss at
 that point needs disk admission unless the phase already holds that space.
 The install reservation ends when preparation finishes.
 
+Each worker Git store keeps at most one idle source checkout. A phase takes
+it by rename, checks for late edits and updates changed files against the
+requested revision with fresh Git metadata. Concurrent phases without an
+idle copy use a full checkout. The worker discards tracked edits and removes
+untracked outputs, including ignored files and dependency links, before
+offering a copy for reuse. Disk admission still covers a full checkout.
+
 On a rotational worker, an exact phase holds the write turn through checkout
 and dependency preparation. It yields the turn before running the test or
 compiler, while its checkout space, memory and CPU reservations remain active

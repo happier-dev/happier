@@ -3189,7 +3189,7 @@ function exactGateWorktreeSlots(state) {
   });
 }
 
-export async function prepareExactGateWorktree({ repo, state, ref, tree, signal }) {
+export async function prepareExactGateWorktree({ repo, state, ref, tree, signal, warm }) {
   // The existing worker store supplies the objects. The command scratch
   // owner can remove the entire checkout without a linked registration.
   const gitStep = async (cwd, args) => {
@@ -3199,11 +3199,56 @@ export async function prepareExactGateWorktree({ repo, state, ref, tree, signal 
     if (!result.ok) throw new Error(`Could not materialize exact tree ${tree}: ${result.err.trim()}`);
     return performance.now() - started;
   };
-  const clone = await gitStep(repo, ['clone', '--quiet', '--shared', '--no-checkout', '--no-tags', repo, state]);
-  const materialize = await gitStep(state, ['-c', 'core.autocrlf=false', 'checkout', '--quiet', '--detach', ref, '--']);
+  // A rename takes exclusive ownership. A simultaneous checkout uses the
+  // ordinary cold path, never links to files another test can change.
+  const metadata = join(state, '.git');
+  const git = gitAt(repo);
+  const opts = { env: { ...gitEnv(), GIT_INDEX_FILE: metadata, GIT_WORK_TREE: state } };
+  const dirty = () => git(['diff-files', '--name-only', '-z'], opts);
+  const others = () => git(['ls-files', '--others', '--directory', '-z'], opts);
+  let reused = false;
+  if (warm) {
+    try { renameSync(warm, state); reused = true; }
+    catch (error) { if (!['ENOENT', 'EXDEV'].includes(error.code)) throw error; }
+    if (reused) {
+      // Check after taking ownership too. A late write or an incomplete
+      // idle copy must fall back to a clean checkout before any test runs.
+      try { reused = lstatSync(state).isDirectory() && lstatSync(metadata).isFile() && !dirty() && !others(); }
+      catch { reused = false; }
+      if (!reused) rmSync(state, { recursive: true, force: true });
+    }
+  }
+  const target = reused ? mkdtempSync(join(dirname(state), 'exact-clone-')) : state;
+  const clone = await gitStep(repo, ['clone', '--quiet', '--shared', '--no-checkout', '--no-tags', repo, target]);
+  const materializing = performance.now();
+  if (reused) {
+    // Never consume a previous payload's refs, config, hooks or staged index.
+    renameSync(metadata, join(target, '.git/index'));
+    renameSync(join(target, '.git'), metadata);
+    rmSync(target, { recursive: true });
+    await gitStep(state, ['-c', 'core.autocrlf=false', 'read-tree', '-m', '-u', ref]);
+    await gitStep(state, ['update-ref', '--no-deref', 'HEAD', ref]);
+  } else {
+    await gitStep(state, ['-c', 'core.autocrlf=false', 'checkout', '--quiet', '--detach', ref, '--']);
+  }
+  const materialize = performance.now() - materializing;
+  const index = warm && readFileSync(join(metadata, 'index'));
+  const release = () => {
+    if (!warm || existsSync(warm) || signal?.aborted || !lstatSync(state).isDirectory()) return;
+    rmSync(metadata, { recursive: true, force: true });
+    writeFileSync(metadata, index, { flag: 'wx' });
+    // Any tracked edit (including staged edits and removed paths) retires
+    // this copy. Drop all untracked files, even ignored outputs and links.
+    if (dirty()) return;
+    for (const path of nulList(others())) {
+      rmSync(join(state, path), { recursive: true, force: true });
+    }
+    try { renameSync(state, warm); }
+    catch (error) { if (!['ENOTEMPTY', 'EEXIST', 'EXDEV'].includes(error.code)) throw error; }
+  };
   const started = performance.now();
   prepareExactTreeFeaturePolicies(state, process.env, null);
-  return { clone, materialize, policies: performance.now() - started };
+  return { clone, materialize, policies: performance.now() - started, reused, release };
 }
 
 function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree, transport, phase = 'commit',
