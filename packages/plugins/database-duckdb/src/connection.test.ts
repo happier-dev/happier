@@ -1,0 +1,52 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { expect, it } from 'vitest';
+import type { duckDbEngine as DuckDbEngine } from './connection.js';
+import { seedDuckDbFixture } from '../test-support/nativeFixture.js';
+
+const matches = import.meta.glob<{ duckDbEngine: typeof DuckDbEngine }>('./connection.ts');
+const [load] = Object.values(matches);
+const authored = await load?.();
+
+it('opens an existing DuckDB file read-only, preserves exact values and paginates without leaking write or driver details', async () => {
+    expect(authored?.duckDbEngine).toBeDefined();
+    const runtime = authored!.duckDbEngine.runtime;
+    const directory = await mkdtemp(join(tmpdir(), 'workbench-duckdb-'));
+    const file = join(directory, 'owned fixture.duckdb');
+    try {
+        await seedDuckDbFixture(file);
+        const address = pathToFileURL(file).href.replace(/^file:/, 'duckdb:');
+        const connection = await runtime.open({ connectionString: address, access: 'read' });
+        try {
+            const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'fixture' } as const;
+            const input = {
+                operation: 'statement.run', mode: 'read', target, demand: { rows: 1 },
+                statement: { sql: 'SELECT value AS x, value::VARCHAR AS x FROM fixture ORDER BY value', parameters: [] },
+            } as const;
+            const first = await runtime.execute(connection, { ...input, statement: { ...input.statement, parameters: [] } });
+            expect(first).toMatchObject({ ok: true, results: [{ columns: [{ name: 'x' }, { name: 'x' }], rows: [
+                { cells: [{ type: 'integer', value: '9007199254740993' }, { type: 'text', value: '9007199254740993' }] },
+            ] }] });
+            const complete = first.ok && first.operation === 'statement.run' ? first.results[0]?.completeness : undefined;
+            const next = complete && !complete.complete ? complete.continuation : undefined;
+            expect(next?.kind).toBe('rerun');
+            if (next?.kind !== 'rerun') throw new Error('Expected a later row');
+            expect(await runtime.execute(connection, { ...input, demand: next.demand, statement: { ...input.statement, parameters: [] } }))
+                .toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'integer', value: '9007199254740994' }, { type: 'text', value: '9007199254740994' }] }] }] });
+            expect(await runtime.execute(connection, { ...input, statement: { sql: 'DROP TABLE fixture', parameters: [] } }))
+                .toMatchObject({ ok: false, code: 'database_engine_error', cause: { code: 'read_only_statement_required' } });
+            const abort = new AbortController();
+            const running = runtime.execute(connection, { ...input, statement: {
+                sql: 'SELECT sum(sin(range::DOUBLE)) FROM range(10000000000)', parameters: [],
+            } }, abort.signal);
+            setImmediate(() => abort.abort());
+            expect(await running).toMatchObject({ ok: false, status: 'cancelled', code: 'database_cancelled' });
+        } finally {
+            await runtime.close(connection);
+        }
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});

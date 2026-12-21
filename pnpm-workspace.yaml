@@ -35,6 +35,7 @@ packages:
   - packages/forge-ci
   - packages/plugins/analytics-views
   - packages/plugins/database-clickhouse
+  - packages/plugins/database-duckdb
   - packages/plugins/machine-ssh
   - packages/plugins/[a-z]*
   - packages/peer-mediation
