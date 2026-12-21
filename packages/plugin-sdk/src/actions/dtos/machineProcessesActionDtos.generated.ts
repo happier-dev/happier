@@ -82,6 +82,7 @@ export type MachineProcessesActionResultById = {
             totals: ActionDtoShape_2c9f5d2ab90b4e6e;
             members: ActionDtoShape_52886bf571ea3822[];
             canStartAgain?: boolean | undefined;
+            hostedSession?: true | undefined;
             root?: undefined | {
                 ref: string;
                 level: 'likely' | 'proven';
