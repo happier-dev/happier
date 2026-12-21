@@ -414,7 +414,7 @@ export function areWorkflowRetainedRuntimeSelectionsEqualV1(
   }
 }
 
-const WorkflowPaidWorkSourceV1Schema = zMini.union([
+const WorkflowPaidWorkSourceV1Schema = lazyZodSchema(() => zMini.union([
   WorkflowPaidWorkObservationV1Schema,
   zMini.strictObject({
     id: zMini.string().check(zMini.minLength(1)),
@@ -422,7 +422,7 @@ const WorkflowPaidWorkSourceV1Schema = zMini.union([
     cursor: zMini.string().check(zMini.minLength(1)),
     statementInput: zMini.optional(zMini.record(zMini.string(), StrictJsonValueSchema)),
   }),
-]);
+]));
 export type WorkflowPaidWorkSourceV1 = zMini.infer<typeof WorkflowPaidWorkSourceV1Schema>;
 
 // The private Action output survives a predecessor's progress rewrite. The
