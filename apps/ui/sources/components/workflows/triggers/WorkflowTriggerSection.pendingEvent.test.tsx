@@ -138,7 +138,7 @@ it('keeps an unresolved event starter distinct from a scheduled workflow', async
     .toContain(`${t('workflows.triggers.card.when')}: Pull request checks failed`);
 });
 
-it('names an unresolved Folder starter as its chip does, never by its id (LAB-PARITY D8)', async () => {
+it('names an unresolved Folder starter after closing its setup (LAB-PARITY D8)', async () => {
   const incomplete = createWorkflowTriggerIncompleteSeed({ eventSeed: {
     eventRef: { pluginId: 'happier.machine.services', localId: 'folder-file-arrived' },
     setupInput: {},
@@ -149,6 +149,7 @@ it('names an unresolved Folder starter as its chip does, never by its id (LAB-PA
       inputs={[]} incomplete={{ state: incomplete, onChange: vi.fn() }} />,
   );
   const clientId = incomplete.pending[0]!.clientId;
+  await screen.pressByTestIdAsync('automation-plugin-event-cancel');
   expect(screen.findAllByTestId(`folder-trigger:new:${clientId}-starts.trigger`).map(node => node.props.accessibilityLabel))
     .toContain(`${t('workflows.triggers.card.when')}: ${t('workflows.triggers.summary.folderFileArrivedName')}`);
 });
