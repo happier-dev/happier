@@ -723,6 +723,15 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     useSessionSurfaceGeometryRefresh(homeDrop.refresh);
     const homeListRef = React.useCallback((node: ScrollView | null) => { listRef.current = node; homeDrop.ref(node); }, [homeDrop.ref]);
 
+    // Hooks stay above every early return below, so a gate that gives way to the full Home keeps one hook order.
+    const listSections = React.useMemo(
+        () => heroComposer || briefOpen
+            ? layout.sections.filter(section => !(heroComposer && section.id === HOME_HUB_COMPOSER_SECTION_ID)
+                && !(briefOpen && section.id === HOME_HUB_ATTENTION_SECTION_ID))
+            : layout.sections,
+        [briefOpen, heroComposer, layout.sections],
+    );
+
     // Until the model knows, the pane holds Home's own shape (the greeting, the composer, the rows under it), the
     // same placeholder the shell draws while Home's page loads, so the two waits read as one and nothing is blank.
     if (homeLoading) {
@@ -776,13 +785,6 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
             {heroActive ? null : briefEntry}
             <HubCustomizeButton open={customizeOpen} onOpenChange={next => next ? openCustomize() : closeCustomize()} />
         </View>
-    );
-    const listSections = React.useMemo(
-        () => heroComposer || briefOpen
-            ? layout.sections.filter(section => !(heroComposer && section.id === HOME_HUB_COMPOSER_SECTION_ID)
-                && !(briefOpen && section.id === HOME_HUB_ATTENTION_SECTION_ID))
-            : layout.sections,
-        [briefOpen, heroComposer, layout.sections],
     );
     const sections = (
         <>
