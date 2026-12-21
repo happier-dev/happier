@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act, create } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
+import { DATABASE_WORKBENCH_CHART_EDITOR_V1 } from '@happier-dev/database-protocol/v1';
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import {
     normalizePluginUiDestinationBindingV1,
@@ -63,11 +64,12 @@ function executionOrigin(input: Readonly<{
 
 function placement(input: Readonly<{
     container: PluginUiSurfacePlacementProjection['binding']['container'];
+    pluginId?: string;
     targetKind?: 'app' | 'session' | 'project';
     localId?: string;
     origin?: boolean;
 }>): PluginUiSurfacePlacementProjection {
-    const pluginId = destination.pluginId;
+    const pluginId = input.pluginId ?? destination.pluginId;
     const localId = input.localId ?? destination.localId;
     const target = { kind: input.targetKind ?? 'app' } as const;
     const binding = normalizePluginUiDestinationBindingV1({
@@ -525,6 +527,22 @@ describe('plugin surface destination navigation', () => {
         });
 
         await expect(open(request)).resolves.toEqual({
+            ok: false,
+            code: 'unavailable',
+            reason: 'plugin_surface_open_destination_unknown',
+        });
+        expect(openPage).not.toHaveBeenCalled();
+    });
+
+    it('does not open the older Workbench catalogue when the chart editor is unavailable', async () => {
+        const catalogue = placement({ container: 'appPage', pluginId: DATABASE_WORKBENCH_CHART_EDITOR_V1.pluginId,
+            localId: 'database-workbench' });
+        const openPage = vi.fn(async () => ({ ok: true as const }));
+        const open = createPluginSurfaceDestinationOpenSurfaceHandler({
+            placements: [catalogue], targetKind: 'app', handlers: { appPage: openPage },
+        });
+
+        await expect(open({ destination: DATABASE_WORKBENCH_CHART_EDITOR_V1, input: { editChartArtifactId: 'chart-1' } })).resolves.toEqual({
             ok: false,
             code: 'unavailable',
             reason: 'plugin_surface_open_destination_unknown',

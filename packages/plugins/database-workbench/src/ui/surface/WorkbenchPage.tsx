@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { DATABASE_WORKBENCH_CHART_EDITOR_V1, DatabaseWorkbenchChartEditLaunchV1Schema } from '@happier-dev/database-protocol/v1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { DatabaseDescriptorV1, DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
@@ -7,6 +8,7 @@ import {
   Action,
   Button,
   EmptyState,
+  ErrorState,
   Icon,
   Item,
   ItemGroup,
@@ -68,6 +70,7 @@ import {
 import { decodeWorkbenchSubPath, type WorkbenchPlace, type WorkbenchSavedQueryIntent, type WorkbenchTargetDisplay } from './subPath.js';
 import { OpenSavedQueryIntent, savedQueryBadgeWord, useSavedQueryList, useSavedQueryTeams } from './SavedQueries.js';
 import { savedQueryRef, type SavedQuery } from '../savedQueries.js';
+import { SavedQueryViewChartPage } from './SavedQueryViewForm.js';
 import { openWorkbenchDescriptorPage, openWorkbenchPage } from './openWorkbenchPage.js';
 import { isOneTimeConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
 import { databaseEngineName, databaseFacts } from './engines.js';
@@ -509,6 +512,20 @@ function WorkbenchLayout(props: Readonly<{ targetKey: string; root: boolean; fil
   );
 }
 
-export const renderSurface = defineUiSurface(WorkbenchPage);
+function WorkbenchChartEditorDestination({ launchInput, launch }: RenderContext) {
+  const t = usePluginTranslation();
+  const chart = DatabaseWorkbenchChartEditLaunchV1Schema.safeParse(launchInput ?? launch?.input);
+  return chart.success
+    ? <SavedQueryViewChartPage key={chart.data.editChartArtifactId} artifactId={chart.data.editChartArtifactId} />
+    : <ErrorState title={t('plugins.database.savedQuery.openViewToEdit', 'Open a saved chart to edit it')} />;
+}
+
+export const renderSurface = defineUiSurface(function WorkbenchDestination(context) {
+  const { mount } = context.surface;
+  if (mount.kind === 'destination' && mount.destination.localId === DATABASE_WORKBENCH_CHART_EDITOR_V1.localId) {
+    return <WorkbenchChartEditorDestination {...context} />;
+  }
+  return <WorkbenchPage {...context} />;
+});
 export { activateWorkbenchClientActions as activate } from './openWorkbench.js';
 export { openWorkbenchPage } from './openWorkbenchPage.js';

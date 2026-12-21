@@ -24,6 +24,7 @@ import {
   createSurfaceContextFixture,
   createTestResourceInvocationContext,
   type PluginUiTestkitExecuteActionInput,
+  type PluginUiTestkitHostHandlers,
 } from '@happier-dev/plugin-sdk/testing';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import * as transport from '@happier-dev/plugin-sdk/protocol';
@@ -871,6 +872,7 @@ describe('saved queries in the Console', () => {
       return { ok: true, result: await invokeAnalyticsView(action.localId, input, remote) };
     });
     const mountSavedView = async (key: string) => {
+      const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>();
       let pendingContent: ReturnType<typeof readDetail> | undefined;
       let readContent: Awaited<ReturnType<typeof readDetail>> | undefined;
       const admitContent = () => pendingContent ??= readDetail(key);
@@ -892,8 +894,45 @@ describe('saved queries in the Console', () => {
             return readContent;
           },
           watchResource: async () => ({ digest: (await admitContent()).digest }),
-          notify: () => {},
+          openSurface,
           publishCurrentUiContext: () => {},
+        },
+      });
+      cleanups.push(() => opened.dispose());
+      await vi.waitFor(async () => {
+        expect(await opened.queryByRole('button', { name: 'Ask agent' }), 'The saved View has loaded').toBeDefined();
+      });
+      if (!readContent) throw new Error('The saved View did not acquire its detail Resource');
+      return { surface: opened, openSurface, payload: JSON.parse(new TextDecoder().decode(readContent.bytes)) };
+    };
+
+    const openChartEditor = async (view: Awaited<ReturnType<typeof mountSavedView>>, key: string) => {
+      await view.surface.press(await view.surface.getByRole('button', { name: 'Edit chart' }));
+      await vi.waitFor(() => expect(view.openSurface, 'Edit chart opens Database Workbench').toHaveBeenCalledOnce());
+      const launch = view.openSurface.mock.calls[0]?.[0];
+      expect(launch).toMatchObject({
+        view: { pluginId: SAVED_DATABASE_QUERY_READ_ACTION_V1.pluginId, localId: 'saved-query-chart-editor' },
+        input: { editChartArtifactId: artifactId },
+      });
+      if (!launch || typeof launch.view === 'string') throw new Error('Expected the qualified chart editor destination');
+      expect(plugin.manifest.contributes.ui?.views).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: launch.view.localId, container: 'appPage', target: { kind: 'app' } }),
+      ]));
+      await view.surface.dispose();
+      const returnToView = vi.fn();
+      const surface = await createPluginUiTestkit({
+        identity: { instanceId: key, mountNonce: key },
+        authorPlugin: { id: launch.view.pluginId, version: '0.0.0' },
+        surface: renderPage,
+        surfaceContext: createSurfaceContextFixture({
+          mount: { kind: 'destination', destination: launch.view, container: 'appPage' },
+          target: { kind: 'app' },
+        }),
+        launchInput: launch.input,
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+        handlers: {
+          openSurface: returnToView,
+          notify: () => {},
           actionControl: viewControl.handler,
           executeAction: ({ action, input }) => {
             if (action === 'artifact.get') {
@@ -913,22 +952,15 @@ describe('saved queries in the Console', () => {
           },
         },
       });
-      cleanups.push(() => opened.dispose());
-      await vi.waitFor(async () => {
-        expect(await opened.queryByRole('button', { name: 'Ask agent' }), 'The saved View has loaded').toBeDefined();
-      });
-      if (!readContent) throw new Error('The saved View did not acquire its detail Resource');
-      return { surface: opened, payload: JSON.parse(new TextDecoder().decode(readContent.bytes)) };
+      cleanups.push(() => surface.dispose());
+      return { surface, returnToView };
     };
 
-    const { surface: editor, payload: beforeEdit } = await mountSavedView('cold-orders-view');
-    expect(beforeEdit.detail.chartSelection.measure).toBe('orders');
-    const edit = await editor.queryByRole('button', { name: 'Edit chart' });
-    expect(edit, 'Edit chart is reachable on the loaded saved View').toBeDefined();
-    if (!edit) throw new Error('Expected the chart editor entry point');
+    const beforeEdit = await mountSavedView('cold-orders-view');
+    expect(beforeEdit.payload.detail.chartSelection.measure).toBe('orders');
+    const { surface: editor, returnToView } = await openChartEditor(beforeEdit, 'edit-orders-chart');
     const mountedParameter = () => [...document.querySelectorAll<HTMLInputElement>('input[aria-label="Value of ?1"]')]
       .find(input => !consoleInputs.has(input));
-    await editor.press(edit);
     await vi.waitFor(() => {
       expect(mountedParameter()?.value,
         'The standalone editor should open with the saved View parameter').toBe('4');
@@ -961,9 +993,13 @@ describe('saved queries in the Console', () => {
       parameters: [{ type: 'integer', value: '6' }],
     });
 
+    await vi.waitFor(() => expect(returnToView).toHaveBeenCalledWith(expect.objectContaining({
+      view: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_DETAIL_ID },
+      input: { artifactId },
+    })));
     await editor.dispose();
-    const { surface: reopenedView, payload: reopened } = await mountSavedView('reopened-orders-view');
-    expect(reopened).toMatchObject({
+    const reopened = await mountSavedView('reopened-orders-view');
+    expect(reopened.payload).toMatchObject({
       detail: { chartSelection: { measure: 'total' } },
       document: { root: { children: expect.arrayContaining([expect.objectContaining({
         kind: 'chart', label: 'total', data: { kind: 'value', value: {
@@ -974,11 +1010,17 @@ describe('saved queries in the Console', () => {
         } },
       })]) } },
     });
-    await reopenedView.press(await reopenedView.getByRole('button', { name: 'Edit chart' }));
+    const reopenedEditor = await openChartEditor(reopened, 'reopened-orders-chart');
     await vi.waitFor(() => {
       expect(mountedParameter()?.value,
         'The same View should reopen with the edited parameter').toBe('6');
     });
+    await reopenedEditor.surface.press(await reopenedEditor.surface.getByRole('button', { name: 'Cancel' }));
+    expect(reopenedEditor.returnToView).toHaveBeenCalledWith(expect.objectContaining({
+      view: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_DETAIL_ID },
+      input: { artifactId },
+    }));
+    expect(writes).toHaveLength(2);
   });
 
   it('shares a new revision view-only with the chosen Team after saving it', async () => {

@@ -33,7 +33,7 @@ import { createDatabaseWorkbenchPlacements } from './ui/placements.js';
 import { openWorkbenchActions } from './ui/surface/openWorkbench.js';
 import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SETUP_LOCAL_ID, databaseFindingEvent,
     databaseFindingEventSetupAction } from './insights/events.js';
-import { DATABASE_INSIGHT_SOURCES_POINT_REF_V1, DatabaseInsightSourceContributionProtocolV1 } from '@happier-dev/database-protocol/v1';
+import { DATABASE_INSIGHT_SOURCES_POINT_REF_V1, DATABASE_WORKBENCH_CHART_EDITOR_V1, DatabaseInsightSourceContributionProtocolV1 } from '@happier-dev/database-protocol/v1';
 import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, CAPTURED_DATABASE_FINDING_SUBSCRIPTION_LOCAL_ID_V1,
     CapturedDatabaseFindingV1Schema } from '@happier-dev/database-protocol';
 import { emitCapturedDatabaseFinding } from './insights/events.js';
@@ -182,6 +182,10 @@ export const plugin = definePlugin({
             id: WORKBENCH_PAGE_VIEW_ID, container: 'appPage', target: { kind: 'app' }, placement: { kind: 'rail' }, renderer: WORKBENCH_PAGE_RENDERER_ID,
             title: { key: 'plugins.database.page.title', fallback: 'Database' }, icon: 'database',
             description: { key: 'plugins.database.page.description', fallback: 'Browse tables, run SQL and review changes before they’re applied.' },
+        }, {
+            id: DATABASE_WORKBENCH_CHART_EDITOR_V1.localId, container: 'appPage', target: { kind: 'app' },
+            renderer: WORKBENCH_PAGE_RENDERER_ID,
+            title: { key: 'plugins.database.savedQuery.editViewChart', fallback: 'Edit chart' },
         }, {
             id: ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, container: 'appPage', target: { kind: 'deploymentEnvironment' },
             renderer: WORKBENCH_PAGE_RENDERER_ID,

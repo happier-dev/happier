@@ -35,7 +35,7 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
                 id: ANALYTICS_VIEW_DETAIL_RENDERER_ID, kind: 'reactNative', artifact: ANALYTICS_VIEW_DETAIL_UI_ARTIFACT_ID,
                 requiredHostMethods: [
                     'readResource', 'watchResource', 'openSideChat', 'publishCurrentUiContext',
-                    'executeAction', 'actionControl', 'notify',
+                    'openSurface',
                 ],
             }],
             views: [{

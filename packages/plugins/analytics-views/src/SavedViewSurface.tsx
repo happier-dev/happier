@@ -1,14 +1,11 @@
 import { useMemo, useState } from 'react';
-import { isDatabaseQueryAnalyticsViewV1, openAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { SavedQueryViewForm, type SavedQueryViewChartEdit } from '@happier-dev/plugins-database-workbench/saved-query-view-form';
+import { DATABASE_WORKBENCH_CHART_EDITOR_V1 } from '@happier-dev/database-protocol/v1';
 import {
-    Action, Button, defineUiSurface, ErrorState, LoadingState, Screen, ScrollArea, Stack, Text,
+    Action, Button, defineUiSurface, ErrorState, LoadingState, Screen, ScrollArea, Stack,
     useLivePluginResourceProjection, usePluginTheme, usePluginTranslation, usePublishCurrentUiContext,
 } from '@happier-dev/plugin-ui';
 import { renderInertDeclarativeView } from '@happier-dev/plugin-ui/declarative';
-import { projectPluginActionRejectionV1, useExecutePluginAction, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
+import { projectPluginActionRejectionV1, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import type { ResourceContent } from '@happier-dev/plugin-sdk/ui';
 
 import { ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEWS_PLUGIN_ID } from './actionIds.js';
@@ -48,43 +45,24 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     usePublishCurrentUiContext(hostApi, enrichment);
     const [opening, setOpening] = useState(false);
     const [sideChatFailed, setSideChatFailed] = useState(false);
-    const artifactRead = useExecutePluginAction('artifact.get');
-    const chartEdit = useMemo<PluginActionExecution<SavedQueryViewChartEdit>>(() => {
-        if (artifactRead.execution.status !== 'success') return artifactRead.execution;
-        try {
-            const read = artifactRead.execution.result;
-            if (isPluginActionApprovalRequestCreated(read)) {
-                throw new PluginError({ code: 'analytics_view_artifact_approval_required', details: read });
-            }
-            const view = openAnalyticsViewArtifact(read.artifact);
-            if (view.access !== 'owner' && view.access !== 'edit') throw new PluginError({ code: 'permission_denied' });
-            if (!isDatabaseQueryAnalyticsViewV1(view) || view.presentation.kind !== 'chart') {
-                throw new PluginError({ code: 'analytics_view_invalid' });
-            }
-            const { artifactId, revision, title, source, presentation, parameters } = view;
-            return { status: 'success', result: { artifactId, expectedRevision: revision, title, source, presentation,
-                ...(parameters === undefined ? {} : { parameters }) } };
-        } catch (error) {
-            return projectPluginActionRejectionV1(error, t);
-        }
-    }, [artifactRead.execution, t]);
+    const [chartOpenFailure, setChartOpenFailure] = useState<PluginActionExecution>({ status: 'idle' });
 
     if (!input.success) return <ErrorState title="Choose a saved view from a Board" />;
-    if (chartEdit.status === 'success' && chartEdit.result.artifactId === input.data.artifactId) {
-        return <Screen><ScrollArea><Stack gap="medium">
-            <Text value={chartEdit.result.title} />
-            <SavedQueryViewForm edit={chartEdit.result} onDone={artifactRead.reset} />
-            <Button title={t('plugins.database.savedQuery.cancelViewEdit', 'Cancel')} variant="secondary" onPress={artifactRead.reset} />
-        </Stack></ScrollArea></Screen>;
-    }
     if (resource.error) return <ErrorState title="Couldn’t open this saved view" resourceError={resource.error} onRetry={refresh} />;
     if (!result) return <LoadingState title="Opening saved view" />;
     return <Screen><ScrollArea><Stack gap="medium">
         {renderInertDeclarativeView(result.root, theme, labels)}
         {result.detail.sourceKind === 'database-query' && result.detail.chartSelection ? <>
             <Button title={t('plugins.database.savedQuery.editViewChart', 'Edit chart')} variant="secondary"
-                busy={chartEdit.status === 'pending'} onPress={() => void artifactRead.execute({ artifactId: input.data.artifactId })} />
-            <Action.Failure execution={chartEdit} />
+                onPress={async () => {
+                    setChartOpenFailure({ status: 'idle' });
+                    try {
+                        await hostApi.openSurface(DATABASE_WORKBENCH_CHART_EDITOR_V1, { editChartArtifactId: input.data.artifactId });
+                    } catch (error) {
+                        setChartOpenFailure(projectPluginActionRejectionV1(error, t));
+                    }
+                }} />
+            <Action.Failure execution={chartOpenFailure} />
         </> : null}
         <Button title="Ask agent" variant="secondary" disabled={opening} onPress={async () => {
             setOpening(true);

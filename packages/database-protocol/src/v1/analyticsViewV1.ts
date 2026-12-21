@@ -6,8 +6,9 @@ import {
     HAPPIER_CLOUD_TERMS_VERSION, HostedDataViewDeliveryBindingV1ProtocolSchema, HostedDataViewPublishInputV1ProtocolSchema,
     type ProtocolComposableSchema, type ProtocolSchemaOutput,
 } from '@happier-dev/plugin-sdk/protocol';
-import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, type ArtifactDocumentV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ARTIFACT_KIND_V1, type ArtifactDocumentV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 
+import { DATABASE_PLUGIN_ID_V1 } from '../actionIdsDatabaseV1.js';
 import { SavedDatabaseQueryRefV1Schema, type SavedDatabaseQueryTrustStatusV1 } from '../savedDatabaseQueryV1.js';
 
 const closed = { policy: 'closed' } as const;
@@ -194,6 +195,12 @@ const viewRef = defineProtocolObject({ artifactId: id, revision: artifactRevisio
 const rangeInstant = defineProtocolNumber({ integer: true, minimum: 0 });
 export const AnalyticsViewRangeV1Schema = defineProtocolObject({ from: rangeInstant, to: rangeInstant }, closed);
 export const AnalyticsViewArtifactIdV1Schema = id;
+
+export const DATABASE_WORKBENCH_CHART_EDITOR_V1 = { pluginId: DATABASE_PLUGIN_ID_V1, localId: 'saved-query-chart-editor' } as const;
+export const ANALYTICS_VIEW_DETAIL_SURFACE_V1 = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: 'saved-view-detail' } as const;
+export const DatabaseWorkbenchChartEditLaunchV1Schema = defineProtocolObject({
+    editChartArtifactId: AnalyticsViewArtifactIdV1Schema,
+}, closed);
 export const analyticsViewInputFields = {
     artifactId: AnalyticsViewArtifactIdV1Schema,
     parameters: AnalyticsViewParametersV1Schema.optional(),

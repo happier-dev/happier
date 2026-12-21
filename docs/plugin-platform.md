@@ -9447,6 +9447,12 @@ context. The bound read command keeps the launch input in the mounted host.
 returns the Artifact revision and `executableChanged` after the revision-guarded write. Pinning
 a different query revision or changing the ordered parameter values sets that fact.
 
+For a database chart, **Edit chart** opens a dedicated Workbench destination through the
+host's qualified navigation API. A Workbench installation that lacks the destination
+reports that the editor is unavailable. Workbench reads the exact Artifact and presents the
+same form that creates charts in the Console. Saving updates that Artifact. Saving or
+cancelling returns to its Saved View.
+
 The hosted consent Action pins the exact Analytics View Artifact revision and requires
 explicit Cloud access to its source. Publishing a saved database query requires a
 Verified revision and approval for its existing login. Publishing a cloud-hosted

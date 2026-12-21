@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ANALYTICS_VIEW_DETAIL_SURFACE_V1,
   AnalyticsViewChartPreviewV1Schema,
+  isDatabaseQueryAnalyticsViewV1,
+  openAnalyticsViewArtifact,
   SAVED_DATABASE_QUERY_READ_ACTION_V1,
   SavedDatabaseQueryReadResultV1Schema,
   type AnalyticsViewChartPreviewV1,
@@ -14,7 +17,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } from '@happier-dev/plugin-sdk/resources';
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
-import { Action, Button, ErrorState, Field, LoadingState, Select, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { Action, Button, ErrorState, Field, LoadingState, Screen, ScrollArea, Select, Stack, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { Chart } from '@happier-dev/plugin-ui/components';
 import {
   isPluginActionConfirmationDeclined,
@@ -55,10 +58,65 @@ function projectViewReadFailure(error: unknown, t: ReturnType<typeof usePluginTr
   return message === undefined ? failure : { ...failure, message, authoredMessage: message };
 }
 
-export type SavedQueryViewChartEdit = AnalyticsViewUpdateInputV1 & {
+type SavedQueryViewChartEdit = AnalyticsViewUpdateInputV1 & {
   source: Extract<AnalyticsViewUpdateInputV1['source'], { kind: 'database-query' }>;
   presentation: { kind: 'chart'; series: AnalyticsViewSeriesMappingV1 };
 };
+
+/** Open the Board's exact Artifact through the ordinary Account Action. */
+export function SavedQueryViewChartPage({ artifactId }: Readonly<{ artifactId: string }>) {
+  const host = usePluginHostApi();
+  const t = usePluginTranslation();
+  const { execute, execution } = useExecutePluginAction('artifact.get');
+  const [attempt, setAttempt] = useState(0);
+  const [returnFailure, setReturnFailure] = useState<PluginActionExecution>({ status: 'idle' });
+  useEffect(() => {
+    const request = new AbortController();
+    void execute({ artifactId }, { signal: request.signal });
+    return () => request.abort();
+  }, [artifactId, attempt, execute]);
+  const edit = useMemo<PluginActionExecution<SavedQueryViewChartEdit>>(() => {
+    if (execution.status !== 'success') return execution;
+    try {
+      if (isPluginActionApprovalRequestCreated(execution.result)) {
+        throw new PluginError({ code: 'analytics_view_artifact_approval_required', details: execution.result });
+      }
+      const view = openAnalyticsViewArtifact(execution.result.artifact);
+      if (view.access !== 'owner' && view.access !== 'edit') throw new PluginError({ code: 'permission_denied' });
+      if (view.artifactId !== artifactId || !isDatabaseQueryAnalyticsViewV1(view) || view.presentation.kind !== 'chart') {
+        throw new PluginError({ code: 'analytics_view_invalid' });
+      }
+      const { revision, title, source, presentation, parameters } = view;
+      return { status: 'success', result: { artifactId, expectedRevision: revision, title, source, presentation,
+        ...(parameters === undefined ? {} : { parameters }) } };
+    } catch (error) {
+      return projectPluginActionRejectionV1(error, t);
+    }
+  }, [artifactId, execution, t]);
+
+  async function returnToView() {
+    setReturnFailure({ status: 'idle' });
+    try {
+      await host.openSurface(ANALYTICS_VIEW_DETAIL_SURFACE_V1, { artifactId });
+    } catch (error) {
+      setReturnFailure(projectPluginActionRejectionV1(error, t));
+    }
+  }
+
+  return <Screen><ScrollArea><Stack gap="medium">
+    {edit.status === 'success' ? <>
+      <Text value={edit.result.title} />
+      <SavedQueryViewForm edit={edit.result} onDone={() => void returnToView()} />
+    </> : edit.status === 'idle' || edit.status === 'pending'
+      ? <LoadingState title={t('plugins.database.savedQuery.openingViewParameters', 'Opening query parameters')} />
+      : <>
+        <Action.Failure execution={edit} />
+        <Button title={t('plugins.database.savedQuery.retryViewParameters', 'Retry')} onPress={() => setAttempt(value => value + 1)} />
+      </>}
+    <Button title={t('plugins.database.savedQuery.cancelViewEdit', 'Cancel')} variant="secondary" onPress={returnToView} />
+    <Action.Failure execution={returnFailure} />
+  </Stack></ScrollArea></Screen>;
+}
 
 type FormProps = ({ query: SavedQuery } | { edit: SavedQueryViewChartEdit }) & { onDone(): void };
 
