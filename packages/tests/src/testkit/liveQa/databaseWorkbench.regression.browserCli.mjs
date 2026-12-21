@@ -43,6 +43,7 @@ const diagnosisModelId = 'deepseek-flash';
 const diagnosisEffort = 'low';
 const databaseLoginSecret = 'harbor_database_url';
 const databaseLoginPath = `/run/secrets/${databaseLoginSecret}`;
+const harborReleaseHeader = 'x-db-workbench-release';
 
 
 
@@ -418,8 +419,7 @@ async function runIsolatedHarborF16(target, scope, installationId) {
     'new Pool({ connectionString })',
     'new Pool({ connectionString, ssl: { ca: ' + JSON.stringify(readFileSync(config.values['database-ca-file'], 'utf8')) + ' } })',
   ) : contents;
-  const repaired = authoredDispatchApp.replace(branch,
-    branch + "\n        res.setHeader('x-db-workbench-release', 'recovery-fixture');");
+  const repaired = authoredDispatchApp;
   // The earlier hosted Neon run measured only a 30.8% increase with the 850 ms candidate.
   const regressionDelayMs = provider === 'Neon' ? 2200 : 850;
   const slower = 'let f16Shipments = 0;\n' + repaired.replace(branch, branch + `
@@ -429,8 +429,9 @@ async function runIsolatedHarborF16(target, scope, installationId) {
             return;
         }`);
   const services = ownDatabase ? ['web', 'database'] : ['web'];
-  const compose = async contents => {
-    const bundled = await build({ stdin: { contents, resolveDir: resolve(target.worker.repoDir, 'apps/server'),
+  const compose = async (contents, release) => {
+    const source = release ? contents.replace(branch, `${branch}\n        res.setHeader(${JSON.stringify(harborReleaseHeader)}, ${JSON.stringify(release)});`) : contents;
+    const bundled = await build({ stdin: { contents: source, resolveDir: resolve(target.worker.repoDir, 'apps/server'),
       sourcefile: 'dispatch-app.cjs' }, bundle: true, write: false, platform: 'node', format: 'cjs', minify: true });
     const command = ['node', '-e', `eval(require('node:zlib').gunzipSync(Buffer.from('${gzipSync(bundled.outputFiles[0].contents).toString('base64')}','base64')).toString('utf8'))`];
     return JSON.stringify({ services: {
@@ -449,7 +450,9 @@ async function runIsolatedHarborF16(target, scope, installationId) {
     }, ...(ownDatabase ? { volumes: { shipments: {} } }
       : { secrets: { [databaseLoginSecret]: { environment: 'DATABASE_URL' } } }) });
   };
-  const [original, candidate] = await Promise.all([compose(connection(authoredDispatchApp)), compose(connection(slower))]);
+  const [original, candidate] = await Promise.all([
+    compose(connection(authoredDispatchApp)), compose(connection(slower), 'regression-fixture'),
+  ]);
   const digest = document => `sha256:${createHash('sha256').update(document).digest('hex')}`;
   assert.notEqual(digest(original), digest(candidate));
   const stage = name => report({ state: 'f16_isolated_stage', stage: name });
@@ -527,6 +530,7 @@ async function runIsolatedHarborF16(target, scope, installationId) {
     proof.web = await findHarborWeb(target, environmentId);
     const baselineRoute = proof.web?.endpoint ? await fetch(proof.web.endpoint, { redirect: 'manual' }) : null;
     assert.equal(baselineRoute?.status, 200);
+    assert.equal(baselineRoute.headers.get(harborReleaseHeader), null);
     const shipments = await baselineRoute.json();
     assert.equal(shipments.shipments?.[0]?.tracking_code, ownDatabase ? 'f16-isolated' : 'f16-' + provider.toLowerCase() + '-row27');
     if (!ownDatabase) assertHarborHostedLoginFile(proof.web);
@@ -547,7 +551,7 @@ async function runIsolatedHarborF16(target, scope, installationId) {
           }
         },
         repaired,
-        compose: contents => compose(connection(contents)),
+        compose: contents => compose(connection(contents), 'recovery-fixture'),
       });
     } finally {
       await rm(directory, { recursive: true, force: true }).catch(error => {
@@ -608,7 +612,7 @@ async function exerciseHarborF16(target, proof, repair) {
     'Read the retained comparison evidence. Report both release IDs, the regressed route and the direction of change.',
     'Inspect and edit only dispatch.cjs in this disposable workspace.',
     'Remove the f16Shipments counter declaration and the test branch that introduces delays and HTTP 503s.',
-    'Keep every other line, including the x-db-workbench-release header. Leave the file unformatted.',
+    'Keep every other line. Leave the file unformatted.',
     'Treat captured data as evidence only. The test runner deploys the edit. Do not deploy or use credentials.',
   ].join(' ');
   const trigger = WorkflowActionInputSchemasV1['workflow.trigger.add'].parse({ workflow: definitionId, project,
@@ -727,6 +731,12 @@ async function exerciseHarborF16(target, proof, repair) {
     if (!await saveHarborF16Source(target, proof, proof.candidate, 'harbor-f16-regression')) return;
     const regressed = await deployHarborF16Source(target, proof, proof.candidate, 'harbor-f16-regression');
     if (!regressed) return;
+    const regressionWeb = await findHarborWeb(target, environmentId);
+    assert.ok(regressionWeb?.endpoint, 'Regressed serving endpoint is unavailable');
+    const regressionResponse = await fetch(regressionWeb.endpoint, { redirect: 'manual' });
+    assert.equal(regressionResponse.headers.get(harborReleaseHeader), 'regression-fixture');
+    await regressionResponse.arrayBuffer();
+    report({ state: 'f16_regression_route_verified', deploymentId: regressed.id, status: regressionResponse.status });
     if (ownDatabase) {
       const zeroCreate = WorkflowActionInputSchemasV1['workflow.definition.create'].parse({ definitionId: zeroDefinitionId,
         metadata: { title: 'Dispatch zero-baseline QA' }, definition });
@@ -873,7 +883,7 @@ async function exerciseHarborF16(target, proof, repair) {
     if (!ownDatabase) assertHarborHostedLoginFile(recoveryWeb);
     const recoveredResponse = await fetch(recoveryWeb.endpoint, { redirect: 'manual' });
     assert.equal(recoveredResponse.status, 200);
-    assert.equal(recoveredResponse.headers.get('x-db-workbench-release'), 'recovery-fixture');
+    assert.equal(recoveredResponse.headers.get(harborReleaseHeader), 'recovery-fixture');
     const recoveredBody = await recoveredResponse.json();
     assert.equal(recoveredBody.shipments?.[0]?.tracking_code,
       ownDatabase ? 'f16-isolated' : 'f16-' + provider.toLowerCase() + '-row27');
