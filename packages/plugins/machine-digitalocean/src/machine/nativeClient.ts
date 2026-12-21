@@ -89,7 +89,7 @@ export function createDigitalOceanNativeClient(options: { token: string; fetch?:
     if (sizes.kind !== 'available') return sizes;
     const regions = await collection('/regions', 'regions', nativeRegionSchema);
     if (regions.kind !== 'available') return regions;
-    const images = await collection('/images', 'images', nativeImageSchema);
+    const images = await collection('/images?type=distribution', 'images', nativeImageSchema);
     if (images.kind !== 'available') return images;
     const observedAt = now().getTime();
     return {
