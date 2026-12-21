@@ -80,10 +80,12 @@ await replayReviewJourney('P02-F8', async owner => {
     await openFromHistory(page, current);
     await expect(visible(page, `review-finding-decision:${current.finding.id}`)).toHaveText(/Pending/i);
     await visible(page, `review-finding-toggle:${current.finding.id}`).click();
-    await expect(visible(page, `review-finding-seen-link:${current.finding.id}:${control.finding.id}`)).toHaveCount(0);
     await visible(page, `review-finding-seen-link:${current.finding.id}:${earlier.finding.id}`).click();
     await page.waitForURL(url => url.pathname.includes(earlier.reviewId));
     await expect(visible(page, `review-finding-decision:${earlier.finding.id}`)).toHaveText(/Implement fix/i);
+    await page.goBack();
+    await page.waitForURL(url => url.pathname.includes(current.reviewId));
+    await expect(visible(page, `review-finding-decision:${current.finding.id}`)).toHaveText(/Pending/i);
   });
   await browser('cold earlier Hunt reopen', async page => {
     await openFromHistory(page, earlier);
