@@ -6,11 +6,13 @@ import {
 } from '@happier-dev/protocol/actions/actionIds';
 import {
   ActionApprovalRequestCreatedResultSchema,
+  parseActionExecuteFailure,
   projectActionFailureCauseV1,
   type ActionFailureCauseV1,
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionToolsCallOutputV1Schema } from '@happier-dev/protocol/actions/specs/sessionTools';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
 import type {
   ScriptToolConnection,
@@ -58,15 +60,22 @@ export type WorkflowCodeMcpBrokerOpener = (params: Readonly<{
   requestApproval?: WorkflowCodeMcpApprovalRequester;
 }>) => Promise<WorkflowCodeMcpBrokerHandle>;
 
+type ScriptToolFailure = Extract<ScriptToolResult, { ok: false }>;
+type WorkflowCodeMcpBrokerFailure = Readonly<{ failure: ScriptToolFailure }>;
+
 function toScriptToolResult(result: ActionExecuteResult): ScriptToolResult {
   if (result.ok) {
     return { ok: true, result: result.result ?? null };
   }
+  return toScriptToolFailure(result);
+}
+
+function toScriptToolFailure(result: ScriptToolFailure): ScriptToolFailure {
   return {
     ok: false,
     errorCode: result.errorCode,
     error: result.error,
-    ...('failureCause' in result && result.failureCause ? { failureCause: result.failureCause } : {}),
+    ...(result.failureCause ? { failureCause: result.failureCause } : {}),
   };
 }
 
@@ -186,7 +195,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
     }
   };
 
-  const resolveMcpBridge = async (signal: AbortSignal): Promise<SessionMcpCustomToolsBridge | null> => {
+  const resolveMcpBridge = async (signal: AbortSignal): Promise<SessionMcpCustomToolsBridge | WorkflowCodeMcpBrokerFailure | null> => {
     if (params.mcpBridge) return params.mcpBridge;
     if (!params.openMcpBroker) return null;
     if (!openedMcpBrokerPromise) {
@@ -199,8 +208,13 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         throw error;
       });
     }
-    const handle = await openedMcpBrokerPromise;
-    return handle.bridge;
+    return await openedMcpBrokerPromise.then(handle => handle.bridge, (error: unknown): WorkflowCodeMcpBrokerFailure => {
+      const refusal = parseActionExecuteFailure(error);
+      if (refusal) return { failure: toScriptToolFailure(refusal) };
+      if (isPluginError(error)) return { failure: { ok: false, errorCode: error.code, error: error.message,
+        failureCause: projectActionFailureCauseV1(error, SESSION_TOOLS_CALL_ACTION_ID_V1) } };
+      throw error;
+    });
   };
 
   const runAction = async (
@@ -287,7 +301,9 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         const action = runAction('action.spec.search', input, signal);
         const bridgeOpening = sourceFilter === 'happier' ? null : resolveMcpBridge(signal).catch(() => null);
         const actionOutcome = await action;
-        const bridge = await bridgeOpening;
+        const broker = await bridgeOpening;
+        if (sourceFilter && broker && 'failure' in broker) return broker.failure;
+        const bridge = broker && !('failure' in broker) ? broker : null;
         const custom = bridge
           ? await bridge.list(signal)
           : sourceFilter === 'happier' && (params.mcpBridge || params.openMcpBroker)
@@ -342,6 +358,7 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
           return await runAction('action.spec.get', { id: tool }, signal);
         }
         const bridge = await resolveMcpBridge(signal).catch(() => null);
+        if (bridge && 'failure' in bridge) return bridge.failure;
         if (bridge?.describe) {
           const described = await bridge.describe(source, tool, signal);
           if (!described) {
@@ -369,16 +386,12 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
       if (source === 'happier') {
         return await runAction(tool, args, signal);
       }
-      const bridge = await resolveMcpBridge(signal).catch((error) => {
+      const bridge = await resolveMcpBridge(signal).catch((error: unknown): WorkflowCodeMcpBrokerFailure => ({
+        failure: { ok: false, errorCode: 'mcp_broker_unavailable', error: error instanceof Error ? error.message : String(error) },
+      }));
+      if (bridge && 'failure' in bridge) {
         signal.throwIfAborted();
-        return error instanceof Error ? error : new Error(String(error));
-      });
-      if (bridge instanceof Error) {
-        return {
-          ok: false,
-          errorCode: 'mcp_broker_unavailable',
-          error: bridge.message,
-        };
+        return bridge.failure;
       }
       if (bridge) {
         const requesterAccountId = typeof params.context.expectedAccountId === 'string'

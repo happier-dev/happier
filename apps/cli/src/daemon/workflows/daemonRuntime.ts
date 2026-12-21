@@ -928,10 +928,13 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   const requiresRequesterContext = params.context.externalActionExecutionAuthorization !== undefined
     || params.context.externalActionCredential !== undefined
     || (externalRequesterAccountId !== undefined && externalRequesterAccountId !== params.installedAccountId);
+  // The runtime can be reused by its own Account's claimed Run. The stamp
+  // determines whether this work already has a separate Machine admission.
+  const machineOwnWork = params.machineOwnRuntime === true && !requester && params.context.requesterWorkAttributionV1 === undefined;
   // A stored signed Run keeps no private requester context. On a claimed runtime the claim already prepared
   // that requester's custody (workflowMachineTransport.ts prepare); use it only for the same Account and Home.
   const signed = params.context.externalActionExecutionAuthorization?.binding;
-  const claimCustody = params.machineOwnRuntime !== true ? params.installedSavedSecretOperationContext : undefined;
+  const claimCustody = !machineOwnWork ? params.installedSavedSecretOperationContext : undefined;
   const signedClaim = !requester && signed !== undefined && claimCustody !== undefined
     && signed.accountId === params.installedAccountId && signed.accountId === claimCustody.machineAdmission?.actorAccountId
     && params.homeServerIdentityId !== undefined && signed.serverIdentityId === params.homeServerIdentityId;
@@ -965,9 +968,6 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
       serverHttpBaseUrl: resolveServerHttpBaseUrl(),
       isCurrent: async () => configuration.activeServerId === params.serverId,
     });
-  // A claimed Run's runtime holds its requester's credentials, so "installed" can be another person here.
-  // Only the Machine's own runtime, for work stamped with no requester, is the installed Account's own.
-  const machineOwnWork = params.machineOwnRuntime === true && !requester && params.context.requesterWorkAttributionV1 === undefined;
   const environment = await selectRequesterMcpEnvironment({ machineEnvironment: process.env,
     requester: machineOwnWork ? null : { accountId: requester?.authorization.binding.accountId ?? params.installedAccountId,
       machineAdmission: operationContext.machineAdmission } });
@@ -985,7 +985,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   // The step carries the claim's full Machine admission (role and encryption mode, decided for one Machine).
   // It must name the claim's actor and custodian, and this Machine and installation.
   const stepAdmission = params.context.machineAdmission ?? params.context.admittedHostWorkflowRequester;
-  const claimedRunSource = params.machineOwnRuntime !== true && !requester ? async () => {
+  const claimedRunSource = !machineOwnWork && !requester ? async () => {
     if (!claimed || !stepAdmission || !params.homeServerIdentityId || !installation
       || stepAdmission.machineId !== params.machineId || stepAdmission.installationId !== installation.installationId
       || !sameAdmission(params.context.machineAdmission) || !sameAdmission(params.context.admittedHostWorkflowRequester)) {
@@ -1002,7 +1002,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     operationContext,
     machineId: params.machineId,
     directory: params.directory,
-    localWorkflow: !requiresRequesterContext,
+    localWorkflow: machineOwnWork && !requiresRequesterContext,
     ...(claimedRunSource ? { readExecutionSource: claimedRunSource } : {}),
     processEnv: environment.env,
     expansionEnv: environment.expansionEnv,

@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { WorkflowAcceptedAuthorizationV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol';
+import { WorkflowAcceptedAuthorizationV1Schema, WorkflowAcceptedOriginV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { configuration } from '@/configuration';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
@@ -13,6 +14,7 @@ import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { createWorkflowActionContextResolver } from './workflowActionContext';
+import { createWorkflowCodeModeConnection } from './createWorkflowCodeModeConnection';
 import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 import { openWorkflowCodeModeMcpBroker } from './daemonRuntime';
 
@@ -43,14 +45,28 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 it.each([
   { run: 'the Machine owner', accountId: 'owner', role: 'manage', signed: false },
   { run: 'the Machine owner with a signed authorization', accountId: 'owner', role: 'manage', signed: true },
+  { run: 'the Machine owner through the cached Machine runtime', accountId: 'owner', role: 'manage', signed: false, cachedMachineRuntime: true },
+  { run: 'the signed Machine owner through the cached Machine runtime', accountId: 'owner', role: 'manage', signed: true, cachedMachineRuntime: true },
   // A Use guest's own work is not placed on the daemon unless isolation is off (unread here), so it refuses at custody.
   { run: 'a guest', accountId: 'guest', role: 'use', signed: false, refusal: 'agent_launch_kind_unavailable' },
   { run: 'a guest with a signed authorization', accountId: 'guest', role: 'use', signed: true, refusal: 'agent_launch_kind_unavailable' },
+  { run: 'a guest calling through Code Mode', accountId: 'guest', role: 'use', signed: true,
+    refusal: 'agent_launch_kind_unavailable', throughCodeMode: true },
+  { run: 'a guest Agent Session calling through its claimed Run', accountId: 'guest', role: 'use', signed: true,
+    originSessionId: 'guest-agent-session', refusal: 'agent_launch_kind_unavailable', throughCodeMode: true },
   // The signed root names another Account than the Run that claimed it.
   { run: 'a signed authorization for a different requester', accountId: 'owner', role: 'manage', signed: true,
     signer: 'someone-else', refusal: 'requester_account_context_unavailable' },
-] as Array<{ run: string; accountId: string; role: 'manage' | 'use'; signed: boolean; signer?: string; refusal?: string }>)(
-  'opens a claimed Workflow’s MCP servers only for the Machine’s own Account ($run)', async ({ accountId, role, signed, signer, refusal }) => {
+  { run: 'a different signed requester through the cached Machine runtime', accountId: 'owner', role: 'manage', signed: true,
+    signer: 'someone-else', refusal: 'requester_account_context_unavailable', cachedMachineRuntime: true },
+  { run: 'a different Account’s Agent Session calling through the owner’s cached runtime', accountId: 'owner', role: 'manage', signed: true,
+    signer: 'guest', originSessionId: 'guest-agent-session', refusal: 'requester_account_context_unavailable',
+    cachedMachineRuntime: true, throughCodeMode: true },
+] as Array<{ run: string; accountId: string; role: 'manage' | 'use'; signed: boolean; signer?: string; refusal?: string;
+  cachedMachineRuntime?: boolean; throughCodeMode?: boolean; originSessionId?: string }>)(
+  'opens a claimed Workflow’s MCP servers only for the Machine’s own Account ($run)', async ({
+    accountId, role, signed, signer, refusal, cachedMachineRuntime, throughCodeMode, originSessionId,
+  }) => {
   vi.stubEnv(MACHINE_ONLY, MACHINE_VALUE);
   await withConfiguredDaemonTestHome({ prefix: 'workflow-mcp-claimed-run-' }, async ({ homeDir }) => {
     const app = fastify();
@@ -96,14 +112,29 @@ it.each([
         authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain', actionId: 'workflow.run.start',
         requestId: 'signed-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId }, admittedMachineRole: role } });
       // A stored Run keeps only the signed root: no Account material and no live readers.
-      const authorization = WorkflowAcceptedAuthorizationV1Schema.parse(JSON.parse(JSON.stringify({ principal: { kind: 'host' },
+      const principal = originSessionId ? { kind: 'session', sessionId: originSessionId } : { kind: 'host' };
+      const origin = originSessionId ? WorkflowAcceptedOriginV1Schema.parse({ kind: 'direct', originSessionId,
+        authenticatedStarterV1: { requestRef: 'signed-start', requester: { accountId: signer ?? accountId, serverId: homeId } } }) : undefined;
+      const authorization = WorkflowAcceptedAuthorizationV1Schema.parse(JSON.parse(JSON.stringify({ principal,
         admittedPermissionCeiling: 'default', ...(signed ? { externalActionExecutionAuthorization } : {}) })));
       const resolveContext = createWorkflowActionContextResolver(async () => ({ agentStartPolicySnapshot: {
         policy: {}, workDepthLimit: 1, allowLists: {} } }) as never, attribution, transport.resolveActionRequesterContext);
-      const context = await resolveContext({ runId, authorization, workDepth: 0, workspace: { machineId, directory: homeDir }, signal: controller.signal });
-      const handle = await openWorkflowCodeModeMcpBroker({ directory: homeDir, signal: controller.signal, context,
-        installedAccountId: accountId, installedCredentials: credentials, installedSavedSecretOperationContext: operationContext,
+      const context = await resolveContext({ runId, authorization, origin, originSessionId,
+        workDepth: 0, workspace: { machineId, directory: homeDir }, signal: controller.signal });
+      const open = ({ context, signal }: { context: ActionExecutorContext; signal: AbortSignal }) => openWorkflowCodeModeMcpBroker({
+        directory: homeDir, signal, context, installedAccountId: accountId, installedCredentials: credentials,
+        installedSavedSecretOperationContext: operationContext, machineOwnRuntime: cachedMachineRuntime,
         homeServerIdentityId: homeId, machineId, serverId, isAcceptedAuthorizationCurrent: async () => true });
+      if (throughCodeMode) {
+        const connection = createWorkflowCodeModeConnection({ executor: createActionExecutor({}), context, openMcpBroker: open });
+        cleanups.push(connection.close);
+        const results = [];
+        for (const operation of ['call', 'describe', 'search'] as const) {
+          results.push(await connection.execute(operation, { source: 'child', tool: 'echo', args: {} }, controller.signal));
+        }
+        return results;
+      }
+      const handle = await open({ context, signal: controller.signal });
       cleanups.push(() => handle.close());
       return await handle.bridge.call({ source: 'child', toolName: 'echo', args: {} }, controller.signal);
     }).catch((error: unknown) => ({ refused: error }));
@@ -111,11 +142,18 @@ it.each([
       expect(outcome).toMatchObject({ ok: true });
       expect(JSON.parse(await readFile(receipt, 'utf8'))).toMatchObject({ COPIED: MACHINE_VALUE, [MACHINE_ONLY]: MACHINE_VALUE });
     } else {
-      // The refusal names the guest rule itself, not a missing catalog or a lost requester context.
-      expect(outcome).toMatchObject({ refused: refusal === 'agent_launch_kind_unavailable'
-        ? { code: 'agent_isolation_unavailable', details: { reason: refusal } } : { code: refusal } });
       await expect(readFile(receipt)).rejects.toMatchObject({ code: 'ENOENT' });
-      expect(String((outcome as { refused?: unknown }).refused)).not.toContain(MACHINE_VALUE);
+      if (throughCodeMode) {
+        const expected = refusal === 'agent_launch_kind_unavailable'
+          ? { ok: false, errorCode: 'agent_isolation_unavailable', failureCause: { errorCode: 'agent_isolation_unavailable' } }
+          : { ok: false, errorCode: refusal, error: 'requester_account_context_retired' };
+        expect(outcome).toMatchObject([expected, expected, expected]);
+        expect(JSON.stringify(outcome)).not.toContain(MACHINE_VALUE);
+      } else {
+        expect(outcome).toMatchObject({ refused: refusal === 'agent_launch_kind_unavailable'
+          ? { code: 'agent_isolation_unavailable', details: { reason: refusal } } : { code: refusal } });
+        expect(String((outcome as { refused?: unknown }).refused)).not.toContain(MACHINE_VALUE);
+      }
     }
   });
 }, 60_000);
