@@ -1,5 +1,6 @@
 import type { ConversationSearchMachineStatus, ConversationSearchResult } from '@/sync/domains/search/searchConversations';
 import { t } from '@/text';
+import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 
 type CoverageGap = Exclude<ConversationSearchMachineStatus['status'], 'ok'>;
 
@@ -19,9 +20,10 @@ function describeGap(gap: CoverageGap, machines: string): string {
 const MACHINE_NAMES_MAX = 3;
 
 /** Machines are counted by id: two machines may share a display name. */
-function describeMachines(machineIds: readonly string[], machineName: (machineId: string) => string): string {
+function describeMachines(machineIds: readonly string[], machineName: (machineId: string) => string | null | undefined): string {
+    if (machineIds.length === 1) return machineName(machineIds[0]!) || getMachineSentenceName(undefined);
     const names = machineIds.map(machineName);
-    return machineIds.length <= MACHINE_NAMES_MAX && new Set(names).size === names.length
+    return machineIds.length <= MACHINE_NAMES_MAX && names.every(Boolean) && new Set(names).size === names.length
         ? names.join(', ')
         : t('conversationSearch.coverageMachineCount', { count: machineIds.length });
 }
@@ -36,7 +38,7 @@ export function describeConversationSearchCoverage(input: Readonly<{
     machines: ConversationSearchResult['machines'];
     homeStatus?: ConversationSearchResult['homeStatus'];
     failures?: ConversationSearchResult['failures'];
-    machineName: (machineId: string) => string;
+    machineName: (machineId: string) => string | null | undefined;
     /** Gaps this surface does not report (a machine whose index is off, where the Home answers instead). */
     omit?: readonly CoverageGap[];
 }>): string {

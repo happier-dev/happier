@@ -102,7 +102,7 @@ import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWork
 import { isWorkStatusNeedsYou, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
-import { resolveMachineDisplayNames, resolveSettledMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
+import { getMachineSentenceName, resolveMachineDisplayNames, resolveSettledMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
 import { transcriptSearchUnavailableHint } from './transcriptSearchUnavailableHint';
 import { presentCommitSearchFailure, presentContentSearchError, presentFileSearchError } from './universalSearchMachineFailures';
@@ -662,6 +662,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
     }, [settingsCatalog.search, settingsPages]);
 
     const conversationScopeKey = buildUniversalSearchScopeKeyFromSeed(scope);
+    const conversationMachineNames = canonicalScopeServerId ? sessionMachineNamesByServerId.get(canonicalScopeServerId) : undefined;
     const transcript = React.useMemo<UniversalSearchSource>(() => {
         if (!canonicalScopeServerId || !scope.accountId) return { status: 'absent' };
         if (!selectedCredentialIsCurrent || !memoryProvider.queryAvailable || !memoryProvider.conversation) {
@@ -687,7 +688,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                                 // An Agent's own conversation has no Happier title: the Agent names the row, the match says why.
                                 title: resolveAgentCatalogTitle(hit.source.agentId),
                                 conversation: { snippet: hit.summary, query: value, agentId: hit.source.agentId,
-                                    machineLabel: machineNameById.get(row.machineId) ?? row.machineId, atMs: hit.createdAtToMs },
+                                    machineLabel: conversationMachineNames?.get(row.machineId) ?? getMachineSentenceName(undefined), atMs: hit.createdAtToMs },
                                 target: { kind: 'externalConversation', serverId: canonicalScopeServerId,
                                     accountId: lifetime.accountId, machineId: row.machineId, agentId: hit.source.agentId,
                                     sourceKey: hit.source.sourceKey, candidate: { remoteSessionId: hit.source.nativeSessionId, updatedAtMs: hit.createdAtToMs },
@@ -714,7 +715,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                     // Which machines were not fully covered, by name and reason. A machine whose index is off
                     // is only worth saying when every machine was asked; otherwise the Home answers for it.
                     const coverage = describeConversationSearchCoverage({ machines: response.machines, homeStatus: response.homeStatus, failures: response.failures,
-                        machineName: (machineId) => machineNameById.get(machineId) ?? machineId,
+                        machineName: (machineId) => conversationMachineNames?.get(machineId),
                         ...(scope.machineScope === 'all' ? {} : { omit: ['disabled-by-settings'] as const }) });
                     const documentHint = response.machines.some(machine => machine.documents === 'ready') ? null
                         : response.machines.some(machine => machine.documents === 'pending') ? t('memorySearchSettings.status.indexing')
@@ -749,7 +750,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 return project(response);
             },
         };
-    }, [canonicalScopeServerId, conversationScopeKey, homeCredentialRevision, machineNameById, memoryProvider, scope.accountId, scope.machineId, scope.machineScope,
+    }, [canonicalScopeServerId, conversationMachineNames, conversationScopeKey, homeCredentialRevision, memoryProvider, scope.accountId, scope.machineId, scope.machineScope,
         isSessionVisible, selectedCredentialBinding, selectedCredentialIsCurrent, sessionNameByTarget]);
     const activeSession = React.useMemo(
         () => scope.serverId && scope.accountId && pluginAccount.lifetime?.isCurrent() === true
@@ -1161,17 +1162,13 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
         const machineId = conversationMachineId ?? scanAvailability.result?.machines.find(machine => machine.standardSearchEnabled)?.machineId;
         if (!machineId || !canonicalScopeServerId || !scope.accountId
             || !selectedCredentialBinding?.isCurrent() || selectedCredentialBinding.accountId !== scope.accountId) return;
-        const activeScope = pluginAccount.lifetime?.scope;
-        const machineLabel = activeScope?.accountId === scope.accountId
-            && areServerProfileIdentifiersEquivalent(activeScope.serverId, canonicalScopeServerId)
-            ? machineNameById.get(machineId) ?? machineId
-            : machineId;
+        const machineLabel = conversationMachineNames?.get(machineId) ?? getMachineSentenceName(undefined);
         setExternalConversationSearch({
             target: { machineId, serverId: canonicalScopeServerId, accountId: scope.accountId },
             ...(scope.machineScope === 'all' ? { machineIds: scanAvailability.result?.machines.map(machine => machine.machineId) ?? [] } : {}),
             query: value, machineLabel, accountLifetime: selectedCredentialBinding,
         });
-    }, [canonicalScopeServerId, conversationMachineId, machineNameById, pluginAccount.lifetime, scanAvailability.result, scope.accountId, scope.machineScope, selectedCredentialBinding]);
+    }, [canonicalScopeServerId, conversationMachineId, conversationMachineNames, scanAvailability.result, scope.accountId, scope.machineScope, selectedCredentialBinding]);
     const selectSource = React.useCallback((next: string) => {
         activationGeneration.current += 1;
         setSelectedOptionId(null);
@@ -1230,14 +1227,12 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                 standardSearchEnabled: hasConversationSearchScanFallback(scanAvailability.result),
                 // Every machine in scope is scanned when the scope says so; the row then names no single machine.
                 ...(scope.machineScope !== 'all' && conversationMachineId ? {
-                    machineLabel: pluginAccount.lifetime?.scope.accountId === scope.accountId
-                        && areServerProfileIdentifiersEquivalent(pluginAccount.lifetime.scope.serverId, canonicalScopeServerId)
-                        ? machineNameById.get(conversationMachineId) ?? conversationMachineId : conversationMachineId,
+                    machineLabel: conversationMachineNames?.get(conversationMachineId) ?? getMachineSentenceName(undefined),
                 } : {}),
                 onSearch: beginExternalConversationSearch,
             }
             : undefined
-    ), [beginExternalConversationSearch, canonicalScopeServerId, conversationMachineId, machineNameById, pluginAccount.lifetime, scanAvailability.result, scope.accountId, scope.machineScope, selectedCredentialIsCurrent]);
+    ), [beginExternalConversationSearch, canonicalScopeServerId, conversationMachineId, conversationMachineNames, scanAvailability.result, scope.machineScope, selectedCredentialIsCurrent]);
     const previousSearchSections = React.useRef<readonly SelectionListSectionDescriptor[]>([]);
     const baseSearchSections = React.useMemo(() => source === 'files' && !hasQuery && emptyFileProjection?.virtualizedOptionSource
         ? emptyFileProjection : buildUniversalSearchBaseSections({

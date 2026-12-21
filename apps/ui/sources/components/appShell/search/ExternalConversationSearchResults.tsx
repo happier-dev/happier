@@ -38,7 +38,7 @@ import { Typography } from '@/constants/Typography';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useMachineListForServer } from '@/sync/domains/state/storage';
-import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
+import { getMachineSentenceName, resolveSettledMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { describeConversationSearchCoverage } from './conversationSearchCoverage';
 import { conversationSourceHasGroup, orderConversationSourceGroups, readConversationSourceGroup } from './conversationSourceGroup';
 import { COMMAND_SURFACE_DETAIL_PANE } from '@/modal/components/card/commandSurfaceCard';
@@ -107,15 +107,18 @@ function ActivatedResults(props: ExternalConversationSearchResultsProps) {
         providers: provider.conversation ?? { homeSessions: false, daemonEnabled: false },
     });
     const machineList = useMachineListForServer(props.target.serverId);
+    const machineNames = React.useMemo(() => resolveSettledMachineDisplayNames(machineList ?? []), [machineList]);
     const machineName = React.useCallback((machineId: string) => machineId === props.target.machineId ? props.machineLabel
-        : getMachineDisplayName(machineList?.find(machine => machine.id === machineId)) ?? machineId,
-    [machineList, props.machineLabel, props.target.machineId]);
+        : machineNames.get(machineId) ?? getMachineSentenceName(undefined),
+    [machineNames, props.machineLabel, props.target.machineId]);
     // Several machines: each source says whose it is, and the header names the scope, not one machine.
     const allMachines = (props.machineIds?.length ?? 0) > 1;
     // One line for every machine that was not fully covered (the palette's line, same words).
     const failures = search.result?.failures ?? [];
-    const coverage = search.result ? describeConversationSearchCoverage({ machines: search.result.machines.filter(machine =>
-        !failures.some(failure => failure.machineId === machine.machineId)), machineName }) : '';
+    const coverage = search.result ? describeConversationSearchCoverage({
+        machines: search.result.machines.filter(machine => !failures.some(failure => failure.machineId === machine.machineId)),
+        machineName: machineId => machineNames.get(machineId),
+    }) : '';
     const noneFound = !search.loading && !search.error && !search.cancelled && search.result && !coverage
         && search.result.sources?.some(source => source.contentSearch) && search.result.hits.length === 0
         && !search.result.continuations?.length && failures.length === 0

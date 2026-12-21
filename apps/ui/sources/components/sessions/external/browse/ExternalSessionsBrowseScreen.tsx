@@ -674,7 +674,7 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
         return candidate ? readMachineAdministrationCandidateName(candidate) : null;
     }, [administrationTargetSelection, lockScope, lockedMachineLabel]);
     const contentCoverageLabel = contentResults.result && !contentFailure ? describeConversationSearchCoverage({
-        machines: contentResults.result.machines, machineName: () => selectedMachineLabel ?? effectiveSelectedMachineId ?? '',
+        machines: contentResults.result.machines, machineName: () => selectedMachineLabel,
     }) : '';
     const selectedMachineHomeDir = selectedMachinePresence.homeDir;
 

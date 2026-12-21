@@ -117,7 +117,7 @@ const fixture = {
     homeSearch: vi.fn<(request: Record<string, unknown>) => Promise<unknown>>(),
     daemonRpc: vi.fn(async (_request: { method: string; payload: unknown; serverId: string; accountId: string | null; machineId: string }) => DEFAULT_MEMORY_SETTINGS as unknown),
     featureEnabled: { search: true, 'memory.search': false } as Record<string, boolean>,
-    memoryMachine: null as null | { serverId: string; machine: { id: string; active?: boolean; activeAt?: number } },
+    memoryMachine: null as null | { serverId: string; machine: { id: string; active?: boolean; activeAt?: number; displayName?: string } },
     workspaceRefs: [] as WorkspaceRefV1[],
     sessionListRows: [] as Array<{ serverId: string | null; serverName: string | null; session: { id: string; updatedAt: number; archivedAt?: number | null; metadata: { name: string; path?: string; machineId?: string } } }>,
     sessionOrganizationProjection: null as SessionOrganizationProjection | null,
@@ -184,7 +184,13 @@ async function prepareControllerFixture() {
     if (fixture.singleHome) await removeServerProfile(profiles[0]!.id);
     const machine = fixture.memoryMachine || fixture.scopedPluginProjections.size
         ? createHydratedPlainMachineFixture({ id: fixture.memoryMachine?.machine.id ?? 'machine-b', accountId: 'account-1',
-            machine: { ...fixture.memoryMachine?.machine, activeAt: fixture.memoryMachine?.machine.activeAt ?? Date.now() } }) : null;
+            machine: {
+                active: fixture.memoryMachine?.machine.active ?? true,
+                activeAt: fixture.memoryMachine?.machine.activeAt ?? Date.now(),
+                metadata: fixture.memoryMachine?.machine.displayName
+                    ? { ...createMachineFixture().metadata!, displayName: fixture.memoryMachine.machine.displayName }
+                    : createMachineFixture().metadata,
+            } }) : null;
     const httpResponse: Parameters<typeof network.setHttpResponder>[0] = async (input, init) => {
         const url = new URL(String(input));
         const serverId = url.origin === homeUrl(HOME_A) ? HOME_A : HOME_B;
@@ -208,6 +214,7 @@ async function prepareControllerFixture() {
         if (url.pathname === '/v1/machines') return Response.json(machine ? [{ ...createPlainMachineRowFixture({
             id: serverId === HOME_A ? 'machine-a' : machine.id,
             accountId: serverId === HOME_A ? 'account-a' : 'account-1',
+            ...(serverId === HOME_B ? { machine } : {}),
         }),
             active: machine.active, activeAt: machine.activeAt, installationPublicKey,
         }] : []);
@@ -215,7 +222,9 @@ async function prepareControllerFixture() {
             return machineActionRelay.handle({ url, method: init?.method ?? 'GET', headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : null });
         }
         if (url.pathname.startsWith('/v1/machines/')) {
-            const rowFor = (id: string) => ({ ...createPlainMachineRowFixture({ id, accountId: serverId === HOME_A ? 'account-a' : 'account-1' }),
+            const rowFor = (id: string) => ({ ...createPlainMachineRowFixture({ id, accountId: serverId === HOME_A ? 'account-a' : 'account-1',
+                ...(serverId === HOME_B && machine?.id === id ? { machine } : {}),
+            }),
                 ...(machine ? { installationPublicKey } : {}) });
             if (url.pathname === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body, rowFor);
             const exact = /^\/v1\/machines\/([^/]+)$/.exec(url.pathname);
@@ -715,20 +724,15 @@ describe('UniversalSearchController exact Home scope', () => {
         const resolved = await section.resolve('recovery', new AbortController().signal);
         expect(resolved.options).toHaveLength(0);
         // One cause per line: the outdated machine explains the missing document search too.
-        expect(resolved.resultHint).toBe('Needs an update: machine-b');
+        expect(resolved.resultHint).toBe('Needs an update: tester.local');
         expect(fixture.daemonRpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_MEMORY_SEARCH)).toEqual([]);
     });
 
-    it('says inside Messages that nothing matched the query, and why the search was incomplete', async () => {
+    it('names the offline Machine in the selected Home inside the empty Messages section', async () => {
         fixture.featureEnabled = { search: false, 'memory.search': true };
-        fixture.memoryMachine = { serverId: HOME_B, machine: { id: 'machine-b' } };
-        fixture.daemonRpc.mockImplementation(async (call) => {
-            if (call.method === 'daemon.memory.settings.get') return DEFAULT_MEMORY_SETTINGS;
-            if (call.method === 'daemon.memory.status') throw Object.assign(new Error('Older daemon'), {
-                rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
-            });
-            return { v: 1, ok: true, hits: [] };
-        });
+        fixture.memoryMachine = { serverId: HOME_B, machine: {
+            id: 'machine-b', active: false, activeAt: 0, displayName: 'Cedar Workshop',
+        } };
         const { UniversalSearchController } = await import('./UniversalSearchController');
         await renderScreen(<UniversalSearchController commands={[]} initialQuery="slack water"
             initialScope={{ accountId: 'account-1', serverId: HOME_B, sessionId: null, machineId: null, rootPath: null }}
@@ -738,7 +742,8 @@ describe('UniversalSearchController exact Home scope', () => {
         const resolved = await section.resolve('slack water', new AbortController().signal);
         expect(resolved.options).toHaveLength(0);
         // A bare coverage line under Messages says neither the query nor that nothing matched (accept-r333 S3).
-        expect(resolved.emptyHint).toBe('No messages match “slack water” · Needs an update: machine-b');
+        expect(resolved.emptyHint).toBe('No messages match “slack water” · Offline: Cedar Workshop');
+        expect(resolved.resultHint).toBe('Offline: Cedar Workshop');
     });
 
     it('keeps mixed memory hits and opens their named topic through the qualified document route', async () => {
