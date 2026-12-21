@@ -73,7 +73,7 @@ function isSystemProcessSupervisor(processRoot, status, ownerUid) {
 }
 
 function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pathnamesOnly = false, processIds } = {}) {
-  const paths = [], identities = new Set();
+  const paths = new Set(), identities = new Set();
   // One census reads every same-UID process; most map the same runtime libraries many times. A path's
   // identity is observed once per census (descriptor links below still identify each opened inode).
   const observedPaths = new Set();
@@ -90,7 +90,9 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pa
       if (uids && !matchingOwnerUid) continue;
       if (/^State:\s+Z/m.test(status) || /^Kthread:\s+1/m.test(status)) continue;
       const addPath = path => {
-        paths.push(path.replace(/ \(deleted\)$/, ''));
+        // Consumers need membership only. Keep the raw stat and descriptor
+        // observations separate: a deleted file can share its former name.
+        paths.add(path.replace(/ \(deleted\)$/, ''));
         // Sockets, pipes and anon inodes (`socket:[n]`) are kernel objects, never files in a temp root.
         if (bindingsOnly || pathnamesOnly || !path.startsWith('/') || observedPaths.has(path)) return;
         observedPaths.add(path);
@@ -139,7 +141,7 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pa
       throw unavailable;
     }
   }
-  return { paths, identities };
+  return { paths: [...paths], identities };
 }
 
 // macOS has no procfs. lsof lists each same-UID process's cwd, open descriptors

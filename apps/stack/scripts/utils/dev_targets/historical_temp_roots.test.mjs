@@ -6,7 +6,7 @@ import { createConnection, createServer } from 'node:net';
 import { mkdir, writeFile, utimes, symlink, access, rm, link, stat, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { reapCompletedCommandTempRoot, reapHistoricalTempRoots } from './historical_temp_roots.mjs';
+import { observeHistoricalTempProcessReferences, reapCompletedCommandTempRoot, reapHistoricalTempRoots } from './historical_temp_roots.mjs';
 import fs from 'node:fs';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -686,6 +686,8 @@ test('process census stats each mapped path once and never stats kernel-object d
     await symlink('socket:[123]', join(proc, pid, 'fd', '3'));
     await symlink('pipe:[456]', join(proc, pid, 'fd', '4'));
   }
+  const { paths } = observeHistoricalTempProcessReferences(proc, process.getuid(), { pathnamesOnly: true });
+  assert.equal(paths.filter(path => path === library).length, 1, 'shared mappings contribute one live pathname per census');
   const statSync = fs.statSync;
   const stats = new Map();
   t.mock.method(fs, 'statSync', (path, ...args) => {
