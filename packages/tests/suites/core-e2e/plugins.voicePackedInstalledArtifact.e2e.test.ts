@@ -79,7 +79,7 @@ import { loadPackedNovelConnectedAccountQaHandoff } from '../../scripts/plugin-p
 import {
   activate as activatePublicAuthoringDaemon,
   manifest as publicAuthoringManifest,
-} from '../../../plugin-sdk/examples/public-authoring';
+} from '../../../plugin-sdk/examples/public-authoring/index';
 import { activate as activatePublicAuthoringReviewClientActions } from '../../../plugin-sdk/examples/public-authoring/ui/reviewClientActions';
 import { activate as activatePublicAuthoringConversationProviders } from '../../../plugin-sdk/examples/public-authoring/voiceProvider';
 
