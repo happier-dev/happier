@@ -3,6 +3,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
+import { linkIdentityInTx } from "@/app/auth/providers/accountIdentityLifecycle";
+import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { observeLazyPrismaQuery } from "@/app/changes/accountPublicationContention.testkit";
 import { createHomeConnectionDescriptorContinuityStoreForServer } from "@/app/features/homeConnectionDescriptorContinuity";
@@ -13,9 +15,9 @@ import { setHomeIrohMode } from "@/app/home/reachability/homeReachability";
 import { readHomeIrohEndpointLifecycleState, registerHomeIrohComposition, resetHomeIrohEndpointStateForTests } from "@/app/iroh/homeIrohEndpoint";
 import { initEncrypt } from "@/modules/encrypt";
 import { db, getDbProviderFromEnv, initDbPostgres } from "@/storage/db";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 
-import { setHomeSettings } from "./homeSettings";
+import { setHomeSettings, setHomeSettingsInTx } from "./homeSettings";
 
 type ObservedDelegate = "homeSettings" | "account";
 
@@ -224,6 +226,114 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("H
         const after = new Map((await db.account.findMany({ select: { id: true, seq: true } })).map(row => [row.id, row.seq]));
         for (const id of [owner.id, ...admins.map(admin => admin.id)]) expect(after.get(id)).toBe(before.get(id)! + 1);
         expect(after.get(member.id)).toBe(before.get(member.id));
+    });
+
+    async function certificateMappingFixture() {
+        const owner = await db.account.create({ data: { homeRole: "owner", encryptionMode: "plain" } });
+        await db.account.create({ data: { homeRole: "admin", encryptionMode: "plain" } });
+        const recipient = await db.account.create({ data: { homeRole: "member", encryptionMode: "plain" } });
+        const profile = { email: "alice@example.test", upn: "alice@directory.example.test", subject: null, fingerprint: null, issuer: null };
+        await inTx(tx => linkIdentityInTx(tx, {
+            accountId: recipient.id, provider: "mtls", providerUserId: profile.email, providerLogin: profile.email,
+            profile, showOnProfile: false,
+        }));
+        const current = await db.accountIdentity.findFirstOrThrow({ where: { accountId: recipient.id, provider: "mtls" } });
+        const actorAccountId = owner.id;
+        const write = { expectedRevision: 0, values: { [FEATURE_ENV_KEYS.authMtlsIdentitySource]: "san_upn" } };
+        return { actorAccountId, recipientId: recipient.id, write, current, nextSubject: profile.upn };
+    }
+
+    async function reviewedCertificateMapping({ actorAccountId, write }: Awaited<ReturnType<typeof certificateMappingFixture>>) {
+        const preview = await setHomeSettings({ actorAccountId, write });
+        if (preview.status !== "mtls_mapping_review" || preview.review.confirmation === null) {
+            throw new Error("expected a confirmable certificate mapping");
+        }
+        return { actorAccountId, write: { ...write, mtlsMappingConfirmation: preview.review.confirmation } };
+    }
+
+    async function composeUnadmittedMapping(fixture: Awaited<ReturnType<typeof certificateMappingFixture>>) {
+        const input = await reviewedCertificateMapping(fixture);
+        try {
+            return await inTx(async tx => {
+                try {
+                    return await setHomeSettingsInTx(tx, input);
+                } catch (error) {
+                    if (error instanceof TransactionReplayRequiredError) throw new Error(error.reason, { cause: error });
+                    throw error;
+                }
+            });
+        } catch (error) {
+            if (error instanceof Error && error.cause instanceof TransactionReplayRequiredError) {
+                return { status: error.cause.reason };
+            }
+            throw error;
+        }
+    }
+
+    it("rolls back both settings and subjects when the mapping change did not admit its recipients", async () => {
+        const fixture = await certificateMappingFixture();
+        expect(await composeUnadmittedMapping(fixture)).toEqual({ status: "transaction-account-audience-changed" });
+        expect(await db.homeSettings.findUnique({ where: { id: "home" } })).toBeNull();
+        expect(await db.accountIdentity.findUnique({ where: { id: fixture.current.id } })).toMatchObject({
+            providerUserId: fixture.current.providerUserId,
+        });
+    });
+
+    it("commits the settings and subject change in the first admitted transaction", async () => {
+        const fixture = await certificateMappingFixture();
+        const input = await reviewedCertificateMapping(fixture);
+        const { restore, attempts } = afterFirstQuery("homeSettings", "create", async () => {});
+        try {
+            expect(await setHomeSettings(input)).toMatchObject({ status: "applied", projection: { revision: 1 } });
+            expect(attempts.count).toBe(1);
+        } finally { restore(); }
+        expect(await db.accountIdentity.findMany({ where: { accountId: fixture.recipientId, provider: "mtls" } }))
+            .toMatchObject([{ providerUserId: fixture.nextSubject, providerLogin: null }]);
+    });
+
+    async function replaceRecipientCertificate(recipientId: string) {
+        const email = "replacement@example.test";
+        await inTx(tx => linkIdentityInTx(tx, {
+            accountId: recipientId, provider: "mtls", providerUserId: email, providerLogin: email,
+            profile: { email, upn: null, subject: null, fingerprint: null, issuer: null }, showOnProfile: false,
+        }));
+        return email;
+    }
+
+    it("allows an affected Account's withdrawal during an ordinary settings write", async () => {
+        const fixture = await certificateMappingFixture();
+        const { restore, attempts } = afterFirstQuery("homeSettings", "create", async () => {
+            await replaceRecipientCertificate(fixture.recipientId);
+        }, { firstAttemptOnly: true });
+
+        // A certificate replacement withdraws the old binding under its Account's exclusive fence.
+        try {
+            expect(await writeSettings("settings", fixture.actorAccountId)).toMatchObject({ status: "applied" });
+            expect(attempts.count).toBe(1);
+        } finally { restore(); }
+        expect(await db.accountIdentity.findUnique({ where: { id: fixture.current.id } })).toBeNull();
+    });
+
+    it("holds the affected Account's admission through a concurrent withdrawal", async () => {
+        const fixture = await certificateMappingFixture();
+        const input = await reviewedCertificateMapping(fixture);
+        let withdrawal: Promise<string> | undefined;
+        const { restore, attempts } = afterFirstQuery("homeSettings", "create", async () => {
+            withdrawal = replaceRecipientCertificate(fixture.recipientId);
+            let settled = false;
+            const outcome = await Promise.race([
+                withdrawal.then(() => "committed" as const, () => "failed" as const),
+                untilSomeBackendWaitsOnLock(() => settled),
+            ]).finally(() => { settled = true; });
+            expect(outcome).toBe("waiting");
+        }, { firstAttemptOnly: true });
+        try {
+            expect(await setHomeSettings(input)).toMatchObject({ status: "applied" });
+            expect(attempts.count).toBe(1);
+            const replacementSubject = await withdrawal;
+            expect(await db.accountIdentity.findMany({ where: { accountId: fixture.recipientId, provider: "mtls" } }))
+                .toMatchObject([{ providerUserId: replacementSubject }]);
+        } finally { restore(); await withdrawal; }
     });
 
     it("replays a settings write whose administrator audience grew before its admission locks, then wakes the new administrator", async () => {

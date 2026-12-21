@@ -1,11 +1,18 @@
 import * as privacyKit from "privacy-kit";
-import type { HomeSettingEntryV1, HomeSettingsInvalidReasonV1, HomeSettingsProjectionV1, HomeSettingsSetInputV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeMtlsMappingReviewV1, HomeSettingEntryV1, HomeSettingsInvalidReasonV1, HomeSettingsProjectionV1, HomeSettingsSetInputV1 } from '@happier-dev/protocol/home/governance';
 import { isHomeGovernanceSettingKey } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 import { validateHomeSettingsWrite } from '@happier-dev/protocol/serverConfig/homeSettingsWrite';
 import { type ServerConfigEntry, type ServerConfigRegistry, type ServerConfigValue } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
 import { type ServerConfigEnv, type ServerConfigReadValue } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
 import { resolveFeatureDecisionsFromEnv } from "@/app/features/registry";
+import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from "@/app/api/utils/apiRateLimitDefaults";
+import {
+    applyMtlsIdentityChangesInTx, MtlsIdentitySnapshotStaleError, ProviderAlreadyLinkedError,
+    readProviderLinkedAccountIdsInTx, type MtlsIdentityChange,
+} from "@/app/auth/providers/accountIdentityLifecycle";
+import { isMtlsMappingSetting, planMtlsMappingChangeInTx } from "@/app/auth/providers/mtls/mtlsMappingImpact";
+import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import { recordHomeAdministrationEventsBatchInTx, type HomeAdministrationActor } from "@/app/home/audit/homeAdministrationEvents";
 import { homeAuthenticationPolicyConfigValues } from "@/app/home/governance/homeAuthenticationPolicyEnv";
@@ -13,7 +20,7 @@ import { findRetentionPolicyEnvProblem, withCloudAdministrationRetentionPolicy }
 import { SESSION_RETENTION_MODE_KEY } from "@/app/retention/config/retentionDomains";
 import { acquireHomeGovernanceAdmissionInTx, publishHomeGovernanceChangedInTx } from "@/app/home/governance/governanceChanges";
 import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
-import { projectHomeGovernancePolicyRow, type HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
+import { projectHomeGovernancePolicyRow, readHomeGovernancePolicyInTx, type HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import { peekInferredPublicServerUrl } from "@/app/integrations/publicUrl/publicServerUrlInference";
 import { oauthCallbackUrl } from "@/app/oauth/oauthCallbackUrl";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
@@ -21,14 +28,14 @@ import { SERVER_CONFIG_REGISTRY } from "@/config/serverConfigRegistry";
 import { encryptString } from "@/modules/encrypt";
 import { SERVER_SAMPLE_MASTER_SECRET_CODE, usesPublishedSampleMasterSecret } from "@/modules/serverMasterSecretSetup";
 import { db, isPrismaErrorCode } from "@/storage/db";
-import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { afterTx, inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { eventRouter } from "@/app/events/eventRouter";
 import { readSignInPolicyGeneration, tagEnvSignInPolicyGeneration } from "@/app/auth/signInPolicyGeneration";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 
 import { buildHomeConfigEnv, composeHomeConfigEnv, projectHomeSettings, readHomeConfigFlag, type HomeConfigEnvOrigin } from "./homeConfigOverlay";
-import { readHomeDeploymentEnv, readRuntimeHomeBaseEnv, readStartupHomeEnv } from "./startupHomeEnv";
+import { buildStartupHomeEnv, readHomeDeploymentEnv, readRuntimeHomeBaseEnv, readStartupHomeEnv } from "./startupHomeEnv";
 import {
     HOME_SETTINGS_ID,
     RETENTION_POLICY_CONTRACT_VERSION_KEY,
@@ -329,6 +336,7 @@ function isPlansConfigSettingKey(key: string): boolean {
 }
 
 export type HomeSettingsSetResult =
+    | Readonly<{ status: "mtls_mapping_review"; review: HomeMtlsMappingReviewV1 }>
     | Readonly<{ status: "applied"; projection: HomeSettingsProjectionV1 }>
     | Readonly<{ status: "forbidden" }>
     | Readonly<{ status: "revision_conflict" }>
@@ -413,6 +421,8 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         routedKeys?: ReadonlySet<string>;
         /** Settings revision from which a domain owner derived the proposed write. */
         basisRevision?: number;
+        /** Additional recipients and strength required by the domain work in this Settings write. */
+        admission?: Readonly<{ accountIds: readonly string[]; intent: AccountAdmissionIntent }>;
     }>,
 ): Promise<HomeSettingsSetResult | Refusal> {
     const registry = input.registry ?? SERVER_CONFIG_REGISTRY;
@@ -421,7 +431,10 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
     // audience this write publishes to are then locked together and authority is decided once:
     // a withdrawal committed earlier is refused here; one arriving later waits for this commit.
     await lockHomeSettingsRowInTx(tx);
-    await acquireHomeGovernanceAdmissionInTx(tx, { accountIds: [input.actorAccountId], intent: "serializing" });
+    await acquireHomeGovernanceAdmissionInTx(tx, {
+        accountIds: [...new Set([input.actorAccountId, ...(input.admission?.accountIds ?? [])])].sort(),
+        intent: input.admission?.intent === "exclusive" ? "exclusive" : "serializing",
+    });
     const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
         actorAccountId: input.actorAccountId,
         request: { operation: "manage_home_settings" },
@@ -477,9 +490,44 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
     }
 
     if (changes.length === 0) {
+        if (write.mtlsMappingConfirmation !== undefined || write.mtlsMappingCursor !== undefined) {
+            return { status: "revision_conflict" };
+        }
         afterTx(tx, () => applyCommittedDiagnosticsFlags(current));
         const projection = await projectRecordInTx(tx, current, registry, authorization.authority.manageHomeSettings);
         return { status: "applied", projection };
+    }
+
+    let mtlsChanges: readonly MtlsIdentityChange[] = [];
+    if (changes.some(change => isMtlsMappingSetting(change.key))) {
+        const homeGovernancePolicy = await readHomeGovernancePolicyInTx(tx);
+        const base = readRuntimeHomeBaseEnv() ?? process.env;
+        const policyValues = homeAuthenticationPolicyConfigValues(homeGovernancePolicy.authentication);
+        const currentEnv = buildHomeConfigEnvFromRecord(base, current, registry, policyValues);
+        const proxy = API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY;
+        const prospectiveBase = changes.some(change => change.key === proxy.key)
+            ? { ...base, [proxy.key]: buildStartupHomeEnv({
+                env: readHomeDeploymentEnv(), stored: { values, secrets: {} },
+                registry: { [proxy.key]: proxy }, now: new Date(),
+            }).env[proxy.key] }
+            : base;
+        const proposedEnv = buildHomeConfigEnvFromRecord(prospectiveBase, {
+            revision: current.revision, values, sealedSecrets: sealed,
+        }, registry, policyValues);
+        const impact = await planMtlsMappingChangeInTx(tx, {
+            currentEnv, proposedEnv, homeGovernancePolicy, revision: current.revision,
+            ...(input.admission === undefined ? {} : { accountIds: input.admission.accountIds }),
+            ...(write.mtlsMappingConfirmation === undefined ? {} : { confirmation: write.mtlsMappingConfirmation }),
+            ...(write.mtlsMappingCursor === undefined ? {} : { cursor: write.mtlsMappingCursor }),
+        });
+        if (impact.status === "review") return { status: "mtls_mapping_review", review: impact.review };
+        if (impact.status === "conflict" || (impact.status === "unaffected"
+            && (write.mtlsMappingConfirmation !== undefined || write.mtlsMappingCursor !== undefined))) {
+            return { status: "revision_conflict" };
+        }
+        if (impact.status === "apply") mtlsChanges = impact.changes;
+    } else if (write.mtlsMappingConfirmation !== undefined || write.mtlsMappingCursor !== undefined) {
+        return { status: "revision_conflict" };
     }
 
     // The retention reader is strict (a deleting mode needs its days): refuse a write that would
@@ -507,6 +555,8 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         });
         if (updated.count === 0) return { status: "revision_conflict" };
     }
+
+    if (mtlsChanges.length > 0) await applyMtlsIdentityChangesInTx(tx, mtlsChanges);
 
     // Live sockets were admitted under the previous sign-in policy; each node re-decides them.
     if (changes.some((change) => registry[change.key]?.section === "policies")) {
@@ -543,11 +593,49 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
 export async function setHomeSettings(
     input: Readonly<{ actorAccountId: string; write: HomeSettingsSetInputV1; registry?: ServerConfigRegistry }>,
 ): Promise<HomeSettingsSetResult> {
-    const attempt = () => inTx((tx) => setHomeSettingsInTx(tx, input), { isolationLevel: "ReadCommitted" });
+    const writesMapping = Object.keys(input.write.values).some(isMtlsMappingSetting);
+    const startup = input.write.discardPendingRestart ? readStartupHomeEnv() : null;
+    const mayDiscardMapping = startup !== null;
+    const attempt = () => inTx(async tx => {
+        let changesMapping = writesMapping;
+        if (startup) {
+            // Derive the affected restart setting through the same projection used by discard.
+            const registry = input.registry ?? SERVER_CONFIG_REGISTRY;
+            const mappingRegistry = Object.fromEntries(Object.entries(registry)
+                .filter(([key, entry]) => isMtlsMappingSetting(key) && entry.apply === "restart"));
+            const current = await readHomeSettingsInTx(tx);
+            const pending = discardPendingRestartWrite(mappingRegistry, await projectRecordInTx(tx, current, mappingRegistry));
+            changesMapping ||= Object.keys(pending.values).length > 0;
+        }
+        const admission = changesMapping
+            ? { accountIds: await readProviderLinkedAccountIdsInTx(tx, "mtls"), intent: "exclusive" as const }
+            : undefined;
+        try {
+            return await setHomeSettingsInTx(tx, { ...input, ...(admission === undefined ? {} : { admission }) });
+        } catch (error) {
+            // The mapping preview is tied to the captured cohort. An expanded or withdrawn audience
+            // requires a fresh operator review, so do not feed it into the transaction replay loop.
+            if (changesMapping && error instanceof TransactionReplayRequiredError
+                && error.reason === "transaction-account-audience-changed") {
+                throw new HomeSettingsMappingConflictError(error);
+            }
+            throw error;
+        }
+    }, { isolationLevel: writesMapping || mayDiscardMapping ? "Serializable" : "ReadCommitted" });
     try {
         return await attempt();
     } catch (error) {
+        if (error instanceof HomeSettingsMappingConflictError || error instanceof MtlsIdentitySnapshotStaleError
+            || error instanceof ProviderAlreadyLinkedError) return { status: "revision_conflict" };
         if (!(error instanceof HomeSettingsMutationAbortError) || error.status !== "revision_conflict") throw error;
+        if (writesMapping || mayDiscardMapping) return { status: "revision_conflict" };
         return await attempt();
+    }
+}
+
+class HomeSettingsMappingConflictError extends Error {
+    constructor(cause: TransactionReplayRequiredError) {
+        super(cause.reason, { cause });
+        this.name = "HomeSettingsMappingConflictError";
     }
 }

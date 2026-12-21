@@ -105,6 +105,53 @@ afterEach(async () => {
 });
 
 describe("Home settings routes", () => {
+    it("reviews and rebinds a certificate identity rule change with existing certificate links", async () => {
+        const owner = await createAccount("owner");
+        const app = createTestApp();
+        const key = "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE";
+        const write = (expectedRevision: number, value: string) => post(app, "/v1/home/settings/set", owner.token, {
+            expectedRevision,
+            values: { [key]: value },
+        });
+        expect((await write(0, "san_email")).statusCode).toBe(200);
+        const identity = await db.accountIdentity.create({ data: {
+            accountId: owner.accountId,
+            provider: "mtls",
+            providerUserId: "operator@example.test",
+            providerLogin: "operator@example.test",
+            profile: { email: "operator@example.test", upn: "operator@directory.example.test", subject: null, fingerprint: null, issuer: null },
+        } });
+        const before = await db.homeSettings.findUniqueOrThrow({ where: { id: "home" } });
+        const auditBefore = await db.homeAdministrationEvent.count();
+        expect((await write(before.revision, "san_email")).statusCode).toBe(200);
+
+        const refused = await write(before.revision, "san_upn");
+
+        expect(refused.statusCode, refused.body).toBe(409);
+        expect(refused.json()).toMatchObject({
+            error: "home_mtls_mapping_review",
+            confirmation: expect.stringMatching(/^[a-f0-9]{64}$/),
+        });
+        expect(await db.homeSettings.findUniqueOrThrow({ where: { id: "home" } })).toEqual(before);
+        expect(await db.accountIdentity.findUniqueOrThrow({ where: { id: identity.id } })).toEqual(identity);
+        expect(await db.homeAdministrationEvent.count()).toBe(auditBefore);
+        const review = refused.json();
+        const tampered = await post(app, "/v1/home/settings/set", owner.token, {
+            expectedRevision: 1, values: { [key]: "subject_cn" },
+            mtlsMappingConfirmation: review.confirmation,
+        });
+        expect(tampered.statusCode).toBe(409);
+        const applied = await post(app, "/v1/home/settings/set", owner.token, {
+            expectedRevision: 1, values: { [key]: "san_upn" },
+            mtlsMappingConfirmation: review.confirmation,
+        });
+        expect(applied.statusCode).toBe(200);
+        expect(applied.json()).toMatchObject({ revision: 2 });
+        expect(await db.accountIdentity.findMany({ where: { provider: "mtls" } })).toMatchObject([
+            { accountId: owner.accountId, providerUserId: "operator@directory.example.test", providerLogin: null },
+        ]);
+    });
+
     it("diagnoses the saved certificate setup while sign-in is off without creating a session", async () => {
         vi.stubEnv("HAPPIER_SERVER_TRUST_PROXY", "127.0.0.1");
         vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
