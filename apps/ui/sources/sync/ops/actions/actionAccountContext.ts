@@ -17,7 +17,7 @@ import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority'
 import { admitHomeCredential, publishRecoveredHomeCredential, readHomeAccountDepartures, retainsHomeAccountCredential, retainsObservedHomeCredential, subscribeHomeCredentialChange, type HomeCredentialMutationEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { ArtifactAccessRecipientCensusResponseV1Schema, type ArtifactAccessGrantMutationResponseV1, type ArtifactAccessGrantsListResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { completeArtifactAccessMutationPreparationV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
-import { readArtifactPublicLinksV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
+import { readArtifactPublicLinksV1, type ArtifactPublicLinkReadProjectionV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { createArtifactPublicLinkRequest } from '@/sync/api/artifacts/artifactPublicLinkRequest';
 import { artifactKindRequiresSharedAudienceV1, readArtifactAudienceFactsV1, workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { loadAiLaunchProfileArtifacts, readAiLaunchProfileCollection } from '@happier-dev/protocol/profiles/read';
@@ -135,6 +135,7 @@ export type ArtifactContentRead = NonNullable<Awaited<ReturnType<WorkflowDefinit
     publicAudience?: DecryptedArtifact['publicAudience'];
     grants?: ArtifactAccessGrantsListResponseV1['grants'] | null;
 }>;
+type ArtifactPublicLinkReadOptions = Readonly<{ prepareRecipientKeys?: boolean; projection?: ArtifactPublicLinkReadProjectionV1 }>;
 type ArtifactHtmlBundleRead = Readonly<{ bundle: ArtifactHtmlBundleV1; revision: Readonly<{ headerVersion: number; bodyVersion: number }> }>;
 type ArtifactReadOptions = ProjectSourceArtifactReadOptionsV1 & Readonly<{ prepareRecipientKeys?: boolean; fresh?: boolean; ownerOnly?: boolean;
     revision?: ArtifactActionInputV1<'artifact.get'>['revision'] }>;
@@ -288,7 +289,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             readStorageInventory: async (_input: StorageInventoryInputV1,
                 _signal?: AbortSignal) => artifactUnavailable(),
             readArtifactPublicLinkResource: async (_artifactId: string, _signal?: AbortSignal,
-                _options?: Readonly<{ prepareRecipientKeys?: boolean }>): Promise<ArtifactPublicLinkKeyholdingResourceV1 | null> => artifactUnavailable(),
+                _options?: ArtifactPublicLinkReadOptions): Promise<ArtifactPublicLinkKeyholdingResourceV1 | null> => artifactUnavailable(),
             readScheduledMediaRecipient: async (_signal?: AbortSignal): Promise<Readonly<{
                 workerIdentity: string; recipientKeyId: string; publicKey: string;
             }>> => artifactUnavailable(),
@@ -1382,8 +1383,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 return { bundle: artifactHtmlBundleFromBodyV1(body, mime, 'stored'), revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } };
             },
             readArtifactPublicLinkResource: async (artifactId: string, operationSignal?: AbortSignal,
-                options?: Readonly<{ prepareRecipientKeys?: boolean }>): Promise<ArtifactPublicLinkKeyholdingResourceV1 | null> => {
-                const artifact = await fetchArtifact(artifactId, { signal: operationSignal, prepareRecipientKeys: options?.prepareRecipientKeys });
+                options?: ArtifactPublicLinkReadOptions): Promise<ArtifactPublicLinkKeyholdingResourceV1 | null> => {
+                const artifact = options?.projection === 'headers'
+                    ? await readArtifactHeader(artifactId, { signal: operationSignal })
+                    : await fetchArtifact(artifactId, { signal: operationSignal, prepareRecipientKeys: options?.prepareRecipientKeys });
                 if (!artifact) return null;
                 const header = readableRawArtifactHeader(artifact);
                 // A shared resource retains its owner's admitted mode, not this reader's Account mode.

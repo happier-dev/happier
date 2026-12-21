@@ -304,7 +304,8 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
         return resolved;
     };
     const publicLinks = createArtifactPublicLinkActionsV1({
-        read: account.readArtifactPublicLinkResource, randomBytes: getRandomBytes,
+        read: (artifactId, signal, projection) => account.readArtifactPublicLinkResource(artifactId, signal, { projection }),
+        randomBytes: getRandomBytes,
         writeWorkflowPublicCopy: async ({ expectedRevision, idScope, ...copy }) => {
             if (!expectedRevision) {
                 await account.createArtifactDocument({ ...copy, idScope });

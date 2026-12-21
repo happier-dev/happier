@@ -659,12 +659,21 @@ describe('UI Artifact sharing Action front door', () => {
             expect(JSON.stringify(f.publicLinkBody())).not.toContain(local.secret);
             if (mode === 'e2ee') expect(openPublicShareDataKeyV1({ encryptedDataKey: String(f.publicLinkBody()!.encryptedDataKey), secret: local.secret })).toHaveLength(32);
             else expect(f.publicLinkBody()).not.toHaveProperty('encryptedDataKey');
+            const beforeManagement = f.requests.length;
+            const beforeBatches = f.artifactBatches.length;
             expect(await f.executor.execute('artifact.public_link.list', { artifactId: 'document' }, {
                 ...f.context, presentUserConfirmation: { actionId: 'artifact.public_link.list' },
             })).toMatchObject({ ok: true, result: { publicShares: [{ id: 'share-1' }] } });
             expect(await f.executor.execute('artifact.public_link.revoke', { artifactId: 'document', shareId: 'share-1' }, {
                 ...f.context, presentUserConfirmation: { actionId: 'artifact.public_link.revoke' },
             })).toMatchObject({ ok: true, result: { revoked: true } });
+            const fullGets = f.requests.slice(beforeManagement).filter(request => request === 'GET /v1/artifacts/document');
+            const fullBatches = f.artifactBatches.slice(beforeBatches).filter(batch => batch.projection !== 'headers');
+            expect(fullGets.length + fullBatches.length).toBe(0);
+            expect(f.artifactBatches.slice(beforeBatches)).toEqual([
+                { artifactIds: ['document'], projection: 'headers' },
+                { artifactIds: ['document'], projection: 'headers' },
+            ]);
         } finally { f.account.dispose(); }
     });
     it.each(['plain', 'e2ee'] as const)('lists retained bodies, restores a kind-coherent %s workflow and reads storage usage on the captured Home', async (mode) => {

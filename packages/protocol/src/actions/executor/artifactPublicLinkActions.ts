@@ -38,6 +38,7 @@ import {
 export type ArtifactPublicLinkActionIdV1 = 'artifact.public_link.create' | ArtifactPublicLinkReviewActionIdV1 | 'artifact.public_link.list' | 'artifact.public_link.revoke' | 'artifact.public_link.audit';
 /** Complete link issued by the keyholding host after approved creation; never an HTTP payload. */
 export type ArtifactPublicLinkIssuedV1 = Readonly<{ lookupId: string; secret: string; shareId: string; url: string; audience: 'anonymous' | 'signed_in' }>;
+export type ArtifactPublicLinkReadProjectionV1 = 'headers' | 'body';
 export type ArtifactPublicLinkKeyholdingResourceV1 = ArtifactSharingResourceV1 & Readonly<{
   encryptionMode: 'plain' | 'e2ee'; dataKey: Uint8Array | null;
   /** Already opened by the keyholding host; never transported or treated as authority. */
@@ -299,7 +300,8 @@ export async function updateArtifactPublicReviewSettingsV1<T>(
 
 /** One logical owner; host adapters supply authenticated HTTP and already-opened Artifact keys. */
 export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & Readonly<{
-  read: (artifactId: string, signal?: AbortSignal) => Promise<ArtifactPublicLinkKeyholdingResourceV1 | null>;
+  read: (artifactId: string, signal: AbortSignal | undefined,
+    projection: ArtifactPublicLinkReadProjectionV1) => Promise<ArtifactPublicLinkKeyholdingResourceV1 | null>;
   writeWorkflowPublicCopy?: (input: WorkflowPublicLinkCopyWriteV1) => Promise<void>;
   commitWorkflowPublicCopy?: <T>(input: WorkflowPublicLinkCopyWriteV1, publish: (mutation: WorkflowPublicShareCopyMutationV1) => Promise<Readonly<{
     result: T; revision: ArtifactRevisionV1;
@@ -340,7 +342,10 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
       throw Object.assign(new Error('cloud_link_destination_unavailable'), { code: 'cloud_link_destination_unavailable' });
     }
     const audience = 'audience' in input ? input.audience ?? 'anonymous' : 'anonymous';
-    const resource = await params.read(input.artifactId, args.signal);
+    const projection = args.actionId === 'artifact.public_link.create'
+      || (args.actionId === 'artifact.public_link.update' && ('convertLegacyWorkflow' in input || 'refreshContent' in input))
+      ? 'body' : 'headers';
+    const resource = await params.read(input.artifactId, args.signal, projection);
     args.signal?.throwIfAborted();
     if (!resource || resource.artifactId !== input.artifactId) throw Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' });
     if (resource.access !== 'owner') throw Object.assign(new Error('artifact_access_forbidden'), { code: 'artifact_access_forbidden' });
@@ -372,7 +377,7 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
     const convertLegacy = update && 'convertLegacyWorkflow' in update ? update : undefined;
     const readWorkflowPublication = async () => {
       const identity = workflowPublicLinkCopyIdentityV1(resource);
-      const copy = await params.read(identity.artifactId, args.signal);
+      const copy = await params.read(identity.artifactId, args.signal, projection);
       args.signal?.throwIfAborted();
       if (copy && (copy.artifactId !== identity.artifactId || copy.access !== 'owner'
         || !isWorkflowPublicationHeaderV1(copy.header) || copy.encryptionMode !== resource.encryptionMode

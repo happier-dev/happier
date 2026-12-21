@@ -1712,11 +1712,17 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
   it('lists and revokes owner public links while creation requires private delivery', async () => {
     const publicShare = { id: 'share-1', subject: { kind: 'artifact', id: artifactId }, expiresAt: null, maxUses: null,
       useCount: 0, isConsentRequired: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+    const row = { id: artifactId, header: encodePlainArtifactStoredContent({ title: 'Note' }),
+      body: encodePlainArtifactStoredContent({ body: 'note' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    const exact = `/v1/artifacts/${artifactId}`;
     http.get.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/v1/account/encryption') ? { mode: 'plain', updatedAt: 1 }
-      : url.includes('/v1/public-shares') ? { publicShares: [publicShare] }
-      : { id: artifactId, header: encodePlainArtifactStoredContent({ title: 'Note' }),
-        body: encodePlainArtifactStoredContent({ body: 'note' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
-        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } }));
+      : url.includes('/v1/public-shares') ? { publicShares: [publicShare] } : row }));
+    http.post.mockImplementation(async (url: string, wire: unknown) => {
+      if (new URL(url).pathname !== '/v1/artifacts/read') throw new Error('Unexpected public link write');
+      return artifactReadResponse(wire, id => id === artifactId ? row : null);
+    });
     http.delete.mockResolvedValue({ status: 200, data: { success: true } });
     const executor = createActionExecutor(deps());
     const context = { surface: 'cli' as const, authority: 'present_user' as const };
@@ -1724,11 +1730,15 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       { ...context, presentUserConfirmation: { actionId: 'artifact.public_link.list' } })).resolves.toEqual({ ok: true, result: { publicShares: [{ ...publicShare, networkOff: false }] } });
     await expect(executor.execute('artifact.public_link.revoke', { artifactId, shareId: 'share-1' },
       { ...context, presentUserConfirmation: { actionId: 'artifact.public_link.revoke' } })).resolves.toMatchObject({ ok: true, result: { revoked: true } });
+    const fullReads = http.get.mock.calls.filter(([url]) => new URL(String(url)).pathname === exact).length;
+    const fullBatches = http.post.mock.calls.filter(([url, wire]) => new URL(String(url)).pathname === '/v1/artifacts/read'
+      && (!wire || typeof wire !== 'object' || Reflect.get(wire, 'projection') !== 'headers')).length;
+    expect(fullReads + fullBatches).toBe(0);
     await expect(executor.execute('artifact.public_link.create', { artifactId },
       { ...context, presentUserConfirmation: { actionId: 'artifact.public_link.create' } })).resolves.toMatchObject({
       ok: false, errorCode: 'public_link_delivery_unavailable', effectAttempted: false,
     });
-    expect(http.post).not.toHaveBeenCalled();
+    expect(http.post.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/public-shares')).toBe(false);
   });
   it.each([
     { actionId: ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1, entry: 'host', decision: 'approve' },
