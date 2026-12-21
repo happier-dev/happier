@@ -15,6 +15,7 @@ const { chromium, expect } = createRequire(new URL('packages/tests/package.json'
 const { values } = parseArgs({ options: {
     app: { type: 'string' }, home: { type: 'string' }, 'app-revision': { type: 'string' },
     'background-cdp-url': { type: 'string' }, 'partial-observation': { type: 'boolean' },
+    'selected-stop-resume': { type: 'boolean' },
 } });
 const app = new URL(values.app);
 const home = new URL(values.home);
@@ -70,6 +71,50 @@ async function checkBackground(page, resources, rowId, calls, cleanupFailures) {
     }
 }
 
+async function checkSelectedStopResume({ page, cli, sessionId, machineId, serverId, shim }) {
+    const action = async (label, actionId, input) => {
+        const result = await cli(label, ['session', 'actions', 'execute', sessionId, actionId,
+            '--input-json', JSON.stringify(input)]);
+        assert(result.ok, `${actionId} failed with ${result.error?.code ?? 'no result'}`);
+        return result.data.result;
+    };
+    const binding = { machineId, serverId };
+    const owner = async label => {
+        const answer = MachineProcessesListResultV1Schema.parse(await action(label, 'machines.processes.list', {
+            ...binding, sessionId, scope: 'happier', view: 'tree',
+        }));
+        return answer.owners.find(row => row.owner.kind === 'session' && row.owner.sessionId === sessionId);
+    };
+    const selected = (await owner('select-stop-root'))?.root;
+    assert(selected?.level === 'proven', 'The tmux Session exposed its physical root');
+    const resources = page.getByTestId('session-resources');
+    const visibleRow = ref => resources.getByTestId(`machine-processes-row-p:${ref}:cell`);
+    await expect(visibleRow(selected.ref)).toBeVisible({ timeout: 90_000 });
+    const pending = await action('selected-stop', 'machines.processes.stop', {
+        ...binding, targets: [{ ref: selected.ref, expect: { level: selected.level, owner: { kind: 'session', sessionId } } }],
+    });
+    assert.equal(pending.kind, 'approval_request_created');
+    assert.equal((await owner('read-before-stop-approval'))?.root?.ref, selected.ref);
+    const decision = await action('approve-stop', 'approval.request.decide', {
+        artifactId: pending.artifactId, decision: 'approve',
+    });
+    const outcome = decision.execution?.result;
+    assert(decision.status === 'executed' && decision.execution.ok && outcome?.status === 'ended');
+    assert(outcome.outcomes.some(row => row.ref === selected.ref && row.outcome === 'ended'));
+    assert.notEqual((await owner('read-after-stop-approval'))?.root?.ref, selected.ref);
+    const message = 'DAEMON_RUNTIME_CONTINUITY_HOLD_selected_stop_resume';
+    const sent = await action('resume-stopped-session', 'session.message.send', { sessionId, message, localId: randomUUID(), reply: 'none' });
+    assert.notEqual(sent.status, 'rejected');
+    await expect.poll(async () => (await readFakeClaudeLogEvents(shim.logPath).catch(() => []))
+        .some(event => event.type === 'runtime_continuity_provider_effect_entered' && event.userTextPreview?.startsWith(message)),
+    { timeout: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS }).toBe(true);
+    const replacement = (await owner('read-resumed-owner'))?.members.find(row => row.level === 'proven' && row.ref !== selected.ref);
+    assert(replacement, 'The same Session returned with a new proven process');
+    await expect(visibleRow(selected.ref)).toHaveCount(0, { timeout: 90_000 });
+    await expect(visibleRow(replacement.ref)).toBeVisible({ timeout: 90_000 });
+    console.info('Signed selected-process Stop and Send resumed the Session', { sessionId, stopped: selected.ref, replacement: replacement.ref });
+}
+
 const testDir = await mkdtemp(join(tmpdir(), 'happier-resources-about-'));
 console.info('Fixture directory', testDir);
 const cliHomeDir = join(testDir, 'home');
@@ -79,6 +124,8 @@ await writeFile(join(testDir, 'AGENTS.md'), '# Disposable Session Resources fixt
 const shim = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'provider'),
     scenario: 'daemon-runtime-continuity', runtimeContinuityReleaseFile: releaseFile, captureEnvironmentKeys: [] });
 const partial = values['partial-observation'];
+const selectedStop = values['selected-stop-resume'];
+assert(!(selectedStop && (partial || values['background-cdp-url'])), 'Choose one Resources replay mode');
 if (partial) {
     assert.equal(process.platform, 'linux', 'The partial observation fixture controls Linux procfs');
     assert(!values['background-cdp-url'], 'Use a fresh Chromium context for the partial observation');
@@ -107,8 +154,12 @@ try {
         HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1', HAPPIER_CLAUDE_PATH: shim.executablePath,
         HAPPIER_CLAUDE_CONFIG_DIR: shim.configDir,
     } });
+    const terminal = selectedStop
+        ? { mode: 'tmux', tmux: { sessionName: `sr-${randomUUID().slice(0, 8)}`, isolated: true, tmpDir: join(testDir, 'tmux') } }
+        : { mode: 'plain' };
+    if (selectedStop) await mkdir(terminal.tmux.tmpDir, { mode: 0o700 });
     const created = await cli('create-session', ['session', 'create', '--path', testDir, '--machine-id', machineId,
-        '--agent', 'claude', '--permission-mode', 'read-only', '--terminal-json', '{"mode":"plain"}']);
+        '--agent', 'claude', '--permission-mode', 'read-only', '--terminal-json', JSON.stringify(terminal)]);
     assert.ok(created.ok && typeof created.data?.session?.id === 'string', 'Signed CLI created a Session');
     const sessionId = created.data.session.id;
     const message = 'DAEMON_RUNTIME_CONTINUITY_HOLD_session_resources';
@@ -129,7 +180,7 @@ try {
     } else {
         browser = await chromium.launch();
     }
-    for (const phone of backgroundCdpUrl || partial ? [false] : [false, true]) {
+    for (const phone of backgroundCdpUrl || partial || selectedStop ? [false] : [false, true]) {
         const viewport = phone ? { width: 390, height: 844 } : { width: 1440, height: 900 };
         const context = backgroundCdpUrl ? browser.contexts()[0] : await browser.newContext({ viewport, hasTouch: phone, isMobile: phone });
         const page = backgroundCdpUrl ? context.pages()[0] : await context.newPage();
@@ -151,6 +202,11 @@ try {
         await page.getByTestId('session-info-resources').click();
         const resources = page.getByTestId('session-resources');
         const row = resources.getByTestId(/^machine-processes-row-p:[A-Za-z0-9_-]+(?::cell)?$/u).first();
+        if (selectedStop) {
+            await checkSelectedStopResume({ page, cli, sessionId, machineId, serverId, shim });
+            await context.close();
+            continue;
+        }
         if (partialFixture) {
             await checkPartialResources({ page, cli, testDir, sessionId, machineId, serverId,
                 selection: partialFixture.selection, makeProvider: createIsolatedFakeClaudeControlShim,
