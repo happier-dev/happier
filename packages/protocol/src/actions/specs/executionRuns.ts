@@ -1,5 +1,5 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
-import { isReviewRunStartActionIdV1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '../actionIds.js';
+import { isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '../actionIds.js';
 import { selectTeamCredentialSourcesForApproval } from './teamCredentialApproval.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from './definition.js';
 import { EXECUTION_RUN_INTENT_OPTIONS, EXECUTION_RUN_INTENT_POLICY_MATRIX } from '../../execution/runs/intentPolicyMatrix.js';
@@ -765,7 +765,8 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     originalExecution: { machineAdmission: 'requester_own_work' },
     requesterAccountContentDemandForInput: input => {
       const stop = ExecutionRunStopInputSchema.safeParse(input);
-      return stop.success && stop.data.sessionId !== null && stop.data.sideQuestion === true;
+      if (!stop.success || stop.data.sessionId === null) return false;
+      return stop.data.sideQuestion === true ? true : 'own-account';
     },
     title: 'Stop execution run',
     description: `Stop one execution run in the selected scope. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
@@ -827,9 +828,10 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
     originalExecution: { machineAdmission: 'requester_own_work' },
     requesterAccountContentDemandForInput: input => {
       const action = ExecutionRunActionInputSchema.safeParse(input);
-      return action.success && (action.data.sessionId === null
-        ? isReviewRunStartActionIdV1(action.data.actionId)
-        : action.data.actionId === SIDE_QUESTION_PROMOTE_ACTION_ID);
+      if (!action.success) return false;
+      if (action.data.sessionId === null) return isReviewRunStartActionIdV1(action.data.actionId);
+      if (action.data.actionId === SIDE_QUESTION_PROMOTE_ACTION_ID) return true;
+      return action.data.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 ? 'own-account' : false;
     },
     title: 'Apply execution run action',
     description: `Apply an action to one execution run in the selected scope. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,

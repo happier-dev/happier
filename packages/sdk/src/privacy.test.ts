@@ -406,6 +406,23 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       await expect(reviewStart).rejects.toMatchObject({ code: 'approval_required' });
       expect(server.failures).toEqual([]);
       expect(delegated).toEqual(expected);
+      const sessionId = 'session-1';
+      const runId = 'run_review';
+      const input = { sessionId, runId };
+      const scope = 'all_changes' as const;
+      const stop = () => machine.actions.execute('execution.run.stop', input);
+      const roundThroughRun = () => machine.actions.execute('execution.run.action', {
+        ...input, actionId: 'review.new_round', input: { scope },
+      });
+      const directRound = () => custody === 'own'
+        ? client.actions.execute('review.new_round', { ...input, scope }, { target: { kind: 'session', sessionId } })
+        : machine.actions.execute('review.new_round', { ...input, scope });
+      for (const invoke of [stop, roundThroughRun, directRound]) {
+        delegated = null;
+        await expect(invoke()).rejects.toMatchObject({ code: 'approval_required' });
+        expect(server.failures).toEqual([]);
+        expect(delegated).toEqual(expected);
+      }
       expect(JSON.stringify(server.captured)).not.toContain(secret);
     } finally { await client.close(); await server.close(); }
   });
