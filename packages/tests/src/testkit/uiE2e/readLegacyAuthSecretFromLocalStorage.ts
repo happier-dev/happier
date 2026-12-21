@@ -48,19 +48,6 @@ export async function readLegacyAuthSecretFromLocalStorage(page: LocalStorageRea
     const secret = await page.evaluate(() => {
         if (typeof window === 'undefined' || !window.localStorage) return null;
 
-        const findLastMatchingSecret = (
-            entries: ReadonlyArray<Readonly<{ key: string; secret: string }>>,
-            predicate: (entry: Readonly<{ key: string; secret: string }>) => boolean,
-        ): string | null => {
-            for (let index = entries.length - 1; index >= 0; index -= 1) {
-                const entry = entries[index];
-                if (entry && predicate(entry)) {
-                    return entry.secret;
-                }
-            }
-            return null;
-        };
-
         const legacySecrets: Array<Readonly<{ key: string; secret: string }>> = [];
         let activeServerId: string | null = null;
 
@@ -103,12 +90,15 @@ export async function readLegacyAuthSecretFromLocalStorage(page: LocalStorageRea
         if (!activeServerId) return legacySecrets[legacySecrets.length - 1]?.secret ?? null;
 
         const expectedKeyFragment = `auth_credentials__srv_${activeServerId.toLowerCase()}`;
-        const scopedMatch = findLastMatchingSecret(legacySecrets, (entry) =>
-            entry.key.toLowerCase().includes(expectedKeyFragment),
-        );
-        if (scopedMatch) return scopedMatch;
-
-        return findLastMatchingSecret(legacySecrets, (entry) => entry.key === 'auth_credentials');
+        let unscopedSecret: string | null = null;
+        // Playwright serializes this callback outside the source loader's scope.
+        for (let index = legacySecrets.length - 1; index >= 0; index -= 1) {
+            const entry = legacySecrets[index];
+            if (!entry) continue;
+            if (entry.key.toLowerCase().includes(expectedKeyFragment)) return entry.secret;
+            if (entry.key === 'auth_credentials') unscopedSecret ??= entry.secret;
+        }
+        return unscopedSecret;
     });
 
     if (typeof secret === 'string' && secret.trim()) {
@@ -124,14 +114,10 @@ export async function captureAuthBootstrapStorageSnapshot(_page: LocalStorageRea
             return { localStorage: {}, sessionStorage: {} };
         }
 
-        const isAuthBootstrapStorageKey = (key: string): boolean =>
-            key.includes('server-state-v1') || key === 'auth_credentials' || key.startsWith('auth_credentials__srv_');
-        const isAuthBootstrapSessionStorageKey = (key: string): boolean => key === 'activeServerId';
-
         const localStorageEntries: Record<string, string> = {};
         for (let index = 0; index < window.localStorage.length; index += 1) {
             const key = window.localStorage.key(index);
-            if (!key || !isAuthBootstrapStorageKey(key)) continue;
+            if (!key || !(key.includes('server-state-v1') || key === 'auth_credentials' || key.startsWith('auth_credentials__srv_'))) continue;
             const value = window.localStorage.getItem(key);
             if (typeof value !== 'string' || value.length === 0) continue;
             localStorageEntries[key] = value;
@@ -141,7 +127,7 @@ export async function captureAuthBootstrapStorageSnapshot(_page: LocalStorageRea
         if (window.sessionStorage) {
             for (let index = 0; index < window.sessionStorage.length; index += 1) {
                 const key = window.sessionStorage.key(index);
-                if (!key || !isAuthBootstrapSessionStorageKey(key)) continue;
+                if (key !== 'activeServerId') continue;
                 const value = window.sessionStorage.getItem(key);
                 if (typeof value !== 'string' || value.length === 0) continue;
                 sessionStorageEntries[key] = value;
