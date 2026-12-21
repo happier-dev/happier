@@ -480,7 +480,9 @@ export function createAdmissionBroker({ root,
     const entry = item.identityKey ? JSON.parse(item.identityKey)[2] : identityEntry(item);
     const scope = isScopedCoherence(item) ? COMMIT_TYPE_COHERENCE_SCOPED_PROJECT
       : entry === EXACT_CLI_HOST_NATIVE_VITEST_ENTRY ? entry : '';
-    return JSON.stringify(['memory.peak', resourceClass, scope, []]);
+    // A CLI/server comparison reached 14.8 GiB while the six-project comparison needed 31.2 GiB.
+    const projects = isFullCoherence(item) ? normalizeIdentityProjects(item.projects) : [];
+    return JSON.stringify(['memory.peak', resourceClass, scope, projects]);
   }
   function recordedScopePeakKiB(item) {
     const peaks = recordedIdentityPeaks().get(scopePeakKey(item));

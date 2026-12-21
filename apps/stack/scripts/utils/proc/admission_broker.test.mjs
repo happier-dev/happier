@@ -2198,6 +2198,32 @@ test('job-scope kernel peak sizes the next command in its class, across a broker
   await grant.release();
 });
 
+test('full coherence sizes the admitted project set independently of smaller comparisons', linux, async t => {
+  const gib = 1024 * 1024;
+  let peakKiB = 15507496;
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 96 * gib, totalMemoryKiB: 128 * gib }),
+    readSlotMemoryPeakBytes: () => peakKiB * 1024,
+  });
+  const small = ['apps/cli', 'apps/server'];
+  const large = [...small, 'apps/ui', 'packages/plugin-sdk', 'packages/plugins/design', 'packages/protocol'];
+  const identity = { className: 'compilation', resourceClass: 'gate-type-coherence',
+    component: '.', entry: 'node checkCommitTypeCoherence.mjs' };
+  const complete = async projects => {
+    const slot = await (await acquire(root, 36 * gib, t, { ...identity, projects })).admit();
+    await slot.report({ kind: 'slot-completed', status: 0 });
+    await slot.release();
+    while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
+    return slot.reserved.floorKiB;
+  };
+  await complete(small);
+  peakKiB = 32749384;
+  assert.equal(await complete(large), 36 * gib, 'the two-project peak cannot size six projects');
+  assert.equal(await complete([...large].reverse()), peakKiB);
+  const sample = await requestAdmissionSample(root, { kind: 'sample', identity: { ...identity, projects: small, floorKiB: 36 * gib } });
+  assert.equal(sample.identityFloorKiB, 15507496);
+});
+
 test('a scoped coherence peak cannot shrink a full comparison or its independent measurement', linux, async t => {
   const gib = 1024 * 1024;
   const { root } = await fixture(t, {

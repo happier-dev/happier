@@ -1668,7 +1668,9 @@ and any other program is identified by its name alone, so `pnpm exec vitest run
 The broker keeps up to 20 successful job-scope `memory.peak` readings per resource
 class in `identity-kernel-peaks.json`, alongside its working-set and CPU
 history. It reserves the largest retained class peak, rounded up to KiB.
-Until a class has a kernel reading, the existing reservation applies.
+Full commit type comparisons reuse kernel peaks only for the same project set,
+regardless of order. A smaller comparison cannot size a larger one.
+Until a matching kernel reading exists, the existing reservation applies.
 Explicit compiler measurement runs still request their full measurement
 budget. An offered job keeps its reservation through launcher setup.
 The client reports payload start on its existing slot connection. For older
