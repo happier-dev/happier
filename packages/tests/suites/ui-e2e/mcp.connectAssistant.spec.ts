@@ -860,6 +860,10 @@ test.describe('Connect an assistant through the real web continuation', () => {
                 updates.length = 0;
                 await interceptSecondUpdate(async (_send, drop) => { await drop(); });
                 await setAllowed(true);
+                const confirm = page.getByTestId('web-modal-confirm');
+                await expect(confirm).toBeVisible();
+                expect(updates).toEqual([]);
+                await confirm.click();
                 await expect.poll(() => updates.length, { timeout: 60_000 }).toBe(2);
                 const [reached, lagging] = updates as [string, string];
                 await expect.poll(() => outcome(reached, allowAction)).toBe('ok');
