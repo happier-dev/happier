@@ -17468,7 +17468,7 @@ const sessionListFilterTranslations = { pl: translated({
         spacesTitleMenu: ({ name }: { name: string }) => `${name}, przestrzenie i filtry`, spacesFilter: "Filtruj…",
         spacesSaveAs: "Zapisz jako przestrzeń…", spacesSaveChanges: "Zapisz zmiany", spacesEdit: "Edytuj przestrzeń…",
         spacesManage: "Zarządzaj przestrzeniami", spacesManageSessions: "Przestrzenie sesji", spacesManageWorkflows: "Przestrzenie przepływów", spacesManageDiscussions: "Przestrzenie dyskusji", spacesManageServices: "Przestrzenie usług",
-        spacesManageDescription: "Zapisane widoki, między którymi przełączasz się na pasku, skrótem lub przesunięciem na telefonie.", spacesEditNamed: ({ name }: { name: string }) => `Edytuj ${name}`, spacesFiltered: "Przefiltrowano", spacesAdd: "Dodaj przestrzeń", spacesDelete: "Usuń przestrzeń",
+        spacesManageDescription: "Zapisane widoki, między którymi przełączasz się na pasku, skrótem lub przesunięciem na telefonie.", spacesEditNamed: ({ name }: { name: string }) => `Edytuj ${name}`, spacesFiltered: "Zmieniono", spacesAdd: "Dodaj przestrzeń", spacesDelete: "Usuń przestrzeń",
         spacesDeleteTitle: ({ name }: { name: string }) => `Usunąć „${name}”?`,
         spacesDeleteBody: "Przestrzeń zostanie usunięta. Twoje sesje zostaną tam, gdzie są.", spacesResetDefault: "Przywróć domyślne", spacesName: "Nazwa",
         spacesIcon: "Ikona", spacesEverywhereTitle: "Uwzględnij prośby z każdego miejsca",
