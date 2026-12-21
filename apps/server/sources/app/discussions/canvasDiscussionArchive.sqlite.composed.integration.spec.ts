@@ -189,6 +189,64 @@ describe('resolved canvas discussions through the authenticated route and real w
         expect(reply.value.message.participantDeliveryV1 ?? []).toEqual([]);
     });
 
+    it('pages only roots published by the requested Run on the selected canvas', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const created = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'Canvas', kind: 'design_work.v1' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ v: 1 })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+        if (!created.ok) throw new Error(created.error);
+        const canvas = { ref: { serverId: 'test-home', artifactId: created.artifact.id },
+            revision: { headerVersion: created.artifact.headerVersion, bodyVersion: created.artifact.bodyVersion } };
+        const node = { v: 1, ref: canvas.ref, baseRevision: canvas.revision, frameId: 'frame', frameRevision: 1, nodeId: 'headline' };
+        const runId = randomUUID();
+        async function createThread(updatedAt: Date, sourceRunId?: string) {
+            const result = await createDiscussion({ authentication, actorAccountId: owner.id,
+                request: DiscussionCreateRequestV1Schema.parse({ creationLocalId: randomUUID(), anchor: { kind: 'canvas', canvas },
+                    titleContent: { t: 'plain', v: { v: 1, title: 'Canvas feedback' } },
+                    firstMessage: { localId: randomUUID(), content: { t: 'plain', v: { kind: 'canvas_node_comment', node,
+                        content: { v: 1, parts: [{ t: 'text', text: 'Keep this decision available.' }] } } },
+                        mentionedAccountIds: [], replyTarget: { kind: 'canvas_node', canvas } } }) });
+            if (!result.ok) throw new Error(result.error);
+            await db.discussion.update({ where: { id: result.value.discussion.id }, data: { lastMessageAt: updatedAt } });
+            if (sourceRunId) {
+                // This read fixture represents a root stamped by admitted Workflow publication.
+                await db.discussionMessage.update({ where: { id: result.value.firstMessage.id }, data: { producerV1: {
+                    v: 1, kind: 'workflow', runId: sourceRunId, invocationRecordId: randomUUID(), invocationAttempt: '1',
+                    execution: { kind: 'action', actionId: 'happier.design/actions/panel/judgeCandidates' }, outcome: 'answer',
+                } } });
+            }
+            return result.value.discussion.id;
+        }
+        const selected = await createThread(new Date('2026-01-01'), runId);
+        const newer = await createThread(new Date('2026-01-03'), randomUUID());
+        await createThread(new Date('2026-01-02'));
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (incoming: FastifyRequest) => {
+            incoming.userId = incoming.headers['x-fixture-other'] ? other.id : owner.id;
+            incoming.authAuthority = 'present_user'; incoming.authTokenKind = 'account';
+        });
+        registerDiscussionRoutes(app);
+        try {
+            const url = `/v1/discussions?anchorCanvasArtifactId=${canvas.ref.artifactId}&state=active&limit=1`;
+            const unfiltered = await app.inject({ method: 'GET', url });
+            expect(DiscussionListResponseV1Schema.parse(unfiltered.json())).toMatchObject({
+                discussions: [{ id: newer }], nextCursor: expect.any(String),
+            });
+            const scopedUrl = `${url}&producerRunId=${runId}`;
+            const scoped = await app.inject({ method: 'GET', url: scopedUrl });
+            expect(scoped.statusCode).toBe(200);
+            expect(DiscussionListResponseV1Schema.parse(scoped.json())).toMatchObject({
+                discussions: [{ id: selected, firstMessage: { producerV1: { kind: 'workflow', runId } } }], nextCursor: null,
+            });
+            const outside = await app.inject({ method: 'GET', url: scopedUrl, headers: { 'x-fixture-other': '1' } });
+            expect(DiscussionListResponseV1Schema.parse(outside.json())).toEqual({ discussions: [], nextCursor: null });
+        } finally { await app.close(); }
+    });
+
     it('lists only archived discussions on the requested canvas and preserves the Doc active-only contract', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const created = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(),

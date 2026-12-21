@@ -1059,6 +1059,12 @@ build with a strict snapshot reader cannot read a newly written contextual addre
 
 ### Discussion client data and controls
 
+In 0.3 development, the Discussion list can select the Run that published a
+canvas thread's first message. The `producerRunId` query requires the canvas
+Artifact. The Home applies the existing Discussion access rules before returning
+the matching page. The filter leaves ordinary Discussion lists and stored
+messages unchanged.
+
 In unreleased 0.3 source, Get a second opinion and Discuss open the shared
 [Start pane or sheet](app-shell-panes.md), including in transcript hosts without
 pane columns. The inline participant, recipe and Where controls prepare the

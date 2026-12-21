@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
+import { WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { DiscussionIdSchema, DiscussionLocalIdSchema } from './content.js';
 import { DiscussionListAnchorKindsV1Schema } from './listing/discussionListFilterV1.js';
 
@@ -27,6 +28,8 @@ export const DiscussionListQueryV1Schema = lazyZodSchema(() => z.strictObject({
   /** Preparation for one Doc in the authenticated Home; never an archived count. */
   anchorDocArtifactId: z.optional(DiscussionIdSchema),
   anchorCanvasArtifactId: z.optional(DiscussionIdSchema),
+  /** Select threads whose first message was published by this Run on the selected canvas. */
+  producerRunId: z.optional(WorkflowRunIdV1Schema),
   /** Owner-scoped public review history for one Artifact in the authenticated Home. */
   publicReviewArtifactId: z.optional(DiscussionIdSchema),
   anchorTask: z.optional(z.pipe(z.transform(value => {
@@ -39,6 +42,8 @@ export const DiscussionListQueryV1Schema = lazyZodSchema(() => z.strictObject({
   'Artifact preparation lists active Discussions only'),
 z.refine(value => value.anchorDocArtifactId === undefined || value.anchorCanvasArtifactId === undefined,
   'Select one Artifact source'),
+z.refine(value => value.producerRunId === undefined || value.anchorCanvasArtifactId !== undefined,
+  'A Run producer requires a canvas'),
 z.refine(value => !value.anchorTask || (value.anchorSessionId === undefined && value.anchorDocArtifactId === undefined
   && value.anchorCanvasArtifactId === undefined && value.publicReviewArtifactId === undefined
   && value.anchorKinds === undefined && value.creationLocalId === undefined && value.sharedWithTeamId === undefined

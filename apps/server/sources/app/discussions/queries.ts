@@ -487,8 +487,9 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
     const artifactAnchor: ArtifactAnchorSelection | undefined = input.anchorDocArtifactId !== undefined
         ? { kind: 'doc', artifactId: input.anchorDocArtifactId }
         : input.anchorCanvasArtifactId === undefined ? undefined : { kind: 'canvas', artifactId: input.anchorCanvasArtifactId };
-    if (artifactAnchor && !DiscussionListQueryV1Schema.safeParse({
-        anchorDocArtifactId: input.anchorDocArtifactId, anchorCanvasArtifactId: input.anchorCanvasArtifactId, state: input.state,
+    if ((artifactAnchor || input.producerRunId !== undefined) && !DiscussionListQueryV1Schema.safeParse({
+        anchorDocArtifactId: input.anchorDocArtifactId, anchorCanvasArtifactId: input.anchorCanvasArtifactId,
+        producerRunId: input.producerRunId, state: input.state,
     }).success) return discussionFailure('discussion_invalid_content');
     const cursor = input.cursor === undefined ? null : decodeDiscussionListCursorV1(input.cursor);
     if (input.cursor !== undefined && !cursor) return discussionFailure('discussion_invalid_content');
@@ -510,6 +511,13 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                 ? sql.sql`AND ${anchorKind} IN (${sql.join(input.anchorKinds)})`
                 : exactSelector ? sql.empty
                     : sql.sql`AND COALESCE(${anchorKind}, '') NOT IN (${sql.join([...DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1])})`;
+            const rootProducer = sql.sql`root.${name('producerV1')}`;
+            const runProducerPredicate = input.producerRunId === undefined ? sql.empty : sql.sql`AND EXISTS (
+                SELECT 1 FROM ${name('DiscussionMessage')} root
+                WHERE root.${name('discussionId')} = d.${name('id')} AND root.${name('seq')} = 1
+                    AND ${discussionJsonText(rootProducer, ['kind'])} = 'workflow'
+                    AND ${discussionJsonText(rootProducer, ['runId'])} = ${input.producerRunId}
+            )`;
             const usesJsonWindow = artifactAnchor !== undefined || input.anchorKinds !== undefined || !exactSelector;
             let frontier = initialCursor;
             // Access may disappear between candidate discovery and read. Continue
@@ -530,6 +538,7 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                         ${kindPredicate}
                         ${artifactAnchor === undefined ? sql.empty : sql.sql`AND ${anchorKind} = ${artifactAnchor.kind}
                             AND ${discussionJsonText(sql.sql`d.${name('anchorV1')}`, [artifactAnchor.kind, 'ref', 'artifactId'])} = ${artifactAnchor.artifactId}`}
+                        ${runProducerPredicate}
                         ${input.anchorSessionId ? sql.sql`AND d.${name('anchorSessionId')} = ${input.anchorSessionId}` : sql.empty}
                         ${input.publicReviewArtifactId ? sql.sql`AND d.${name('ownerAccountId')} = ${input.actorAccountId} AND d.${name('publicReviewArtifactId')} = ${input.publicReviewArtifactId}` : sql.empty}
                         ${input.creationLocalId ? sql.sql`AND d.${name('createdByAccountId')} = ${input.actorAccountId} AND d.${name('creationLocalId')} = ${input.creationLocalId}` : sql.empty}

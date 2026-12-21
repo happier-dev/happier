@@ -55,6 +55,7 @@ export type DiscussionActionInputById = {
         anchorSessionId?: string | undefined;
         anchorDocArtifactId?: string | undefined;
         anchorCanvasArtifactId?: string | undefined;
+        producerRunId?: string | undefined;
         publicReviewArtifactId?: string | undefined;
         creationLocalId?: string | undefined;
         limit?: number | undefined;
