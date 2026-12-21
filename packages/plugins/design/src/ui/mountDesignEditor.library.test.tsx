@@ -1291,6 +1291,10 @@ it('carries real library revisions into Layers and matching tiles, focuses child
   await vi.waitFor(async () => expect(text((await read()).work)).toContain('My local headline'));
   const images = await openInsertPanel(host, 'components');
   await act(async () => button(images, 'Images')!.click());
+  // The chosen segment reads as chosen: its selected style follows the radio's checked state.
+  const libraryContent = images.querySelector('[role="radiogroup"][aria-label="Library content"]')!;
+  expect([...libraryContent.querySelectorAll('[role="radio"]')].map(radio => [radio.textContent, radio.getAttribute('aria-checked'), radio.classList.contains('on')]))
+    .toEqual([['Components', 'false', false], ['Images', 'true', true]]);
   await vi.waitFor(() => expect(insertChoice(images, 'Sand texture')).toBeDefined());
   await act(async () => insertChoice(images, 'Sand texture').click());
   await vi.waitFor(async () => expect(Object.values((await read()).work.frames[frameId]!.layerTree.nodes).some(node => node.kind === 'element' && node.tag === 'img' && node.assetId === image.assetId)).toBe(true));

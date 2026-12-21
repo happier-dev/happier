@@ -539,7 +539,8 @@ function ComponentsPane({ insert, behind, work, place, onInsert, autoFocus, read
         </div>
       ) : null}
       {insert.images ? <div className="dce-seg" role="radiogroup" aria-label="Library content">
-        {(['blocks', 'images'] as const).map(value => <button key={value} type="button" role="radio" aria-checked={kind === value} onClick={() => setKind(value)}>{value === 'blocks' ? 'Components' : 'Images'}</button>)}
+        {(['blocks', 'images'] as const).map(value => <button key={value} type="button" role="radio" aria-checked={kind === value}
+          className={kind === value ? 'on' : ''} onClick={() => setKind(value)}>{value === 'blocks' ? 'Components' : 'Images'}</button>)}
       </div> : null}
       {(kind === 'images' ? imageRows?.length : rows?.length) ? <SearchField value={query} onChange={setQuery} label={kind === 'images' ? 'Search library images' : 'Search components'} autoFocus={autoFocus} /> : null}
       <div className="dci-scroll">
