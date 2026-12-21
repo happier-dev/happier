@@ -232,6 +232,14 @@ const WHO_FILTER_LABEL_KEYS = {
 
 type ModelSelection = Extract<ExecutableParticipantSelectionV1, { kind: 'model' }>;
 
+/** Which tile's options are open: read by its fact line alone, so opening one never rebuilds the list. */
+const WhoOpenOptionsContext = React.createContext<string | null>(null);
+
+function WhoFactButton(props: Omit<React.ComponentProps<typeof SelectionListTileFactButton>, 'expanded'> & Readonly<{ optionId: string }>) {
+    const { optionId, ...button } = props;
+    return <SelectionListTileFactButton {...button} expanded={React.useContext(WhoOpenOptionsContext) === optionId} />;
+}
+
 /**
  * Shared fields only; the host retains its existing admission controller and typed result adapter.
  * Lab dpRev: one Who list of what exists (Sessions, Bots, People, each naming its type); agents the
@@ -325,9 +333,9 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                 // The tile's fact line is its recipe, and opens it (lab qa-1216: the line opens the setup).
                 rightAccessoryOutsidePressable: true,
                 rightAccessory: <View collapsable={false} ref={node => { factAnchors.current.set(`who:added:${index}`, node); }}>
-                    <SelectionListTileFactButton testID="second-opinion.change-model"
+                    <WhoFactButton optionId={`who:added:${index}`} testID="second-opinion.change-model"
                         label={formatRecipeSummary(launch, addedMachines ?? []) || t('common.change')}
-                        accessibilityLabel={t('common.change')} expanded={openRecipe === 'change'}
+                        accessibilityLabel={t('common.change')}
                         disabled={busy || openRecipe !== null}
                         onPress={() => { openOptions(`who:added:${index}`); setRecipe('change');
                             editModel?.(selection, next => onReplace?.(selection, next)); }} /></View>,
@@ -354,9 +362,9 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             return { ...option, ...(grid ? {} : { subtitle: undefined }), ...(fixes ? { command: true, onSelect: toggle } : {}),
                 rightAccessoryOutsidePressable: true,
                 rightAccessory: <View collapsable={false} ref={node => { factAnchors.current.set(option.id, node); }}>
-                    <SelectionListTileFactButton testID={`contextual-start-change:${option.id}`}
+                    <WhoFactButton optionId={option.id} testID={`contextual-start-change:${option.id}`}
                         label={fact || t('common.change')} accessibilityLabel={t('common.change')}
-                        expanded={detailId === option.id} tone={fixes ? 'attention' : undefined}
+                        tone={fixes ? 'attention' : undefined}
                         disabled={busy || (option.disabled && !fixes)} onPress={toggle} /></View> };
         };
         // Under All each kind keeps its owner's heading; under its own chip the kind goes without saying.
@@ -403,7 +411,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         const top: Array<Readonly<{ option: SelectionListOption; sectionId: string }>> = [];
         const pinnedOf = new Map<string, number>();
         for (const { option, category, sectionId } of candidates) {
-            if (!selectedIds.has(option.id) && option.id !== detailId) continue;
+            if (!selectedIds.has(option.id)) continue;
             shown.add(option.id); top.push({ option, sectionId });
             pinnedOf.set(category, (pinnedOf.get(category) ?? 0) + 1);
         }
@@ -444,7 +452,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         return { step: { ...model.rootStep, inputPlaceholder: peopleChosen ? model.rootStep.inputPlaceholder : undefined,
             sections: byKind([...topSections, ...(peopleChosen ? peopleSections.map(section => decorateSection(section, true)) : [])])
                 .concat(commandSection) }, selectedIds };
-    }, [addAgent, addedLabels, addedMachines, addedSelections, busy, detailIds, detailId, editModel, expanded, grid, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
+    }, [addAgent, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, expanded, grid, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
     const single = choice === 'single';
     const listSelection = React.useMemo(() => single
         ? { kind: 'single' as const, selectedId: [...display.selectedIds][0] ?? null }
@@ -495,6 +503,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         if (openRecipe === 'change') participants?.who.closeRecipe();
     }, [openRecipe, participants?.who]);
     const detailOpen = detailId !== null && details?.has(detailId) === true;
+    const optionsOpen = detailOpen || (openRecipe === 'change' && editor !== null);
     // The recipe closes itself when it resolves; the mode follows it.
     React.useEffect(() => { if (editor === null) setRecipe(null); }, [editor]);
 
@@ -519,6 +528,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                 </View>} />
             {/* Tiles stand on the form's edge, with the search over them (lab qa-1216). */}
             <View>
+                <WhoOpenOptionsContext.Provider value={optionsOpen ? optionsId : null}>
                 <SelectionList testID="contextual-start-who" rootStep={choosingStep}
                     currentUiContextCommandScope={busy ? undefined : whoCommandScope}
                     inputValue={source.search?.value}
@@ -531,11 +541,12 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                     optionsHostInlineControls selectionMark={single ? 'none' : 'trailingCheckbox'} surface="none" disableTransitions
                     optionPresentation={grid ? 'tile' : 'row'} columns={grid ? SELECTION_LIST_TILE_COLUMNS : undefined} inputPlacement="field"
                 />
+                </WhoOpenOptionsContext.Provider>
             </View>
             {/* Add an agent opens its recipe here, under the list. */}
             {openRecipe === 'change' ? null : editor}
             {/* A tile's options (its setup, its fix, a chosen agent's recipe) hang from its fact line. */}
-            <AgentInputContentPopover open={detailOpen || (openRecipe === 'change' && editor !== null)} anchorRef={optionsAnchorRef}
+            <AgentInputContentPopover open={optionsOpen} anchorRef={optionsAnchorRef}
                 testID="contextual-start-options.popover" onRequestClose={closeOptions}
                 header={{ title: optionsLabel, placement: 'label' }} keyboardShouldPersistTaps="handled"
                 content={() => openRecipe === 'change' ? editor : detailId ? details?.get(detailId)?.() : null} />

@@ -364,6 +364,27 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     await screen.unmount();
   });
 
+  it('opens one tile\'s options without rebuilding the tiles, and closes them from the same line (F6)', async () => {
+    const current = source({ models: 2, sessions: 2, bots: 1 });
+    const setup = () => <View testID="model-0-options" />;
+    function Host() {
+      const model = useContextualStartComposer(current, ADMISSIBLE);
+      const details = React.useMemo(() => new Map([['model:0', setup]]), []);
+      return <ContextualStartComposerBody model={model} details={details} />;
+    }
+    const screen = await renderScreen(<Host />);
+    const step = () => screen.findAllByType(SelectionList).find((node) => node.props.testID === 'contextual-start-who')!.props.rootStep;
+    const before = step();
+    await screen.pressByTestIdAsync('contextual-start-change:model:0');
+    expect(screen.findByTestId('model-0-options')).not.toBeNull();
+    // The list's tiles are the same objects: only the opened line answers.
+    expect(step()).toBe(before);
+    await screen.pressByTestIdAsync('contextual-start-change:model:0');
+    expect(screen.findByTestId('model-0-options')).toBeNull();
+    expect(step()).toBe(before);
+    await screen.unmount();
+  });
+
   it('searches every row instead of the folded picks', async () => {
     const searched = { ...source({ models: 3, sessions: 6, bots: 2 }), search: { value: 'session 5', onChange: () => undefined } };
     const screen = await renderScreen(<Composer source={searched} />);
