@@ -76,7 +76,8 @@ import { admitMountedSelectedActionInput, deriveMountedPluginInvocationCaller, t
 import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { isForwardedOwnAccountSessionResumeCustody, isManagedEnrollmentPolicyChildAccountCustody, isOriginalOwnAccountActionCustody,
-  isOriginalSessionInputAccountActionCustody, isRetainedSessionAccountActionCustody, readWorkflowSetupRequesterRunId } from '../sessionEncryption/requesterAccountActionProjection';
+  hasAdmittedRequesterApiTokenContentCustody, isOriginalSessionInputAccountActionCustody, isRetainedSessionAccountActionCustody,
+  readWorkflowSetupRequesterRunId } from '../sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
@@ -1233,16 +1234,6 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     : undefined;
   const nativeContributedDeployment = actionId.data === ACTION_INVOKE_ACTION_ID_V1
     && needsDaemonDeploymentActionDeps(actionId.data, admittedAuthorization?.binding.deploymentReadAdmission);
-  const protectedAttachedReview = hasProtectedTokenContentAccess
-    && actionId.data === REVIEW_START_ACTION_ID_V1 && target.kind === 'session';
-  if (admittedAuthorization && (requesterContext || protectedAttachedReview
-    || managedControllerCodec && (logsOperands.resourceContinuation || nativeContributedDeployment))) {
-    // Keep admitted native children on the receiving executor, including the
-    // comparison reads of a protected attached Review.
-    // HTTP projection is immutable; preserve its private ports on the local carrier.
-    admittedAuthorization = Object.defineProperties({ ...admittedAuthorization }, Object.getOwnPropertyDescriptors(admittedAuthorization));
-    Object.defineProperty(admittedAuthorization, 'requesterAccountExecutor', { value: requesterContext?.executor ?? input.executor, enumerable: false });
-  }
   // The Action spec decides once whether this PAT root carries the requester's
   // Account content. Metadata roots still carry requester identity and mode,
   // without opening content custody. Demanding roots keep their content cause.
@@ -1288,6 +1279,19 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     admittedAuthorization = Object.defineProperties({ ...admittedAuthorization }, Object.getOwnPropertyDescriptors(admittedAuthorization));
     const projected = await prepareApiTokenDeploymentAccountProjection(admittedAuthorization, input.signal, { metadataOnly: true });
     releaseTokenAccountProjection = projected?.dispose;
+  }
+  const reviewBinding = admittedAuthorization?.binding;
+  const consentedHomeReview = reviewBinding?.accountEncryptionMode === 'e2ee'
+    && 'homeMcp' in reviewBinding && reviewBinding.homeMcp === true
+    && hasAdmittedRequesterApiTokenContentCustody(admittedAuthorization);
+  const protectedAttachedReview = actionId.data === REVIEW_START_ACTION_ID_V1 && target.kind === 'session'
+    && (hasProtectedTokenContentAccess || consentedHomeReview);
+  if (admittedAuthorization && (requesterContext || protectedAttachedReview
+    || managedControllerCodec && (logsOperands.resourceContinuation || nativeContributedDeployment))) {
+    // Native children use the executor and requester ports from this admission.
+    // Home MCP includes its receiving executor only after opening consented custody.
+    admittedAuthorization = Object.defineProperties({ ...admittedAuthorization }, Object.getOwnPropertyDescriptors(admittedAuthorization));
+    Object.defineProperty(admittedAuthorization, 'requesterAccountExecutor', { value: requesterContext?.executor ?? input.executor, enumerable: false });
   }
   if (admittedAuthorization && originalRootCurrentness) admittedAuthorization = retainVerifiedExternalActionRequester({
     authorization: admittedAuthorization, isCurrent: originalRootCurrentness,
