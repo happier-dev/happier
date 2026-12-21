@@ -119,4 +119,47 @@ describe('targetActionLifecycle and hostOriginCurrentness cost contracts', () =>
     expect(ok).toBe(false);
     expect(featuresCalls).toBe(0);
   });
+
+  it('createHostApprovalOriginCurrentness preserves Home refusal when Machine transport rejects', async () => {
+    const credentials = createCredentials();
+    const check = createHostApprovalOriginCurrentness({
+      credentials,
+      serverId: 'home-1',
+      serverApiUrl: 'http://127.0.0.1:1',
+      resolveServerFeaturesSnapshot: async () => ({
+        status: 'ready',
+        provenance: 'authenticated',
+        features: { capabilities: { serverIdentity: { serverIdentityId: 'srv-other' } } },
+      }) as never,
+    });
+    const executionOriginV1 = {
+      v: 1 as const, authority: 'present_user' as const, surface: 'cli' as const, caller: { kind: 'host' as const },
+      serverId: 'home-1', serverIdentityId: 'srv-1', accountId: 'owner',
+      machineId: 'machine-1', target: { kind: 'machine' as const, machineId: 'machine-1' },
+      actionId: 'account.profile.get', requestId: 'req-2',
+      externalActionInputSignature: 'sig-1',
+      externalActionExecutionAuthorization: {
+        token: 'tok',
+        binding: { actionId: 'account.profile.get', installationId: 'inst-1' },
+      },
+    };
+    const request = ApprovalRequestV2Schema.parse({
+      v: 2,
+      status: 'approved',
+      createdAtMs: 1,
+      updatedAtMs: 2,
+      createdBy: { surface: 'cli' },
+      actionId: 'account.profile.get',
+      actionArgs: {},
+      summary: 'Test',
+      decision: { kind: 'approve', decidedAtMs: 2 },
+      executionOriginV1: {
+        v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
+        serverId: 'home-1', serverIdentityId: 'srv-1', accountId: 'owner',
+        machineId: 'machine-1', target: { kind: 'machine', machineId: 'machine-1' },
+        actionId: 'account.profile.get', requestId: 'req-2',
+      },
+    });
+    await expect(check({ request, origin: executionOriginV1 as never })).resolves.toBe(false);
+  });
 });
