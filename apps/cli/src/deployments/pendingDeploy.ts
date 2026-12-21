@@ -1,4 +1,6 @@
-import { createActionExecuteFailureError, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
+import { classifyAcceptedDeploymentObservationFailureV1 } from '@happier-dev/deployments/platform';
 import { readHomeStorageRefusal, refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import {
@@ -297,18 +299,41 @@ export async function observePlatformDeploymentReceiptOnceForHost(
     return await raceWithAbort(inflight, signal);
 }
 
-/** Consume the follower's committed result without starting another provider read. */
+function classifyPlatformObservationFailure(result: ActionExecuteFailure) {
+    const authored = isPluginErrorData(result.details) ? result.details : undefined;
+    return classifyAcceptedDeploymentObservationFailureV1({
+        code: result.errorCode,
+        details: authored && 'details' in authored && authored.details !== undefined ? authored.details : result.details,
+        retryable: authored?.retryable,
+        httpStatus: result.failureCause?.httpStatus,
+    });
+}
+
+function readObservedReceiptState(result: unknown): string | undefined {
+    if (!result || typeof result !== 'object') return undefined;
+    const state = (result as Record<string, unknown>).state;
+    return typeof state === 'string' ? state : undefined;
+}
+
+/** Consume the follower's committed result, or drive retained observation when no follower advances the receipt. */
 export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<{
     serverId: string; initial: Extract<DeploymentReceiptResultV1, { ok: true; deploymentId: string }>;
     context: ActionExecutorContext; events: StablePluginEventsBroker;
+    statusIntervalMs?: number;
 }>, host: Readonly<{
     readReceipt(signal: AbortSignal): Promise<DeploymentReceiptHeaderV1>;
     readEnvironmentRevision(): Promise<number>;
+    observeReceipt?(signal: AbortSignal): Promise<ActionExecuteResult>;
+    now?(): number;
 }>) {
     const { context, initial, serverId } = request;
     const { environmentId, deploymentId } = initial;
     const acceptance = context.operationAcceptance;
     if (!acceptance) return refuse('action_operation_unavailable');
+    const statusIntervalMs = typeof request.statusIntervalMs === 'number' && request.statusIntervalMs > 0
+        ? request.statusIntervalMs : undefined;
+    const observeReceipt = host.observeReceipt;
+    const now = host.now ?? Date.now;
 
     const createDeferred = <T>() => {
         let resolve!: (value: T | PromiseLike<T>) => void;
@@ -340,21 +365,79 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
                 && event.payload.reason === 'reconnect') invalidated.resolve();
         },
     });
+    const waitForInvalidationOrTimeout = (delayMs: number | undefined): Promise<'invalidated' | 'timeout'> => {
+        if (delayMs === undefined) {
+            return raceWithAbort(invalidated.promise, signal).then(() => 'invalidated');
+        }
+        return new Promise<'invalidated' | 'timeout'>((resolve, reject) => {
+            if (signal.aborted) {
+                reject(signal.reason);
+                return;
+            }
+            let done = false;
+            const finish = (outcome: 'invalidated' | 'timeout' | 'abort') => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                signal.removeEventListener('abort', onAbort);
+                if (outcome === 'abort') reject(signal.reason);
+                else resolve(outcome);
+            };
+            const onAbort = () => finish('abort');
+            const timer = setTimeout(() => finish('timeout'), Math.max(0, delayMs));
+            signal.addEventListener('abort', onAbort, { once: true });
+            void invalidated.promise.then(() => finish('invalidated'));
+        });
+    };
     try {
         acceptance.accept({ ok: true, kind: 'pending', environmentId, revision: initial.revision,
             actionOperationId: acceptance.operationId });
         const reconcile = async () => {
+            let canObserve = observeReceipt !== undefined && statusIntervalMs !== undefined;
+            let nextDelayMs: number | undefined = canObserve ? statusIntervalMs : undefined;
+            let shouldReadReceipt = true;
             for (;;) {
                 signal.throwIfAborted();
-                const current = await host.readReceipt(signal);
-                const completion = projectDeploymentReceiptCompletionV1(initial.state, {
-                    state: current.state,
-                    settledAt: current.settledAtMs === undefined ? null : new Date(current.settledAtMs),
-                    cancelRequestedAt: current.cancelRequestedAtMs === undefined ? null : new Date(current.cancelRequestedAtMs),
-                }, current.revision, current.startedAtMs ?? current.requestedAtMs);
-                if (completion) return completion;
-                await raceWithAbort(invalidated.promise, signal);
-                invalidated = createDeferred<void>();
+                if (shouldReadReceipt) {
+                    const current = await host.readReceipt(signal);
+                    const completion = projectDeploymentReceiptCompletionV1(initial.state, {
+                        state: current.state,
+                        settledAt: current.settledAtMs === undefined ? null : new Date(current.settledAtMs),
+                        cancelRequestedAt: current.cancelRequestedAtMs === undefined ? null : new Date(current.cancelRequestedAtMs),
+                    }, current.revision, current.startedAtMs ?? current.requestedAtMs);
+                    if (completion) return completion;
+                }
+                const wake = await waitForInvalidationOrTimeout(canObserve ? nextDelayMs : undefined);
+                if (wake === 'invalidated') {
+                    invalidated = createDeferred<void>();
+                    nextDelayMs = canObserve ? statusIntervalMs : undefined;
+                    shouldReadReceipt = true;
+                    continue;
+                }
+                if (!observeReceipt || statusIntervalMs === undefined) {
+                    shouldReadReceipt = true;
+                    continue;
+                }
+                const observed = await observeReceipt(signal);
+                signal.throwIfAborted();
+                if (observed.ok) {
+                    nextDelayMs = statusIntervalMs;
+                    const observedState = readObservedReceiptState(observed.result);
+                    shouldReadReceipt = observedState === undefined
+                        || (observedState !== 'queued' && observedState !== 'running');
+                    continue;
+                }
+                const disposition = classifyPlatformObservationFailure(observed);
+                if (disposition.kind === 'retry') {
+                    nextDelayMs = disposition.retryAtMs !== undefined
+                        ? Math.max(statusIntervalMs, disposition.retryAtMs - now())
+                        : statusIntervalMs;
+                    shouldReadReceipt = false;
+                    continue;
+                }
+                canObserve = false;
+                nextDelayMs = undefined;
+                shouldReadReceipt = true;
             }
         };
         // A committed wake can settle the receipt even while a catch-up read is in flight.

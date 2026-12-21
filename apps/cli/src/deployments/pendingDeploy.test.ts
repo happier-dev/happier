@@ -1,7 +1,15 @@
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DeploymentDeployInputV1Schema } from '@happier-dev/protocol';
-import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { waitForPendingDeploymentForHost } from './pendingDeploy';
+import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import { buildDeploymentReceiptCompletionWakeV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
+import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import {
+    createDeploymentEnvironmentDetailV1,
+    createDeploymentReceiptDetailV1,
+} from '@happier-dev/deployments/testing/v1';
+import { createStablePluginEventsBroker } from '@/plugins/runtime/invocation/services/events';
+import { projectDeploymentReceiptInvalidationsForHost } from './receiptEventInvalidation';
+import { waitForPendingDeploymentForHost, waitForPlatformDeploymentReceiptForHost } from './pendingDeploy';
 
 // Socket observation is the network boundary; admission and the waiter stay real.
 vi.mock('@/session/transport/socket/sessionSocketAgentState', () => ({
@@ -41,4 +49,400 @@ it.each([false, true])('accepted pending deploy consumes its captured intent onc
     if (replaced) await expect(result).rejects.toMatchObject({ code: 'cancelled' });
     else expect(await result).toEqual(settled);
     expect(resourceReads).toBe(0);
+});
+
+describe('waitForPlatformDeploymentReceiptForHost unattended observation', () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it('settles a pending Machine platform receipt to succeeded without any trigger or invalidation event', async () => {
+        const events = createStablePluginEventsBroker();
+        const controller = new AbortController();
+        const header = createDeploymentReceiptHeaderV1({ state: 'running', revision: 1, settledAtMs: undefined });
+        const serverId = 'home';
+        const accepted: unknown[] = [];
+        let current = header;
+        let observeCalls = 0;
+
+        const waitPromise = waitForPlatformDeploymentReceiptForHost({
+            serverId,
+            events,
+            statusIntervalMs: 1000,
+            context: {
+                signal: controller.signal,
+                operationAcceptance: { operationId: header.actionOperationId, accept: value => accepted.push(value) },
+            },
+            initial: {
+                ok: true,
+                environmentId: header.environmentId,
+                deploymentId: header.id,
+                revision: 1,
+                deploymentRevision: 1,
+                state: 'running',
+            },
+        }, {
+            readReceipt: async () => current,
+            readEnvironmentRevision: async () => 4,
+            observeReceipt: async () => {
+                observeCalls += 1;
+                if (observeCalls === 1) {
+                    current = createDeploymentReceiptHeaderV1({ ...header, state: 'running', revision: 2, settledAtMs: undefined });
+                    return {
+                        ok: true,
+                        result: {
+                            ok: true,
+                            environmentId: header.environmentId,
+                            revision: 1,
+                            deploymentId: header.id,
+                            deploymentRevision: 2,
+                            state: 'running',
+                        },
+                    };
+                }
+                current = createDeploymentReceiptHeaderV1({ ...header, state: 'succeeded', revision: 3, settledAtMs: 2500 });
+                return {
+                    ok: true,
+                    result: {
+                        ok: true,
+                        environmentId: header.environmentId,
+                        revision: 1,
+                        deploymentId: header.id,
+                        deploymentRevision: 3,
+                        state: 'succeeded',
+                    },
+                };
+            },
+        });
+        try {
+            expect(accepted).toEqual([{
+                ok: true,
+                kind: 'pending',
+                environmentId: header.environmentId,
+                revision: 1,
+                actionOperationId: header.actionOperationId,
+            }]);
+
+            await vi.advanceTimersByTimeAsync(999);
+            expect(observeCalls).toBe(0);
+
+            await vi.advanceTimersByTimeAsync(1);
+            expect(observeCalls).toBe(1);
+
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(observeCalls).toBe(2);
+            await expect(waitPromise).resolves.toMatchObject({
+                ok: true,
+                environmentId: header.environmentId,
+                deploymentId: header.id,
+                deploymentRevision: 3,
+                revision: 4,
+                state: 'succeeded',
+            });
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            controller.abort();
+            await waitPromise.catch(() => undefined);
+        }
+    });
+
+    it('settles a pending Machine platform receipt to failed without any trigger or invalidation event', async () => {
+        const events = createStablePluginEventsBroker();
+        const controller = new AbortController();
+        const header = createDeploymentReceiptHeaderV1({ state: 'running', revision: 1, settledAtMs: undefined });
+        const serverId = 'home';
+        const accepted: unknown[] = [];
+        let current = header;
+        let observeCalls = 0;
+
+        const waitPromise = waitForPlatformDeploymentReceiptForHost({
+            serverId,
+            events,
+            statusIntervalMs: 1000,
+            context: {
+                signal: controller.signal,
+                operationAcceptance: { operationId: header.actionOperationId, accept: value => accepted.push(value) },
+            },
+            initial: {
+                ok: true,
+                environmentId: header.environmentId,
+                deploymentId: header.id,
+                revision: 1,
+                deploymentRevision: 1,
+                state: 'running',
+            },
+        }, {
+            readReceipt: async () => current,
+            readEnvironmentRevision: async () => 5,
+            observeReceipt: async () => {
+                observeCalls += 1;
+                current = createDeploymentReceiptHeaderV1({ ...header, state: 'failed', revision: 2, settledAtMs: 1200 });
+                return {
+                    ok: true,
+                    result: {
+                        ok: true,
+                        environmentId: header.environmentId,
+                        revision: 1,
+                        deploymentId: header.id,
+                        deploymentRevision: 2,
+                        state: 'failed',
+                    },
+                };
+            },
+        });
+
+        try {
+            expect(accepted).toHaveLength(1);
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(observeCalls).toBe(1);
+            await expect(waitPromise).resolves.toMatchObject({
+                ok: true,
+                environmentId: header.environmentId,
+                deploymentId: header.id,
+                deploymentRevision: 2,
+                revision: 5,
+                state: 'failed',
+            });
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            controller.abort();
+            await waitPromise.catch(() => undefined);
+        }
+    });
+
+    it('retries transient observation failures respecting retryAtMs and then settles', async () => {
+        const events = createStablePluginEventsBroker();
+        const controller = new AbortController();
+        const header = createDeploymentReceiptHeaderV1({ state: 'running', revision: 1, settledAtMs: undefined });
+        const serverId = 'home';
+        let current = header;
+        let observeCalls = 0;
+        vi.setSystemTime(10_000);
+
+        const waitPromise = waitForPlatformDeploymentReceiptForHost({
+            serverId,
+            events,
+            statusIntervalMs: 1000,
+            context: {
+                signal: controller.signal,
+                operationAcceptance: { operationId: header.actionOperationId, accept() {} },
+            },
+            initial: {
+                ok: true,
+                environmentId: header.environmentId,
+                deploymentId: header.id,
+                revision: 1,
+                deploymentRevision: 1,
+                state: 'running',
+            },
+        }, {
+            readReceipt: async () => current,
+            readEnvironmentRevision: async () => 6,
+            observeReceipt: async () => {
+                observeCalls += 1;
+                if (observeCalls === 1) {
+                    return {
+                        ok: false,
+                        errorCode: 'provider_request_failed',
+                        error: 'rate_limited',
+                        failureCause: { httpStatus: 429 },
+                        details: { resetAtMs: Date.now() + 3500 },
+                    };
+                }
+                current = createDeploymentReceiptHeaderV1({ ...header, state: 'succeeded', revision: 2, settledAtMs: Date.now() });
+                return {
+                    ok: true,
+                    result: {
+                        ok: true,
+                        environmentId: header.environmentId,
+                        revision: 1,
+                        deploymentId: header.id,
+                        deploymentRevision: 2,
+                        state: 'succeeded',
+                    },
+                };
+            },
+        });
+
+        try {
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(observeCalls).toBe(1);
+
+            // Must honor retryAtMs (3500ms) rather than retrying at statusIntervalMs (1000ms).
+            await vi.advanceTimersByTimeAsync(3499);
+            expect(observeCalls).toBe(1);
+
+            await vi.advanceTimersByTimeAsync(1);
+            expect(observeCalls).toBe(2);
+            await expect(waitPromise).resolves.toMatchObject({
+                ok: true,
+                environmentId: header.environmentId,
+                deploymentId: header.id,
+                deploymentRevision: 2,
+                revision: 6,
+                state: 'succeeded',
+            });
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            controller.abort();
+            await waitPromise.catch(() => undefined);
+        }
+    });
+
+    it('does not redundantly call observeReceipt when an enrolled trigger advances the receipt via receipt-invalidated', async () => {
+        const events = createStablePluginEventsBroker();
+        const controller = new AbortController();
+        const header = createDeploymentReceiptHeaderV1({ state: 'running', revision: 1, settledAtMs: undefined });
+        const serverId = 'home';
+        let current = header;
+        let observeCalls = 0;
+
+        const waitPromise = waitForPlatformDeploymentReceiptForHost({
+            serverId,
+            events,
+            statusIntervalMs: 1000,
+            context: {
+                signal: controller.signal,
+                operationAcceptance: { operationId: header.actionOperationId, accept() {} },
+            },
+            initial: {
+                ok: true,
+                environmentId: header.environmentId,
+                deploymentId: header.id,
+                revision: 1,
+                deploymentRevision: 1,
+                state: 'running',
+            },
+        }, {
+            readReceipt: async () => current,
+            readEnvironmentRevision: async () => 7,
+            observeReceipt: async () => {
+                observeCalls += 1;
+                return {
+                    ok: true,
+                    result: {
+                        ok: true,
+                        environmentId: header.environmentId,
+                        revision: 1,
+                        deploymentId: header.id,
+                        deploymentRevision: current.revision,
+                        state: current.state,
+                    },
+                };
+            },
+        });
+
+        // Enrolled trigger advances non-terminal revision at t=500ms, resetting the idle timer.
+        await vi.advanceTimersByTimeAsync(500);
+        current = createDeploymentReceiptHeaderV1({ ...header, state: 'running', revision: 2, settledAtMs: undefined });
+        const progressChange = buildDeploymentAccountChangeV1({
+            environmentId: header.environmentId,
+            deploymentId: header.id,
+            revision: 2,
+        });
+        for (const event of await projectDeploymentReceiptInvalidationsForHost(
+            { t: 'account-change', entityIds: [progressChange.entityId] },
+            async () => serverId,
+        )) {
+            events.publishHostEventEnvelope(event);
+        }
+
+        // Advance past the original 1000ms mark (t=1100ms): still within 1000ms of the trigger's update.
+        await vi.advanceTimersByTimeAsync(600);
+        expect(observeCalls).toBe(0);
+
+        // Enrolled trigger settles the receipt at t=1300ms.
+        await vi.advanceTimersByTimeAsync(200);
+        const settledChange = buildDeploymentAccountChangeV1({
+            environmentId: header.environmentId,
+            deploymentId: header.id,
+            revision: 3,
+        });
+        const completion = buildDeploymentReceiptCompletionWakeV1(header.environmentId, header.id, {
+            state: 'succeeded',
+            revision: 3,
+            occurredAt: 1300,
+        });
+        for (const event of await projectDeploymentReceiptInvalidationsForHost(
+            { t: 'account-change', entityIds: [settledChange.entityId, completion] },
+            async () => serverId,
+        )) {
+            events.publishHostEventEnvelope(event);
+        }
+
+        await expect(waitPromise).resolves.toMatchObject({
+            ok: true,
+            environmentId: header.environmentId,
+            deploymentId: header.id,
+            deploymentRevision: 3,
+            revision: 7,
+            state: 'succeeded',
+        });
+        expect(observeCalls).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('stops observation cleanly on abort with no lingering timer', async () => {
+        const events = createStablePluginEventsBroker();
+        const controller = new AbortController();
+        const header = createDeploymentReceiptHeaderV1({ state: 'running', revision: 1, settledAtMs: undefined });
+        const serverId = 'home';
+        let observeCalls = 0;
+
+        const waitPromise = waitForPlatformDeploymentReceiptForHost({
+            serverId,
+            events,
+            statusIntervalMs: 1000,
+            context: {
+                signal: controller.signal,
+                operationAcceptance: { operationId: header.actionOperationId, accept() {} },
+            },
+            initial: {
+                ok: true,
+                environmentId: header.environmentId,
+                deploymentId: header.id,
+                revision: 1,
+                deploymentRevision: 1,
+                state: 'running',
+            },
+        }, {
+            readReceipt: async () => header,
+            readEnvironmentRevision: async () => 8,
+            observeReceipt: async () => {
+                observeCalls += 1;
+                return {
+                    ok: true,
+                    result: {
+                        ok: true,
+                        environmentId: header.environmentId,
+                        revision: 1,
+                        deploymentId: header.id,
+                        deploymentRevision: 1,
+                        state: 'running',
+                    },
+                };
+            },
+        });
+        const settledRejection = waitPromise.catch(error => error);
+        try {
+            await vi.advanceTimersByTimeAsync(100);
+            expect(vi.getTimerCount()).toBe(1);
+
+            const abortReason = new Error('operation_cancelled');
+            controller.abort(abortReason);
+            expect(await settledRejection).toMatchObject({ name: 'AbortError' });
+            expect(vi.getTimerCount()).toBe(0);
+
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(observeCalls).toBe(0);
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            controller.abort();
+            await settledRejection;
+        }
+    });
 });

@@ -255,6 +255,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 generatedDomains: descriptor.generatedDomains === true,
                 gitSource: descriptor.gitSource, gitProviders: descriptor.sources?.gitIntegration,
                 pendingReceiptEvents: descriptor.statusIntervalMs === undefined ? undefined : lease.registry.stableEventsBroker,
+                statusIntervalMs: descriptor.statusIntervalMs,
             });
         } finally { await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.contributed_target.cleanup'); }
     }
@@ -861,7 +862,12 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                                 } catch (error) { return projectDeploymentException(error, { signal: wakeContext.signal }); }
                             },
                         );
-                    return { pendingPlatformReceipt: written, events: scope.pendingReceiptEvents, observePending };
+                    return {
+                        pendingPlatformReceipt: written,
+                        events: scope.pendingReceiptEvents,
+                        observePending,
+                        statusIntervalMs: scope.statusIntervalMs,
+                    };
                 }
                 return written;
             });

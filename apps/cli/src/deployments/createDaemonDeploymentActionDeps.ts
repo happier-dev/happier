@@ -1411,6 +1411,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const initial = result.pendingPlatformReceipt;
             const serverId = context.externalActionExecutionAuthorization?.binding.serverIdentityId
                 ?? context.serverIdentityId ?? host.serverId;
+            const observeReceipt = async (callerSignal?: AbortSignal) => {
+                const combinedSignal = combinePlatformObservationSignals(context.signal, callerSignal);
+                return await result.observePending(combinedSignal ? { ...context, signal: combinedSignal } : context);
+            };
             const releaseObservation = retainPlatformDeploymentObservationForHost([
                 { serverId: host.serverId, environmentId: initial.environmentId, deploymentId: initial.deploymentId },
                 ...(serverId === host.serverId ? [] : [{ serverId, environmentId: initial.environmentId, deploymentId: initial.deploymentId }]),
@@ -1423,15 +1427,15 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         serverId: host.serverId, environmentId: initial.environmentId, deploymentId: initial.deploymentId,
                     }, combinedSignal ? { ...context, signal: combinedSignal } : context);
                 },
-                observeReceipt: async callerSignal => {
-                    const combinedSignal = combinePlatformObservationSignals(context.signal, callerSignal);
-                    return await result.observePending(combinedSignal ? { ...context, signal: combinedSignal } : context);
-                },
+                observeReceipt,
             });
             try {
-                return await waitForPlatformDeploymentReceiptForHost({ serverId, initial, context, events: result.events }, {
+                return await waitForPlatformDeploymentReceiptForHost({
+                    serverId, initial, context, events: result.events, statusIntervalMs: result.statusIntervalMs,
+                }, {
                     readReceipt: async signal => (await readReceiptMetadata(initial.environmentId, initial.deploymentId, { ...context, signal })).deployment,
                     readEnvironmentRevision: async () => (await readEnvironmentMetadata({ environmentId: initial.environmentId, context })).environment.revision,
+                    observeReceipt,
                 });
             } catch (error) {
                 return { ...projectDeploymentException(error, { signal: context.signal }), effectAttempted: true as const };
