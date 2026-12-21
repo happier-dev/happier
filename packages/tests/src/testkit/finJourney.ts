@@ -66,14 +66,27 @@ export async function startFinJourneyFixture(params: Readonly<{
       const credentials = { token: terminal.token, encryption: { type: 'dataKey' as const,
         machineKey: auth.accountMachineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(auth.accountMachineKey).publicKey },
         credentialProvenance: 'stored_session' as const };
+      return { name, auth, credentials, uiCredentials: buildTestAccountCliAuthCredentials({ auth, mode: 'dataKey' }),
+        execute: createCliExecute(credentials),
+        executeFromEnrolledCli: (machine: EnrolledCli) => readEnrolledCliExecute(auth.token, machine),
+      };
+    }
+    type EnrolledCli = Readonly<{ homeDir: string; cliServerId: string }>;
+    /** The real terminal sign-in of this Account's paired CLI on one enrolled Machine. */
+    async function readEnrolledCliExecute(accountToken: string, machine: EnrolledCli) {
+      const { serversDir } = resolveCliHomeStoragePaths(machine.homeDir);
+      const stored = decodeStoredCredentials(JSON.parse(await readFile(join(serversDir, machine.cliServerId, 'access.key'), 'utf8')));
+      if (!stored || readAccountIdFromToken(stored.token) !== readAccountIdFromToken(accountToken)) {
+        throw new Error('FIN enrolled CLI credentials unavailable for this Account');
+      }
+      return createCliExecute(stored);
+    }
+    function createCliExecute(credentials: Parameters<typeof createCliActionExecutorFromCredentials>[0]['credentials']) {
       const executor = createCliActionExecutorFromCredentials({ credentials, readCredentials: async () => credentials,
         serverId, serverIdentityId: serverId, serverApiUrl: server.baseUrl });
-      return { name, auth, credentials, uiCredentials: buildTestAccountCliAuthCredentials({ auth, mode: 'dataKey' }),
-        execute(actionId: ActionId, input: unknown, context: Partial<ActionExecutorContext> = {}) {
-          return executor.execute(actionId, input, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
-            serverId, serverIdentityId: serverId, actionRequestId: randomUUID(), ...context });
-        },
-      };
+      return (actionId: ActionId, input: unknown, context: Partial<ActionExecutorContext> = {}) =>
+        executor.execute(actionId, input, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+          serverId, serverIdentityId: serverId, actionRequestId: randomUUID(), ...context });
     }
     type DaemonAccount =
       | Pick<Awaited<ReturnType<typeof createAccount>>, 'name' | 'auth'>
