@@ -493,10 +493,7 @@ it.each(variants)('captures SHARE source owners ($dark / $width)', async variant
         const publicRow = publicLink.findByTestId('public-link-share:document-share-public-link');
         if (!publicRow) throw new Error('Public-link row is absent from the real source sheet');
         await act(async () => { publicRow.props.onClick(new MouseEvent('click', { bubbles: true })); });
-        await vi.waitFor(() => expect(publicLink.findByTestId('session-public-link-create')).not.toBeNull());
-        await settle(publicLink);
-        await emit({ id: 'document-public-link-expanded', body: hostTree(publicLink.tree.toJSON()) });
-        await act(async () => { publicLink.findByTestId('session-public-link-create')!.props.onClick(new MouseEvent('click', { bubbles: true })); });
+        // The Link tab opens on the setup itself.
         await vi.waitFor(() => expect(publicLink.findByTestId('session-public-link-options-create')).not.toBeNull());
         await settle(publicLink);
         await emit({ id: 'document-public-link-options', body: hostTree(publicLink.tree.toJSON()) });
@@ -627,7 +624,7 @@ it.each(variants)('captures SHARE source owners ($dark / $width)', async variant
         await emit({ id: 'session-collaboration-share', body: hostTree(collaboration.tree.toJSON()) });
         const publicRow = collaboration.findByTestId('session-access-editor:collaboration:session-access-public-link');
         await act(async () => { publicRow!.props.onClick(new MouseEvent('click', { bubbles: true })); });
-        await vi.waitFor(() => expect(collaboration.findByTestId('session-public-link-create')).not.toBeNull());
+        await vi.waitFor(() => expect(collaboration.findByTestId('session-public-link-options-create')).not.toBeNull());
         await settle(collaboration);
         await emit({ id: 'session-collaboration-public-link', body: hostTree(collaboration.tree.toJSON()) });
         console.info(`DV3 Collaboration HTTP: ${JSON.stringify(collaborationBoundary.requests.map(row => ({ path: row.path, method: row.method, body: row.body })))}`);

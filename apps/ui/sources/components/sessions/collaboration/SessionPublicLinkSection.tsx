@@ -271,6 +271,15 @@ export function SessionPublicLinkCard(props: Readonly<{
         setConfiguring(true);
         void props.onPrepareNetworkConsequence?.().catch(() => {});
     };
+    const on = publicShare !== null;
+    // A sheet's Link tab is the link's setup step: an unpublished link opens on its options, with
+    // nothing to cancel back to. The card keeps Create public link first.
+    const inlineSetup = props.presentation === 'inline' && !on && props.loaded && !setupBlocked;
+    // Seeded before paint, so the options appear with their network default and comment settings.
+    React.useLayoutEffect(() => {
+        if (inlineSetup) configure();
+        // `configure` reads the props of the render that opened the setup; it runs once per opening.
+    }, [inlineSetup]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const create = async () => {
         if (creationDisabled || inFlight.current) return;
@@ -314,7 +323,6 @@ export function SessionPublicLinkCard(props: Readonly<{
         copyFeedback.markCopied('public-link');
     };
 
-    const on = publicShare !== null;
     const networkChoice = describePublicLinkNetworkChoice(props.networkPolicyLabel);
     return (
         <HappierPublicLinkCard
@@ -322,7 +330,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             testID={props.testID}
             published={on}
             loaded={props.loaded}
-            configuring={configuring && !setupBlocked}
+            configuring={(configuring || inlineSetup) && !setupBlocked}
             shareUrl={shareUrl}
             {...(props.urlLabel ? { urlLabel: props.urlLabel } : {})}
             title={t('session.sharing.publicLink')}
@@ -425,7 +433,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             createControl={setupBlocked ? null : <ToolbarButton
                 testID="session-public-link-create"
                 label={t('session.sharing.createPublicLink')}
-                tone={props.presentation === 'inline' ? 'default' : 'primary'}
+                tone="primary"
                 disabled={mutationsDisabled}
                 onPress={configure}
             />}
@@ -467,7 +475,7 @@ export function SessionPublicLinkCard(props: Readonly<{
                 onValueChange={setConsent}
                 disabled={busy}
             />}
-            cancelControl={<ToolbarButton
+            cancelControl={inlineSetup ? null : <ToolbarButton
                 testID="session-public-link-options-cancel"
                 label={t('common.cancel')}
                 disabled={busy}

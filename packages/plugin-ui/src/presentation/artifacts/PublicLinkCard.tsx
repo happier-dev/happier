@@ -45,7 +45,7 @@ export type HappierPublicLinkCardProps = Readonly<{
   /** Another operation on the issued link (a document's Access log), in the same row after New link. */
   linkControl?: ReactNode;
   turnOffControl: ReactNode;
-  /** Null withdraws the whole offer to make a link: the Home cannot publish until it is set up. */
+  /** Null withdraws the whole offer to make a link: the Home cannot publish until it is set up. Inline, an unpublished link opens on its options instead. */
   createControl: ReactNode;
   expiryControl: ReactNode;
   usesControl: ReactNode;
@@ -56,6 +56,7 @@ export type HappierPublicLinkCardProps = Readonly<{
   networkControl?: ReactNode;
   /** Who may comment and what guests see, chosen with the other options (a document's link). */
   commentsControl?: ReactNode;
+  /** Null when there is nothing to go back to (an inline Link tab's first setup). */
   cancelControl: ReactNode;
   submitControl: ReactNode;
   /** Settings of the issued link that change in place, under its actions. */
@@ -95,6 +96,8 @@ export function HappierPublicLinkCard(props: HappierPublicLinkCardProps) {
         <View style={styles.actions}>{props.createControl}</View>
       </> : null}
       {props.configuring ? <View style={styles.options} testID="session-public-link-options">
+        {/* In a sheet the setup is the tab itself, so it opens on what a link grants. */}
+        {props.presentation === 'inline' && !props.published ? <Text style={meta}>{props.description}</Text> : null}
         <View style={styles.optionGroup}><Text style={label}>{props.expiresLabel}</Text>{props.expiryControl}</View>
         <View style={styles.optionGroup}><Text style={label}>{props.usesLabel}</Text>{props.usesControl}</View>
         <View style={styles.consent}>

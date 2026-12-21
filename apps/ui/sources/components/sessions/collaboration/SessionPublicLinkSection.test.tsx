@@ -138,6 +138,7 @@ function PublicLink(props: Readonly<{
     scope?: Readonly<{ serverId: string; accountId: string }>;
     session?: Session | null;
     testID?: string;
+    presentation?: 'card' | 'inline';
 }>) {
     const session = props.session === undefined ? sessionFixture({ managePublicLink: true }) : props.session;
     const link = useSessionCollaborationPublicLink({
@@ -146,7 +147,8 @@ function PublicLink(props: Readonly<{
         session,
         availability: hostedAvailability(),
     });
-    return <SessionPublicLinkSection link={link} hasSession={session !== null} shareable testID={props.testID} />;
+    return <SessionPublicLinkSection link={link} hasSession={session !== null} shareable testID={props.testID}
+        presentation={props.presentation} />;
 }
 
 const status = (screen: RenderScreenResult, testID = 'session-public-link-status') => screen.findByTestId(testID)?.props.children;
@@ -192,8 +194,35 @@ describe('SessionPublicLinkSection', () => {
         await vi.waitFor(() => expect(screen.findByTestId('session-public-link-card')).not.toBeNull());
         await vi.waitFor(() => expect(status(screen)).toBe('Off'));
         expect(screen.findByTestId('session-public-link-create')).not.toBeNull();
+        // The card is two steps: Create public link first, the options only once asked for.
+        expect(screen.findByTestId('session-public-link-options')).toBeNull();
         // Publication is not a grant: it must never appear inside the access editor rows.
         expect(screen.findByTestId('session-access-editor')).toBeNull();
+    });
+
+    it('opens a Share sheet Link tab on the setup itself, with the primary create and nothing to cancel', async () => {
+        publication.getPublicLink.mockResolvedValue(null);
+        publication.createPublicLink.mockResolvedValue({ id: 'p1', expiresAt: null, useCount: 0, maxUses: null, isConsentRequired: true, updatedAt: 1 });
+        publication.removePublicLink.mockResolvedValue(undefined);
+        const screen = await renderScreen(<PublicLink presentation="inline" />);
+        await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-options')).not.toBeNull());
+        // What a link grants, then its options, without pressing Create public link first.
+        expect(screen.getTextContent()).toContain('Anyone with this link can view anonymously');
+        expect(screen.findByTestId('session-public-link-consent')).not.toBeNull();
+        expect(screen.findByTestId('session-public-link-network-off')).not.toBeNull();
+        expect(screen.findByTestId('session-public-link-create')).toBeNull();
+        expect(screen.findByTestId('session-public-link-options-cancel')).toBeNull();
+        await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-options-create')?.props.accessibilityState).toMatchObject({ disabled: false }));
+
+        await screen.pressByTestIdAsync('session-public-link-options-create');
+        await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-url')).not.toBeNull());
+        expect(screen.findByTestId('session-public-link-options')).toBeNull();
+
+        // Turning the link off returns the tab to its setup.
+        await screen.pressByTestIdAsync('session-public-link-turn-off');
+        await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-options')).not.toBeNull());
+        expect(screen.findHostByTestId('session-public-link-url')).toBeNull();
+        expect(screen.findByTestId('session-public-link-options-cancel')).toBeNull();
     });
 
     it('shows its isolated link with a fragment secret, Copy and QR code', async () => {

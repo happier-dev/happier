@@ -666,12 +666,12 @@ describe('DocumentShareSheet', () => {
             const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
             await settle();
             expect(host.publicRequests.filter(request => request.method === 'GET')).toHaveLength(1);
-            expect(screen.findByTestId('session-public-link-create')).toBeNull();
+            expect(screen.findByTestId('session-public-link-options')).toBeNull();
             expect(host.publicRequests.filter(request => request.method !== 'GET')).toEqual([]);
             await act(async () => { roster.resolve(); });
             await settle();
             await screen.pressByTestIdAsync('document-share-public-link');
-            expect(screen.findByTestId('session-public-link-create')).not.toBeNull();
+            expect(screen.findByTestId('session-public-link-options')).not.toBeNull();
         } finally { roster.resolve(); host.grantReadGate = null; }
     });
 
@@ -922,7 +922,6 @@ describe('DocumentShareSheet', () => {
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();
         await screen.pressByTestIdAsync('document-share-public-link');
-        await screen.pressByTestIdAsync('session-public-link-create');
         await screen.pressByTestIdAsync('session-public-link-options-create');
         await settle();
         await screen.pressByTestIdAsync('session-public-link-mutation-error-details-toggle');
@@ -1830,7 +1829,6 @@ describe('DocumentShareSheet', () => {
         }
         const screen = await renderScreen(<PreparedPreviewLink />);
         try {
-            await screen.pressByTestIdAsync('session-public-link-create');
             await screen.pressByTestIdAsync('session-public-link-options-create');
             await settle();
             expect(diagnosticCodes(screen, 'session-public-link-mutation-error')).toContain('public_share_isolation_unavailable');
@@ -2203,7 +2201,7 @@ describe('DocumentShareSheet', () => {
         expect(host.publicRequests).toEqual([{ method: 'GET' }]);
         await screen.pressByTestIdAsync('document-share-public-link');
         await settle();
-        expect(screen.findByTestId('session-public-link-create')).not.toBeNull();
+        expect(screen.findByTestId('session-public-link-options')).not.toBeNull();
     });
 
     it('shows an existing public link as on before the owner opens its controls', async () => {
@@ -2224,11 +2222,11 @@ describe('DocumentShareSheet', () => {
         expect(screen.findByTestId('document-share-grant-account:ana')).not.toBeNull();
         expect(screen.findByTestId('document-share-summary')).not.toBeNull();
         expect(screen.findByTestId('document-share-pane:link')).toBeNull();
-        expect(screen.findByTestId('session-public-link-create')).toBeNull();
+        expect(screen.findByTestId('session-public-link-options')).toBeNull();
 
         await screen.pressByTestIdAsync('document-share-public-link');
         await settle();
-        expect(screen.findByTestId('session-public-link-create')).not.toBeNull();
+        expect(screen.findByTestId('session-public-link-options')).not.toBeNull();
 
         await screen.pressByTestIdAsync('document-share-tab:people');
         await settle();
@@ -2483,7 +2481,6 @@ describe('DocumentShareSheet', () => {
         await settle();
         await screen.pressByTestIdAsync('document-share-public-link');
         await settle();
-        await screen.pressByTestIdAsync('session-public-link-create');
         await settle();
         expect(screen.findByTestId('document-share-public-link-environment')).not.toBeNull();
         expect(screen.getTextContent()).toContain('DEPLOY_TOKEN');
@@ -2575,7 +2572,7 @@ describe('DocumentShareSheet', () => {
         const text = screen.getTextContent();
         expect(text).toContain(t('shareSheet.publicLink.gone'));
         expect(text).not.toContain(t('session.collaboration.pane.linkLoadFailed'));
-        expect(screen.findByTestId('session-public-link-create')).not.toBeNull();
+        expect(screen.findByTestId('session-public-link-options')).not.toBeNull();
         expect(screen.findByTestId('session-public-link-turn-off')).toBeNull();
         expect(text).not.toContain(t('common.retry'));
     });
@@ -2593,7 +2590,7 @@ describe('DocumentShareSheet', () => {
         await answerNativeReview();
         await settle();
         expect(screen.findByTestId('session-public-link-mutation-error')).toBeNull();
-        expect(screen.findByTestId('session-public-link-create')).not.toBeNull();
+        expect(screen.findByTestId('session-public-link-options')).not.toBeNull();
     });
 
     it('keeps publication off and reports missing Home isolation without suggesting a blind retry', async () => {
@@ -2618,7 +2615,6 @@ describe('DocumentShareSheet', () => {
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();
         await screen.pressByTestIdAsync('document-share-public-link');
-        await screen.pressByTestIdAsync('session-public-link-create');
         // A workflow carries no visuals, so there is no network access to switch off.
         expect(screen.findByTestId('session-public-link-network-off')).toBeNull();
         await screen.pressByTestIdAsync('session-public-link-expiry:30');
@@ -2642,7 +2638,6 @@ describe('DocumentShareSheet', () => {
         await settle();
         await reopened.pressByTestIdAsync('document-share-public-link');
         expect(reopened.findByTestId('session-public-link-mutation-error')).toBeNull();
-        await reopened.pressByTestIdAsync('session-public-link-create');
         await reopened.pressByTestIdAsync('session-public-link-expiry:30');
         await reopened.pressByTestIdAsync('session-public-link-options-create');
         await settle();
@@ -2696,7 +2691,6 @@ describe('DocumentShareSheet', () => {
         await settle();
         await screen.pressByTestIdAsync('document-share-public-link');
         await settle();
-        await screen.pressByTestIdAsync('session-public-link-create');
         await screen.pressByTestIdAsync('session-public-link-options-create');
         await settle();
         expect(confirmAction).not.toHaveBeenCalled();
@@ -2753,7 +2747,7 @@ describe('DocumentShareSheet', () => {
         await waitForHomeGovernance(() => expect(host.publicShare).toBeNull());
         await settle();
         expect(screen.findByTestId('session-public-link-url')).toBeNull();
-        expect(screen.findByTestId('session-public-link-create')).not.toBeNull();
+        expect(screen.findByTestId('session-public-link-options')).not.toBeNull();
         expect(host.publicRequests.some(request => request.method === 'DELETE')).toBe(true);
     });
 
@@ -2766,7 +2760,6 @@ describe('DocumentShareSheet', () => {
         await settle();
         await screen.pressByTestIdAsync('document-share-public-link');
         await settle();
-        await screen.pressByTestIdAsync('session-public-link-create');
         expect(host.publicRequests.some(request => request.method === 'POST')).toBe(false);
         await act(async () => { screen.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
         await screen.pressByTestIdAsync('session-public-link-options-create');
@@ -2790,7 +2783,6 @@ describe('DocumentShareSheet', () => {
         const screen = await renderScreen(<DocumentShareSheet artifactId="visual" kind="html" />);
         await settle();
         await screen.pressByTestIdAsync('document-share-public-link');
-        await screen.pressByTestIdAsync('session-public-link-create');
         host.document = { ...host.document, body: JSON.stringify({ ...JSON.parse(host.document.body), requestedCapabilities: { network: 'open' } }) };
         host.documentVersion += 1;
         await screen.pressByTestIdAsync('session-public-link-options-create');
@@ -2811,7 +2803,6 @@ describe('DocumentShareSheet', () => {
         const screen = await renderScreen(<DocumentShareSheet artifactId="visual" kind="html" />);
         await settle();
         await screen.pressByTestIdAsync('document-share-public-link');
-        await screen.pressByTestIdAsync('session-public-link-create');
         host.document = { ...host.document, body: JSON.stringify({ ...artifactHtmlBundleFromBodyV1('<p>Edited visual</p>'),
             requestedCapabilities: { networkOrigins: ['https://two.example.test', 'https://one.example.test'] } }) };
         host.documentVersion += 1;
@@ -2831,7 +2822,7 @@ describe('DocumentShareSheet', () => {
         await settle();
         await screen.pressByTestIdAsync('document-share-public-link');
         await vi.waitFor(() => expect(screen.findByTestId('session-public-link-retry')).not.toBeNull());
-        expect(screen.findByTestId('session-public-link-create')).toBeNull();
+        expect(screen.findByTestId('session-public-link-options-create')).toBeNull();
         expect(host.publicRequests.some(request => request.method === 'POST')).toBe(false);
         expect(host.documentUpdates).toEqual([]);
     });
@@ -2862,7 +2853,7 @@ describe('DocumentShareSheet', () => {
             expect(host.publicShare).toBeNull();
             await screen.pressByTestIdAsync('document-share-public-link');
             expect(screen.findByTestId('session-public-link-retry')).not.toBeNull();
-            expect(screen.findByTestId('session-public-link-create')).toBeNull();
+            expect(screen.findByTestId('session-public-link-options-create')).toBeNull();
         } finally { await screen.unmount(); }
     });
 
@@ -2879,7 +2870,6 @@ describe('DocumentShareSheet', () => {
         try {
             await settle();
             await screen.pressByTestIdAsync('document-share-public-link');
-            await screen.pressByTestIdAsync('session-public-link-create');
             await act(async () => { screen.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
             await screen.pressByTestIdAsync('session-public-link-options-create');
             await vi.waitFor(() => expect(host.publicShare).not.toBeNull());
@@ -2903,8 +2893,7 @@ describe('DocumentShareSheet', () => {
             return <DocumentPublicLinkSection link={link} idPrefix="" kind="html" />;
         }
         const screen = await renderScreen(<PublicLink />);
-        await vi.waitFor(() => expect(screen.findByTestId('session-public-link-create')).not.toBeNull());
-        await screen.pressByTestIdAsync('session-public-link-create');
+        await vi.waitFor(() => expect(screen.findByTestId('session-public-link-options')).not.toBeNull());
         host.documentVersion += 1;
         host.document = { ...host.document,
             body: JSON.stringify({ ...artifactHtmlBundleFromBodyV1('<p>Changed saved visual</p>'), requestedCapabilities: { network: 'open' } }) };
@@ -3086,7 +3075,6 @@ describe('DocumentShareSheet', () => {
         const screen = await renderScreen(<DocumentShareSheet artifactId="visual" kind="widget-definition.v1" />);
         await settle();
         await screen.pressByTestIdAsync('document-share-public-link');
-        await screen.pressByTestIdAsync('session-public-link-create');
         await act(async () => { screen.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
         await screen.pressByTestIdAsync('session-public-link-options-create');
         await vi.waitFor(() => expect(host.publicShare).not.toBeNull());
@@ -3108,7 +3096,6 @@ describe('DocumentShareSheet', () => {
         const screen = await renderScreen(<DocumentShareSheet artifactId="visual" kind="widget-definition.v1" />);
         await settle();
         await screen.pressByTestIdAsync('document-share-public-link');
-        await screen.pressByTestIdAsync('session-public-link-create');
         await act(async () => { screen.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
         await screen.pressByTestIdAsync('session-public-link-options-create');
         await vi.waitFor(() => expect(screen.findByTestId('session-public-link-mutation-error')).not.toBeNull());
@@ -3125,7 +3112,6 @@ describe('DocumentShareSheet', () => {
         await settle();
         await screen.pressByTestIdAsync('document-share-public-link');
         await settle();
-        await screen.pressByTestIdAsync('session-public-link-create');
         expect(screen.getTextContent()).toContain(t('session.collaboration.pane.linkNetworkCount', { count: 1, total: 1 }));
         await screen.pressByTestIdAsync('session-public-link-options-create');
         await settle();

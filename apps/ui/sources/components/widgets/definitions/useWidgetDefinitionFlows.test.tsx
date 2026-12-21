@@ -1191,17 +1191,15 @@ describe('widget definition flows', () => {
             const artifactId = harness.artifacts(serverId).list().at(-1)!.id;
             harness.answer(serverId, `GET /v1/public-shares?subjectKind=artifact&subjectId=${artifactId}`, { body: { publicShares: [] } });
             await screen.pressByTestIdAsync('copyHandoff.share:document-share-public-link');
-            await vi.waitFor(() => expect(screen.findByTestId('session-public-link-create'), screen.getTextContent()).not.toBeNull());
-            await screen.pressByTestIdAsync('session-public-link-create');
-            await screen.pressByTestIdAsync('session-public-link-options-cancel');
+            // The Link tab opens on the link's setup; opening it publishes nothing.
+            await vi.waitFor(() => expect(screen.findByTestId('session-public-link-options'), screen.getTextContent()).not.toBeNull());
             expect(harness.requestsFor('/v1/public-shares').filter(request => request.input)).toHaveLength(0);
             const createdArtifacts = 1;
             expect(harness.requestsFor('/v1/artifacts').filter(request => request.input)).toHaveLength(createdArtifacts);
             expect(harness.artifacts(serverId).list()).toHaveLength(createdArtifacts);
             const foreignHome = await harness.addHome({ name: 'Foreign Home', serverUrl: 'https://foreign-home.example', accountId: 'account-b' });
             storage.setState({ profileScope: { serverId: foreignHome, accountId: 'account-b' }, settingsScope: { serverId: foreignHome, accountId: 'account-b' } });
-            await vi.waitFor(() => expect(screen.findByTestId('session-public-link-create')).not.toBeNull());
-            await screen.pressByTestIdAsync('session-public-link-create');
+            await vi.waitFor(() => expect(screen.findByTestId('session-public-link-options-create')).not.toBeNull());
             await screen.pressByTestIdAsync('session-public-link-options-create');
             await vi.waitFor(() => expect(screen.findByTestId('session-public-link-mutation-error')).not.toBeNull());
             await screen.pressByTestIdAsync('session-public-link-options-create');

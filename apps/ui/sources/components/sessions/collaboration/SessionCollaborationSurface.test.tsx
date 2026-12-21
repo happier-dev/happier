@@ -468,7 +468,6 @@ describe('SessionCollaborationSurface', () => {
         expect(screen.findByTestId('session-public-link-card')).toBeNull();
         await screen.pressByTestIdAsync('session-access-editor:collaboration:session-access-public-link');
         await vi.waitFor(() => expect(screen.findByTestId('session-public-link-card')).not.toBeNull());
-        await screen.pressByTestIdAsync('session-public-link-create');
         await vi.waitFor(() => expect(screen.findByTestId('session-public-link-options')).not.toBeNull());
         await act(async () => { screen.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
         await screen.pressByTestIdAsync(peopleTab);
