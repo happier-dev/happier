@@ -302,13 +302,15 @@ export function createWorkflowCodeModeConnection(params: Readonly<{
         const bridgeOpening = sourceFilter === 'happier' ? null : resolveMcpBridge(signal).catch(() => null);
         const actionOutcome = await action;
         const broker = await bridgeOpening;
-        if (sourceFilter && broker && 'failure' in broker) return broker.failure;
-        const bridge = broker && !('failure' in broker) ? broker : null;
-        const custom = bridge
-          ? await bridge.list(signal)
-          : sourceFilter === 'happier' && (params.mcpBridge || params.openMcpBroker)
-            ? { tools: [], warnings: [] }
-            : null;
+        const refusal = broker && 'failure' in broker ? broker.failure : null;
+        if (sourceFilter && refusal) return refusal;
+        const custom = broker && !('failure' in broker)
+          ? await broker.list(signal)
+          : refusal
+            ? { tools: [], warnings: [{ source: 'mcp', error: refusal.errorCode }] }
+            : sourceFilter === 'happier' && (params.mcpBridge || params.openMcpBroker)
+              ? { tools: [], warnings: [] }
+              : null;
         if (!custom) return actionOutcome;
         const query = typeof input.query === 'string' ? input.query.trim().toLowerCase() : '';
         const matchedMcpTools = custom.tools

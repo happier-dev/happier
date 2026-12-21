@@ -132,7 +132,10 @@ it.each([
         for (const operation of ['call', 'describe', 'search'] as const) {
           results.push(await connection.execute(operation, { source: 'child', tool: 'echo', args: {} }, controller.signal));
         }
-        return results;
+        const query = { query: 'workflow', limit: 5 };
+        const builtInSearch = await connection.execute('search', { ...query, source: 'happier' }, controller.signal);
+        const aggregateSearch = await connection.execute('search', query, controller.signal);
+        return { targeted: results, builtInSearch, aggregateSearch };
       }
       const handle = await open({ context, signal: controller.signal });
       cleanups.push(() => handle.close());
@@ -147,7 +150,13 @@ it.each([
         const expected = refusal === 'agent_launch_kind_unavailable'
           ? { ok: false, errorCode: 'agent_isolation_unavailable', failureCause: { errorCode: 'agent_isolation_unavailable' } }
           : { ok: false, errorCode: refusal, error: 'requester_account_context_retired' };
-        expect(outcome).toMatchObject([expected, expected, expected]);
+        expect(outcome).toMatchObject({
+          targeted: [expected, expected, expected],
+          builtInSearch: { ok: true, result: { actionSpecs: expect.any(Array), mcpTools: [] } },
+          aggregateSearch: { ok: true, result: { actionSpecs: expect.any(Array), mcpTools: [],
+            warnings: [{ source: 'mcp', error: expected.errorCode }] } },
+        });
+        expect(outcome).not.toHaveProperty('builtInSearch.result.warnings');
         expect(JSON.stringify(outcome)).not.toContain(MACHINE_VALUE);
       } else {
         expect(outcome).toMatchObject({ refused: refusal === 'agent_launch_kind_unavailable'
