@@ -1447,4 +1447,30 @@ export function discussionReadCostContracts() {
             await db.team.delete({ where: { id: team.id } });
         }
     }, 120_000);
+
+    it('skips unread aggregate SQL for caught-up discussions on listDiscussions', async () => {
+        const owner = await account();
+        const created = await createDiscussion({ actorAccountId: owner.id, authentication, request: {
+            creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Caught up' } },
+            firstMessage: { localId: randomUUID(), content: body, mentionedAccountIds: [] },
+        } });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        await db.discussionReadState.upsert({
+            where: { discussionId_accountId: { discussionId, accountId: owner.id } },
+            create: { discussionId, accountId: owner.id, lastReadSeq: 1 },
+            update: { lastReadSeq: 1 },
+        });
+
+        const measured = await sqlProfile.measure(() => listDiscussions({
+            actorAccountId: owner.id, authentication, state: 'active', limit: 10,
+        }));
+        expect(measured.result.ok).toBe(true);
+        if (!measured.result.ok) return;
+        expect(measured.result.value.discussions).toHaveLength(1);
+        expect(measured.result.value.discussions[0]).toMatchObject({ id: discussionId, unreadCount: 0, unreadMentionCount: 0 });
+        const unreadAggregates = measured.statements.filter(({ sql }) =>
+            /COUNT\(/i.test(sql) && /["`]DiscussionMessage["`]/i.test(sql)).length;
+        expect(unreadAggregates).toBe(0);
+    });
 }

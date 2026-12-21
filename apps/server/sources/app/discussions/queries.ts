@@ -555,7 +555,7 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                         discussionIds: scopedIds.map(row => row.id),
                         accountId: input.actorAccountId,
                         authentication: input.authentication,
-                        includeActorAudience: true,
+                        includeActorAudience: !existenceOnly,
                         includeDiscussionRow: true,
                         ...(input.sharedWithTeamId === undefined ? {} : { qualifiedTeamIds: new Set([input.sharedWithTeamId]) }),
                     });
@@ -598,7 +598,7 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                     } else rows = await readWindow();
                     if (rows.length === 0) return discussionSuccess({ discussions, nextCursor: null });
                     contexts = await resolveDiscussionContextsInTx(tx, { discussionIds: rows.map(row => row.id), accountId: input.actorAccountId,
-                        authentication: input.authentication, includeActorAudience: true, includeDiscussionRow: true,
+                        authentication: input.authentication, includeActorAudience: !existenceOnly, includeDiscussionRow: true,
                         ...(input.sharedWithTeamId === undefined ? {} : { qualifiedTeamIds: new Set([input.sharedWithTeamId]) }) });
                     admitted = rows.flatMap(entry => {
                         const row = contexts.get(entry.id)?.discussionRow;

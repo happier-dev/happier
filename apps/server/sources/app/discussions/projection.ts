@@ -388,7 +388,10 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
 
     const cursorByDiscussion = new Map(cursors.map((row) => [row.discussionId, row.lastReadSeq]));
 
-    const unreadByDiscussion = await countUnreadSummaryInTx(tx, params.viewerAccountId, cursors);
+    const unreadCursors = cursors.filter(cursor => cursor.lastReadSeq < (latestSeqByDiscussion.get(cursor.discussionId) ?? 0));
+    const unreadByDiscussion = unreadCursors.length > 0
+        ? await countUnreadSummaryInTx(tx, params.viewerAccountId, unreadCursors)
+        : new Map();
 
     for (const discussion of params.discussions) {
         const latestMessage = latestByDiscussion.get(discussion.id);
