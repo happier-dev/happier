@@ -296,8 +296,9 @@ export async function selectAffectedTests(rootDir: string, changedFiles: readonl
       'agent.F10.composed.test.ts', 'requesterDemand.composed.test.ts',
     ].map(file => DBW_CORE_LAYER + file) : []),
     ...(workbenchChanged || deploymentRuntimeChanged || managedDatabaseChanged ? [
-      'environment.F9.composed.test.ts', 'access.F3.composed.test.ts', 'managed.F4.composed.test.ts',
-    ].map(file => DBW_CORE_LAYER + file) : []),
+      DBW_CORE_LAYER + 'environment.F9.composed.test.ts', DBW_CORE_LAYER + 'access.F3.composed.test.ts',
+      `${TESTS_DIR}/suites/core-e2e/databaseWorkbench.managed.F4.composed.slow.e2e.test.ts`,
+    ] : []),
     ...(nativeTelemetryChanged ? [DBW_NATIVE_DEPLOYMENT] : []),
   ];
   for (const file of workbenchJourneys) {

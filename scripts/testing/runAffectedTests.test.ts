@@ -94,7 +94,7 @@ test('Workbench journeys reach the dynamically loaded UI, daemon and collector',
     const console = 'packages/tests/suites/core-layer/databaseWorkbench.console.F2.composed.test.ts';
     const environment = 'packages/tests/suites/core-layer/databaseWorkbench.environment.F9.composed.test.ts';
     const insights = 'packages/tests/suites/core-layer/databaseWorkbench.insights.F6.composed.test.ts';
-    const managed = 'packages/tests/suites/core-layer/databaseWorkbench.managed.F4.composed.test.ts';
+    const managed = 'packages/tests/suites/core-e2e/databaseWorkbench.managed.F4.composed.slow.e2e.test.ts';
     for (const file of [browser, phone, ship, native, demand, nativeTelemetry, capture, console, environment, insights, managed]) {
       await mkdir(join(root, file, '..'), { recursive: true });
       await writeFile(join(root, file), 'export {};');
@@ -116,6 +116,9 @@ test('Workbench journeys reach the dynamically loaded UI, daemon and collector',
     ] as const) {
       assert.deepEqual((await select(owner)).journeyFiles.sort(), [...expected].sort(), owner);
     }
+    const managedCommands = planAffectedTestCommands(await select('packages/plugins/deployment-supabase/src/data/database.ts'));
+    assert.deepEqual(managedCommands.filter(command => command.args.includes(managed.slice('packages/tests/'.length)))
+      .map(command => command.id), ['core-e2e slow']);
     const commands = planAffectedTestCommands(await select('apps/cli/src/deployments/deploymentTelemetryJourney.composed.testkit.ts'));
     const db = commands.find(command => command.id === 'native deployment telemetry');
     assert.deepEqual(db?.args, ['run', 'test:db-contract:postgres:docker', '--contract-workspace', 'cli',
