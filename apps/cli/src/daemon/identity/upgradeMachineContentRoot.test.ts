@@ -1,6 +1,8 @@
-import { randomBytes } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { randomBytes, X509Certificate } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls';
+import fastify from 'fastify';
 import { afterEach, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveEd25519KeyPair, verifyEd25519Signature } from '@happier-dev/protocol/crypto/ed25519';
@@ -11,6 +13,7 @@ import { createKeyChallengeProofSigningInputV3, KeyChallengeV2AuthRequestSchema,
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import {
+    buildMachineContentRootUpgradePathV1,
     createMachineContentRootDirectAcknowledgementInputV1,
     MachineContentRootUpgradeOperationV1Schema,
     verifyMachineContentRootRequestV1,
@@ -18,6 +21,7 @@ import {
 import type { z } from 'zod/mini';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 
 const { io } = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io }));
@@ -80,6 +84,49 @@ it('skips the upgrade write when the Home does not serve the route', async () =>
         expect(post).not.toHaveBeenCalled();
     });
 });
+
+it('presents the configured Home certificate when acknowledging the Machine content root', async () => {
+    await withPredecessorInstallation(async ({ scope }) => {
+        const [serverIdentity, clientIdentity] = await Promise.all([
+            createEphemeralTlsServerFixture(),
+            createEphemeralTlsServerFixture({ usage: 'client' }),
+        ]);
+        const [key, cert, ca, serverCa, leaf] = await Promise.all([
+            readFile(serverIdentity.privateKeyPath),
+            readFile(serverIdentity.leafCertificatePath),
+            readFile(clientIdentity.caCertificatePath),
+            readFile(serverIdentity.caCertificatePath, 'utf8'),
+            readFile(clientIdentity.leafCertificatePath),
+        ]);
+        const trustedCAs = getCACertificates('default');
+        const home = fastify({ https: { key, cert, ca, requestCert: true, rejectUnauthorized: true }, forceCloseConnections: true });
+        const observed: string[] = [];
+        home.get(buildMachineContentRootUpgradePathV1(machineId), async (request, reply) => {
+            const socket = request.raw.socket;
+            expect(request.headers.authorization).toBe(`Bearer ${scope.credentials.token}`);
+            if (socket instanceof TLSSocket && socket.authorized) observed.push(socket.getPeerCertificate().fingerprint256);
+            return reply.code(404).send();
+        });
+        try {
+            const origin = await home.listen({ host: '127.0.0.1', port: 0 });
+            setDefaultCACertificates([...trustedCAs, serverCa]);
+            vi.stubEnv('HAPPIER_SERVER_URL', undefined);
+            vi.stubEnv('NO_PROXY', '127.0.0.1');
+            const { addServerProfile } = await import('@/server/serverProfiles');
+            const { reloadConfiguration } = await import('@/configuration');
+            reloadConfiguration();
+            const profile = await addServerProfile({ name: 'Certificate Home', serverUrl: origin, webappUrl: origin, use: true,
+                clientCertificate: { origin, certificatePath: clientIdentity.leafCertificatePath, keyPath: clientIdentity.privateKeyPath } });
+            reloadConfiguration();
+            const { upgradeOwnMachineContentRoot } = await import('./upgradeMachineContentRoot');
+            await upgradeOwnMachineContentRoot({ ...scope, serverId: profile.id, serverHttpBaseUrl: origin });
+            expect(observed).toEqual([new X509Certificate(leaf).fingerprint256]);
+        } finally {
+            setDefaultCACertificates(trustedCAs);
+            await Promise.all([home.close(), serverIdentity.cleanup(), clientIdentity.cleanup()]);
+        }
+    });
+}, 120_000);
 
 it('acknowledges the retained 0.2 installation when authenticated Account currentness reports enrollment', async () => {
     vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', '1');
@@ -222,11 +269,15 @@ it.each(['retained', 'new'] as const)('acknowledges the %s recovery-login Machin
         });
         if (!enrollment) throw new Error('Expected the Home fixture to be PQ-enrolled');
         const { binding } = enrollment;
-        const serverFeatures = await import('@/features/serverFeaturesClient');
-        const readFeatures = vi.spyOn(serverFeatures, 'fetchServerFeaturesSnapshot');
-        readFeatures.mockResolvedValue({ status: 'ready', features: FeaturesResponseSchema.parse({
+        const features = FeaturesResponseSchema.parse({
             features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } },
-        }) });
+        });
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+            if (url === `${serverUrl}/v1/features` || url === `${serverUrl}/v1/features/authenticated`) {
+                return Response.json(features);
+            }
+            throw new Error(`Unexpected fetch ${url}`);
+        });
         const currentness = { mode: 'e2ee' as const, version: 2, updatedAt: 1,
             signingKeyFingerprint: 'signer', contentKeyFingerprint: 'content', accountScopedWriteV2At: null,
             pqEnrollmentAvailable: true as const, signedXWingRecipient: enrollment, recipientEd25519Pk: binding.ed25519Pk };
