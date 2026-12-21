@@ -711,4 +711,86 @@ describe('BasePermissionHandler allowlist', () => {
       process.off('unhandledRejection', onUnhandled);
     }
   });
+
+  it('keeps concurrent revoked session grants excluded across unacknowledged denial writes while preserving unrelated grants', async () => {
+    const session = new FakeSession();
+    const handler = new TestPermissionHandler(session as any);
+    const rpc = session.rpcHandlerManager.handlers.get('permission');
+    expect(rpc).toBeDefined();
+
+    const inputA = { path: '/tmp/a.txt' };
+    const inputB = { path: '/tmp/b.txt' };
+    const inputC = { path: '/tmp/c.txt' };
+
+    const pA = handler.request('perm-a', 'Edit', inputA);
+    await rpc!({ id: 'perm-a', approved: true, decision: 'approved_for_session' });
+    await pA;
+
+    const pB = handler.request('perm-b', 'Write', inputB);
+    await rpc!({ id: 'perm-b', approved: true, decision: 'approved_for_session' });
+    await pB;
+
+    const pC = handler.request('perm-c', 'Read', inputC);
+    await rpc!({ id: 'perm-c', approved: true, decision: 'approved_for_session' });
+    await pC;
+
+    expect(handler.isAllowed('Edit', inputA)).toBe(true);
+    expect(handler.isAllowed('Write', inputB)).toBe(true);
+    expect(handler.isAllowed('Read', inputC)).toBe(true);
+
+    // Hold both denial persistence writes pending so getAgentStateSnapshot() still holds the
+    // prior `approved_for_session` entries when the second denial rebuilds the allowlist.
+    const deferredWrites: Array<() => void> = [];
+    const originalUpdateAgentState = session.updateAgentState.bind(session);
+    vi.spyOn(session, 'updateAgentState').mockImplementation((updater: (state: any) => any) => {
+      return new Promise<void>((resolve) => {
+        deferredWrites.push(() => {
+          originalUpdateAgentState(updater);
+          resolve();
+        });
+      }) as unknown as void;
+    });
+
+    handler.recordCompletedDenial('perm-a', 'Edit', inputA, 'mode tightened');
+    expect(handler.isAllowed('Edit', inputA)).toBe(false);
+    expect(handler.isAllowed('Write', inputB)).toBe(true);
+    expect(handler.isAllowed('Read', inputC)).toBe(true);
+
+    // Second concurrent denial before perm-a's write settles MUST NOT restore perm-a's grant!
+    handler.recordCompletedDenial('perm-b', 'Write', inputB, 'mode tightened');
+    expect(handler.isAllowed('Edit', inputA)).toBe(false);
+    expect(handler.isAllowed('Write', inputB)).toBe(false);
+    expect(handler.isAllowed('Read', inputC)).toBe(true);
+
+    expect(deferredWrites).toHaveLength(2);
+    for (const flushWrite of deferredWrites) flushWrite();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    expect(session.agentState.completedRequests['perm-a']).toMatchObject({ status: 'denied', decision: 'denied' });
+    expect(session.agentState.completedRequests['perm-b']).toMatchObject({ status: 'denied', decision: 'denied' });
+    expect(handler.isAllowed('Edit', inputA)).toBe(false);
+    expect(handler.isAllowed('Write', inputB)).toBe(false);
+    expect(handler.isAllowed('Read', inputC)).toBe(true);
+
+    // Even if snapshot still shows an earlier `denied` for `perm-a` while a queued auto-approval write
+    // has not yet committed, an unsettled `recordCompletedDenial('perm-a')` must NOT drop its token early.
+    deferredWrites.length = 0;
+    (handler as unknown as { recordAutoDecision: (id: string, tool: string, input: unknown, decision: string) => void })
+      .recordAutoDecision('perm-a', 'Edit', inputA, 'approved_for_session');
+    handler.recordCompletedDenial('perm-a', 'Edit', inputA, 'mode tightened again');
+    expect(deferredWrites).toHaveLength(2);
+    // Flush only Write #1 (the earlier auto-approval), leaving Write #2 (the denial) still pending.
+    deferredWrites[0]!();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(session.agentState.completedRequests['perm-a']).toMatchObject({ status: 'approved', decision: 'approved_for_session' });
+    // Trigger another reseed before Write #2 settles: perm-a MUST stay excluded!
+    handler.recordCompletedDenial('perm-b', 'Write', inputB, 'mode tightened again');
+    expect(handler.isAllowed('Edit', inputA)).toBe(false);
+    expect(handler.isAllowed('Read', inputC)).toBe(true);
+    for (const flushWrite of deferredWrites.slice(1)) flushWrite();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(session.agentState.completedRequests['perm-a']).toMatchObject({ status: 'denied', decision: 'denied' });
+    expect(handler.isAllowed('Edit', inputA)).toBe(false);
+    expect(handler.isAllowed('Read', inputC)).toBe(true);
+  });
 });

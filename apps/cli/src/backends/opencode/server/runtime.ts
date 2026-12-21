@@ -5018,15 +5018,6 @@ export function createOpenCodeServerRuntime(params: {
           }
         }
         const finalizeClearedPermissionRequest = (entryKey: string): void => {
-          const pendingEntry = pendingPermissionRepliesByKey?.get(entryKey);
-          if (pendingEntry?.reply === 'reject' && pendingEntry.approvedRequestMeta && pendingEntry.denialOverrideReason) {
-            params.permissionHandler.recordCompletedDenial?.(
-              pendingEntry.approvedRequestMeta.requestId,
-              pendingEntry.approvedRequestMeta.toolName,
-              pendingEntry.approvedRequestMeta.toolInput,
-              pendingEntry.denialOverrideReason,
-            );
-          }
           pendingPermissionRepliesByKey?.delete(entryKey);
           approvedPermissionRequestMetaByKey?.delete(entryKey);
         };
