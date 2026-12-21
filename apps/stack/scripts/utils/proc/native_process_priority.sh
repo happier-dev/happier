@@ -24,7 +24,7 @@ exec_in_jobs_scope() {
 }
 
 exec_in_new_jobs_scope() {
-  jobs_slice_current_nice=$(ps -o ni= -p "$$") || return
+  jobs_slice_current_nice=$(heavyweight_process_field "$$" ni) || return
   jobs_slice_current_nice=$((jobs_slice_current_nice))
   jobs_slice_nice=$jobs_slice_current_nice
   if [ "$jobs_slice_nice" -lt 10 ]; then jobs_slice_nice=10; fi

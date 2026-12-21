@@ -7,7 +7,7 @@ import { performance } from 'node:perf_hooks';
 import { mkdir, readFile, writeFile, access, chmod, readdir, copyFile, unlink, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
-import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
+import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture, processCensusEnv } from '../../testkit/core/native_admission_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 
 const custody = new URL('./remote_execution_custody.sh', import.meta.url).pathname;
@@ -176,19 +176,6 @@ test('unrelated nondumpable process does not veto abandoned scratch while a live
   assert.equal(command.status, 0, command.stderr);
   await assert.rejects(access(command.stdout.trim()), { code: 'ENOENT' }, 'the observer must not retain finished private scratch');
 });
-
-async function processCensusEnv(root, pids) {
-  if (process.platform !== 'linux') return { ...process.env };
-  // Scope only the OS census to the fixture's known processes. Denied host
-  // reads have a separate native contract above. Keep real /proc/group checks.
-  writeFakeBin({ root, name: 'ps', content: `#!/bin/sh
-if [ "$*" = '-eo pid=,pgid=,stat=,uid=' ]; then
-  exec /bin/ps -p ${pids.join(',')} -o pid=,pgid=,stat=,uid=
-fi
-exec /bin/ps "$@"
-` });
-  return { ...process.env, PATH: `${join(root, 'bin')}:${process.env.PATH}` };
-}
 
 test('routed Linux scratch uses private disk-backed roots and preserves an explicit TMPDIR', async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-worker-scratch-' });
@@ -1210,17 +1197,15 @@ test('delayed group cancellation reports unavailable identity without signaling 
   t.after(() => leader.kill('SIGTERM'));
   const pidFile = join(root, 'identity.pid');
   const signals = join(root, 'signals');
-  const tokenReads = join(root, 'token-reads');
   await writeFile(pidFile, `${process.pid}\n${leader.pid}\n`);
-    // ps, kernel-token reads and signals are the OS boundary. Simulate reuse
+  // ps, kernel-token reads and signals are the OS boundary. Simulate reuse
   // during TERM grace without creating or signaling any unrelated real group.
   for (const identityState of ['reused', 'unavailable']) {
+    await writeFile(signals, '');
     const bootstrap = `
     ps() {
       case "$*" in
         '-p ${process.pid} -o command=') printf '%s\\n' identity-execution ;;
-        '-p ${leader.pid} -o ppid=') printf '%s\\n' ${process.pid} ;;
-        '-p ${leader.pid} -o pgid=') printf '%s\\n' ${leader.pid} ;;
         '-eo pid=,pgid=') printf '%s %s\\n' ${leader.pid} ${leader.pid} ;;
       esac
     }
@@ -1231,13 +1216,16 @@ test('delayed group cancellation reports unavailable identity without signaling 
       # only this OS stat record, keeping its real parser and guards active.
       case "\${heavyweight_stat_line-}" in
         '${leader.pid} ('*)
-          ${identityState === 'unavailable' ? 'heavyweight_stat_line=unavailable' : `if [ -f ${quote(tokenReads)} ]; then fixture_token=202; else : > ${quote(tokenReads)}; fixture_token=101; fi
-          heavyweight_stat_line="${leader.pid} (fixture) S ${Array(18).fill('0').join(' ')} $fixture_token"`} ;;
+          heavyweight_stat_line="${leader.pid} (fixture) S ${process.pid} ${leader.pid} ${Array(16).fill('0').join(' ')} 101"
+          if [ -s ${quote(signals)} ]; then
+            ${identityState === 'unavailable' ? 'heavyweight_stat_line=unavailable' : 'heavyweight_stat_line="${heavyweight_stat_line% *} 202"'}
+          fi ;;
       esac
     }
     kill() {
       local observed_signal=$1
       [ "$observed_signal" != -s ] || observed_signal="-$2"
+      [ "$observed_signal" != -0 ] || return 0
       printf '%s %s\\n' "$observed_signal" "\${!#}" >> ${quote(signals)}
       [ "$observed_signal" != -TERM ]
     }

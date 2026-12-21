@@ -70,6 +70,19 @@ printf 'compiled session holder' > "$CARGO_TARGET_DIR/$target/release/happier-se
   };
 }
 
+// Restrict only the scratch census of a simulated Linux worker. Its process
+// identities and group membership still come from the real kernel.
+export function processCensusEnv(root, pids, env = process.env) {
+  if (process.platform !== 'linux') return { ...env };
+  writeFakeBin({ root, name: 'ps', content: `#!/bin/sh
+if [ "$*" = '-eo pid=,pgid=,stat=,uid=' ]; then
+  exec /bin/ps -p ${pids.join(',')} -o pid=,pgid=,stat=,uid=
+fi
+exec /bin/ps "$@"
+` });
+  return { ...env, PATH: `${join(root, 'bin')}:${env.PATH}` };
+}
+
 /** A simulated physical worker cannot inherit the runner's custody or CPU budget.
  * Layer intentional fixture worker settings onto the returned environment.
  */

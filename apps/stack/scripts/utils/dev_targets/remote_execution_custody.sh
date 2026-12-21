@@ -94,7 +94,7 @@ group_has_current_member() {
   for identity in $2; do
     member=${identity%%:*}; token=${identity#*:}
     heavyweight_process_is_current "$member" "$token" || continue
-    current_group=$(ps -p "$member" -o pgid= 2>/dev/null | tr -d ' ')
+    current_group=$(heavyweight_process_field "$member" pgid)
     [ "$current_group" = "$1" ] && return 0
   done
   return 1
@@ -247,7 +247,7 @@ cancel_record() {
     # scope when its original wrapper has been retired.
     scope=$(owned_jobs_scope "$pid" "${recorded_token:--}") || scope=
     if [ "$group_token" != - ] && heavyweight_process_is_current "$group" "$group_token" &&
-        [ "$(ps -p "$group" -o pgid= 2>/dev/null | tr -d ' ')" = "$group" ]; then
+        [ "$(heavyweight_process_field "$group" pgid)" = "$group" ]; then
       cancel_owned_group "$reason" "$group" "$group_token" "$scope" || return $?
     elif [ -n "$scope" ]; then
       stop_owned_jobs_scope "$reason" "$scope" || return $?
@@ -267,8 +267,8 @@ cancel_record() {
   case "$group" in
     ''|*[!0-9]*) ;;
     *)
-      group_parent=$(ps -p "$group" -o ppid= 2>/dev/null | tr -d ' ')
-      group_id=$(ps -p "$group" -o pgid= 2>/dev/null | tr -d ' ')
+      group_parent=$(heavyweight_process_field "$group" ppid)
+      group_id=$(heavyweight_process_field "$group" pgid)
       if [ "$group_parent" = "$pid" ] && [ "$group_id" = "$group" ] &&
           { [ -z "$group_token" ] || heavyweight_process_is_current "$group" "$group_token"; }; then
         if ! heavyweight_process_is_current "$pid" "$root_token"; then return 1; fi
@@ -430,7 +430,13 @@ for pid_file in "${requested_pid_file%/*}"/native-*.pid; do
   execution_id=${pid_file##*/}; execution_id=${execution_id%.pid}
   IFS= read -r pid 2>/dev/null < "$pid_file" || continue
   case "$pid" in ''|*[!0-9]*) continue ;; esac
-  parent=$(ps -p "$pid" -o ppid= 2>/dev/null | tr -d ' ')
+  if [ -d /proc/self ]; then
+    # No per-record subshell on the native startup sweep.
+    heavyweight_read_process_token "$pid"
+    parent=${heavyweight_process_parent-}
+  else
+    parent=$(heavyweight_process_field "$pid" ppid)
+  fi
   if [ "$parent" = 1 ]; then
     printf '[preferred-execution] reaping orphaned remote execution %s\n' "$execution_id" >&2
     cancel_record reaper_orphan
@@ -511,7 +517,7 @@ terminate_command() {
     # The original parent reaps it; the lifeline reader is not its wait owner.
     # A reaped child must not authorize a recycled PID. The existing parent
     # edge identifies this still-owned worker without another custody record.
-    if [ "$(ps -p "$remote_child_pid" -o ppid= 2>/dev/null | tr -d ' ')" = "$$" ]; then
+    if [ "$(heavyweight_process_field "$remote_child_pid" ppid)" = "$$" ]; then
       printf 'close\n' > "$control_pipe" || return 1
     fi
     # In the reader subshell this is not our child and wait returns immediately;

@@ -476,7 +476,7 @@ for (const heldPhase of ['launch', 'output credit', 'delayed stall verdict', nul
   test(heldPhase === 'delayed stall verdict' ? 'exact validation discards a delayed stall verdict after output resumes'
     : heldPhase ? `exact validation waits for ${heldPhase} without spending its idle window`
     : 'exact validation still settles a launched quiet payload', { ...linux, timeout: 12_000 }, async t => {
-    const { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } =
+    const { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture, processCensusEnv } =
       await import('../../testkit/core/native_admission_fixture.mjs');
     let now = Date.now();
     t.mock.method(Date, 'now', () => now);
@@ -493,7 +493,7 @@ for (const heldPhase of ['launch', 'output credit', 'delayed stall verdict', nul
     const driver = join(cwd, 'apps/stack/scripts/utils/dev_targets/exact_admission_scope.mjs');
     await copyFile(new URL('../dev_targets/exact_admission_scope.mjs', import.meta.url), driver);
     const attemptId = 'stall-fixture';
-    const env = { ...buildNativeAdmissionFixtureEnv(), HOME: home,
+    const env = { ...processCensusEnv(root, [process.pid], buildNativeAdmissionFixtureEnv()), HOME: home,
       HAPPIER_STACK_HOME_DIR: home, HAPPIER_STACK_STORAGE_DIR: join(home, 'storage') };
     const blockedPipe = join(home, 'blocked-pipe');
     const delayStall = heldPhase === 'delayed stall verdict';

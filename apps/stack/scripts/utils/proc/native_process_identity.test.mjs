@@ -45,13 +45,15 @@ test('native admission retirement agrees with shared recorded-process retirement
 test('native process identity recognizes the same live process with spaces and parentheses in its name', { skip: process.platform !== 'linux' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'native-process-identity-' });
   const executable = fixture.path('worker (odd)');
-  await copyFile('/bin/sleep', executable);
-  const child = spawn(executable, ['60']);
+  // A renamed multicall sleep binary can exit before the identity probe.
+  await copyFile('/bin/bash', executable);
+  const child = spawn(executable, ['-c', 'echo ready; read -r line']);
   const exited = new Promise(resolve => child.once('exit', resolve));
   t.after(async () => {
     if (child.exitCode === null) child.kill('SIGTERM');
     await exited;
   });
+  assert.equal(String(await new Promise(resolve => child.stdout.once('data', resolve).once('end', resolve))).trim(), 'ready');
   const fingerprint = readProcessInstanceFingerprintSync(child.pid);
   assert.match(fingerprint, /^linux-proc:[0-9]+$/);
   const token = fingerprint.slice('linux-proc:'.length);
@@ -65,6 +67,16 @@ test('native process identity recognizes the same live process with spaces and p
   String(child.pid), token, String(BigInt(token) + 1n)], { encoding: 'utf8' });
   assert.equal(observed.status, 0, observed.stderr);
   assert.equal(observed.stdout, `${token}\ncurrent\nmismatch\n`);
+  const fields = spawnSync('/bin/sh', ['-c', `
+    . "$1"
+    ps() { exit 1; }
+    heavyweight_process_field "$2" ppid
+    heavyweight_process_field "$2" pgid
+    heavyweight_process_field "$2" ni
+  `, 'identity', new URL('./native_process_identity.sh', import.meta.url).pathname, String(child.pid)], { encoding: 'utf8' });
+  const expected = spawnSync('ps', ['-p', String(child.pid), '-o', 'ppid=,pgid=,ni='], { encoding: 'utf8' });
+  assert.equal(fields.status, 0, fields.stderr);
+  assert.deepEqual(fields.stdout.trim().split(/\s+/), expected.stdout.trim().split(/\s+/));
 });
 
 test('native liveness rejects unreaped terminal processes without expiring idle or orphaned live work', { skip: process.platform !== 'linux' }, async t => {
