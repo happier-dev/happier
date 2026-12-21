@@ -13447,6 +13447,14 @@ arming custody. Omission retains the earlier presentation. Strict readers and
 generated SDK Action DTOs need the matching development cut for responses that
 carry the field. Admission, queries and persisted rows keep their contracts.
 
+In unreleased 0.3, Workflow Trigger definition reads can ask for `hostedWorkflowSiteId`
+with `hostedWorkflowSite=1` on the existing Automation detail, detail-page,
+create and reconcile routes. The optional field is the Site Home admitted for
+the Cloud target. Workflow Trigger reads use it when opening retained schedule
+inputs, and writes refuse conflicting Site inputs before sealing. Older Homes
+ignore the query and return the previous shape. Ordinary lists, unselected
+responses, stored formats and released 0.2 contracts keep their shapes.
+
 In unreleased 0.3, the `session.hooks.manage` list presents a typed
 read-only reason and an optional all-hooks settings row marker. An
 unreadable file has an unknown state represented by `enabled: null`.

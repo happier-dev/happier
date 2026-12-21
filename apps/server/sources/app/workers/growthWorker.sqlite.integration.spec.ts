@@ -16,6 +16,7 @@ import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { openSessionDataKeyBundleV0, sealAesGcmPayloadWebCrypto, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { AutomationDefinitionListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
 import { cloudCrawlRows, createCrawlRecord } from '@happier-dev/plugins-seo/hosted';
@@ -413,6 +414,7 @@ describe('Growth worker SQLite execution', () => {
         const ownerHeaders = { 'x-test-user-id': owner.id };
         const otherHeaders = { 'x-test-user-id': other.id };
         const site = template.needsSite ? await cloudSite(owner.id) : null;
+        const alternateSite = template.needsSite ? await cloudSite(owner.id) : null;
         const now = new Date();
         const workflow = formatWorkflowDefinitionRefV1({
             kind: 'plugin', contribution: { pluginId: template.pluginId, localId: template.localId },
@@ -517,7 +519,7 @@ describe('Growth worker SQLite execution', () => {
             await worker.stop();
             const scheduledAt = now.getTime() + 60_000;
             const workflowInputs = { workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' as const },
-                ...(site ? { inputs: { siteId: site.siteId } } : {}) };
+                ...(alternateSite ? { inputs: { siteId: alternateSite.siteId } } : {}) };
             const workflowContent = rotated ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: now.getTime() }),
                 kind: 'automation_template_payload', material: { type: 'contentRoot', contentRoot: rotated.rotatedRoot },
@@ -536,6 +538,16 @@ describe('Growth worker SQLite execution', () => {
                     },
                 });
                 expect(saved.statusCode, saved.body).toBeLessThan(300);
+                expect(saved.json()).not.toHaveProperty('hostedWorkflowSiteId');
+                const reopened = await app.inject({ method: 'GET', url: `/v3/automations/${automationId}`, headers: ownerHeaders });
+                expect(reopened.statusCode, reopened.body).toBe(200);
+                expect(reopened.json()).not.toHaveProperty('hostedWorkflowSiteId');
+                const selected = await app.inject({ method: 'GET', url: `/v3/automations/${automationId}?hostedWorkflowSite=1`, headers: ownerHeaders });
+                expect(selected.statusCode, selected.body).toBe(200);
+                const detail = selected.json();
+                expect(detail).toMatchObject({ hostedWorkflow: true });
+                if (site) expect(detail).toMatchObject({ hostedWorkflowSiteId: site.siteId });
+                else expect(detail).not.toHaveProperty('hostedWorkflowSiteId');
                 return automationId;
             };
             const setEnabled = async (id: string, enabled: boolean) => {
@@ -563,6 +575,26 @@ describe('Growth worker SQLite execution', () => {
             const disabled = await create(true);
             await setEnabled(disabled, false);
             const cancelled = await create(true);
+            if (site) {
+                const independent = randomUUID();
+                const ordinary = await app.inject({ method: 'POST', url: '/v3/automations', headers: ownerHeaders,
+                    payload: { automationId: independent, name: 'Independent schedule', enabled: false, assignments: [],
+                        workflowDefinitionId: workflow, triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule',
+                            enabled: false, schedule: { kind: 'once', scheduledAt } } }],
+                        executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: workflowContent } } });
+                expect(ordinary.statusCode, ordinary.body).toBeLessThan(300);
+                const census = await app.inject({ method: 'GET', url: '/v3/automations', headers: ownerHeaders });
+                expect(census.statusCode, census.body).toBe(200);
+                expect(AutomationDefinitionListResponseSchema.parse(census.json()).automations).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ id: enabled, hostedWorkflow: true }), expect.objectContaining({ id: independent }),
+                ]));
+                const selected = await app.inject({ method: 'POST', url: '/v3/automations/query?hostedWorkflowSite=1',
+                    headers: ownerHeaders, payload: { details: true, automationIds: [enabled, independent] } });
+                expect(selected.statusCode, selected.body).toBe(200);
+                const details = selected.json().automations as Array<{ id: string }>;
+                expect(details.find(row => row.id === enabled)).toMatchObject({ hostedWorkflowSiteId: site.siteId });
+                expect(details.find(row => row.id === independent)).not.toHaveProperty('hostedWorkflowSiteId');
+            }
             expect(await db.machine.count({ where: { accountId: owner.id } })).toBe(0);
             await runAutomationScheduleWorkerPass({ now });
             expect(await db.automationRun.count({ where: {

@@ -284,7 +284,7 @@ export async function fetchAndApplyAutomations(params: {
     };
     const query = { ...(params.cursor ? { cursor: params.cursor } : {}) };
     const result = params.includePrivateDefinitions
-        ? await projectPage(await listAutomationDefinitionDetails(params.credentials, query, params.requestContext), createAutomationDefinitionFromDetail)
+        ? await projectPage(await listAutomationDefinitionDetails(params.credentials, query, params.requestContext, { hostedWorkflowSite: true }), createAutomationDefinitionFromDetail)
         : await projectPage(await listAutomationDefinitions(params.credentials, query, params.requestContext), createAutomationDefinitionSummary);
     if (!shouldContinue()) return { nextCursor: null, traversalToken: null };
     const automations = result.automations;

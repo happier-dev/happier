@@ -390,6 +390,9 @@ function refuse(code: string, details?: unknown): never {
 function refuseInput(code: NonNullable<NonNullable<Extract<WorkflowActionFailureV1, { errorCode: 'invalid_input' }>['details']>['code']>): never {
   return refuse('invalid_input', { code });
 }
+function assertHostedWorkflowSiteInput(siteId: string | null | undefined, inputs: WorkflowTriggerContextV1['inputs']): void {
+  if (siteId != null && inputs?.siteId !== siteId) refuse('invalid_input');
+}
 function unresolvedWriteReceipt(cause: unknown): never {
   throw Object.assign(new Error('workflow_outcome_unresolved', { cause }), { code: 'workflow_outcome_unresolved' });
 }
@@ -628,7 +631,15 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const context = AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(await deps.openContext(row));
     const target = readTriggerTargetV1(row, context.success ? context.data : null);
     if (!context.success || target.kind !== 'available') refuse('source_unavailable');
-    return { context: context.data, target: target.target, storedContext: context.data };
+    const { hostedWorkflowSiteId } = row;
+    const storedContext = context.data;
+    return {
+      target: target.target,
+      context: hostedWorkflowSiteId === undefined ? storedContext : {
+        ...storedContext, inputs: { ...storedContext.inputs, siteId: hostedWorkflowSiteId },
+      },
+      storedContext,
+    };
   };
   const project = (row: AutomationDefinitionDetail, context: WorkflowTriggerContextV1) => {
     if (row.assignments.length !== 1 || !context.workspace) refuse('source_unavailable');
@@ -1766,6 +1777,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         await deps.resolveRunSource(input.trigger.source, caller);
       }
       const context = triggerContext({ ...input, ...(scope?.onComplete === undefined ? {} : { onComplete: scope.onComplete }) }, target, targetProject, caller);
+      assertHostedWorkflowSiteInput(cloudGrowth?.jobKind === 'workflow_template' ? cloudGrowth.siteId : undefined, context.inputs);
       const triggerId = AutomationTriggerIdSchema.parse(deps.newId('trigger'));
       const deploymentEnvironment = 'deploymentEnvironment' in input ? input.deploymentEnvironment : undefined;
       const canAddToExistingSet = target.kind === 'workflow' && !privateGsc && input.cloudGrowth?.jobKind !== 'workflow_template'
@@ -1927,6 +1939,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         refuseInput('trigger_approval_profile_choice_required');
       }
       const { target: nextTarget, project: nextProject, cloudDataView: _cloudDataView, cloudGrowth, enabled, trigger, deployment, actionApproval, managedGithubRepositoryId: registrationRepository, priority, maxActiveRuns, ...contextPatch } = patch;
+      assertHostedWorkflowSiteInput(
+        cloudGrowth?.jobKind === 'workflow_template' ? cloudGrowth.siteId : row.hostedWorkflowSiteId,
+        'inputs' in contextPatch ? contextPatch.inputs : current.context.inputs,
+      );
       const privateGsc = current.context.privateGscSchedule;
       if (row.cloudGscSchedule?.issuer === 'private_broker' && !privateGsc) refuse('gsc_rearm_required');
       if (cloudGrowth?.jobKind === 'gsc_sync' && cloudGrowth.secret.issuer === 'private_broker') {

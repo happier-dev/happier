@@ -8,6 +8,7 @@ import { serverFetch } from '@/sync/http/client';
 import { automationOccurrenceRequest, type AutomationOccurrenceActionId, type AutomationOccurrenceInput } from '@happier-dev/protocol/automations/occurrenceActions';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import {
+    AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY,
     AutomationAssignmentUpdateRequestSchema,
     AutomationV3ClearRunHistoryResponseSchema,
     AutomationDeleteResponseSchema,
@@ -56,6 +57,8 @@ import {
 
 export { AutomationApiError, isAutomationApiErrorCode } from './apiAutomationHttp';
 export type { AutomationRequestContext } from './apiAutomationHttp';
+
+const hostedWorkflowSiteQuery = `?${AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY}=1`;
 
 export type AutomationAssignmentInput = Readonly<{
     machineId: string;
@@ -188,9 +191,10 @@ export async function listAutomationDefinitionDetails(
     credentials: AuthCredentials,
     params: Readonly<Partial<AutomationDefinitionListRequest>> = {},
     context?: AutomationRequestContext,
+    options?: Readonly<{ hostedWorkflowSite?: true }>,
 ): Promise<AutomationDefinitionDetailsResponse> {
     const query = AutomationDefinitionDetailsRequestSchema.parse({ ...params, details: true });
-    const raw = await readAutomationApiJson('/v3/automations/query', {
+    const raw = await readAutomationApiJson(`/v3/automations/query${options?.hostedWorkflowSite ? hostedWorkflowSiteQuery : ''}`, {
         method: 'POST', headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
         body: JSON.stringify(query),
     }, { includeAuth: false }, context, context?.request ?? serverFetch, credentials);
@@ -258,9 +262,13 @@ export async function getAutomationDefinition(
     credentials: AuthCredentials,
     automationId: string,
     context?: AutomationRequestContext,
-    options?: Readonly<{ dataViewReview: true }>,
+    options?: Readonly<{ dataViewReview?: true; hostedWorkflowSite?: true }>,
 ): Promise<AutomationDefinitionDetail> {
-    const query = options?.dataViewReview ? '?dataViewReview=1' : '';
+    const search = new URLSearchParams();
+    if (options?.dataViewReview) search.set('dataViewReview', '1');
+    if (options?.hostedWorkflowSite) search.set(AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, '1');
+    const encoded = search.toString();
+    const query = encoded ? `?${encoded}` : '';
     const raw = await readAutomationApiJson(`/v3/automations/${encodeURIComponent(automationId)}${query}`, {
         headers: getAutomationAuthHeaders(credentials),
     }, { includeAuth: false }, context, context?.request ?? serverFetch, credentials);
@@ -271,9 +279,10 @@ export async function createAutomationDefinition(
     credentials: AuthCredentials,
     input: AutomationDefinitionCreateRequest,
     context?: AutomationRequestContext,
+    options?: Readonly<{ hostedWorkflowSite?: true }>,
 ): Promise<AutomationDefinitionDetail> {
     const body = AutomationDefinitionCreateRequestSchema.parse(input);
-    return readAutomationMutationReceipt(requestAutomation(credentials, context, '/v3/automations', {
+    return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations${options?.hostedWorkflowSite ? hostedWorkflowSiteQuery : ''}`, {
         method: 'POST',
         headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
         body: JSON.stringify(body),
@@ -300,9 +309,10 @@ export async function reconcileAutomationDefinition(
     automationId: string,
     input: AutomationDefinitionReconcileRequest,
     context?: AutomationRequestContext,
+    options?: Readonly<{ hostedWorkflowSite?: true }>,
 ): Promise<AutomationDefinitionDetail> {
     const body = AutomationDefinitionReconcileRequestSchema.parse(input);
-    return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations/${encodeURIComponent(automationId)}`, {
+    return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations/${encodeURIComponent(automationId)}${options?.hostedWorkflowSite ? hostedWorkflowSiteQuery : ''}`, {
         method: 'PUT',
         headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
         body: JSON.stringify(body),

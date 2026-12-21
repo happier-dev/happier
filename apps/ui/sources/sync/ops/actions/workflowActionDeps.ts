@@ -361,18 +361,18 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 });
                 if (completeCensus !== null) return { automations: [...completeCensus], nextCursor: null };
             }
-            return listAutomationDefinitionDetails(account.credentials, input, account);
+            return listAutomationDefinitionDetails(account.credentials, input, account, { hostedWorkflowSite: true });
         }),
         readTriggerEventDeclarations: (input) => current(() => readAutomationTriggerEventDeclarations(account.credentials, input, account)),
         get: (automationId, options) => current(async () => {
             try {
-                return await getAutomationDefinition(account.credentials, automationId, account, options);
+                return await getAutomationDefinition(account.credentials, automationId, account, { ...options, hostedWorkflowSite: true });
             } catch (error) {
                 if (error instanceof AutomationApiError && error.status === 404) return null;
                 throw error;
             }
         }),
-        create: (input) => current(() => createAutomationDefinition(account.credentials, input, account)),
+        create: (input) => current(() => createAutomationDefinition(account.credentials, input, account, { hostedWorkflowSite: true })),
         reconcile: async (automationId, input, previous, _beforeWrite, signal) => {
             if (previous?.hostedDataViewArtifactId) {
                 await disarmHostedDataViewTriggers(previous, triggerId => !input.enabled
@@ -380,7 +380,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     || input.triggers.some(trigger => trigger.kind === 'existing' && trigger.triggerId === triggerId && trigger.enabled === false),
                 { accountLifetime: account.accountLifetime, signal: signal ?? account.invocationSignal });
             }
-            const detail = await current(() => reconcileAutomationDefinition(account.credentials, automationId, input, account));
+            const detail = await current(() => reconcileAutomationDefinition(account.credentials, automationId, input, account, { hostedWorkflowSite: true }));
             if (areServerAccountScopesEqual(account.accountLifetime.scope, getActiveServerAccountScope())) {
                 storage.getState().applyAutomationDefinitionDetail(detail, { replaceEqualRevision: true });
             }

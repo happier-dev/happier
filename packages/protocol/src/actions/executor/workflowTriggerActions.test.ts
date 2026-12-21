@@ -332,7 +332,8 @@ it('keeps Cloud Learning schedules separate from each other and the Machine Work
     automations: { ...automation, async create(input, ...args) {
       const saved = await automation.create(input, ...args);
       if (input.cloudGrowth?.jobKind !== 'workflow_template') return saved;
-      const hosted = { ...saved, hostedWorkflow: true as const };
+      const siteId = input.cloudGrowth.siteId;
+      const hosted = { ...saved, hostedWorkflow: true as const, ...(siteId == null ? {} : { hostedWorkflowSiteId: siteId }) };
       f.rows.set(saved.id, hosted);
       return hosted;
     } },
@@ -342,6 +343,12 @@ it('keeps Cloud Learning schedules separate from each other and the Machine Work
     cloudGrowth: { jobKind: 'workflow_template', workflow, siteId } });
   const first = await add('first-site', project);
   const second = await add('second-site');
+  const conflict = { siteId: 'second-site' };
+  const expectedTarget = { jobKind: 'workflow_template' as const, workflow, siteId: 'first-site' };
+  await expect(actions.add({ workflow, project, trigger, inputs: conflict, cloudGrowth: expectedTarget }))
+    .rejects.toMatchObject({ code: 'invalid_input' });
+  await expect(actions.update({ automationId: first.set.automationId, expectedRevision: first.set.revision,
+    patch: { inputs: conflict } })).rejects.toMatchObject({ code: 'invalid_input' });
   const machine = await actions.add({ workflow, project, trigger, inputs: { siteId: 'machine-site' } });
   expect(new Set([first.set.automationId, second.set.automationId, machine.set.automationId]).size).toBe(3);
   expect([...f.rows.values()].map(row => ({ assignments: row.assignments.map(a => a.machineId),
@@ -349,11 +356,14 @@ it('keeps Cloud Learning schedules separate from each other and the Machine Work
     { assignments: [], triggers: 1 }, { assignments: [], triggers: 1 },
     { assignments: [project.machineId], triggers: 1 },
   ]);
+  const retained = f.rows.get(first.set.automationId)!;
+  const legacyMismatch = { ...retained, hostedWorkflowSiteId: 'second-site' };
+  f.rows.set(retained.id, legacyMismatch);
   machineOffline = true;
   const { sets } = await actions.list({ workflow });
   expect(sets).toEqual(expect.arrayContaining([
     expect.objectContaining({ automationId: first.set.automationId, hostedWorkflow: true, health: 'available',
-      context: expect.objectContaining({ inputs: { siteId: 'first-site' } }), placements: [] }),
+      context: expect.objectContaining({ inputs: conflict }), placements: [] }),
     expect.objectContaining({ automationId: second.set.automationId, hostedWorkflow: true, health: 'available',
       context: expect.objectContaining({ inputs: { siteId: 'second-site' } }), placements: [] }),
     expect.objectContaining({ automationId: machine.set.automationId, health: 'source_unavailable' }),

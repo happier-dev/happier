@@ -377,6 +377,7 @@ export function toAutomationDefinitionDetailApiDto(
     statuses: ReadonlyMap<string, AutomationEventStatusProjection> = new Map(),
     lifecycleStatuses: ReadonlyMap<string, AutomationSessionLifecycleTriggerStatus> = new Map(),
     hostedViewArtifactIds?: ReadonlyMap<string, string>,
+    includeHostedWorkflowSite = false,
 ) {
     assertPrivateTriggerDefinitionEnvelopes(item, accountCurrentness);
     const gscTarget = item.cloudJobKind === 'gsc_sync' ? AutomationCloudGscTargetSchema.safeParse(item.cloudGrowthTarget) : undefined;
@@ -406,6 +407,8 @@ export function toAutomationDefinitionDetailApiDto(
         return AutomationDefinitionDetailSchema.parse({
             ...definitionCommon(item, lastRunAt, statuses, lifecycleStatuses, true, parsedTemplate, { hostedViewArtifactIds }),
             ...(cloudGscSchedule ? { cloudGscSchedule } : {}),
+            ...(includeHostedWorkflowSite && item.cloudJobKind === 'workflow_template' && item.cloudSiteId !== null
+                ? { hostedWorkflowSiteId: item.cloudSiteId } : {}),
             ...content,
         });
     } else {

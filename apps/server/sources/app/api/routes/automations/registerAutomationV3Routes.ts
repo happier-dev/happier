@@ -11,7 +11,7 @@ import { previewAutomationSchedule, previewPreferredAutomationSlot } from '@/app
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema, AutomationTriggerWithdrawalResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
-import { AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, AutomationAssignmentUpdateRequestSchema, AutomationV3SettingsSchema, AutomationV3SettingsUpdateRequestSchema, AutomationV3WorkerClaimRequestSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerExecutionDispatchSettlementRequestSchema, AutomationV3WorkerFailRequestSchema, AutomationV3WorkerHeartbeatRequestSchema, AutomationV3WorkerHeartbeatResponseSchema, AutomationV3WorkerStartRequestSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerSucceedRequestSchema, AutomationV3ClearRunHistoryResponseSchema, AutomationDeleteResponseSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationTriggerCreateRequestSchema, AutomationTriggerDeleteRequestSchema, AutomationTriggerPatchRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, AutomationAssignmentUpdateRequestSchema, AutomationV3SettingsSchema, AutomationV3SettingsUpdateRequestSchema, AutomationV3WorkerClaimRequestSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerExecutionDispatchSettlementRequestSchema, AutomationV3WorkerFailRequestSchema, AutomationV3WorkerHeartbeatRequestSchema, AutomationV3WorkerHeartbeatResponseSchema, AutomationV3WorkerStartRequestSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerSucceedRequestSchema, AutomationV3ClearRunHistoryResponseSchema, AutomationDeleteResponseSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationTriggerCreateRequestSchema, AutomationTriggerDeleteRequestSchema, AutomationTriggerPatchRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationExecutionRunLifecycleReportRequestSchema, AutomationExecutionRunLifecycleSourcesResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { AutomationManualIdempotencyKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -197,6 +197,7 @@ async function loadHostedDataViewArtifactIds(accountId: string, rows: readonly A
 async function toAutomationDefinitionDetailWithCurrentEventStatus(
     automation: AutomationListItem,
     accountCurrentness: AutomationAccountCurrentnessWitnessV1,
+    includeHostedWorkflowSite = false,
 ) {
     const [eventProjections, lifecycleProjections, lastRunAt, scheduleOccurrences, scheduleHolds, hostedViewArtifactIds, armings] = await Promise.all([
         loadAutomationEventStatusProjections({ automations: [automation], includePayloadSchemas: true }),
@@ -215,6 +216,7 @@ async function toAutomationDefinitionDetailWithCurrentEventStatus(
         eventProjections,
         lifecycleProjections.get(automation.id),
         hostedViewArtifactIds,
+        includeHostedWorkflowSite,
     ), scheduleOccurrences: scheduleOccurrences.get(automation.id) ?? [], scheduleHolds: scheduleHolds.get(automation.id),
         ...(arming ? { arming } : {}) };
 }
@@ -237,6 +239,8 @@ function automationDefinitionValidationMessage(error: AutomationValidationError 
 const AutomationRunNowHeadersSchema = z.looseObject({
     "idempotency-key": z.optional(AutomationManualIdempotencyKeyV1Schema),
 });
+
+const hostedWorkflowSiteQuery = { [AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY]: z.optional(z.literal('1')) };
 
 const AutomationDefinitionQueryRequestSchema = z.union([
     AutomationDefinitionListRequestSchema, AutomationDefinitionDetailsRequestSchema, AutomationSchedulePreviewRequestSchema,
@@ -275,7 +279,7 @@ export function registerAutomationV3Routes(
         return submitProvisionArmRequest(reply, { withdrawal: request.body }, PrivateProvisionBrokerArmWithdrawalReceiptV1Schema);
     });
     const readDefinitions = async (accountId: string, query: z.infer<typeof AutomationDefinitionQueryRequestSchema>, reply: FastifyReply,
-        authentication: ReturnType<typeof readTeamOperationAuthenticationFromRequest>) => {
+        authentication: ReturnType<typeof readTeamOperationAuthenticationFromRequest>, includeHostedWorkflowSite = false) => {
         try {
             if ('savedHealthWatchers' in query) {
                 const page = await inReadSnapshot(tx => listEnvironmentSavedHealthWatchersInTx(tx, {
@@ -340,7 +344,7 @@ export function registerAutomationV3Routes(
             if ('details' in query) {
                 return {
                     automations: rows.map(row => ({ ...toAutomationDefinitionDetailApiDto(row, accountCurrentness, lastRunAt.get(row.id) ?? null,
-                        eventProjections, lifecycleProjections.get(row.id), hostedViewArtifactIds), scheduleOccurrences: scheduleOccurrences?.get(row.id) ?? [],
+                        eventProjections, lifecycleProjections.get(row.id), hostedViewArtifactIds, includeHostedWorkflowSite), scheduleOccurrences: scheduleOccurrences?.get(row.id) ?? [],
                         scheduleHolds: scheduleHolds?.get(row.id), ...(armings?.has(row.id) ? { arming: armings.get(row.id) } : {}) })),
                     nextCursor: page.nextCursor,
                 };
@@ -424,9 +428,9 @@ export function registerAutomationV3Routes(
     // retains the same list policy, projection and keyset owner as GET.
     app.post("/v3/automations/query", {
         preHandler: [app.authenticate, requirePresentUser],
-        schema: { body: AutomationDefinitionQueryRequestSchema },
+        schema: { body: AutomationDefinitionQueryRequestSchema, querystring: z.object(hostedWorkflowSiteQuery) },
     }, async (request, reply) => readDefinitions(request.userId, request.body, reply,
-        readTeamOperationAuthenticationFromRequest(request)));
+        readTeamOperationAuthenticationFromRequest(request), request.query[AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY] === '1'));
 
     app.post(AUTOMATION_PREFERRED_SLOT_PATH_V1, {
         preHandler: app.authenticate,
@@ -498,6 +502,7 @@ export function registerAutomationV3Routes(
     app.post("/v3/automations", {
         preHandler: [app.authenticate, preHandlerForAutomationArming],
         schema: {
+            querystring: z.object(hostedWorkflowSiteQuery),
             body: AutomationDefinitionCreateRequestSchema,
         },
     }, async (request, reply) => {
@@ -544,7 +549,8 @@ export function registerAutomationV3Routes(
                 request, publicBaseUrl, accountId: request.userId, accountMode: accountCurrentness.mode, automation, mutations: body.triggers,
                 forward: app.forwardManagedPluginWebhookToMachine,
             });
-            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(settled.automation, accountCurrentness);
+            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(settled.automation, accountCurrentness,
+                request.query[AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY] === '1');
             return reply.send({ ...detail, ...settled.webhookSaves });
         } catch (error) {
             if (error instanceof AccountScopedWritePolicyChangedError) {
@@ -628,6 +634,7 @@ export function registerAutomationV3Routes(
         preHandler: [app.authenticate, preHandlerForAutomationArming],
         schema: {
             params: z.object({ id: z.string() }),
+            querystring: z.object(hostedWorkflowSiteQuery),
             body: AutomationDefinitionReconcileRequestSchema,
         },
     }, async (request, reply) => {
@@ -662,7 +669,8 @@ export function registerAutomationV3Routes(
                 forward: app.forwardManagedPluginWebhookToMachine,
             });
             const managedGithubRepositoryHookRemovalError = await hookRemoval.finish();
-            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(settled.automation, accountCurrentness);
+            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(settled.automation, accountCurrentness,
+                request.query[AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY] === '1');
             return reply.send({ ...detail,
                 ...settled.webhookSaves,
                 ...(managedGithubRepositoryHookRemovalError ? { managedGithubRepositoryHookRemovalError } : {}),
@@ -1442,7 +1450,7 @@ export function registerAutomationV3Routes(
     app.get("/v3/automations/:id", {
         onSend: automationDetailEntityTagOnSend,
         preHandler: [app.authenticate, requirePresentUser],
-        schema: { params: z.object({ id: z.string() }), querystring: z.object({ dataViewReview: z.optional(z.literal('1')) }) },
+        schema: { params: z.object({ id: z.string() }), querystring: z.object({ ...hostedWorkflowSiteQuery, dataViewReview: z.optional(z.literal('1')) }) },
     }, async (request, reply) => {
         const row = await getAutomation({
             accountId: request.userId,
@@ -1456,7 +1464,8 @@ export function registerAutomationV3Routes(
             return sendStoredContentFailure(reply);
         }
         try {
-            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(row, accountCurrentness);
+            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(row, accountCurrentness,
+                request.query[AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY] === '1');
             const { cloudDataViewId, cloudDataViewRevision } = row;
             const { observationOnly } = detail;
             if (!request.query.dataViewReview || !observationOnly || cloudDataViewId === null || cloudDataViewRevision === null) {

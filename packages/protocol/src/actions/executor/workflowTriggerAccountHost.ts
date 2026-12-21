@@ -1029,8 +1029,8 @@ if (trigger.kind === 'sessionLifecycle') {
         const page = await listDefinitionDetails(input);
         return { ...page, automations: await Promise.all(page.automations.map(materializePrivateDetail)) };
       },
-      get: async (automationId) => {
-        const row = await params.automations.get(automationId);
+      get: async (automationId, options) => {
+        const row = await params.automations.get(automationId, options);
         return row ? materializePrivateDetail(row) : null;
       },
       create: async (input, beforeWrite, signal) => {

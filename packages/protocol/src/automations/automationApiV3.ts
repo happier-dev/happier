@@ -698,6 +698,8 @@ export const AutomationTriggerWithdrawalResponseSchema = lazyZodSchema(() => z.s
   withdrawn: z.literal(true),
 }));
 
+export const AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY = 'hostedWorkflowSite';
+
 const AutomationDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
   ...automationDefinitionDispatchFields(),
   id: IDENTIFIER_SCHEMA,
@@ -798,6 +800,7 @@ export type AutomationArmingReadbackV1 = z.infer<typeof AutomationArmingReadback
 export const AutomationDefinitionDetailSchema: z.ZodMiniObject<(ReturnType<typeof z.extend<typeof AutomationDefinitionBaseSchema, {
     hostedDataViewDeliveryReview: z.ZodMiniOptional<typeof HostedDataViewDeliveryReviewV1Schema>;
     cloudGscSchedule: z.ZodMiniOptional<typeof AutomationCloudGscScheduleReviewSchema>;
+    hostedWorkflowSiteId: z.ZodMiniOptional<typeof IDENTIFIER_SCHEMA>;
     arming: z.ZodMiniOptional<typeof AutomationArmingReadbackV1Schema>;
     triggers: z.ZodMiniArray<typeof AutomationTriggerDetailSchema>;
     managedGithubRepositoryHooks: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<{
@@ -827,6 +830,7 @@ export const AutomationDefinitionDetailSchema: z.ZodMiniObject<(ReturnType<typeo
   /** Present only on the opt-in exact Data View schedule review. */
   hostedDataViewDeliveryReview: z.optional(HostedDataViewDeliveryReviewV1Schema),
   cloudGscSchedule: z.optional(AutomationCloudGscScheduleReviewSchema),
+  hostedWorkflowSiteId: z.optional(IDENTIFIER_SCHEMA),
   /** Present when the saved template is armed; absent when it is not. */
   arming: z.optional(AutomationArmingReadbackV1Schema),
   triggers: z.array(AutomationTriggerDetailSchema),
