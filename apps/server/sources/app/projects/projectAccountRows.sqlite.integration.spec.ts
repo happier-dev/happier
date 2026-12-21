@@ -82,12 +82,23 @@ describe('Project Account rows (SQLite integration)', () => {
             })).json();
             const write = (value: ReturnType<typeof mutation>) => send('mutate', { expectedRefs: [], topologyChange: false, mutations: [value] });
             expect(await write(mutation(organization, 'absent', { label: 'Launch' }))).toMatchObject({ status: 'updated' });
-            const scope = { accountId: account.id };
-            const oldChanges = await db.accountChange.count({ where: scope });
+            const readChanges = () => db.accountChange.findMany({
+                where: { accountId: account.id }, orderBy: { cursor: 'asc' }, select: { cursor: true, entityId: true, hint: true },
+            });
+            const originalChanges = await readChanges();
+            expect(originalChanges).toMatchObject([{
+                entityId: buildProjectAccountRowPhysicalKeyV1(organization),
+                hint: { projectAccountRow: true, key: organization, revision: 0 },
+            }]);
             expect(await write(mutation(keywords, 'absent', { keywordListIds: ['terms'] }))).toMatchObject({ status: 'updated' });
-            expect(await db.accountChange.count({ where: scope })).toBe(oldChanges);
+            expect(await readChanges()).toEqual(originalChanges);
             expect(await write(mutation(organization, 0, { label: 'Launch', hidden: true }))).toMatchObject({ status: 'updated' });
-            expect(await db.accountChange.count({ where: scope })).toBe(oldChanges + 1);
+            const rewrittenChanges = await readChanges();
+            expect(rewrittenChanges).toMatchObject([{
+                entityId: buildProjectAccountRowPhysicalKeyV1(organization),
+                hint: { projectAccountRow: true, key: organization, revision: 1 },
+            }]);
+            expect(rewrittenChanges[0]?.cursor).toBeGreaterThan(originalChanges[0]!.cursor);
             expect(await send('list', { serverId: target.serverId })).toMatchObject({
                 status: 'listed', rows: [{ key: organization, revision: 1, content: plain(organization, { label: 'Launch', hidden: true }) }],
             });
