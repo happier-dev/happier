@@ -30,6 +30,8 @@ import { resolveTestDbProvider, startServerLight, type StartedServer } from '../
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startCliAuthLoginForTerminalConnect } from '../../src/testkit/uiE2e/cliTerminalConnect';
+import { approveTerminalConnect } from '../../src/testkit/uiE2e/approveTerminalConnect';
+import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { assertSameHomeComposerRestingBox, measureHomeComposerRestingBox } from '../../src/testkit/uiE2e/homeComposerRestingBox';
 import { gotoCommittedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
@@ -1527,104 +1529,170 @@ async function openAccountScannerFromSettings(page: Page) {
     await expect(page.getByTestId('scan-account-wizard')).toBeVisible();
 }
 
-test('firstOpen.F2.approve | firstOpen.03.F2 confirms the new device before approving it and lands it on the same Account', async ({ page, browser }) => {
+test('J2 pairing | firstOpen.F2.approve | firstOpen.03.F2 confirms the new device before approving it and lands it on the same Account', async ({ page, browser, request }, testInfo) => {
+    // Includes Home's real pairing expiry and the signed CLI readback.
+    test.setTimeout(420_000);
+    const home = server?.baseUrl ?? new URL(uiBaseUrl).searchParams.get('server');
+    if (!home) throw new Error('Device approval needs a fixture Home');
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await openApp(page);
     await waitForWelcomeMethods(page);
-    await page.getByTestId('welcome-primary-start').click();
-    await expectHome(page);
 
-    const network = observeConnectResponses(page);
-    const requesterContext = await browser.newContext();
-    let stage = 'opening the pairing link form before creating the requester';
-    let requester: Page | undefined;
-    let requesterNetwork: ReturnType<typeof observeConnectResponses> | undefined;
-    let sawAdded = false;
-    let sawApproved = false;
+    const requesterContext = await browser.newContext({ reducedMotion: 'reduce' });
+    const requester = await requesterContext.newPage();
+    const requesterStatuses = new Set<number>();
+    requester.on('response', response => {
+        if (new URL(response.url()).pathname === '/v2/auth/account/request') requesterStatuses.add(response.status());
+    });
+    let stage = 'creating the disposable approver Account';
+    let token: string | undefined;
+    const acknowledgments = { requesterApproved: false, approverAdded: false };
     try {
-        await openApp(page, '/restore?view=link');
-        const input = page.getByTestId('restore-pairing-link-input');
-        await expect(input).toBeVisible({ timeout: 60_000 });
-        stage = 'showing the requester QR';
-        const requesterPage = await requesterContext.newPage();
-        requester = requesterPage;
-        requesterNetwork = observeConnectResponses(requesterPage);
-        await openApp(requesterPage);
-        await requesterPage.bringToFront();
-        await waitForWelcomeMethods(requesterPage);
-        await requesterPage.getByTestId('welcome-scan-existing-home').click();
-        const qr = requesterPage.getByTestId('restore-requester-qr');
-        await expect(qr).toBeVisible();
+        await page.bringToFront();
+        const provision = page.waitForResponse(response => {
+            const url = new URL(response.url());
+            return url.origin === new URL(home).origin && response.ok() && response.request().method() === 'POST'
+                && (url.pathname === '/v1/auth' || url.pathname === '/v2/auth/account/create');
+        }, { timeout: 60_000 });
+        void provision.catch(() => {});
+        await page.getByTestId('welcome-primary-start').press('Enter');
+        const signup = await (await provision).json();
+        if (typeof signup.token !== 'string') throw new Error('The approver Account did not return a fixture bearer');
+        token = signup.token;
+        await expectHome(page);
+        stage = 'navigating the requester to Welcome';
+        await requester.bringToFront();
+        await openApp(requester);
+        stage = 'waiting for the requester’s Welcome methods';
+        await waitForWelcomeMethods(requester);
+        stage = 'opening pairing from Welcome on the requester';
+        await requester.getByTestId('welcome-scan-existing-home').click();
+        stage = 'showing the registered requester QR';
+        await expect(requester.getByTestId('restore-requester-qr')).toBeVisible({ timeout: 60_000 });
 
         stage = 'disclosing the requester link';
-        await requesterPage.getByTestId('restore-requester-link-details').click();
-        const link = (await requesterPage.getByTestId('restore-requester-link-value').inputValue()).trim();
-        if (!link) throw new Error('Pairing link is empty');
+        await requester.getByTestId('restore-requester-link-details').click();
+        const linkField = requester.getByTestId('restore-requester-link-value');
+        const originalLink = (await linkField.inputValue()).trim();
+        if (!originalLink) throw new Error('Pairing link is empty');
+        stage = 'waiting for the real requester expiry and replacement';
+        await expect(requester.getByTestId('restore-requester-countdown')).toBeVisible();
+        await requester.waitForFunction(previous => {
+            const field = document.querySelector('[data-testid="restore-requester-link-value"]');
+            return field instanceof HTMLInputElement && field.value !== '' && field.value !== previous;
+        }, originalLink, { timeout: 150_000 });
+        const link = (await linkField.inputValue()).trim();
+        if (!link || link === originalLink) throw new Error('The expired pairing link was not replaced');
 
         const rendezvous = countRequests(page, '/v1/auth/pairing/start', 'POST');
         const approval = countRequests(page, '/v1/auth/account/response', 'POST');
         try {
-            stage = 'entering the requester link on the mounted form';
-            await page.bringToFront();
-            // Type the first character so this exercises Continue independently of the embedded paste shortcut.
-            await input.pressSequentially(link.slice(0, 1));
-            await input.fill(link);
-            stage = 'submitting the pairing link';
-            const submit = page.getByTestId('restore-pairing-link-submit');
-            await expect(submit).toBeEnabled();
-            await submit.click();
             stage = 'landing on the signed-in device confirmation';
-            const confirm = page.getByTestId('restore-requester-approval-title').filter({ hasText: /^Add .+\?$/ });
+            await openApp(page, '/restore?view=link');
+            await page.bringToFront();
+            await page.getByTestId('restore-pairing-link-input').fill(link);
             const approve = page.getByTestId('restore-enrollment-approve');
-            await expect(confirm).toBeVisible();
+            await expect(approve).toBeVisible();
             await expect(approve).toBeEnabled();
             stage = 'checking that confirmation preceded the writes';
             expect(rendezvous.value()).toBe(0);
             expect(approval.value()).toBe(0);
 
-            stage = 'pressing Add and observing both acknowledgments';
+            stage = 'showing Approved on the requester and one Added notice on the approver';
             const added = page.getByTestId('current-session-presentation-notice')
                 .filter({ hasText: /was added\. It is in Devices\.$/ });
+            // Both acknowledgments can leave before the other browser finishes landing.
             await Promise.all([
-                expect(added).toHaveCount(1, { timeout: 45_000 }).then(() => { sawAdded = true; }),
-                expect(requesterPage.getByTestId('restore-requester-approved'))
-                    .toHaveText('Approved', { timeout: 45_000 }).then(() => { sawApproved = true; }),
-                approve.click().then(() => requesterPage.bringToFront()),
+                expect(requester.getByTestId('restore-requester-approved')).toBeVisible({ timeout: 45_000 })
+                    .then(() => { acknowledgments.requesterApproved = true; }),
+                expect(added).toHaveCount(1, { timeout: 60_000 }).then(() => { acknowledgments.approverAdded = true; }),
+                approve.click().then(() => requester.bringToFront()),
             ]);
-            stage = 'returning the approver to Home';
-            await expectHome(page);
             stage = 'checking the approver write counts';
             expect(rendezvous.value()).toBe(1);
             expect(approval.value()).toBe(1);
             stage = 'reaching Home after approval';
-            await expectHome(requesterPage);
+            await Promise.all([expectHome(page), expectHome(requester)]);
+            await expect.poll(() => new URL(page.url()).pathname).toBe('/');
+            await expect.poll(() => new URL(requester.url()).pathname).toBe('/');
         } finally {
             rendezvous.stop();
             approval.stop();
         }
-        const readAccountId = async (device: Page) => {
-            await openAccountSettingsFromHome(device);
-            return device.getByTestId('settings-account-id').innerText({ timeout: 60_000 });
-        };
-        stage = 'reading the approver Account in Settings';
-        const original = await readAccountId(page);
-        stage = 'reading the requester Account in Settings';
-        const paired = await readAccountId(requesterPage);
+        stage = 'opening and dismissing the tour from the new Home';
+        const tour = requester.getByTestId('onboarding-showcase-story');
+        const takeTour = requester.getByTestId('home-hub.status.tour');
+        await expect(tour).toBeHidden();
+        await takeTour.click();
+        await expect(requester.getByTestId('onboarding-showcase-story-deck')).toBeVisible();
+        await requester.getByTestId('onboarding-showcase-story-skip').click();
+        await expect(tour).toBeHidden();
+        await expect(takeTour).toBeHidden();
+
         stage = 'checking both devices opened the same Account';
-        if (!original || paired !== original) throw new Error('Pairing opened a different Account');
-    } catch {
-        // Never attach the QR bearer or the Playwright call log for credential-bearing input.
-        network.report();
-        requesterNetwork?.report();
-        await Promise.allSettled([
-            captureConnectFrame(page, 'failed-f2-approver', 'desktop'),
-            requester && captureConnectFrame(requester, 'failed-f2-requester', 'desktop'),
+        await Promise.all([openApp(page, '/settings/account'), openApp(requester, '/settings/account')]);
+        const [original, paired] = await Promise.all([
+            page.getByTestId('settings-account-id').innerText({ timeout: 60_000 }),
+            requester.getByTestId('settings-account-id').innerText({ timeout: 60_000 }),
         ]);
-        throw new Error(`Pairing stopped while ${stage} (Added seen: ${sawAdded}, Approved seen: ${sawApproved})`);
+        if (!original || paired !== original) throw new Error('Pairing opened a different Account');
+
+        stage = 'checking the approved Account with the signed CLI';
+        const cli = {
+            testDir: testInfo.outputPath('approval-cli'),
+            cliHomeDir: testInfo.outputPath('approval-cli-home'),
+            serverUrl: home,
+            webappUrl: new URL(uiBaseUrl).origin,
+            env: { ...process.env, CI: '1', HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', HAPPIER_VARIANT: 'dev' },
+        };
+        const cliLogin = await startCliAuthLoginForTerminalConnect({ ...cli, waitForConnectUrlReady: false });
+        try {
+            const terminalLink = new URL('/terminal/connect', uiBaseUrl);
+            terminalLink.search = new URL(uiBaseUrl).search;
+            terminalLink.searchParams.set('server', home);
+            terminalLink.hash = new URL(cliLogin.connectUrl).hash;
+            await requester.goto(terminalLink.href, { waitUntil: 'commit' }).catch(() => {
+                throw new Error('Could not open the terminal link');
+            });
+            await expect(requester.getByTestId('terminal-connect-approve')).toBeEnabled({ timeout: 60_000 });
+            const authenticated = cliLogin.waitForSuccess();
+            void authenticated.catch(() => {});
+            await approveTerminalConnect({ page: requester, cliAuthentication: authenticated });
+            await authenticated;
+            const status = await runCliJson({ ...cli, label: 'approved-account-status', args: ['auth', 'status', '--json'] });
+            const profile = await request.get(new URL('/v1/account/profile', home).href, {
+                headers: { authorization: `Bearer ${token}` },
+            });
+            expect(profile.status()).toBe(200);
+            const { id } = AccountProfileSchema.parse(await profile.json());
+            expect(status).toMatchObject({ ok: true, kind: 'auth_status', data: { authenticated: true, accountId: id } });
+        } finally {
+            const stopped = await cliLogin.stop().then(() => true, () => false);
+            expect.soft(stopped, 'Closing the disposable CLI sign-in').toBe(true);
+        }
+    } catch {
+        const readiness = await requester.evaluate(() => ({
+            welcome: Boolean(document.querySelector('[data-testid="welcome-decision-panel"]')),
+            welcomeLoading: Boolean(document.querySelector('[data-testid="welcome-auth-loading"]')),
+            registeredQr: Boolean(document.querySelector('[data-testid="restore-requester-qr"]')),
+            pendingQr: Boolean(document.querySelector('[data-testid="restore-requester-qr-pending"]')),
+            recoveryKeyWay: Boolean(document.querySelector('[data-testid="restore-open-manual"]')),
+        })).catch(() => null);
+        // Never attach the QR bearer or the Playwright call log for credential-bearing input.
+        throw new Error(`Pairing stopped while ${stage}. Requester: ${JSON.stringify({ readiness, acknowledgments, statuses: [...requesterStatuses] })}`);
     } finally {
-        network.stop();
-        requesterNetwork?.stop();
-        await requesterContext.close();
+        const closed = await requesterContext.close().then(() => true, () => false);
+        expect.soft(closed, 'Closing the requester context').toBe(true);
+        if (token) {
+            const headers = { authorization: `Bearer ${token}` };
+            const deletion = await request.post(new URL('/v1/auth/account/delete', home).href, {
+                headers, data: { confirmation: 'DELETE' },
+            }).then(response => response.status(), () => null);
+            const readback = await request.get(new URL('/v1/account/profile', home).href, { headers })
+                .then(response => response.status(), () => null);
+            expect.soft(deletion, 'Erasing the disposable approver Account').toBe(200);
+            expect.soft(readback, 'Reading the erased Account with its old bearer').toBe(401);
+        }
     }
 });
 
