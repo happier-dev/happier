@@ -146,6 +146,8 @@ export type SharedSubscriptionStore<
         options?: SharedSubscriptionStoreOptions<TSnapshotClient, TWatchClient>,
     ): () => void;
     invalidate(input: TInput): void;
+    /** Re-arm the existing watch after a consumer changes its requested fields. */
+    renewWatch(input: TInput): void;
     /** Change a demanded facet at the same resource key, retiring its old transport but keeping content. */
     reconfigure(input: TInput, options?: Readonly<{ refresh: false }>): void;
     publish(input: TInput, snapshot: TSnapshot, options?: Readonly<{ resumeWatch?: boolean }>): void;
@@ -636,6 +638,14 @@ export function createSharedSubscriptionStore<
                 if (config.watchAfterRefresh) void refresh.then(() => runWatchLoop(entry));
                 else runWatchLoop(entry);
             } else setRefreshing(entry, false);
+        },
+        renewWatch(input) {
+            const normalized = config.normalizeInput(input);
+            const entry = entries.get(config.storeKey(normalized));
+            if (!entry || entry.refCount === 0) return;
+            stopWatch(entry);
+            entry.watchRetired = false;
+            void runWatchLoop(entry);
         },
         invalidate(input) {
             const normalized = config.normalizeInput(input);

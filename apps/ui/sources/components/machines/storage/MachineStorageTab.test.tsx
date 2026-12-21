@@ -279,6 +279,29 @@ describe('MachineStorageTab', () => {
         expect(totalsReads(), 'returning to overview reuses the same totals').toHaveLength(1);
     });
 
+    it('opens Agent sessions again after leaving for the disk view', async () => {
+        const { screen } = await mount({ id: 'storage', view: 'disk' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) {
+                return { ...SUMMARY, agentSessionsAvailable: true, wholeDisk: { enabled: true, scans: [] } };
+            }
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return { sources: [], keptDueAtMs: null };
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows: [], nextCursor: null, totalCount: 0 };
+        }, true);
+        const watchFacets = () => transport.rpc.mock.calls
+            .filter(([rpc]) => rpc.method === RPC_METHODS.DAEMON_STORAGE_WATCH)
+            .map(([rpc]) => rpc.payload?.agentSessions === true);
+        await vi.waitFor(() => expect(watchFacets()).toEqual([false]));
+        await act(async () => setControlledParams?.({ id: 'storage', page: 'agentSessions' }));
+        expect(screen.findByTestId('machine-storage-agent-sessions')).not.toBeNull();
+        await vi.waitFor(() => expect(watchFacets()).toEqual([false, true]));
+        await act(async () => setControlledParams?.({ id: 'storage', view: 'disk' }));
+        expect(screen.findByTestId('machine-storage-agent-sessions')).toBeNull();
+        await vi.waitFor(() => expect(watchFacets()).toEqual([false, true, false]));
+        await act(async () => setControlledParams?.({ id: 'storage', page: 'agentSessions' }));
+        expect(screen.findByTestId('machine-storage-agent-sessions')).not.toBeNull();
+        await vi.waitFor(() => expect(watchFacets()).toEqual([false, true, false, true]));
+    });
+
     it.each([
         { inventory: 'available', unavailable: false, sizing: false },
         { inventory: 'unavailable', unavailable: true, sizing: false },
