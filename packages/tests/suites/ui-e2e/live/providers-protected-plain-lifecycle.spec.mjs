@@ -256,6 +256,57 @@ export async function runProtectedPlainStop(input) {
   }
 }
 
+// The token only supplies Session input. The Agent's MCP call runs inside that Session.
+export async function runProtectedPlainAgentMcp(input) {
+  const { surface, sessionId, machineId, modelId, signedAction, outsiderAction, record } = input;
+  const { invoke, close } = createProtectedActionTransport(input);
+  const statusInput = { sessionId, live: true };
+  const historyInput = { sessionId, roles: ['user', 'assistant'] };
+  const marker = `QAMCP${randomUUID().replaceAll('-', '').slice(0, 12).toUpperCase()}`;
+  const prompt = `Use the Happier session_status_get MCP tool exactly once with ${JSON.stringify(statusInput)}. ` +
+    `If the generic action_execute tool is available instead, pass exactly ${JSON.stringify({
+      actionId: 'session.status.get', input: statusInput,
+    })}. Use no shell, HTTP client, or file tools. If it succeeds, reply with only ${marker}.`;
+
+  try {
+    assert.equal((await signedAction('providers.binding.status', { sessionId, machineId })).data.status, 'current');
+    assert.deepEqual((await signedAction('session.transcript.get', historyInput)).data.items, []);
+    const refused = await outsiderAction('session.status.get', statusInput);
+    assert.equal(refused.ok, false);
+    assert.ok(!refused.data?.session?.id &&
+      ['session_not_found', 'access_denied', 'target_unavailable'].includes(refused.failure));
+    record('protected-agent-mcp-outsider', { surface, sessionId, cause: refused.failure, requestId: refused.requestId });
+
+    const sent = await invoke('session.message.send', {
+      sessionId, localId: randomUUID(), message: prompt, reply: 'wait', timeoutSeconds: 90,
+    });
+    const [history, events, current] = await Promise.all([
+      signedAction('session.transcript.get', historyInput),
+      signedAction('session.events.get', {
+        sessionId, limit: 80, format: 'raw', includeRaw: true, includeStructuredPayload: true, includeMeta: true,
+      }),
+      signedAction('session.status.get', statusInput),
+    ]);
+    assert.equal(current.data.observedControls?.model?.id, modelId);
+    const rows = events.data.items ?? events.data.events ?? [];
+    const callId = row => row.toolCallId ?? row.callId ?? row.meta?.toolCallId;
+    const calls = rows.filter(row => row.kind === 'tool_call' && callId(row) &&
+      /session[._]status[._]get/u.test(JSON.stringify(row)) && JSON.stringify(row).includes(sessionId));
+    assert.equal(calls.length, 1, 'Expected one native status tool call for this Session');
+    const result = rows.find(row => row.kind === 'tool_result' && callId(row) === callId(calls[0]) &&
+      [sessionId, machineId, modelId].every(value => JSON.stringify(row).includes(value)));
+    assert.ok(result, 'The native result must contain the selected Session, Machine and model');
+    const savedInput = history.data.items.find(row => row.semanticRole === 'user' && row.text?.trim() === prompt);
+    const replyId = sent.data.outcome?.messageRef?.messageId;
+    assert.ok(savedInput?.id && replyId && containsReply(history.data.items, replyId, marker));
+    record('protected-agent-mcp-effect', { surface, sessionId, machineId, modelId, replyId, inputId: savedInput.id,
+      toolCallId: callId(result), sendRequest: sent.requestId, historyRequest: history.requestId,
+      eventRequest: events.requestId, statusRequest: current.requestId });
+  } finally {
+    await close();
+  }
+}
+
 // From the repository root, pass the limited disposable PAT on stdin. The two
 // Session IDs must already be freshly opened on the signed requester's Machine.
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -275,9 +326,12 @@ async function runFromCli(values) {
     ['first-retained', runProtectedPlainFirstAndRetained],
     ['effort', runProtectedPlainEffort],
     ['stop', runProtectedPlainStop],
+    ['agent-mcp', runProtectedPlainAgentMcp],
   ]).get(values.journey);
   assert.ok(runJourney, 'Choose a supported protected journey');
-  if (values.journey === 'effort') assert.ok(values.model, 'Provide the exact managed model');
+  if (values.journey === 'effort' || values.journey === 'agent-mcp') {
+    assert.ok(values.model, 'Provide the exact managed model');
+  }
   const endpoint = new URL(values.home);
   assert.equal(endpoint.protocol, 'https:');
   assert.ok(isAbsolute(values['cli-entry']));
