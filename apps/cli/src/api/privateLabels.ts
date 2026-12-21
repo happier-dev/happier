@@ -3,7 +3,8 @@ import tweetnacl from 'tweetnacl';
 
 import { sealSavedSecretResourceRecipientEnvelopesV1, type AccountResourceSealActorV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { readAuthenticatedHomeServerIdentityId } from '@/features/authenticatedHomeServerIdentity';
-import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
+import { openResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -216,14 +217,18 @@ export function openCliPrivateLabel(input: OpenCliPrivateLabelInput): string | n
 
 export async function openCliPrivateLabelForAccount(input: OpenCliPrivateLabelInput & Readonly<{
   encryption?: AccountEncryptionCredentials | null;
+  history?: ResourceDataKeyHistory;
 }>): Promise<string | null> {
   const { label } = input;
   const envelope = label?.recipientEnvelope?.encryptedDataKey;
+  const history = input.readPolicy.kind === 'account-owned' && input.readPolicy.contentEncryptionMode === 'e2ee' && !input.accountKey
+    ? input.history : undefined;
   if (label?.content.t === 'encrypted' && envelope
-    && readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG) {
+    && (history || readEncryptedDataKeyEnvelopeV1Base64Tag(envelope) === ENCRYPTED_DATA_KEY_OTHER_TAG)) {
     try {
-      const dataKey = await openResourceDataKeyEnvelope({
-        credentials: { encryption: input.encryption ?? null }, dataEncryptionKey: envelope, purpose: 'private-label',
+      const { dataKey } = await openResourceDataKey({
+        mode: 'e2ee', credentials: { encryption: input.encryption ?? null }, dataEncryptionKey: envelope,
+        purpose: 'private-label', history,
       });
       if (!dataKey) return null;
       try {
@@ -231,8 +236,9 @@ export async function openCliPrivateLabelForAccount(input: OpenCliPrivateLabelIn
       } finally {
         dataKey.fill(0);
       }
-    } catch {
-      return null;
+    } catch (error) {
+      if (!history || error instanceof ResourceDataKeyUnavailableError || error instanceof PairingContentRelinkRequiredError) return null;
+      throw error;
     }
   }
   const key = input.accountKey ?? (label?.content.t === 'encrypted' ? deriveCliPrivateLabelAccountKey(input.encryption) : null);
@@ -254,6 +260,7 @@ export async function openCliMachinePoolPrivateView(input: Readonly<{
   accountContentEncryptionMode: 'plain' | 'e2ee';
   accountKey?: Uint8Array;
   encryption?: AccountEncryptionCredentials | null;
+  history?: ResourceDataKeyHistory;
 }>): Promise<MachinePoolViewV1 | null> {
   const parsed = MachinePoolPrivateViewV1Schema.safeParse(input.view);
   if (!parsed.success) return null;
@@ -268,6 +275,7 @@ export async function openCliMachinePoolPrivateView(input: Readonly<{
       binding: { entity: 'machine_pool', field, id: view.pool.id },
       label: projection.label,
       readPolicy,
+      history: input.history,
       ...(input.accountKey ? { accountKey: input.accountKey } : {}),
     });
   };
@@ -292,11 +300,13 @@ export async function openCliMachinePoolPrivateViews(input: Readonly<{
   accountContentEncryptionMode: 'plain' | 'e2ee';
   accountKey?: Uint8Array;
   encryption?: AccountEncryptionCredentials | null;
+  history?: ResourceDataKeyHistory;
 }>): Promise<Readonly<{ pools: readonly MachinePoolViewV1[] }> | null> {
   const pools: MachinePoolViewV1[] = [];
   for (const view of input.views) {
     const opened = await openCliMachinePoolPrivateView({
       encryption: input.encryption,
+      history: input.history,
       view,
       accountContentEncryptionMode: input.accountContentEncryptionMode,
       ...(input.accountKey ? { accountKey: input.accountKey } : {}),

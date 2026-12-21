@@ -25,7 +25,8 @@ export async function repairSavedSecretResourceEnvelopesForOperation(input: Read
 }>): Promise<void> {
     await input.assertCurrent();
     const snapshot = await readSavedSecretCatalogForOperation({ expectedScopeKey: input.expectedScopeKey,
-        references: [{ ref: formatSharedSavedSecretRefV1(input.resourceId) }], refreshCatalog: true, signal: input.signal,
+        references: [{ ref: formatSharedSavedSecretRefV1(input.resourceId) }], refreshCatalog: true,
+        predecessor: 'exclude', signal: input.signal,
         ...(input.operationContext ? { operationContext: input.operationContext } : {}),
     });
     await input.assertCurrent();

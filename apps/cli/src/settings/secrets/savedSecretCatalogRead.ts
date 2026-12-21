@@ -1,7 +1,8 @@
 import axios from '@/api/client/credentialAxios';
 
 import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
-import { openResourceDataKeyEnvelope } from "@/api/encryption/resourceDataKey";
+import { openResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { PairingContentRelinkRequiredError } from "@happier-dev/protocol/crypto/pairingProvisioning";
 
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -77,6 +78,8 @@ function isHealthySavedSecretResourceMaterialV1(
 export async function hydrateSavedSecretCatalog(input: Readonly<{
   token: string;
   credentials?: StoredCredentials;
+  /** Mutations that reuse a resource key must open it with current custody. */
+  predecessor?: 'read' | 'exclude';
   includeReferenceCensus?: boolean;
   /** A finite operation's selected batch: only these rows are read, opened and replaced. */
   resourceIds?: readonly string[];
@@ -122,10 +125,12 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
     ...(selected ? { resourceIds: selected } : {}) }))) {
     throw new Error('saved_secret_account_lifetime_changed');
   }
+  const serverBaseUrl = context?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
+  const resources: SavedSecretCatalogResourceInputV1[] = [];
   let settled = false;
   try {
     const response = await axios.get(
-      `${context?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()}/v1/account/saved-secrets/resources/materials`,
+      `${serverBaseUrl}/v1/account/saved-secrets/resources/materials`,
       {
         headers: {
           Authorization: `Bearer ${input.token}`,
@@ -141,12 +146,12 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
       },
     );
     if (response.status === 404) {
-      const resources: readonly SavedSecretCatalogResourceInputV1[] = Object.freeze(withUnselectedRows([]));
-      if (!await commitCatalog({ resources, state: 'ready' })) {
+      const catalogResources = Object.freeze(withUnselectedRows([]));
+      if (!await commitCatalog({ resources: catalogResources, state: 'ready' })) {
         throw new Error('saved_secret_account_lifetime_changed');
       }
       settled = true;
-      return Object.freeze({ resources, state: 'ready' });
+      return Object.freeze({ resources: catalogResources, state: 'ready' });
     }
     if (response.status < 200 || response.status >= 300) {
       throw new Error(`saved_secret_catalog_http_${response.status}`);
@@ -160,35 +165,40 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
     const credentials = materialRows.some(row => row.encryptionMode === 'e2ee')
       ? context?.credentials ?? input.credentials ?? await readStoredCredentials().catch(() => null)
       : null;
-    const resources: SavedSecretCatalogResourceInputV1[] = [];
-    for (const row of materialRows) {
-      const resourceDataKey = row.encryptionMode === 'e2ee' && row.recipientEnvelope && credentials?.token === input.token
-        ? await openResourceDataKeyEnvelope({
-          dataEncryptionKey: row.recipientEnvelope.encryptedDataKey, credentials, purpose: 'saved-secret',
-        }).catch(error => {
-          if (error instanceof PairingContentRelinkRequiredError) return null;
-          throw error;
-        })
-        : null;
-      resources.push({
-        resourceId: row.resourceId,
-        ownerAccountId: row.entry.ownerAccountId ?? '',
-        relationship: row.entry.relationship,
-        capabilities: { use: row.entry.capabilities.use },
-        audience: row.entry.audience,
-        displayName: row.entry.name,
-        kind: row.entry.kind ?? 'other',
-        encryptionMode: row.encryptionMode,
-        revision: row.entry.revision ?? 1,
-        storedContent: row.storedContent,
-        materialStatus: row.entry.materialStatus,
-        ...(row.entry.deploymentReferenceState ? { deploymentReferenceState: row.entry.deploymentReferenceState } : {}),
-        ...(resourceDataKey ? { resourceDataKey } : {}),
-      });
+    const openRows = async (history?: ResourceDataKeyHistory) => {
+      for (const row of materialRows) {
+        const resourceDataKey = row.encryptionMode === 'e2ee' && row.recipientEnvelope && credentials?.token === input.token
+          ? await openResourceDataKey({
+            mode: 'e2ee', dataEncryptionKey: row.recipientEnvelope.encryptedDataKey, credentials, purpose: 'saved-secret', history,
+          }).then(resource => resource.dataKey).catch(error => {
+            if (error instanceof PairingContentRelinkRequiredError || error instanceof ResourceDataKeyUnavailableError) return null;
+            throw error;
+          })
+          : null;
+        resources.push({
+          resourceId: row.resourceId,
+          ownerAccountId: row.entry.ownerAccountId ?? '',
+          relationship: row.entry.relationship,
+          capabilities: { use: row.entry.capabilities.use },
+          audience: row.entry.audience,
+          displayName: row.entry.name,
+          kind: row.entry.kind ?? 'other',
+          encryptionMode: row.encryptionMode,
+          revision: row.entry.revision ?? 1,
+          storedContent: row.storedContent,
+          materialStatus: row.entry.materialStatus,
+          ...(row.entry.deploymentReferenceState ? { deploymentReferenceState: row.entry.deploymentReferenceState } : {}),
+          ...(resourceDataKey ? { resourceDataKey } : {}),
+        });
+      }
+    };
+    if (input.predecessor !== 'exclude' && credentials?.token === input.token) {
+      await withCliReadRecoveryHistory({ credentials, serverBaseUrl, signal: input.signal }, openRows);
+    } else {
+      await openRows();
     }
     const catalogResources = withUnselectedRows(resources);
     if (!await commitCatalog({ resources: catalogResources, state: 'ready' })) {
-      for (const resource of resources) resource.resourceDataKey?.fill(0);
       throw new Error('saved_secret_account_lifetime_changed');
     }
     settled = true;
@@ -197,6 +207,7 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
     // Any unsettled refresh (transport failure, non-success or malformed Home
     // answer, unopenable envelope) ends with the fail-closed state published.
     if (!settled) {
+      for (const resource of resources) resource.resourceDataKey?.fill(0);
       if (context) context.withdrawCatalog();
       else withdrawActiveSavedSecretCatalog({ scopeKey, lifetimeToken: lifetimeToken! });
     }
@@ -218,6 +229,7 @@ export type SavedSecretCatalogRefreshInputV1 = Readonly<{
   signal?: AbortSignal;
   /** Resource imports need an authoritative absence/tombstone observation before create. */
   refreshCatalog?: boolean;
+  predecessor?: 'read' | 'exclude';
   includeReferenceCensus?: boolean;
   operationContext?: SavedSecretOperationContextV1;
   secretSources?: TargetSecretSourcesV1;
@@ -325,6 +337,8 @@ export async function readSavedSecretCatalogAdmissionForOperation(input: SavedSe
     ...(input.includeReferenceCensus ? { includeReferenceCensus: true } : {}),
     ...(selectedResourceIds && selectedResourceIds.length > 0 ? { resourceIds: selectedResourceIds } : {}),
     token: credentials.token,
+    credentials,
+    predecessor: input.predecessor,
     ...(input.signal ? { signal: input.signal } : {}),
     ...(context ? { operationContext: context } : {}),
   });

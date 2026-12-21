@@ -47,7 +47,7 @@ type OwnedSavedSecretOperation = Readonly<{
     scopeKey: string;
     assertCurrent(): Promise<void>;
     read(secretIds?: readonly string[]): Promise<readonly SavedSecretCatalogResourceInputV1[]>;
-    findOwned(secretId: string, expected?: number, resources?: readonly SavedSecretCatalogResourceInputV1[]): Promise<SavedSecretCatalogResourceInputV1>;
+    findOwned(secretId: string, expected?: number): Promise<SavedSecretCatalogResourceInputV1>;
     materializer(): SavedSecretMaterializerV1;
 }>;
 function assertMutationSucceeded(result: unknown): unknown {
@@ -71,17 +71,17 @@ async function withOwnedSavedSecretOperation<T>(params: CliOwnedSavedSecretOpera
                 : getActiveAccountSettingsSnapshotLifetimeToken() !== lifetime || getActiveAccountSettingsSnapshot()?.scopeKey !== scopeKey) refusal('account_changed');
             if (params.isCredentialCurrent && !await params.isCredentialCurrent()) refusal('account_changed');
         };
-        const read = async (secretIds?: readonly string[]) => {
+        const read = async (secretIds?: readonly string[], predecessor?: 'exclude') => {
             await assertCurrent();
             const snapshot = await readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey,
                 ...(secretIds ? { references: secretIds.map(secretId => ({ ref: formatSharedSavedSecretRefV1(secretId), required: false })) }
                     : { refreshCatalog: true }),
-                operationContext: params.operationContext, signal });
+                predecessor, operationContext: params.operationContext, signal });
             await assertCurrent();
             return snapshot.savedSecretResources ?? [];
         };
-        const findOwned = async (secretId: string, expected?: number, resources?: readonly SavedSecretCatalogResourceInputV1[]) => {
-            const resource = (resources ?? await read([secretId])).find(resource => resource.resourceId === secretId);
+        const findOwned = async (secretId: string, expected?: number) => {
+            const resource = (await read([secretId], 'exclude')).find(resource => resource.resourceId === secretId);
             if (!resource || resource.ownerAccountId !== accountId || resource.relationship === 'recipient') refusal('not_found');
             if (expected !== undefined && resource.revision !== expected) refusal('revision_conflict');
             return resource;

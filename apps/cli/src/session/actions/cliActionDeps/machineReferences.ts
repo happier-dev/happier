@@ -17,6 +17,8 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import type { readSettings, StoredCredentials } from '@/persistence';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { openCliMachinePoolPrivateViews } from '@/api/privateLabels';
 
 async function readDeploymentReferencePage(serverUrl: string, input: MachineDeploymentReferencesInputV1,
@@ -31,11 +33,13 @@ export async function openCliMachineReferencePoolList(input: Readonly<{
   raw: MachinePoolListOutputV1;
   credentials: StoredCredentials;
   accountContentEncryptionMode: 'plain' | 'e2ee';
+  history?: ResourceDataKeyHistory;
 }>): Promise<MachineReferencePoolListV1 | null> {
   return openCliMachinePoolPrivateViews({
     views: input.raw.pools,
     accountContentEncryptionMode: input.accountContentEncryptionMode,
     encryption: input.credentials.encryption,
+    history: input.history,
   });
 }
 
@@ -131,11 +135,11 @@ export function createCliManagedMachineReferences(
             serverBaseUrl: machineReferenceServerUrl,
             signal,
           });
-          const opened = await openCliMachineReferencePoolList({
-            raw,
-            credentials: params.credentials!,
-            accountContentEncryptionMode: currentness.mode,
-          });
+          const opened = await withCliReadRecoveryHistory({ credentials: params.credentials!,
+            serverBaseUrl: machineReferenceServerUrl, authorizationHeaders: headers, admittedCurrentness: currentness, signal,
+          }, history => openCliMachineReferencePoolList({
+            raw, credentials: params.credentials!, accountContentEncryptionMode: currentness.mode, history,
+          }));
           if (!opened) throw new Error('machine_pool_private_label_unavailable');
           return opened;
         },

@@ -1,3 +1,4 @@
+import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { projectUsagePoolRoster } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { CliPrivateLabelError, createCliPrivateLabelActionOpener, openCliMachinePoolPrivateView, prepareCliPrivateLabels } from '@/api/privateLabels';
@@ -1756,9 +1757,15 @@ export function createAccountServerActionDeps(input: Readonly<{
         if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);
         const storage = await resolveCliAccountContentStorageContext({ credentials: custody.credentials, serverBaseUrl: custody.endpoint,
           authorizationHeaders: authorization.headers, ...(signal ? { signal } : {}) });
-        opened = await openMachinePoolActionOutputV1(wire, view => openCliMachinePoolPrivateView({
-          view, accountContentEncryptionMode: storage.mode, encryption: storage.mode === 'e2ee' ? storage.encryption : null,
-        }));
+        const readHistory = getActionSpec(effectActionId).sideEffectClass === 'read' ? storage.readPredecessorHistory : undefined;
+        const history = readHistory ? createRecoverySelectedResealHistoryReader(readHistory) : undefined;
+        try {
+          opened = await openMachinePoolActionOutputV1(wire, view => openCliMachinePoolPrivateView({
+            view, accountContentEncryptionMode: storage.mode, encryption: storage.mode === 'e2ee' ? storage.encryption : null, history,
+          }));
+        } finally {
+          history?.dispose();
+        }
       }
       if (input.isCredentialCurrent && !await input.isCredentialCurrent()) {
         return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
