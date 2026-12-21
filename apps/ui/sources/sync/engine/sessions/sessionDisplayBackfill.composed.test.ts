@@ -40,14 +40,18 @@ it('acquires the 204 cold restored tab titles as one display demand without publ
     const { isSessionListRowVisible, retainVisibleSessionListSurfaces } = await import('@/sync/domains/session/sessionSurfaceVisibility');
     const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
     const records = Array.from({ length: 204 }, (_, index) => createPlainSessionCurrentProjectionRecordFixture({
-        id: `restored-title-${index}`, metadataVersion: 7,
+        id: `restored-title-${index}`, active: false, metadataVersion: 7,
         metadata: { name: `Restored ${index}`, path: `/restored/${index}`, host: 'owner-host' },
     }));
     const persisted = createSessionMetadataHttpBoundary(() => ({}));
     for (const record of records) persisted.replaceSession(record.id, record);
     let listRestored = false;
     const transport = createSessionReadBatchHttpBoundary(request => {
-        if (request.path === '/v2/sessions' && !listRestored) return Response.json({ sessions: [], hasNext: false, nextCursor: null });
+        // Detail can name inactive Sessions that the ordinary page has not loaded.
+        // The active route never includes those inactive records.
+        if (request.path === '/v2/sessions/active' || (request.path === '/v2/sessions' && !listRestored)) {
+            return createEmptyAccountBootstrapHttpResponse(request.path) ?? undefined;
+        }
         return persisted.handle(request.url, { method: request.method, headers: request.headers,
             ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) })
             ?? createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
@@ -67,6 +71,7 @@ it('acquires the 204 cold restored tab titles as one display demand without publ
         if (!ref) throw new Error('Expected the registered Session destination');
         return { key: record.id, ref };
     });
+    expect(records.every(record => !storage.getState().sessionListRowsByServerId[serverId]?.[record.id])).toBe(true);
     let fullPublications = 0;
     let rowPublications = 0;
     const unsubscribe = storage.subscribe((state, previous) => {
@@ -96,20 +101,23 @@ it('acquires the 204 cold restored tab titles as one display demand without publ
         expect(fullPublications).toBe(0);
         expect(Object.keys(storage.getState().sessions)).toEqual([]);
         expect(batches()).toHaveLength(1);
+        const beforeRenameRows = storage.getState().sessionListRowsByServerId[serverId];
+        const beforeRenamePublications = rowPublications;
         persisted.replaceSession(records[0]!.id, createPlainSessionCurrentProjectionRecordFixture({
-            id: records[0]!.id, metadataVersion: 8,
+            id: records[0]!.id, active: false, metadataVersion: 8,
             metadata: { name: 'Renamed restored title', path: '/restored/0', host: 'owner-host' },
         }));
         await sync.hydrateSessionListRows([{ serverId, sessionId: records[0]!.id }], { contentDemand: 'list-display' });
         await vi.waitFor(() => expect(hook.getCurrent().get(records[0]!.id)).toBe('Renamed restored title'));
-        expect(storage.getState().sessionListRowsByServerId[serverId]?.[records[1]!.id]).toBe(settledRows?.[records[1]!.id]);
+        expect(storage.getState().sessionListRowsByServerId[serverId]?.[records[1]!.id]).toBe(beforeRenameRows?.[records[1]!.id]);
         expect(fullPublications).toBe(0);
-        expect(rowPublications).toBe(2);
+        expect(rowPublications - beforeRenamePublications).toBe(1);
         expect(batches()).toHaveLength(2);
         expect(batches()[1]!.body).toMatchObject({ sessionIds: [records[0]!.id] });
-        const releaseFull = retainVisibleSessionListSurfaces([{ serverId, sessionId: records[0]!.id }]);
+        const fullDemand = [{ serverId, sessionId: records[0]!.id }];
+        const releaseFull = retainVisibleSessionListSurfaces(fullDemand);
         try {
-            await sync.refreshSessions({ awaitSessionListHydration: true });
+            await sync.hydrateSessionListRows(fullDemand, { contentDemand: 'session' });
             expect(Object.keys(storage.getState().sessions)).toEqual([records[0]!.id]);
             expect(storage.getState().sessions[records[0]!.id]).toMatchObject({ id: records[0]!.id, serverId });
         } finally { releaseFull(); }
