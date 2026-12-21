@@ -271,6 +271,7 @@ export async function startDevDaemon({
             runtimeStatePath,
             isShuttingDown,
             forceRestart: Boolean(restart),
+            preserveSessionsOnRestart: Boolean(restart && runtimeStatePath),
             preserveExistingRunning: Boolean(preserveExistingRunning),
             env,
             stackName,

@@ -2349,7 +2349,11 @@ failed preparation preserves the running graph.
 For a local source `stack dev --restart`, the restart owner selects the sealed
 development components before requesting the incumbent stop. The gated runner
 carries those identities through the Stack environment overlay and opens the
-selected records on launch. A selection refusal leaves the incumbent serving.
+selected records on launch. When the development stack preserves its daemon,
+the new runner asks the incumbent to restart through its control endpoint. The
+successor loads the selected source and keeps the daemon's Machine socket
+runtime identity, so it can reclaim its lease after a server backend restart.
+A selection refusal leaves the incumbent serving.
 
 The shared build-input inventory owns fingerprint membership; the bundle's emitted-code
 hash owns runtime identity. Bundle directories are private allocations; their
