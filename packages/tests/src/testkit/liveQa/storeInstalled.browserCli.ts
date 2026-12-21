@@ -16,7 +16,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { chromium, type Response, type Route } from '@playwright/test';
+import { chromium, type Request, type Response, type Route } from '@playwright/test';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { actionInputOptionValueKey } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
+import { ActionOptionsResolveResultSchema } from '@happier-dev/protocol/actions/specs/catalog';
+import { MACHINE_SERVICE_ACTION_IDS } from '@happier-dev/protocol/local/services/actionIdsV1';
 import {
     ACCOUNT_ERASURE_CONFIRMATION_V1,
     ACCOUNT_ERASURE_HTTP_PATH_V1,
@@ -41,7 +45,7 @@ const pageSize = 5;
 function configuration() {
     const { values } = parseArgs({ options: {
         'bed-url': { type: 'string' }, 'home-url': { type: 'string' }, 'home-id': { type: 'string' },
-        'app-sha': { type: 'string' }, 'check-config': { type: 'boolean' },
+        'app-sha': { type: 'string' }, 'check-config': { type: 'boolean' }, 'mixed-search': { type: 'boolean' },
     } });
     const origin = (value: string | undefined) => {
         const url = new URL(value ?? '');
@@ -54,7 +58,7 @@ function configuration() {
     assert.match(homeId, /^srv_[A-Za-z0-9_-]+$/);
     assert.match(appSha, /^[a-f0-9]{40}$/i);
     return { app: origin(values['bed-url']), home: origin(values['home-url']), homeId, appSha,
-        checkOnly: values['check-config'] === true };
+        mixedSearch: values['mixed-search'] === true, checkOnly: values['check-config'] === true };
 }
 
 type InventoryPage = Readonly<{
@@ -149,6 +153,87 @@ async function replay(config: ReturnType<typeof configuration>) {
         step = 'read the exact signed identity in Account Settings';
         await open('/settings/account');
         await visible('settings-account-id').getByText(accountId, { exact: true }).waitFor();
+
+        if (config.mixedSearch) {
+            step = 'start the disposable source daemon';
+            daemon = await startTestDaemon({ testDir, happyHomeDir: cliHomeDir, requireMachineControlReady: true, env });
+
+            step = 'choose the exact enrolled Machine and create its inert native Environment rows';
+            await open('/plugins?view=kind&kind=software');
+            await page.getByText('Node.js', { exact: true }).filter({ visible: true }).first().click();
+            const targets = page.getByTestId(/^store\.software\.listing\.target\./).filter({ visible: true });
+            await targets.first().waitFor();
+            assert.equal(await targets.count(), 1);
+            const machineId = (await targets.first().getAttribute('data-testid'))?.split('.').at(-1);
+            assert(machineId);
+
+            step = 'read the enrolled Machine Software choices through signed Action options';
+            const optionsSourceId = 'machines.setup.software.available';
+            const resolved = await cli(['actions', 'invoke', ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, '--machine-id', machineId,
+                '--input-json', JSON.stringify({ optionsSourceId, draftInput: { homeId: config.homeId, machineId } }), '--json']);
+            assert(resolved.ok);
+            const options = ActionOptionsResolveResultSchema.parse(resolved.data);
+            assert.equal(options.optionsSourceId, optionsSourceId);
+            assert(options.options.length > 0);
+
+            step = 'browse real App and Software results on the exact Machine without fleet discovery';
+            const previousListing = new URL(page.url());
+            const catalogReads: string[] = [];
+            const onCatalogRequest = (request: Request) => {
+                const url = new URL(request.url());
+                if (url.origin === config.home) catalogReads.push(url.pathname);
+            };
+            page.on('request', onCatalogRequest);
+            const mixed = new URLSearchParams({ view: 'search',
+                filters: JSON.stringify({ kind: { include: ['app', 'software'], exclude: [] } }) });
+            await open(`/plugins?${mixed}`);
+            const chooser = visible('store.search.software.machine');
+            step = 'find the Software Machine condition or a typed unavailable result';
+            const unreachable = visible('store.search.software.unreachable');
+            await chooser.or(unreachable).first().waitFor();
+            assert(await chooser.isVisible(), 'The disposable Machine must be available to select');
+            await chooser.click();
+            step = 'pick the exact Machine in the native chooser';
+            await visible(`store.search.software.machine:${machineId}`).click();
+            step = 'match the selected Machine and Home in the route';
+            await page.waitForURL(url => {
+                const rawTarget = url.searchParams.get('softwareTarget');
+                if (!rawTarget) return false;
+                const target = JSON.parse(rawTarget);
+                return target.machine?.machineId === machineId && target.machine?.serverIdentityId === config.homeId
+                    && target.scope?.accountId === accountId;
+            });
+            const catalogApp = page.getByTestId(/^store\.kind\.search\.row\.app\|builtin:compose-catalog\|/).filter({ visible: true }).first();
+            const optionIDs = options.options.map(option => `store.kind.search.row.${actionInputOptionValueKey(option.value)}`);
+            const rows = page.getByTestId(/^store\.kind\.search\.row\./).filter({ visible: true });
+            const signedSoftware = page.getByTestId(new RegExp(`^(?:${optionIDs.map(id => RegExp.escape(id)).join('|')})$`))
+                .filter({ visible: true }).first();
+            try {
+                step = 'match a native compose-catalog App from the mixed preview';
+                await catalogApp.waitFor();
+                step = 'match an actual signed Machine Software choice in the mixed preview';
+                await signedSoftware.waitFor();
+            } catch (error) {
+                const sample = await rows.evaluateAll(elements => elements.slice(0, 12).map(element => element.getAttribute('data-testid')));
+                console.log(JSON.stringify({ journey: 'store-installed-mixed', appSha: config.appSha, step, sample }));
+                throw error;
+            }
+            const mixedRows = await rows.count();
+            const appRowId = await catalogApp.getAttribute('data-testid');
+            const softwareRowId = await signedSoftware.getAttribute('data-testid');
+            assert(softwareRowId && optionIDs.includes(softwareRowId));
+            page.off('request', onCatalogRequest);
+            step = 'return to the exact Software listing from mixed Search';
+            await page.goBack();
+            if (new URL(page.url()).pathname !== previousListing.pathname) await page.goBack();
+            await targets.first().waitFor();
+            const forbidden = catalogReads.filter(path => path.startsWith(`${inventoryPath}/`)
+                || [getAction, ...MACHINE_SERVICE_ACTION_IDS].some(action => path.startsWith(`/v1/actions/${action}`)));
+            assert.deepEqual(forbidden, []);
+            console.log(JSON.stringify({ journey: 'store-installed-mixed', appSha: config.appSha, machineId,
+                signedSoftwareChoices: options.options.length, mixedRows, appRowId, softwareRowId, fleetProbes: forbidden.length }));
+            return;
+        }
 
         step = 'distinguish a loading App inventory from native confirmed empty';
         await page.setViewportSize({ width: 390, height: 844 });
