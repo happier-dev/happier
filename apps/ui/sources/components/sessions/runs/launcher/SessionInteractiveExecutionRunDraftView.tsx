@@ -1173,9 +1173,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         : null;
 
     const whereTarget = React.useMemo(() => {
-        const directory = workspace?.cwd ?? (session ? readSessionOwnerMetadataView(session)?.path : null);
-        return machineId && directory ? { machineId, directory } : null;
-    }, [machineId, session, workspace?.cwd]);
+        // Keep the chosen Machine available to the folder picker even when it has no default folder.
+        return machineId && reviewDirectory !== null ? { machineId, directory: reviewDirectory } : null;
+    }, [machineId, reviewDirectory]);
     const saveReviewAsWorkflow = React.useCallback((): CurrentUiContextVoiceInvocationOutcome => {
         if (!accountLifetime?.isCurrent() || !mountedComposerRef || !serverId) return { ok: false, code: 'stale_surface' };
         const snapshot = readMountedComposerPresentationSnapshot({ ref: mountedComposerRef, scope: accountLifetime.scope });
@@ -1188,7 +1188,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 instructions,
                 sourceSession: props.sessionId ? { sessionId: props.sessionId, serverId } : null,
                 name: resolveExecutionRunLaunchTitle({ intent: 'review', instructions }),
-                project: whereTarget ?? undefined,
+                project: whereTarget?.directory ? whereTarget : undefined,
                 executionTarget: props.sessionId === null ? 'detached_run' : 'session',
             });
             const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed(seed, accountLifetime);

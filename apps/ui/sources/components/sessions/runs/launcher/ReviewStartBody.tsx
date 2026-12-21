@@ -125,7 +125,7 @@ export function ReviewStartBody(props: Props) {
     const whereMachineId = whereTarget && isWorkflowProjectTarget(whereTarget) ? whereTarget.machineId : null;
     const audience = useReviewCreationAudience({ scope: accountLifetime?.scope ?? null,
         subject: props.consumerSessionId ? { kind: 'session', session: props.session ?? null }
-            : whereTarget && isWorkflowProjectTarget(whereTarget)
+            : whereTarget && isWorkflowProjectTarget(whereTarget) && whereTarget.directory
                 ? { kind: 'detached', machineId: whereTarget.machineId, directory: whereTarget.directory } : null,
         enabled: props.source.enabled && props.input.reviewRound === undefined });
     const participantDiscovery = accountLifetime && participantSnapshot?.owner === readServerAccountScopeOwnerLifetime(accountLifetime)

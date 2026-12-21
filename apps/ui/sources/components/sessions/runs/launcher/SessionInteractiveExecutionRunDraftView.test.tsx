@@ -1781,6 +1781,30 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(home.requests.filter(request => request.path.includes('/session_1/resume'))).toEqual([]);
     });
 
+    it('lets a global Review choose a first folder when the Machine has no default folder', async () => {
+        const machine = createMachineFixture({ id: 'machine_1', activeAt: Date.now(), storageMode: 'plain' });
+        await publishMachineInventoryForTest({ serverId, accountId: 'account_1' }, [
+            { ...machine, metadata: { ...machine.metadata!, homeDir: '' } },
+        ]);
+        await mount({ sessionId: null, intent: 'review', initialActionInput: {
+            target: { kind: 'detached' }, reviewers: [{ kind: 'engine', engineId: 'claude' }],
+        } });
+        await screen.pressByTestIdAsync('agent-input-machine-chip');
+        const machineRow = () => screen.findAllByType(SelectionList).flatMap(list => list.props.rootStep.sections)
+            .flatMap((section: SelectionListSectionDescriptor) => section.kind === 'static' ? section.options : [])
+            .find((option: SelectionListOption) => option.testID === 'run-start-machine-option:machine_1');
+        await waitFor(() => expect(machineRow()).toBeDefined());
+        await act(async () => machineRow()!.onSelect?.());
+        await waitFor(() => expect(composer().workspace).toEqual({ machineId: 'machine_1', cwd: '' }));
+
+        await screen.pressByTestIdAsync('agent-input-path-chip');
+        const picker = screen.findByType(PathSelectionList);
+        expect(picker.props.machineId).toBe('machine_1');
+        await act(async () => picker.props.onCommit('/chosen-review-folder'));
+        await waitFor(() => expect(composer().workspace).toEqual({ machineId: 'machine_1', cwd: '/chosen-review-folder' }));
+        expect(relayedReviewStarts).toEqual([]);
+    });
+
     it('keeps a global Review sheet\'s Machine in its footer and the folder it chooses in its body', async () => {
         let footer: React.ReactNode = null;
         await mount({ sessionId: null, intent: 'review', sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
