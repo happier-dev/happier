@@ -15,6 +15,7 @@ import { parseAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/account
 import { type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { DEPLOYMENT_PREVIEW_ARTIFACT_READ_HEADER_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, readSessionOrganizationWorkflowFilingV1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { redactHttpRequestUrlForLog } from "@/utils/logging/redactHttpRequestUrlForLog";
 import {
     isLegacyHomeCredentialDeniedForRoute,
@@ -338,7 +339,10 @@ export function enableAuthentication(app: Fastify) {
             if (encodedReviewedChild !== null && !reviewedChild) return refuseExecution('reviewed_child');
             const sessionBinding = request.routeOptions?.config?.restrictedCredentialBinding;
             const routeActionId = resolveApiTokenSessionActionForRoute(request);
+            const workflowFiling = request.routeOptions?.url === SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1
+                && readSessionOrganizationWorkflowFilingV1(request.body) !== null;
             const routeSessionIds = sessionBinding?.scope === 'session'
+                && !workflowFiling
                 && isExternalActionSessionRoutePurposeAllowed(request, effectActionId)
                 ? readRestrictedCredentialRouteSessionIds(request, sessionBinding) : [];
             if (routeSessionIds === null

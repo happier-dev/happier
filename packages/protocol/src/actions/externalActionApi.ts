@@ -28,7 +28,7 @@ import { SessionInitialAccessDraftV1Schema } from '../sessions/access/sessionIni
 export * from './externalActionHttpError.js';
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1 } from '../sessions/organization/batch.js';
+import { SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1, readSessionOrganizationWorkflowFilingV1, SessionSectionSetInputV1Schema } from '../sessions/organization/batch.js';
 import { MachineServiceLogsResourceContinuationV1Schema, MachineServiceLogsGenerationV1Schema } from '../daemon/machineServiceLogsResource.js';
 import { AccessibleMachineAccessV1Schema, MachineAccessClassV1Schema, MachineCustodianV1Schema, MachineAccessRoleV1Schema } from '../machines/machineAccessV1.js';
 import { WorkflowDirectRunAdmissionIdV1Schema } from '../workflows/workflowIdsV1.js';
@@ -1294,6 +1294,8 @@ export const ExternalActionSessionBatchIdsV1Schema = lazyZodSchema(() => z.array
 ));
 
 const SESSION_BATCH_ACTION_IDS_V1: ReadonlySet<string> = new Set(Object.values(SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1));
+const FOLDER_ASSIGNMENT_ACTION_ID = SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1.folder;
+type ExternalActionOrganizationBatchOperands = { sessionIds?: string[]; automationId?: string };
 
 function canonicalExternalActionSessionBatchIdsV1(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.some(id => typeof id !== 'string')) return null;
@@ -1302,9 +1304,14 @@ function canonicalExternalActionSessionBatchIdsV1(value: unknown): string[] | nu
   return parsed.success ? parsed.data : null;
 }
 
-/** A Session-list Action names its Session set in plaintext input; nothing else is visible to Home. */
-export function projectExternalActionSessionBatchOperandsV1(actionId: string, input: unknown): { sessionIds?: string[] } {
+/** An Organization batch declares either an exact Session set or a single saved Workflow. */
+export function projectExternalActionSessionBatchOperandsV1(actionId: string, input: unknown): ExternalActionOrganizationBatchOperands {
   if (!SESSION_BATCH_ACTION_IDS_V1.has(actionId) || input === null || typeof input !== 'object' || Array.isArray(input)) return {};
+  if (actionId === FOLDER_ASSIGNMENT_ACTION_ID && Reflect.get(input, 'entityKind') === 'workflow') {
+    const filing = SessionSectionSetInputV1Schema.safeParse(input);
+    if (!filing.success) throw new TypeError('Folder assignment requires a Session set or a saved Workflow');
+    if ('entityKind' in filing.data) return { automationId: ExternalActionTargetIdV1Schema.parse(filing.data.entityId) };
+  }
   const sessionIds = canonicalExternalActionSessionBatchIdsV1(Reflect.get(input, 'sessionIds'));
   if (!sessionIds) throw new TypeError('Session-list Action requires a unique Session set');
   return { sessionIds };
@@ -1313,17 +1320,24 @@ export function projectExternalActionSessionBatchOperandsV1(actionId: string, in
 /** V1 derives the Session set from plaintext. V2 carries it as a non-content operand authenticated on open. */
 export function projectExternalActionSessionBatchEnvelopeOperandsV1(input: Readonly<{
   actionId: string; envelope: ExternalActionRequestEnvelope;
-}>): { sessionIds?: string[] } {
+}>): ExternalActionOrganizationBatchOperands {
   if (input.envelope.v === 1) return projectExternalActionSessionBatchOperandsV1(input.actionId, input.envelope.input);
-  const { sessionIds } = input.envelope;
+  const { sessionIds, automationId } = input.envelope;
+  if (input.actionId === FOLDER_ASSIGNMENT_ACTION_ID && automationId !== undefined) {
+    if (sessionIds !== undefined) throw new TypeError('Workflow filing cannot declare a Session set');
+    return { automationId };
+  }
   if (sessionIds !== undefined && !SESSION_BATCH_ACTION_IDS_V1.has(input.actionId)) throw new TypeError('Unexpected Session set');
   if (sessionIds === undefined && SESSION_BATCH_ACTION_IDS_V1.has(input.actionId)) throw new TypeError('Session-list Action requires a Session set');
   return sessionIds === undefined ? {} : { sessionIds: [...sessionIds] };
 }
 
 /** The batch HTTP body's Session set equals, as a set, the one its proof admitted. */
-export function isExternalActionSessionBatchBodyBoundV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'sessionIds'>,
+export function isExternalActionSessionBatchBodyBoundV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1, 'actionId' | 'sessionIds' | 'automationId'>,
   body: unknown): boolean {
+  const workflow = readSessionOrganizationWorkflowFilingV1(body);
+  if (workflow) return binding.actionId === FOLDER_ASSIGNMENT_ACTION_ID && binding.sessionIds === undefined && workflow.sessionIds.length === 1
+    && workflow.sessionIds[0] === binding.automationId;
   if (!binding.sessionIds || body === null || typeof body !== 'object' || Array.isArray(body)) return false;
   const requested = canonicalExternalActionSessionBatchIdsV1(Reflect.get(body, 'sessionIds'));
   return requested !== null && sameStrictJsonValue(requested, [...binding.sessionIds]);
@@ -2168,8 +2182,9 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || value.environmentId === undefined || value.target.kind !== 'machine' || value.target.machineId !== value.machineId)) {
     context.addIssue({ code: 'custom', path: ['deploymentObservationReceiptId'], message: 'Observe binds its Environment and exact receipt on the admitted controller.' });
   }
-  if (value.automationId !== undefined && value.actionId !== 'workflow.trigger.run_now') {
-    context.addIssue({ code: 'custom', path: ['automationId'], message: 'Automation admission binds only run-now' });
+  if (value.automationId !== undefined && value.actionId !== WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID
+    && (value.actionId !== FOLDER_ASSIGNMENT_ACTION_ID || value.sessionIds !== undefined)) {
+    context.addIssue({ code: 'custom', path: ['automationId'], message: 'Saved Workflow admission binds run-now or Workflow filing' });
   }
   if (value.environmentId !== undefined && ((!API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.some((id) => id === value.actionId)
     && !isDeploymentMetadataEnvironmentActionIdV1(value.actionId)

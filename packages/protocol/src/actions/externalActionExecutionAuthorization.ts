@@ -16,6 +16,7 @@ import { SOCKET_RPC_EVENTS, WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSou
   type WorkspaceSyncSourceRoutingV1, type WorkspaceSyncSourceWriterTargetRoutingV1, type WorkspaceSyncSeedRoutingV1 } from '../rpc/socket.js';
 import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 } from '../sessions/messages/sessionPendingMachineAdmissionV1.js';
 import { SESSION_PENDING_EXECUTION_RUN_ENQUEUE_BY_MACHINE_EVENT_V2 } from '../sessions/messages/sessionPendingExecutionRunMachineAdmissionV2.js';
+import { SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1 } from '../sessions/organization/batch.js';
 import { RPC_METHODS } from '../rpc/methods.js';
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from '../sessions/creation/sessionRequesterBootstrapSchemasV1.js';
 import { DeploymentChildRoutingV1Schema, type DeploymentChildRoutingV1 } from '../deployments/deploymentChildRoutingV1.js';
@@ -119,6 +120,7 @@ export function isExternalActionAuthorizationBoundToEnvelope(binding: ExternalAc
       && binding.teamCredentialResourceId === projectExternalActionTeamQuotaEnvelopeResourceIdV1(input)
       && binding.discussionId === discussion.discussionId && sameStrictJsonValue(binding.discussionTask, discussion.discussionTask)
       && sameStrictJsonValue(binding.sessionIds, sessionBatch.sessionIds)
+      && (input.actionId !== SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1.folder || binding.automationId === sessionBatch.automationId)
       && (metadataEnvironmentId === undefined || binding.environmentId === metadataEnvironmentId)
       && (input.actionId !== DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1
         || binding.deploymentObservationReceiptId === projectExternalActionDeploymentMetadataEnvelopeReceiptIdV1(input))

@@ -7738,6 +7738,133 @@ describe("external Action execution authorization", () => {
         } finally { await prepared?.dispose(); restoreHttp(); await network.close(); await app.close(); }
     });
 
+    it('files a readable Workflow for the signed Agent Session requester rather than the installed Account', async () => {
+        const { deriveArtifactStoredKindV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } = await import('@happier-dev/protocol/sessions/organization/batch');
+        const { hashSessionOrganizationKey } = await import('@/app/session/organization/hashKeys');
+        const installed = await createFixture({ qualifiedPat: false });
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const source = { machineId: installed.machine.id, installationId: installed.machine.installationId! };
+        const session = await db.session.create({ data: { accountId: requester.id, tag: crypto.randomUUID(),
+            encryptionMode: 'plain', metadata: '{}', active: true } });
+        await db.teamMembership.create({ data: { teamId: installed.team.id, accountId: requester.id, role: 'member' } });
+        await db.machine.update({ where: { id: source.machineId }, data: { active: true,
+            operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } } } });
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: installed.account.id, machineId: source.machineId,
+            principal: { kind: 'team', teamId: installed.team.id }, level: 'view',
+        }))).toMatchObject({ kind: 'saved' });
+        await db.accessKey.create({ data: { accountId: requester.id, machineId: source.machineId,
+            sessionId: session.id, data: 'workflow-filing-source' } });
+
+        const createWorkflow = (accountId: string) => db.artifact.create({ data: {
+            id: crypto.randomUUID(), accountId, kind: deriveArtifactStoredKindV1({ kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 }),
+            body: Buffer.alloc(0), header: Buffer.alloc(0), dataEncryptionKey: Buffer.alloc(0),
+        } });
+        const [own, foreign] = await Promise.all([createWorkflow(requester.id), createWorkflow(installed.account.id)]);
+        const folderKey = 'requester-workflows';
+        const folder = await db.sessionOrganizationFolder.create({ data: {
+            accountId: requester.id, folderKey, folderHash: hashSessionOrganizationKey(folderKey),
+        } });
+        const { app } = await createApp(installed.team.id, false,
+            async ({ sessionId }) => sessionId === session.id ? source.machineId : null,
+            undefined, false, registerSessionOrganizationRoutes);
+        try {
+            const token = await auth.createToken(requester.id, undefined, { signIn: { none: 'readiness' },
+                kind: 'account', authority: 'present_user' });
+            const homeId = await getOrCreateServerIdentityId();
+            const actionId = 'session.folder.set';
+            const fileWorkflow = async (entityId: string) => {
+                const envelope = { ...installed.envelope, requestId: crypto.randomUUID(),
+                    input: { entityKind: 'workflow', entityId, folderId: folder.id } };
+                const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId: envelope.requestId,
+                    sourceTurnId: 'workflow-filing-turn', callerPermissionMode: 'default',
+                    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+                    caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 } });
+                const installationProof = signMachineInstallationProof({ privateKey: installed.keyPair.secretKey,
+                    payload: { version: 1, accountId: requester.id, ...source, externalActionOrigin: {
+                        homeId, actionId, requestId: envelope.requestId,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin,
+                    } } });
+                const issued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: source.machineId,
+                        envelope, sessionActionOrigin: origin, sessionActionSource: source, installationProof } });
+                expect(issued.statusCode, issued.body).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.json());
+                expect(authorization.binding).toMatchObject({ accountId: requester.id, custodianAccountId: installed.account.id,
+                    sessionActionOrigin: origin });
+                const path = SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1;
+                const body = { sessionIds: [entityId], op: { kind: 'folder', request: { entityKind: 'workflow', folderId: folder.id } } };
+                return app.inject({ method: 'POST', url: path, payload: body,
+                    headers: createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: actionId,
+                        target: authorization.binding.target, installationId: source.installationId, method: 'POST', path, body,
+                        privateKey: installed.keyPair.secretKey }) });
+            };
+            const placed = await fileWorkflow(own.id);
+            expect(placed.statusCode, placed.body).toBe(200);
+            expect(placed.json()).toMatchObject({ results: [{ ok: true, sessionId: own.id,
+                result: { entityKind: 'workflow', entityId: own.id, folderId: folder.id, previousFolderId: null } }] });
+            const refused = await fileWorkflow(foreign.id);
+            expect(refused.statusCode, refused.body).toBe(200);
+            expect(refused.json()).toMatchObject({ results: [{ ok: false, sessionId: foreign.id, error: 'workflow-not-found' }] });
+            expect(await db.organizationFolderAssignment.findMany({ where: { entityKind: 'workflow', entityId: { in: [own.id, foreign.id] } },
+                select: { accountId: true, entityId: true, folderId: true } })).toEqual([
+                { accountId: requester.id, entityId: own.id, folderId: folder.id },
+            ]);
+        } finally { await app.close(); }
+    });
+
+    it('uses the admitted requester for saved Workflow filing on Plain Home', async () => {
+        const { deriveArtifactStoredKindV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } = await import('@happier-dev/protocol/sessions/organization/batch');
+        const { hashSessionOrganizationKey } = await import('@/app/session/organization/hashKeys');
+        const requester = await createFixture({ qualifiedPat: false });
+        const saved = await db.artifact.create({ data: {
+            id: crypto.randomUUID(), accountId: requester.account.id,
+            kind: deriveArtifactStoredKindV1({ kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 }),
+            body: Buffer.alloc(0), header: Buffer.alloc(0), dataEncryptionKey: Buffer.alloc(0),
+        } });
+        const folderKey = 'plain-workflows';
+        const folder = await db.sessionOrganizationFolder.create({ data: {
+            accountId: requester.account.id, folderKey, folderHash: hashSessionOrganizationKey(folderKey),
+        } });
+        const { app } = await createApp(requester.team.id, false, undefined, undefined, false, registerSessionOrganizationRoutes);
+        try {
+            const actionId = 'session.folder.set';
+            const path = SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1;
+            // Plain Home files a saved Workflow through the same signed Machine admission as a Session.
+            const token = await auth.createToken(requester.account.id, undefined, { signIn: { none: "readiness" },
+                kind: 'account', authority: 'present_user' });
+            const fileSigned = async (folderId: string | null) => {
+                const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: requester.machine.id,
+                        envelope: { ...requester.envelope, requestId: crypto.randomUUID(),
+                            input: { entityKind: 'workflow', entityId: saved.id, folderId } } } });
+                expect(minted.statusCode, minted.body).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+                const body = { sessionIds: [saved.id], op: { kind: 'folder', request: { entityKind: 'workflow', folderId } } };
+                return app.inject({ method: 'POST', url: path, payload: body,
+                    headers: createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: actionId,
+                        target: authorization.binding.target, installationId: requester.machine.installationId!, method: 'POST', path, body,
+                        privateKey: requester.keyPair.secretKey }) });
+            };
+            const filed = await fileSigned(folder.id);
+            expect(filed.statusCode, filed.body).toBe(200);
+            expect(filed.json()).toMatchObject({ results: [{ ok: true, sessionId: saved.id,
+                result: { entityKind: 'workflow', entityId: saved.id, folderId: folder.id, previousFolderId: null } }] });
+            expect(await db.organizationFolderAssignment.findFirst({ where: { entityKind: 'workflow', entityId: saved.id },
+                select: { accountId: true, folderId: true } })).toEqual({ accountId: requester.account.id, folderId: folder.id });
+
+            const undone = await fileSigned(null);
+            expect(undone.statusCode, undone.body).toBe(200);
+            expect(undone.json()).toMatchObject({ results: [{ ok: true, sessionId: saved.id,
+                result: { entityKind: 'workflow', entityId: saved.id, folderId: null, previousFolderId: folder.id } }] });
+            expect(await db.organizationFolderAssignment.count({ where: { accountId: requester.account.id,
+                entityKind: 'workflow', entityId: saved.id } })).toBe(0);
+        } finally { await app.close(); }
+    });
+
     it('admits signed Section phases through the semantic host without widening Session or Account authority', async () => {
         const fixture = await createFixture({ qualifiedPat: true });
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });

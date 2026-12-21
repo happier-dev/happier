@@ -10,7 +10,7 @@ import { SessionFolderWorkspaceRefV1Schema } from '../sessions/folders/folderSet
 import { CreateOrUpdateSessionOrganizationFolderRequestSchema, DeleteSessionOrganizationFolderRequestSchema,
   SessionOrganizationFolderWriteRequestSchema, SetSessionFolderAssignmentResponseSchema, type SessionOrganizationFolderWriteRequest,
   type DeleteSessionOrganizationFolderRequest, type DeleteSessionOrganizationFolderResponse } from '../sessions/organization/mutations.js';
-import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchRequestV1Schema, SessionOrganizationBatchSessionIdsV1Schema,
+import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SessionOrganizationBatchRequestV1Schema, SessionSectionSetInputV1Schema,
   readSessionOrganizationBatchResponseV1, type SessionOrganizationBatchResponseV1 } from '../sessions/organization/batch.js';
 import { SessionOrganizationSnapshotRequestSchema, sessionOrganizationSnapshotRequestFromQueryV1,
   type SessionOrganizationSnapshotRequest } from '../sessions/organization/snapshot.js';
@@ -33,10 +33,7 @@ export const SessionSectionsUpdateInputV1Schema = lazyZodSchema(() => z.strictOb
   parentId: z.optional(z.nullable(id)),
 }).check(z.refine(value => value.name !== undefined || value.icon !== undefined || value.parentId !== undefined, 'Provide a name, icon or parent')));
 export const SessionSectionsReorderInputV1Schema = lazyZodSchema(() => z.strictObject({ folderId: id, beforeFolderId: z.nullable(id) }));
-export const SessionSectionSetInputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ sessionIds: SessionOrganizationBatchSessionIdsV1Schema, folderId: z.nullable(id) }),
-  z.strictObject({ entityKind: z.literal('workflow'), entityId: id, folderId: z.nullable(id) }),
-]));
+export { SessionSectionSetInputV1Schema } from '../sessions/organization/batch.js';
 /** Each Session keeps request order and its own outcome; a refused Session never fails its siblings. */
 export const SessionSectionSetSessionResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('ok', [
   z.strictObject({ sessionId: id, ok: z.literal(true), folderId: z.nullable(id), previousFolderId: z.nullable(id) }),
@@ -112,8 +109,12 @@ export function readSessionSectionActionHttpPurposeV1(actionId: SessionSectionAc
   }
   if (actionId === 'session.folder.set' && method === 'POST' && request.path === SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1) {
     const parsed = SessionOrganizationBatchRequestV1Schema.safeParse(request.body);
-    if (!parsed.success || parsed.data.op.kind !== 'folder' || parsed.data.op.request.entityKind === 'workflow') return null;
+    if (!parsed.success || parsed.data.op.kind !== 'folder') return null;
     const { sessionIds, op } = parsed.data;
+    if (op.request.entityKind === 'workflow') {
+      return sessionIds.length === 1 && request.sessionRouteSessionId === undefined && matchesRoute({ sessionIds, op })
+        ? { sessionIds: [] } : null;
+    }
     // The Home binds the route Session to the batch's first id; the proof binds the exact id set.
     if (request.sessionRouteSessionId !== undefined && request.sessionRouteSessionId !== sessionIds[0]) return null;
     return matchesRoute({ sessionIds, op }) ? { sessionIds } : null;

@@ -502,7 +502,7 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
         if (op.kind === 'folder') {
             // Folders stay behind the Sessions feature gate that owns every other folder route.
             if (!await isServerFeatureEnabledForHome('sessions', { request })) return reply.code(404).send({ error: 'not_found' });
-            if (op.request.entityKind === 'workflow') {
+            if (op.request.entityKind === 'workflow' && request.externalActionExecutionAuthorized !== true) {
                 await requirePresentUser(request, reply);
                 if (reply.sent) return reply;
             }

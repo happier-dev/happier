@@ -453,7 +453,12 @@ describe('session.folder.set signed HTTP purpose', () => {
       routeInput: { ...body, sessionIds: ['a'] } })).toBeNull();
     expect(readSessionSectionActionHttpPurposeV1('session.folder.set', { ...request,
       body: { ...body, op: { kind: 'tags', request: { tagIds: [] } } } })).toBeNull();
-    expect(readSessionSectionActionHttpPurposeV1('session.folder.set', { ...request,
-      body: { ...body, op: { kind: 'folder', request: { entityKind: 'workflow', folderId: 'section' } } } })).toBeNull();
+  });
+
+  it('lets the signed Workflow filing through the Organization route without a Session operand', () => {
+    const workflow = { ...request, body: { sessionIds: ['saved-workflow'],
+      op: { kind: 'folder', request: { entityKind: 'workflow', folderId: 'section' } } } };
+    expect(readSessionSectionActionHttpPurposeV1('session.folder.set', workflow)).toEqual({ sessionIds: [] });
+    expect(readSessionSectionActionHttpPurposeV1('session.folder.set', { ...workflow, sessionRouteSessionId: 'saved-workflow' })).toBeNull();
   });
 });

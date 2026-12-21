@@ -4,7 +4,6 @@ import { isActionExecuteFailure, type ActionExecuteFailure, type ActionExecuteRe
 import {
     executeSessionSectionActionV1, type SessionSectionActionIdV1, type SessionSectionFolderV1,
 } from "@happier-dev/protocol/actions/sessionFolders";
-import { API_TOKEN_PRESENT_USER_REFUSAL } from "@happier-dev/protocol/auth/accountApiTokenCredentialV1";
 import {
     parseSessionOwnerMetadataEnvelopeV1, projectSessionOwnerCompatibilityViewV1,
 } from "@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1";
@@ -15,7 +14,6 @@ import { SetWorkflowFolderAssignmentResponseV1Schema } from "@happier-dev/protoc
 import { SessionOrganizationSnapshotRequestSchema } from "@happier-dev/protocol/sessions/organization/snapshot";
 
 import { readSessionDetails } from "@/app/api/routes/session/registerSessionListingRoutes";
-import { isPresentUserAuthTokenKind } from "@/app/api/utils/requirePresentUser";
 import { readAccountStoredContentCompatibilityForHttpRequest } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -115,9 +113,6 @@ export async function executeAdmittedSessionSectionAction(params: Readonly<{
                 } }),
             }),
             setWorkflowAssignment: async (entityId, folderId) => {
-                if (!isPresentUserAuthTokenKind(request.authTokenKind)) {
-                    return fail("present_user_required", request.apiTokenPrincipal ? API_TOKEN_PRESENT_USER_REFUSAL : undefined);
-                }
                 const results = await applySessionOrganizationBatch({ accountId, authentication, request: {
                     sessionIds: [entityId], op: { kind: "folder", request: { entityKind: "workflow", folderId } },
                 } });
