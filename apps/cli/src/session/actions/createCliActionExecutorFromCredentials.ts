@@ -713,6 +713,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   const bindExecutorToActionServer = (source: CliActionExecutor): CliActionExecutor => ({
     admitContributedSessionReadSet: (...args) => runWithActionServer(() => source.admitContributedSessionReadSet(...args)),
     observeRecordedApprovalExecution: async args => await runWithActionServer(() => source.observeRecordedApprovalExecution(args)),
+    ...(source.quoteBoardDigest ? { quoteBoardDigest: (...args) => runWithActionServer(() => source.quoteBoardDigest!(...args)) } : {}),
     resolveReviewServices: async context => await runWithActionServer(async () =>
       await source.resolveReviewServices?.(context) ?? {}),
     prepare: async (...args) => {
@@ -2413,6 +2414,19 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             credentials, signal, transcriptFollowLeaseRegistry, undefined, routing.serverIdentityId)
           : await resolveExecutor(credentials, undefined, routing);
         return executor.admitContributedSessionReadSet(declaration, input, { ...routing.context, signal });
+      },
+      quoteBoardDigest: async (input, context, budget) => {
+        const authorization = context.externalActionExecutionAuthorization;
+        const requester = readRequesterAccountActionContext(authorization);
+        const selected = requester?.credentials ?? await readCurrentCredentials();
+        if (!selected) return actionFailure('not_authenticated');
+        const credentials = projectInstalledCredentialsForCall(selected, authorization);
+        const routing = await resolveInvocationRoutingContext(context, credentials);
+        const signal = combineInvocationSignals(invocationSignal, routing.context?.signal);
+        const executor = await resolveExecutor(credentials, undefined, routing, !requester && !params.readCredentials);
+        const quote = executor.quoteBoardDigest;
+        return quote ? await quote(input, { ...routing.context, ...(signal ? { signal } : {}) }, budget)
+          : actionFailure('source_unavailable');
       },
       resolveReviewServices: async rawContext => {
         const authorization = rawContext?.externalActionExecutionAuthorization;

@@ -1,3 +1,4 @@
+import { WorkflowPaidWorkObservationV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { MachineAutomationRunClaimGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { WorkflowRunTriageSubjectIndexV1Schema } from '@happier-dev/protocol/automations/automationSubjectV1';
@@ -21,6 +22,8 @@ import {
     admitWorkflowRun,
     admitWorkflowInvocations,
     reserveWorkflowRunObservation,
+    readWorkflowPaidWorkMonth,
+    settleWorkflowPaidWork,
     commitWorkflowInvocationFact,
     publishWorkflowInvocationDraft,
     completeWorkflowInvocationReview,
@@ -173,6 +176,11 @@ const OperationSchema = lazyZodSchema(() => z.discriminatedUnion("operation", [
     InvocationFactOperationSchema,
     z.strictObject({ operation: z.literal("invocations.publish_draft"), ...InvocationContentWriteShape }),
     z.strictObject({ operation: z.literal("invocations.complete_review"), ...InvocationContentWriteShape, mode: z.enum(["use_result", "generate", "withdraw"]) }),
+    z.strictObject({ operation: z.literal("usage.month"), publisherMachineId: z.string().check(z.minLength(1)),
+        runId: z.string().check(z.minLength(1)), parentAttempt: z.number().check(z.int(), z.nonnegative()) }),
+    z.strictObject({ operation: z.literal("usage.settle"), publisherMachineId: z.string().check(z.minLength(1)),
+        runId: z.string().check(z.minLength(1)), parentAttempt: z.number().check(z.int(), z.nonnegative()),
+        observation: WorkflowPaidWorkObservationV1Schema }),
     z.strictObject({ operation: z.literal("transition"), publisherMachineId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)), parentAttempt: z.number().check(z.int(), z.nonnegative(), z.int()), expectedRevision: z.number().check(z.int(), z.nonnegative()), accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema, state: WorkflowRunStateV1Schema, errorCode: WorkflowRunSummaryV1Schema.shape.errorCode, checkpointEnvelope: z.string().check(z.minLength(1)), resultEnvelope: z.optional(z.nullable(z.string())), custodyState: z.optional(z.enum(["pending", "settled"])), settleCustodyWhenClear: z.optional(z.literal(true)), discussionRound: z.optional(WorkflowDiscussionRoundProgressV1Schema), invocationTransitions: z.optional(z.array(z.strictObject({ id: z.string().check(z.minLength(1)), expectedLifecycle: WorkflowInvocationLifecycleV1Schema, lifecycle: WorkflowInvocationLifecycleV1Schema, expectedContentRevision: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)) }))) }),
     z.strictObject({ operation: z.literal("invocations.recover"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), expectedRevision: z.number().check(z.int(), z.nonnegative()), accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema, checkpointEnvelope: z.string().check(z.minLength(1)), recoveries: z.array(z.strictObject({ invocationId: z.string().check(z.minLength(1)), newInvocationId: WorkflowInvocationRecordIdSchema, contentEnvelope: z.string().check(z.minLength(1)) })).check(z.minLength(1)) }),
     z.strictObject({ operation: z.literal("delete"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), expectedRevision: z.number().check(z.int(), z.nonnegative()) }),
@@ -242,7 +250,9 @@ export function registerWorkflowRunStorageRoutes(
                 path: PATH,
                 machineId: publisherMachineId,
                 ...('runId' in body && body.runId ? { runId: body.runId } : {}),
-                ...(body.operation === 'admit' ? { purpose: 'admission' as const } : {}),
+                ...(body.operation === 'admit' ? { purpose: 'admission' as const }
+                    : body.operation === 'accepted-snapshot.resolve' || body.operation === 'usage.month'
+                        ? { purpose: 'first_start' as const } : {}),
             });
             if (!publisher) return reply.code(401).send(null);
             if (body.operation === "admit" && body.machineId !== publisher.machineId) {
@@ -348,6 +358,14 @@ export function registerWorkflowRunStorageRoutes(
                 }
                 case "invocations.get": return await getWorkflowRunInvocation({ accountId: request.userId, runId: body.runId, invocationId: body.invocationId });
                 case "invocations.current": return await getCurrentWorkflowRunInvocation({ accountId: request.userId, runId: body.runId, parentRecordId: body.parentRecordId, memberOrdinal: BigInt(body.memberOrdinal) });
+                case "usage.month": return await readWorkflowPaidWorkMonth({
+                    accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,
+                    parentAttempt: body.parentAttempt,
+                });
+                case "usage.settle": return await settleWorkflowPaidWork({
+                    accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,
+                    parentAttempt: body.parentAttempt, observation: body.observation,
+                });
                 case "observation.reserve": return await reserveWorkflowRunObservation({
                     accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId,
                     parentAttempt: body.parentAttempt, accountCurrentness: body.accountCurrentness, key: body.key,

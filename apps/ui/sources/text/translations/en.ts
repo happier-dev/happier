@@ -19003,6 +19003,17 @@ const enSettingsVoice = {
 
 const enSettingsAccount = {
   ...accountEncryptionRecoveryTranslations['en'],
+  paidAutomaticWork: {
+    section: 'Automatic work',
+    title: 'Paid work that runs automatically',
+    description: 'Choose when scheduled work can incur provider charges.',
+    unlimited: 'Run it, no limit',
+    bounded: 'Run it up to a limit',
+    manual: 'Never automatically',
+    perRun: 'Per run (USD)',
+    perMonth: 'Per month (USD, optional)',
+    invalidAmount: 'Enter an amount of zero or more.',
+  },
   providerCatalogUnavailable: 'Couldn’t check available sign-in connections.',
   securityPageDescription:
     'Sign-in methods, recovery and sessions for this Home.',

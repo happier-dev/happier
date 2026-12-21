@@ -1,4 +1,6 @@
 import * as React from 'react';
+import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
+import { resolveReviewCostConsentDefaultV1 } from '@happier-dev/protocol/reviews/reviewEngines';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
@@ -136,13 +138,16 @@ export function readReviewLauncherCostConsents(
     input: Record<string, unknown>,
     choices: readonly ExecutionRunLauncherBackendChoice[],
     inventory?: ReviewEngineInventory,
+    preference?: AccountSettings['paidAutomaticWorkV1'],
 ) {
     return readReviewLauncherSteps(input).flatMap((step, stepIndex) => step.reviewers.flatMap((reviewer, reviewerIndex) => {
         if (reviewer.kind !== 'engine') return [];
         const choice = choices.find(item => (item.reviewEngineId ?? item.backendId) === reviewer.engineId);
         const consent = readReviewInventoryItemForReviewer(inventory, reviewer, choice?.reviewInventoryItem)?.costConsent;
-        return choice && consent ? [{ stepIndex, reviewerIndex, choice, consent,
-            accepted: reviewer.options?.[consent.optionKey] === true }] : [];
+        if (!choice || !consent) return [];
+        const explicit = reviewer.options?.[consent.optionKey];
+        const accepted = resolveReviewCostConsentDefaultV1(explicit === undefined ? undefined : explicit === true, preference);
+        return [{ stepIndex, reviewerIndex, choice, consent, accepted }];
     }));
 }
 
@@ -161,10 +166,20 @@ export function updateReviewLauncherStepInput(input: Record<string, unknown>, st
 }
 
 export function compileReviewLauncherInput(input: Record<string, unknown>, instructions: string,
-    sourceSession: Readonly<{ serverId: string; sessionId: string }> | null): Record<string, unknown> {
+    sourceSession: Readonly<{ serverId: string; sessionId: string }> | null,
+    paidCost?: Readonly<{ choices: readonly ExecutionRunLauncherBackendChoice[]; inventory?: ReviewEngineInventory; preference?: AccountSettings['paidAutomaticWorkV1'] }>,
+): Record<string, unknown> {
     const { steps: _steps, outputs, ...rest } = input;
-    const steps = readReviewLauncherSteps(input).map(step => ({ ...step,
-        instructions: step.instructions.trim() || instructions }));
+    const costs = paidCost ? readReviewLauncherCostConsents(input, paidCost.choices, paidCost.inventory, paidCost.preference) : [];
+    const steps = readReviewLauncherSteps(input).map((step, stepIndex) => ({
+        ...step,
+        instructions: step.instructions.trim() || instructions,
+        reviewers: step.reviewers.map((reviewer, reviewerIndex) => {
+            if (reviewer.kind !== 'engine') return reviewer;
+            const cost = costs.find(row => row.stepIndex === stepIndex && row.reviewerIndex === reviewerIndex);
+            return cost ? { ...reviewer, options: { ...reviewer.options, [cost.consent.optionKey]: cost.accepted } } : reviewer;
+        }),
+    }));
     return { ...rest, ...(Array.isArray(outputs) && outputs.length > 0 ? { outputs } : {}), instructions: steps.length === 1 ? steps[0]!.instructions : instructions,
         reviewers: steps[0]?.reviewers ?? [],
         ...(steps.length > 1 ? { steps } : {}),

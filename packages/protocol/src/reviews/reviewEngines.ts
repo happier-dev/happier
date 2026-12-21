@@ -1,4 +1,5 @@
 import { readRecord, hasOwn } from '../inputs/inputRecords.js';
+import type { AccountSettings } from '../account/settings/accountSettings.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ExecutionRunRetentionPolicySchema } from '../execution/runs/runPrimitives.js';
@@ -108,6 +109,11 @@ export function resolveReviewNarratorPolicy(params: Readonly<{
     requiresSeparateNarrator: selected.length > 1 || (selected.length === 1 && !capable(selected[0]!)),
     defaultNarratorEngineId: selected.find(capable) ?? null,
   };
+}
+
+/** A paid Review engine exposes consent, but no estimate to compare with a budget. */
+export function resolveReviewCostConsentDefaultV1(explicit: boolean | undefined, preference: AccountSettings['paidAutomaticWorkV1'] | undefined): boolean {
+  return explicit ?? (preference?.mode === 'unlimited');
 }
 
 /** Refresh only the selected paid options; retained consent never admits another paid launch. */

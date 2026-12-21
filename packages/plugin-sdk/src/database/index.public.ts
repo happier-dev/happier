@@ -1,7 +1,7 @@
 export { DatabaseAccessReadResultV1Schema, type DatabaseAccessReadResultV1 } from './accessRead.js';
 export { readDatabaseValueDraft, toDatabaseValueDraft, type DatabaseValueDraft } from './valueDraft.js';
 export {
-    DatabaseStatementReadSavedQueryInputV1Schema, SavedDatabaseQueryReadResultV1Schema,
+    DatabaseMaximumBytesBilledV1Schema, DatabaseStatementReadSavedQueryInputV1Schema, SavedDatabaseQueryReadResultV1Schema,
     SavedDatabaseQueryRefV1Schema, SavedDatabaseQueryRevisionContentV1Schema, SavedDatabaseQueryStatementOperandV1Schema,
     SavedDatabaseQueryTrustStatusV1Schema, SavedDatabaseQueryV1Schema,
     type DatabaseStatementReadSavedQueryInputV1, type SavedDatabaseQueryReadResultV1, type SavedDatabaseQueryRefV1,
@@ -139,7 +139,8 @@ export { DatabaseReadAccessAttachInputV1Schema, DatabaseReadAccessCreateInputV1S
 export { DatabaseConnectionRefV1Schema, DatabaseConnectionTargetV1Schema, type DatabaseConnectionTargetV1 } from './projections.js';
 export { DatabaseManualTargetV1Schema } from './projections.js';
 export { DatabaseOperationInputV1Schema } from './projections.js';
-export { DatabaseOperationResultV1Schema } from './projections.js';
+export { DatabaseOperationResultV1Schema, DatabaseStatementAdmissionPricingV1ProtocolSchema, DatabaseStatementSourcePricingV1ProtocolSchema,
+    DatabaseStatementCostV1ProtocolSchema, type DatabaseStatementCostV1 } from './projections.js';
 export { DatabaseReadStatementInputV1Schema } from './projections.js';
 export { DatabaseRelationStructureInputV1Schema } from './projections.js';
 export { DatabaseRelationV1Schema } from './projections.js';

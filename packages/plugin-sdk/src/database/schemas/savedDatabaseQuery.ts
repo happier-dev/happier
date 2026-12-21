@@ -8,6 +8,10 @@ const time = z.number().check(z.int(), z.nonnegative());
 
 export { SavedDatabaseQueryRefV1Schema };
 export const SavedDatabaseQueryTrustStatusV1Schema = z.enum(['draft', 'verified', 'deprecated']);
+export const DatabaseMaximumBytesBilledV1Schema = z.string().check(
+    z.regex(/^[1-9][0-9]{0,18}$/u),
+    z.refine(value => value.length < 19 || value <= '9223372036854775807'),
+);
 const definitionMetadata = z.extend(SavedDatabaseQueryRefV1Schema, {
     queryId: id,
     label: id,

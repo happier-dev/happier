@@ -356,7 +356,7 @@ const DB_SOURCES = [
   ['cloud', 'Neon and Supabase', 'PostgreSQL, with preview branches per pull request'],
   ['rocket', 'Railway', 'PostgreSQL and MySQL'],
   ['key', 'Any connection string', 'Saved as a secret, or used once and never stored; tested before it connects'],
-  ['apps', 'More engines from plugins', 'Optional ClickHouse and DuckDB plugins add read-only SQL in Database Workbench'],
+  ['apps', 'More engines from plugins', 'Optional ClickHouse, DuckDB and BigQuery plugins add read-only SQL. Estimate BigQuery cost in Console and set automatic work limits in Account settings.'],
 ];
 const Y = '<span class="dbm__y">Yes</span>';
 const N = '<span class="dbm__n">No</span>';

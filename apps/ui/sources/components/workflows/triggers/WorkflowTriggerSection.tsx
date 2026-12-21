@@ -58,6 +58,7 @@ import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
 import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
 import { resolveTriggerEditorHref } from './triggerEditorDestination';
 import { WorkflowTriggerBlock } from './WorkflowTriggerBlock';
+import { ScheduledQueryEstimateRows } from './ScheduledQueryEstimateRows';
 import type { WorkflowTriggerScheduleModes } from './useWorkflowTriggerEditing';
 import { useWorkflowTriggerEventOptions } from './useWorkflowTriggerEventOptions';
 import { createWorkflowEditorReadable, useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
@@ -163,7 +164,7 @@ export type WorkflowTriggerSectionProps = Readonly<{
     /** The workflow's declared inputs, each "Same for all triggers" on the set (03 §5.3). */
     inputs: readonly WorkflowInputDefinition[];
     definition?: WorkflowTriggerRoleDefinition;
-    /** The editor's existing draft source, consumed only by the set's Roles controls. */
+    /** The editor's existing draft source, consumed by the set's Roles and scheduled Query estimates. */
     definitionSource?: WorkflowEditorReadable<WorkflowTriggerRoleDefinition>;
     /** `card` (default): the When card's rows. `sentence`: the Sentence view's When clause (round 1116c). */
     presentation?: 'card' | 'sentence';
@@ -569,6 +570,10 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             sessionId: lifetimeSessionId });
         openSettings?.(`new:${clientId}`);
     };
+    const queryEstimates = [...rowWhens, ...pending.map(row => row.when)].some(when => when?.kind === 'schedule')
+        ? <ScheduledQueryEstimateRows testIDPrefix={props.testIDPrefix} definition={props.definition}
+            definitionSource={props.definitionSource} machineId={runsOn?.machineId ?? null} accountLifetime={props.accountLifetime} />
+        : null;
     const scheduleEditor = scheduleSetup !== null ? <React.Suspense fallback={null}>
         <AccountScheduleEditor anchorRef={scheduleAnchor} scheduleOnly accountLifetime={props.accountLifetime}
             initialProject={runsOn ?? undefined} deploymentEnvironment={deploymentEnvironment}
@@ -675,6 +680,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 {sharedRows.length === 0 && sharedReadFailure === null ? null : (
                     <ItemGroup header="none" surface="none">{sharedRows}{sharedReadFailure}</ItemGroup>
                 )}
+                {queryEstimates}
                 {scheduleEditor}
             </View>
         );
@@ -764,6 +770,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                             </View>
                         )}
                     />
+                    {queryEstimates}
                     {scheduleEditor}
                 </View>
             )}

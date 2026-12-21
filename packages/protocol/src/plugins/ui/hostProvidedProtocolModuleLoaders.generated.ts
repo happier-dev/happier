@@ -3383,6 +3383,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery': () => require('@happier-dev/protocol/usage/usageAnalyticsBatchDelivery'),
     '@happier-dev/protocol/usage/usageAnalyticsContracts': () => require('@happier-dev/protocol/usage/usageAnalyticsContracts'),
     '@happier-dev/protocol/usage/usageAnalyticsDemandProjection': () => require('@happier-dev/protocol/usage/usageAnalyticsDemandProjection'),
+    '@happier-dev/protocol/usage/usageBigQueryOnDemandPricing': () => require('@happier-dev/protocol/usage/usageBigQueryOnDemandPricing'),
     '@happier-dev/protocol/usage/usageCalendar': () => require('@happier-dev/protocol/usage/usageCalendar'),
     '@happier-dev/protocol/usage/usageCalendarExport': () => require('@happier-dev/protocol/usage/usageCalendarExport'),
     '@happier-dev/protocol/usage/usageCollaboration': () => require('@happier-dev/protocol/usage/usageCollaboration'),

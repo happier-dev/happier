@@ -26,7 +26,6 @@ import {
     type DatabaseReadStatementInputV1,
     DatabaseWriteStatementInputV1Schema,
     type DatabaseWriteStatementInputV1,
-    DatabaseStatementRunInputV1Schema,
     type DatabaseStatementRunInputV1,
     DatabaseCellReadOperandV1Schema,
     DatabaseStatsOperationInputV1Schema,
@@ -114,7 +113,7 @@ export const DatabaseStatsEnableInputV1Schema = z.strictObject({
 export const DatabaseOperationInputV1Schema = z.union([
     DatabaseDescribeInputV1Schema, DatabaseSchemasListInputV1Schema, DatabaseRelationsListInputV1Schema,
     DatabaseRelationStructureInputV1Schema, DatabaseRowsReadInputV1Schema, DatabaseCellReadInputV1Schema,
-    DatabaseStatementRunInputV1Schema, DatabaseStatementExplainInputV1Schema, DatabaseEditsApplyInputV1Schema,
+    DatabaseReadStatementInputV1Schema, DatabaseWriteStatementInputV1Schema, DatabaseStatementExplainInputV1Schema, DatabaseEditsApplyInputV1Schema,
     DatabaseStatsOperationInputV1Schema, DatabaseActivityCancelInputV1Schema, DatabaseStatsEnableInputV1Schema,
 ]);
 export type DatabaseOperationInputV1 = z.infer<typeof DatabaseOperationInputV1Schema>;
@@ -236,12 +235,26 @@ export type DatabaseFailureCauseV1 = z.infer<typeof DatabaseFailureCauseV1Schema
 export const DatabaseFailureV1Schema = z.discriminatedUnion('status', [
     z.strictObject({ ok: z.literal(false), status: z.literal('failed'), code: name, reason: z.optional(z.string()), cause: z.optional(DatabaseFailureCauseV1Schema) }),
     z.strictObject({ ok: z.literal(false), status: z.literal('unavailable'), code: name, reason: z.string() }),
-    z.strictObject({ ok: z.literal(false), status: z.literal('cancelled'), code: z.literal('database_cancelled') }),
+    z.strictObject({ ok: z.literal(false), status: z.literal('cancelled'), code: z.literal('database_cancelled'), reason: z.optional(z.string()) }),
     z.strictObject({ ok: z.literal(false), status: z.literal('outcome_unknown'), code: z.literal('database_outcome_unknown'), cause: z.optional(DatabaseFailureCauseV1Schema) }),
     z.strictObject({ ok: z.literal(false), status: z.literal('conflict'), code: z.literal('database_edit_conflict'), changeIndex: nonnegativeInteger, reason: z.enum(['row_changed', 'row_missing', 'relation_changed']) }),
 ]);
 export type DatabaseFailureV1 = z.infer<typeof DatabaseFailureV1Schema>;
 const explainPlanJson: z.ZodMiniType<PluginJsonValueV2, PluginJsonValueV2> = z.json();
+export const DatabaseStatementCostV1Schema = z.strictObject({
+    estimatedBytes: z.optional(count),
+    estimatedBytesAccuracy: z.optional(z.enum(['precise', 'upper_bound'])),
+    maximumBytesBilled: z.optional(count),
+    billedBytes: z.optional(count),
+    preview: z.optional(name),
+    estimatedUsd: z.optional(z.number().check(z.nonnegative())),
+    billedUsd: z.optional(z.number().check(z.nonnegative())),
+    billingObservation: z.optional(z.strictObject({ id: name, observedAt: z.number().check(z.int(), z.nonnegative()) })),
+    /** Rows are available. Only a metadata read of this provider job can establish Usage. */
+    billingPending: z.optional(z.strictObject({ id: name, observedAt: z.number().check(z.int(), z.nonnegative()), cursor: name })),
+});
+export type DatabaseStatementCostV1 = z.infer<typeof DatabaseStatementCostV1Schema>;
+
 export const DatabaseOperationResultV1Schema = z.union([
     DatabaseFailureV1Schema,
     z.strictObject({ ok: z.literal(true), operation: z.literal('describe'), descriptor: DatabaseDescriptorV1Schema }),
@@ -252,6 +265,7 @@ export const DatabaseOperationResultV1Schema = z.union([
     z.safeExtend(DatabaseCellResultV1Schema, { ok: z.literal(true), operation: z.literal('cell.read') }),
     z.strictObject({ ok: z.literal(true), operation: z.literal('statement.run'), results: z.array(DatabaseStatementResultV1Schema),
         provenance: z.optional(SavedDatabaseQueryProvenanceV1Schema),
+        cost: z.optional(DatabaseStatementCostV1Schema),
         // This scopes completeness to the ordered entry list. Absence means all
         // native entries are present; each entry separately describes its rows.
         completeness: z.optional(DatabaseCompletenessV1Schema) }),

@@ -61,6 +61,29 @@ Open **Console**, choose **Read**, and run the statement. **Next page** reads
 more rows from the same statement. You can reopen a saved query using its saved
 connection.
 
+### Run a BigQuery read
+
+In 0.3 development, enable the optional BigQuery engine plugin on the Machine
+that will run the query. Use a confidential connection address in the form
+`bigquery://ACCESS_TOKEN@PROJECT_ID?location=LOCATION`. Run GoogleSQL reads in
+**Console**. Use **Estimate** to preview query cost. Google can return an
+upper-bound estimate for clustered tables. A successful run shows billed bytes
+and billed USD when those values are available. When you select a schedule for
+a Workflow with a saved query, use **Estimate query cost** to see its cost
+before saving the schedule.
+
+In Account settings, **Paid work that runs automatically** starts on **Run it,
+no limit**. Choose **Run it up to a limit** to set a USD limit per Run and an
+optional monthly limit, or **Never automatically** to run paid work yourself.
+Under a limit, Happier asks BigQuery for a dry run and sends the admitted byte
+cap to the provider. If Happier cannot establish the estimate or the monthly
+spend needed for that decision, run the query yourself. Interactive reads still
+use their usual access controls and Team credential limits.
+[BigQuery cost controls](https://docs.cloud.google.com/bigquery/docs/best-practices-costs#restrict_the_number_of_bytes_billed_per_query)
+
+For a Data View series, use GoogleSQL positional `?` parameters with saved
+`from` and `to` definitions in the same order as the placeholders.
+
 ### Read a DuckDB file
 
 In 0.3 development, enable the optional DuckDB engine plugin on the Machine

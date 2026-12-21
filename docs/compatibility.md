@@ -1,5 +1,21 @@
 # Compatibility and version skew
 
+## Automatic paid work (unreleased 0.3)
+
+Account Settings stores the automatic-work preference in the existing Account
+format. Older Accounts default to unlimited. A bounded first start carries
+the admitted quote with the saved Statement or View input, and replay uses
+that input. Predecessor Workbench Actions can refuse a saved Statement with
+a pricing operand. Use matching 0.3 Home, daemon, Protocol and plugins for
+automatic paid work and its signed Usage settlement.
+
+The signed Workflow month response carries the exact decimal as units and
+scale. Team spend keeps the same strict counter object and JSON numeric
+`recorded` field. The projection writes exact decimal text in that field,
+which predecessor admissions and refreshes can still read as a Number.
+When an older server refreshes a row, the next current read reconstructs
+the exact measurement from the existing Usage observations.
+
 ## Retained native writer Stop evidence (unreleased 0.3)
 
 The existing Session owner terminal retirement accepts a native writer

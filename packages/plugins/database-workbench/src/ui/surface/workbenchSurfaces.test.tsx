@@ -330,6 +330,82 @@ it('renders the next contributed SQL result page through the same mounted Consol
   } finally { await page.dispose(); }
 });
 
+it('shows provider estimates and billed cost and reports when waiting stops', async () => {
+  const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'priced' } as const;
+  const selected: DatabaseDescriptorV1 = { ...descriptor, target, engine: 'bigquery',
+    access: { canRead: true, canWrite: false }, capabilities: [{ operation: 'statement.run', available: true, pricing: 'provider_bytes' }] };
+  const sql = 'SELECT 42 AS value';
+  const estimatedBytes = '17179869184';
+  const billedBytes = '21474836480';
+  const estimatedUsd = 0.09765625;
+  const preview = 'provider-issued-preview';
+  const cancellation = 'BigQuery accepted the cancellation request. The job may still be running.';
+  let runs = 0;
+  const pendingExecution = Promise.withResolvers<AbortSignal>();
+  const finishCancellation = Promise.withResolvers<void>();
+  const dispatched = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async request => {
+    const pricing = (request.input as { pricing?: { kind?: string } })?.pricing;
+    if (pricing?.kind === 'estimate') return { ok: true, result: {
+      ok: true, operation: 'statement.run', results: [], cost: { estimatedBytes, estimatedUsd, preview },
+    } };
+    if (++runs === 1) return { ok: true, result: { ok: true, operation: 'statement.run', cost: {
+      estimatedBytes, billedBytes, billedUsd: 0.1220703125,
+    }, results: [{ columns: [{ name: 'value', nativeType: 'INT64', semanticType: 'integer' }],
+      rows: [{ cells: [{ type: 'integer', value: '42' }] }], completeness: { complete: true } }] } };
+    pendingExecution.resolve(request.signal);
+    if (!request.signal.aborted) {
+      const stop = () => finishCancellation.resolve();
+      request.signal.addEventListener('abort', stop, { once: true });
+      try { await finishCancellation.promise; }
+      finally { request.signal.removeEventListener('abort', stop); }
+    }
+    return { ok: true, result: { ok: false, status: 'cancelled', code: 'database_cancelled', reason: cancellation } };
+  });
+  const control = createPluginUiActionControlTestHost(dispatched);
+  const page = await createPluginUiTestkit({
+    identity: { instanceId: 'priced-console', mountNonce: 'priced-console' },
+    authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+    subPath: encodeWorkbenchSubPath({ mode: 'console' }, target),
+    surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database',
+      localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: { ...connectionResourceHandlers(selected), executeAction: daemonAnswers([selected]), actionControl: control.handler,
+      deviceState: request => ({ status: 'ready', value: request.operation === 'read' && request.key?.includes('database-console')
+        ? { sql, history: [] } : null }),
+    },
+  });
+  try {
+    await settle(20);
+    expect(control.presentation('Estimate bytes')).toBeDefined();
+    await act(async () => control.press('Estimate bytes'));
+    expect(await page.getByText('Estimated bytes: ' + estimatedBytes)).toBeTruthy();
+    expect(await page.getByText('Estimated cost: $0.0977')).toBeTruthy();
+    expect(document.querySelector('input[aria-label="Maximum billed bytes"]')).toBeNull();
+    await act(async () => control.press('Run'));
+    const action = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+    expect(dispatched).toHaveBeenNthCalledWith(2, expect.objectContaining({ action, input: expect.objectContaining({
+      operation: 'statement.run', mode: 'read', target,
+    }) }));
+    expect(await page.getByText('Billed bytes: ' + billedBytes)).toBeTruthy();
+    expect(await page.getByText('Billed cost: $0.12')).toBeTruthy();
+    let run: Promise<void> | undefined;
+    await act(async () => {
+      run = control.press('Run');
+      await pendingExecution.promise;
+    });
+    const executionSignal = await pendingExecution.promise;
+    expect(executionSignal.aborted).toBe(false);
+    await page.press(await page.getByRole('button', { name: 'Stop' }));
+    expect(executionSignal.aborted).toBe(true);
+    await act(async () => { await run; });
+    expect(await page.getByText('Stopped waiting. This query may still finish on ' + selected.origin.label + '.')).toBeTruthy();
+    expect(await page.queryByText(cancellation)).toBeUndefined();
+  } finally {
+    finishCancellation.resolve();
+    await page.dispose();
+  }
+});
+
 function createMountedTestScope(): PluginEphemeralSharedScope {
   const entries = new Map<string, { value: unknown; refs: number; dispose(): void }>();
   return {

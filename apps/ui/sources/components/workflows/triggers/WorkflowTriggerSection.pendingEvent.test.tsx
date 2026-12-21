@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act } from 'react-test-renderer';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Modal } from '@/modal';
@@ -41,6 +42,29 @@ it.each(['schedule', 'session:turnEnds'])('opens the Settings of a newly added %
   expect(screen.findHostByTestId(`${detail}-step-io`)).not.toBeNull();
   expect(screen.findHostByTestId(`${detail}-destination`)).not.toBeNull();
   if (start === 'schedule') expect(screen.findHostByTestId('add-start-trigger-runs-on')).not.toBeNull();
+});
+
+it('shows the saved Query estimate while configuring a scheduled occurrence', async () => {
+  const savedQuery = { ownerAccountId: 'data-owner', rowId: 'paid-query', revision: 3 };
+  const definition: React.ComponentProps<typeof WorkflowTriggerSection>['definition'] = { defaults: {}, blocks: [{
+    kind: 'action', id: 'query', actionId: DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+    input: { operation: { kind: 'literal', value: 'statement.run' }, mode: { kind: 'literal', value: 'read' },
+      savedQuery: { kind: 'literal', value: savedQuery }, parameters: { kind: 'literal', value: [] } },
+  }] };
+  const draft: React.ComponentProps<typeof WorkflowTriggerSection>['draft'] = { adds: [], updates: {}, removes: [] };
+  function Editor() {
+    const [current, setDraft] = React.useState(draft);
+    return <WorkflowTriggerSection testIDPrefix="paid" set={null} presentation="sentence"
+      draft={current} onChangeDraft={setDraft} status="ready" onRetry={() => {}}
+      whereTarget={{ machineId: 'target-machine', directory: '/work' }} whereSummary={null} inputs={[]} definition={definition} />;
+  }
+  const screen = await renderScreen(<Editor />);
+  expect(screen.findByTestId('paid-trigger-query-estimate')).toBeNull();
+  const menu = () => screen.findAllByType(DropdownMenu)
+    .find(node => node.props.testID === 'paid-sentence-add-trigger-menu')!;
+  await act(async () => { menu().props.onOpenChange(true); });
+  await act(async () => { menu().props.onSelect('schedule'); });
+  expect(screen.findByTestId('paid-trigger-query-estimate')).not.toBeNull();
 });
 
 describe('a seeded Machine event whose trigger catalog has not resolved (WF-ACCEPT-1119 fix 5, 1119B fix 5)', () => {

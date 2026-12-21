@@ -4,7 +4,7 @@ import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { classifyWorkflowReviewEntryV1, applyWorkflowInvocationFactV1, isTerminalWorkflowInvocationLifecycleV1, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
-import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressSnapshotV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressSnapshotV1, parseWorkflowStoredContentEnvelopeV1, prepareWorkflowDestinationPublicationV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema, type WorkflowRunRecipientCensusResponseV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import type { WorkflowRunEncryptionV1, JsonValue, WorkflowAcceptedSnapshotV1, WorkflowInvocationLifecycleV1, WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1, WorkflowRunSummaryV1, WorkflowUsageV1, WorkflowMaterializedLeafV1 } from '@happier-dev/protocol';
@@ -33,6 +33,9 @@ import { resolveWorkflowSessionLaunch } from './sessionStepLaunch';
 import { WORKFLOW_RECOVERABLE_INVOCATION_LIFECYCLES_V1 as RECOVERABLE_INVOCATION_LIFECYCLES } from '@happier-dev/protocol/workflows';
 import { WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { settleWorkflowReviewRound, type WorkflowReviewSettlementFailure } from './reviewRoundSettlement';
+import { buildWorkflowActionContext } from './workflowActionContext';
+import { createWorkflowPaidWorkSettlement, readAutomaticPaidWorkOrigin, workflowMayHaveRetainedPaidWork,
+  WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES } from './paidWorkAction';
 
 type WorkflowReviewSettlementContext = Pick<Parameters<typeof settleWorkflowReviewRound>[0],
   'resolveReviewServices' | 'requesterWorkAttributionV1'>;
@@ -504,10 +507,16 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     const sealMode = params.encryption.runCrypto.mode === 'e2ee'
       ? { ...params.encryption.runCrypto, randomBytes: getRandomBytes }
       : params.encryption.runCrypto;
+    // A hydrated root already has its separate destination rows. Preserve
+    // the same-snapshot digest and do not write those destinations inline.
+    const { progress: storedProgress } = progress.destinationSnapshotDigest === undefined
+      ? { progress: nextProgress }
+      : prepareWorkflowDestinationPublicationV1({ accountId: params.accountId, runId: params.run.id,
+          ...sealMode, progress: nextProgress, previous: progress, changedDestinationOrdinals: [] });
     const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
       ...sealMode,
       binding,
-      progress: nextProgress,
+      progress: storedProgress,
     }));
     const updatedIndex = await commitFact(exactIndex, lifecycle, contentEnvelope,
       resolvingUncertain ? 'observed_terminal_execution' : undefined).catch((error: unknown) => {
@@ -617,6 +626,7 @@ export async function isWorkflowDiscussionModelReservationCurrent(params: Workfl
 
 async function recoverInvocationCustody(params: Readonly<{
   accountId: string;
+  machineId: string;
   run: WorkflowRunSummaryV1;
   trigger: WorkflowRecoveryTrigger;
   encryption: WorkflowRunEncryptionV1;
@@ -636,6 +646,7 @@ async function recoverInvocationCustody(params: Readonly<{
   parentAttempt: number;
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
   onInvocationSettled?: RecoveredInvocationPublisher;
+  paidWorkActionExecutor?: Parameters<typeof createWorkflowPaidWorkSettlement>[0]['actionExecutor'];
   onCompletionPending?: (index: WorkflowRunInvocationIndexV1, wait: () => Promise<void>) => void;
 }> & WorkflowReviewSettlementContext): Promise<ReconciledInvocationCustody | WorkflowReviewSettlementFailure | null> {
   const reconciled: ReconciledInvocationTransition[] = [];
@@ -652,19 +663,19 @@ async function recoverInvocationCustody(params: Readonly<{
     // Ordinary equal control hints still cannot re-fire failed publications.
     retryFailedPublications: params.trigger !== 'control',
   });
-  let cursor: string | undefined;
-  let deferredRootRefreshPending = false;
-  do {
+  const readInvocationPage = async (lifecycles: readonly WorkflowInvocationLifecycleV1[], cursor: string | undefined,
+    includeRoot: boolean) => {
     const pageBody = record(await params.storage.execute({
       operation: 'invocations.list', runId: params.run.id,
-      lifecycles: [...RECOVERABLE_INVOCATION_LIFECYCLES],
+      lifecycles: [...lifecycles],
       progressEnvelopes: true,
       pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
       ...(cursor ? { cursor } : {}),
     }, params.signal ? { signal: params.signal } : {}));
     if (!pageBody || !Array.isArray(pageBody.invocations)) throw new Error('workflow_recovery_response_invalid');
     const envelopes = record(pageBody.progressEnvelopesByInvocationId);
-    const parsedIndexes = pageBody.invocations.map((rawIndex) => WorkflowRunInvocationIndexV1Schema.parse(rawIndex));
+    const parsedIndexes = pageBody.invocations.map(rawIndex => WorkflowRunInvocationIndexV1Schema.parse(rawIndex))
+      .filter(index => includeRoot || index.parentRecordId !== null);
     const prefetchedInvocations = new Map<string, Awaited<ReturnType<typeof readInvocation>>>();
     const missingReadIds: string[] = [];
     const inlineOpened = parsedIndexes.map((index) => {
@@ -677,6 +688,14 @@ async function recoverInvocationCustody(params: Readonly<{
       const fetched = await Promise.all(missingReadIds.map(async (id) => [id, await readInvocation(id)] as const));
       for (const [id, row] of fetched) prefetchedInvocations.set(id, row);
     }
+    return { parsedIndexes, opened: parsedIndexes.map((index, ordinal) =>
+      inlineOpened[ordinal] ?? prefetchedInvocations.get(index.id)),
+      nextCursor: typeof pageBody.nextCursor === 'string' ? pageBody.nextCursor : undefined };
+  };
+  let cursor: string | undefined;
+  let deferredRootRefreshPending = false;
+  do {
+    const { parsedIndexes, opened, nextCursor } = await readInvocationPage(RECOVERABLE_INVOCATION_LIFECYCLES, cursor, true);
     // Observe independent leaf executions concurrently while keeping durable
     // fact commits strictly sequential in page order to avoid parent CAS races.
     type LeafObservationOutcome =
@@ -690,7 +709,7 @@ async function recoverInvocationCustody(params: Readonly<{
     if (!params.signal?.aborted) {
       for (let idx = 0; idx < parsedIndexes.length; idx += 1) {
         const index = parsedIndexes[idx]!;
-        const invocation = inlineOpened[idx] ?? prefetchedInvocations.get(index.id);
+        const invocation = opened[idx];
         if (!invocation || invocation.index.lifecycle !== index.lifecycle) continue;
         const exactIndex = invocation.index;
         const progress = invocation.progress;
@@ -729,7 +748,7 @@ async function recoverInvocationCustody(params: Readonly<{
     }
     for (let idx = 0; idx < parsedIndexes.length; idx += 1) {
       const index = parsedIndexes[idx]!;
-      const invocation = inlineOpened[idx] ?? prefetchedInvocations.get(index.id);
+      const invocation = opened[idx];
       if (!invocation || invocation.index.lifecycle !== index.lifecycle) {
         allResolved = false;
         continue;
@@ -832,7 +851,7 @@ async function recoverInvocationCustody(params: Readonly<{
       // existing settlement contract keeps this original input recoverable.
       if (transition.lifecycle === 'needs_attention') allResolved = false;
     }
-    cursor = typeof pageBody.nextCursor === 'string' ? pageBody.nextCursor : undefined;
+    cursor = nextCursor;
   } while (cursor && !params.signal?.aborted);
   // A child fact and its root projection are separate row writes. A prior
   // publication failure leaves the terminal child outside the recovery index;
@@ -876,6 +895,28 @@ async function recoverInvocationCustody(params: Readonly<{
   if (allResolved && !params.signal?.aborted && (cancellationRequested || params.run.state === 'cancelled')) {
     const accepted = await readAcceptedSnapshot();
     if (accepted) {
+      const origin = readAutomaticPaidWorkOrigin(params.run.origin);
+      if (origin && workflowMayHaveRetainedPaidWork(accepted)) {
+        const settle = createWorkflowPaidWorkSettlement({ runId: params.run.id, parentAttempt,
+          machineId: params.machineId, storage: params.storage,
+          ...(params.paidWorkActionExecutor ? { actionExecutor: params.paidWorkActionExecutor } : {}),
+          ...(params.signal ? { signal: params.signal } : {}),
+          resolveActionContext: () => ({ runtimeAccountId: params.accountId, ...buildWorkflowActionContext({ ...accepted, runId: params.run.id,
+            workspace: accepted.workspaceTarget.project, automationId: origin.automationId, automationCause: origin.cause,
+            ...(params.signal ? { signal: params.signal } : {}),
+          }, params.requesterWorkAttributionV1) }),
+        });
+        let cursor: string | undefined;
+        do {
+          const page = await readInvocationPage(WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES, cursor, false);
+          for (const opened of page.opened) {
+            if (!opened) throw new Error('workflow_invocation_content_unavailable');
+            const { execution, result } = opened.progress;
+            if (execution?.kind === 'action') await settle(execution, result ?? null);
+          }
+          cursor = page.nextCursor;
+        } while (cursor && !params.signal?.aborted);
+      }
       const reviewFailure = await settleWorkflowReviewRound({ runId: params.run.id, accepted, outcome: 'cancelled',
         resolveReviewServices: params.resolveReviewServices, requesterWorkAttributionV1: params.requesterWorkAttributionV1,
         signal: params.signal,
@@ -990,6 +1031,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
   storage: Storage;
   resolveAccountEncryption: (signal?: AbortSignal) => Promise<AvailableAutomationAccountEncryptionV1>;
   reconcileInvocation: Parameters<typeof recoverInvocationCustody>[0]['reconcileInvocation'];
+  paidWorkActionExecutor?: Parameters<typeof createWorkflowPaidWorkSettlement>[0]['actionExecutor'];
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
   onInvocationSettled?: RecoveredInvocationPublisher;
 }> & WorkflowReviewSettlementContext): (trigger: WorkflowRecoveryTrigger, signal?: AbortSignal, workflowRunId?: string) => Promise<void> {
@@ -1026,8 +1068,9 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
       ...(signal ? { signal } : {}),
     });
     const reconciledCustody = await recoverInvocationCustody({
-      accountId: params.accountId, run, parentAttempt: candidate.parentAttempt, trigger, encryption, storage: params.storage,
+      accountId: params.accountId, machineId: params.machineId, run, parentAttempt: candidate.parentAttempt, trigger, encryption, storage: params.storage,
       reconcileInvocation: params.reconcileInvocation, ...(signal ? { signal } : {}),
+      ...(params.paidWorkActionExecutor ? { paidWorkActionExecutor: params.paidWorkActionExecutor } : {}),
       resolveReviewServices: params.resolveReviewServices, requesterWorkAttributionV1: params.requesterWorkAttributionV1,
       onReviewEntered,
       ...(params.onInvocationSettled ? { onInvocationSettled: params.onInvocationSettled } : {}),

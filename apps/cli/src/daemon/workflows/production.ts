@@ -1,5 +1,15 @@
 import { WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS, isGithubPullRequestChecksEvent, readGithubPullRequestChecksHead } from '@happier-dev/plugins-scm-github';
+import { ReportsBoardDigestInputV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import { WorkflowPaidWorkMonthV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { AnalyticsViewReadInputV1Schema, AnalyticsViewSeriesInputV1Schema, AnalyticsViewSourceEstimateV1Schema, DatabaseStatementReadSavedQueryInputV1Schema,
+  type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { deserializeUsageCostUsd, remainingUsageCostUsd, subtractUsageMoney, usageMoneyFromNumber, usageMoneyToNumber } from '@happier-dev/protocol/usage/usageMoney';
+import { DatabaseOperationResultV1Schema, DatabaseStatementCostV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
+import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { readTriggerApprovedOperationForRun } from './workflowApprovedOperation';
 import { readServerHttpRequestBodyUtf8ByteLengthV1, SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
@@ -17,9 +27,9 @@ import { postWorkflowRunSummaryToAuthorizedSource, type WorkflowPostSummaryEvent
 
 import { WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import type { WorkflowValidationIssueCode } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
-import { applyWorkflowInvocationFactV1, classifyWorkflowHoldV1, isTerminalWorkflowInvocationLifecycleV1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFactV1Schema, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowOperationErrorCodeV1Schema, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowPaidWorkSourceOutputV1Schema, applyWorkflowInvocationFactV1, classifyWorkflowHoldV1, isTerminalWorkflowInvocationLifecycleV1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFactV1Schema, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowOperationErrorCodeV1Schema, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue, StrictJsonValueSchema, type JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { getWorkflowActionOutputKindV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
@@ -48,7 +58,7 @@ import { readWorkflowInvocationMembersV1, readWorkflowInvocationRootV1 } from '@
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import { countWorkflowStepsV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { countWorkflowStepsV1, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { readTriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -58,7 +68,7 @@ import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { WorkflowRunListResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
-import { workflowDefinitionInvocationBlocksV1, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
+import { workflowChildLists, workflowDefinitionInvocationBlocksV1, walkWorkflowBlocks, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -112,6 +122,8 @@ import { shouldPublishWorkflowSharedConversation, type WorkflowConversationBindi
 import type { WorkflowProducerBinding, WorkflowInvocationBindingRow } from './workflowScopeBinding';
 import { materializeWorkflowContainerResult } from './workflowContainerResult';
 import type { WorkflowClaimForCoordination } from './worker';
+import { createWorkflowPaidWorkSettlement, readAutomaticPaidWorkOrigin, readWorkflowPaidWorkAction,
+  workflowMayHaveRetainedPaidWork } from './paidWorkAction';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { StoredCredentials } from '@/persistence';
 import type { AgentState } from '@/api/types';
@@ -1272,7 +1284,14 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         return await this.commitFactNow({ ...fact, lifecycle: 'cancel_requested' });
       }
       const exactImmediateOutput = actionLaunch?.output !== undefined && actionLaunch.awaitedRuns === undefined && actionLaunch.awaitedOperations === undefined && actionLaunch.awaitedWorkflows === undefined
-        && fact.result !== undefined && sameStrictJsonValue(fact.result, actionLaunch.output)
+        && fact.result !== undefined
+        && (sameStrictJsonValue(fact.result, actionLaunch.output) || (() => {
+          // A View or Board completion keeps its statement operand out of the
+          // public result. Its exact invocation still owns both outputs.
+          const effect = readWorkflowPaidWorkAction(actionLaunch.actionId, actionLaunch.input);
+          return (effect?.kind === 'view' || effect?.kind === 'view_series' || effect?.kind === 'board')
+            && WorkflowPaidWorkSourceOutputV1Schema.safeParse(actionLaunch.output).success;
+        })())
         && matchesActionRequest(current.execution) && matchesActionRequest(refreshed?.execution);
       const exactCancelledCommand = fact.execution === undefined && fact.reason === 'command_cancelled'
         && fact.result !== undefined && current.execution?.kind === 'action'
@@ -2055,6 +2074,7 @@ export type WorkflowProductionExecutionDeps = Readonly<{
   detachedRun: Omit<WorkflowDetachedExecutionRunStepExecutorDeps, 'resolveSharedRunConversation' | 'resolveProducerConversation' | 'workDepth' | 'resolveRoleInstructions'> & Readonly<{
     actionExecutor: WorkflowDetachedExecutionRunStepExecutorDeps['actionExecutor'] & Readonly<{
       resolveReviewServices?: (context?: ActionExecutorContext) => Promise<CliReviewServices>;
+      quoteBoardDigest?: NonNullable<NonNullable<ActionExecutorDeps['reportsBoardDigest']>['quote']>;
     }>;
   }>;
   action?: import('./coordinator').WorkflowActionExecutor;
@@ -2135,7 +2155,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   /** Fresh host policy for trigger admission; Resume consumes its actual Action caller. */
   resolveControllerContext: (input: Readonly<{
     runId: string; accepted: ReturnType<typeof WorkflowAcceptedSnapshotV1Schema.parse>; signal?: AbortSignal;
-  }>) => Promise<ActionExecutorContext>;
+  }>) => Promise<ActionExecutorContext & Readonly<{ paidAutomaticWorkV1?: AccountSettings['paidAutomaticWorkV1'] }>>;
   execution: WorkflowProductionExecutionDeps;
   resolveMaterializationHost?: (input: Readonly<{
     runId: string; workDepth: number; directory: string; originSessionId?: string;
@@ -2322,6 +2342,21 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         if (restricted) return { definition: restricted.definition, legacyTemplate: null,
           triggerEvidence: restricted.triggerEvidence, triggerDefinition: restricted.triggerDefinition };
         if (!accountEncryption) return null;
+        const inlineAction = claim.inlineAutomationAction;
+        if (inlineAction) return {
+          definition: {
+            workspace: { directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 },
+            executionTarget: { kind: 'session' },
+            inlineDefinition: {
+              version: 1, blocks: [{ kind: 'action', id: 'action', actionId: inlineAction.actionId,
+                input: Object.fromEntries(Object.entries(inlineAction.input).map(([field, value]) =>
+                  [field, { kind: 'literal', value }])) }],
+            },
+          },
+          legacyTemplate: null,
+          triggerEvidence: inlineAction.triggerEvidence,
+          triggerDefinition: null,
+        };
         const reader = createAutomationStoredContentReader(accountEncryption, claim.signal);
         try {
           return {
@@ -2787,6 +2822,195 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           // Unreadable historical evidence never suppresses a fresh review.
         }
         if (endFingerprint === diffFingerprint) return { state: 'skipped', reason: 'diff_unchanged', admission: 'refused' };
+      }
+      if (claim.automationCause.kind !== 'manual') {
+        const statementLeaves = created.snapshot.materializedLeaves.flatMap(leaf => {
+          const paid = readWorkflowPaidWorkAction(leaf.actionId, leaf.actionInput);
+          return paid ? [{ leaf, paid }] : [];
+        });
+        if (statementLeaves.length > 0) {
+          const quoteContext = await params.resolveControllerContext({ runId: claim.runId, accepted: created.snapshot,
+            ...(claim.signal ? { signal: claim.signal } : {}) });
+          const policy = quoteContext.paidAutomaticWorkV1;
+          if (policy !== undefined && policy.mode !== 'unlimited') {
+            const decisionRequired = (blockId?: string) => refuse('paid_automatic_work', 'paid_automatic_work_requires_person', blockId);
+            let remainingUsd = policy.mode === 'bounded' ? usageMoneyFromNumber(policy.perRunUsd) : undefined;
+            if (policy.mode === 'bounded' && policy.perMonthUsd !== undefined) {
+              const monthly = await storage.execute({ operation: 'usage.month', runId: claim.runId,
+                parentAttempt: claim.attempt }, { signal: claim.signal }).catch(() => undefined);
+              claim.signal?.throwIfAborted();
+              const month = WorkflowPaidWorkMonthV1Schema.safeParse(monthly);
+              const settled = month.success ? month.data.settledUsd : undefined;
+              // A missing or exhausted paid budget cannot refuse a free statement.
+              // Only a paid quote consumes the ceiling below.
+              const remaining = settled === undefined ? undefined
+                : remainingUsageCostUsd(policy.perMonthUsd, deserializeUsageCostUsd(settled));
+              if (!remaining || remaining.units <= 0n) remainingUsd = undefined;
+              else if (remainingUsd && subtractUsageMoney(remainingUsd, remaining).units > 0n) remainingUsd = remaining;
+            }
+            type CappedStatement = Readonly<{
+              pricing: Extract<DatabaseStatementReadSavedQueryInputV1['pricing'], { kind: 'execute' | 'free' }>;
+              input: JsonObject;
+              wrapper?: Readonly<JsonObject>;
+            }>;
+            const quoted = new Map<string, Map<string, CappedStatement>>();
+            const rootQuotes = new Map<string, CappedStatement>();
+            quoted.set('$root', rootQuotes);
+            const boards = new Map<string, NonNullable<ReturnType<typeof ReportsBoardDigestInputV1Schema.parse>['admittedSources']>>();
+            let finalQuote: Readonly<{ blockId: string; input: CappedStatement }> | undefined;
+            const acceptedSnapshot = created.snapshot;
+            // A frozen root Action outside repetition can consume its quote once, including
+            // inside a group or a branch. A loop or child Workflow can reuse an invocation.
+            const oneShotActions = new Set<string>();
+            const pending = [...workflowDefinitionInvocationBlocksV1(acceptedSnapshot.authoredDefinition)];
+            while (pending.length > 0) {
+              const block = pending.pop()!;
+              if (block.kind === 'loop') continue;
+              if (block.kind === 'action') oneShotActions.add(block.id);
+              for (const list of workflowChildLists(block)) pending.push(...list.blocks);
+            }
+            const isOneShotAction = (leaf: typeof acceptedSnapshot.materializedLeaves[number]) =>
+              leaf.sourceKey === '$root' && oneShotActions.has(leaf.blockId);
+            for (const { leaf, paid } of statementLeaves) {
+              // A result-bound Action target can become known only after a Workflow step.
+              // A constrained Run cannot admit an effect it cannot price at first start.
+              if (paid.kind === 'unresolved') return decisionRequired(leaf.blockId);
+              const remaining = remainingUsd === undefined || remainingUsd.units <= 0n ? undefined : usageMoneyToNumber(remainingUsd);
+              if (paid.kind === 'board') {
+                const operand = ReportsBoardDigestInputV1Schema.safeParse(paid.input);
+                const quoteBoard = params.execution.detachedRun.actionExecutor.quoteBoardDigest;
+                if (!operand.success || !quoteBoard || !isOneShotAction(leaf)) return decisionRequired(leaf.blockId);
+                const result = await quoteBoard(operand.data, { ...quoteContext, executionRunTargetMachineId: params.machineId },
+                  remaining === undefined ? {} : { maximumUsd: remaining });
+                if ('ok' in result) return refuse('paid_automatic_work', result.failureCause?.errorCode ?? result.errorCode, leaf.blockId);
+                const sources: NonNullable<typeof operand.data.admittedSources> = [];
+                for (const source of result.sources) {
+                  if (source.cost === undefined) {
+                    sources.push({ slot: source.slot, input: source.input, pricing: { kind: 'free' } });
+                    continue;
+                  }
+                  const parsed = DatabaseStatementCostV1ProtocolSchema.safeParse(source.cost);
+                  if (!parsed.success) return decisionRequired(leaf.blockId);
+                  const { estimatedBytes, estimatedUsd, maximumBytesBilled, preview } = parsed.data;
+                  if (remaining === undefined || remainingUsd === undefined || estimatedBytes === undefined || estimatedUsd === undefined
+                    || maximumBytesBilled === undefined || preview === undefined || estimatedBytes === '0'
+                    || BigInt(estimatedBytes) > BigInt(maximumBytesBilled)) return decisionRequired(leaf.blockId);
+                  remainingUsd = subtractUsageMoney(remainingUsd, usageMoneyFromNumber(estimatedUsd));
+                  if (remainingUsd.units < 0n) return decisionRequired(leaf.blockId);
+                  const earlier = finalQuote && rootQuotes.get(finalQuote.blockId);
+                  if (earlier?.pricing.kind === 'execute' && earlier.pricing.maximumBytesBilled === '0') {
+                    return decisionRequired(finalQuote?.blockId);
+                  }
+                  finalQuote = undefined;
+                  sources.push({ slot: source.slot, input: source.input,
+                    pricing: { kind: 'execute', preview, maximumBytesBilled: estimatedBytes } });
+                }
+                boards.set(leaf.blockId, sources);
+                continue;
+              }
+              const isView = paid.kind !== 'statement';
+              const operand = (paid.kind === 'view' ? AnalyticsViewReadInputV1Schema
+                : paid.kind === 'view_series' ? AnalyticsViewSeriesInputV1Schema
+                  : DatabaseStatementReadSavedQueryInputV1Schema).safeParse(paid.input);
+              const action = parseQualifiedPluginActionId(paid.targetId);
+              if (!operand.success || !action || 'subscriptionId' in operand.data && operand.data.subscriptionId !== undefined) {
+                return decisionRequired(leaf.blockId);
+              }
+              const result = await params.execution.detachedRun.actionExecutor.execute(ACTION_INVOKE_ACTION_ID_V1, { action, input: {
+                ...operand.data, pricing: { kind: 'estimate', ...(remaining === undefined ? {} : { maximumUsd: remaining }) },
+              } }, { ...quoteContext, executionRunTargetMachineId: params.machineId,
+                externalActionTarget: { kind: 'machine', machineId: params.machineId }, ...(claim.signal ? { signal: claim.signal } : {}) });
+              if (!result.ok) return refuse('paid_automatic_work', result.failureCause?.errorCode ?? result.errorCode, leaf.blockId);
+              const quote = isView ? AnalyticsViewSourceEstimateV1Schema.safeParse(result.result)
+                : DatabaseOperationResultV1Schema.safeParse(result.result);
+              if (!quote.success) return decisionRequired(leaf.blockId);
+              const output = quote.data;
+              if (!('kind' in output && output.kind === 'source-estimate'
+                || 'ok' in output && output.ok && output.operation === 'statement.run')) {
+                return decisionRequired(leaf.blockId);
+              }
+              const cost = output.cost;
+              if (cost === undefined) {
+                let sourceQuotes = quoted.get(leaf.sourceKey);
+                if (!sourceQuotes) {
+                  sourceQuotes = new Map();
+                  quoted.set(leaf.sourceKey, sourceQuotes);
+                }
+                sourceQuotes.set(leaf.blockId, { input: operand.data, pricing: { kind: 'free' },
+                  ...(paid.wrapper ? { wrapper: paid.wrapper } : {}) });
+                continue;
+              }
+              if (remaining === undefined || remainingUsd === undefined || cost.estimatedUsd === undefined
+                || cost.estimatedBytes === undefined || cost.maximumBytesBilled === undefined || cost.preview === undefined) {
+                return decisionRequired(leaf.blockId);
+              }
+              const nextBudget = subtractUsageMoney(remainingUsd, usageMoneyFromNumber(cost.estimatedUsd));
+              if (nextBudget.units < 0n || BigInt(cost.estimatedBytes) > BigInt(cost.maximumBytesBilled)
+                || !isOneShotAction(leaf)) {
+                return decisionRequired(leaf.blockId);
+              }
+              // Each admitted priced Action runs at most once. Earlier leaves get their quoted byte needs,
+              // and the final priced leaf keeps the remainder. No leaf can spend another's share.
+              const capped = { input: operand.data, pricing: { kind: 'execute' as const, preview: cost.preview,
+                maximumBytesBilled: cost.maximumBytesBilled }, ...(paid.wrapper ? { wrapper: paid.wrapper } : {}) };
+              if (finalQuote) {
+                const earlier = rootQuotes.get(finalQuote.blockId);
+                if (!earlier || earlier.pricing.kind !== 'execute' || earlier.pricing.maximumBytesBilled === '0') {
+                  return decisionRequired(finalQuote.blockId);
+                }
+              }
+              rootQuotes.set(leaf.blockId, { ...capped, pricing: { ...capped.pricing, maximumBytesBilled: cost.estimatedBytes } });
+              finalQuote = { blockId: leaf.blockId, input: capped };
+              remainingUsd = nextBudget;
+            }
+            if (finalQuote) rootQuotes.set(finalQuote.blockId, finalQuote.input);
+            if (rootQuotes.size > 0 || quoted.size > 1 || boards.size > 0) {
+              // Retain the selected operand and its executable binding using the
+              // same source/leaf identity. Existing readers carry both through replay.
+              const keep = <T,>(value: T): T => value;
+              const bindPricing = (definition: WorkflowDefinitionV1, sourceKey: string): WorkflowDefinitionV1 => {
+                const sourceQuotes = quoted.get(sourceKey);
+                const isRoot = sourceKey === '$root';
+                if (!sourceQuotes?.size && !(isRoot && boards.size)) return definition;
+                const annotate = (block: WorkflowBlock): WorkflowBlock => {
+                  if (block.kind === 'action') {
+                    const admitted = sourceQuotes?.get(block.id);
+                    const admittedSources = isRoot ? boards.get(block.id) : undefined;
+                    if (admitted !== undefined) return { ...block, input: { ...block.input,
+                      ...(admitted.wrapper ? { input: { kind: 'literal', value: { ...admitted.input, pricing: admitted.pricing } } }
+                        : { pricing: { kind: 'literal', value: admitted.pricing } }) } };
+                    if (admittedSources !== undefined) return { ...block, input: { ...block.input,
+                      admittedSources: { kind: 'literal', value: admittedSources } } };
+                    return block;
+                  }
+                  return rewriteWorkflowBlockReferences(block, {
+                    reference: keep, producer: keep, inputName: keep, child: annotate,
+                  });
+                };
+                return { ...definition, blocks: definition.blocks.map(annotate),
+                  ...(definition.onRunFailure === undefined ? {} : { onRunFailure: definition.onRunFailure.map(annotate) }),
+                  ...(definition.alwaysAtEnd === undefined ? {} : { alwaysAtEnd: definition.alwaysAtEnd.map(annotate) }),
+                };
+              };
+              created = { ...created, snapshot: { ...created.snapshot,
+                materializedLeaves: created.snapshot.materializedLeaves.map(leaf => {
+                  const admitted = quoted.get(leaf.sourceKey)?.get(leaf.blockId);
+                  const admittedSources = leaf.sourceKey === '$root' ? boards.get(leaf.blockId) : undefined;
+                  if (admitted !== undefined) {
+                    const operand = { ...admitted.input, pricing: admitted.pricing };
+                    return { ...leaf, actionInput: admitted.wrapper ? { ...admitted.wrapper, input: operand } : operand };
+                  }
+                  if (admittedSources !== undefined && leaf.actionInput && typeof leaf.actionInput === 'object'
+                    && !Array.isArray(leaf.actionInput)) return { ...leaf, actionInput: { ...leaf.actionInput, admittedSources } };
+                  return leaf;
+                }),
+                definition: bindPricing(created.snapshot.definition, '$root'),
+                frozenChildren: Object.fromEntries(Object.entries(created.snapshot.frozenChildren)
+                  .map(([sourceKey, definition]) => [sourceKey, bindPricing(definition, sourceKey)])),
+              } };
+            }
+          }
+        }
       }
       const sourceArtifactId = 'definitionId' in created.snapshot.source ? created.snapshot.source.definitionId ?? null : null;
       const visibility = storedDefinition.data.visibleTeamId === undefined ? {} : { visibleTeamId: storedDefinition.data.visibleTeamId };
@@ -3267,13 +3491,34 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }) : null;
     const automationId = currentRun.origin.kind === 'automation' ? currentRun.origin.automationId : undefined;
     const action = params.execution.action;
+    let paidWorkSettlementFailure: Error | undefined;
+    const settlementSignal = claim.storageSignal;
+    // Stop ends the Action's work signal while the worker still owns settlement.
+    const settleActionObservation = readAutomaticPaidWorkOrigin(initial.run.origin) && createWorkflowPaidWorkSettlement({
+      runId: claim.runId, parentAttempt: claim.attempt, machineId: params.machineId, storage,
+      actionExecutor: params.execution.detachedRun.actionExecutor,
+      resolveActionContext: async () => await params.resolveControllerContext({ runId: claim.runId, accepted,
+        ...(settlementSignal ? { signal: settlementSignal } : {}) }),
+      ...(settlementSignal ? { signal: settlementSignal } : {}),
+    });
     const coordinator = createWorkflowCoordinator({
+      ...(settleActionObservation ? {
+        reconcileRetainedUsage: createdAcceptedSnapshot === undefined && workflowMayHaveRetainedPaidWork(accepted),
+        settleActionObservation: async (execution, output) => {
+          try {
+            await settleActionObservation(execution, output);
+          } catch (cause) {
+            paidWorkSettlementFailure = new Error('workflow_usage_settlement_pending', { cause });
+            throw paidWorkSettlementFailure;
+          }
+        },
+      } : {}),
       store: durableStore,
       ...(params.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: params.requesterWorkAttributionV1 } : {}),
       ...(params.waitForNewWorkAdmission ? { waitForNewWorkAdmission: params.waitForNewWorkAdmission } : {}),
       ...(action ? { action: {
         ...action,
-        buildContext: execution => action.buildContext({ ...execution, ...(automationId === undefined ? {} : { automationId }) }),
+        buildContext: async execution => await action.buildContext({ ...execution, ...(automationId === undefined ? {} : { automationId }) }),
       } } : {}),
       ...(workflowActionUsesStepAdmissionWitness(currentRun, accepted) ? {
         resolveActionStepWitness: ({ recordId, context: actionContext }) => {
@@ -3621,7 +3866,15 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       await durableStore.commitFact({ key: rootInvocation.key, lifecycle: 'running' });
       claim.signal?.throwIfAborted();
     }
-    let result = await runCoordinator();
+    const runWithPaidWorkSettlement = async () => {
+      paidWorkSettlementFailure = undefined;
+      const result = await runCoordinator();
+      // A paid Action fact is already durable. Leave this claim recoverable
+      // before a transition retires its signed Usage authority.
+      if (paidWorkSettlementFailure) throw paidWorkSettlementFailure;
+      return result;
+    };
+    let result = await runWithPaidWorkSettlement();
     while (result.state === 'waiting_for_review') {
       if (result.parkRevision === undefined) throw new Error('workflow_review_park_token_missing');
       try {
@@ -3643,7 +3896,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         if (snapshot.run.state !== 'running' && snapshot.run.state !== 'claimed') throw error;
         // Human resolution invalidated R. Re-enter the same claim and exact
         // held pipelines; refreshing the store cannot authorize parking.
-        result = await runCoordinator();
+        result = await runWithPaidWorkSettlement();
       }
     }
     return await settleCoordinatorResult(result);

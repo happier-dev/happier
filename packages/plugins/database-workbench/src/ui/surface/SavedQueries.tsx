@@ -150,7 +150,7 @@ export function SaveQueryFlow(
     : [];
   const shownDefaults: ConsoleParameterInput[] = [];
   let invalidDefault = false;
-  const parameters = slots.map((slot, position) => {
+  const slotParameters = slots.map((slot, position) => {
     const index = slot.index - 1;
     const override = defaults?.[index];
     const previous = own ? saved?.parameters[position] : undefined;
@@ -172,7 +172,7 @@ export function SaveQueryFlow(
     label: label.trim(),
     connectionRef,
     sql: statement,
-    parameters,
+    parameters: slotParameters,
     ...(saved && own ? { previous: savedQueryRef(saved) } : {}),
   });
   const team = Array.isArray(teams)
@@ -221,7 +221,7 @@ export function SaveQueryFlow(
           required
         />
       </Field>
-      {parameters.length > 0 ? (
+      {slotParameters.length > 0 ? (
         <Field
           label={t('plugins.database.savedQuery.parameters', 'Parameters')}
         >

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DatabaseDescriptorV1Schema, DatabaseOperationResultV1Schema,
-    type DatabaseReadStatementInputV1 } from '@happier-dev/plugin-sdk/database';
+    type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_TARGETS_CONNECT_ACTION_ID_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -25,14 +25,18 @@ import { createDatabaseEnginesService } from './databaseEngines';
 
 type AuthoredEngine = PluginDaemonModuleNamespace & { manifest: { id: string; version: string } };
 type StatementResult = ReturnType<typeof DatabaseOperationResultV1Schema.parse>;
-type StatementOptions = Pick<DatabaseReadStatementInputV1, 'demand'>;
+type StatementOptions = Pick<DatabaseStatementReadSavedQueryInputV1, 'demand' | 'pricing' | 'range'>;
 type ReopenedQuery = Readonly<{
+    ref: DatabaseStatementReadSavedQueryInputV1['savedQuery'];
     invokeStatement(input?: StatementOptions, requesterId?: string): Promise<StatementResult>;
 }>;
 
 export async function withReopenedWorkbenchEngineQuery(
     authored: AuthoredEngine,
-    fixture: Readonly<{ connectionString: string; sql: string }>,
+    fixture: Readonly<{
+        connectionString: string; sql: string;
+        definition?: Partial<Pick<ReturnType<typeof SavedDatabaseQueryReadResultV1Schema.parse>, 'parameters'>>;
+    }>,
     use: (query: ReopenedQuery) => Promise<void>,
 ): Promise<void> {
     await withTempDir('installed-workbench-engine-', async root => {
@@ -107,18 +111,19 @@ export async function withReopenedWorkbenchEngineQuery(
                     if (descriptor.target.kind !== 'connection') throw new Error('Expected a saved connection');
                     const { ownerAccountId, connectionId } = descriptor.target;
                     const connectionRef = { ownerAccountId, connectionId };
-                    const { rowId, revision } = SavedDatabaseQueryReadResultV1Schema.parse(await first.invokeAction(
-                        SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1,
-                        { label: 'Saved rows', connectionRef, sql: fixture.sql, parameters: [] }, invocation,
-                    ));
+                    const saving = first.invokeAction(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1,
+                        { label: 'Saved rows', connectionRef, sql: fixture.sql, parameters: [], ...fixture.definition }, invocation);
+                    await expect(saving).resolves.toMatchObject({ connectionRef, ...fixture.definition });
+                    const { rowId, revision } = SavedDatabaseQueryReadResultV1Schema.parse(await saving);
                     return { ref: { ownerAccountId, rowId, revision }, connectionRef };
                 } finally { await first.dispose(); }
             })();
             const reopened = await open();
             try {
                 await expect(reopened.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, saved.ref, invocation))
-                    .resolves.toMatchObject({ sql: fixture.sql, connectionRef: saved.connectionRef });
+                    .resolves.toMatchObject({ sql: fixture.sql, connectionRef: saved.connectionRef, ...fixture.definition });
                 await use({
+                    ref: saved.ref,
                     async invokeStatement(input = {}, requesterId = invocation.requesterAccount.accountId) {
                         const value = await reopened.invokeAction(statement, { operation: 'statement.run', mode: 'read',
                             savedQuery: saved.ref, parameters: [], ...input }, { ...invocation,

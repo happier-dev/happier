@@ -6086,7 +6086,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (!deps.reportsBoardDigest || !deps.notificationsNotifyMe) {
           return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         }
-        const prepared = await deps.reportsBoardDigest(parsed.data as z.infer<typeof ReportsBoardDigestInputV1Schema>, ctx);
+        const { sourceUsage, ...prepared } = await deps.reportsBoardDigest(parsed.data as z.infer<typeof ReportsBoardDigestInputV1Schema>, ctx);
+        if (sourceUsage?.length) ctx.retainBoardDigestSourceUsage?.(sourceUsage);
         if ('ok' in prepared) return prepared;
         if ((prepared.notification.channelDestinations ?? prepared.notification.channels)?.length === 0) {
           return { ok: true, result: ReportsBoardDigestResultV1Schema.parse({

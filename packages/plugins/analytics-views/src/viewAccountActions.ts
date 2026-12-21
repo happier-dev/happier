@@ -1,10 +1,10 @@
 import type { PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { databaseActionLocalIdV1, type PluginAccountActionContext, type PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
-import { projectNativeJsonValueForTransport, WorkflowMetricSeriesResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolUnion, projectNativeJsonValueForTransport, WorkflowMetricSeriesResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
 import { encodeAnalyticsViewArtifact } from './viewArtifact.js';
-import { AnalyticsViewDefinitionInputV1Schema, AnalyticsViewSeriesInputV1Schema,
+import { AnalyticsViewDefinitionInputV1Schema, AnalyticsViewSeriesInputV1Schema, AnalyticsViewSourceEstimateV1Schema,
     type AnalyticsViewDefinitionInputV1, type AnalyticsViewSeriesInputV1 } from './viewContract.js';
 import { observePinnedAnalyticsViewSource } from './viewObservation.js';
 import { readAnalyticsViewSeries, readAnalyticsViewSeriesDefinition } from './viewSeriesAction.js';
@@ -37,7 +37,7 @@ export function createAnalyticsViewAccountActions(queryReadAction: PluginContrib
         [ANALYTICS_VIEW_ACTION_IDS.readSeries]: {
             ...accountAction, title: 'Read analytics view series', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
             inputSchema: AnalyticsViewSeriesInputV1Schema,
-            resultSchema: WorkflowMetricSeriesResultV1ProtocolSchema,
+            resultSchema: defineProtocolUnion([WorkflowMetricSeriesResultV1ProtocolSchema, AnalyticsViewSourceEstimateV1Schema]),
             run(input: AnalyticsViewSeriesInputV1, context: PluginAccountActionContext) {
                 return readAnalyticsViewSeries(context, input, runViewStatement);
             },

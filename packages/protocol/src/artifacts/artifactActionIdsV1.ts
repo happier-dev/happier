@@ -41,6 +41,7 @@ export const ARTIFACT_ACTION_IDS_V1 = [
 
 /** The Analytics Views Action owns each structured definition write. */
 export const ANALYTICS_VIEWS_PLUGIN_ID = 'happier.analytics-views';
+export const ANALYTICS_VIEW_DOCUMENT_ID = 'view-document';
 export const ANALYTICS_VIEW_ACTION_IDS = {
   create: 'create',
   list: 'list',

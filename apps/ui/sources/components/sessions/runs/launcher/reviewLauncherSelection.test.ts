@@ -1,10 +1,31 @@
 import { describe, expect, it } from 'vitest';
 import { ReviewStartInputSchema, type ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { applyExecutionRunChildSelection, selectReviewLauncherRunner } from './executionRunChildChoice';
-import { compileReviewLauncherInput, updateReviewLauncherEngineConfiguration, updateReviewLauncherStepInput, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember, selectReviewLauncherEngines } from './reviewLauncherSelection';
+import { compileReviewLauncherInput, readReviewLauncherCostConsents, updateReviewLauncherEngineConfiguration, updateReviewLauncherStepInput, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember, selectReviewLauncherEngines } from './reviewLauncherSelection';
 import { resolveExecutionRunLauncherBackendChoices } from './resolveExecutionRunLauncherBackendChoices';
 
 describe('review launcher submission', () => {
+    it('uses the Account preference for an omitted paid consent and preserves an explicit choice', () => {
+        const choices = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: ['claude'], executionRunsBackends: {},
+            reviewEngines: [{ engineId: 'claude', value: 'agent:happier.agent.claude/claude', label: 'Claude', enabled: true,
+                capabilities: { structuredNarration: false }, costConsent: { optionKey: 'acceptCharge', title: 'Accept charge' } }] });
+        const makeDraft = (explicit?: boolean) => ({ reviewers: [{ kind: 'engine', engineId: 'claude',
+            ...(explicit === undefined ? {} : { options: { acceptCharge: explicit } }) }] });
+        const preferenceCases = [
+            { mode: 'unlimited' }, { mode: 'bounded', perRunUsd: 2 }, { mode: 'manual' },
+        ] as const;
+        for (const preference of preferenceCases) {
+            for (const explicit of [undefined, false, true]) {
+                const input = makeDraft(explicit);
+                const expected = explicit ?? (preference.mode === 'unlimited');
+                const [cost] = readReviewLauncherCostConsents(input, choices, preference);
+                expect(cost?.accepted).toBe(expected);
+                const compiled = compileReviewLauncherInput(input, 'Inspect', null, { choices, preference });
+                expect(ReviewStartInputSchema.parse(compiled).reviewers).toMatchObject([{ options: { acceptCharge: expected } }]);
+            }
+        }
+    });
+
     it('defaults a new engine to the first supported existing member runner, independent of standalone reviewers', () => {
         const codex = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
         const claude = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };

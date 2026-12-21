@@ -28,10 +28,15 @@ type ConsoleReadRequest = DatabaseReadStatementInputV1 | DatabaseStatementReadSa
 function nextStatementPage(result?: DatabaseOperationResultV1) {
     if (!result?.ok || result.operation !== 'statement.run') return undefined;
     const completeness = result.results.at(-1)?.completeness;
-    if (completeness && !completeness.complete && completeness.continuation?.kind === 'rerun') {
+    if (completeness && !completeness.complete && (completeness.continuation?.kind === 'rerun' || completeness.continuation?.kind === 'provider')) {
         return completeness.continuation;
     }
     return undefined;
+}
+
+export function hasPricedDatabaseStatements(descriptor: DatabaseDescriptorV1): boolean {
+    return descriptor.capabilities.some(capability =>
+        capability.operation === 'statement.run' && capability.available && capability.pricing === 'provider_bytes');
 }
 
 export type ConsoleExecution = Readonly<{
@@ -69,7 +74,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
         return text.flushDraft().catch(instance.client.presentDeviceStorageError);
     }
     let originalRead: ConsoleReadRequest | undefined;
-    function binding(explainMode?: 'plan' | 'analyze', page = false): WorkbenchControlBinding {
+    function binding(explainMode?: 'plan' | 'analyze', page = false, estimateOnly = false): WorkbenchControlBinding {
         let submitted: ReturnType<typeof selectConsoleStatements> = [];
         let submittedSql: string | undefined;
         const controller: PluginUiActionControlController = {
@@ -81,10 +86,14 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                     const next = nextStatementPage(heldExecution.result);
                     if (!next || !originalRead) return null;
                     execution.set('run', { ...heldExecution, running: true });
-                    return { input: projectNativeJsonValueForTransport({ ...originalRead, demand: next.demand }) };
+                    const input = next.kind === 'provider'
+                        ? { ...originalRead, pricing: next.request }
+                        : { ...originalRead, demand: next.demand };
+                    return { input: projectNativeJsonValueForTransport(input) };
                 }
                 const sql = text.get().sql;
-                const { engine, target } = instance.target(targetKey);
+                const descriptor = instance.target(targetKey);
+                const { engine, target } = descriptor;
                 const selected = selection.get('selection');
                 const statements = selectConsoleStatements(sql, selected, explainMode ? 'read' : mode,
                     () => instance.statementRanges(sql, engine));
@@ -121,17 +130,25 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                     subscriptionId === undefined ? {} : { subscriptionId };
                 submitted = statements;
                 submittedSql = sql;
-                execution.set('run', { mode: execution.get('run').mode, running: true });
                 if (!explainMode && mode === 'read') {
                     const readDemand: Pick<DatabaseReadStatementInputV1, 'subscriptionId' | 'demand'> =
                         pageRows === undefined || DatabaseBuiltinEngineIdV1Schema.safeParse(engine).success
                             ? demand : { ...demand, demand: { rows: pageRows } };
-                    originalRead = savedOperand
+                    const read: ConsoleReadRequest = savedOperand
                         ? { operation: 'statement.run', mode, savedQuery: savedQueryRef(savedOperand), parameters: operands[0]!.parameters, ...readDemand }
                         : { operation: 'statement.run', target, mode, statement: operands[0]!, ...readDemand };
-                    return { input: projectNativeJsonValueForTransport(originalRead) };
+                    if (estimateOnly) {
+                        if (!hasPricedDatabaseStatements(descriptor)) return null;
+                        execution.set('run', { mode, running: true });
+                        return { input: projectNativeJsonValueForTransport({ ...read, pricing: { kind: 'estimate' } }) };
+                    }
+                    originalRead = read;
+                    execution.set('run', { mode, running: true });
+                    return { input: projectNativeJsonValueForTransport(read) };
                 }
                 originalRead = undefined;
+                if (estimateOnly) return null;
+                execution.set('run', { mode, running: true });
                 const input = explainMode
                     ? { operation: 'statement.explain', target, statement: operands[0]!, mode: explainMode, accessMode: 'read', ...demand }
                     : { operation: 'statement.run', target, mode, executionMode: 'transaction', statements: operands, ...demand };
@@ -145,7 +162,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                     const result = settled.result;
                     if (result.ok) {
                         execution.set('run', { mode, running: false, result });
-                        if (page) return;
+                        if (estimateOnly || page) return;
                         const finishedAt = Date.now();
                         void text.recordMany(submitted.map(({ sql }, index) => {
                             const statement = result.operation === 'statement.run' ? result.results[index] : undefined;
@@ -156,7 +173,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                     } else {
                         const cause = 'cause' in result ? result.cause : undefined;
                         const statement = submitted[cause?.statementIndex ?? 0];
-                        if (!explainMode && result.status === 'failed' && cause?.source === 'engine' && statement) {
+                        if (!explainMode && !estimateOnly && result.status === 'failed' && cause?.source === 'engine' && statement) {
                             void text.record({ sql: statement.sql, finishedAt: Date.now(), failed: true }).catch(instance.client.presentDeviceStorageError);
                         }
                         const characters = statement ? [...statement.sql] : [];
@@ -189,6 +206,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     }
     const run = binding();
     const next = binding(undefined, true);
+    const estimate = binding(undefined, false, true);
     const explain = binding('plan');
     const analyze = binding('analyze');
     return {
@@ -223,7 +241,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
         setMode: (mode: ConsoleExecution['mode']) => { const held = execution.get('run'); if (held.mode !== mode) execution.set('run', { ...held, mode }); },
         setParameters: (value: readonly (readonly DatabaseValueV1[])[]) => { parameterInputs.set('parameters', value.map(inputs => inputs.map(parameterInput))); },
         setParameterInputs: (value: readonly (readonly ConsoleParameterInput[])[]) => { parameterInputs.set('parameters', value); },
-        run: () => run, next: () => next, canContinue: (result?: DatabaseOperationResultV1) => nextStatementPage(result) !== undefined, explain: (mode: 'plan' | 'analyze' = 'plan') => mode === 'analyze' ? analyze : explain,
+        run: () => run, estimate: () => estimate, next: () => next, canContinue: (result?: DatabaseOperationResultV1) => nextStatementPage(result) !== undefined, explain: (mode: 'plan' | 'analyze' = 'plan') => mode === 'analyze' ? analyze : explain,
         cancel: async () => {
             if (!execution.get('run').running) return;
             const running = cancellation;

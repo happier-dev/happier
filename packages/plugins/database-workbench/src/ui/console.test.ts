@@ -310,3 +310,52 @@ it('runs a contributed ClickHouse query from the ordinary Console cursor', async
         statement: { sql, parameters: [] },
     } });
 });
+
+
+it('previews a priced read and runs a changed interactive statement without a ceiling', async () => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    const console = createConsole({
+        consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => ({
+            ...descriptor, engine: 'bigquery', capabilities: [{ operation: 'statement.run', available: true, pricing: 'provider_bytes' }],
+        }),
+        statementRanges: databaseStatementRangesV1,
+        client: { presentDeviceStorageError(error) { throw error; } },
+    }, 'target', 1);
+    const gesture = { signal: new AbortController().signal };
+    await console.setText('select 1');
+    const run = console.run();
+    const estimate = console.estimate();
+    expect(estimate.action).toBe(run.action);
+    expect(await estimate.controller.prepare(gesture)).toMatchObject({ input: {
+        operation: 'statement.run', pricing: { kind: 'estimate' },
+    } });
+    estimate.controller.onSettled({ ok: true, result: { ok: true, operation: 'statement.run',
+        results: [], cost: { estimatedBytes: '17179869184', preview: 'provider-issued-preview' },
+    } });
+    expect(console.execution.get('run').result).toMatchObject({ cost: { estimatedBytes: '17179869184' } });
+    await console.setText('select 2');
+    expect(await run.controller.prepare(gesture)).toEqual({ input: {
+        operation: 'statement.run', mode: 'read', target: descriptor.target,
+        statement: { sql: 'select 2', parameters: [] }, demand: { rows: 1 },
+    } });
+});
+
+it('reopens a priced revision and uses its pinned request without one-time pricing input', async () => {
+    const text = createConsoleState({ read: async () => null, write: async () => {} });
+    const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'bigquery' } as const;
+    const console = createConsole({
+        consoleState: () => text, consoleSavedState: () => createConsoleSavedState(), target: () => ({
+            ...descriptor, target, engine: 'bigquery', capabilities: [{ operation: 'statement.run', available: true, pricing: 'provider_bytes' }],
+        }),
+        statementRanges: databaseStatementRangesV1,
+        client: { presentDeviceStorageError(error) { throw error; } },
+    }, 'target', 1);
+    const ref = { ownerAccountId: 'owner', rowId: 'saved:2', revision: 2 };
+    await console.openSaved({ ...ref, queryId: 'saved', label: 'Saved query', connectionRef: target, sql: 'select 1',
+        parameters: [], visibility: 'private', contentDigest: 'a'.repeat(64), status: 'draft', access: 'owner',
+    });
+    const prepared = await console.run().controller.prepare({ signal: new AbortController().signal });
+    expect(prepared).toEqual({ input: { operation: 'statement.run', mode: 'read', savedQuery: ref,
+        parameters: [], demand: { rows: 1 },
+    } });
+});

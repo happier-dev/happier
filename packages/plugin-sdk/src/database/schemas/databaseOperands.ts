@@ -2,7 +2,7 @@ import { z } from 'zod/mini';
 import { DatabaseTargetV1Schema } from './databaseTargets.js';
 import { DatabaseNamedCellV1Schema, DatabaseValueV1Schema, DatabaseValueRangeV1Schema, type DatabaseValueV1 } from './databaseValues.js';
 
-import { SavedDatabaseQueryStatementOperandV1Schema } from './savedDatabaseQuery.js';
+import { DatabaseMaximumBytesBilledV1Schema, SavedDatabaseQueryStatementOperandV1Schema } from './savedDatabaseQuery.js';
 
 const name = z.string().check(z.minLength(1));
 const nonnegativeInteger = z.number().check(z.int(), z.nonnegative());
@@ -60,14 +60,28 @@ export const DatabaseReadStatementDemandV1Schema = z.extend(DatabasePageDemandV1
         z.strictObject({ kind: z.literal('cell'), row: nonnegativeInteger, column: nonnegativeInteger, range: DatabaseValueRangeV1Schema }),
     ])),
 });
+const providerPreview = z.string().check(z.minLength(1));
+const estimatePricing = z.strictObject({ kind: z.literal('estimate'), maximumUsd: z.optional(z.number().check(z.nonnegative())) });
+export const DatabaseStatementProviderPageV1Schema = z.strictObject({ kind: z.literal('page'), cursor: providerPreview });
+const executePricing = z.strictObject({ kind: z.literal('execute'), preview: providerPreview,
+    maximumBytesBilled: DatabaseMaximumBytesBilledV1Schema });
+const freePricing = z.strictObject({ kind: z.literal('free') });
+export const DatabaseStatementAdmissionPricingV1Schema = z.discriminatedUnion('kind', [estimatePricing, executePricing, freePricing]);
+const billingPricing = z.strictObject({ kind: z.literal('billing'), cursor: providerPreview });
+export const DatabaseStatementSourcePricingV1Schema = z.discriminatedUnion('kind', [estimatePricing, executePricing, freePricing, billingPricing]);
+const resolvedPricing = z.optional(z.discriminatedUnion('kind', [freePricing,
+    estimatePricing, z.partial(executePricing, { preview: true }), DatabaseStatementProviderPageV1Schema, billingPricing,
+]));
+
 export const DatabaseReadStatementInputV1Schema = z.strictObject({
     operation: z.literal('statement.run'), ...databaseOperationContextV1, mode: z.literal('read'),
-    statement: DatabaseStatementV1Schema, demand: z.optional(DatabaseReadStatementDemandV1Schema),
+    statement: DatabaseStatementV1Schema, demand: z.optional(DatabaseReadStatementDemandV1Schema), pricing: resolvedPricing,
 });
 export type DatabaseReadStatementInputV1 = z.infer<typeof DatabaseReadStatementInputV1Schema>;
 /** The Workbench resolves this operand before calling the native engine ABI. */
 export const DatabaseStatementReadSavedQueryInputV1Schema = z.extend(SavedDatabaseQueryStatementOperandV1Schema, {
     operation: z.literal('statement.run'), mode: z.literal('read'), demand: z.optional(DatabaseReadStatementDemandV1Schema),
+    pricing: z.optional(z.discriminatedUnion('kind', [freePricing, estimatePricing, executePricing, DatabaseStatementProviderPageV1Schema, billingPricing])),
     subscriptionId: databaseOperationContextV1.subscriptionId,
     range: z.optional(z.strictObject({ from: nonnegativeInteger, to: nonnegativeInteger })),
 });
@@ -77,7 +91,11 @@ export const DatabaseWriteStatementInputV1Schema = z.strictObject({
     demand: z.optional(DatabasePageDemandV1Schema),
 });
 export type DatabaseWriteStatementInputV1 = z.infer<typeof DatabaseWriteStatementInputV1Schema>;
-export const DatabaseStatementRunInputV1Schema = z.discriminatedUnion('mode', [DatabaseReadStatementInputV1Schema, DatabaseWriteStatementInputV1Schema]);
+// An interactive run carries its preview. Only the resolved saved-query path supplies a ceiling without one.
+const interactiveRead = z.extend(DatabaseReadStatementInputV1Schema, {
+    pricing: z.optional(z.discriminatedUnion('kind', [estimatePricing, executePricing, DatabaseStatementProviderPageV1Schema])),
+});
+export const DatabaseStatementRunInputV1Schema = z.discriminatedUnion('mode', [interactiveRead, DatabaseWriteStatementInputV1Schema]);
 export type DatabaseStatementRunInputV1 = z.infer<typeof DatabaseStatementRunInputV1Schema>;
 export const DatabaseCellReadOperandV1Schema = z.strictObject({
     ...databaseOperationContextV1, relation: DatabaseRelationV1Schema,

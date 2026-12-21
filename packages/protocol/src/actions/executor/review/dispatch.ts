@@ -749,6 +749,11 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
                 details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
               };
             }
+            const selectedOptions = selection.options ?? reviewInput.engines[engineId];
+            const costOption = selectedItem.costConsent?.optionKey;
+            const defaultCostConsent = inv.reviewEngineAdmission?.defaultCostConsent;
+            const reviewer = costOption && defaultCostConsent !== undefined && selectedOptions?.[costOption] === undefined
+              ? { ...selection, options: { ...selectedOptions, [costOption]: defaultCostConsent } } : selection;
             return startExecutionRunWithSelection(
               sessionId,
               {
@@ -800,8 +805,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
                   ? { secretReferenceOverlay: engineInput.secretReferenceOverlay }
                   : {}),
                 ...(!engineInput.intent || engineInput.intent === 'review' ? { intentInput: {
-                  ...intentInputBase, engineId, reviewers: [selection],
-                  engines: { [engineId]: selection.options ?? reviewInput.engines[engineId] ?? {} },
+                  ...intentInputBase, engineId, reviewers: [reviewer],
+                  engines: { [engineId]: reviewer.options ?? selectedOptions ?? {} },
                   reviewRound, reviewReviewerId: reviewerId,
                   reviewRoundSettlement: reviewInput.reviewRoundSettlement ?? (engineIds.length === 1 ? 'execution' : 'workflow'),
                   ...(importInput ? { savedReviewDocument: importInput.document } : {}),

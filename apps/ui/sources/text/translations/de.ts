@@ -16874,6 +16874,17 @@ settingsSession: {
 
     settingsAccount: {
         ...accountEncryptionRecoveryTranslations['de'],
+        paidAutomaticWork: {
+          section: 'Automatische Aufgaben',
+          title: 'Kostenpflichtige Aufgaben automatisch ausführen',
+          description: 'Lege fest, wann geplante Aufgaben Anbieterkosten verursachen dürfen.',
+          unlimited: 'Ohne Limit ausführen',
+          bounded: 'Bis zu einem Limit ausführen',
+          manual: 'Nie automatisch',
+          perRun: 'Pro Ausführung (USD)',
+          perMonth: 'Pro Monat (USD, optional)',
+          invalidAmount: 'Gib einen Betrag ab null ein.',
+        },
         providerCatalogUnavailable: 'Die verfügbaren Anmeldeverbindungen konnten nicht geprüft werden.',
         securityPageDescription: "Anmeldemethoden, Wiederherstellung und Sitzungen für dieses Home.",
         accountServiceUnsupportedTitle: ({ accountService }: { accountService: string }) => `${accountService} kann noch keine Homes finden`,

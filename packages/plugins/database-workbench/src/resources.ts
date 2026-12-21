@@ -15,7 +15,7 @@ import {
     type DatabaseWorktreeTargetV1,
 } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseDemandSnapshotV1, DatabaseOwnWriteV1 } from '@happier-dev/database-protocol';
-import type { DatabaseWorkbenchConnection } from './connection.js';
+import { executeDatabaseWorkbenchOperation, type DatabaseWorkbenchConnection } from './connection.js';
 import { projectDatabaseDescriptor } from './descriptor.js';
 import { isOneTimeConnectionTarget, workbenchTargetKey } from './targetIdentity.js';
 import { pendingOneTimeConnectionDemand } from './connectionDemand.js';
@@ -181,8 +181,8 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                     const held = session;
                     if (!statistics) primaryOperations++;
                     try {
-                        const { connection: executionConnection } = await (statistics ?? held);
-                        let result = await executionConnection.execute(operation, invocation.signal);
+                        const { connection: executionConnection, descriptor: executionDescriptor } = await (statistics ?? held);
+                        let result = await executeDatabaseWorkbenchOperation(executionDescriptor, executionConnection, operation, invocation.signal);
                         let cleanupFailureCode: string | undefined;
                         if (!statistics && !disposed && !result.ok && result.code === 'database_connection_unavailable') {
                             if (session === held) {
@@ -202,7 +202,9 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                                     { code: cleanupFailureCode, severity: 'warning', message: 'Database connection cleanup failed' },
                                 ] });
                             });
-                            if (fresh && !disposed) result = await fresh.connection.execute(operation, invocation.signal);
+                            if (fresh && !disposed) {
+                                result = await executeDatabaseWorkbenchOperation(fresh.descriptor, fresh.connection, operation, invocation.signal);
+                            }
                         }
                         if (statistics && statisticsConnection === statistics && !result.ok && result.code === 'database_connection_unavailable') {
                             // This driver session has ended. The next demand can open a fresh one.

@@ -1780,3 +1780,37 @@ describe('createCliActionExecutorHarness', () => {
     }
   });
 });
+
+
+it('keeps the paid reviewer choice from the enrolled Account at Action preparation', async () => {
+  const { createInMemoryReviewRecordPortV1 } = await import('../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit');
+  const records = createInMemoryReviewRecordPortV1();
+  const engineId = 'agent:happier.review.deepsec/deepsec';
+  const requests: unknown[] = [];
+  let settings = accountSettingsParse({ paidAutomaticWorkV1: { mode: 'manual' } });
+  const { executor } = createCliActionExecutorHarness({ token: 'fixture-token', sessionId: 'review-session',
+    mode: 'plain', ctx: null, actionsSettingsProvider: { getAccountSettings: () => settings,
+      getActionsSettings: () => settings.actionsSettingsV1 } }, {
+    reviewRecords: () => records,
+    sessionStatusGet: async ({ sessionId }) => ({
+      session: { id: sessionId, createdAt: 1, updatedAt: 1, activeAt: 1, active: true, encryption: null },
+    }),
+    reviewEnginesList: async () => ({ items: [{ engineId, value: engineId, label: 'Paid reviewer', enabled: true,
+      costConsent: { optionKey: 'acceptCharge', title: 'Accept charges' } }] }),
+    executionRunStart: async (_sessionId, request) => {
+      requests.push(request.intentInput);
+      return { runId: 'paid-run', callId: 'call', sidechainId: 'call' };
+    },
+  });
+  const prepared = await executor.prepare('review.start', {
+    sessionId: 'review-session', scope: 'repository', instructions: 'Review repository slices.',
+    reviewers: [{ kind: 'engine', engineId }],
+  }, { surface: 'ui' });
+  expect(prepared.kind).toBe('ready');
+  if (prepared.kind !== 'ready') throw new Error('Review Start was not admitted');
+  settings = accountSettingsParse({ paidAutomaticWorkV1: { mode: 'unlimited' } });
+  expect(await prepared.invocation.run()).toMatchObject({ ok: true });
+  expect(requests).toEqual([expect.objectContaining({
+    reviewers: [expect.objectContaining({ engineId, options: { acceptCharge: false } })],
+  })]);
+});

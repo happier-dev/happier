@@ -16,6 +16,10 @@ import type { AutomationClaimClient, AutomationLeaseRenewalProgress } from './au
 import { logAutomationWarn } from './automationTelemetry';
 import type { AutomationClaimedRunPayload, AutomationV3ClaimedAutomation } from './automationTypes';
 import type { createProductionWorkflowRunCoordinator, WorkflowClaimCoordinationResult } from '@/daemon/workflows/production';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { WorkflowClaimForCoordination } from '@/daemon/workflows/worker';
+import { readWorkflowPaidWorkAction } from '@/daemon/workflows/paidWorkAction';
+import { isWorkflowJsonObject } from '@/daemon/workflows/workflowValues';
 import { createAutomationStoredContentReader } from '@/daemon/workflows/openAutomationStoredContent';
 
 export type ClaimableRunPayload = AutomationClaimedRunPayload;
@@ -287,71 +291,11 @@ export async function executeClaimedRun(params: {
         await settleUninitializedRun(result);
         return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
       }
-      if (claimed.run.recipeKind === 'action-v1') {
-        const encryption = await resolveMatchingAutomationCurrentness({
-          signal: executionController.signal, expected: claimed.accountCurrentness,
-          resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
-        });
-        if (!encryption || !isCurrent()) return { custodySettled: false };
-        let settlementCurrentness: AutomationAccountCurrentnessWitnessV1 = encryption.witness;
-        const fail = async (errorCode: string, errorMessage: string, failureCause?: ActionFailureCauseV1) => {
-          if (isCurrent()) await claimClient.failRun({ ...createV3RunFailureSettlement({
-            machineId, claimed, accountEncryption: encryption, errorCode, errorMessage, failureCause,
-          }), accountCurrentness: settlementCurrentness });
-        };
-        const parsed = parseAutomationRunExecutionRecipeV1(claimed.run.executionInputEnvelope);
-        if (parsed.kind !== 'available') {
-          await fail('invalid_template', 'Automation Action recipe is invalid');
-          return { custodySettled: isCurrent() };
-        }
-        const recipe = parsed.recipe;
-        let openedContent: Readonly<{ template: unknown; triggerEvidence: unknown }> | undefined;
-        if (isAvailableE2eeAutomationAccountEncryptionV1(encryption) && recipe.template.t === 'encrypted') {
-          const reader = createAutomationStoredContentReader(encryption, executionController.signal);
-          try {
-            openedContent = {
-              template: await reader.openEnvelope(recipe.template, 'automation_template_payload', 'trusted_stored_field'),
-              triggerEvidence: recipe.triggerEvidence?.t === 'encrypted'
-                ? await reader.openEnvelope(recipe.triggerEvidence, 'automation_trigger_evidence') : null,
-            };
-          } finally {
-            reader.dispose();
-          }
-        }
-        if (!isCurrent()) return { custodySettled: false };
-        const materialized = materializeAutomationRunExecutionRecipeV1({ recipe,
-          cause: claimed.run.cause, accountCurrentness: encryption.witness, runId: claimed.run.id, openedContent });
-        if (materialized.kind !== 'available' || materialized.target.kind !== 'contributedAction') {
-          await fail('invalid_template', 'Automation Action input is unavailable or invalid');
-          return { custodySettled: isCurrent() };
-        }
-        if (!params.actionExecutor || !claimClient.startRun || !claimClient.succeedRun) {
-          await fail('target_unavailable', 'Automation Action executor is unavailable');
-          return { custodySettled: isCurrent() };
-        }
-        const started = await claimClient.startRun({ protocol: 'v3', runId: claimed.run.id,
-          machineId, attempt, accountCurrentness: encryption.witness });
-        if (!started || !isCurrent()) return { custodySettled: false };
-        settlementCurrentness = started;
-        const result = await params.actionExecutor.execute('action.invoke', {
-          action: materialized.target.action, input: materialized.target.input,
-        }, { surface: 'agent', authority: 'account_automation', signal: executionController.signal,
-          actionCaller: { kind: 'automationRun', runId: claimed.run.id,
-            automationId: claimed.run.automationId, cause: claimed.run.cause } });
-        if (!isCurrent()) return { custodySettled: false };
-        if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
-          await fail('approval_required', 'Automation Action requires present-user approval');
-        } else if (result.ok) {
-          await claimClient.succeedRun({ protocol: 'v3', runId: claimed.run.id,
-            machineId, attempt, accountCurrentness: started });
-        } else {
-          await fail(result.errorCode, result.error, result.failureCause);
-        }
-        return { custodySettled: isCurrent() };
-      }
-      if (claimed.run.recipeKind === 'workflow-v2'
-        || (claimed.run.recipeKind === 'legacy' && claimed.run.executionInputEnvelope !== null)) {
-        if (claimed.run.executionInputEnvelope === null || !params.coordinateWorkflowRun) {
+      const coordinateAutomationRun = async (
+        definitionEnvelope: string,
+        inlineAutomationAction?: WorkflowClaimForCoordination['inlineAutomationAction'],
+      ) => {
+        if (!params.coordinateWorkflowRun) {
           throw new Error('Workflow Run coordinator is unavailable');
         }
         const result = await params.coordinateWorkflowRun({
@@ -364,7 +308,8 @@ export async function executeClaimedRun(params: {
             workflowResumeRequestedRevision: claimed.run.workflowResumeRequestedRevision,
           }),
           accountCurrentness: claimed.accountCurrentness,
-          definitionEnvelope: claimed.run.executionInputEnvelope,
+          definitionEnvelope,
+          ...(inlineAutomationAction ? { inlineAutomationAction } : {}),
           acceptedEnvelope: claimed.run.workflowAcceptedSnapshotEnvelope,
           ...(claimed.workflowSnapshot ? { workflowSnapshot: claimed.workflowSnapshot } : {}),
           workflowDefinitionId: claimed.automation.workflowDefinitionId,
@@ -406,6 +351,86 @@ export async function executeClaimedRun(params: {
           });
         }
         return { custodySettled: isCurrent() && isCleanlySettledWorkflowCoordinationResult(result) };
+      };
+      if (claimed.run.recipeKind === 'action-v1') {
+        const encryption = await resolveMatchingAutomationCurrentness({
+          signal: executionController.signal, expected: claimed.accountCurrentness,
+          resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
+        });
+        if (!encryption || !isCurrent()) return { custodySettled: false };
+        let settlementCurrentness: AutomationAccountCurrentnessWitnessV1 = encryption.witness;
+        const fail = async (errorCode: string, errorMessage: string, failureCause?: ActionFailureCauseV1) => {
+          if (isCurrent()) await claimClient.failRun({ ...createV3RunFailureSettlement({
+            machineId, claimed, accountEncryption: encryption, errorCode, errorMessage, failureCause,
+          }), accountCurrentness: settlementCurrentness });
+        };
+        const parsed = parseAutomationRunExecutionRecipeV1(claimed.run.executionInputEnvelope);
+        if (parsed.kind !== 'available') {
+          await fail('invalid_template', 'Automation Action recipe is invalid');
+          return { custodySettled: isCurrent() };
+        }
+        const recipe = parsed.recipe;
+        let openedContent: Readonly<{ template: unknown; triggerEvidence: unknown }> | undefined;
+        if (isAvailableE2eeAutomationAccountEncryptionV1(encryption) && recipe.template.t === 'encrypted') {
+          const reader = createAutomationStoredContentReader(encryption, executionController.signal);
+          try {
+            openedContent = {
+              template: await reader.openEnvelope(recipe.template, 'automation_template_payload', 'trusted_stored_field'),
+              triggerEvidence: recipe.triggerEvidence?.t === 'encrypted'
+                ? await reader.openEnvelope(recipe.triggerEvidence, 'automation_trigger_evidence') : null,
+            };
+          } finally {
+            reader.dispose();
+          }
+        }
+        if (!isCurrent()) return { custodySettled: false };
+        const materialized = materializeAutomationRunExecutionRecipeV1({ recipe,
+          cause: claimed.run.cause, accountCurrentness: encryption.witness, runId: claimed.run.id, openedContent });
+        if (materialized.kind !== 'available' || materialized.target.kind !== 'contributedAction') {
+          await fail('invalid_template', 'Automation Action input is unavailable or invalid');
+          return { custodySettled: isCurrent() };
+        }
+        const actionId = formatQualifiedPluginActionId(materialized.target.action);
+        if (claimed.run.cause.kind !== 'manual' && readWorkflowPaidWorkAction(actionId, materialized.target.input)) {
+          if (!isWorkflowJsonObject(materialized.target.input)) {
+            await fail('invalid_input', 'Paid Automation Action input must be an object');
+            return { custodySettled: isCurrent() };
+          }
+          return await coordinateAutomationRun(claimed.run.executionInputEnvelope, {
+            actionId, input: materialized.target.input,
+            triggerEvidence: openedContent?.triggerEvidence
+              ?? (recipe.triggerEvidence?.t === 'plain' ? recipe.triggerEvidence.v : null),
+          });
+        }
+        if (!params.actionExecutor || !claimClient.startRun || !claimClient.succeedRun) {
+          await fail('target_unavailable', 'Automation Action executor is unavailable');
+          return { custodySettled: isCurrent() };
+        }
+        const started = await claimClient.startRun({ protocol: 'v3', runId: claimed.run.id,
+          machineId, attempt, accountCurrentness: encryption.witness });
+        if (!started || !isCurrent()) return { custodySettled: false };
+        settlementCurrentness = started;
+        const result = await params.actionExecutor.execute('action.invoke', {
+          action: materialized.target.action, input: materialized.target.input,
+        }, { surface: 'agent', authority: 'account_automation', signal: executionController.signal,
+          actionCaller: { kind: 'automationRun', runId: claimed.run.id,
+            automationId: claimed.run.automationId, cause: claimed.run.cause } });
+        if (!isCurrent()) return { custodySettled: false };
+        if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
+          await fail('approval_required', 'Automation Action requires present-user approval');
+        } else if (result.ok) {
+          await claimClient.succeedRun({ protocol: 'v3', runId: claimed.run.id,
+            machineId, attempt, accountCurrentness: started });
+        } else {
+          await fail(result.errorCode, result.error, result.failureCause);
+        }
+        return { custodySettled: isCurrent() };
+      }
+      if (claimed.run.recipeKind === 'workflow-v2'
+        || (claimed.run.recipeKind === 'legacy' && claimed.run.executionInputEnvelope !== null)) {
+        const definitionEnvelope = claimed.run.executionInputEnvelope;
+        if (definitionEnvelope === null) throw new Error('Workflow Run definition is unavailable');
+        return await coordinateAutomationRun(definitionEnvelope);
       }
       // Definitions convert through the Account owner. Already-frozen ordinary
       // predecessor input enters that same Workflow admission owner above;

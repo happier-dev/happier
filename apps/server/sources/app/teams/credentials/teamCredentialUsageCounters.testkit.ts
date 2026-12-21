@@ -51,6 +51,32 @@ async function fixture() {
 }
 
 export function defineTeamCredentialUsageCounterContract(options: Readonly<{ concurrent: boolean }>) {
+    it('reopens the exact member cost at a decimal boundary and reconstructs an older rounded counter', async () => {
+        const f = await fixture();
+        const limit = await db.teamCredentialUsageLimit.create({ data: {
+            resourceId: f.resource.id, subjectKind: 'each_member', subjectId: '', period: 'month', metric: 'cost_usd',
+            maximum: '0.30', createdAt: f.limit.createdAt,
+        } });
+        await db.usageEvent.createMany({ data: [
+            { accountId: f.member.id, reportedCostUsd: 0.1 },
+            { accountId: f.member.id, reportedCostUsd: 0.19999999999999998 },
+            { accountId: f.other.id, reportedCostUsd: 1 },
+        ].map(value => ({ ...value, observedAt: f.now, agentId: 'test', source: 'runtime', scope: 'turn_delta',
+            currency: 'USD', teamCredentialResourceId: f.resource.id, teamCredentialActorAccountId: value.accountId,
+            credentialDeliveryMode: 'brokered' })) });
+        const allowed = { ok: true, applied: expect.arrayContaining([expect.objectContaining({ limitId: limit.id, recorded: 0.3 })]) };
+        await expect(f.read()).resolves.toMatchObject(allowed);
+        await expect(f.read()).resolves.toMatchObject(allowed);
+        const counters = await db.usageAccountingProjection.findMany({ where: { accountId: f.custodian.id, kind: 'teamSpend' } });
+        const current = counters.find(row => JSON.parse(row.payload).limitId === limit.id);
+        if (!current) throw new Error('Expected the reopened Team cost counter');
+        await db.usageAccountingProjection.update({ where: { recordKey: current.recordKey }, data: {
+            payload: JSON.stringify({ limitId: limit.id, actorAccountId: f.member.id, recorded: 0.3, measurementUnavailable: false }),
+        } });
+        await expect(f.read()).resolves.toMatchObject(allowed);
+        await expect(f.read(f.other.id)).resolves.toMatchObject({ ok: false, denied: { limitId: limit.id, recorded: 1 } });
+    });
+
     it('isolates custodian, resource, limit, member and projection-kind namespaces at scale', async () => {
         const f = await fixture();
         const memberLimit = await db.teamCredentialUsageLimit.create({ data: {

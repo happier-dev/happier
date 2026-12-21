@@ -32,6 +32,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { SettingsHistorySection } from '@/components/settings/account/SettingsHistorySection';
+import { PaidAutomaticWorkSettingsSection } from '@/components/settings/account/PaidAutomaticWorkSettingsSection';
 import { AccountServiceSettingsSection } from '@/components/settings/account/AccountServiceSettingsSection';
 import { AccountIdentifier } from '@/components/settings/account/AccountIdentifier';
 import { resolveAccountIdentityFacts } from '@/components/settings/account/accountIdentityFacts';
@@ -419,6 +420,8 @@ export const WorkspaceRouteBody = React.memo(() => {
             footer={<>
 
             <AccountDirectConnectionsSection />
+
+            {accountScope ? <PaidAutomaticWorkSettingsSection key={JSON.stringify([accountScope.serverId, accountScope.accountId])} /> : null}
 
             <ItemGroup title={t('settingsAccount.privacy')}>
                 <SettingRow

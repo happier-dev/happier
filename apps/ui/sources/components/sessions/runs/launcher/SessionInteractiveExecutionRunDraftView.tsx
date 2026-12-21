@@ -297,7 +297,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const credentialSelectionOnly = props.reviewSelectionProjection === 'executionRunLaunch';
     const launcher = useExecutionRunLaunchContext(props.sessionId, serverId, workspace, runtimeSessionId === null);
     const { session, accountBinding, accountLifetime, exactSettings, settings, profileCatalogReady, acpCatalogSnapshot, enabledAgentIds, defaultBackend,
-        backendTarget, inheritedModelSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedRoutePresentation, inheritedConnectedServicesSelection, machineId, machineReachable, machineReachability, startAction, detachedProtocol } = launcher;
+        backendTarget, inheritedModelSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel, inheritedRoutePresentation, inheritedConnectedServicesSelection, machineId, machineReachable, machineReachability, startAction, readExactSettings, detachedProtocol } = launcher;
     const [mountedComposerRef, setMountedComposerRef] = React.useState<Extract<ComposerRefV1, { kind: 'participantMessage' | 'newSession' }> | null>(null);
     const initialComposerFocusApplied = React.useRef(false);
     const sessionLaunchability = useSessionExecutionRunLaunchability(
@@ -492,8 +492,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     }, [identity.correlationId, props.launchOrigin, props.sessionId, serverId]);
 
     const reviewCostConsents = React.useMemo(() => intent === 'review'
-        ? readReviewLauncherCostConsents(actionInput, options.backendChoices, reviewEngineInventory) : [],
-    [actionInput, intent, options.backendChoices, reviewEngineInventory]);
+        ? readReviewLauncherCostConsents(actionInput, options.backendChoices, reviewEngineInventory, exactSettings?.paidAutomaticWorkV1) : [],
+    [actionInput, exactSettings?.paidAutomaticWorkV1, intent, options.backendChoices, reviewEngineInventory]);
     const reviewStartBlocked = intent === 'review' && !selectingReviewInput && (
         (startsRun && reviewInventory.status !== 'ready')
         || reviewProfileRefusal !== null
@@ -524,7 +524,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             ...(secretOverlayState.overlay ? { secretReferenceOverlay: secretOverlayState.overlay } : {}),
         };
         const drafted = boundedIntent === 'review' ? compileReviewLauncherInput(draftInput, submission.text,
-            props.sessionId && serverId ? { sessionId: props.sessionId, serverId } : null) : draftInput;
+            props.sessionId && serverId ? { sessionId: props.sessionId, serverId } : null,
+            { choices: options.backendChoices, inventory: reviewEngineInventory, preference: readExactSettings()?.paidAutomaticWorkV1 }) : draftInput;
         // A chosen default or model is a fresh start of the one refused target it answers (D9).
         const input = retry
             ? applyExecutionRunChildSelection(boundedIntent === 'review'
@@ -643,7 +644,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         } finally {
             submitInFlightRef.current = false;
         }
-    }, [accountLifetime, childChoice.begin, childChoice.offer, comparisonReview.submit, comparisonReview.launchInput, launcher, startAction, identity.correlationId, options.actionId, options.actionSpec, options.backendChoices, options.fields, props.comparisonReview, props.reviewSelectionProjection, props.selectionIsCurrent, props.onLaunchSelection, props.onRunStarted, props.onStartAccepted, props.sessionId, reviewStartBlocked, router, secretOverlayState.overlay, secretOverlayState.readiness.ok, teamCredential.available]);
+    }, [accountLifetime, childChoice.begin, childChoice.offer, comparisonReview.submit, comparisonReview.launchInput, launcher, startAction, identity.correlationId, options.actionId, options.actionSpec, options.backendChoices, options.fields, props.comparisonReview, props.reviewSelectionProjection, props.selectionIsCurrent, props.onLaunchSelection, props.onRunStarted, props.onStartAccepted, props.sessionId, readExactSettings, reviewEngineInventory, reviewStartBlocked, router, secretOverlayState.overlay, secretOverlayState.readiness.ok, teamCredential.available]);
 
     submitBoundedStartRef.current = submitBoundedStart;
 

@@ -20,6 +20,7 @@ export type InstalledDigestWidgetDescriptor = WidgetInputDescriptorV1 & Readonly
 
 export type BoardDigestPreparation =
   | Readonly<{ kind: 'ready'; artifactId: string; notification: NotificationsNotifyMeInputV1 }>
+  | Readonly<{ kind: 'inspected' }>
   | Readonly<{ kind: 'failure'; errorCode: string }>;
 
 export type BoardDigestPreparationRequest = Readonly<{
@@ -29,6 +30,7 @@ export type BoardDigestPreparationRequest = Readonly<{
   message?: ReportsBoardDigestInputV1['message'];
   widgets?: ReportsBoardDigestInputV1['widgets'];
   asOf: string;
+  inspectSourcesOnly?: boolean;
   readBoardAccess(boardId: string): Promise<Readonly<{ board: WorkBoardV1; revision: WorkBoardArtifactRevisionV1 }> | null>;
   readWidgetDefinition(artifactId: string): Promise<WidgetDefinitionV1 | null>;
   readInstalledWidget?(input: Readonly<{ ref: WidgetInstanceRefV1; surface: PluginContributionIdentityV1 }>):
@@ -152,6 +154,7 @@ export async function prepareBoardDigest(request: BoardDigestPreparationRequest)
         : { kind: 'failure', ref: placement.ref, title, errorCode: captured.errorCode };
     }),
   );
+  if (request.inspectSourcesOnly) return { kind: 'inspected' };
   const removedRows = removed.map((instanceId): BoardReportSnapshotV1['widgets'][number] => ({ kind: 'failure',
     ref: { surface: placements[0]!.ref.surface, instanceId }, title: 'Widget', errorCode: 'report_widget_unavailable' }));
   const snapshot = BoardReportSnapshotV1Schema.parse({ v: 1, board: { id: access.board.id, name: access.board.name, revision: access.revision },

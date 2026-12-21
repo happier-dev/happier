@@ -35,6 +35,54 @@ const outputSchema = { type: 'object', properties: { kind: { const: 'accepted' }
   required: ['kind', 'custodyId'], additionalProperties: false };
 
 describe('workflow contributed Action leaves', () => {
+  it.each([false, true])('retains the native result before a failing Usage delivery (review=%s)', async pauseForReview => {
+    const result = { kind: 'accepted', custodyId: 'native-effect' };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+      definition: { version: 1, inputs: [], defaults: {}, blocks: [
+        { kind: 'action', id: 'send', actionId, input: {}, ...(pauseForReview ? { pauseForReview } : {}) },
+      ] },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: workspace.machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: workspace }, origin: { kind: 'direct' }, authorization }, admission: { kind: 'user' },
+      effects: { resolveTargetAvailability: async () => true,
+        readActionContract: async () => ({ inputSchema: { type: 'object', additionalProperties: false }, outputSchema }) },
+    });
+    if (!accepted.ok) throw new Error(accepted.error.code);
+    const listDefinitions = () => [ActionDefinitionV1Schema.parse({
+      kindVersion: 1, id: actionId, title: 'Send', description: null, safety: 'safe', placements: [], slash: null,
+      bindings: null, examples: null, surfaces: { agent: true }, inputHints: null,
+      inputSchema: { type: 'object', additionalProperties: false }, outputSchema,
+    })];
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const recorded: unknown[] = [];
+    let executions = 0;
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      listContributedActionDefinitions: listDefinitions,
+      readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
+      invokeContributedAction: async () => { executions++; return { ok: true, result }; },
+    });
+    const coordinator = createWorkflowCoordinator({
+      store, resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async () => { throw new Error('No Session step in this Workflow'); },
+      action: { executor, buildContext: async params => buildWorkflowActionContext(params),
+        observeRun: async () => { throw new Error('No child Run in this Workflow'); } },
+      settleActionObservation: async () => {
+        recorded.push(store.list().find(row => row.blockId === 'send'));
+        throw Object.assign(new Error('Usage transport unavailable'), { code: 'ECONNRESET' });
+      },
+    });
+    const run = { ...accepted.snapshot, runId: 'usage-delivery-run' };
+    const initialLifecycle = pauseForReview ? 'waiting_for_review' : 'completed';
+    expect(await coordinator.run(run)).toMatchObject({ state: pauseForReview ? 'waiting_for_review' : 'succeeded' });
+    expect(recorded).toEqual([expect.objectContaining({ lifecycle: initialLifecycle, result })]);
+    if (pauseForReview) {
+      const row = store.list().find(row => row.blockId === 'send')!;
+      await store.commitFact({ key: row.key, lifecycle: 'completed', result });
+    }
+    expect(await coordinator.run(run)).toMatchObject({ state: 'succeeded' });
+    expect(executions).toBe(1);
+  });
+
   it.each([
     { decision: 'approved', published: false, failed: false, review: false },
     { decision: 'rejected', published: false, failed: false, review: false },

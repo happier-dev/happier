@@ -3,7 +3,8 @@ import { logger } from '@/ui/logger';
 
 import type { SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { refreshReviewNewRoundCostConsentV1, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
+import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
+import { refreshReviewNewRoundCostConsentV1, resolveReviewCostConsentDefaultV1, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import { readReviewProfileCostConsent } from '@/agent/executionRuns/profiles/review/costConsent';
 import { ReviewFollowUpInputSchema } from '@happier-dev/protocol/reviews/reviewFollowUp';
 import { ReviewNativeNewRoundInputV1Schema, resolveReviewRunContinuityV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
@@ -65,6 +66,7 @@ type ApplyExecutionRunActionArgs = Readonly<{
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
   effectiveCallerPermissionMode?: string;
   reviewComments?: ReviewRunCommentService;
+  readPaidAutomaticWork?: () => Promise<AccountSettings['paidAutomaticWorkV1'] | undefined>;
   reviewRoundCapture?: Parameters<ReviewRunCommentService['prepareNewRound']>[1];
   reviewRoundCustody?: import('./executionRunTypes').ExecutionRunReviewRoundCustody;
   promoteRun?: (runId: string) => Promise<ExecutionRunActionResult>;
@@ -165,6 +167,8 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
         return projectActionFailure(error, args.runId, 'invalid_input');
       }
       if (!args.reviewComments) return { ok: false, errorCode: 'review_record_unavailable', error: 'Review records are unavailable' };
+      const consent = newRound.data.costConsent ?? (paidSelection
+        ? resolveReviewCostConsentDefaultV1(undefined, await args.readPaidAutomaticWork?.()) : undefined);
       const round = { ...run, requesterReviewPorts: undefined, ...args.reviewRoundCustody };
       let preparedReview: Awaited<ReturnType<ReviewRunCommentService['prepareNewRound']>>;
       try { preparedReview = await args.reviewComments.prepareNewRound(round, args.reviewRoundCapture, newRound.data.scope); }
@@ -173,7 +177,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       }
       const { reviewInput, linkRun, ...prepared } = preparedReview;
       const { reviewRetryFromRunId: _previousRetry, ...roundInput } = paidSelection
-        ? refreshReviewNewRoundCostConsentV1(reviewInput, paidSelection, newRound.data.costConsent)
+        ? refreshReviewNewRoundCostConsentV1(reviewInput, paidSelection, consent)
         : readRecord(run.intentInput);
       const retainedStart = resolveRetainedExecutionRunStartOptions(run);
       const previousInput = run.intentInput && typeof run.intentInput === 'object' ? run.intentInput : {};

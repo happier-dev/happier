@@ -1,4 +1,5 @@
-import { DatabaseConnectionRefV1Schema, DatabaseStatementV1Schema, DatabaseValueV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseConnectionRefV1Schema, DatabaseStatementAdmissionPricingV1ProtocolSchema, DatabaseStatementCostV1ProtocolSchema,
+    DatabaseStatementV1Schema, DatabaseValueV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
@@ -181,12 +182,33 @@ const viewRef = defineProtocolObject({ artifactId: id, revision: artifactRevisio
 
 const rangeInstant = defineProtocolNumber({ integer: true, minimum: 0 });
 export const AnalyticsViewRangeV1Schema = defineProtocolObject({ from: rangeInstant, to: rangeInstant }, closed);
+export const AnalyticsViewArtifactIdV1Schema = id;
+export const analyticsViewInputFields = {
+    artifactId: AnalyticsViewArtifactIdV1Schema,
+    parameters: AnalyticsViewParametersV1Schema.optional(),
+    range: AnalyticsViewRangeV1Schema.optional(),
+};
+const analyticsViewReadOptions = {
+    range: analyticsViewInputFields.range,
+    includeTrust: defineProtocolLiteral(true).optional(),
+    pricing: DatabaseStatementAdmissionPricingV1ProtocolSchema.optional(),
+};
+export const AnalyticsViewReadInputV1Schema = defineProtocolUnion([
+    defineProtocolObject({ ...analyticsViewInputFields, ...analyticsViewReadOptions }, closed),
+    defineProtocolObject({ definition: AnalyticsViewDefinitionInputV1Schema, ...analyticsViewReadOptions }, closed),
+]);
+
 export const AnalyticsViewSeriesInputV1Schema = defineProtocolObject({
     viewRef,
     range: AnalyticsViewRangeV1Schema,
+    pricing: DatabaseStatementAdmissionPricingV1ProtocolSchema.optional(),
 }, closed);
 export type AnalyticsViewSeriesInputV1 = ProtocolSchemaOutput<typeof AnalyticsViewSeriesInputV1Schema>;
 
+export const AnalyticsViewSourceEstimateV1Schema = defineProtocolObject({
+    kind: defineProtocolLiteral('source-estimate'), cost: DatabaseStatementCostV1ProtocolSchema.optional(),
+}, closed);
+export type AnalyticsViewSourceEstimateV1 = ProtocolSchemaOutput<typeof AnalyticsViewSourceEstimateV1Schema>;
 const consentFlag = defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]);
 const brokerCredential = defineProtocolObject({ resourceId: id, revision: artifactVersion }, closed);
 export const AnalyticsViewHostedDatabaseSourceV1Schema = defineProtocolObject({

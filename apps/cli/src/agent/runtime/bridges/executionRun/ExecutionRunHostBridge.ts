@@ -4622,6 +4622,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       return await applyExecutionRunAction({
         runId,
         params,
+        readPaidAutomaticWork: async () => {
+          const snapshot = await accountSnapshotResolver?.();
+          return snapshot && snapshot.source !== 'none' ? snapshot.settings.paidAutomaticWorkV1 : undefined;
+        },
         runs: this.runs,
         controllers: this.controllers,
         voiceAgentManager: this.voiceAgentManager,

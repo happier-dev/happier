@@ -29,6 +29,39 @@ function connectedAccountServiceConfigurationsV1Entry(
 }
 
 describe('AccountSettingMutationV1', () => {
+  it('stores the paid automatic work choice and reopens it through Account settings', () => {
+    const key = 'paidAutomaticWorkV1';
+    const original = { showLineNumbers: false };
+    expect(accountSettingsParse(original)).toMatchObject({ [key]: { mode: 'unlimited' } });
+
+    for (const value of [
+      { mode: 'manual' },
+      { mode: 'bounded', perRunUsd: 2.5 },
+      { mode: 'bounded', perRunUsd: 2.5, perMonthUsd: 25 },
+      { mode: 'unlimited' },
+    ]) {
+      const result = applyAccountSettingMutationV1(original, { operations: [{ op: 'set', key, value }] });
+      expect(result).toEqual({ status: 'applied', raw: { ...original, [key]: value } });
+      if (result.status !== 'applied') throw new Error('Expected the Account setting to be saved');
+      expect(accountSettingsParse(result.raw)).toMatchObject({ ...original, [key]: value });
+    }
+  });
+
+  it('refuses a malformed budget on write and keeps automatic paid work off when opening one', () => {
+    const key = 'paidAutomaticWorkV1';
+    const value = { mode: 'bounded', perMonthUsd: 10 };
+    expect(applyAccountSettingMutationV1({}, { operations: [{ op: 'set', key, value }] }))
+      .toEqual({ status: 'invalid', reason: 'invalidValue' });
+    const retained = { [key]: value };
+    expect(accountSettingsParse(retained)).toMatchObject({ [key]: { mode: 'manual' } });
+    const repaired = applyAccountSettingMutationV1(retained, { operations: [
+      { op: 'set', key, value: { mode: 'bounded', perRunUsd: 2 } },
+    ] });
+    expect(repaired).toEqual({ status: 'applied', raw: { [key]: { mode: 'bounded', perRunUsd: 2 } } });
+    expect(applyAccountSettingMutationV1(retained, { operations: [{ op: 'set', key: 'showLineNumbers', value: false }] }))
+      .toEqual({ status: 'applied', raw: { ...retained, showLineNumbers: false } });
+  });
+
   it('retires the released commit-message Agent input before applying current Settings intent', () => {
     const legacy = { favoriteMachines: ['neighbor'], scmCommitMessageGeneratorBackendId: 'codex' };
     const migratedRunner = accountSettingsParse(legacy).scmCommitMessageGeneratorRunnerV1;

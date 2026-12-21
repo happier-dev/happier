@@ -16649,6 +16649,17 @@ settingsSession: {
 
   settingsAccount: {
       ...accountEncryptionRecoveryTranslations['fr'],
+      paidAutomaticWork: {
+        section: 'Tâches automatiques',
+        title: 'Tâches payantes exécutées automatiquement',
+        description: 'Choisissez quand les tâches planifiées peuvent entraîner des frais du fournisseur.',
+        unlimited: 'Exécuter sans limite',
+        bounded: 'Exécuter dans la limite fixée',
+        manual: 'Jamais automatiquement',
+        perRun: 'Par exécution (USD)',
+        perMonth: 'Par mois (USD, facultatif)',
+        invalidAmount: 'Saisissez un montant supérieur ou égal à zéro.',
+      },
     providerCatalogUnavailable: 'Impossible de vérifier les connexions d’authentification disponibles.',
     securityPageDescription: "Méthodes de connexion, récupération et sessions pour ce Home.",
     accountServiceUnsupportedTitle: ({ accountService }: { accountService: string }) => `${accountService} ne peut pas encore trouver de Homes`,

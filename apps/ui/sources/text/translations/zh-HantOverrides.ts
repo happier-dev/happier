@@ -13731,6 +13731,17 @@ settingsSession: {
 
     settingsAccount: {
         ...accountEncryptionRecoveryTranslations['zh-Hant'],
+        paidAutomaticWork: {
+          section: '自動任務',
+          title: '自動執行付費任務',
+          description: '選擇排程任務何時可以產生服務供應商費用。',
+          unlimited: '執行，不設上限',
+          bounded: '在限額內執行',
+          manual: '從不自動執行',
+          perRun: '單次執行限額（USD）',
+          perMonth: '每月限額（USD，選填）',
+          invalidAmount: '請輸入大於或等於零的金額。',
+        },
         providerCatalogUnavailable: '無法檢查可用的登入連線。',
         securityPageDescription: "此 Home 的登入方式、復原與工作階段。",
         accountServiceUnsupportedTitle: ({ accountService }: { accountService: string }) => `${accountService} 暫時無法尋找 Home`,

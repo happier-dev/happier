@@ -741,6 +741,27 @@ const ActivitySurfaceHiddenKindsSchema = lazyZodSchema(() =>
     z.array(z.enum(ACTIVITY_SURFACE_ITEM_KINDS)).check(z.maxLength(ACTIVITY_SURFACE_ITEM_KINDS.length)));
 const activitySurfaceHiddenKinds = accountPreference(ActivitySurfaceHiddenKindsSchema, [], 'activity surface visibility');
 
+const PaidAutomaticWorkV1Schema = lazyZodSchema(() => z.discriminatedUnion('mode', [
+    z.strictObject({ mode: z.literal('unlimited') }),
+    z.strictObject({
+        mode: z.literal('bounded'),
+        perRunUsd: z.number().check(z.nonnegative()),
+        perMonthUsd: z.optional(z.number().check(z.nonnegative())),
+    }),
+    z.strictObject({ mode: z.literal('manual') }),
+]));
+const paidAutomaticWork = accountCatalogDefinition(
+    defineStoredReadProjection(z.lazy(() => PaidAutomaticWorkV1Schema),
+        () => z.catch(createStoredReadSchema(PaidAutomaticWorkV1Schema), { mode: 'manual' })),
+    { mode: 'unlimited' },
+    {
+        semanticDomain: 'paid automatic work',
+        classification: 'preference',
+        maximumSerializedValueBytes: ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES,
+        mutationSchema: PaidAutomaticWorkV1Schema,
+    },
+);
+
 const LEGACY_COMPATIBILITY = Object.freeze({
   provenance: 'Pre-PEP Account Settings root retained while its named domain destination is not activated.',
   removalCondition: 'Remove only after the named domain activates its approved SET-08 transfer.',
@@ -2449,6 +2470,7 @@ const ACCOUNT_SETTING_CANDIDATES = {
             mode: string;
         }) => value.mode,
     }),
+    paidAutomaticWorkV1: paidAutomaticWork,
     usagePacingTargetsV1: accountPreference(UsagePacingTargetsV1Schema, [], 'usage pacing advice', ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES),
     usageNightHoursV1: accountPreference(z.nullable(UsageNightHoursV1Schema), null, 'recorded activity night hours'),
     usageQuotaNotificationsV1: accountPreference(UsageQuotaNotificationsV1Schema, DEFAULT_USAGE_QUOTA_NOTIFICATIONS_V1, 'usage notifications'),

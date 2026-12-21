@@ -56,6 +56,11 @@ describe('database connection Resource', () => {
             await expect(producer.invoke!(connect, { signal: controller.signal })).resolves.toMatchObject({
                 result: { ok: true, operation: 'describe', descriptor: { target, engine: 'sqlite' } },
             });
+            // Estimates on unmetered connections must not execute a read on the held session.
+            await expect(producer.invoke!({ ...read, statement: { sql: 'SELECT label FROM absent', parameters: [] },
+                pricing: { kind: 'estimate' } }, { signal: controller.signal })).resolves.toMatchObject({
+                result: { ok: true, operation: 'statement.run', results: [] },
+            });
             await expect(producer.invoke!(read, { signal: controller.signal })).resolves.toMatchObject({
                 result: { ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'native' }] }] }] },
             });

@@ -1,3 +1,4 @@
+import { SerializedUsageCostUsdSchema } from '../usage/usageMoney.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { deriveWorkflowReplacementId } from './workflowInvocationIdentityV1.js';
@@ -5,6 +6,17 @@ import { deriveWorkflowReplacementId } from './workflowInvocationIdentityV1.js';
 export const WorkflowRunObservationReservationResponseV1Schema = lazyZodSchema(() => z.strictObject({
   reserved: z.boolean(),
   runId: z.string().check(z.minLength(1)),
+}));
+
+export const WorkflowPaidWorkObservationV1Schema = lazyZodSchema(() => z.strictObject({
+  id: z.string().check(z.minLength(1)),
+  observedAt: z.number().check(z.int(), z.nonnegative()),
+  reportedCostUsd: z.number().check(z.nonnegative()),
+}));
+export type WorkflowPaidWorkObservationV1 = z.infer<typeof WorkflowPaidWorkObservationV1Schema>;
+
+export const WorkflowPaidWorkMonthV1Schema = lazyZodSchema(() => z.strictObject({
+  settledUsd: SerializedUsageCostUsdSchema,
 }));
 
 export const WORKFLOW_RUN_STORAGE_HTTP_PATH = '/v3/automations/runs/workflow-storage';
@@ -75,5 +87,11 @@ export type WorkflowRunStorageOperation = Readonly<Record<string, unknown> & {
     | 'observation.reserve' | 'invocations.list' | 'invocations.admit' | 'invocations.record_admission' | 'invocations.read_admission' | 'invocations.get' | 'invocations.current' | 'invocations.fact'
     | 'invocations.publish_draft' | 'invocations.complete_review' | 'transition' | 'invocations.recover'
     | 'delivery.pull' | 'delivery.ack' | 'origin-input.withdrawn' | 'run-key.census' | 'run-key.commit';
-}>;
+}> | Readonly<Record<string, unknown> & {
+  runId: string;
+  parentAttempt: number;
+} & (
+  | { operation: 'usage.month' }
+  | { operation: 'usage.settle'; observation: WorkflowPaidWorkObservationV1 }
+)>;
 

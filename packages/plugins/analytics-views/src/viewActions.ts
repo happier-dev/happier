@@ -1,4 +1,4 @@
-import type { DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
+import { AnalyticsViewReadInputV1Schema, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionsService, type PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import type { DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
@@ -7,20 +7,20 @@ import {
     defineProtocolLiteral,
     defineProtocolObject,
     defineProtocolString,
-    defineProtocolUnion,
     projectNativeJsonValueForTransport,
 } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_WIDGET_ID } from './actionIds.js';
 import {
-    AnalyticsViewDefinitionInputV1Schema, AnalyticsViewHostedConsentInputV1Schema, AnalyticsViewHostedConsentResultV1Schema,
+    AnalyticsViewHostedConsentInputV1Schema, AnalyticsViewHostedConsentResultV1Schema,
     AnalyticsViewUpdateInputV1Schema, AnalyticsViewUpdateResultV1Schema,
     isDatabaseQueryAnalyticsViewV1,
     resolveAnalyticsViewDefinitionV1,
     type AnalyticsViewHostedConsentInputV1, type AnalyticsViewUpdateInputV1,
 } from './viewContract.js';
+import { retainViewSourceBillingOperand } from './viewSourceBilling.js';
 import { projectDatabaseViewChart } from './viewChart.js';
 import { createAnalyticsViewAccountActions, runViewStatement } from './viewAccountActions.js';
-import { analyticsViewInputFields, AnalyticsViewArtifactIdV1Schema } from './viewInput.js';
+import { AnalyticsViewArtifactIdV1Schema } from './viewInput.js';
 import { readProductAnalyticsChart } from './viewProductAnalytics.js';
 import { observeAnalyticsView } from './viewObservation.js';
 import {
@@ -34,15 +34,6 @@ type ActionContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs' | 'c
 const text = defineProtocolString({ minLength: 1 });
 const closed = { policy: 'closed' } as const;
 const artifactRef = { artifactId: AnalyticsViewArtifactIdV1Schema };
-const includeTrustField = defineProtocolLiteral(true).optional();
-export const AnalyticsViewReadInputV1Schema = defineProtocolUnion([
-    defineProtocolObject({ ...analyticsViewInputFields, includeTrust: includeTrustField }, closed),
-    defineProtocolObject({
-        definition: AnalyticsViewDefinitionInputV1Schema,
-        range: analyticsViewInputFields.range,
-        includeTrust: includeTrustField,
-    }, closed),
-]);
 
 const common = {
     execution: { target: 'daemon' }, scopes: ['global'], surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'],
@@ -80,8 +71,10 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
                 const preview = 'definition' in input;
                 const view = preview ? resolveAnalyticsViewDefinitionV1(input.definition) : await readAnalyticsView(context, input.artifactId);
                 const parameters = 'parameters' in input ? input.parameters : undefined;
+                const pricing = input.pricing;
                 if (!isDatabaseQueryAnalyticsViewV1(view)) {
                     if (parameters !== undefined) throw new PluginError({ code: 'analytics_view_invalid' });
+                    if (pricing?.kind === 'estimate') return { kind: 'source-estimate' };
                     const { caller } = context;
                     const mounted = !preview && caller?.kind === 'plugin' && caller.pluginId === ANALYTICS_VIEWS_PLUGIN_ID
                         && (caller.contribution.id === ANALYTICS_VIEW_DOCUMENT_ID
@@ -91,7 +84,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
                 const operand: DatabaseStatementReadSavedQueryInputV1 = {
                     operation: 'statement.run', mode: 'read',
                     savedQuery: view.source.savedQuery, parameters: [...(parameters ?? view.parameters ?? [])],
-                    ...(range ? { range } : {}),
+                    ...(range ? { range } : {}), ...(pricing === undefined ? {} : { pricing }),
                 };
                 const output = await context.services.actions.execute(runViewStatement, operand, { signal: context.signal });
                 if (isPluginActionApprovalRequestCreated(output)) return projectNativeJsonValueForTransport(output);
@@ -99,9 +92,12 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
                 const result = output as DatabaseOperationResultV1;
                 if (!result.ok) return projectNativeJsonValueForTransport(result);
                 if (result.operation !== 'statement.run') throw new PluginError({ code: 'analytics_view_invalid_source_result' });
+                if (pricing?.kind === 'estimate') return { kind: 'source-estimate',
+                    ...(result.cost === undefined ? {} : { cost: result.cost }) };
                 const trustStatus = includeTrust ? result.provenance?.status : undefined;
                 const data = {
                     title: view.title, source: view.source, observedAtMs: context.invokedAtMs,
+                    ...retainViewSourceBillingOperand(context.caller, result.cost, operand),
                     ...(trustStatus === undefined ? {} : { trustStatus }),
                 };
                 if (preview && view.presentation.kind === 'chart') {
@@ -109,6 +105,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
                         ...data,
                         chart: projectDatabaseViewChart({ mapping: view.presentation.series, range, observedAtMs: data.observedAtMs, result }),
                         ...(result.completeness === undefined ? {} : { completeness: result.completeness }),
+                        ...(result.cost === undefined ? {} : { sourceCost: result.cost }),
                     });
                 }
                 return projectNativeJsonValueForTransport({

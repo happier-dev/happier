@@ -154,7 +154,10 @@ type CliActionExecutor = ReturnType<typeof createCliActionExecutorHarness>['exec
       context: ActionExecutorContext): Promise<Awaited<ReturnType<PrepareSessionSpawn>>
         & Readonly<{ context: ActionExecutorContext }>>;
   }>
-  & Readonly<{ resolveReviewServices?(context?: ActionExecutorContext): Promise<CliReviewServices> }>;
+  & Readonly<{
+    resolveReviewServices?(context?: ActionExecutorContext): Promise<CliReviewServices>;
+    quoteBoardDigest?: NonNullable<NonNullable<ActionExecutorDeps['reportsBoardDigest']>['quote']>;
+  }>;
 
 export function createCliActionExecutor(params: CliActionExecutorParams): CliActionExecutor {
   return createCliActionHost(params).executor;
@@ -832,6 +835,13 @@ export function createCliActionHost(params: CliActionExecutorParams):
       const requester = prepared?.context ?? context;
       return { ...(await prepareSessionSpawn(input, requester, prepared?.documents)), context: requester };
     }),
+    quoteBoardDigest: async (input, context, budget) => {
+      const quote = harness.deps.reportsBoardDigest?.quote;
+      if (!quote) return { ok: false, errorCode: 'source_unavailable', error: 'source_unavailable' };
+      const resolved = await resolveContext(context);
+      if (!resolved) return { ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable' };
+      return await quote(input, resolved, budget);
+    },
     resolveReviewServices: async context => {
       const reviewKey = await resolveReviewKey(context?.externalActionExecutionAuthorization);
       if (!reviewKey && !await canUseLocalRuntimeReviewAccount(context, runtimeAccountId ?? null, params.serverId)) return {};

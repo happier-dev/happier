@@ -2,6 +2,7 @@ import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encr
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { WorkflowTargetUnavailableReasonV1Schema } from './workflowTargetUnavailableReasonV1.js';
+import { WorkflowPaidWorkObservationV1Schema } from './workflowRunStorageV1.js';
 import { WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
 export { WorkflowTargetUnavailableReasonV1Schema, type WorkflowTargetUnavailableReasonV1,
   WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from './workflowTargetUnavailableReasonV1.js';
@@ -411,6 +412,23 @@ export function areWorkflowRetainedRuntimeSelectionsEqualV1(
     return false;
   }
 }
+
+const WorkflowPaidWorkSourceV1Schema = zMini.union([
+  WorkflowPaidWorkObservationV1Schema,
+  zMini.strictObject({
+    id: zMini.string().check(zMini.minLength(1)),
+    observedAt: zMini.number().check(zMini.int(), zMini.nonnegative()),
+    cursor: zMini.string().check(zMini.minLength(1)),
+    statementInput: zMini.optional(zMini.record(zMini.string(), StrictJsonValueSchema)),
+  }),
+]);
+export type WorkflowPaidWorkSourceV1 = zMini.infer<typeof WorkflowPaidWorkSourceV1Schema>;
+
+// The private Action output survives a predecessor's progress rewrite. The
+// independently validated public result has no provider operand.
+export const WorkflowPaidWorkSourceOutputV1Schema = lazyZodSchema(() => zMini.strictObject({
+  paidWorkSourceUsage: zMini.array(WorkflowPaidWorkSourceV1Schema).check(zMini.minLength(1)),
+}));
 
 export const WorkflowExecutionCorrespondenceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({

@@ -1,3 +1,4 @@
+import { serializeUsageCostUsd, usageMoneyFromNumber } from '@happier-dev/protocol/usage/usageMoney';
 import { buildAutomationConversationOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { ApprovalProfileV1Schema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
@@ -380,6 +381,444 @@ it.each(['manual', 'schedule', 'event', 'channel'] as const)('retains the trigge
   expect(await coordinate()({ runId, attempt: 0, expectedRevision: storage.run().revision,
     accountCurrentness: claim.accountCurrentness, acceptedEnvelope: storage.acceptedEnvelope()! })).toMatchObject({ state: 'succeeded' });
   expect(effects).toBe(1);
+});
+
+it.each([
+  { name: 'unlimited', mode: { mode: 'unlimited' }, billed: [undefined] },
+  { name: 'manual-only schedule', mode: { mode: 'manual' }, billed: [] },
+  { name: 'never automatically refuses a result-bound wrapper before the paid effect',
+    mode: { mode: 'manual' }, wrapper: 'deferred', billed: [] },
+  { name: 'unlimited dispatches a result-bound wrapper and settles its actual effect',
+    mode: { mode: 'unlimited' }, wrapper: 'deferred', billed: [undefined] },
+  { name: 'never automatically keeps a known free wrapper available',
+    mode: { mode: 'manual' }, wrapper: 'fixed', clickhouse: true, billed: [undefined] },
+  { name: 'manual-only interactive', mode: { mode: 'manual' }, interactive: true, billed: [undefined] },
+  { name: 'per-run bound', mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, billed: ['32212254720'] },
+  { name: 'one-shot grouped query within its per-run bound', mode: { mode: 'bounded', perRunUsd: 0.18310546875 },
+    grouped: true, billed: ['32212254720'] },
+  { name: 'two statements share one per-run cap', mode: { mode: 'bounded', perRunUsd: 0.25 },
+    queries: 2, sharedCapBytes: 43_980_465_111n, billed: ['bounded', 'bounded'] },
+  { name: 'the combined estimate exceeds the per-run cap', mode: { mode: 'bounded', perRunUsd: 0.15 },
+    queries: 2, billed: [] },
+  { name: 'too little per run', mode: { mode: 'bounded', perRunUsd: 0.05 }, billed: [] },
+  { name: 'monthly remaining shrinks the provider cap', mode: { mode: 'bounded', perRunUsd: 1, perMonthUsd: 0.5 }, settled: 0.375, billed: ['21990232555'] },
+  { name: 'monthly settled spend refuses the run', mode: { mode: 'bounded', perRunUsd: 1, perMonthUsd: 0.5 }, settled: 0.45, billed: [] },
+  { name: 'retains a signed exact monthly amount whose display rounds to the limit',
+    mode: { mode: 'bounded', perRunUsd: 1, perMonthUsd: 0.3 }, exactSettled: { units: '29999999999999998', scale: 17 }, billed: [] },
+  { name: 'unavailable monthly spend', mode: { mode: 'bounded', perRunUsd: 1, perMonthUsd: 0.5 }, settled: null, billed: [] },
+  { name: 'unavailable monthly spend still permits a free ClickHouse read', mode: { mode: 'bounded', perRunUsd: 1, perMonthUsd: 0.5 },
+    settled: null, clickhouse: true, billed: [undefined] },
+  { name: 'a grouped free Query retains the admitted operand', mode: { mode: 'manual' },
+    grouped: true, clickhouse: true, billed: [undefined] },
+  { name: 'capacity billing has no bounded estimate', mode: { mode: 'bounded', perRunUsd: 1 }, capacity: true, billed: [] },
+  { name: 'manual-only also refuses nested paid Data View reads', mode: { mode: 'manual' }, dataView: true, billed: [] },
+  { name: 'bounded Data View uses its admitted cap and settles the child provider job',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, dataView: true, billed: ['32212254720'] },
+  { name: 'stopping a Statement settles the late provider result once',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, stopAfterProvider: true, billed: ['32212254720'] },
+  { name: 'stopping a Data View settles its late provider result once',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, stopAfterProvider: true, dataView: true, billed: ['32212254720'] },
+  { name: 'stopping a Data View reads only the original job when billing metadata arrives late',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, stopAfterProvider: true, dataView: true,
+    metadataPendingAtStop: true, billed: ['32212254720'] },
+  { name: 'indexed Stop settles a retained Statement after Usage delivery failed',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, stopAfterProvider: true, indexedStop: true, billed: ['32212254720'] },
+  { name: 'indexed Stop reads the original Data View bill before retiring custody',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, stopAfterProvider: true, indexedStop: true, dataView: true,
+    metadataPendingAtStop: true, billed: ['32212254720'] },
+  { name: 'a reclaimed Run reads the original Statement billing when BigQuery metadata resumes',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, metadataUnavailable: true, billed: ['32212254720'] },
+  { name: 'a reclaimed Run reads the original statement bill after the View is repinned',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, metadataUnavailable: true, dataView: true, billed: ['32212254720'] },
+  { name: 'a reclaimed Run settles the original paid Action when Usage delivery resumes', mode: { mode: 'unlimited' },
+    settlementUnavailable: true, billed: [undefined] },
+] as const)('uses the enrolled requester’s automatic SQL setting at scheduled first start: $name', async scenario => {
+  const { withReopenedWorkbenchEngineQuery } = await import('@/plugins/runtime/lifecycle/contributions/installedWorkbenchEngine.testkit');
+  const engine = 'clickhouse' in scenario
+    ? await import('../../../../../packages/plugins/database-clickhouse/src/index')
+    : await import('../../../../../packages/plugins/database-bigquery/src/index');
+  const { plugin } = await import('../../../../../packages/plugins/database-workbench/src/manifest');
+  const { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DatabaseStatementReadSavedQueryInputV1Schema } = await import('@happier-dev/database-protocol/v1');
+  const { databaseActionLocalIdV1 } = await import('@happier-dev/plugin-sdk/actions');
+  const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+  const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability/v1');
+  const { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } =
+    await import('@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps');
+  const manifest = PluginPortableReleaseManifestV1Schema.parse(plugin.manifest);
+  const localId = databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+  const statementId = formatQualifiedPluginActionId({ pluginId: manifest.id, localId });
+  const declared = manifest.contributes.actions.find(action => action.id === localId);
+  if (!declared) throw new Error('Expected the registered database statement Action');
+  const action = projectDaemonContributedActionDefinition(manifest, declared);
+  const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+  const chooseStatement = { pluginId: manifest.id, localId: 'fixture/choose-statement' };
+  const chooser = 'wrapper' in scenario && scenario.wrapper === 'deferred' ? {
+    ...action, id: formatQualifiedPluginActionId(chooseStatement), contributionIdentity: chooseStatement,
+    inputSchema: { type: 'object', additionalProperties: false }, outputSchema: { type: 'object' },
+  } : undefined;
+  let chooserCalls = 0;
+  const dataView = 'dataView' in scenario ? await (async () => {
+    const { plugin: views } = await import('../../../../../packages/plugins/analytics-views/src/manifest');
+    const { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1: ref } = await import('@happier-dev/protocol/actions/actionIds');
+    const viewManifest = PluginPortableReleaseManifestV1Schema.parse(views.manifest);
+    const declared = viewManifest.contributes.actions.find(entry => entry.id === ref.localId);
+    if (!declared) throw new Error('Expected the registered Data View series Action');
+    const { encodeAnalyticsViewArtifact } = await import('../../../../../packages/plugins/analytics-views/src/viewArtifact');
+    const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
+    return { views, ref, id: formatQualifiedPluginActionId(ref), encodeAnalyticsViewArtifact, createPluginTestkit,
+      action: projectDaemonContributedActionDefinition(viewManifest, declared) };
+  })() : undefined;
+  const viewRef = { artifactId: 'paid-orders', revision: { headerVersion: 1, bodyVersion: 1 } };
+  const range = { from: Date.UTC(2026, 9, 5), to: Date.UTC(2026, 9, 12) };
+  const billed: (string | undefined)[] = [];
+  let providerJob: string | undefined;
+  let metadataUnavailable = 'metadataUnavailable' in scenario;
+  let providerMetadataReads = 0;
+  let providerResultReads = 0;
+  vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+    if ('clickhouse' in scenario) {
+      expect(url.hostname).toBe('fixture-clickhouse');
+      const sql = String(init.body);
+      if (sql === 'SELECT 1') return new Response('["1"]\n["UInt8"]\n["1"]\n');
+      expect(sql).toBe('SELECT 42 AS value');
+      billed.push(undefined);
+      return new Response('["value"]\n["UInt64"]\n["42"]\n');
+    }
+    if (url.hostname === 'bigqueryreservation.googleapis.com') {
+      return Response.json({ assignments: 'capacity' in scenario ? [{ jobType: 'QUERY', state: 'ACTIVE',
+        name: 'projects/reservation-owner/locations/EU/reservations/test/assignments/active' }] : [] });
+    }
+    expect(url.hostname).toBe('bigquery.googleapis.com');
+    if (url.pathname.endsWith('/jobs') && init.method === 'POST') {
+      const job: { configuration: { dryRun?: boolean; query: { maximumBytesBilled?: string } };
+        jobReference: { jobId: string; location: string } } = JSON.parse(String(init.body));
+      if (job.configuration.dryRun) return Response.json({ statistics: { query: {
+        statementType: 'SELECT', totalBytesProcessed: '17179869184', totalBytesProcessedAccuracy: 'PRECISE',
+      } } });
+      billed.push(job.configuration.query.maximumBytesBilled);
+      providerJob = job.jobReference.jobId;
+      return Response.json({ jobReference: job.jobReference });
+    }
+    if (url.pathname.endsWith('/queries/' + providerJob)) {
+      providerResultReads++;
+      return dataView ? Response.json({ jobComplete: true,
+        schema: { fields: [{ name: 'week_start', type: 'DATE' }, { name: 'value', type: 'INT64' }] },
+        rows: [{ f: [{ v: '2026-10-05' }, { v: '42' }] }] })
+        : Response.json({ jobComplete: true, schema: { fields: [{ name: 'value', type: 'INT64' }] },
+          rows: [{ f: [{ v: '42' }] }] });
+    }
+    expect(url.pathname.endsWith('/jobs/' + providerJob)).toBe(true);
+    providerMetadataReads++;
+    if (metadataUnavailable || ('metadataPendingAtStop' in scenario && providerMetadataReads === 1)) {
+      return Response.json({ error: { errors: [{ reason: 'backendError' }] } }, { status: 503 });
+    }
+    return Response.json({ statistics: { query: { totalBytesBilled: '17179869184' } } });
+  });
+  const ownerId = 'owner';
+  try {
+    await withReopenedWorkbenchEngineQuery(engine, {
+      connectionString: 'clickhouse' in scenario
+        ? 'clickhouse://fixture@fixture-clickhouse:8123/default?transport=http'
+        : 'bigquery://fixture@fixture-project?location=EU',
+      sql: dataView ? 'SELECT DATE(\'2026-10-05\') AS week_start, ? + ? AS value' : 'SELECT 42 AS value',
+      ...(dataView ? { definition: { parameters: [{ name: 'from', defaultValue: { type: 'integer', value: '1' } },
+        { name: 'to', defaultValue: { type: 'integer', value: '2' } }] } } : {}),
+    }, async query => {
+      const list = () => [action, ...(dataView ? [dataView.action] : []), ...(chooser ? [chooser] : [])];
+      let viewArtifact = dataView?.encodeAnalyticsViewArtifact({ title: 'Paid orders',
+        source: { kind: 'database-query', savedQuery: query.ref },
+        presentation: { kind: 'table', series: { periodColumn: 'week_start', measureColumn: 'value', granularity: 'week' } } });
+      const viewKit = dataView && await dataView.createPluginTestkit({ manifest: dataView.views.manifest, module: dataView.views });
+      const stop = 'stopAfterProvider' in scenario ? new AbortController() : undefined;
+      const returnActionResult = async <T>(result: T) => {
+        if (stop && billed.length === 1 && !stop.signal.aborted) {
+          const cancellation = await runStorage.execute({ operation: 'cancel',
+            runId, expectedRevision: runStorage.run().revision });
+          expect(cancellation).toMatchObject({ intent: 'cancel_requested' });
+          stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+        }
+        return { ok: true as const, result };
+      };
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        listContributedActionDefinitions: list,
+        readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
+        invokeContributedAction: async request => {
+          if (chooser && request.action.localId === chooseStatement.localId) {
+            chooserCalls++;
+            return { ok: true, result: { pluginId: manifest.id, localId } };
+          }
+          if (dataView && viewKit && request.action.pluginId === dataView.ref.pluginId) {
+            expect(request.action).toEqual(dataView.ref);
+            expect(request.context.runtimeAccountId).toBe(ownerId);
+            type ActionsService = import('@happier-dev/plugin-sdk/actions').ActionsService;
+            const unused = (): never => { throw new Error('Unexpected Data View fixture Action'); };
+            const caller = request.context.actionCaller;
+            const automation = caller?.kind === 'workflowRun' && caller.automation
+              ? { kind: 'automationRun' as const, runId: caller.runId, ...caller.automation } : undefined;
+            return await returnActionResult(await viewKit.invokeAction(dataView.ref.localId, request.input, {
+              ...(automation === undefined ? {} : { caller: automation }),
+              requesterAccount: { accountId: ownerId }, surface: 'cli', agentCaller: false,
+              services: { actions: {
+                execute: (async (ref: string | import('@happier-dev/plugin-sdk').PluginContributionRef,
+                  input: import('@happier-dev/plugin-sdk').JsonValue) => {
+                  if (ref === 'artifact.get') return { artifact: { ...viewArtifact, ...viewRef,
+                    ownerAccountId: ownerId, access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
+                  expect(ref).toEqual({ pluginId: manifest.id, localId });
+                  const operand = DatabaseStatementReadSavedQueryInputV1Schema.parse(input);
+                  expect(operand.savedQuery).toEqual(query.ref);
+                  return await query.invokeStatement({ range: operand.range,
+                    ...(operand.pricing === undefined ? {} : { pricing: operand.pricing }) }, ownerId);
+                }) as ActionsService['execute'], observe: unused, executeAdmittedTargetedOperation: unused,
+                observeAdmittedTargetedOperation: unused, executeWithExecutionOrigin: unused,
+                executeAdmittedTargetedOperationWithExecutionOrigin: unused,
+              } satisfies ActionsService },
+            }));
+          }
+          expect(request.action).toEqual({ pluginId: manifest.id, localId });
+          const operand = DatabaseStatementReadSavedQueryInputV1Schema.parse(request.input);
+          expect(operand.savedQuery).toEqual(query.ref);
+          expect(request.context.runtimeAccountId).toBe(ownerId);
+          if ('exactSettled' in scenario) expect(operand.pricing).toMatchObject({ kind: 'estimate', maximumUsd: 2e-17 });
+          return await returnActionResult(await query.invokeStatement({
+            ...(operand.range === undefined ? {} : { range: operand.range }),
+            ...(operand.pricing === undefined ? {} : { pricing: operand.pricing }),
+          }, ownerId));
+        },
+      });
+      const automationId = 'automatic-sql';
+      const triggerId = AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111');
+      const evidence = { v: 1, kind: 'schedule', scheduledFor: 1 } as const;
+      const automationCause = AutomationRunCauseSchema.parse('interactive' in scenario ? { kind: 'manual', invokedAt: 1 } : {
+        kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1, occurredAt: 1, evidence: { scheduledFor: 1 },
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+      });
+      const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+      const runStorage = createWorkflowRunStorageTestkit({ accountId: ownerId, runId, machineId,
+        origin: { kind: 'automation', automationId, cause: automationCause } });
+      const settledJobs = new Map<string, number>();
+      const deliveredObservationIds: string[] = [];
+      let usageOffline = 'settlementUnavailable' in scenario;
+      let indexedUsageUnavailable = 'indexedStop' in scenario;
+      const storageBoundary: Pick<typeof runStorage, 'execute' | 'observeChanges'> = {
+        ...runStorage,
+        async execute(operation, options) {
+          if (operation.operation === 'usage.month') {
+            if ('exactSettled' in scenario) return { settledUsd: scenario.exactSettled };
+            const settledUsd = 'settled' in scenario ? scenario.settled : 0;
+            if (settledUsd === null) throw new Error('Requester Usage unavailable');
+            return { settledUsd: serializeUsageCostUsd(usageMoneyFromNumber(settledUsd)) };
+          }
+          if (operation.operation === 'recovery.list') {
+            expect(operation.runId).toBe(runId);
+            const run = runStorage.run();
+            return { candidates: run.workflowCustodyState === 'pending' ? [{ run, parentAttempt: 0 }] : [] };
+          }
+          if (operation.operation === 'usage.settle') {
+            expect(operation.runId).toBe(runId);
+            expect(operation.observation.id).toBe('bigquery:' + providerJob);
+            deliveredObservationIds.push(operation.observation.id);
+            if (indexedUsageUnavailable) {
+              throw Object.assign(new Error('Requester Usage unavailable before commit'), { response: { status: 503 } });
+            }
+            settledJobs.set(operation.observation.id, operation.observation.reportedCostUsd);
+            if (usageOffline) {
+              throw Object.assign(new Error('Requester Usage response lost after commit'), { code: 'ECONNRESET' });
+            }
+            return { eventId: operation.observation.id };
+          }
+          return await runStorage.execute(operation, options);
+        },
+      };
+      // Only the HTTP transport loses replies. The real signed-storage client
+      // retries the same operation before the production claim relinquishes it.
+      const usesSignedStorage = stop !== undefined || 'settlementUnavailable' in scenario || 'exactSettled' in scenario;
+      const post = usesSignedStorage ? vi.mocked(axios.post).getMockImplementation()! : undefined;
+      if (post) vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown, config) => {
+        if (!url.endsWith('/v3/automations/runs/workflow-storage')) return await post(url, body, config);
+        const operation = body as WorkflowRunStorageOperation;
+        if (operation.operation === 'usage.settle' || operation.operation === 'usage.month' || operation.operation === 'recovery.list') {
+          expect(Object.values(config?.headers ?? {})).toContain('signed-workflow-publisher');
+        }
+        return { status: 200, data: await storageBoundary.execute(operation) };
+      });
+      const storage = usesSignedStorage ? { ...createWorkflowRunStorageClient({ token: 'token', machineId,
+        serverHttpBaseUrl: 'https://home.test', createPublisherHeader: async () => 'signed-workflow-publisher',
+      }), observeChanges: storageBoundary.observeChanges } : storageBoundary;
+      const inputs = dataView ? { viewRef, range }
+        : { operation: 'statement.run', mode: 'read', savedQuery: query.ref, parameters: [] } as const;
+      const queries: WorkflowDefinitionV1['blocks'] = Array.from({
+        length: 'queries' in scenario ? scenario.queries : 1,
+      }, (_, index) => ({
+        kind: 'action', id: `query-${index + 1}`,
+        actionId: 'wrapper' in scenario ? ACTION_INVOKE_ACTION_ID_V1 : dataView?.id ?? statementId,
+        input: 'wrapper' in scenario ? {
+          action: chooser
+            ? { kind: 'result', producer: { blockId: 'choose', scope: { kind: 'current' } }, path: [] }
+            : { kind: 'literal', value: { pluginId: manifest.id, localId } },
+          input: { kind: 'literal', value: inputs },
+        } : Object.fromEntries(Object.entries(inputs).map(([field, value]) => [field, { kind: 'literal' as const, value }])),
+      }));
+      const workflow: WorkflowDefinitionV1 = { version: 1, defaults: {}, inputs: [],
+        blocks: 'grouped' in scenario ? [{ kind: 'group', id: 'group-1', body: queries }]
+          : chooser ? [{ kind: 'action', id: 'choose', actionId: chooser.id, input: {} }, ...queries] : queries,
+      };
+      const policy = accountSettingsParse({ paidAutomaticWorkV1: scenario.mode }).paidAutomaticWorkV1;
+      const resolveCaller = async () => ({ surface: 'cli' as const, authority: 'account_automation' as const,
+        runtimeAccountId: ownerId, serverId: 'server-1', serverIdentityId: 'srv_home',
+        paidAutomaticWorkV1: policy });
+      const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId: ownerId, machineId, storage,
+        resolveControllerContext: resolveCaller,
+        resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+        isAcceptedAuthorizationCurrent: async () => true, onCommittedTransition: () => {},
+        workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+        prepareAcceptedWorkspaceTarget: async () => ({ ok: true, workspaceTarget: {
+          project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+        resolveMaterializationHost: async input => {
+          const host = await productionMaterializationHost(input);
+          return { ...host, effects: { ...host.effects, readActionContract: async actionId => {
+            if (actionId === statementId) return freezeWorkflowActionContractV1(action);
+            if (dataView && actionId === dataView.id) return freezeWorkflowActionContractV1(dataView.action);
+            if (chooser && actionId === chooser.id) return freezeWorkflowActionContractV1(chooser);
+            if (actionId === ACTION_INVOKE_ACTION_ID_V1) {
+              return freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(actionId)));
+            }
+            return null;
+          } } };
+        },
+        execution: { ...productionExecution(), serverIdentityId: 'srv_home',
+          action: { executor, buildContext: async input => ({ ...buildWorkflowActionContext(input), ...await resolveCaller() }),
+            observeRun: async () => { throw new Error('SQL has no child execution Run'); } },
+          detachedRun: { ...productionExecution().detachedRun, actionExecutor: executor } },
+      });
+      const launch = () => coordinate({ runId, attempt: 0, expectedRevision: 0, automationId, accountCurrentness, automationCause,
+        ...(stop ? { signal: stop.signal } : {}), causeWorkDepth: 0, definitionEnvelope: JSON.stringify({ t: 'plain', v: {
+          inlineDefinition: workflow, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+        } }),
+      });
+      const result = await (async () => {
+        if ('indexedStop' in scenario) {
+          await expect(launch()).rejects.toThrow('workflow_usage_settlement_pending');
+          expect(runStorage.run().workflowCustodyState).toBe('pending');
+          expect(runStorage.rows()).toContainEqual(expect.objectContaining({
+            index: expect.objectContaining({ parentRecordId: expect.any(String), lifecycle: 'cancelled' }),
+          }));
+          expect(settledJobs.size).toBe(0);
+          const { createWorkflowRunRecoveryReader } = await import('./recovery');
+          const recover = createWorkflowRunRecoveryReader({ accountId: ownerId, machineId, serverIdentityId: 'srv_home',
+            storage, paidWorkActionExecutor: executor, resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+            resolveReviewServices: async () => ({}), onReviewEntered: async () => {},
+            reconcileInvocation: async () => { throw new Error('Already returned Action must not run again'); },
+          });
+          if (dataView) {
+            await expect(recover('control', undefined, runId)).rejects.toThrow('Requester Usage unavailable before commit');
+            expect(runStorage.run().workflowCustodyState).toBe('pending');
+            expect(settledJobs.size).toBe(0);
+          }
+          indexedUsageUnavailable = false;
+          await recover('control', undefined, runId);
+          return runStorage.run();
+        }
+        if (!('settlementUnavailable' in scenario) && !('metadataUnavailable' in scenario)) return await launch();
+        await expect(launch()).rejects.toThrow('workflow_usage_settlement_pending');
+        expect(runStorage.run()).toMatchObject({ state: 'running', workflowCustodyState: 'pending' });
+        expect(runStorage.rows()).toContainEqual(expect.objectContaining({ index: expect.objectContaining({ lifecycle: 'completed' }) }));
+        expect(billed).toHaveLength(1);
+        if (dataView) {
+          const row = runStorage.rows().find(row => row.index.lifecycle === 'completed');
+          if (!row) throw new Error('Expected the retained Data View fact');
+          const progress = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
+            binding: { v: 1, purpose: 'invocation_progress', accountId: ownerId, runId,
+              recordId: row.index.id, sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
+              memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt },
+            envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
+          });
+          expect(progress).toMatchObject({ kind: 'available', content: { execution: {
+            output: { paidWorkSourceUsage: [{ statementInput: { savedQuery: query.ref, range } }] },
+          } } });
+          if (progress.kind !== 'available') throw new Error('Expected the opened Data View fact');
+          expect(progress.content.result).not.toHaveProperty('sourceBillingOperand');
+        }
+        expect(deliveredObservationIds).toEqual('metadataUnavailable' in scenario
+          ? [] : ['bigquery:' + providerJob, 'bigquery:' + providerJob]);
+        const acceptedEnvelope = runStorage.acceptedEnvelope();
+        if (!acceptedEnvelope) throw new Error('Expected the retained Workflow Run');
+        usageOffline = false;
+        metadataUnavailable = false;
+        if (dataView) {
+          viewArtifact = dataView.encodeAnalyticsViewArtifact({ title: 'Edited View',
+            source: { kind: 'database-query', savedQuery: { ...query.ref, rowId: 'repinned-query', revision: query.ref.revision + 1 } },
+            presentation: { kind: 'table', series: { periodColumn: 'week_start', measureColumn: 'value', granularity: 'week' } } });
+        }
+        const recovered = await coordinate({ runId, attempt: 0, expectedRevision: runStorage.run().revision, accountCurrentness,
+          acceptedEnvelope, automationId, automationCause });
+        expect(runStorage.run()).toMatchObject({ state: 'succeeded', workflowCustodyState: 'settled' });
+        const originalId = 'bigquery:' + providerJob;
+        expect(deliveredObservationIds).toEqual('metadataUnavailable' in scenario ? [originalId] : [originalId, originalId, originalId]);
+        expect(providerResultReads).toBe(1);
+        return recovered;
+      })().finally(() => {
+        if (post) vi.mocked(axios.post).mockImplementation(post);
+        viewKit?.dispose();
+      });
+      if (stop) {
+        expect(result).toMatchObject({ state: 'cancelled' });
+        expect(runStorage.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+        const attempts = 'indexedStop' in scenario ? (dataView ? 3 : 2) : 1;
+        expect(deliveredObservationIds).toEqual(Array<string>(attempts).fill('bigquery:' + providerJob));
+        expect(providerResultReads).toBe(1);
+        expect(providerMetadataReads).toBe('metadataPendingAtStop' in scenario ? ('indexedStop' in scenario ? 4 : 2) : 1);
+      } else if (scenario.billed.length) {
+        expect(result, JSON.stringify({ result, billed })).toMatchObject({ state: 'succeeded' });
+      } else {
+        expect(result).toMatchObject({ reason: 'paid_automatic_work_requires_person' });
+      }
+      if ('sharedCapBytes' in scenario) {
+        expect(billed).toHaveLength(2);
+        expect(billed.every(cap => cap !== undefined && BigInt(cap) >= 17_179_869_184n)).toBe(true);
+        const total = billed.reduce((sum, cap) => sum + BigInt(cap ?? '0'), 0n);
+        expect(total).toBeLessThanOrEqual(scenario.sharedCapBytes);
+      } else {
+        expect(billed).toEqual(scenario.billed);
+      }
+      if (chooser) {
+        expect(chooserCalls).toBe(scenario.mode.mode === 'unlimited' ? 1 : 0);
+        if (scenario.mode.mode === 'unlimited') expect(deliveredObservationIds).toEqual(['bigquery:' + providerJob]);
+      }
+      if ('grouped' in scenario && 'clickhouse' in scenario) {
+        const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: ownerId, runId },
+          envelope: parseWorkflowStoredContentEnvelopeV1(runStorage.acceptedEnvelope()),
+        });
+        expect(accepted.kind).toBe('available');
+        if (accepted.kind !== 'available') throw new Error('Stored grouped Workflow snapshot unavailable');
+        expect(accepted.content.definition.blocks[0]).toMatchObject({
+          kind: 'group', body: [{ id: 'query-1', input: { pricing: { kind: 'literal', value: { kind: 'free' } } } }],
+        });
+      }
+      if (scenario.name === 'per-run bound') {
+        const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: ownerId, runId },
+          envelope: parseWorkflowStoredContentEnvelopeV1(runStorage.acceptedEnvelope()),
+        });
+        expect(accepted.kind).toBe('available');
+        if (accepted.kind !== 'available') throw new Error('Stored paid Workflow snapshot unavailable');
+        const pricing = { kind: 'execute', maximumBytesBilled: scenario.billed[0] };
+        expect(accepted.content.materializedLeaves).toContainEqual(expect.objectContaining({
+          sourceKey: '$root', blockId: 'query-1', actionInput: expect.objectContaining({ pricing: expect.objectContaining(pricing) }),
+        }));
+        expect(accepted.content.definition.blocks).toContainEqual(expect.objectContaining({
+          kind: 'action', id: 'query-1', input: expect.objectContaining({
+            pricing: { kind: 'literal', value: expect.objectContaining(pricing) },
+          }),
+        }));
+        expect(accepted.content.authoredDefinition.blocks).toContainEqual(expect.objectContaining({
+          id: 'query-1', input: expect.not.objectContaining({ pricing: expect.anything() }),
+        }));
+      }
+      const expectedSettlements = 'interactive' in scenario || 'clickhouse' in scenario ? 0 : billed.length;
+      expect([...settledJobs.values()]).toEqual(Array<number>(expectedSettlements).fill(0.09765625));
+    });
+  } finally { vi.unstubAllGlobals(); }
 });
 
 function readPromptContext(text: string): WorkflowPromptContext[] {

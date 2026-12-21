@@ -4,7 +4,7 @@ import { logger } from '@/ui/logger';
 import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isReviewAgentRunActionIdV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveBoundSessionSecretRequestTarget } from '@happier-dev/protocol/actions/executor/sessionSecretRequestTarget';
 import { decideApprovalRequestTransition, settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
@@ -467,6 +467,13 @@ export function createCliActionExecutorHarness(
     actionId?: string) => {
     const accountSettings = !context?.externalActionExecutionAuthorization && context?.surface !== 'rpc'
       ? originationSettingsProvider.getAccountSettings?.() : null;
+    const paidAutomaticWorkV1 = actionId && isReviewAgentRunActionIdV1(actionId)
+      ? context?.externalActionExecutionAuthorization
+        ? readRequesterAccountActionContext(context.externalActionExecutionAuthorization)
+          ?.savedSecretOperationContext.readSnapshot()?.settings.paidAutomaticWorkV1
+        : !context?.runtimeAccountId || context.runtimeAccountId === runtimeAccountId
+          ? accountSettings?.paidAutomaticWorkV1 : undefined
+      : undefined;
     const receivingRequesterDecision = actionId === 'approval.request.decide' && context?.requesterApprovalDecision;
     return {
       ...(context ?? {}),
@@ -479,6 +486,7 @@ export function createCliActionExecutorHarness(
       // A received Action already represents another origin. Do not recheck the
       // controller's Account preference, including on same-Account reception.
       ...(accountSettings ? { managedMachineCreationEnabled: accountSettings.managedMachineCreationEnabled } : {}),
+      ...(paidAutomaticWorkV1 === undefined ? {} : { paidAutomaticWorkV1 }),
       ...(params.serverId ? { serverId: params.serverId } : {}),
       ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
       ...(params.actionsSettingsProvider && !readExternalActionRequesterPolicy(actionId, context)

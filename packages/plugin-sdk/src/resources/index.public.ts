@@ -6,6 +6,7 @@ export { readTarGzipEntriesV1 } from './tarEntries.js';
 export type { TarEntryV1 } from './tarEntries.js';
 export {
     ANALYTICS_VIEW_ACTION_IDS,
+    ANALYTICS_VIEW_DOCUMENT_ID,
     ANALYTICS_VIEW_ARTIFACT_KIND_V1,
     ANALYTICS_VIEWS_PLUGIN_ID,
     ASSET_PACK_ARTIFACT_KIND_V1,

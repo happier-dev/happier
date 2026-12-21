@@ -629,7 +629,7 @@ describe('canonical review Run comments', () => {
       });
     })));
 
-  it.each(['ephemeral', 'resumable', 'saved-work', 'fresh', 'launch-failed', 'launch-cleanup-failed', 'paid-unconfirmed', 'paid-consented', 'paid-alias-unconfirmed'] as const)('starts a new native round from the retained requester and launch selection (%s)', async mode => runWithScmAccountScope('new-native-round', async () => {
+  it.each(['ephemeral', 'resumable', 'saved-work', 'fresh', 'launch-failed', 'launch-cleanup-failed', 'paid-unconfirmed', 'paid-consented', 'paid-alias-unconfirmed', 'paid-account-default', 'paid-account-override', 'paid-account-bounded'] as const)('starts a new native round from the retained requester and launch selection (%s)', async mode => runWithScmAccountScope('new-native-round', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-new-round-' });
     repositories.push(fixture.rootPath);
     const comparisonScope = mode === 'saved-work' ? {} : { sessionId: 'session-1' };
@@ -668,7 +668,11 @@ describe('canonical review Run comments', () => {
         reviewRound, reviewReviewerId: 'step-1-reviewer-1', reviewRoundSettlement: 'execution', comparisonId: first.comparison.id },
     };
     const paid = mode.startsWith('paid-');
-    const freshConsent = mode === 'paid-consented';
+    const explicitCostConsent = mode === 'paid-consented' ? true : mode === 'paid-account-override' ? false : undefined;
+    const paidAutomaticWork = mode === 'paid-account-default' || mode === 'paid-account-override'
+      ? { mode: 'unlimited' } as const
+      : mode === 'paid-account-bounded' ? { mode: 'bounded', perRunUsd: 2 } as const : { mode: 'manual' } as const;
+    const freshConsent = explicitCostConsent ?? (paidAutomaticWork.mode === 'unlimited');
     const reviewerEngineId = mode === 'paid-alias-unconfirmed'
       ? buildBackendTargetKeyV2(readBackendTargetRefV2(initial.backendTarget)) : 'claude';
     const profileCatalog = buildExecutionRunProfileCatalog(paid ? [{
@@ -685,10 +689,10 @@ describe('canonical review Run comments', () => {
     }
     const started: ExecutionRunManagerStartParams[] = [];
     const result = await runWithScmAccountScope('different-live-account', () => applyExecutionRunAction({ runId: initial.runId,
-      params: { actionId: 'review.new_round', input: mode === 'fresh' ? { fresh: true } : freshConsent ? { costConsent: true } : {} },
+      params: { actionId: 'review.new_round', input: mode === 'fresh' ? { fresh: true } : explicitCostConsent === undefined ? {} : { costConsent: explicitCostConsent } },
       runs: new Map([[initial.runId, initial]]), controllers: new Map(), parentProvider: 'claude',
       voiceAgentManager: {} as import('@/agent/voice/agent/VoiceAgentManager').VoiceAgentManager,
-      profileCatalog, reviewComments: comments, startRun: async input => { started.push(input);
+      profileCatalog, reviewComments: comments, readPaidAutomaticWork: async () => paidAutomaticWork, startRun: async input => { started.push(input);
         if (mode === 'launch-cleanup-failed') { launchRefused = true; throw Object.assign(new Error('Selected model cannot write structured output'), { code: 'model_structured_output_unsupported' }); }
         if (mode === 'launch-failed') throw Object.assign(new Error('Provider unavailable'), { code: 'execution_run_failed' });
         return { runId: 'next-run', callId: 'next-call', sidechainId: 'next-sidechain' }; },

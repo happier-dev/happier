@@ -140,7 +140,7 @@ import type {
   NotificationsNotifyMeInputV1,
   NotificationsNotifyMeResultV1,
 } from '../../account/notifications/notifyMeV1.js';
-import type { ReportsBoardDigestInputV1, ReportsBoardDigestPreparedV1 } from '../../reports/reportDigestActionV1.js';
+import type { ReportsBoardDigestInputV1, ReportsBoardDigestPreparedV1, ReportsBoardDigestSourceEstimatesV1 } from '../../reports/reportDigestActionV1.js';
 import type { ActionApprovalRequestCreatedResult, ActionExecuteFailure, ActionExecuteResult, ActionOperationAcceptedResult } from '../actionExecutionResult.js';
 import type { PrivateSecretContinuationV1 } from '../../approvals/privateSecretContinuationV1.js';
 import type { SecretFillSettlementV1 } from '../../computer/v1.js';
@@ -685,6 +685,8 @@ export type AdmittedClientActionContext = ActionExecutorContext & Readonly<{
 }>;
 
 export type ActionExecutorContext = Readonly<{
+  /** Signed Workflow Usage writer for completed database-backed digest sources. Host-only. */
+  retainBoardDigestSourceUsage?: (usage: readonly import('../../workflows/workflowProgressV1.js').WorkflowPaidWorkSourceV1[]) => void;
   /** Host-local tool adaptation. The placement owner supplies its current declaration. */
   prepareContributedToolInput?: (definition: Pick<import('../actionDefinitionV1.js').ActionDefinitionV1,
     'id' | 'surfaces' | 'contextualDefaults'>) => Readonly<{ ok: true; input: unknown }> | ActionExecuteFailure;
@@ -1386,6 +1388,7 @@ export type ActionExecutorContext = Readonly<{
     admittedSessionCollector?: true;
   }>;
   actionsSettings?: ActionsSettingsV1 | null;
+  paidAutomaticWorkV1?: import('../../account/settings/accountSettings.js').AccountSettings['paidAutomaticWorkV1'];
   /** Host-bound reference from the invoking Session/Run/step; resolved once at Action admission. */
   approvalProfileId?: string | null;
   /** Opened once by the host catalog, shared by admission and its consumers. */
@@ -2791,10 +2794,13 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext,
   ) => Promise<NotificationsNotifyMeResultV1 | ActionExecuteFailure>;
   /** Machine-owned capture/render preparation; delivery stays at notificationsNotifyMe. */
-  reportsBoardDigest?: (
-    input: ReportsBoardDigestInputV1,
-    context: ActionExecutorContext,
-  ) => Promise<ReportsBoardDigestPreparedV1 | ActionExecuteFailure>;
+  reportsBoardDigest?: ((input: ReportsBoardDigestInputV1, context: ActionExecutorContext) =>
+    Promise<(ReportsBoardDigestPreparedV1 | ActionExecuteFailure) & Readonly<{
+      sourceUsage?: readonly import('../../workflows/workflowProgressV1.js').WorkflowPaidWorkSourceV1[];
+    }>>) & Readonly<{
+      quote?: (input: ReportsBoardDigestInputV1, context: ActionExecutorContext, budget: Readonly<{ maximumUsd?: number }>) =>
+        Promise<ReportsBoardDigestSourceEstimatesV1 | ActionExecuteFailure>;
+    }>;
   webhookCall?: (input: z.infer<typeof WorkflowWebhookInputV1Schema>, context: ActionExecutorContext)
     => Promise<z.infer<typeof WorkflowWebhookOutputV1Schema> | ActionExecuteFailure>;
   machineCommandRun?: (input: z.infer<typeof WorkflowMachineCommandInputV1Schema>, context: ActionExecutorContext)

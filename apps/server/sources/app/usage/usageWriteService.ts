@@ -1,3 +1,4 @@
+import type { WorkflowPaidWorkObservationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { deleteNativeUsageSourceCoverage, invalidateNativeUsageSourceCoverage, nativeUsageCoverageKey, readNativeUsageCoverageSequence, recordUsageAccountingChange, saveNativeUsageSourceCoverage } from './nativeUsageSourceCoverage';
 import type { UsageNativeSourceCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { recordTeamCredentialAdmissionCountersInTx, refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
@@ -11,7 +12,7 @@ import { UsageNativeAccountingSubjectSchema, readUsageAccountingMetadata } from 
 import type { Prisma, UsageEvent } from "@prisma/client";
 import { buildUsageEphemeral, eventRouter } from "@/app/events/eventRouter";
 import { publishTeamCredentialUsageChangedInTx } from "./teamCredentialUsageInvalidation";
-import { TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE, TEAM_CREDENTIAL_EXTERNAL_TERMINAL_USAGE_SOURCE } from "./usageSourceClassifier";
+import { PAID_AUTOMATIC_WORK_USAGE_SOURCE, TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE, TEAM_CREDENTIAL_EXTERNAL_TERMINAL_USAGE_SOURCE } from "./usageSourceClassifier";
 import { usageReportWritesCounter } from "@/app/monitoring/metrics/index";
 import { afterTx, inTx, isRetryableTransactionError, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { db, isPrismaUniqueConstraintError } from "@/storage/db";
@@ -1060,7 +1061,29 @@ function rethrowUsageEventMutationError(error: unknown): never {
     throw error;
 }
 
+/** Project the verified Workflow observation into the existing Usage write and replay owner. */
+export async function recordWorkflowPaidWorkUsageInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    sessionId: string | null;
+    machineId: string;
+    observation: WorkflowPaidWorkObservationV1;
+}>): Promise<RecordUsageEventResult> {
+    return await recordUsageEventInTx(tx, input.accountId, {
+        ...(input.sessionId === null ? {} : { sessionId: input.sessionId }),
+        machineId: input.machineId,
+        source: PAID_AUTOMATIC_WORK_USAGE_SOURCE,
+        agentId: "database",
+        scope: "turn_delta",
+        externalKey: input.observation.id,
+        observedAt: input.observation.observedAt,
+        isCumulative: false,
+        tokens: { input: null, output: null, reasoning: null, cacheRead: null, cacheWrite: null, total: null },
+        cost: { reportedUsd: input.observation.reportedCostUsd, estimatedUsd: null, currency: "USD" },
+    });
+}
+
 export async function recordUsageEvent(accountId: string, incoming: UsageEventIngestRequest): Promise<RecordUsageEventResult> {
+    if (incoming.source === PAID_AUTOMATIC_WORK_USAGE_SOURCE) return { ok: false, error: 'invalid-params' };
     try {
         return await inTx(tx => recordUsageEventInTx(tx, accountId, incoming));
     } catch (error) {

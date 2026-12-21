@@ -3,12 +3,42 @@ import {
     type DatabaseEngineIdV1,
     type DatabaseCapabilityV1,
     type DatabaseOperationClassV1,
+    type DatabaseDescriptorV1,
+    type DatabaseOperationInputV1,
+    type DatabaseOperationResultV1,
 } from '@happier-dev/plugin-sdk/database';
 import { isPluginError, PluginError, type DatabaseEngineConnectionV1, type DatabaseEnginesServiceV1, type DeploymentDatabaseEndpointV1 } from '@happier-dev/plugin-sdk';
 import { bindManagedDatabaseLogin, readManagedDatabaseEndpoint, builtinDatabaseConnectionEngine, databaseConnectionScheme, databaseConnectionUrl, parseDatabaseConnectionUrl, sqliteDatabaseFileUrl } from '@happier-dev/databases';
 import { builtinDatabaseCapabilities } from './capabilities.js';
 
 export type DatabaseWorkbenchConnection = DatabaseEngineConnectionV1 & Readonly<{ databaseName?: string; engineVersion?: string }>;
+
+/** Free engines need no SQL execution to quote an admitted statement. */
+export async function executeDatabaseWorkbenchOperation(
+    descriptor: Pick<DatabaseDescriptorV1, 'capabilities'>,
+    connection: Pick<DatabaseWorkbenchConnection, 'execute'>,
+    input: DatabaseOperationInputV1,
+    signal?: AbortSignal,
+): Promise<DatabaseOperationResultV1> {
+    signal?.throwIfAborted();
+    if (input.operation === 'statement.run' && input.mode === 'read'
+        && (input.pricing?.kind === 'estimate' || input.pricing?.kind === 'free' || input.pricing?.kind === 'billing')) {
+        const priced = descriptor.capabilities.some(capability => capability.operation === 'statement.run'
+            && capability.available && capability.pricing === 'provider_bytes');
+        if (!priced && input.pricing.kind === 'billing') {
+            return { ok: false, status: 'unavailable', code: 'database_operation_unavailable', reason: 'This source cannot read provider billing.' };
+        }
+        if (!priced && input.pricing.kind === 'estimate') return { ok: true, operation: 'statement.run', results: [] };
+        if (priced && input.pricing.kind === 'free') {
+            return { ok: false, status: 'unavailable', code: 'paid_automatic_work_requires_person', reason: 'This source now requires paid work.' };
+        }
+        if (input.pricing.kind === 'free') {
+            const { pricing: _admittedFree, ...statement } = input;
+            return await connection.execute(statement, signal);
+        }
+    }
+    return await connection.execute(input, signal);
+}
 
 function selectDatabaseConnection(address: string | URL, databaseEngines?: DatabaseEnginesServiceV1) {
     const url = typeof address === 'string' ? databaseConnectionUrl(address) : address;

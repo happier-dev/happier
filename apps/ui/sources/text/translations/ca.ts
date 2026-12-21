@@ -15853,6 +15853,17 @@ settingsSession: {
 
     settingsAccount: {
         ...accountEncryptionRecoveryTranslations['ca'],
+        paidAutomaticWork: {
+          section: 'Feina automàtica',
+          title: 'Feina de pagament que s’executa automàticament',
+          description: 'Tria quan la feina programada pot generar càrrecs del proveïdor.',
+          unlimited: 'Executa-la sense límit',
+          bounded: 'Executa-la fins a un límit',
+          manual: 'Mai automàticament',
+          perRun: 'Per execució (USD)',
+          perMonth: 'Per mes (USD, opcional)',
+          invalidAmount: 'Introdueix un import igual o superior a zero.',
+        },
         providerCatalogUnavailable: 'No s’han pogut comprovar les connexions d’inici de sessió disponibles.',
         securityPageDescription: "Mètodes d’inici de sessió, recuperació i sessions d’aquest Home.",
         accountServiceUnsupportedTitle: ({ accountService }: { accountService: string }) => `${accountService} encara no pot trobar Homes`,

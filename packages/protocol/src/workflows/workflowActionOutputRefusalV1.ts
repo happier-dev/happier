@@ -1,4 +1,7 @@
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
+
+export const PAID_AUTOMATIC_WORK_REQUIRES_PERSON = 'paid_automatic_work_requires_person';
 import {
   ActionFailureCauseV1Schema,
   type ActionFailureCauseV1,
@@ -8,6 +11,7 @@ import { SessionInputAdmissionRejectionCodeV1Schema } from '../sessions/messages
 export type WorkflowActionOutputRefusalV1 = Readonly<{
   code: string;
   failureCause?: ActionFailureCauseV1;
+  message?: string;
 }>;
 
 /**
@@ -19,14 +23,13 @@ export function readWorkflowActionOutputRefusalV1(
   actionId: string,
   output: unknown,
 ): WorkflowActionOutputRefusalV1 | null {
-  if (
-    actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 ||
-    !output ||
-    typeof output !== 'object'
-  )
-    return null;
+  if (!output || typeof output !== 'object') return null;
   const record = output as Readonly<Record<string, unknown>>;
-  if (record.status !== 'rejected') return null;
+  if (actionId === DATABASE_STATEMENT_RUN_ACTION_ID_V1
+    && record.ok === false && record.code === PAID_AUTOMATIC_WORK_REQUIRES_PERSON) {
+    return { code: record.code, ...(typeof record.reason === 'string' ? { message: record.reason } : {}) };
+  }
+  if (actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 || record.status !== 'rejected') return null;
   const code = SessionInputAdmissionRejectionCodeV1Schema.safeParse(
     record.code,
   );

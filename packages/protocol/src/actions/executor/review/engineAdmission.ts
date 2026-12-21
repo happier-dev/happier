@@ -6,7 +6,7 @@ import { normalizeExecutionBackendOptionValue } from '../executionRuns.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { readReviewNarratorOptions } from '../../../inputs/inputOptions.js';
 import { requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, type ReviewStartInput } from '../../../reviews/reviewStart.js';
-import { reviewScopeForInput, SAVED_REVIEW_DECODER_INVENTORY_OPTIONS, selectReviewEngineProfileRowV1, type ReviewEngineProfileSelection } from '../../../reviews/reviewEngines.js';
+import { resolveReviewCostConsentDefaultV1, reviewScopeForInput, SAVED_REVIEW_DECODER_INVENTORY_OPTIONS, selectReviewEngineProfileRowV1, type ReviewEngineProfileSelection } from '../../../reviews/reviewEngines.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { isActionOutcomeUnknownErrorCodeV1 } from '../../actionExecutionResult.js';
 import { reviewStartExecutionRunCompletion } from '../../specs/executionRunCompletion.js';
@@ -14,6 +14,7 @@ import { reviewStartExecutionRunCompletion } from '../../specs/executionRunCompl
 /** One native launch's selected inventory, retained privately through approval and dispatch. */
 export type ReviewEngineAdmissionV1 = Readonly<{ inventory: unknown; costConsentRequired: boolean;
   importTarget?: ActionPreparedMachineTargetV1;
+  defaultCostConsent?: boolean;
   selectedItems: ReadonlyMap<string, ReturnType<typeof readReviewNarratorOptions>[number] | undefined> }>;
 
 /** Selection is shared by paid admission, availability, narration and execution. */
@@ -109,5 +110,8 @@ export async function prepareReviewEngineAdmissionV1(actionId: ActionId, input: 
       selectReviewEngineItemV1(selection.engineId, launch.profileId, defaults, profiles, launch.profileSourceCustody)] as const];
   }));
   const costConsentRequired = [...selectedItems.values()].some(item => item?.disabled !== true && item?.costConsent !== undefined);
-  return { ok: true, admission: { inventory, selectedItems, costConsentRequired } };
+  const defaultCostConsent = costConsentRequired && context.paidAutomaticWorkV1
+    ? resolveReviewCostConsentDefaultV1(undefined, context.paidAutomaticWorkV1) : undefined;
+  return { ok: true, admission: { inventory, selectedItems, costConsentRequired,
+    ...(defaultCostConsent === undefined ? {} : { defaultCostConsent }) } };
 }

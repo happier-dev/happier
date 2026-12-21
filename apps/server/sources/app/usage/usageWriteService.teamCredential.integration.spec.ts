@@ -11,6 +11,7 @@ import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerAccountUsageRoutes } from "@/app/api/routes/account/registerAccountUsageRoutes";
 import { accountUsageRoutePaths } from "@/app/api/routes/account/accountUsageRoutePaths";
 import { inTx, type Tx } from "@/storage/inTx";
+import { readSettledPaidAutomaticWorkMonthInTx } from "./usageQueryService";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { recordTeamCredentialExternalProviderTerminalUsageInTx } from "@/app/teams/credentials/externalProviderBrokerAdmission";
 import {
@@ -40,6 +41,28 @@ describe("usageWriteService Team credential attribution", () => {
             () => db.team.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it("measures only settled automatic work for this Account and UTC month", async () => {
+        const account = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        const other = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        const start = new Date("2026-12-01T00:00:00.000Z");
+        const now = new Date("2026-12-31T23:59:59.999Z");
+        const common = { accountId: account.id, observedAt: start, agentId: "paid_automatic_work",
+            source: "paid_automatic_work", scope: "turn_delta", currency: "USD" };
+        await db.usageEvent.createMany({ data: [
+            { ...common, reportedCostUsd: 0.1 },
+            { ...common, reportedCostUsd: 0.2, observedAt: now },
+            { ...common, reportedCostUsd: null, estimatedCostUsd: 2 },
+            { ...common, reportedCostUsd: 8, currency: "EUR" },
+            { ...common, reportedCostUsd: 4, source: "interactive" },
+            { ...common, reportedCostUsd: 5, accountId: other.id },
+            { ...common, reportedCostUsd: 6, observedAt: new Date(start.getTime() - 1) },
+            { ...common, reportedCostUsd: 7, observedAt: new Date(now.getTime() + 1) },
+        ] });
+        await expect(inTx(tx => readSettledPaidAutomaticWorkMonthInTx(tx, { accountId: account.id, now }))).resolves.toEqual({
+            settledUsd: { units: 3n, scale: 1 }, resetsAt: new Date("2027-01-01T00:00:00.000Z"),
+        });
     });
 
     async function createTeamFixture() {
@@ -682,7 +705,7 @@ describe("usageWriteService Team credential attribution", () => {
         })).resolves.toMatchObject({ sessionId: personalSession.id, teamCredentialResourceId: null, executionRunId: null });
         console.info("USAGE_INGEST_SQL", JSON.stringify(counts));
         expect(counts, JSON.stringify(counts)).toEqual({
-            "multi-observation": { total: 18, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1, accountingPublications: 1 },
+            "multi-observation": { total: 17, admissionReads: 1, usageEventWrites: 0, teamScans: 1, parses: 1, accountingPublications: 1 },
             "personal-observation": { total: 7, admissionReads: 1, usageEventWrites: 0, teamScans: 0, parses: 1, accountingPublications: 1 },
             "personal-session-observation": { total: 7, admissionReads: 1, usageEventWrites: 0, teamScans: 0, parses: 1, accountingPublications: 1 },
         });

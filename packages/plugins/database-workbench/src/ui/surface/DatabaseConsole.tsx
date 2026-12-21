@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { DatabaseOperationResultV1, DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
+import { formatUsageCost } from '@happier-dev/plugin-sdk/usage';
 import {
   ContentInset,
   Action,
@@ -31,7 +32,7 @@ import {
 import { projectPluginActionRejectionV1, useHostDatabaseWorkbench, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import { useDatabaseAccess, useDatabaseConsole, useDatabaseConsoleEditor, useDatabaseConsoleParameters, useDatabaseMachineDisplayName, useDatabaseSavedQuery, useWorkbenchInstance } from '../hooks.js';
 import { SaveQueryFlow, ShareSavedQuery, savedQueryBadgeWord, useSavedQueryMenu } from './SavedQueries.js';
-import type { ConsoleExecution } from '../console.js';
+import { hasPricedDatabaseStatements, type ConsoleExecution } from '../console.js';
 import type { ConsoleHistoryEntry } from '../consoleState.js';
 import { formatCount } from './sizes.js';
 import { projectColumn } from '../projections.js';
@@ -153,6 +154,7 @@ function ConsoleResult(
   if (result.operation === 'statement.explain') return <ExplainResult result={result} translate={props.translate} />;
   if (result.operation !== 'statement.run') return null;
   const last = result.results[result.results.length - 1];
+  if (!last && result.cost) return null;
   if (!last)
     return (
       <ContentInset>
@@ -372,7 +374,9 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
   const cause = sql.result && !sql.result.ok && 'cause' in sql.result ? sql.result.cause : undefined;
   const nativeErrorCode = cause?.code;
   const descriptor = instance.target(props.targetKey);
-  const stoppedWaiting = cause?.source === 'transport' && cause.code === 'database_query_stopped_waiting';
+  // The host stops waiting immediately. The provider may still be processing cancellation.
+  const stoppedWaiting = (sql.mode === 'read' && sql.error?.code === 'aborted')
+    || (cause?.source === 'transport' && cause.code === 'database_query_stopped_waiting');
   const readModeRefusal = sql.mode === 'read' && cause?.source === 'engine' && (
     nativeErrorCode === '25006' || nativeErrorCode === 'ER_CANT_EXECUTE_IN_READ_ONLY_TRANSACTION' ||
     (descriptor.engine === 'sqlite' && (nativeErrorCode === 'SQLITE_READONLY' || (Number(nativeErrorCode) & 0xff) === 8))
@@ -397,6 +401,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
     ? renderWorkbenchWriteSetup(host, access.environmentTarget, error.code, () => sql.dismissError(error))
     : null;
   const run = sql.run();
+  const priced = hasPricedDatabaseStatements(instance.target(props.targetKey));
   const explain = sql.explain();
   const analyze = sql.explain('analyze');
   const modes = React.useMemo(
@@ -429,7 +434,15 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
       onChange={(value) => sql.setMode(value === 'write' ? 'write' : 'read')}
     />
   );
-  // Keep the preparing control mounted until the host settles the run.
+  const pricingControl = priced && sql.mode === 'read' ? (
+    <Action.Control
+      {...sql.estimate()}
+      title={translate('plugins.database.console.estimate', 'Estimate bytes')}
+      variant="secondary"
+      disabled={sql.running}
+    />
+  ) : null;
+  const cost = sql.result?.ok && sql.result.operation === 'statement.run' ? sql.result.cost : undefined;
   const runControl = (
     <Action.Control
       key="run"
@@ -532,6 +545,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
         <ContentInset>
           <Row gap="small" align="center" wrap>
             {modeControl}
+            {pricingControl}
             {runControl}
             {stopControl}
             {explainControl}
@@ -556,7 +570,9 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
           <ContentInset>
             <Text
               tone="secondary"
-              value={translate('plugins.database.console.stopped', 'Stopped. Nothing was changed.')}
+              value={sql.result?.ok === false && sql.result.status === 'cancelled' && sql.result.reason
+                ? sql.result.reason
+                : translate('plugins.database.console.stopped', 'Stopped. Nothing was changed.')}
             />
           </ContentInset>
         ) : writeSetup ?? readRecovery.render({ size: 'pane', retryLabel: translate('plugins.database.console.dismiss', 'Dismiss') }) ?? (sql.error ? (
@@ -575,6 +591,27 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
           />
         ) : (
           <>
+            {cost ? (
+              <ContentInset>
+                {cost.estimatedBytes !== undefined ? (
+                  <Text value={translate('plugins.database.console.estimatedBytes', 'Estimated bytes: {count}', { count: cost.estimatedBytes })} />
+                ) : null}
+                {cost.estimatedUsd !== undefined ? (
+                  <Text value={translate('plugins.database.console.estimatedCost', 'Estimated cost: {amount}',
+                    { amount: formatUsageCost(cost.estimatedUsd, 'USD') })} />
+                ) : null}
+                {cost.maximumBytesBilled !== undefined ? (
+                  <Text value={translate('plugins.database.console.ceilingBytes', 'Maximum billed bytes: {count}', { count: cost.maximumBytesBilled })} />
+                ) : null}
+                {cost.billedBytes !== undefined ? (
+                  <Text value={translate('plugins.database.console.billedBytes', 'Billed bytes: {count}', { count: cost.billedBytes })} />
+                ) : null}
+                {cost.billedUsd !== undefined ? (
+                  <Text value={translate('plugins.database.console.billedCost', 'Billed cost: {amount}',
+                    { amount: formatUsageCost(cost.billedUsd, 'USD') })} />
+                ) : null}
+              </ContentInset>
+            ) : null}
             <ConsoleResult result={sql.result} translate={translate} running={sql.running} />
             {sql.canContinue ? (
               <ContentInset>
@@ -601,6 +638,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
             <Row gap="small" align="center" wrap testID="database-console-run-bar">
               {history}
               {explainControl}
+              {pricingControl}
               <Stack grow align="stretch">{runControl}</Stack>
             </Row>
           </Stack>

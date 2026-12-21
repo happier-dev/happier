@@ -8,6 +8,8 @@ import {
 } from '@happier-dev/protocol/teams';
 import { resolveUsageBucketBounds as resolveBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
+import { createUsageMoneyAccumulator, readUsageMoney, remainingUsageCostUsd, usageMoneyFromNumber, usageMoneyToNumber,
+    withUsageMoney, type ExactUsageMoney } from '@happier-dev/protocol/usage/usageMoney';
 import type { UsageObservationTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveScopedUsageContributions } from '@/app/usage/query/resolveScopedUsageContributions';
 import {
@@ -16,6 +18,7 @@ import {
     toScopedUsageEventRowWithEvidence,
     type ScopedUsageEventDbRow,
 } from '@/app/usage/query/scopedUsageEventRow';
+import { resolveUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
 import { resolveEffectiveUsageCostUsd } from '@/app/usage/query/resolveUsageCostMode';
 import { TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE } from '@/app/usage/usageSourceClassifier';
 import {
@@ -148,7 +151,7 @@ function buildExternalAdmissionCorrelationKey(row: Readonly<{
     return `${row.teamCredentialResourceId.length}:${row.teamCredentialResourceId}|${row.teamCredentialActorAccountId.length}:${row.teamCredentialActorAccountId}|${row.teamCredentialExternalApiKeyId.length}:${row.teamCredentialExternalApiKeyId}|${row.externalKey}`;
 }
 
-export type TeamCredentialUsageLimitMeasurement = Readonly<{ recorded: number; measurementUnavailable: boolean }>;
+export type TeamCredentialUsageLimitMeasurement = Readonly<{ recorded: number | ExactUsageMoney; measurementUnavailable: boolean }>;
 
 function measureTeamCredentialUsageLimitWithBounds(input: Readonly<{
     limit: TeamCredentialUsageLimitRow;
@@ -160,6 +163,7 @@ function measureTeamCredentialUsageLimitWithBounds(input: Readonly<{
     const limitCreatedAtMs = limit.createdAt.getTime();
     const startMs = Math.max(input.bounds.bucketStartMs, limitCreatedAtMs);
     const endMs = input.bounds.bucketEndMs;
+    const cost = limit.metric === 'cost_usd' ? createUsageMoneyAccumulator(usageMoneyFromNumber(0)) : undefined;
     let recorded = 0;
     let measurementUnavailable = false;
     for (const event of input.events) {
@@ -176,9 +180,11 @@ function measureTeamCredentialUsageLimitWithBounds(input: Readonly<{
             if (limit.metric === 'cost_usd' && event.costMeasurementExpected) measurementUnavailable = true;
             continue;
         }
-        if (Number.isFinite(value) && value >= 0) recorded += value;
+        if (!Number.isFinite(value) || value < 0) continue;
+        if (cost) cost.add(readUsageMoney(event, 'effectiveCostUsd', value));
+        else recorded += value;
     }
-    return { recorded, measurementUnavailable };
+    return { recorded: cost?.value() ?? recorded, measurementUnavailable };
 }
 
 export function measureTeamCredentialUsageLimit(input: Readonly<{
@@ -258,9 +264,13 @@ export function evaluateTeamCredentialUsageLimits(input: Readonly<{
             unavailable.push({ limitId: limit.id, metric: 'cost_usd', reason: 'cost_limit_unavailable' });
             continue;
         }
-        const decision = { limitId: limit.id, metric: limit.metric, recorded, maximum, resetsAt: new Date(bounds.bucketEndMs) };
+        const exactRecorded = typeof recorded === 'number' ? undefined : recorded;
+        const exhausted = typeof recorded === 'number' ? recorded >= maximum : remainingUsageCostUsd(maximum, recorded).units <= 0n;
+        const display = typeof recorded === 'number' ? recorded : usageMoneyToNumber(recorded);
+        const decision = withUsageMoney({ limitId: limit.id, metric: limit.metric, recorded: display,
+            maximum, resetsAt: new Date(bounds.bucketEndMs) }, { recorded: exactRecorded });
         applied.push(decision);
-        if (recorded >= maximum) denied.push(decision);
+        if (exhausted) denied.push(decision);
     }
     if (unavailable.length > 0) return { ok: false, unavailable: unavailable[0]! };
     if (denied.length > 0) {
@@ -511,7 +521,10 @@ export async function evaluateResourcesFromDatabaseInTx(
             }
         }
         if (groupAdmissions) groupAdmissionsList = [...groupAdmissions.values()];
-        const event: TeamCredentialUsageLimitEvent = {
+        const selectedCost = row.cost.costSource === 'none' ? null : resolveUsageCostBasis(row.cost, 'auto');
+        const effectiveCostUsd = selectedCost?.amountUsd ?? (row.cost.costSource === 'none'
+            ? null : resolveEffectiveUsageCostUsd(row.cost, 'auto'));
+        const event = withUsageMoney<TeamCredentialUsageLimitEvent>({
             id: row.id,
             observedAt: row.observedAt,
             resourceId: row.teamCredentialResourceId ?? null,
@@ -519,14 +532,14 @@ export async function evaluateResourcesFromDatabaseInTx(
             requestCount: row.requestCount ?? 0,
             totalTokens: row.tokens.total,
             tokens: row.tokens,
-            effectiveCostUsd: row.cost.costSource === 'none' ? null : resolveEffectiveUsageCostUsd(row.cost, 'auto'),
+            effectiveCostUsd,
             costMeasurementExpected: row.source !== TEAM_CREDENTIAL_ADMISSION_USAGE_SOURCE,
             deliveryMode: row.credentialDeliveryMode ?? null,
             groupAdmissions: groupAdmissionsList,
             turnStartedAtMs: row.sessionId && row.turnId
                 ? turnStartedAtByKey.get(compositeKey2(row.sessionId, row.turnId)) ?? null
                 : null,
-        };
+        }, { effectiveCostUsd: selectedCost ? readUsageMoney(selectedCost, 'amountUsd', selectedCost.amountUsd) : undefined });
         events.push(event);
         if (event.resourceId !== null) {
             let bucket = eventsByResourceId.get(event.resourceId);

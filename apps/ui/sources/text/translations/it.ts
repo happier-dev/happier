@@ -16993,6 +16993,17 @@ settingsSession: {
 
   settingsAccount: {
       ...accountEncryptionRecoveryTranslations['it'],
+      paidAutomaticWork: {
+        section: 'Attività automatica',
+        title: 'Attività a pagamento eseguita automaticamente',
+        description: 'Scegli quando le attività pianificate possono generare costi del fornitore.',
+        unlimited: 'Esegui senza limiti',
+        bounded: 'Esegui fino a un limite',
+        manual: 'Mai automaticamente',
+        perRun: 'Per esecuzione (USD)',
+        perMonth: 'Al mese (USD, facoltativo)',
+        invalidAmount: 'Inserisci un importo pari o superiore a zero.',
+      },
     firstKeyRecovery: {
       title: 'Completa la configurazione della crittografia',
       description: 'Happier conserva ancora la chiave di recupero di una configurazione della crittografia che potrebbe essere già stata completata. Completa la configurazione prima di uscire o cambiare account.',

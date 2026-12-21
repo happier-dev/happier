@@ -277,6 +277,20 @@ describe('workflow Run storage client', () => {
     expect(post.mock.calls[0]![1]).toEqual(post.mock.calls[1]![1]);
   });
 
+  it('rejoins an ambiguous paid observation using the same provider event', async () => {
+    post.mockRejectedValueOnce(Object.assign(new Error('reset'), { code: 'ECONNRESET' }));
+    post.mockResolvedValueOnce({ data: { eventId: 'usage-event-1' } });
+    const client = createWorkflowRunStorageClient({
+      token: 'token', machineId: 'machine-1', serverHttpBaseUrl: 'https://home.test',
+      createPublisherHeader: async () => 'signed-publisher',
+    });
+    const operation = { operation: 'usage.settle', runId: 'run-1', parentAttempt: 1,
+      observation: { id: 'bigquery:job-1', observedAt: 1, reportedCostUsd: 0.1 } } as const;
+    await expect(client.execute(operation)).resolves.toMatchObject({ eventId: 'usage-event-1' });
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls[0]![1]).toEqual(post.mock.calls[1]![1]);
+  });
+
   it('rejoins an ambiguous direct admission with the byte-identical frozen request', async () => {
     post.mockRejectedValueOnce(Object.assign(new Error('reset'), { code: 'ECONNRESET' }));
     post.mockResolvedValueOnce({ data: { kind: 'existing', run: { id: 'run-1' } } });

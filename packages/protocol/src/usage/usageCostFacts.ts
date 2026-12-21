@@ -5,6 +5,8 @@ import { canonicalUsageModelPriceId } from './usageModelPriceSchemas.js';
 import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from './usageModelPriceCatalog.js';
 import { readUsageMoney, transferUsageMoney, withUsageMoney } from './usageMoney.js';
 
+export { bigQueryBytesForUsdLimit, bigQueryBytesToUsd, readBigQueryOnDemandUsdPerTiB } from './usageBigQueryOnDemandPricing.js';
+
 export type UsageCostMode = NonNullable<UsageAnalyticsQueryRequest['costMode']> | 'auto';
 export interface UsageCostBasis {
   kind: Exclude<UsageAnalyticsCostFactKind, 'unpriced'>;

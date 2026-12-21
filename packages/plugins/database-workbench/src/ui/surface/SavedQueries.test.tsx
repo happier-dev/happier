@@ -235,12 +235,13 @@ async function mountConsole(
     showRail?: boolean;
     readRailPage?: (input: { cursor?: string; connectionRef?: typeof connectionRef }) => Promise<JsonValue>;
     setupDatabase?: Parameters<typeof daemon>[0];
+    descriptor?: DatabaseDescriptorV1;
     createAnalyticsView?: (input: PluginUiTestkitExecuteActionInput['input']) => JsonValue;
     invokeAnalyticsView?: (localId: string, input: JsonValue | undefined, remote: Awaited<ReturnType<typeof daemon>>) => Promise<JsonValue>;
   }>,
 ) {
   const remote = await daemon(options.setupDatabase);
-  const descriptor = connectionDescriptor();
+  const descriptor = options.descriptor ?? connectionDescriptor();
   const snapshot = JSON.stringify({
     descriptor,
     ownWriteRevision: 0,
@@ -409,6 +410,34 @@ describe('saved queries in the Console', () => {
       }
       expect(badge).toHaveBeenCalledTimes(20);
     } finally { badge.mockRestore(); }
+  });
+
+  it('saves and reopens BigQuery query revisions without a billed-byte ceiling', async () => {
+    const sql = 'SELECT 42 AS value';
+    const descriptor: DatabaseDescriptorV1 = { ...connectionDescriptor(), engine: 'bigquery',
+      capabilities: [{ operation: 'statement.run', available: true, pricing: 'provider_bytes' }] };
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql, descriptor });
+    const revision = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
+      label: 'BigQuery query', connectionRef, sql, parameters: [],
+    }));
+    const console = instance.console(targetKey);
+    await act(async () => { await console.openSaved({ ...revision, sql }); });
+    await settle();
+    expect(await page.getByRole('button', { name: 'Estimate bytes' })).toBeTruthy();
+
+    await act(async () => console.setText('SELECT 43 AS value'));
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    await act(async () => control.press('Save query'));
+    await settle();
+    const saved = SavedDatabaseQueryReadResultV1Schema.parse(console.saved.get('saved'));
+    expect(saved).toMatchObject({ queryId: revision.queryId, revision: revision.revision + 1 });
+    const next = await remote.invoke('queries/read', {
+      ownerAccountId: saved.ownerAccountId, rowId: saved.rowId, revision: saved.revision,
+    });
+    expect(next).toMatchObject({ queryId: revision.queryId, revision: 2, sql: 'SELECT 43 AS value', parameters: [] });
+    expect(next).not.toHaveProperty('maximumBytesBilled');
   });
 
   it('saves a default-only edit as a draft without changing the prior verified revision', async () => {

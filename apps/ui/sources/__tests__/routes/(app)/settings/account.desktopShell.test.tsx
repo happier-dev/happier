@@ -6,6 +6,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
 import 'fake-indexeddb/auto';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { act } from 'react-test-renderer';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -44,8 +45,11 @@ afterEach(async () => {
 });
 
 describe('Settings → Account desktop shell', () => {
-    it('renders the account route inside the desktop settings shell without crashing', async () => {
-        account = await createSecretSettingsTestHarness();
+    it('renders the Account desktop shell and saves its automatic work preference', async () => {
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        account = await createSecretSettingsTestHarness({ settings: settingsParse({
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+        }) });
         restoreExecutor = await installRealActionExecutorModuleLoader();
         const originalRequest = account.request.getMockImplementation()!;
         account.request.mockImplementation(async (input, init) => {
@@ -74,6 +78,18 @@ describe('Settings → Account desktop shell', () => {
 
         expect(screen.findByTestId('settings-sidebar')).toBeTruthy();
         expect(screen.findByTestId('settings-account-identity')).toBeTruthy();
+        expect(screen.findByTestId('settings-account-paid-work')).toBeTruthy();
+        const policy = screen.findAllByTestId('settings-account-paid-work')
+            .find(node => typeof node.props.onChange === 'function');
+        expect(policy?.props.value).toBe('unlimited');
+        await act(async () => { policy?.props.onChange('bounded'); });
+        const perRun = screen.findAllByTestId('settings-account-paid-work-per-run')
+            .find(node => typeof node.props.onChangeText === 'function');
+        expect(perRun).toBeTruthy();
+        await act(async () => { perRun?.props.onChangeText('2.50'); });
+        expect(account.settingsWrites).toEqual([]);
+        await screen.pressByTestIdAsync('settings-account-paid-work-save');
+        await vi.waitFor(() => expect(account?.persistedSettings.paidAutomaticWorkV1).toEqual({ mode: 'bounded', perRunUsd: 2.5 }));
         const text = screen.getTextContent();
         expect(text).not.toContain('connectedServices.serviceNames.openaiCodex');
         expect(text).not.toContain('connectedServices.serviceNames.anthropic');

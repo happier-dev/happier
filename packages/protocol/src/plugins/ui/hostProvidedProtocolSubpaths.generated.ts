@@ -3382,6 +3382,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery',
     '@happier-dev/protocol/usage/usageAnalyticsContracts',
     '@happier-dev/protocol/usage/usageAnalyticsDemandProjection',
+    '@happier-dev/protocol/usage/usageBigQueryOnDemandPricing',
     '@happier-dev/protocol/usage/usageCalendar',
     '@happier-dev/protocol/usage/usageCalendarExport',
     '@happier-dev/protocol/usage/usageCollaboration',

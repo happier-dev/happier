@@ -1,4 +1,7 @@
-import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, isWorkflowAdmissionReviewInvocationV1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, isWorkflowAdmissionReviewInvocationV1, workflowAdmissionReviewIdV1, type WorkflowPaidWorkObservationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { serializeUsageCostUsd } from '@happier-dev/protocol/usage/usageMoney';
+import { readSettledPaidAutomaticWorkMonthInTx } from '@/app/usage/usageQueryService';
+import { recordWorkflowPaidWorkUsageInTx } from '@/app/usage/usageWriteService';
 import { listAutomationTriggerDispositionsInSnapshot } from "@/app/automations/automationTriggerDispositionStore";
 import { readSharedWorkflowTriggerAudienceInTx } from '@/app/automations/automationSharedWorkflowSummaries';
 import type { AutomationV3WorkerClaimRequest } from '@happier-dev/protocol/automations/automationApiV3';
@@ -32,6 +35,8 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { isAutomationRunPreExecutionFailureDetailCodeV1, parseAutomationRunFailureDetailStoredEnvelopeV1, validateAutomationRunFailureDetailStoredEnvelopeOuterForModeV1,
     type AutomationRunPreExecutionFailureV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
+import { parseAutomationRunExecutionRecipeV1, validateAutomationRunExecutionRecipeOuterV1 }
+    from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { projectAutomationAccountCurrentnessWitnessV1, sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { WorkflowRunListRequestV1Schema, WorkflowRunAutomationSummariesRequestV1Schema, WorkflowRunCombinedSummariesRequestV1Schema, workflowRunListRequiresAcceptedProgramV1, workflowActivityDisplayRunIdsV1, WORKFLOW_ACTIVITY_TRIGGER_KINDS_V1,
@@ -1046,7 +1051,16 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
             ? await assertCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness)
             : await loadCurrentWorkflowAccountModeTx(tx, params.accountId, params.accountCurrentness, params.runId);
         const predecessor = readRetainedAutomationRunExecutionInputForWorkflowAdmission({ raw: params.definitionEnvelope, mode });
-        if (predecessor === null) {
+        const contributedRecipe = readFrozenContributedAutomationRecipe(params.definitionEnvelope);
+        const adopting = predecessor !== null || contributedRecipe !== undefined;
+        const bridgeEnvelope = contributedRecipe ? createCanonicalJsonSigningInput(contributedRecipe.template) : undefined;
+        if (contributedRecipe) {
+            if (grant || params.teamFirstStart) throw new WorkflowRunServiceError("run_access_denied");
+            const validated = validateAutomationRunExecutionRecipeOuterV1({
+                recipe: contributedRecipe, accountCurrentness: params.accountCurrentness,
+            });
+            if (validated.kind !== "available") throw new WorkflowRunServiceError("content_unavailable");
+        } else if (predecessor === null) {
             const definitionOuter = validateAutomationStoredContentEnvelopeOuterForMode({ raw: params.definitionEnvelope, mode });
             if (definitionOuter.kind !== "available") throw new WorkflowRunServiceError(definitionOuter.kind === "modeMismatch" ? "content_unavailable" : "invalid_input");
         } else if (params.originSessionId !== undefined || params.resultDelivery !== undefined
@@ -1062,7 +1076,7 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
             automationId: params.automationId,
             claimedByMachineId: params.machineId,
             attempt: params.expectedAttempt,
-            ...(predecessor ? { OR: [
+            ...(adopting ? { OR: [
                 { workflowCustodyState: "pending" },
                 { workflowCustodyState: null, ...automationRunWithoutExecutionWhere, state: "claimed" },
             ] } : { workflowCustodyState: "pending" }),
@@ -1070,8 +1084,15 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
             ...restriction,
             assignments: { some: assignment },
         }, select: workflowRunSelect });
-        if (!current || current.executionInputEnvelope !== params.definitionEnvelope) throw new WorkflowRunServiceError("currentness_conflict");
+        if (!current || (current.executionInputEnvelope !== params.definitionEnvelope
+            && !(bridgeEnvelope !== undefined && current.executionInputEnvelope === bridgeEnvelope
+                && current.workflowAcceptedSnapshotEnvelope === params.acceptedEnvelope))) {
+            throw new WorkflowRunServiceError("currentness_conflict");
+        }
         const cause = decodeAutomationRunCause(current);
+        if (contributedRecipe && (!cause || cause.kind === "manual")) {
+            throw new WorkflowRunServiceError("currentness_conflict");
+        }
         if (predecessor) {
             const origin = cause === null ? null : toAutomationRunExecutionInputV1Origin(cause);
             if (origin === null || createCanonicalJsonSigningInput(origin) !== createCanonicalJsonSigningInput(predecessor.origin)) {
@@ -1123,13 +1144,15 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
                 ...(predecessor || lifecycleSourceSessionId !== null ? {} : { scopeSessionId: originSessionId }) } },
             claimedByMachineId: params.machineId,
             attempt: params.expectedAttempt,
-            ...(predecessor ? { ...automationRunWithoutExecutionWhere, state: "claimed", workflowCustodyState: null } : { workflowCustodyState: "pending" }),
+            ...(adopting ? { ...automationRunWithoutExecutionWhere, state: "claimed", workflowCustodyState: null } : { workflowCustodyState: "pending" }),
             workflowAcceptedSnapshotEnvelope: null,
             workflowCheckpointEnvelope: null,
             executionInputEnvelope: params.definitionEnvelope,
             ...restriction,
             assignments: { some: assignment },
         }, data: { workflowAcceptedSnapshotEnvelope: params.acceptedEnvelope,
+            // The original input is now in the accepted snapshot. Keep the pending claim readable by older workers.
+            ...(bridgeEnvelope === undefined ? {} : { executionInputEnvelope: bridgeEnvelope }),
             workflowDisplaySummaryEnvelope: params.displayEnvelope ?? null, workflowHasCleanup: params.hasCleanup ?? null, workflowCustodyState: "pending", originSessionId,
             originDeliveryAckRevision: params.resultDelivery ? 0 : null,
             sourceArtifactId: params.sourceArtifactId ?? null, visibleTeamId, revision: { increment: 1 } } });
@@ -3477,6 +3500,65 @@ function workflowInputAdmissionWhere(params: Readonly<{
             lifecycle: { in: blockedRootLifecycles },
         } },
     };
+}
+
+type WorkflowPaidWorkClaim = Readonly<{
+    runId: string;
+    accountId: string;
+    machineId: string;
+    parentAttempt: number;
+}>;
+
+function readFrozenContributedAutomationRecipe(raw: string | null) {
+    const parsed = parseAutomationRunExecutionRecipeV1(raw);
+    return parsed.kind === "available" && parsed.recipe.target.kind === "contributedAction" ? parsed.recipe : undefined;
+}
+
+async function readActiveAutomaticRunForUsage(
+    tx: Tx, claim: WorkflowPaidWorkClaim, purpose: "first_start" | "settlement",
+) {
+    const active = workflowInputAdmissionWhere(claim);
+    const { state: _admissionState, workflowInvocations: _openRoot, ...assignedClaim } = active;
+    const eligible = purpose === "first_start" ? {
+        ...active, ...automationRunWithoutExecutionWhere, workflowCustodyState: null,
+        originKind: "automation" as const, state: "claimed" as const, leaseExpiresAt: workerLeaseActiveWhere(new Date()),
+    } : {
+        // Indexed Stop recovery can settle a returned bill for its pending assigned attempt after lease expiry.
+        ...assignedClaim, state: { in: ["claimed" as const, "running" as const, "pause_requested" as const, "cancelled" as const] },
+        workflowInvocations: { some: { parentRecordId: null, lifecycle: { in: ["cancel_requested" as const, "cancelled" as const] } } },
+    };
+    const run = await tx.automationRun.findFirst({
+        where: { causeKind: { in: ["trigger", "conversation"] }, OR: [active, eligible] },
+        select: { accountId: true, originSessionId: true, workflowCustodyState: true, executionInputEnvelope: true },
+    });
+    if (!run || (run.workflowCustodyState === null && !readFrozenContributedAutomationRecipe(run.executionInputEnvelope))) {
+        throw new WorkflowRunServiceError("run_access_denied");
+    }
+    return run;
+}
+
+/** Read the budget in the verified automatic claim's requester Account. */
+export async function readWorkflowPaidWorkMonth(claim: WorkflowPaidWorkClaim) {
+    return await inReadSnapshot(async tx => {
+        const run = await readActiveAutomaticRunForUsage(tx, claim, "first_start");
+        const { settledUsd } = await readSettledPaidAutomaticWorkMonthInTx(tx, { accountId: run.accountId, now: new Date() });
+        return { settledUsd: serializeUsageCostUsd(settledUsd) };
+    }, { transactionClass: "workflow-paid-work-month" });
+}
+
+/** The admitted automatic claim owns its returned bill while it drains. */
+export async function settleWorkflowPaidWork(claim: WorkflowPaidWorkClaim & Readonly<{
+    observation: WorkflowPaidWorkObservationV1;
+}>) {
+    return await inTx(async tx => {
+        const run = await readActiveAutomaticRunForUsage(tx, claim, "settlement");
+        const result = await recordWorkflowPaidWorkUsageInTx(tx, {
+            accountId: run.accountId, sessionId: run.originSessionId, machineId: claim.machineId,
+            observation: claim.observation,
+        });
+        if (!result.ok) throw new WorkflowRunServiceError("invalid_input");
+        return { eventId: result.event.id };
+    }, { transactionClass: "workflow-paid-work-settlement" });
 }
 
 /** Reserve an observation on the admitted Run before handing it to an Agent. */

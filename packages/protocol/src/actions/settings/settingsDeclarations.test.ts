@@ -41,6 +41,18 @@ it('refuses shortcuts for catalog Actions without a UI execution surface and unk
   }
 });
 
+it('writes the paid automatic work Account preference through the Settings Action declaration', () => {
+  const declaration = readBuiltInSettingDeclarationV1('account.paidAutomaticWork');
+  expect(declaration).not.toBeNull();
+  if (!declaration) return;
+  const settings = accountSettingsParse({});
+  const bounded = { mode: 'bounded', perRunUsd: 2.5, perMonthUsd: 25 };
+  expect(readBuiltInAccountSettingValueV1(declaration, settings)).toEqual({ mode: 'unlimited' });
+  expect(buildBuiltInAccountSettingMutationV1(declaration, settings, bounded)).toEqual({ paidAutomaticWorkV1: bounded });
+  expect(buildBuiltInAccountSettingMutationV1(declaration, settings, { mode: 'manual' })).toEqual({ paidAutomaticWorkV1: { mode: 'manual' } });
+  expect(parseBuiltInAccountSettingValueV1(declaration, { ...bounded, perRunUsd: -2 })).toEqual({ success: false });
+});
+
 it('lets Settings Actions configure the existing Connected Account quota summaries', () => {
   const declaration = readBuiltInSettingDeclarationV1('connectedServices.quotaSummaryStrategy');
   expect(declaration).toBeTruthy();

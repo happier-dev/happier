@@ -3,6 +3,7 @@ import type { ProtocolSchemaOutput } from '../protocol/protocolFacade.js';
 import * as schemas from './schemas/savedDatabaseQuery.js';
 import { DatabaseStatementReadSavedQueryInputV1Schema as savedInput } from './schemas/databaseOperands.js';
 
+export const DatabaseMaximumBytesBilledV1Schema = projectZodProtocolSchema(schemas.DatabaseMaximumBytesBilledV1Schema);
 export const SavedDatabaseQueryRefV1Schema = projectZodProtocolSchema(schemas.SavedDatabaseQueryRefV1Schema);
 export type SavedDatabaseQueryRefV1 = ProtocolSchemaOutput<typeof SavedDatabaseQueryRefV1Schema>;
 export const SavedDatabaseQueryTrustStatusV1Schema = projectZodProtocolSchema(schemas.SavedDatabaseQueryTrustStatusV1Schema);

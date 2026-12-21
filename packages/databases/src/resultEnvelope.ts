@@ -240,7 +240,7 @@ function fitPartialRow(input: DatabaseOperationInputV1, result: DatabaseRowsResu
 
 function fitRows(input: DatabaseOperationInputV1, result: DatabaseRowsResultV1,
     build: (result: DatabaseRowsResultV1) => DatabaseOperationResultV1,
-    continuation: (count: number) => DatabaseContinuationV1 | undefined): DatabaseOperationResultV1 {
+    continuation: (count: number) => DatabaseContinuationV1 | undefined, providerPage = false): DatabaseOperationResultV1 {
     const framingBytes = measureExternalActionResultResponseEnvelopeUtf8BytesV1(build({ ...result, rows: [], completeness: incomplete() }));
     let bytes = 0;
     let retained = 0;
@@ -254,6 +254,7 @@ function fitRows(input: DatabaseOperationInputV1, result: DatabaseRowsResultV1,
     // Preserve the complete prefix. A separate cell request retains an oversized
     // first row without reclassifying its partial value as a complete SQL cell.
     if (retained === 0 && result.rows[0]) {
+        if (providerPage) return unavailable;
         const fitted = fitPartialRow(input, result, result.rows[0], build, continuation);
         if (fitted) return fitted;
     }
@@ -302,8 +303,11 @@ export function relationCatalogueContinuation(
 }
 
 /** Fit typed database data to the canonical Action transport response envelope. */
-export function fitDatabaseOperationResult(input: DatabaseOperationInputV1, result: DatabaseOperationResultV1): DatabaseOperationResultV1 {
-    if (input.operation === 'statement.run' && input.mode === 'read' && result.ok && result.operation === 'statement.run') result = projectRead(input, result);
+export function fitDatabaseOperationResult(input: DatabaseOperationInputV1, result: DatabaseOperationResultV1,
+    options?: { providerContinuation: (returnedRows: number) => DatabaseContinuationV1 }): DatabaseOperationResultV1 {
+    if (!options && input.operation === 'statement.run' && input.mode === 'read' && result.ok && result.operation === 'statement.run') {
+        result = projectRead(input, result);
+    }
     if (isExternalActionResultWithinResponseEnvelopeLimitV1(result)) return result;
     if (!result.ok) return unavailable;
     if (result.operation === 'schemas.list' && input.operation === 'schemas.list') {
@@ -341,9 +345,9 @@ export function fitDatabaseOperationResult(input: DatabaseOperationInputV1, resu
             if (isExternalActionResultWithinResponseEnvelopeLimitV1(complete)) { fitted = complete; continue; }
             const next = fitRows(input, original,
                 value => ({ ...fitted, results: fitted.results.map((old, position) => position === index ? { ...original, ...value } : old) }),
-                count => input.operation === 'statement.run' && input.mode === 'read'
+                options?.providerContinuation ?? (count => input.operation === 'statement.run' && input.mode === 'read'
                     ? rerun(input, { kind: 'rows', offset: readRowOffset(input) + count }, original.rows.length)
-                    : undefined);
+                    : undefined), options !== undefined);
             if (!next.ok || next.operation !== 'statement.run') {
                 // Delivery must not relabel a successful native mutation as a
                 // failed operation merely because RETURNING metadata is large.
