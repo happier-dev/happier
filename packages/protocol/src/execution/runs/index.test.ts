@@ -576,6 +576,16 @@ describe('executionRuns protocol', () => {
     }
   });
 
+  it('carries the target refusal reason across repeated Start failure projection', () => {
+    const details = {
+      executionRunStart: { v: 1, runCreation: 'noRunCreated' },
+      reason: 'local_session_rpc_unavailable',
+    };
+    expect(withExecutionRunStartFailureDetails(details, 'noRunCreated')).toEqual(details);
+    expect(ExecutionRunStartFailureDetailsV1Schema.parse(details)).toEqual(details);
+    expect(readExecutionRunStartRunCreation(details)).toBe('noRunCreated');
+  });
+
   it('preserves a closed, content-free role admission refusal through start projection', () => {
     const details = { executionRunStart: { v: 1, runCreation: 'noRunCreated',
       refusal: { code: 'role_overrides_unavailable', phase: 'agent_start_context' } } };

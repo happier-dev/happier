@@ -104,6 +104,23 @@ const ExecutionRunRefusalReasonSchema = lazyZodSchema(() => z.union([
   AccountRoleOverridesUnavailableReasonV1Schema,
 ]));
 
+const ExecutionRunStartTargetUnavailableReasonSchema = lazyZodSchema(() => z.enum([
+  'local_account_admission_unavailable',
+  'direct_machine_transport_unavailable',
+  'permission_request_store_unsupported',
+  'workflow_observation_sink_unsupported',
+  'local_session_rpc_unavailable',
+  'session_transport_resolution_failed',
+  'direct_machine_mismatch',
+  'admitted_machine_mismatch',
+  'session_resume_failed',
+]));
+export type ExecutionRunStartTargetUnavailableReason = z.infer<typeof ExecutionRunStartTargetUnavailableReasonSchema>;
+
+const ExecutionRunStartFailureReasonSchema = lazyZodSchema(() => z.union([
+  ExecutionRunRefusalReasonSchema, ExecutionRunStartTargetUnavailableReasonSchema,
+]));
+
 const ExecutionRunStartInputIssuesSchema = lazyZodSchema(() => z.array(z.omit(ActionInputIssueSchema, { message: true })));
 
 /**
@@ -121,7 +138,7 @@ export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
     providerError: z.ZodMiniOptional<typeof ProviderErrorV1Schema>;
     uxDiagnostic: z.ZodMiniOptional<typeof ConnectedServiceUxDiagnosticV1Schema>;
     issues: z.ZodMiniOptional<typeof ExecutionRunStartInputIssuesSchema>;
-    reason: z.ZodMiniOptional<typeof ExecutionRunRefusalReasonSchema>;
+    reason: z.ZodMiniOptional<typeof ExecutionRunStartFailureReasonSchema>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   executionRunStart: ExecutionRunStartFailureEvidenceV1Schema,
   agentStartRefusal: z.optional(AgentStartRefusalV1Schema),
@@ -131,7 +148,7 @@ export const ExecutionRunStartFailureDetailsV1Schema: z.ZodMiniObject<{
   providerError: z.optional(ProviderErrorV1Schema),
   uxDiagnostic: z.optional(ConnectedServiceUxDiagnosticV1Schema),
   issues: z.optional(ExecutionRunStartInputIssuesSchema),
-  reason: z.optional(ExecutionRunRefusalReasonSchema),
+  reason: z.optional(ExecutionRunStartFailureReasonSchema),
 }));
 export type ExecutionRunStartFailureDetailsV1 = z.infer<typeof ExecutionRunStartFailureDetailsV1Schema>;
 
@@ -172,7 +189,7 @@ export function withExecutionRunStartFailureDetails(
   const preflight = ExecutionRunPreflightFailureV1Schema.safeParse(details && typeof details === 'object'
     && 'executionRunPreflight' in details ? details.executionRunPreflight : undefined);
   const uxDiagnostic = readConnectedServiceUxDiagnosticFromError(details);
-  const reason = ExecutionRunRefusalReasonSchema.safeParse(details && typeof details === 'object'
+  const reason = ExecutionRunStartFailureReasonSchema.safeParse(details && typeof details === 'object'
     && 'reason' in details ? details.reason : undefined);
   return {
     executionRunStart: { v: 1, runCreation, ...(parsedClass.success ? { errorClass: parsedClass.data } : {}),
