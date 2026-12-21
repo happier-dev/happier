@@ -606,11 +606,11 @@ it('previews a Git link before Review and installs only from Review (Add from Gi
     };
     // The host's preview and install capabilities are the dialog's contract; their Actions are covered by their owners.
     let finishPreview: (() => void) | null = null;
-    const onPreviewGit = vi.fn(() => new Promise<{ kind: 'preview'; preview: typeof preview }>((resolve) => {
-        finishPreview = () => resolve({ kind: 'preview', preview });
+    const review = vi.fn(async (accept: () => void) => { accept(); });
+    const onPreviewGit = vi.fn(() => new Promise<{ kind: 'preview'; preview: typeof preview; review: typeof review }>((resolve) => {
+        finishPreview = () => resolve({ kind: 'preview', preview, review });
     }));
-    const onInstallGit = vi.fn(async (_source: unknown, accept: () => void) => { accept(); });
-    const screen = await renderAddDialog({ onInstallGit, onPreviewGit });
+    const screen = await renderAddDialog({ onPreviewGit });
     const gitTab = screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith(':mode:git'))[0];
     await screen.pressByTestIdAsync(gitTab!.props.testID);
     await waitForHomeGovernance(() => expect(screen.findByTestId('plugins.add.git.url')).not.toBeNull());
@@ -623,7 +623,7 @@ it('previews a Git link before Review and installs only from Review (Add from Gi
     await waitForHomeGovernance(() => expect(screen.findByTestId('plugins.add.git.previewSummary')).not.toBeNull());
     expect(screen.findByTestId('plugins.add.git.previewReading')).toBeNull();
     expect(onPreviewGit).toHaveBeenCalledExactlyOnceWith({ locator: 'https://github.com/acme/tools' });
-    expect(onInstallGit).not.toHaveBeenCalled();
+    expect(review).not.toHaveBeenCalled();
     const text = screen.getTextContent();
     expect(text).toContain('Acme tools');
     // Where it resolves: the repository, then its release and the short commit it would install.
@@ -637,6 +637,6 @@ it('previews a Git link before Review and installs only from Review (Add from Gi
     expect(screen.findByTestId('plugins.add.git.footer')?.findAll(node => node.props.testID === 'plugins.add.git.review').length)
         .toBeGreaterThan(0);
     await screen.pressByTestIdAsync('plugins.add.git.review');
-    expect(onInstallGit).toHaveBeenCalledExactlyOnceWith({ locator: 'https://github.com/acme/tools' }, expect.any(Function));
+    expect(review).toHaveBeenCalledExactlyOnceWith(expect.any(Function));
     await screen.unmount();
 });

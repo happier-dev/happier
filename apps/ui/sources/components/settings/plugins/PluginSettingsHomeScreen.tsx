@@ -22,6 +22,8 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useLocalSettingMutable } from '@/sync/store/hooks';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -227,7 +229,11 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
     });
     // An empty Installed page offers its one Add in the body, so the header withholds its own (DESIGN "Emptiness is designed").
     const addInBody = activeView === 'installed' && installedCollectionState === 'empty';
-    const openAdd = () => openPluginAddModal({ host, onInstallGit: state.runGitSourceInstall, onPreviewGit: state.previewGitSource });
+    const previewGitSource = useEventCallback(state.previewGitSource);
+    const openAdd = () => {
+        const account = captureActiveServerAccountScopeCurrentness();
+        openPluginAddModal({ host, onPreviewGit: source => account.isCurrent() ? previewGitSource(source) : Promise.resolve(null) });
+    };
     // Where each plugin runs across the Account, from the one plugin/machine matrix owner.
     const installedPresented = isFocused && layoutPresented && !legacyDiscoveryHandoff && activeView === 'installed';
     const machineMatrix = usePluginMachineMatrix({ enabled: installedPresented });

@@ -30,7 +30,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
-import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
+import { bindMachineAdministrationTargetPreferencesFixture, replaceMachineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 
 const boundary = vi.hoisted(() => ({
     rpc: vi.fn<(request: Readonly<{ machineId: string; serverId?: string | null; method: string; payload: unknown }>) => Promise<unknown>>(),
@@ -144,7 +144,6 @@ async function renderRemovalOwner(
         'plugins.dev.submit': ['ui'], 'plugins.dev.unregister': ['ui'], 'plugins.dev.test': ['ui'], 'plugins.pack': ['ui'],
     } });
     let serverContent: unknown = { t: 'plain', v: {
-        ...machineAdministrationTargetPreferencesFixture(options.noTarget ? {} : { 'plugins.home': selectedTarget }),
         actionsSettingsV1: developmentActionsSettings,
     } };
     let serverVersion = 1;
@@ -401,14 +400,9 @@ async function renderRemovalOwner(
     storage.getState().activateProfileScope(scope);
     await storage.getState().activateSettingsScope(scope);
     storage.getState().applySettings({ ...storage.getState().settings,
-        ...machineAdministrationTargetPreferencesFixture(options.noTarget ? {} : { 'plugins.home': selectedTarget }),
         actionsSettingsV1: developmentActionsSettings,
     }, serverVersion);
-    // The Machine choice is a device-local preference: write it where the selector's own writer
-    // puts it. The Account settings write above carries the same version, so it cannot deliver it.
-    storage.getState().applySettingsLocal({
-        ...machineAdministrationTargetPreferencesFixture(options.noTarget ? {} : { 'plugins.home': selectedTarget }),
-    });
+    bindMachineAdministrationTargetPreferencesFixture(scope).replace(options.noTarget ? {} : { 'plugins.home': selectedTarget });
     const machine = createMachineFixture({ id: 'controller-1', installationId: 'installation-1', activeAt: Date.now(),
         presenceProtocolVersion: 1 });
     storage.getState().applyMachines(twoMachines ? [machine, { ...machine, id: 'controller-2', installationId: 'installation-2' }] : [machine], true, { sourceServerId: scope.serverId });
@@ -854,13 +848,15 @@ describe('My plugins presented demand and shared Add continuation', () => {
     });
 
     it('keeps no selected Machine distinct from disconnected through the real settings hook', async () => {
-        const { hook, storage, scope } = await renderRemovalOwner('disable', [], { noTarget: true });
+        const { hook, scope } = await renderRemovalOwner('disable', [], { noTarget: true });
         await vi.waitFor(() => expect(hook.getCurrent().administrationTargetSelection.state.kind).toBe('unselected'));
         expect(hook.getCurrent().readOnlySnapshotNotice).toEqual({ reason: 'noTarget' });
         expect(boundary.rpc.mock.calls).toHaveLength(0);
-        await act(async () => { storage.getState().applySettings({ ...storage.getState().settings,
-            ...machineAdministrationTargetPreferencesFixture({ 'plugins.home': { serverIdentityId: scope.serverId, machineId: 'controller-1' } }),
-        }, 2); });
+        await act(async () => {
+            replaceMachineAdministrationTargetPreferencesFixture(scope, {
+                'plugins.home': { serverIdentityId: scope.serverId, machineId: 'controller-1' },
+            });
+        });
         await vi.waitFor(() => expect(hook.getCurrent().daemonOperationsAvailable).toBe(true));
         expect(hook.getCurrent().readOnlySnapshotNotice).toBeNull();
     });
@@ -1406,6 +1402,64 @@ it('keeps the Git source in Settings through a refused install and closes after 
     }
 });
 
+it.each(['before Preview', 'after Preview'] as const)('recovers mounted Add from Git when the Machine changes %s', async (change) => {
+    const locator = 'https://github.com/acme/example-compute';
+    const { hook, actionRequests, publishMachine } = await renderRemovalOwner('disable', [], {
+        gitActionResult: async (actionId) => actionId === 'plugins.git.preview' ? { ok: true, result: {
+            ok: true, source: { locator }, resolvedCommit: 'a'.repeat(40),
+            release: { kind: 'stableRelease', tag: 'v1.2.3' },
+            summary: { sourceId: 'git-preview', kind: 'plugin', itemId: 'example.compute', title: 'Example compute' },
+        } } : { ok: true, result: {
+            kind: 'approval_request_created', actionId: 'plugins.install', artifactId: 'git-install-approval',
+        } },
+    });
+    const { ModalProvider } = await import('@/modal');
+    const { PluginSettingsHomeScreen } = await import('../PluginSettingsHomeScreen');
+    const screen = await renderSettingsView(React.createElement(ModalProvider, null,
+        React.createElement(AppPaneProvider, null, React.createElement(PluginSettingsHomeScreen))),
+    { wrapper: CatalogPresentation });
+    const gitRequests = () => actionRequests.filter(({ actionId }) => actionId === 'plugins.git.preview' || actionId === 'plugins.install');
+    try {
+        await screen.pressByTestIdAsync('settings.plugins.add');
+        await waitForControl(screen, 'plugins.add:collection');
+        const gitTab = screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith(':mode:git'))[0]!;
+        await screen.pressByTestIdAsync(gitTab.props.testID);
+        await waitForControl(screen, 'plugins.add.git.url');
+        await act(async () => { screen.changeTextByTestId('plugins.add.git.url', locator); });
+        if (change === 'after Preview') {
+            await screen.pressByTestIdAsync('plugins.add.git.preview');
+            await vi.waitFor(() => expect(screen.findByTestId('plugins.add.git.review')?.props.disabled).toBe(false));
+        }
+
+        await act(async () => { publishMachine({ active: false }); });
+        await vi.waitFor(() => expect(hook.getCurrent().executionMachineId).toBeNull());
+        if (change === 'before Preview') {
+            await screen.pressByTestIdAsync('plugins.add.git.preview');
+            await waitForControl(screen, 'plugins.add.git.previewFailed-action');
+        }
+        await act(async () => { publishMachine({ active: true, daemonStateVersion: 2 }); });
+        await vi.waitFor(() => expect(hook.getCurrent().executionMachineId).toBe('controller-1'));
+
+        if (change === 'after Preview') {
+            await screen.pressByTestIdAsync('plugins.add.git.review');
+        }
+        const earlierPreviews = change === 'after Preview' ? 1 : 0;
+        expect(gitRequests().map(({ actionId }) => actionId)).toEqual(Array(earlierPreviews).fill('plugins.git.preview'));
+        expect(screen.findByTestId('plugins.add.git.url')?.props.value).toBe(locator);
+        expect(screen.findByTestId('plugins.add.git.previewFailed-action')).not.toBeNull();
+        await screen.pressByTestIdAsync('plugins.add.git.previewFailed-action');
+        expect(gitRequests().map(({ envelope }) => envelope.input)).toEqual(
+            Array(earlierPreviews + 1).fill({ machineId: 'controller-1', source: { locator } }),
+        );
+        await vi.waitFor(() => expect(screen.findByTestId('plugins.add.git.review')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('plugins.add.git.review');
+        await vi.waitFor(() => expect(screen.findByTestId('plugins.add.git.url')).toBeNull());
+        expect(gitRequests().at(-1)).toMatchObject({ actionId: 'plugins.install', envelope: {
+            input: { machineId: 'controller-1', source: { kind: 'git', locator } },
+        } });
+    } finally { await screen.unmount(); }
+});
+
 describe('Add from Git preview refusal through the Machine Action boundary', () => {
     async function openPreview(options: Parameters<typeof renderRemovalOwner>[2]) {
         const { hook, actionRequests } = await renderRemovalOwner('disable', [], options);
@@ -1414,7 +1468,7 @@ describe('Add from Git preview refusal through the Machine Action boundary', () 
         // The dialog consumes the real settings owner's preview, whose Action answer comes from the network boundary.
         const screen = await renderSettingsView(React.createElement(CorePluginUiPresentationScope, null,
             React.createElement(PluginAddModal, { onClose: () => {}, params: {
-                onInstallGit: async () => {}, onPreviewGit: source => hook.getCurrent().previewGitSource(source),
+                onPreviewGit: source => hook.getCurrent().previewGitSource(source),
             } })), { wrapper: CatalogPresentation });
         const gitTab = screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith(':mode:git'))[0];
         await screen.pressByTestIdAsync(gitTab!.props.testID);
