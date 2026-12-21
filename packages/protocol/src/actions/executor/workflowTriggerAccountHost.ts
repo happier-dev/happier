@@ -4,6 +4,7 @@ import { WORKFLOW_TRIGGER_SET_STORAGE_NAME } from '../../workflows/workflowStepL
 import type {
   AutomationDefinitionCreateRequest,
   AutomationDefinitionDetail,
+  AutomationDefinitionListItem,
   AutomationDefinitionPatchRequest,
   AutomationDefinitionReconcileRequest,
   AutomationTriggerReconcileExistingItem,
@@ -170,7 +171,7 @@ export type WorkflowTriggerAccountHostParams = Readonly<{
 type RequesterScopeTrigger = Readonly<{
   id: string;
   enabled: boolean;
-  definition: AutomationTriggerDefinitionInput | AutomationDefinitionDetail['triggers'][number];
+  definition: AutomationTriggerDefinitionInput | AutomationDefinitionListItem['triggers'][number];
 }>;
 
 type WorkflowRequesterScopeTarget = Readonly<{
@@ -181,7 +182,7 @@ type WorkflowRequesterScopeTarget = Readonly<{
 }>;
 
 /** A deployment health observer uses its saved watcher, while Workflows use their execution assignments. */
-export function projectWorkflowRequesterScopeTargets(row: Pick<AutomationDefinitionDetail, 'id' | 'enabled' | 'observationOnly'> & Readonly<{
+export function projectWorkflowRequesterScopeTargets(row: Pick<AutomationDefinitionListItem, 'id' | 'enabled' | 'observationOnly'> & Readonly<{
   assignments?: readonly Readonly<{ machineId: string; enabled?: boolean }>[];
   triggers: readonly RequesterScopeTrigger[];
 }>): WorkflowRequesterScopeTarget[] {
@@ -1012,7 +1013,7 @@ if (trigger.kind === 'sessionLifecycle') {
     return pluginJsonValuesEqual((await storedEvent(row, retained.id, current)).definition,
       createAutomationPluginEventTriggerDefinitionV1(requested));
   };
-  const requesterScopes = (row: AutomationDefinitionDetail) => projectWorkflowRequesterScopeTargets({ ...row,
+  const requesterScopes = (row: Pick<AutomationDefinitionListItem, 'id' | 'enabled' | 'observationOnly' | 'assignments' | 'triggers'>) => projectWorkflowRequesterScopeTargets({ ...row,
     triggers: row.triggers.map(definition => ({ id: definition.id, enabled: definition.enabled, definition })),
   });
   const requesterScopeKey = ({ scopeId, machineId }: ReturnType<typeof requesterScopes>[number]) =>
