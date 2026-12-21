@@ -1618,6 +1618,44 @@ describe('Database workbench surfaces', () => {
     }
   });
 
+  it.each([
+    { localId: 'database-session-rail', target: { kind: 'session', sessionId: 'session-access' } },
+    { localId: 'insights-project-rail', target: { kind: 'project', projectKey: 'project-access' } },
+  ] as const)('opens the selected database access from $localId', async ({ localId, target }) => {
+    const readAccess = databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1);
+    const daemon = daemonAnswers([descriptor]);
+    const executeAction = vi.fn(async (request: PluginUiTestkitExecuteActionInput) => {
+      if (request.action !== readAccess) return daemon(request);
+      return projectNativeJsonValueForTransport({
+        setBy: 'machine', agentAccess: 'read', access: descriptor.access,
+      });
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: localId, mountNonce: localId },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope
+        environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{
+          renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null,
+          renderPopover: input => phoneSheet(input, 240),
+        }}
+      >{renderRail(context)}</PluginUiHostPresentationScope>,
+      launchInput: projectNativeJsonValueForTransport({ scope }),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId }, container: 'rightSidebarTab' }, target }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    try {
+      await fixture.findByRole('button', { name: 'Choose a database' });
+      await fixture.press(await fixture.getByRole('button', { name: 'Read only' }));
+      expect(await fixture.getByText('Agents')).toBeTruthy();
+      expect(executeAction).toHaveBeenCalledWith(
+        expect.objectContaining({ action: readAccess, input: { target: descriptor.target } }),
+      );
+    } finally { await fixture.dispose(); }
+  });
+
   it('searches all schemas in one paged catalog request on the first keystroke', async () => {
     const base = daemonAnswers([descriptor]);
     const reads: (JsonValue | undefined)[] = [];
