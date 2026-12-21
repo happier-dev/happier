@@ -1674,7 +1674,15 @@ async function prepareContributedActionInvocation(
                 }
                 const parsed = PluginJsonValueV2Schema.safeParse(request.input ?? null);
                 if (!parsed.success) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
-                const outcome = await dispatchPluginSurfaceAction({ ...input, input: parsed.data, hostAction,
+                // The signed Machine relay projects the invocation Session. Carry the exact
+                // source already admitted by the picker and the Action executor into that relay.
+                const selectedSession = caller && input.sessionAddress !== undefined
+                    && projectedAction.execution.target === 'daemon' && projectedAction.sessionTarget?.cardinality === 'one'
+                    ? request.context.sessionTargetsV1?.targets[0] : undefined;
+                const resumedHostAction = selectedSession
+                    ? { ...hostAction, context: { ...hostAction.context, defaultSessionId: selectedSession.sessionId } }
+                    : hostAction;
+                const outcome = await dispatchPluginSurfaceAction({ ...input, input: parsed.data, hostAction: resumedHostAction,
                     expectedContributorOccurrenceId: projectedAction.occurrenceId });
                 if (outcome.ok) return withActionAutomationNoticesV1({ ok: true, result: outcome.result }, outcome.automationNotices);
                 const errorCode = outcome.reason === 'plugin_ui_action_outcome_unknown'

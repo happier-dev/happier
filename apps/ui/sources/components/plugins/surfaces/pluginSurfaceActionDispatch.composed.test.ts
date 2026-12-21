@@ -8804,6 +8804,94 @@ async function runMountedHomeApproval(custody: PluginSourceCustodyV1, retireBefo
     }
 }
 
+it.each(['Design Home', 'unissued selection', 'mismatched operand'] as const)(
+    'opens the admitted source through the signed mounted Machine Action (%s)', async selection => {
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const home = rpcHomes.get('server-client-action')!;
+        const lifetime = clientAccountLifetime();
+        const surface = surfaceContext();
+        const action = { pluginId: surface.pluginId, localId: 'read-source' };
+        const picked = { serverId: lifetime.scope.serverId, sessionId: 'picked-source' };
+        const other = { serverId: lifetime.scope.serverId, sessionId: 'other-source' };
+        const machineId = 'source-machine';
+        const installationId = 'source-installation';
+        const mountedBinding = { ...mountedCallerBinding({ machineId }), sourceCustody: TARGET_SOURCE_CUSTODY };
+        const projected = PluginProjectedActionV2Schema.parse({
+            ...resolveDaemonTargetAction(action), scopes: ['global', 'session'], surfaces: ['ui', 'plugin'],
+            readOnly: true, sessionTarget: { field: 'sessionId', cardinality: 'one' },
+        });
+        const qualifiedId = buildQualifiedPluginContributionKey(action);
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, actionsById: { [qualifiedId]: projected } };
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            listContributedActionDefinitions: () => [projectedActionToDefinition(projected, projection)],
+            sessionList: async () => ({ sessions: [picked, other].map(address => ({ id: address.sessionId,
+                serverId: address.serverId, machineId, updatedAt: 1, active: false, presence: null })), nextCursor: null, hasNext: false }),
+            resolveSessionReference: async ({ sessionId }) => {
+                const address = [picked, other].find(entry => entry.sessionId === sessionId);
+                return address ? { kind: 'unique', address } : { kind: 'none' };
+            },
+            invokeContributedAction: request => executeCurrentUiContextContributedAction(request, {
+                execute: Object.assign(executor.execute, { prepare: executor.prepare }), context: request.context,
+            }),
+        }));
+        const openedSessions: Array<string | undefined> = [];
+        const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: home.serverUrl,
+            serverIdentityId: 'srv_client_action', accountId: lifetime.scope.accountId, machineId, installationId,
+            actionId: 'action.invoke', tokenEpoch: 0,
+            execute(input, context) {
+                expect(input).toMatchObject({ action, input: { sessionId: picked.sessionId } });
+                expect(context.target).toEqual({ kind: 'machine', machineId });
+                openedSessions.push(context.invocation.defaultSessionId);
+                return { imageAvailable: context.invocation.defaultSessionId === picked.sessionId };
+            },
+        });
+        accountBrowserRelay.enabled = true;
+        onTestFinished(() => { accountBrowserRelay.enabled = false; });
+        network.setHttpResponder(async (url, init) => {
+            const endpoint = new URL(String(url));
+            return await boundary.handle(endpoint, init) ?? createEmptyAccountBootstrapHttpResponse(endpoint.pathname, init);
+        });
+        await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({
+            id: machineId, accountId: lifetime.scope.accountId, machine: {
+                activeAt: Date.now(), access: boundary.machine.access, installationId,
+                installationPublicKey: boundary.machine.installationPublicKey,
+            },
+        })]);
+        clientActionSchemasByQualifiedId.set(qualifiedId, {
+            inputSchema: { type: 'object', properties: { sessionId: { type: 'string' } },
+                required: ['sessionId'], additionalProperties: false },
+        });
+        onTestFinished(() => { clientActionSchemasByQualifiedId.delete(qualifiedId); });
+        const api = createPluginSurfaceActionHostApi({
+            surfaceContext: surface, callerBinding: mountedBinding, actionAccountLifetime: lifetime,
+            callerSourceCustody: TARGET_SOURCE_CUSTODY,
+            resolveContributedAction: resolveExactClientAction(projected),
+            contributedAction: { machineId, serverId: home.id, accountLifetime: lifetime },
+            hostAction: { execute: Object.assign(executor.execute, { prepare: executor.prepare }),
+                context: { serverId: picked.serverId, runtimeAccountId: lifetime.scope.accountId, authority: 'present_user' },
+            },
+        });
+        onTestFinished(() => { api.dispose?.(); });
+        const mounted = { activeMountedUi: true, activeHostedWebUi: true } as const;
+        expect(await api.handleRequest(executeActionRequest({ action: 'session.list', input: {} }), mounted))
+            .toMatchObject({ sessions: [{ id: picked.sessionId }, { id: other.sessionId }] });
+        const address = selection === 'unissued selection' ? { ...picked, sessionId: 'unissued-source' } : picked;
+        const result = await api.handleRequest(executeActionRequest({ action,
+            input: { sessionId: selection === 'mismatched operand' ? other.sessionId : address.sessionId }, sessionAddress: address,
+        }), mounted);
+        if (selection === 'Design Home') {
+            expect(openedSessions, JSON.stringify(result)).toHaveLength(1);
+            expect(result).toEqual({ imageAvailable: true });
+        } else {
+            expect(result).toMatchObject({ diagnostics: [selection === 'unissued selection'
+                ? 'session_address_unsupported' : 'session_address_mismatch'] });
+            expect(openedSessions).toEqual([]);
+        }
+    },
+);
+
 describe('plugin-surface action branch selection', () => {
     it.each(['exact press', 'automation', 'another Session', 'another Home', 'another Action', 'no send access', 'repeat Send'] as const)(
         'projects person authority only on the exact nested Session Send (%s)', async scenario => {
