@@ -2,6 +2,7 @@ import { computeSha256HexDigest, type JsonValue } from '@happier-dev/plugin-sdk'
 import {
     EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
     isExternalActionResultWithinResponseEnvelopeLimitV1,
+    measureExternalActionResultResponseEnvelopeUtf8BytesV1,
 } from '@happier-dev/plugin-sdk/actions';
 import { decodeBase64, encodeBase64, readPaddedBase64DecodedLength } from '@happier-dev/plugin-sdk/protocol';
 import { isPortableRelativePath } from '@happier-dev/plugin-sdk/protocol';
@@ -113,38 +114,41 @@ export function encodeDesignRepoActionMediaForEnvelope(
 ): DesignRepoActionMedia {
     const assets: DesignRepoActionMedia['assets'] = [...deferred];
     const fontFaces = media.fontFaces === undefined ? undefined : [...media.fontFaces];
+    const packed = { assets, ...(fontFaces === undefined ? {} : { fontFaces }), ...(media.transfer ? { transfer: media.transfer } : {}) };
+    const emptyArrayEnvelopeBytes = measureExternalActionResultResponseEnvelopeUtf8BytesV1([]);
+    const appendBytes = (entry: DesignRepoActionMedia['assets'][number]) =>
+        measureExternalActionResultResponseEnvelopeUtf8BytesV1([entry]) - emptyArrayEnvelopeBytes + (assets.length ? 1 : 0);
+    let envelopeBytes: number | undefined;
     for (const { assetId, mime, bytes, sha256 } of media.assets) {
-        const estimatedBase64Bytes = Math.ceil(bytes.length / 3) * 4;
-        const inlineEntry = estimatedBase64Bytes < EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES
-            ? { assetId, mime, base64: encodeBase64(bytes) }
-            : undefined;
-        if (inlineEntry) {
-            const candidateAssets = [...assets, inlineEntry];
-            const candidateEnvelope: Record<string, JsonValue> = {
-                ...envelopeWithoutMedia,
-                media: {
-                    assets: candidateAssets,
-                    ...(fontFaces === undefined ? {} : { fontFaces }),
-                    ...(media.transfer ? { transfer: media.transfer } : {}),
-                },
-            };
-            if (isExternalActionResultWithinResponseEnvelopeLimitV1(candidateEnvelope)) {
-                assets.push(inlineEntry);
+        const base64Bytes = Math.ceil(bytes.length / 3) * 4;
+        if (base64Bytes < EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) {
+            if (envelopeBytes === undefined) {
+                try { envelopeBytes = measureExternalActionResultResponseEnvelopeUtf8BytesV1({ ...envelopeWithoutMedia, media: packed }); }
+                catch { envelopeBytes = Infinity; } // A result refused by the strict JSON owner cannot carry inline bytes.
+            }
+            const inlineEntry = { assetId, mime, base64: '' };
+            // Padded Base64 is unescaped ASCII inside the already measured JSON string.
+            const nextBytes = envelopeBytes + appendBytes(inlineEntry) + base64Bytes;
+            if (nextBytes <= EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES) {
+                assets.push({ ...inlineEntry, base64: encodeBase64(bytes) });
+                envelopeBytes = nextBytes;
                 continue;
             }
         }
-        assets.push({
+        const deferredEntry = {
             assetId,
             mime,
             transfer: {
-                kind: 'repo_asset_chunks',
+                kind: 'repo_asset_chunks' as const,
                 sizeBytes: bytes.length,
                 sha256: sha256 ?? computeSha256HexDigest(bytes),
                 chunkBytes: DESIGN_REPO_MEDIA_CHUNK_BYTES,
             },
-        });
+        };
+        if (envelopeBytes !== undefined) envelopeBytes += appendBytes(deferredEntry);
+        assets.push(deferredEntry);
     }
-    return { assets, ...(fontFaces === undefined ? {} : { fontFaces }), ...(media.transfer ? { transfer: media.transfer } : {}) };
+    return packed;
 }
 
 export function fitDesignRepoActionMediaForEnvelope(envelope: Readonly<Record<string, JsonValue>>, media: DesignRepoActionMedia) {
