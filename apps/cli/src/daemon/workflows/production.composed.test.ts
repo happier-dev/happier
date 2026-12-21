@@ -813,7 +813,8 @@ it.each([
         const recovered = await coordinate({ runId, attempt: 0, expectedRevision: runStorage.run().revision, accountCurrentness,
           acceptedEnvelope, automationId, automationCause });
         expect(runStorage.run()).toMatchObject({
-          state: 'firstResultsFail' in scenario ? 'interrupted' : 'succeeded', workflowCustodyState: 'settled',
+          state: 'firstResultsFail' in scenario ? 'interrupted' : 'succeeded',
+          workflowCustodyState: 'firstResultsFail' in scenario ? 'pending' : 'settled',
         });
         const originalId = 'bigquery:' + providerJob;
         expect(deliveredObservationIds).toEqual('metadataUnavailable' in scenario ? [originalId] : [originalId, originalId, originalId]);

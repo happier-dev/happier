@@ -3092,7 +3092,16 @@ describe('target action invocation registry', () => {
 
     it('returns an accepted automatic SQL bill when the caller stops a pending results read', async () => {
         const { pluginId, localId } = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!;
-        const { definition } = action({ readOnly: true, id: localId, resultSchema: { type: 'object' } });
+        const { AutomationRunCauseSchema } = await import('@happier-dev/protocol/automations/run-cause');
+        const { deriveAutomationOccurrenceKeyV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+        const triggerId = '11111111-1111-4111-8111-111111111111';
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 1, triggerKind: 'schedule',
+            occurredAt: 1, evidence: { scheduledFor: 1 }, occurrenceKey: deriveAutomationOccurrenceKeyV1({
+                triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: 1 },
+            }) });
+        const { definition } = action({ readOnly: true, id: localId, inputSchema: { type: 'object' }, resultSchema: { type: 'object' } });
+        const statement = { operation: 'statement.run', mode: 'read',
+            savedQuery: { ownerAccountId: 'requester', rowId: 'query', revision: 1 }, parameters: [] };
         const controller = new AbortController();
         const bill = { ok: false, status: 'cancelled', code: 'database_cancelled',
             cost: { billingPending: { id: 'bigquery:accepted-job', observedAt: 1, cursor: 'receipt' } } };
@@ -3100,15 +3109,16 @@ describe('target action invocation registry', () => {
             context.signal.addEventListener('abort', () => resolve(bill), { once: true });
         }));
         const registry = createRegistry({ actions: [{ ...action(), pluginId, localId, definition, handler }] });
-        const invocation = registry.invoke({ pluginId, localId, input: { value: 'admitted SQL operand' }, surface: 'cli',
-            signal: controller.signal, caller: { kind: 'automationRun', runId: 'run', automationId: 'auto',
-                cause: { kind: 'trigger', triggerKind: 'schedule', triggerId: '11111111-1111-4111-8111-111111111111',
-                    triggerRevision: 1, occurredAt: 1, evidence: { scheduledFor: 1 }, occurrenceKey: 'fixture-occurrence' } },
-        });
-        await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce());
-        controller.abort();
-        await expect(invocation).resolves.toEqual({ status: 'executed', value: bill });
-        registry.dispose();
+        try {
+            const invocation = registry.invoke({ pluginId, localId, input: statement, surface: 'cli',
+                signal: controller.signal, caller: { kind: 'automationRun', runId: 'run', automationId: 'auto', cause },
+                approvalContext: { surface: 'cli', authority: 'account_automation', runtimeAccountId: 'requester',
+                    workflowAutomationCause: cause },
+            });
+            await vi.waitFor(() => expect(handler).toHaveBeenCalledOnce());
+            controller.abort();
+            await expect(invocation).resolves.toEqual({ status: 'executed', value: bill });
+        } finally { registry.dispose(); }
     });
 
     it('retains completed and late accepted Board source bills outside the stopped Resource', async () => {
@@ -3158,11 +3168,13 @@ describe('target action invocation registry', () => {
         try {
             await expect(resource.readAction({ pluginId, localId }, firstStatement)).resolves.toMatchObject({ ok: true });
             const pending = resource.readAction({ pluginId, localId }, statement);
-            const refusedDocument = expect(pending).rejects.toMatchObject({ code: 'plugin_resource_aborted' });
+            const refusal = pending.then(() => undefined, (error: unknown) => error);
             await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
-            expect(retainBoardDigestSourceUsage).toHaveBeenCalledTimes(2);
+            const retainedBeforeStop = retainBoardDigestSourceUsage.mock.calls.length;
             controller.abort();
-            await refusedDocument;
+            const failure = await refusal;
+            expect(retainedBeforeStop).toBe(2);
+            expect(failure).toMatchObject({ code: 'plugin_resource_aborted' });
             await expect(Promise.all(retainBoardDigestSourceUsage.mock.calls.map(([result]) => result))).resolves.toEqual([
                 { ...first, reportedCostUsd: 0.125 }, { ...receipt, statementInput: statement },
             ]);
