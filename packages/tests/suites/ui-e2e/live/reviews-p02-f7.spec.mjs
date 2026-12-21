@@ -35,15 +35,20 @@ await replayReviewJourney('P02-F7', async owner => {
     assert.equal((await committed.json()).changed, true);
     return committed.request().postDataJSON().spaceId;
   }
+  async function openReviews(page) {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await open(page, '/reviews', { activeHome: true });
+    await expect(visible(page, 'reviews-space-title')).toBeVisible();
+  }
   async function addFromAll(page) {
-    await open(page, '/reviews');
-    await expect(reviewRow(page, reviewId)).toBeVisible();
+    await openReviews(page);
     await visible(page, 'reviews-space-title').click();
     await visible(page, 'reviews-space-menu-new').click();
     await visible(page, 'reviews-space-name').fill(name);
     await visible(page, 'reviews-space-membership:manual_only').click();
     await visible(page, 'reviews-space-submit').click();
     await visible(page, `reviews-space-strip:${allReviews}`).click();
+    await expect(reviewRow(page, reviewId)).toBeVisible();
     const id = await changeMembership(page, 'add');
     await visible(page, `reviews-space-strip:${id}`).click();
     await expect(reviewRow(page, reviewId)).toBeVisible();
@@ -60,7 +65,7 @@ await replayReviewJourney('P02-F7', async owner => {
     .map(item => item.reviewId);
   assert.deepEqual(await readSpace(), [reviewId]);
   await browser('cold saved space, remove, and return to All', async page => {
-    await open(page, '/reviews');
+    await openReviews(page);
     await visible(page, `reviews-space-strip:${spaceId}`).click();
     await expect(reviewRow(page, reviewId)).toBeVisible();
     assert.equal(await changeMembership(page, 'remove'), spaceId);
@@ -75,14 +80,14 @@ await replayReviewJourney('P02-F7', async owner => {
   });
   assert.deepEqual(viewerList.items.map(item => item.reviewId), [reviewId]);
   await viewer.browser('cold recipient membership survives the Owner removal', async page => {
-    await open(page, '/reviews');
+    await openReviews(page);
     await visible(page, `reviews-space-strip:${viewerSpaceId}`).click();
     await expect(reviewRow(page, reviewId)).toBeVisible();
     await expect(reviewRow(page, control.reviewId)).toHaveCount(0);
     await expect(visible(page, `reviews-space-strip:${allReviews}`)).toBeVisible();
   });
   await browser('cold empty saved space', async page => {
-    await open(page, '/reviews');
+    await openReviews(page);
     await visible(page, `reviews-space-strip:${spaceId}`).click();
     await expect(reviewRow(page, reviewId)).toHaveCount(0);
     const all = visible(page, `reviews-space-strip:${allReviews}`);
