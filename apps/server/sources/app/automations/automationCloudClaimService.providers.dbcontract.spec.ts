@@ -2,10 +2,28 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 
+import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
+import { acquireSessionManagerHomeFenceInTx } from '@/app/session/follow/sessionManagerFence';
 import { db, initDbMysql, initDbPostgres } from '@/storage/db';
+import { inTx, type Tx } from '@/storage/inTx';
 import { claimNextCloudAutomationRun } from './automationCloudClaimService';
 
 const provider = process.env.HAPPIER_DB_PROVIDER;
+
+/** Pass the real transaction through, calling `signal` when it issues a HomeSettings statement. */
+function signalHomeSettingsStatement(tx: Tx, signal: () => void): Tx {
+    return new Proxy(tx, { get(owner, property, receiver) {
+        const member: unknown = Reflect.get(owner, property, receiver);
+        if (property === 'homeSettings') signal();
+        if ((property === '$executeRawUnsafe' || property === '$queryRawUnsafe') && typeof member === 'function') {
+            return (sql: string, ...values: unknown[]) => {
+                if (sql.includes('HomeSettings')) signal();
+                return Reflect.apply(member, owner, [sql, ...values]);
+            };
+        }
+        return member;
+    } });
+}
 
 describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Hosted SQL admission across workers (real database)', () => {
     const accountIds: string[] = [];
@@ -26,6 +44,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Hosted SQL adm
         await db.automation.deleteMany({ where: { accountId: { in: accountIds } } });
         await db.dataView.deleteMany({ where: { accountId: { in: accountIds } } });
         await db.account.deleteMany({ where: { id: { in: accountIds } } });
+        await db.homeSettings.deleteMany({});
         accountIds.length = 0;
     });
 
@@ -75,5 +94,60 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Hosted SQL adm
         expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
         expect(await db.automationRun.count({ where: { id: { in: [sameTenant.id, overflow.id] }, state: 'queued' } })).toBe(2);
 
+    });
+
+    it.skipIf(provider !== 'mysql')('takes the Home mutex before the run Account, like every Home writer', async () => {
+        vi.stubEnv('HAPPIER_HOSTED_SQL_CONCURRENCY', '2');
+        const tenant = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        accountIds.push(tenant.id);
+        const run = await seedRun(tenant.id, new Date(Date.now() - 1_000));
+        const original = db.$transaction;
+        let attempts = 0;
+        let claimStarted = false;
+        let claimReachedHome = false;
+        let reachHome!: () => void;
+        const claimAtHome = new Promise<void>(resolve => { reachHome = resolve; });
+        // Count every real transaction attempt; a deadlock victim replays and is counted again.
+        // A transaction started after the fence is held belongs to the claim; it signals when it
+        // issues its first HomeSettings statement.
+        db.$transaction = new Proxy(original, { apply(target, receiver, args: unknown[]) {
+            const callback = args[0];
+            if (typeof callback !== 'function') return Reflect.apply(target, receiver, args);
+            const observed = claimStarted;
+            return Reflect.apply(target, receiver, [async (tx: Tx) => {
+                attempts += 1;
+                return await callback(observed ? signalHomeSettingsStatement(tx, () => { claimReachedHome = true; reachHome(); }) : tx);
+            }, ...args.slice(1)]);
+        } });
+        let fenced!: () => void;
+        const fenceHeld = new Promise<void>(resolve => { fenced = resolve; });
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        let homeWriter: Promise<void> | undefined;
+        let claim: ReturnType<typeof claimNextCloudAutomationRun> | undefined;
+        try {
+            // The canonical HomeSettings → Account writer: the Home fence, then the tenant Account.
+            homeWriter = inTx(async tx => {
+                await acquireSessionManagerHomeFenceInTx(tx);
+                fenced();
+                await gate;
+                await acquireAccountSessionOwnerMetadataFenceInTx(tx, tenant.id, 'content');
+            });
+            await fenceHeld;
+            claimStarted = true;
+            claim = claimNextCloudAutomationRun({ workerId: randomUUID() });
+            // Once the claim issues its HomeSettings statement, an Account-first claim already
+            // holds the tenant Account, so opening the fence deadlocks; a Home-first claim holds none.
+            await Promise.race([claimAtHome, claim]);
+            expect(claimReachedHome).toBe(true);
+            release();
+            await homeWriter;
+            expect((await claim)?.runId).toBe(run.id);
+            expect(attempts).toBe(2);
+        } finally {
+            release();
+            await Promise.allSettled([homeWriter, claim]);
+            db.$transaction = original;
+        }
     });
 });

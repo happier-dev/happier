@@ -6,6 +6,7 @@ import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { resolveWorkerLeaseExpiresAt, workerLeaseActiveWhere, workerLeaseExpiredWhere } from '@/app/workers/workerLeaseContract';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
+import { acquireSessionManagerHomeFenceInTx } from '@/app/session/follow/sessionManagerFence';
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import { disableAutomationInTx } from './automationCrudService';
 import { resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
@@ -97,15 +98,18 @@ function readCloudSeoDeployment(raw: string | null) {
         ? deployment.data : null;
 }
 
-/** Serialize the Home-wide SQL admission count across Cloud workers. */
+/**
+ * Serialize the Home-wide SQL admission count across Cloud workers. Callers take it before any
+ * Account lock: on MySQL it is the HomeSettings row, and every Home writer locks HomeSettings
+ * before Accounts.
+ */
 async function lockHostedSqlAdmissionInTx(tx: Tx): Promise<void> {
     const provider = getDbProviderFromEnv(process.env, 'postgres');
     if (provider === 'postgres') {
         await tx.$executeRawUnsafe('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', 'hosted-sql-admission');
     } else if (provider === 'mysql') {
-        // HomeSettings is the one Home row; create it if this Home has never saved a setting.
-        await tx.homeSettings.upsert({ where: { id: 'home' }, create: { id: 'home', values: {} }, update: {} });
-        await tx.$queryRawUnsafe('SELECT `id` FROM `HomeSettings` WHERE `id` = ? FOR UPDATE', 'home');
+        // The Home fence locks the HomeSettings singleton atomically, creating it on first use.
+        await acquireSessionManagerHomeFenceInTx(tx);
     }
     // SQLite takes its writer reservation at transaction start.
 }
@@ -388,6 +392,7 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
         }
         visited.add(candidate.id);
         const outcome: CloudClaimTxOutcome = await inTx(async (tx): Promise<CloudClaimTxOutcome> => {
+            if (candidate.cloudJobKind === 'data_view_run') await lockHostedSqlAdmissionInTx(tx);
             await acquireWorkflowPublicationLocksInTx(tx, { accountId: candidate.accountId, runIds: [candidate.id],
                 ...(candidate.automationId ? { automationIds: [candidate.automationId] } : {}) });
             const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, candidate.accountId, 'content');
@@ -546,7 +551,6 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                             now, revision: run.revision });
                         return { kind: 'skip' as const };
                     }
-                    await lockHostedSqlAdmissionInTx(tx);
                     const active = await readActiveHostedSqlCountsInTx(tx, run.accountId, now);
                     if (active.tenant >= 1 || active.total >= cap) {
                         return {
