@@ -967,6 +967,7 @@ describe('managed database attachment at the deployment owner', () => {
                     return { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture-provider-token' } };
                 }, projectTargetAccounts: unused, assertTargetAccountMaterializable: unused });
             const httpPaths: string[] = [];
+            const providerRequestsAtLeaseClose: string[][] = [];
             const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} },
                 http: createStablePluginHttpHost({ purposeHost: createConnectedAccountPluginHttpPurposeHost(purposeOwner, { registerRawForRedaction() {} }),
                     adapter: { async request(request) {
@@ -1038,6 +1039,7 @@ describe('managed database attachment at the deployment owner', () => {
                     family: 'deploymentTargets', localId: definition.id, value: supabaseDatabaseRuntime } }],
                 readHost: async () => host, readCurrentOccurrenceId: () => 'provider',
                 createServices: owners.createServices, resolveInvocationHostPolicy: owners.resolveInvocationHostPolicy,
+                completeDiagnosticScope: () => { providerRequestsAtLeaseClose.push([...httpPaths]); },
             });
             const service = createService();
             const bind = (role: 'write' | 'readOnlyPassword') => stored.state.environment.content.bindings.push({
@@ -1060,6 +1062,9 @@ describe('managed database attachment at the deployment owner', () => {
                     connectionString: expect.stringContaining('@legacy.branch.fixture.example:5433/postgres'),
                     tls: { trust: 'verified' }, postgresScope: { includedSchemas: ['public'] },
                 });
+                expect(providerRequestsAtLeaseClose).toHaveLength(1);
+                expect(providerRequestsAtLeaseClose[0]).toContain('/v1/branches/branch-main');
+                expect(providerRequestsAtLeaseClose[0]).toEqual(httpPaths);
                 retainedReaderHost = 'adjacent.branch.fixture.example';
                 const attempt = port.resolveConnection(request).catch(error =>
                     projectDeploymentException(error, { phase: 'deployment.backup.native' }));
