@@ -1,0 +1,127 @@
+import { createLoopbackTunnelSupervisor } from '@/sync/runtime/nativeLoopbackTunnels/supervisor';
+import type { LoopbackTunnelLease, LoopbackTunnelRequest } from '@/sync/runtime/nativeLoopbackTunnels/types';
+import { createAbortedSignal, throwIfAborted } from '@/utils/runtime/abortSignals';
+import { isRuntimeActive } from '@/utils/runtime/isRuntimeActive';
+
+type BindingScope = Readonly<{ origin: string; bindingId: string }>;
+type CertificateEndpointRequest = LoopbackTunnelRequest & BindingScope;
+type EndpointMetadata = Readonly<{ handle: string; port: number; capability: string }>;
+type CertificateEndpointLease = LoopbackTunnelLease & Readonly<{ dial: EndpointMetadata }>;
+
+export type HomeCertificateEndpointAdapter = Readonly<{
+    startEndpoint(origin: string, bindingId: string): Promise<EndpointMetadata>;
+    stopEndpoint(handle: string): Promise<void>;
+    isEndpointListening(origin: string, bindingId: string, port: number): Promise<boolean>;
+    retireUpstreamConnections?(handles: readonly string[]): Promise<void>;
+}>;
+
+export type HomeCertificateEndpoint = Readonly<{
+    leaseId: string;
+    requestUrl(upstream: string): string;
+    socketDial(endpoint: string, extraHeaders?: Readonly<Record<string, string>>): Readonly<{ endpoint: string; extraHeaders: Readonly<Record<string, string>> }>;
+    requestHeaders(headers: Headers): Headers;
+    release(): Promise<void>;
+}>;
+
+const admissionHeader = 'x-happier-home-client-certificate-admission';
+
+/** A suspended reader must defer without presenting a certificate repair or downgrading the route. */
+export function assertHomeCertificateDispatchActive(): void {
+    if (!isRuntimeActive()) throwIfAborted(createAbortedSignal());
+}
+
+function scopeKey(scope: BindingScope): string { return JSON.stringify([scope.origin, scope.bindingId]); }
+
+function rewriteEndpoint(upstream: string, origin: string, port: number): string {
+    const url = new URL(upstream);
+    if (url.protocol === 'wss:') url.protocol = 'https:';
+    if (url.origin !== origin || url.username || url.password) throw new Error('client_certificate_origin_mismatch');
+    assertHomeCertificateDispatchActive();
+    return `http://127.0.0.1:${port}${url.pathname}${url.search}`;
+}
+
+/** Keep the local dial capability behind the native endpoint lease, never in the saved Home identity. */
+export function createHomeCertificateEndpointSupervisor(adapter: HomeCertificateEndpointAdapter) {
+    const supervisor = createLoopbackTunnelSupervisor<CertificateEndpointRequest, CertificateEndpointLease, never, EndpointMetadata>({
+        adapter: {
+            async startLoopbackTunnel(request) {
+                const native = await adapter.startEndpoint(request.origin, request.bindingId);
+                return { nativeTunnelId: native.handle, localPort: native.port, native };
+            },
+            stopLoopbackTunnel: adapter.stopEndpoint,
+        },
+        probe: async (localUrl, request) => await adapter.isEndpointListening(request.origin, request.bindingId, Number(new URL(localUrl).port))
+            ? { ok: true } : { ok: false, reason: 'home_certificate_endpoint_closed' },
+        buildKey: scopeKey,
+        buildVerificationKey: scopeKey,
+        createLease({ key, request, native }) {
+            if (!native) throw new Error('home_certificate_endpoint_missing');
+            return {
+                leaseId: native.handle,
+                key,
+                remoteHostId: request.origin,
+                purpose: request.purpose,
+                localUrl: `http://127.0.0.1:${native.port}`,
+                channelMode: 'loopback-port',
+                status: 'ready',
+                startedAt: new Date().toISOString(),
+                dial: native,
+            };
+        },
+    });
+
+    return {
+        async acquire(scope: BindingScope): Promise<HomeCertificateEndpoint> {
+            const lease = await supervisor.ensureTunnel({ ...scope, remoteHostId: scope.origin, purpose: 'home-client-certificate' });
+            const requestUrl = (upstream: string) => rewriteEndpoint(upstream, scope.origin, lease.dial.port);
+            const requestHeaders = (headers: Headers) => {
+                const result = new Headers(headers);
+                result.delete('Cookie');
+                result.set(admissionHeader, lease.dial.capability);
+                return result;
+            };
+            let release: Promise<void> | null = null;
+            return {
+                leaseId: lease.leaseId,
+                requestUrl,
+                socketDial(endpoint, extraHeaders) {
+                    return { endpoint: requestUrl(endpoint), extraHeaders: Object.fromEntries(requestHeaders(new Headers(extraHeaders))) };
+                },
+                requestHeaders,
+                release() {
+                    release ??= supervisor.releaseTunnel(lease.leaseId).catch(error => {
+                        release = null;
+                        throw error;
+                    });
+                    return release;
+                },
+            };
+        },
+        async retire(scope: BindingScope): Promise<string | undefined> {
+            const key = scopeKey(scope);
+            const leaseId = supervisor.listTunnels().leases.find(lease => lease.key === key)?.leaseId;
+            await supervisor.retireTunnel(key);
+            return leaseId;
+        },
+        async retireClosed(leaseId: string): Promise<boolean> {
+            const lease = supervisor.listTunnels().leases.find(candidate => candidate.leaseId === leaseId);
+            if (!lease) return false;
+            await supervisor.retireTunnel(lease.key);
+            return true;
+        },
+        markSuspended: supervisor.markSuspended,
+        async markForeground(): Promise<readonly string[]> {
+            const rechecking = new Set(supervisor.listTunnels().leases
+                .filter(lease => lease.status === 'ready' || lease.status === 'degraded')
+                .map(lease => lease.leaseId));
+            if (rechecking.size && adapter.retireUpstreamConnections) {
+                try { await adapter.retireUpstreamConnections([...rechecking]); }
+                catch { console.warn('[homeClientCertificate] Could not retire idle upstream connections'); }
+            }
+            await supervisor.markForeground();
+            return supervisor.listTunnels().leases
+                .filter(lease => lease.status === 'failed' && rechecking.has(lease.leaseId))
+                .map(lease => lease.leaseId);
+        },
+    };
+}
