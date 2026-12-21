@@ -271,7 +271,10 @@ describe('managed External Sessions dialect', () => {
     ]);
   });
 
-  it('pages a completed V2 transcript without treating the idle record as truncation', async () => {
+  it.each([
+    { leadingRecordType: 'model-switched', truncated: false },
+    { leadingRecordType: 'unknown-record', truncated: true },
+  ])('pages a completed V2 transcript with a $leadingRecordType record', async ({ leadingRecordType, truncated }) => {
     const { exec } = createExec(V2_EXECUTABLE);
     const { read, requests } = createManagedEndpointRead((pathAndQuery) => {
       if (!pathAndQuery.startsWith(`/api/session/${V2_SESSION.id}/message?`)) {
@@ -288,7 +291,12 @@ describe('managed External Sessions dialect', () => {
           type: 'assistant',
           content: [{ type: 'text', text: 'Completed reply' }],
           time: { created: 1_700_000_060_000 },
-        }, V2_MESSAGE],
+        }, V2_MESSAGE, {
+          id: 'msg_control',
+          type: leadingRecordType,
+          model: { id: 'deepseek-v4.1-flash-free', providerID: 'opencode' },
+          time: { created: 1_700_000_040_000 },
+        }],
         cursor: {},
       };
     });
@@ -303,7 +311,7 @@ describe('managed External Sessions dialect', () => {
     });
 
     expect(page.ok).toBe(true);
-    expect(page.ok && page.value.truncated === true).toBe(false);
+    expect(page.ok && page.value.truncated === true).toBe(truncated);
     expect(page.ok && page.value.items.map((item) => item.messageRole)).toEqual(['user', 'agent']);
     expect(requests).toEqual([
       '/api/info',
