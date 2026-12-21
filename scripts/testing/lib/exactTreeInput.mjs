@@ -421,9 +421,14 @@ export async function prepareExactTreeRequest(cwd, argv) {
   if (!input.windowsTarget) input.revisionInstalls = await exactRevisionInstalls(input);
   if (!input.requiredTools?.split(',').includes('docker')) return input;
   const policy = await resolvePackageCommandPolicy(input.command, { repoRoot: input.repo, cwd: resolve(input.repo, input.component) });
-  if (!policy.nestedWorkspaceCustody) return input;
-  const resourceClass = largestHeavyweightClass(policy.heavyClass, input.resourceClass);
-  const requiredTools = [...new Set([...input.requiredTools.split(','), ...policy.requiredTools.split(/\s+/u).filter(Boolean)])].join(',');
-  const { workspaceLock, bootstrap, validation, selfPublisher, commandClass } = policy;
-  return { ...input, resourceClass, requiredTools, workspaceCustody: { workspaceLock, bootstrap, validation, selfPublisher, commandClass } };
+  const preparationScope = policy.component === input.preparationComponent ? policy.preparationScope : undefined;
+  if (!preparationScope && !policy.nestedWorkspaceCustody) return input;
+  input.requiredTools = [...new Set([...input.requiredTools.split(','), ...policy.requiredTools.split(/\s+/u).filter(Boolean)])].join(',');
+  if (preparationScope) input.preparationScope = preparationScope;
+  if (policy.nestedWorkspaceCustody) {
+    input.resourceClass = largestHeavyweightClass(policy.heavyClass, input.resourceClass);
+    const { workspaceLock, bootstrap, validation, selfPublisher, commandClass } = policy;
+    input.workspaceCustody = { workspaceLock, bootstrap, validation, selfPublisher, commandClass };
+  }
+  return input;
 }

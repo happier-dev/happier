@@ -793,6 +793,13 @@ function playwrightUiClass(facts, repoRoot) {
     ? resolvePlaywrightUiAdmissionClass(config) : undefined;
 }
 
+function hostSessionTestPreparation(toolsRepoRoot, requiredTools) {
+  return {
+    preparationScope: 'host-native',
+    requiredTools: resolveSourceTestRequiredTools(toolsRepoRoot, 'apps/cli', requiredTools),
+  };
+}
+
 /** Shared demand for the host helpers used by daemon Sessions in composed tests. */
 export function resolveSessionTestPreparation(facts, policy, {
   repoRoot, toolsRepoRoot = repoRoot, env, launchesCliFromSource, readTestSources,
@@ -820,13 +827,9 @@ export function resolveSessionTestPreparation(facts, policy, {
   if (!browserClass && facts.component !== root) return {};
   const config = win32.isAbsolute(facts.config)
     ? posix.relative(normalizeCommandPath(repoRoot), facts.config) : posix.join(root, facts.config);
-  const hostPreparation = () => ({
-    preparationScope: 'host-native',
-    requiredTools: resolveSourceTestRequiredTools(toolsRepoRoot, 'apps/cli', policy.requiredTools),
-  });
   if (browserClass) {
     // The Yarn predecessor uses this config without registering source runtime.
-    return { ...hostPreparation(), sourceTest: !isYarnWorkspace(readCommandPackageJson(repoRoot)),
+    return { ...hostSessionTestPreparation(toolsRepoRoot, policy.requiredTools), sourceTest: !isYarnWorkspace(readCommandPackageJson(repoRoot)),
       resourceClass: browserClass };
   }
   if (policy.workerTool !== 'vitest' || policy.generatorCheck !== '0') return {};
@@ -836,7 +839,7 @@ export function resolveSessionTestPreparation(facts, policy, {
   if (coreSlow) Object.assign(sourceEnv, resolveCoreSlowSourceModeDefaults(sourceEnv));
   const sourceVitest = launchesCliFromSource ?? shouldUseCliSourceEntrypoint(sourceEnv);
   const hostNative = sourceVitest || selectsHostNativeVitestFile(facts.vitestArguments, packageDir, readTestSources);
-  return hostNative ? hostPreparation() : {};
+  return hostNative ? hostSessionTestPreparation(toolsRepoRoot, policy.requiredTools) : {};
 }
 
 function isDirectShellCommand(args) {
@@ -1439,7 +1442,9 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
     }
     if (!steps) return { ...policy, validation: '0', bootstrap: '0', heavyClass: '' };
     const repoRoot = options.repoRoot ?? COMMAND_REPO_ROOT;
-    const requiredTools = new Set(policy.requiredTools.split(/\s+/u).filter(Boolean));
+    const sessionPreparation = steps.some(step => step.kind === 'e2e' || step.kind === 'ui')
+      ? hostSessionTestPreparation(repoRoot, policy.requiredTools) : {};
+    const requiredTools = new Set((sessionPreparation.requiredTools ?? policy.requiredTools).split(/\s+/u).filter(Boolean));
     let nestedWorkspaceCustody = false;
     // Reserve the coordinator's existing graph once and carry the contract
     // command's publication lock for the public command it launches.
@@ -1461,7 +1466,7 @@ export async function resolvePackageCommandPolicy(commandArgs, options = {}) {
         policy.commandClass = child.commandClass;
       }
     }
-    return { ...policy, kind: 'source-test', selfPublisher: '0',
+    return { ...policy, ...sessionPreparation, kind: 'source-test', selfPublisher: '0',
       localCompile: HEAVYWEIGHT_COMPILE_CLASSES.includes(policy.heavyClass) ? '1' : '0',
       ...(nestedWorkspaceCustody ? { nestedWorkspaceCustody: true } : {}),
       requiredTools: [...requiredTools].join(' ') };

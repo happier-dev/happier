@@ -1639,22 +1639,36 @@ workerTest('named CLI tests prepare host helpers and include target helpers only
   });
 });
 
-workerTest('prepares packages/tests before running an exact raw core-slow command', async t => {
-  const inputCommand = ['--', process.execPath, 'scripts/run-vitest-with-heartbeat.mjs', '--config=./vitest.core.slow.config.ts'];
+async function assertPackagesTestsPreparation(t, mode) {
+  const raw = mode === 'raw core-slow';
+  const runner = raw ? 'scripts/run-vitest-with-heartbeat.mjs' : 'scripts/run-extended-db-docker.mjs';
+  const selectedMode = mode === 'Docker e2e'
+    ? ['e2e', '--e2e-file', 'suites/core-e2e/machines.scopedStartDeviceSignOut.slow.e2e.test.ts'] : ['ui'];
+  const inputCommand = raw ? ['--', process.execPath, runner, '--config=./vitest.core.slow.config.ts']
+    : ['--required-tools=docker', '--', 'env', 'HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=1',
+      process.execPath, runner, '--db', 'postgres', '--mode', ...selectedMode];
+  const bin = mkdtempSync(join(tmpdir(), 'happier-exact-db-preparation-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  for (const tool of ['docker', 'go']) writeFileSync(join(bin, tool), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  const login = join(bin, 'worker-login');
+  writeFileSync(login, 'export PATH="$EXACT_FIXTURE_TOOL_BIN:$PATH"\n');
   const { request, start } = await workerFixture(t, {
     component: 'packages/tests',
     inputCommand,
+    workerEnv: { BASH_ENV: login, EXACT_FIXTURE_TOOL_BIN: bin },
     setupSource(repo) {
       prepareServerProviderFixture(repo);
+      mkdirSync(join(repo, 'apps/cli'), { recursive: true });
+      writeFileSync(join(repo, 'apps/cli/package.json'), JSON.stringify({ happierSourceTestTools: ['go'] }));
       mkdirSync(join(repo, 'packages/tests/scripts'));
-      writeFileSync(join(repo, 'packages/tests/scripts/run-vitest-with-heartbeat.mjs'), `
+      writeFileSync(join(repo, 'packages/tests', runner), `
         import { execFileSync } from 'node:child_process';
         import { readFileSync, writeFileSync } from 'node:fs';
         import { renderBackdrop } from '../../../apps/ui/renderBackdrop.mjs';
         console.log(renderBackdrop());
         console.log(execFileSync('../../apps/cli/session-exit-helper', { encoding: 'utf8' }).trim());
         process.exitCode = readFileSync('value', 'utf8') === 'red\\n' ? 1 : 0;
-        writeFileSync(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({
+        if (process.env.HAPPIER_EXACT_VITEST_REPORT) writeFileSync(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({
           testResults: [{ name: 'probe.test.ts', passed: 1 - process.exitCode,
             failed: process.exitCode, assertionFailures: process.exitCode, executed: 1 }],
         }));
@@ -1669,7 +1683,8 @@ workerTest('prepares packages/tests before running an exact raw core-slow comman
         import { join } from 'node:path';
         export async function prepareRemoteValidationWorkspace({ repoDir, componentRelativeDir, validationKind, preparationScope, requiredTools, vitestConfig }) {
           assert.deepEqual([componentRelativeDir, validationKind, preparationScope, requiredTools, vitestConfig],
-            ['packages/tests', 'source-test', 'host-native', 'go', 'vitest.core.slow.config.ts']);
+            ['packages/tests', 'source-test', 'host-native', ${JSON.stringify(raw ? 'go' : 'docker,go')},
+              ${raw ? "'vitest.core.slow.config.ts'" : 'undefined'}]);
           writeFileSync(join(repoDir, 'apps/ui/backdropWorkletCore.generated.mjs'),
             "export const renderBackdrop = () => 'BACKDROP_IMPORTED';");
           mkdirSync(join(repoDir, 'apps/cli'), { recursive: true });
@@ -1682,10 +1697,14 @@ workerTest('prepares packages/tests before running an exact raw core-slow comman
   let output = '';
   const result = await start(request.command, undefined, data => { output += data; });
   assert.equal(result.status, 0, output);
-  assert.equal(request.requiredTools, 'go');
+  assert.deepEqual(new Set(request.requiredTools.split(',')), new Set(raw ? ['go'] : ['docker', 'go']));
   assert.equal(output.match(/^BACKDROP_IMPORTED$/gmu)?.length, 2, output);
   assert.equal(output.match(/^SESSION_EXIT_HELPER_RAN$/gmu)?.length, 2, output);
-});
+}
+
+for (const mode of ['raw core-slow', 'Docker e2e', 'Docker ui']) {
+  workerTest(`prepares packages/tests before running an exact ${mode} command`, t => assertPackagesTestsPreparation(t, mode));
+}
 
 workerTest('keeps redacted preparation stderr when exact phase scratch is reclaimed', async t => {
   const { start } = await workerFixture(t, { component: 'packages/tests', setupSource: prepareServerProviderFixture });
