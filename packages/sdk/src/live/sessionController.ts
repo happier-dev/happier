@@ -550,7 +550,7 @@ export async function createSessionController(params: LiveParams): Promise<Happi
       // Sequence numbers may be sparse. Only an authoritative page proves
       // that rows exist before the caller's selected history boundary.
       const older = await fetchSessionMessagesPage({ sessionId: params.sessionId, scope: 'all',
-        beforeSeq: initialAfterSeq + 1, signal,
+        beforeSeq: initialAfterSeq + 1, limit: 1, signal,
         requestJson: (path, requestSignal) => params.read(path, requestSignal ?? signal) });
       assertCurrent();
       publish({ history: { loading: true, hasMoreOlder: older.messages.length > 0 } });

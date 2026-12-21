@@ -180,8 +180,15 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
     } else if (url.pathname === '/v1/sessions/session-1/messages') {
       const after = Number(url.searchParams.get('afterSeq') ?? 0);
       const before = Number(url.searchParams.get('beforeSeq') ?? Infinity);
-      const selected = await Promise.all(rows.filter((entry) => entry.seq > after && entry.seq < before).map(wireRow));
-      const send = () => response.end(JSON.stringify({ messages: selected, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null }));
+      const limit = Number(url.searchParams.get('limit') ?? 150);
+      const forward = url.searchParams.has('afterSeq');
+      const matching = rows.filter((entry) => entry.seq > after && entry.seq < before);
+      if (!forward) matching.reverse();
+      const selected = await Promise.all(matching.slice(0, limit).map(wireRow));
+      const hasMore = matching.length > limit;
+      const nextSeq = hasMore ? selected.at(-1)?.seq ?? null : null;
+      const send = () => response.end(JSON.stringify({ messages: selected, hasMore,
+        nextBeforeSeq: forward ? null : nextSeq, nextAfterSeq: forward ? nextSeq : null }));
       if (holdHistory) heldHistory.push(send); else send();
     } else if (url.pathname.startsWith('/v1/actions/')) {
       let text = '';
@@ -869,26 +876,44 @@ describe('SDK live Session over real HTTP and Socket.IO', () => {
     await expect.poll(() => controller.getSnapshot().actions.send).toBe(true);
   });
 
-  it('does not invent older rows when full authoritative history starts at a sparse sequence', async () => {
+  it.each(['socket', 'action'] as const)('does not probe for older history at a zero boundary over %s', async (transport) => {
     const server = await fixture(); server.setSparseHistory();
-    const controller = await server.client.sessions.get('session-1').live();
+    const controller = await server.client.sessions.get('session-1').live({ transport, history: { afterSeq: 0 } });
     await expect.poll(() => controller.getSnapshot().history.loading).toBe(false);
     expect(durableIds(controller)).toEqual(['row-8']);
     expect(controller.getSnapshot().history.hasMoreOlder).toBe(false);
     await expect(controller.loadOlder()).resolves.toEqual({ hasMore: false });
+    expect(server.requests.some((path) => path.startsWith('/v1/sessions/session-1/messages?') && path.includes('beforeSeq='))).toBe(false);
   });
 
-  it('establishes older availability from page evidence for an explicit history boundary', async () => {
+  it.each(['socket', 'action'] as const)('probes for older history with one row and loads full history on demand over %s', async (transport) => {
+    const olderReads = (requests: string[]) => requests
+      .filter((path) => path.startsWith('/v1/sessions/session-1/messages?'))
+      .map((path) => new URLSearchParams(path.split('?')[1]))
+      .filter((query) => query.has('beforeSeq'))
+      .map((query) => ({ scope: query.get('scope'), beforeSeq: query.get('beforeSeq'), limit: query.get('limit') }));
     const server = await fixture();
-    const controller = await server.client.sessions.get('session-1').live({ history: { afterSeq: 1 } });
+    server.append('second');
+    server.append('third');
+    const controller = await server.client.sessions.get('session-1').live({ transport, history: { afterSeq: 2 } });
     await expect.poll(() => controller.getSnapshot().history.loading).toBe(false);
+    expect(durableIds(controller)).toEqual(['row-3']);
     expect(controller.getSnapshot().history.hasMoreOlder).toBe(true);
     await expect(controller.loadOlder()).resolves.toEqual({ hasMore: false });
-    expect(durableIds(controller)).toEqual(['row-1']);
+    expect(durableIds(controller)).toEqual(['row-1', 'row-2', 'row-3']);
+
     const sparse = await fixture(); sparse.setSparseHistory();
-    const noOlder = await sparse.client.sessions.get('session-1').live({ history: { afterSeq: 7 } });
+    const noOlder = await sparse.client.sessions.get('session-1').live({ transport, history: { afterSeq: 7 } });
     await expect.poll(() => noOlder.getSnapshot().history.loading).toBe(false);
+    expect(durableIds(noOlder)).toEqual(['row-8']);
     expect(noOlder.getSnapshot().history.hasMoreOlder).toBe(false);
+    await expect(noOlder.loadOlder()).resolves.toEqual({ hasMore: false });
+
+    expect(olderReads(server.requests)).toEqual([
+      { scope: 'all', beforeSeq: '3', limit: '1' },
+      ...(transport === 'socket' ? [{ scope: 'all', beforeSeq: '3', limit: null }] : []),
+    ]);
+    expect(olderReads(sparse.requests)).toEqual([{ scope: 'all', beforeSeq: '8', limit: '1' }]);
   });
 
   it.each(['corrupt', 'mode_mismatch'] as const)('keeps a visible canonical unsupported row for %s stored content', async (status) => {
