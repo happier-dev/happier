@@ -1,5 +1,5 @@
 import { readRetainedSessionActionRpcMethodV1 } from '../rpc/socketSessionAuthorization.js';
-import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_SPEC_GET_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from './actionIds.js';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from './externalActionApi.js';
 
 export type ExternalActionBindingAuthorityV1 = 'account_automation' | 'present_user';
@@ -68,9 +68,28 @@ export function isOriginalAccountSessionSpawnCustodyV1(binding: OriginalExternal
     && !binding.handoffAdmission && !binding.managedAdmission && !binding.sessionPresetAcquisition;
 }
 
+const API_TOKEN_SESSION_INPUT_ACTION_IDS_V1: readonly string[] = [SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1];
+
+/**
+ * The Actions a foreign token's exact-Session custody covers: Send, its result read,
+ * and the discovery of those two (the SDK's mixed-version `reply` support check).
+ */
 export function isApiTokenSessionInputTargetV1(actionId: string, target: Readonly<{ kind: string }>): boolean {
-  return target.kind === 'session'
-    && (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_INPUT_RESULT_GET_ACTION_ID_V1);
+  return target.kind === 'session' && (API_TOKEN_SESSION_INPUT_ACTION_IDS_V1.includes(actionId)
+    || actionId === ACTION_SPEC_GET_ACTION_ID_V1);
+}
+
+/**
+ * The signed root names only `action.spec.get`; its opened input names the described
+ * Action. Under token Session custody that Action must itself be covered.
+ */
+export function isApiTokenSessionInputInvocationCoveredV1(
+  binding: ExternalActionExecutionAuthorizationBindingV1, input: unknown,
+): boolean {
+  if (binding.actionId !== ACTION_SPEC_GET_ACTION_ID_V1 || !('credentialId' in binding)
+    || !isOriginalSessionInputAccountActionCustody(binding)) return true;
+  const describedId = typeof input === 'object' && input !== null && 'id' in input ? input.id : undefined;
+  return typeof describedId === 'string' && API_TOKEN_SESSION_INPUT_ACTION_IDS_V1.includes(describedId);
 }
 
 /** Original foreign token Send and its result read can reuse the exact Session's requester custody. */

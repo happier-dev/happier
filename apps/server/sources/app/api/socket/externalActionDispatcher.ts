@@ -7,7 +7,7 @@ import type { MachineAdmission, MachineAvailabilityDiagnosticV1 } from '@happier
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult, type ExternalActionActionIdV1, type ExternalActionCredentialScopeDiagnosticV1, type ExternalActionDaemonDispatchRequest, type ParsedExternalActionDaemonDispatchResult, type ExternalActionDaemonPlacementV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope, type ExternalActionServerPrincipalV1, prepareExternalActionResponseEnvelopeV1, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { evaluateApiTokenGrantV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { isSessionUsageLimitDaemonControlActionIdV1, SESSION_GOAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_SPEC_GET_ACTION_ID_V1, isSessionUsageLimitDaemonControlActionIdV1, SESSION_GOAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { findActionSpec, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { supportsMachineOperationProtocolCapabilityV1, supportsMachineSessionInputAdmissionProtocolVersion } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -702,7 +702,10 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         const daemonUsageControl = isSessionUsageLimitDaemonControlActionIdV1(request.actionId);
         const admittedSessionControl = request.admittedMachine && (sessionGoalActionIds.has(request.actionId) || daemonUsageControl);
         // Pending reset holds and daemon-owned recovery controls can address a stopped Session.
-        const resolveTargetSessionMachine = request.actionId === 'session.message.send' || machineRuntimeDemand === 'required'
+        // An API token's Send discovery describes Send on the Machine that Send itself would reach.
+        const tokenSendDiscovery = request.actionId === ACTION_SPEC_GET_ACTION_ID_V1 && 'grant' in request.principal;
+        const resolveTargetSessionMachine = request.actionId === 'session.message.send' || tokenSendDiscovery
+            || machineRuntimeDemand === 'required'
             || actionSpec?.originalExecution?.nativePurpose === 'pending_reset_start'
             || daemonUsageControl
             || admittedSessionControl

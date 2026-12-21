@@ -6,7 +6,7 @@ import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/mac
 import { MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1, MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1, isManagedEnrollmentRecoveryChildV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
 import { isSessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionStopInputSchema } from '@happier-dev/protocol/actions/specs/session/control';
@@ -861,7 +861,8 @@ export function registerExternalActionRoutes(
                 }
                 if (!isExternalActionRequestWithinLimit(envelope)) return sendExternalActionHttpError(reply, 'request_too_large');
                 const address = { accountId: direct.accountId, sessionId: target.sessionId };
-                const machineId = actionId.data === SESSION_MESSAGE_SEND_ACTION_ID_V1
+                // Send and its discovery place on the committed input Machine; the result read needs the live one.
+                const machineId = actionId.data !== SESSION_INPUT_RESULT_GET_ACTION_ID_V1
                     ? await resolveCommittedExternalActionInputMachine(address)
                     : await app.resolveCurrentSessionMachine?.(address);
                 if (!machineId) return sendExternalActionHttpError(reply, 'target_unavailable', envelope.requestId);

@@ -63,6 +63,9 @@ export async function prepareManagedMachineWakeChildren(
             runtime.inspectionRequired ? managedMachineWakePowerInput(machine) : undefined,
             managed => ({ native: managed }), executePrepared);
     }
+    // Home owns placement and wake after input admission; a caller that cannot read
+    // the Session's owner metadata (an API token) still reaches that one owner.
+    if (demand.activation === 'accepted-input') return null;
     const machineId = demand.target.kind === 'machine' ? demand.target.machineId
         : await reads.readSessionMachineId(demand.target, request.context);
     if (machineId === null || typeof machineId !== 'string') return machineId;
@@ -70,8 +73,6 @@ export async function prepareManagedMachineWakeChildren(
     if (machineId === reads.localMachineId) return null;
     const target = await reads.readMachineTarget(machineId, request.context);
     if ('ok' in target) return target;
-    // Home owns wake after input admission.
-    if (demand.activation === 'accepted-input') return null;
     if (!target.managedMachineRef) return {
         children: [],
         executeAdmittedAction: execution => execution.execute(execution.context,

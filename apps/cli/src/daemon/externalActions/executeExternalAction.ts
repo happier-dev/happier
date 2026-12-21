@@ -1,6 +1,7 @@
 import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
 import { selectedProviderConnectionInputKeyV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { isApiTokenSessionInputInvocationCoveredV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
 import { retainRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -762,6 +763,13 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         execution: { ok: false, errorCode: 'plugin_selected_action_input_invalid', error: 'plugin_selected_action_input_invalid' } });
     }
     decodedInput = selection.input;
+  }
+
+  // Token Session custody admitted a discovery root; its opened input must describe a covered Action.
+  if (executionAuthorization?.success
+    && !isApiTokenSessionInputInvocationCoveredV1(executionAuthorization.data.binding, decodedInput)) {
+    return { kind: 'invalid_request', errorCode: 'requester_account_context_unavailable',
+      ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}) };
   }
 
   if (requesterConfirmation && !matchesWorkflowRequesterConfirmationInputV1(requesterConfirmation, decodedInput)) {

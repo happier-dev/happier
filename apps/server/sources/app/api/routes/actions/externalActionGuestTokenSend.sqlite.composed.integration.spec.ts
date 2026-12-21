@@ -203,6 +203,7 @@ it.each([
                     actions: { families: [], ids: [allowedAction] }, targets: { sessions, machines: [] } } });
             };
             const token = await mintToken(guest.id, [ownSession, sharedSession], actionId);
+            const sendCredentialIds = [token.tokenId];
             const wrongScope = await mintToken(guest.id, [wrongSession], actionId);
             const noSend = await mintToken(guest.id, [sharedSession], SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1);
             const unrelated = await mintToken(stranger.accountId, [sharedSession], actionId);
@@ -262,8 +263,9 @@ it.each([
                     // requester custody and Session encryption are performed by the installed code.
                     const machineAdmissionTransport: NonNullable<Parameters<typeof createCliActionExecutorFromCredentials>[0]['machineAdmissionTransport']> = async (request, options) => {
                             const authorization = options?.callerInputAuthorization;
-                            expect(authorization?.binding).toMatchObject({ accountId: guest.id,
-                                credentialId: token.tokenId });
+                            expect(authorization?.binding).toMatchObject({ accountId: guest.id });
+                            expect(sendCredentialIds).toContain(authorization && 'credentialId' in authorization.binding
+                                ? authorization.binding.credentialId : undefined);
                             expect(readRequesterAccountActionContext(authorization)).toBeNull();
                             expect(request.targetMachineId).toBe(machine.id);
                             expect(request.content.t).toBe(mode === 'plain' ? 'plain' : 'encrypted');
@@ -464,25 +466,29 @@ it.each([
                         expect(await execute(await prepare(replyAction, replyToken, { sessionId: sharedSession, localId: 'missing-ask' }, 'exact')))
                             .toMatchObject({ ok: false, errorCode: 'result_read_failed',
                                 details: { code: 'result_read_failed', failureCause: { httpStatus: 404 } } });
-                        if (!enrollment) throw new Error('Missing fixture Account enrollment');
-                        const tokenId = randomUUID();
-                        const contentPublicKey = encodeBase64(encryption.publicKey);
-                        const accountXWingPublicKey = enrollment.binding.xWingDraft11Pk;
-                        const wrappingSecret = tweetnacl.randomBytes(32);
-                        const pins = { accountId: guest.id, serverIdentityId: server.homeId, contentPublicKey, accountXWingPublicKey };
-                        const context = { tokenId, ...pins };
-                        const encryptionAccess = await wrapApiTokenEncryptionAccessV2({ context, wrappingSecret,
-                            contentRoot: encryption.contentRoot, contentPrivateKey: encryption.machineKey, randomBytes: tweetnacl.randomBytes });
-                        const compound = await auth.createApiToken({ accountId: guest.id, tokenId, encryption: { access: encryptionAccess },
-                            label: await prepareCurrentE2eeAccountApiTokenLabel(guest.id, tokenId, 'Protected SDK fixture') });
-                        const credential = formatAccountApiTokenCredentialV1({ bearer: compound.token,
-                            wrappingSecret: encodeBase64(wrappingSecret, 'base64url'), ...pins });
-                        const sdk = connect({ endpoint: server.baseUrl, token: credential });
+                        const protectedCredential = async () => {
+                            if (!enrollment) throw new Error('Missing fixture Account enrollment');
+                            const tokenId = randomUUID();
+                            const contentPublicKey = encodeBase64(encryption.publicKey);
+                            const accountXWingPublicKey = enrollment.binding.xWingDraft11Pk;
+                            const wrappingSecret = tweetnacl.randomBytes(32);
+                            const pins = { accountId: guest.id, serverIdentityId: server.homeId, contentPublicKey, accountXWingPublicKey };
+                            const context = { tokenId, ...pins };
+                            const encryptionAccess = await wrapApiTokenEncryptionAccessV2({ context, wrappingSecret,
+                                contentRoot: encryption.contentRoot, contentPrivateKey: encryption.machineKey, randomBytes: tweetnacl.randomBytes });
+                            const compound = await auth.createApiToken({ accountId: guest.id, tokenId, encryption: { access: encryptionAccess },
+                                label: await prepareCurrentE2eeAccountApiTokenLabel(guest.id, tokenId, 'Protected SDK fixture') });
+                            const credential = formatAccountApiTokenCredentialV1({ bearer: compound.token,
+                                wrappingSecret: encodeBase64(wrappingSecret, 'base64url'), ...pins });
+                            wrappingSecret.fill(0);
+                            sendCredentialIds.push(tokenId);
+                            return credential;
+                        };
+                        const sdk = connect({ endpoint: server.baseUrl, token: await protectedCredential() });
                         try {
                             await expect(sdk.actions.execute(replyAction, input, { target: read.binding.target }))
                                 .resolves.toMatchObject(expectedResult);
                         } finally {
-                            wrappingSecret.fill(0);
                             await sdk.close();
                         }
                         expect(await execute(await prepare(replyAction, replyToken, input, 'wrong')))
@@ -583,6 +589,19 @@ it.each([
                         expect(accepted, 'active Ask reached its selected publisher: ' + JSON.stringify(asked))
                             .toEqual(['protected-ask']);
                         expect(asked).toMatchObject({ ok: false, details: { admission: { status: 'accepted', localId: 'protected-ask' } } });
+                        // The SDK's `reply` support discovery runs action.spec.get on the same Session target first.
+                        const tokenSdk = connect({ endpoint: server.baseUrl, token: await protectedCredential() });
+                        try {
+                            const sdkAsked = await tokenSdk.actions.execute(actionId, {
+                                ...envelope(sharedSession, 'sdk-protected-ask').input, reply: 'wait', timeoutSeconds: 1,
+                            }, { target: ask.binding.target }).then(() => null, (error: unknown) => error);
+                            expect(accepted, 'SDK Ask passed discovery: ' + String(sdkAsked)).toEqual(['protected-ask', 'sdk-protected-ask']);
+                            expect(sdkAsked).not.toMatchObject({ code: 'requester_account_context_unavailable' });
+                            await expect(tokenSdk.actions.execute('action.spec.get', { id: SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 },
+                                { target: ask.binding.target })).rejects.toMatchObject({ code: 'requester_account_context_unavailable' });
+                        } finally {
+                            await tokenSdk.close();
+                        }
 
                         if (workflowsEnabled) {
                             const check = await addPrivateCheck(guest.id, actionId, sharedSession);
@@ -592,7 +611,7 @@ it.each([
                             }, 'exact'));
                             expect(blocked).toMatchObject({ ok: false, errorCode: 'client_required',
                                 failureCause: { phase: 'action.automations.admission', nativeErrorReason: 'action_automation_private_content' } });
-                            expect(accepted).toEqual(['protected-ask']);
+                            expect(accepted).toEqual(['protected-ask', 'sdk-protected-ask']);
                             expect(await db.sessionPendingMessage.count({ where: { sessionId: sharedSession, localId: blockedLocalId } })).toBe(0);
                             expect(await db.sessionMessage.count({ where: { sessionId: sharedSession, localId: blockedLocalId } })).toBe(0);
                             expect(await db.automationRun.count({ where: { automationId: check.id } })).toBe(0);
@@ -608,7 +627,7 @@ it.each([
                             .toMatchObject({ kind: 'removed', effectiveAccess: 'none' });
                         const withdrawn = await post(next.path, next.token, next.body);
                         expect(withdrawn.status).toBeGreaterThanOrEqual(400);
-                        expect(accepted).toEqual(['protected-ask']);
+                        expect(accepted).toEqual(['protected-ask', 'sdk-protected-ask']);
                     });
                     return;
                 }
@@ -634,6 +653,23 @@ it.each([
                     expect.soft(message).toMatchObject({ result: { content: [{ type: 'text', text: expect.any(String) }] } });
                     const reply = JSON.parse(message?.result?.content?.[0]?.text ?? 'null');
                     expect.soft(reply).toMatchObject({ status: 'accepted' });
+                }
+
+                // The SDK's `reply` support discovery runs action.spec.get on the same Session target first.
+                const plainSdk = connect({ endpoint: server.baseUrl, token: token.token });
+                const describeSdk = connect({ endpoint: server.baseUrl, token: noSend.token });
+                try {
+                    const sharedTarget = { kind: 'session' as const, sessionId: sharedSession };
+                    const sdkAsked = await runWithServerHttpBaseUrl(server.baseUrl, () => plainSdk.actions.execute(actionId, {
+                        ...envelope(sharedSession, 'shared-sdk').input, reply: 'wait', timeoutSeconds: 1,
+                    }, { target: sharedTarget })).then(() => null, (error: unknown) => error);
+                    expect(accepted, 'SDK Ask passed discovery: ' + String(sdkAsked)).toContain('shared-sdk');
+                    await expect(runWithServerHttpBaseUrl(server.baseUrl, () => describeSdk.actions.execute('action.spec.get',
+                        { id: SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 }, { target: sharedTarget })))
+                        .rejects.toMatchObject({ code: 'requester_account_context_unavailable' });
+                } finally {
+                    await plainSdk.close();
+                    await describeSdk.close();
                 }
 
                 const replyAction = SESSION_INPUT_RESULT_GET_ACTION_ID_V1;
@@ -684,7 +720,7 @@ it.each([
                 await inTx(tx => removeMachineAccessGrantInTx(tx, access));
                 const withdrawn = await send(token.token, sharedSession, 'withdrawn');
                 expect(withdrawn.status >= 400 || withdrawn.body.execution?.ok === false).toBe(true);
-                expect(accepted).toEqual(['own', 'shared', 'own-mcp', 'shared-mcp']);
+                expect(accepted).toEqual(['own', 'shared', 'own-mcp', 'shared-mcp', 'shared-sdk']);
             } finally { await bootstrap?.cleanupOnFailure(); }
         });
     } finally { await server.close(); }
