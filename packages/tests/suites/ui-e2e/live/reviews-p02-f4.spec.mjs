@@ -97,7 +97,7 @@ await replayReviewJourney('P02-F4', async encryptedOwner => {
       await expect(visible(page, 'reviews:list').or(visible(page, 'reviews:column-list')).first()).toBeVisible();
       await open(page, path);
       await expect(error(page).first()).toBeVisible();
-      await page.getByRole('button', { name: /^(close|go back|back)$/i }).filter({ visible: true }).last().click();
+      await page.goBack({ waitUntil: 'commit' });
       await expect(visible(page, 'reviews:list').or(visible(page, 'reviews:column-list')).first()).toBeVisible();
     });
     await owner.browser(`cold reopen as the ${mode} Review Owner`, async page => {
