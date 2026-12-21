@@ -14296,6 +14296,8 @@ function ConnectionsContent(props: Readonly<{
         surface="none"
         title={props.t('plugins.channels.surface.connections', 'Connections')}
         description={props.t('plugins.channels.surface.connectionsDescription', 'Apps and accounts Happier can talk through')}
+        // A lone "+" stays at the title line's end on a phone (shared section-action rule).
+        actionLayout="trailing"
         action={hasExpandedConnection || !canConnect ? undefined : (
           <IconButton
             testID="channels-connections-add"

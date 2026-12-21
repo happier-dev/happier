@@ -2960,6 +2960,11 @@ export type ItemGroupProps = Readonly<{
   /** One compact section-level action ("Add", "Check now"), aligned with the title. */
   action?: ReactNode;
   /**
+   * Where `action` sits on a narrow column. `inline` (default) drops a labelled action beneath a
+   * description; `trailing` keeps a quiet icon action (a "+", an ⓘ) at the title line's end.
+   */
+  actionLayout?: 'inline' | 'trailing';
+  /**
    * `sheet` draws the rows on the section's sheet; `none` lays them on the page
    * with the same insets and no sheet (a section whose content is its own
    * surface). Omitted, a titled section draws the sheet and an untitled group
@@ -2993,6 +2998,7 @@ export function ItemGroup(props: ItemGroupProps): ReactElement {
     description: descriptionText,
     descriptionKey,
     action,
+    actionLayout,
     surface,
     children,
     style,
@@ -3042,7 +3048,7 @@ export function ItemGroup(props: ItemGroupProps): ReactElement {
   return (
     <ItemGroupPageColumn testID={testID} style={style}>
       {hasHeader ? (
-        <ItemGroupPageHeading takesDefaultSurface={takesDefaultSurface} title={title} description={description} action={action} />
+        <ItemGroupPageHeading takesDefaultSurface={takesDefaultSurface} title={title} description={description} action={action} actionLayout={actionLayout} />
       ) : floating || inSection ? null : (
         // An untitled page section starts one section gap below what precedes it, like a titled one.
         <View style={{ height: HAPPIER_PAGE_METRICS.sectionGapPx }} />
@@ -3119,6 +3125,7 @@ function ItemGroupPageHeading({ takesDefaultSurface, ...props }: Readonly<{
   count?: number | string;
   description?: ReactNode;
   action?: ReactNode;
+  actionLayout?: 'inline' | 'trailing';
   takesDefaultSurface?: boolean;
 }>): ReactElement {
   const theme = usePluginTheme();
