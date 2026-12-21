@@ -643,6 +643,27 @@ describe('provider-neutral loopback tunnel supervisor', () => {
             })]);
         });
 
+        it('retries a failed final release on foreground without reopening demand for its handle', async () => {
+            const stopLoopbackTunnel = vi.fn(async () => {})
+                .mockRejectedValueOnce(new Error('native_stop_failed'));
+            const adapter: LoopbackTunnelAdapter<Request> = {
+                startLoopbackTunnel: vi.fn(async () => ({ nativeTunnelId: 'native-1', localPort: 49152 })),
+                stopLoopbackTunnel,
+            };
+            const probe = vi.fn(async () => ({ ok: true as const }));
+            const supervisor = createSupervisor(adapter, probe);
+            const lease = await supervisor.ensureTunnel(createRequest());
+            await expect(supervisor.releaseTunnel(lease.leaseId)).rejects.toThrow('native_stop_failed');
+            supervisor.markSuspended();
+            probe.mockClear();
+
+            await supervisor.markForeground();
+
+            expect(supervisor.listTunnels().leases).toEqual([]);
+            expect(stopLoopbackTunnel.mock.calls).toEqual([['native-1'], ['native-1']]);
+            expect(probe).not.toHaveBeenCalled();
+        });
+
         it('stops a stale ready tunnel before replacing it', async () => {
             const adapter: LoopbackTunnelAdapter<Request> = {
                 startLoopbackTunnel: vi.fn()

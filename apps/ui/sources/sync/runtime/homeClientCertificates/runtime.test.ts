@@ -98,6 +98,59 @@ describe('Home certificate endpoint preparation', () => {
         }
     });
 
+    it('reports the committed binding while the supervisor retains a failed stop for the next foreground recovery', async () => {
+        const origin = 'https://home.example.test:8443';
+        const binding = { label: 'Replacement', issuer: null, expiresAt: null, status: 'available', managed: false, locked: false } as const;
+        let bindingId = 'previous';
+        let allowStop = false;
+        const listening = new Map<number, string>();
+        const native = {
+            async prepareBinding() { return { status: 'ready' as const, bindingId }; },
+            async startEndpoint(_origin: string, id: string) {
+                const port = id === 'previous' ? 49151 : 49152;
+                listening.set(port, id);
+                return { handle: id, port, capability: 'local-header' };
+            },
+            async stopEndpoint(handle: string) {
+                if (handle === 'previous' && !allowStop) throw new Error('device stop failed');
+                for (const [port, id] of listening) if (id === handle) listening.delete(port);
+            },
+            async isEndpointListening(_origin: string, id: string, port: number) { return listening.get(port) === id; },
+            async commitTrial() {
+                bindingId = 'replacement';
+                return { status: 'committed' as const, binding, previousBindingId: 'previous', cleanupFailed: true };
+            },
+        };
+        vi.resetModules();
+        vi.doMock('./native', () => ({ homeClientCertificateNative: native }));
+        const runtime = await import('./runtime');
+        const { log } = await import('@/log');
+        const { createHomeCertificateAttempt } = await import('./selection');
+        const previous = await runtime.prepareHomeClientCertificateEndpoint(origin, null);
+        try {
+            const previousLogCount = log.getCount();
+            await expect(runtime.commitVerifiedHomeClientCertificate(origin, createHomeCertificateAttempt(origin, 'trial'))).resolves.toBeNull();
+            expect(log.getLogs().slice(previousLogCount)).toEqual(expect.arrayContaining([
+                expect.stringMatching(/^\[homeClientCertificate\].*retired certificate material/),
+            ]));
+            expect(listening.get(49151)).toBe('previous');
+            expect(() => previous?.endpoint.requestUrl(origin + '/v1/features')).toThrow('client_certificate_unavailable');
+            const replacement = await runtime.prepareHomeClientCertificateEndpoint(origin, null);
+            try {
+                expect(replacement?.bindingId).toBe('replacement');
+                allowStop = true;
+                await runtime.homeClientCertificateEndpointActivity.markForeground();
+                expect([...listening.values()]).toEqual(['replacement']);
+            } finally {
+                await replacement?.endpoint.release();
+            }
+        } finally {
+            allowStop = true;
+            await previous?.endpoint.release();
+            vi.doUnmock('./native');
+        }
+    });
+
     it('retires an unsolicited native close and reacquires without touching the neighboring Home', async () => {
         const first = 'https://home.example.test:8443';
         const second = 'https://home.example.test:9443';

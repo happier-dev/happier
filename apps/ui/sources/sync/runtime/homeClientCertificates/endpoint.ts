@@ -1,7 +1,9 @@
+import { log } from '@/log';
 import { createLoopbackTunnelSupervisor } from '@/sync/runtime/nativeLoopbackTunnels/supervisor';
 import type { LoopbackTunnelLease, LoopbackTunnelRequest } from '@/sync/runtime/nativeLoopbackTunnels/types';
 import { createAbortedSignal, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { isRuntimeActive } from '@/utils/runtime/isRuntimeActive';
+import { HomeClientCertificateTransportError } from './types';
 
 type BindingScope = Readonly<{ origin: string; bindingId: string }>;
 type CertificateEndpointRequest = LoopbackTunnelRequest & BindingScope;
@@ -73,7 +75,12 @@ export function createHomeCertificateEndpointSupervisor(adapter: HomeCertificate
     return {
         async acquire(scope: BindingScope): Promise<HomeCertificateEndpoint> {
             const lease = await supervisor.ensureTunnel({ ...scope, remoteHostId: scope.origin, purpose: 'home-client-certificate' });
-            const requestUrl = (upstream: string) => rewriteEndpoint(upstream, scope.origin, lease.dial.port);
+            const requestUrl = (upstream: string) => {
+                if (!supervisor.canUseTunnel(lease.key, lease.leaseId)) {
+                    throw new HomeClientCertificateTransportError('client_certificate_unavailable');
+                }
+                return rewriteEndpoint(upstream, scope.origin, lease.dial.port);
+            };
             const requestHeaders = (headers: Headers) => {
                 const result = new Headers(headers);
                 result.delete('Cookie');
@@ -89,9 +96,8 @@ export function createHomeCertificateEndpointSupervisor(adapter: HomeCertificate
                 },
                 requestHeaders,
                 release() {
-                    release ??= supervisor.releaseTunnel(lease.leaseId).catch(error => {
-                        release = null;
-                        throw error;
+                    release ??= supervisor.releaseTunnel(lease.leaseId).catch(() => {
+                        log.log('[homeClientCertificate] Could not stop a released certificate endpoint');
                     });
                     return release;
                 },
@@ -100,7 +106,8 @@ export function createHomeCertificateEndpointSupervisor(adapter: HomeCertificate
         async retire(scope: BindingScope): Promise<string | undefined> {
             const key = scopeKey(scope);
             const leaseId = supervisor.listTunnels().leases.find(lease => lease.key === key)?.leaseId;
-            await supervisor.retireTunnel(key);
+            try { await supervisor.retireTunnel(key); }
+            catch { log.log('[homeClientCertificate] Could not stop a retired certificate endpoint'); }
             return leaseId;
         },
         async retireClosed(leaseId: string): Promise<boolean> {

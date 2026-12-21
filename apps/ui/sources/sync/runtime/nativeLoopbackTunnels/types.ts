@@ -132,6 +132,7 @@ export type LoopbackTunnelSupervisor<
 > = Readonly<{
     ensureTunnel: (request: Request) => Promise<Lease>;
     listTunnels: () => LoopbackTunnelSnapshot<Lease, Limitation>;
+    canUseTunnel: (key: string, leaseId: string) => boolean;
     releaseTunnel: (leaseId: string) => Promise<void>;
     /** Stops one key and rejects its pending acquisitions, including acquisitions shared by live holders. */
     retireTunnel: (key: string) => Promise<void>;

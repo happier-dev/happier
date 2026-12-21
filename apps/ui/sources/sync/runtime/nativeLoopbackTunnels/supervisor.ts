@@ -1,3 +1,4 @@
+import { log } from '@/log';
 import { createLoopbackTunnelStore } from './store';
 import type {
     LoopbackTunnelAdapter,
@@ -426,6 +427,11 @@ export function createLoopbackTunnelSupervisor<
             }
         },
         listTunnels: () => store.snapshot(),
+        canUseTunnel(key, leaseId) {
+            const stored = store.getByKey(key);
+            return !retirements.has(key) && stored?.lease.leaseId === leaseId
+                && stored.lease.status === 'ready' && stored.referenceCount > 0;
+        },
         async releaseTunnel(leaseId) {
             const release = store.releaseByLeaseId(leaseId);
             if (!release?.released) return;
@@ -455,9 +461,20 @@ export function createLoopbackTunnelSupervisor<
         },
         async markForeground() {
             store.markForeground();
+            for (const [key, pendingRetirement] of [...retirements]) {
+                if (pendingRetirement) continue;
+                try { await retireTunnel(key); }
+                catch { log.log('[nativeLoopbackTunnel] Could not stop a retired endpoint'); }
+            }
             for (const lease of store.snapshot().leases) {
                 const stored = store.getByKey(lease.key);
                 if (!stored || !stored.lease.localUrl || retirements.has(lease.key)) continue;
+                if (stored.referenceCount === 0) {
+                    if (pending.has(lease.key)) continue;
+                    try { await retireTunnel(lease.key); }
+                    catch { log.log('[nativeLoopbackTunnel] Could not stop a released endpoint'); }
+                    continue;
+                }
                 const result = await runBoundedProbe(stored.lease.localUrl, stored.request);
                 if (retirements.has(lease.key) || store.getByKey(lease.key)?.nativeTunnelId !== stored.nativeTunnelId) continue;
                 if (result.ok) {

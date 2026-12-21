@@ -1,3 +1,4 @@
+import { log } from '@/log';
 import { randomUUID } from '@/platform/randomUUID';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -176,7 +177,8 @@ export async function commitVerifiedHomeClientCertificate(
     const result = await native.commitTrial(origin, attemptId);
     if (result.status === 'failed') return { code: result.code };
     await retireChangedBinding(origin, result.previousBindingId, 'recover');
-    return result.cleanupFailed ? { code: 'client_certificate_unavailable' } : null;
+    if (result.cleanupFailed) log.log('[homeClientCertificate] Could not remove retired certificate material');
+    return null;
 }
 
 export async function removeHomeClientCertificate(address: string): Promise<HomeClientCertificateFailure | null> {
@@ -185,7 +187,8 @@ export async function removeHomeClientCertificate(address: string): Promise<Home
     const result = await native.removeBinding(origin);
     if (result.status === 'failed') return { code: result.code };
     await retireChangedBinding(origin, result.previousBindingId, 'removed');
-    return result.cleanupFailed ? { code: 'client_certificate_unavailable' } : null;
+    if (result.cleanupFailed) log.log('[homeClientCertificate] Could not remove retired certificate material');
+    return null;
 }
 
 /** Profile removal calls this after its final reference to the exact origin is gone. */

@@ -52,7 +52,9 @@ export function createLoopbackTunnelStore<
                     leasesByKey.set(key, { ...stored, referenceCount: stored.referenceCount - 1 });
                     return { stored, released: false as const };
                 }
-                return { stored, released: true as const };
+                const released = { ...stored, referenceCount: 0 };
+                leasesByKey.set(key, released);
+                return { stored: released, released: true as const };
             }
             return null;
         },
