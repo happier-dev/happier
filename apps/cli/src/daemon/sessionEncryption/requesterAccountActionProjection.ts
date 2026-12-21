@@ -159,6 +159,13 @@ export function readOwnAccountTelemetryArtifact(input: Readonly<{
 
 const requesterTokenSessionKey = Symbol('requesterTokenSessionKey');
 const retainRequesterTokenProjection = Symbol('retainRequesterTokenProjection');
+const requesterTokenHttpProjection = Symbol('requesterTokenHttpProjection');
+const readRequesterTokenCurrentness = Symbol('readRequesterTokenCurrentness');
+
+export type RequesterAccountProjectionCurrentness = Readonly<{
+  custodyCurrent: boolean;
+  transportCurrent: boolean;
+}>;
 
 type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
   [requesterDeploymentArtifacts]?: AccountArtifactStore;
@@ -166,6 +173,8 @@ type TokenProjection = ExternalActionRequesterAccountProjectionV1 & {
   [requesterTokenStorage]?: StoredCredentials;
   [requesterTokenSessionKey]?: Uint8Array;
   [retainRequesterTokenProjection]?: () => (() => Promise<void>) | undefined;
+  [requesterTokenHttpProjection]?: NonNullable<ExternalActionExecutionAuthorizationV1['requesterHttpProjection']>;
+  [readRequesterTokenCurrentness]?: () => Promise<RequesterAccountProjectionCurrentness>;
   /** Decided once at admission; work the call admitted keeps it after the call returns. */
   [requesterTokenContentAdmitted]?: boolean;
 };
@@ -331,7 +340,15 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
       if (--references === 0) dispose();
     };
   };
-  const isCurrent = async () => live && !signal?.aborted && await http.isCurrent();
+  const readCurrentness = async (): Promise<RequesterAccountProjectionCurrentness> => {
+    if (!live || signal?.aborted) return { custodyCurrent: false, transportCurrent: false };
+    const transportCurrent = await http.isCurrent();
+    return { custodyCurrent: live && !signal?.aborted, transportCurrent };
+  };
+  const isCurrent = async () => {
+    const currentness = await readCurrentness();
+    return currentness.custodyCurrent && currentness.transportCurrent;
+  };
   const request = async (method: 'GET' | 'POST', path: string, body?: unknown) => {
     if (!await isCurrent()) throw new Error('action_forbidden');
     const headers = await http.createRequestHeaders({ method, path, ...(body === undefined ? {} : { body }),
@@ -464,6 +481,8 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
       const release = retain();
       return async () => release();
     }, enumerable: false });
+    Object.defineProperty(projection, requesterTokenHttpProjection, { value: http, enumerable: false });
+    Object.defineProperty(projection, readRequesterTokenCurrentness, { value: readCurrentness, enumerable: false });
     Object.defineProperty(projection, requesterDeploymentArtifacts, { get: () => live ? artifacts : undefined, enumerable: false });
     Object.defineProperty(authorization, 'requesterAccountProjection', { value: Object.freeze(projection), enumerable: false });
     retained = true;
@@ -479,6 +498,26 @@ export async function prepareApiTokenDeploymentAccountProjection(authorization: 
 /** Keep the same admitted token's private ports until its finite effect settles. */
 export function retainRequesterTokenAccountProjection(authorization?: ExternalActionExecutionAuthorizationV1) {
   return (authorization?.requesterAccountProjection as TokenProjection | undefined)?.[retainRequesterTokenProjection]?.();
+}
+
+/** Read both custody and transport currentness without repeating a shared HTTP projection check. */
+export async function readRequesterAccountProjectionCurrentness(
+  authorization: ExternalActionExecutionAuthorizationV1,
+  signal?: AbortSignal,
+): Promise<RequesterAccountProjectionCurrentness> {
+  const account = authorization.requesterAccountProjection as TokenProjection | undefined;
+  const http = authorization.requesterHttpProjection;
+  if (!account) return { custodyCurrent: false, transportCurrent: false };
+  const tokenCurrentness = account[readRequesterTokenCurrentness];
+  if (tokenCurrentness && http && http === account[requesterTokenHttpProjection]) {
+    return await tokenCurrentness();
+  }
+  const custodyCurrent = await account.isCurrent();
+  if (!custodyCurrent || signal?.aborted || !http) {
+    return { custodyCurrent, transportCurrent: false };
+  }
+  const transportCurrent = await http.isCurrent();
+  return { custodyCurrent, transportCurrent };
 }
 
 export function readRequesterTokenAccountKvCredentials(authorization: ExternalActionExecutionAuthorizationV1): StoredCredentials | undefined {

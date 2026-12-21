@@ -1,5 +1,6 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { readRequesterAccountProjectionCurrentness } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { refuseDeploymentAuthorization } from '../deploymentAuthorizationFailure';
 
 export type InstalledSecretContext = Pick<ActionExecutorContext, 'signal' | 'externalActionExecutionAuthorization'
@@ -26,11 +27,18 @@ async function assertSecretInvocationTransportCurrent(context: InstalledSecretCo
 export async function assertDeploymentSecretInvocationCurrent(context: InstalledSecretContext, signal = context.signal): Promise<void> {
     assertNotCancelled(signal);
     const authorization = context.externalActionExecutionAuthorization;
-    if (authorization) {
-        if (!authorization.requesterAccountProjection) return refuseDeploymentAuthorization('requester_account_projection_missing');
-        if (!await authorization.requesterAccountProjection.isCurrent()) return refuseDeploymentAuthorization('requester_account_not_current');
+    if (!authorization) {
+        if (context.externalActionCredential || context.rpcSessionAuthorization) return refuseDeploymentAuthorization('requester_authorization_missing');
+        assertNotCancelled(signal);
+        return;
     }
-    await assertSecretInvocationTransportCurrent(context, signal);
+    if (!authorization.requesterAccountProjection) return refuseDeploymentAuthorization('requester_account_projection_missing');
+    const currentness = await readRequesterAccountProjectionCurrentness(authorization, signal);
+    if (!currentness.custodyCurrent) return refuseDeploymentAuthorization('requester_account_not_current');
+    assertNotCancelled(signal);
+    if (!authorization.requesterHttpProjection) return refuseDeploymentAuthorization('requester_http_projection_missing');
+    if (!currentness.transportCurrent) return refuseDeploymentAuthorization('requester_http_not_current');
+    assertNotCancelled(signal);
 }
 
 /** Connector custody was selected by its owner; finite Setup may use the same Account's installed custody. */
