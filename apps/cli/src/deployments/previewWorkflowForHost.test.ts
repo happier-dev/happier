@@ -328,6 +328,15 @@ describe('saved deployment preview Workflow composition', () => {
         expect(alreadyServing).toEqual({ kind: 'skipped', reason: 'already_deployed' });
     });
 
+    it('refuses to deploy a newer head for an approved pull request occurrence', async () => {
+        const { input } = fixture(neon);
+        const admitted = { ...input, expectedHeadSha: event.headSha!,
+            readCurrentPullRequest: async () => ({ ...event, headSha: 'c'.repeat(40) }) };
+        expect(await resolvePreviewWorkflowForHost(admitted)).toEqual({
+            kind: 'refused', reason: 'committed_revision_unavailable',
+        });
+    });
+
     it.each(['opened', 'reopened', 'synchronize'] as const)('skips %s when the exact PR reader reports the PR is no longer open', async action => {
         const current = fixture(neon);
         current.input.readTargetLink = async () => { throw new Error('Closed PR must not read template data'); };

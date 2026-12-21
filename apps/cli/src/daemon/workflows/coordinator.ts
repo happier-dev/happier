@@ -342,7 +342,7 @@ export type WorkflowStepPreparer = (params: Readonly<{
 export type WorkflowWorkspaceResolver = (params: Readonly<{
   runId: string;
   definition: WorkflowDefinitionV1;
-  step: Pick<WorkflowStep, 'id' | 'execution'>;
+  step: Pick<WorkflowStep, 'id' | 'execution'> & Partial<Pick<WorkflowActionLeafV1, 'actionId'>>;
   invocation: WorkflowCoordinatorInvocation;
   scope: WorkflowInvocationPath['scope'];
   producerBinding: WorkflowProducerBinding;
@@ -2546,7 +2546,7 @@ async function requireWorkflowWorkspace(
 }
 
 async function resolveLeafWorkspace(
-  leaf: Pick<WorkflowStep, 'id' | 'execution'>,
+  leaf: Parameters<WorkflowWorkspaceResolver>[0]['step'],
   row: WorkflowCoordinatorInvocation,
   scope: WorkflowInvocationPath['scope'],
   frame: Frame,

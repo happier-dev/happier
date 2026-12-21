@@ -1058,7 +1058,7 @@ export default {
           text: 'Connect a GitHub repository to the built-in Pull Request Review starter. Each matching pull request runs your Quick or Standard reviewer composition against the captured head commit and lands in your private Reviews list, never auto-posting to GitHub until you publish.',
           points: [
             '<b>Repository rules decide what runs.</b> Filter by base branch, draft state, author kind, and ignored paths in <code>.happier/review-rules.json</code>, or press <b>Review anyway</b> on a skipped PR.',
-            '<b>External-author hold.</b> Pull requests from outside or unknown authors wait for your approval of the captured head before workspace setup. A new head needs its own approval.',
+            '<b>Approval for fork and outside contributions.</b> Fork heads and pull requests from outside or unknown authors wait for approval of the captured commit before workspace setup. A new head needs its own approval.',
             '<b>Your account, your verdict.</b> Pick Comment, Approve, or Request changes and select exact findings to post from your connected GitHub account.',
           ],
           link: { href: '/features/software-factory#pr-arrival', label: 'Connect it to the Software Factory →' },

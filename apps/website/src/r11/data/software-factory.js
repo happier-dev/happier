@@ -355,10 +355,9 @@ export default {
           flip: true,
           eyebrow: 'Incoming pull requests',
           title: 'Review pull requests on arrival and publish to GitHub when you say',
-          text: 'When a pull request opens on a configured GitHub repository, Happier captures its head commit and starts a review under your repository rules. Pull requests from outside or unknown authors wait for your approval of that exact head before workspace setup. Findings stay private in Happier until you pick your verdict and the exact comments to post on GitHub.',
+          text: 'When a pull request opens on a configured GitHub repository, Happier captures its head commit and starts a review under your repository rules. Fork heads and pull requests from outside or unknown authors wait for approval of that commit before workspace setup. Findings stay private in Happier until you pick your verdict and the exact comments to post on GitHub.',
           points: [
             '<span><b>Captured head, not a moving branch</b>. Each review binds the exact commit that triggered it and checks your <code>.happier/review-rules.json</code> filters.</span>',
-            '<span><b>Outside authors wait for setup approval</b>. External or unknown PR authors pause before any workspace is prepared.</span>',
             '<span><b>Self-hosted or Always-On</b>. Run intake on your own online machine, or let Happier Cloud receive webhooks and <a href="/features/always-on">wake a configured cloud target while your laptop sleeps</a> (Always-On inbound payloads are processed in transit).</span>',
           ],
           link: { href: '/features/reviews#incoming-pr', label: 'See incoming PR reviews →' },

@@ -99,15 +99,19 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         return { owner, viewer, team, membership, artifact, runId, machine, acceptedEnvelope, displayEnvelope };
     }
 
-    it.each(['approve', 'stop'] as const)('parks an exact PR claim until the editor chooses to %s', async decision => {
+    it.each(['approve', 'stop', 'source disappears before reclaim'] as const)('parks an exact PR claim until %s', async decision => {
         const { owner, viewer, machine, runId } = await fixture();
         const keyPair = tweetnacl.sign.keyPair();
         await db.machine.update({ where: { id: machine.id }, data: { installationPublicKey: keyPair.publicKey } });
         const workflow = { t: 'plain' as const, v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } };
         const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 1, workflow, triggerEvidence: null });
         if (recipe.kind !== 'available') throw new Error('Expected the plain Workflow recipe');
+        const source = decision === 'source disappears before reclaim' ? await db.session.create({
+            data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' },
+        }) : null;
         const automation = await db.automation.create({ data: {
             accountId: owner.id, name: 'PR Workflow', targetType: null, templateVersion: 1, templateCiphertext: recipe.serialized,
+            scopeSessionId: source?.id ?? null,
         } });
         const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
         const eventRef = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' };
@@ -241,7 +245,22 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             expect(allowed.json()).toMatchObject({ run: { state: 'queued' },
                 invocation: { index: { id: invocationId, lifecycle: 'completed' }, contentEnvelope: envelope } });
             expect((await post(approve)).statusCode).toBe(409);
+            if (source) {
+                await db.session.delete({ where: { id: source.id } });
+                expect((await claim()).run).toBeNull();
+                expect(await db.automationRun.findUnique({ where: { id: runId },
+                    select: { state: true, errorCode: true, workflowCustodyState: true },
+                })).toEqual({ state: 'failed', errorCode: 'source_unavailable', workflowCustodyState: 'settled' });
+                expect(await db.workflowRunInvocation.findUnique({ where: { id: invocationId } })).toBeNull();
+                const inventory = await readMigrationInventory();
+                expect(inventory.statusCode, inventory.body).toBe(200);
+                return;
+            }
             expect((await claim()).run).toMatchObject({ id: runId, attempt: first.attempt + 1 });
+            await db.automationRun.update({ where: { id: runId }, data: { leaseExpiresAt: new Date(0) } });
+            expect((await claim()).run).toMatchObject({ id: runId, attempt: first.attempt + 2 });
+            expect(await db.workflowRunInvocation.findUnique({ where: { id: invocationId }, select: { lifecycle: true } }))
+                .toEqual({ lifecycle: 'completed' });
         }, { authentication: 'real' });
     });
 

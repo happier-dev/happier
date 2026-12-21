@@ -555,7 +555,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Review every incoming pull request on arrival',
-                detail: 'An incoming PR triggers an independent Review on the exact head it captured. For outside authors, workspace setup waits until someone approves it.',
+                detail: 'An incoming PR triggers an independent Review on the captured commit. Workspaces for fork heads and outside contributions wait for approval.',
                 featureSlug: '/features/reviews',
                 featureLabel: 'Code reviews',
                 shot: {

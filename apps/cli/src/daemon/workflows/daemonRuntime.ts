@@ -511,11 +511,12 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         resolveMaterializationHost,
         ...(openTarget ? { restoreManagedWorkspaceSource: (workspace, signal) =>
           ensureAcceptedManagedWorkspaceTarget({ workspace, requesterAccountId: params.accountId, openTarget, signal }) } : {}),
-        resolveDeploymentPreviewWorkflow: async ({ templateRef, event, sourceEnrollment, runId, signal }) => {
+        resolveDeploymentPreviewWorkflow: async ({ templateRef, event, sourceEnrollment, expectedHeadSha, runId, signal }) => {
           const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
           try {
             const serverHttpBaseUrl = resolveServerHttpBaseUrl();
             return await resolveDeploymentPreviewWorkflowSourceForHost({ templateRef, event, sourceEnrollment, occurrenceKey: runId,
+              ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
               executor: actionExecutor, credentials: params.credentials, serverHttpBaseUrl,
               readCurrentPullRequest: async request => (await readCurrentGithubPreviewSourceForHost({
                 credentials: params.credentials, serverHttpBaseUrl, templateRef: request.templateRef,

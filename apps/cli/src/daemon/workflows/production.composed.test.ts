@@ -42,6 +42,8 @@ import type { SessionInputWorkflowV2 } from '@happier-dev/protocol/sessions/mess
 import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyAccountMutationV1Schema,
   SessionMessageReplyReadResultV1Schema, type SessionMessageReplyPublicationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { isTerminalWorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createSocketTransportAdapter, socketRpcCodec } from '@happier-dev/sync-client';
 import { createApiSessionSocketStub, createAvailableSessionSpawnMachineSnapshot } from '@/testkit/backends/apiSessionSocketHarness';
@@ -5630,7 +5632,11 @@ describe('production workflow coordinator', () => {
 
   it.each([
     { author: 'MEMBER', association: 'internal', mode: 'plain', state: 'succeeded', workspacePrepares: 1, stepStarts: 1 },
+    { author: 'MEMBER', association: 'internal-fork', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: 'CONTRIBUTOR', association: 'external', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'advanced-head', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'advanced-default-checkout', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
+    { author: 'CONTRIBUTOR', association: 'unavailable-approved-head', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: 'CONTRIBUTOR', association: 'external', mode: 'e2ee', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: undefined, association: 'unknown', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
     { author: undefined, association: 'checks', mode: 'plain', state: 'waiting_for_review', workspacePrepares: 0, stepStarts: 0 },
@@ -5642,13 +5648,20 @@ describe('production workflow coordinator', () => {
     const captured = capturedRepositoryPullRequestEvent;
     const repository = { v: 1 as const, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' };
     const headSha = captured.payload.pull_request.head.sha;
+    const updatedHead = 'f'.repeat(40);
+    const fork = association === 'internal-fork';
+    const advanced = association === 'advanced-head' || association === 'advanced-default-checkout'
+      || association === 'unavailable-approved-head';
+    let remoteHead = headSha;
     const event = association === 'checks' ? normalizeGithubAutomationEvent({ kind: 'checksPassed', repository,
       checks: { pullRequestNumber: 17, headSha, currentHeadSha: headSha, selection: 'all',
         state: 'passed', complete: true, passed: true },
     }) : normalizeGithubRepositoryEventForAutomation({
       ...captured,
-      payload: { ...captured.payload, pull_request: { ...captured.payload.pull_request,
+      payload: { ...captured.payload, ...(fork ? { action: 'synchronize' } : {}), pull_request: { ...captured.payload.pull_request,
         title: 'Update the project', user: { id: 101, login: 'contributor', type: 'User' }, author_association: author,
+        ...(fork ? { head: { ...captured.payload.pull_request.head,
+          repo: { id: 88, name: 'widgets', url: 'https://api.github.com/repos/fork-owner/widgets' } } } : {}),
       } },
     }, repository,
     association === 'legacy' ? GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened
@@ -5656,7 +5669,8 @@ describe('production workflow coordinator', () => {
     if (!event) throw new Error('Expected the forge occurrence');
     const pullRequest = 'pullRequest' in event.payload ? event.payload.pullRequest : undefined;
     if (association !== 'legacy' && association !== 'missing-head' && association !== 'checks') expect(pullRequest).toMatchObject({
-      authorAssociation: association, headSha: captured.payload.pull_request.head.sha,
+      authorAssociation: fork ? 'internal' : advanced ? 'external' : association, headSha,
+      ...(fork ? { action: 'synchronize', headRepository: { repository: 'fork-owner/widgets' } } : {}),
     });
 
     const automationId = 'automation-1';
@@ -5691,16 +5705,47 @@ describe('production workflow coordinator', () => {
     const storage = buildStorage(runId);
     const prepareAcceptedWorkspaceTarget = vi.fn(async () => ({ ok: true as const,
       workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }));
-    const enqueue = vi.fn(async () => ({ status: 'accepted' as const, localId: 'local-1' }));
+    const enqueue = vi.fn<NonNullable<WorkflowProductionExecutionDeps['sessionInput']>['enqueue']>(
+      async request => ({ status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) }),
+    );
+    const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
+    const label = 'Approved head';
+    const token = formatInlineReferenceTokenV1({ ref, label });
+    const renderHeadStep = { ...onlyStep, document: { text: `Review ${token}`,
+      references: [{ kind: MENTION_KIND_V1.workflowInput, ref, label, token }], attachments: [] },
+    input: [{ kind: 'input' as const, name: 'expectedHeadSha' }] };
+    const checkouts: string[] = [];
+    // At this SCM boundary a branch resolves to its current tip, while a
+    // commit can be retained or disappear following a force push.
+    const workspaceScm: NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['workspaceScm']> = {
+      inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available',
+      ...(advanced ? {
+        inspectCommittedRevision: async directory => directory === '/repo' ? remoteHead : checkouts.at(-1) ?? null,
+        realizeWorktree: async intent => {
+          const revision = intent.baseRef === 'preview' ? remoteHead : intent.baseRef;
+          if (association === 'unavailable-approved-head' && revision === headSha) {
+            throw Object.assign(new Error('The selected Git ref is unavailable'), { code: 'ref_unavailable' });
+          }
+          checkouts.push(revision);
+          const directory = `/worktrees/${revision}`;
+          return { directory, checkoutRootPath: directory, branchName: 'workflow-preview' };
+        },
+      } : {}),
+    };
     const buildCoordinator = (targetStorage: typeof storage) => createProductionWorkflowRunCoordinator({
       token: 'token', accountId, machineId, storage: targetStorage, prepareAcceptedWorkspaceTarget,
       resolveAccountEncryption,
       isAcceptedAuthorizationCurrent: async () => true,
       resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
       resolveMaterializationHost: productionMaterializationHost,
-      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
-      execution: { ...productionExecution({ enqueue, observe: async () => ({ ok: true, sessionId: 'session-1',
-        localId: 'local-1', result: { kind: 'final_text', text: 'Finished' } }) }), credentials },
+      workspaceScm,
+      execution: { ...productionExecution({ enqueue, observe: async ({ sessionId, localId }) => ({ ok: true, sessionId,
+        localId, result: { kind: 'final_text', text: 'Finished' } }) }), credentials,
+        ...(advanced ? { sessionStartup: async () => ({ sessionId: 'session-1' }), action: {
+          executor: createActionExecutor(createUnavailableActionTransportDeps()),
+          buildContext: async execution => buildWorkflowActionContext(execution),
+          observeRun: async () => { throw new Error('unexpected child Run'); },
+        } } : {}) },
     });
     const coordinate = buildCoordinator(storage);
     const occurrence = {
@@ -5722,11 +5767,16 @@ describe('production workflow coordinator', () => {
       automationEvidenceEnvelope: seal('automation_trigger_evidence', evidence),
       definitionEnvelope: seal('automation_template_payload', {
         workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, inlineDefinition: {
-          version: 1, inputs: [], defaults: {
-            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
-            conversation: { kind: 'existing_session', sessionId: 'session-1', machineId },
+          version: 1, inputs: advanced ? [{ name: 'expectedHeadSha', valueType: 'string', required: false }] : [], defaults: {
+            agentTarget: { kind: 'agent', identity: advanced
+              ? { pluginId: 'happier.agent.codex', localId: 'codex' }
+              : { pluginId: 'happier.agent.test', localId: 'test' } },
+            conversation: advanced ? { kind: 'fresh' } : { kind: 'existing_session', sessionId: 'session-1', machineId },
+            ...(advanced && association !== 'advanced-default-checkout'
+              ? { workspace: { kind: 'new_worktree', source: { kind: 'workflow' }, baseRef: 'preview' } } : {}),
           }, blocks: mode === 'e2ee' ? [{ kind: 'wait', id: 'authored-review',
-            document: { text: 'Review', references: [], attachments: [] }, result: { kind: 'text' } }] : [onlyStep],
+            document: { text: 'Review', references: [], attachments: [] }, result: { kind: 'text' } }]
+            : [advanced ? renderHeadStep : onlyStep],
         },
       }),
     };
@@ -5748,10 +5798,33 @@ describe('production workflow coordinator', () => {
     expect(rejoined.state).toBe('waiting_for_review');
     expect(storage.rows().filter(row => row.index.lifecycle === 'waiting_for_review')).toHaveLength(1);
     expect(prepareAcceptedWorkspaceTarget).not.toHaveBeenCalled();
+    if (fork) return;
     await storage.execute({ operation: 'invocations.complete_review', runId, invocationId: hold.index.id,
       invocationAttempt: hold.index.attempt, expectedContentRevision: hold.index.contentRevision,
       accountCurrentness, mode: 'use_result', contentEnvelope: hold.contentEnvelope });
+    remoteHead = updatedHead;
     const approved = await buildCoordinator(storage)({ ...claim, attempt: 1, expectedRevision: storage.run().revision });
+    if (advanced) {
+      if (association === 'unavailable-approved-head') {
+        expect.soft(approved).toMatchObject({ reason: 'committed_revision_unavailable' });
+        expect.soft(checkouts).toEqual([]);
+        expect.soft(enqueue).not.toHaveBeenCalled();
+      } else {
+        expect.soft(checkouts).toEqual([headSha]);
+        expect.soft(approved, JSON.stringify(approved)).toMatchObject({ state: 'succeeded' });
+        expect.soft(enqueue.mock.calls.map(([request]) => request.text)).toEqual([expect.stringContaining(headSha)]);
+        expect.soft(enqueue.mock.calls[0]?.[0].text).not.toContain(updatedHead);
+        const accepted = storage.acceptedEnvelope();
+        expect(accepted).not.toBeNull();
+        const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+          binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+          envelope: parseWorkflowStoredContentEnvelopeV1(accepted!),
+        });
+        expect.soft(opened).toMatchObject({ kind: 'available', content: { inputs: { expectedHeadSha: headSha },
+          workspaceTarget: { expectedHeadSha: headSha } } });
+      }
+      return;
+    }
     if (mode === 'e2ee') {
       expect(approved.state).toBe('waiting_for_review');
       expect(storage.acceptedEnvelope()).not.toBeNull();
@@ -5765,7 +5838,6 @@ describe('production workflow coordinator', () => {
     expect(enqueue).toHaveBeenCalledTimes(1);
 
     if (association !== 'external') return;
-    const updatedHead = 'f'.repeat(40);
     const synchronized = normalizeGithubRepositoryEventForAutomation({ ...captured,
       payload: { ...captured.payload, action: 'synchronize', pull_request: {
         ...captured.payload.pull_request, author_association: author,

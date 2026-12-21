@@ -172,6 +172,20 @@ public copy is bound to its live Workflow at Home. Deleting the Workflow
 withdraws the link, including deletes by older clients using the Artifact HTTP
 endpoint. New Workflow and Artifact Actions also delete the derived copy.
 
+## Pull request Workflow checkout (unreleased 0.3)
+
+New PR-triggered Runs seal the admitted commit as the optional
+`expectedHeadSha` in the accepted workspace target. The workflow executor
+uses that value when preparing its checkout, including after a worker reclaim.
+Previously accepted Runs lack the field and resume using their original
+workspace selection. Deployment preview and Review prepare their own checkouts
+using the exact head from the admitted occurrence.
+
+Use matching 0.3 Protocol, daemon and App readers. Earlier strict development
+readers reject the new field instead of interpreting it as an unpinned
+workspace. The accepted snapshot uses the existing stored content envelope,
+binding and key placement.
+
 ## Environment-linked Workflow trigger readback (unreleased 0.3)
 
 The existing Workflow trigger Action result carries the Automation definition's

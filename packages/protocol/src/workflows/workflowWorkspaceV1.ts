@@ -118,6 +118,8 @@ export const WorkflowAcceptedWorkspaceTargetV1Schema = lazyZodSchema(() => z.str
   /** Effective authored override or trusted private preset default, frozen at admission. */
   projectFiles: z.optional(SessionProjectFilesV1Schema),
   originalCommittedRevision: z.optional(WorkflowCommittedRevisionV1Schema),
+  /** Exact pull request head admitted by the trigger coordinator. */
+  expectedHeadSha: z.optional(WorkflowCommittedRevisionV1Schema),
 }));
 export type WorkflowAcceptedWorkspaceTargetV1 = z.infer<typeof WorkflowAcceptedWorkspaceTargetV1Schema>;
 export type WorkflowAcceptedWorkspaceTargetPreparation =

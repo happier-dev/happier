@@ -49,6 +49,7 @@ import { readAdmittedEventTriageEntryV1 } from '@happier-dev/protocol/automation
 import { AutomationPullRequestTriggerSchema } from '@happier-dev/protocol/automations/pullRequestTrigger';
 import { AutomationConversationOccurrenceEvidenceV1Schema, AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { ScmHostingPullRequestLifecycleV1Schema, type ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
+import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { convertLegacyAutomationRecipeToInlineWorkflowV1 } from '@happier-dev/protocol/automations/automationLegacyWorkflowV1';
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowResolvedInputsV1Schema, type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { materializeWorkflowAcceptedSnapshotV1, workflowRequiresMachineStartCapacityV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -2180,6 +2181,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   resolveDeploymentPreviewWorkflow?: (input: Readonly<{
     templateRef: Readonly<{ serverId: string; environmentId: string }>;
     event: ScmHostingPullRequestLifecycleV1; sourceEnrollment: AutomationEventAdmitDefinitionSelectorV1;
+    expectedHeadSha?: string;
     runId: string; signal?: AbortSignal;
   }>) => Promise<Readonly<{ kind: 'available'; definition: WorkflowDefinitionV1 }>
     | Readonly<{ kind: 'skipped' | 'refused'; reason: string }>>;
@@ -2418,6 +2420,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? occurrence.data : undefined;
       const cause = claim.automationCause;
       let approvedRunCrypto: WorkflowRunEncryptionV1['runCrypto'] | undefined;
+      let expectedHeadSha: string | undefined;
       let admissionRevision = claim.expectedRevision;
       if (cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent') {
         const payload = matchedOccurrence?.payload;
@@ -2486,8 +2489,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             if (row.lifecycle === 'waiting_for_review') return { state: 'waiting_for_review' };
             if (row.lifecycle !== 'completed') return refuse('pull_request_admission', 'ineligible_state');
             approvedRunCrypto = encryption.runCrypto;
+            expectedHeadSha = facts.data.headSha.toLowerCase();
           } else {
-            const park = checksEvent || !pr.success || pr.data.authorAssociation !== 'internal';
+            const park = checksEvent || !pr.success || pr.data.authorAssociation !== 'internal'
+              || !sameScmHostingRepositoryIdentity(pr.data.headRepository, pr.data.baseRepository);
             const census = !restricted && accountWitness.mode === 'e2ee'
               ? WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({ operation: 'run-key.census', runId: claim.runId }, options))
               : undefined;
@@ -2523,6 +2528,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               return { state: 'waiting_for_review', parkRevision: admissionRevision };
             }
             approvedRunCrypto = prepared.runCrypto;
+            expectedHeadSha = headSha.toLowerCase();
           }
         }
       }
@@ -2560,6 +2566,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           if (!sourceEnrollment.success) return refuse('preview_source', 'invalid_input');
           const preview = await params.resolveDeploymentPreviewWorkflow({
             templateRef: storedDefinition.data.deploymentPreview, event: event.data, sourceEnrollment: sourceEnrollment.data,
+            ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }),
             runId: claim.runId, ...(claim.signal ? { signal: claim.signal } : {}),
           });
           if (preview.kind !== 'available') {
@@ -2630,7 +2637,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(diffFingerprint === undefined ? {} : { diffFingerprint }),
         }), ...(deploymentOccurrence.kind === 'available' ? {
           sha: deploymentOccurrence.occurrence.sha, requestKey: deploymentOccurrence.occurrence.requestKey,
-        } : {}) });
+        } : {}), ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }) });
         inputs = bindAutomationWorkflowInputs({ definition: source.definition, evidence: occurrenceSeed,
           constants: storedDefinition.data.inputs });
       } catch (error) {
@@ -2736,7 +2743,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             inputs, machineId: params.machineId,
             ...(subject ? { subject } : {}),
             executionTarget: storedDefinition.data.executionTarget,
-            workspaceTarget: workspace.workspaceTarget,
+            workspaceTarget: expectedHeadSha !== undefined && !storedDefinition.data.deploymentPreview
+              ? { ...workspace.workspaceTarget, expectedHeadSha }
+              : workspace.workspaceTarget,
             authorization: { principal: { kind: 'host' } },
             source: source.kind === 'catalog' ? { kind: 'catalog', ref: source.ref, version: source.version }
               : { kind: 'automation', automationId: claim.automationId,
@@ -3672,6 +3681,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ...(accepted.workspaceTarget.originalCommittedRevision
           ? { originalCommittedRevision: accepted.workspaceTarget.originalCommittedRevision }
           : {}),
+        ...(accepted.workspaceTarget.expectedHeadSha
+          ? { expectedHeadSha: accepted.workspaceTarget.expectedHeadSha } : {}),
         ...(claim.signal ? { signal: claim.signal } : {}),
         ...(params.workspaceScm ? { scm: params.workspaceScm } : {}),
       }),

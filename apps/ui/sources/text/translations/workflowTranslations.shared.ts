@@ -53,7 +53,7 @@ const prAdmissionReviewCopy = {
     prAdmissionApprove: 'Approve this commit',
     prAdmissionUnknownAuthor: 'Unknown author',
     prAdmissionMigrationBlocked: 'Approve or stop the pending pull request workflow before changing Account encryption. After approval, wait for the run to start.',
-    prAdmissionConsequence: 'Approving lets the Machine prepare the workspace and start the workflow for this commit.',
+    prAdmissionConsequence: 'Happier pins its checkout to this commit. Custom steps that fetch the pull request choose what to fetch.',
 };
 const pullRequestHeadUnavailable: string = WORKFLOW_OPERATION_PROBLEM_COPY_V1.pull_request_head_unavailable.text;
 
@@ -1352,7 +1352,7 @@ export const en = {
         stepPreparation: 'Happier couldn’t prepare this step. No input was sent to the agent.',
         workspaceUnavailable: 'The selected folder is missing or cannot be accessed on this machine. Choose an accessible folder.',
         workspaceConflict: 'The selected folder no longer matches this workspace. Choose the workspace again.',
-        committedRevisionUnavailable: 'This workflow needs a committed repository revision. Commit the project or choose a repository with a commit.',
+        committedRevisionUnavailable: 'The required commit is unavailable in this repository. Make the commit available and try again.',
         outsideReplayRequiresPerson: 'This Run was started by an outside event. A person has to run it again.',
         waitSelfDependency: 'This would leave the workflow waiting on the conversation that started it.',
         updateRequired: 'The machine running this needs a newer Happier before it can accept this step.',

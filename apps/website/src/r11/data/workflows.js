@@ -1006,7 +1006,7 @@ export default {
       railLabel: 'PR checks and check-first runs',
       items: [
         { id: 'pr-check', label: 'Failing PR check', icon: 'issue', title: 'Open an investigation when a check fails.',
-          text: 'Bind the <b>Investigate a failing PR check</b> starter to GitHub check outcomes. The Run holds for your approval of the check’s exact PR head before it prepares a workspace on your chosen machine or sandbox.',
+          text: 'Bind the <b>Investigate a failing PR check</b> starter to GitHub check outcomes. Approve the check’s exact PR head before Happier prepares its checkout at that commit.',
           points: ['Reacts to check outcomes on the pull requests you watch', 'The Run starts with the failing job’s log and annotations', 'Run triggers on your own online machine at no platform cost, or let Happier Cloud receive webhooks and <a href="/features/always-on">wake a configured target when your laptop is closed</a>'],
           pic: { html: PRC_FAIL, ar: 1.25, w: 520 } },
         { id: 'check-first', label: 'Check first', icon: 'clock', title: 'Run a deterministic check before starting an agent turn.',
