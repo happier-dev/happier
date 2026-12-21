@@ -28,7 +28,7 @@ import {
     UI_DATABASE_OPEN_ACTION_ID_V1,
     databaseActionLocalIdV1,
 } from '@happier-dev/database-protocol';
-import { DatabaseDescriptorV1Schema, DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
+import { DatabaseDescriptorV1Schema, DatabaseOperationResultV1Schema, DatabaseTargetsListResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { PluginAccountAvailabilityMaterializationsReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability';
@@ -92,6 +92,60 @@ async function openNativeConsole(page, sql, markers) {
     for (const marker of markers) await result.getByText(marker, { exact: true }).first().waitFor();
 }
 
+async function saveConsoleQuery(page, title, parameter) {
+    const visible = locator => locator.filter({ visible: true }).last();
+    const text = value => visible(page.getByText(value, { exact: true }));
+    const button = name => visible(page.getByRole('button', { name, exact: true }));
+    await button('Save query').click();
+    await visible(page.getByRole('textbox', { name: 'Name', exact: true })).fill(title);
+    if (parameter !== undefined) {
+        await visible(page.getByRole('textbox', { name: 'Value of $1', exact: true })).fill(parameter);
+    }
+    await button('Save query').click();
+    const draft = text('Draft · revision 1');
+    const confirm = visible(page.getByRole('dialog').getByRole('button', { name: /^(Save query|Approve)$/u }));
+    await draft.or(confirm).first().waitFor();
+    if (await confirm.isVisible()) await confirm.click();
+    await draft.waitFor();
+}
+
+async function verifySavedQueryReopen({ fixture, action, page, open, workbenchPath, connectionId }) {
+    const title = 'Saved invoice by ID';
+    const sql = 'SELECT target FROM public.sentinel WHERE id = $1::integer';
+    const visible = locator => locator.filter({ visible: true }).last();
+    const button = name => visible(page.getByRole('button', { name, exact: true }));
+
+    await button('Console').click();
+    await focusMonacoEditor(page.locator('body'), expect);
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.insertText(sql);
+    await expect(page.locator('.monaco-editor .view-lines')).toHaveText(sql);
+    await saveConsoleQuery(page, title, '1');
+
+    const inventory = DatabaseTargetsListResultV1Schema.parse(await action(DATABASE_TARGETS_LIST_ACTION_ID_V1, {
+        scope: { kind: 'catalog', content: 'savedQueries' },
+    }));
+    const saved = inventory.savedQueries?.filter(query => query.label === title);
+    assert.equal(saved?.length, 1);
+    const [query] = saved;
+    assert.equal(query.ownerAccountId, fixture.accountId);
+    assert.equal(query.connectionRef.connectionId, connectionId);
+    assert.equal(query.parameters[0]?.name, '$1');
+    assert.equal(query.parameters[0]?.defaultValue?.type, 'text');
+    assert.equal(query.parameters[0]?.defaultValue?.value, '1');
+
+    const document = await open(workbenchPath);
+    assert.ok(document?.ok());
+    await visible(page.getByText(title, { exact: true })).click();
+    await expect(page.locator('.monaco-editor .view-lines')).toHaveText(sql);
+    await expect(visible(page.getByText('Draft · revision 1', { exact: true }))).toBeVisible();
+    await expect(visible(page.getByRole('textbox', { name: 'Value of $1', exact: true }))).toHaveValue('');
+    const result = page.getByTestId('database-result').getByText('dbw_selected', { exact: true }).first();
+    await expect(result).toBeHidden();
+    await button('Run').click();
+    await expect(result).toBeVisible();
+}
+
 async function placeSavedViewOnBoard(page, open) {
     const title = 'DBW native PostgreSQL saved View';
     const marker = 'dbw_selected';
@@ -100,14 +154,7 @@ async function placeSavedViewOnBoard(page, open) {
     const button = name => visible(page.getByRole('button', { name, exact: true }));
     await openNativeConsole(page, 'SELECT target FROM public.sentinel WHERE id = 1', [marker]);
     const result = page.getByTestId('database-result').getByText(marker, { exact: true }).first();
-    await button('Save query').click();
-    await visible(page.getByRole('textbox', { name: 'Name', exact: true })).fill(title);
-    await button('Save query').click();
-    const draft = text('Draft · revision 1');
-    const confirm = visible(page.getByRole('dialog').getByRole('button', { name: /^(Save query|Approve)$/u }));
-    await draft.or(confirm).first().waitFor();
-    if (await confirm.isVisible()) await confirm.click();
-    await draft.waitFor();
+    await saveConsoleQuery(page, title);
     await button('Run').click();
     await result.waitFor();
     const create = button('Create Data View');
@@ -297,7 +344,7 @@ const supabase = journey === 'supabase-named-console';
 const neonInsights = journey === 'neon-insights';
 const neonSchema = config.values['neon-schema'];
 assert.ok(['named-connection', 'open-database-catalogue', 'native-console-saved-view', 'shared-board-view-roster',
-    'supabase-named-console', 'neon-insights'].includes(journey), 'Unknown Palette journey');
+    'supabase-named-console', 'neon-insights', 'saved-query'].includes(journey), 'Unknown Palette journey');
 assert.equal(Boolean(config.values['neon-reader-file']), neonInsights, 'Only the Neon Insights journey takes a Neon reader file');
 assert.equal(Boolean(neonSchema), neonInsights, 'Only the Neon Insights journey takes a seeded schema');
 if (neonInsights) assert.match(neonSchema, /^dbw_perf_[0-9a-f]{12}$/u);
@@ -433,6 +480,8 @@ if (config.values['check-config']) {
                     const placement = await placeSavedViewOnBoard(page, open);
                     if (journey === 'shared-board-view-roster') await verifyRecipientViewOnBoard(fixture, page, open, placement);
                     else await verifyOwnerViewOnBoard(page, open, placement);
+                } else if (journey === 'saved-query') {
+                    await verifySavedQueryReopen({ fixture, action, page, open, workbenchPath, connectionId: target.connectionId });
                 } else if (supabase) {
                     await openNativeConsole(page, sql, markers);
                 } else {

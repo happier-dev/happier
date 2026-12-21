@@ -96,6 +96,39 @@ function invoicePath(fixture: PagesFixture, target: DatabaseWorktreeTargetV1) {
     });
 }
 
+export async function replayPagesRowDetail(fixture: PagesFixture) {
+    const tail = 'DBW invoice payload end';
+    const target = await openPagesWorkbench(fixture, database => {
+        database.exec('CREATE TABLE qa_invoice (id integer PRIMARY KEY, title text NOT NULL, payload_preview text NOT NULL)');
+        const payload = '\u001e'.repeat(5 * 1024 * 1024 - tail.length) + tail;
+        database.prepare('INSERT INTO qa_invoice VALUES (?, ?, ?)').run(1, 'DBW QA invoice', payload);
+    });
+    await fixture.mounted(async (page, open) => {
+        const path = invoicePath(fixture, target);
+        await open(path);
+        const row = page.getByTestId(/^database-data-row:/)
+            .and(page.getByRole('button', { name: '1', exact: true }))
+            .filter({ visible: true, hasText: 'DBW QA invoice' });
+        await row.click();
+        const partial = page.getByText(/^Partial · 5\sMiB$/u).filter({ visible: true });
+        const show = page.getByRole('button', { name: 'Show full value for payload_preview', exact: true }).filter({ visible: true });
+        const hide = page.getByRole('button', { name: 'Hide full value for payload_preview', exact: true }).filter({ visible: true });
+        const copy = page.getByRole('button', { name: 'Copy value', exact: true }).filter({ visible: true });
+        await expect(partial).toBeVisible();
+        await expect(show).toBeVisible();
+        await expect(hide).toBeHidden();
+        await show.click();
+        await expect(hide).toBeVisible();
+        await expect(partial).toBeHidden({ timeout: 65_000 });
+        await expect(copy).toBeVisible();
+        await expect(page.getByText(tail, { exact: false }).filter({ visible: true }).last()).toBeVisible();
+        await hide.click();
+        await expect(partial).toBeVisible();
+        await expect(show).toBeVisible();
+        fixture.report('pages-row-detail-disclosed', { previewBeforeDisclosure: true, completeOnDemand: true });
+    });
+}
+
 export async function replayPagesUnavailable(fixture: PagesFixture, stopMachine: () => Promise<void>) {
     const target = await openPagesWorkbench(fixture, database => {
         database.exec('CREATE TABLE qa_invoice (id integer PRIMARY KEY, title text NOT NULL)');

@@ -3,11 +3,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { stopDaemonFromHomeDir } from '../daemon/daemon.ts';
 import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
-import { replayPagesConsole, replayPagesUnavailable } from './databaseWorkbenchPages.ts';
+import { replayPagesConsole, replayPagesRowDetail, replayPagesUnavailable } from './databaseWorkbenchPages.ts';
 
 const config = databaseWorkbenchConfiguration({ journey: { type: 'string', default: 'pages-console' } });
 const journey = config.values.journey;
-assert(['pages-console', 'pages-unavailable'].includes(journey), 'Unknown Pages journey');
+assert(['pages-console', 'pages-unavailable', 'pages-row-detail'].includes(journey), 'Unknown Pages journey');
 const report = (step, fields = {}) => console.log(JSON.stringify({ step, ...fields }));
 
 async function replay(resources) {
@@ -17,7 +17,7 @@ async function replay(resources) {
         resources.action(id, input, { change: true, wait: true }),
         args => args != null && Object.entries(input).every(([key, value]) => isDeepStrictEqual(args[key], value)),
     );
-    if (journey === 'pages-unavailable') {
+    if (journey === 'pages-unavailable' || journey === 'pages-row-detail') {
         const mounted = exercise => resources.browserStep(async (page, open) => {
             await restoreDatabaseWorkbenchBrowserAccount({ fixture: resources, page, open });
             await exercise(page, async (path, params) => {
@@ -29,6 +29,10 @@ async function replay(resources) {
         const fixture = {
             serverId: homeId, machineId: signed.machineId, accountId, installationId, testDir, reviewed, mounted, report,
         };
+        if (journey === 'pages-row-detail') {
+            await replayPagesRowDetail(fixture);
+            return;
+        }
         const daemonHome = resources.env.HAPPIER_HOME_DIR;
         assert(daemonHome);
         await replayPagesUnavailable(fixture, () => stopDaemonFromHomeDir(daemonHome));
@@ -51,5 +55,5 @@ async function replay(resources) {
     });
 }
 
-if (config.values['check-config']) report('configuration-ok', { journey: 'pages-console' });
+if (config.values['check-config']) report('configuration-ok', { journey });
 else await withDatabaseWorkbenchAccount(config, replay);
