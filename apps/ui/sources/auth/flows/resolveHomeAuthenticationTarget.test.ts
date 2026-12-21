@@ -11,20 +11,41 @@ describe('resolveHomeAuthenticationTarget', () => {
             authority: 'account_directory',
             descriptor: {
                 v: 1,
+                homeServerIdentityId: 'srv_home_b',
+                canonicalServerUrl: 'https://home-b.example.test',
+                revision: 1,
+                endpoints: [
+                    { kind: 'https', url: 'http://127.0.0.1:3033' },
+                    { kind: 'https', url: 'https://edge-b.example.test:8443/happier' },
+                ],
+            },
+        })).toEqual({
+            endpointUrl: 'https://edge-b.example.test:8443/happier',
+            certificateTarget: {
+                status: 'ready',
+                applicationUrl: 'https://edge-b.example.test:8443/happier',
+            },
+            canonicalServerUrl: 'https://home-b.example.test',
+            // A scanned or pasted descriptor vouches for its own canonical URL, so
+            // first contact may be judged against it rather than the edge endpoint.
+            addressAnchorUrl: 'https://home-b.example.test',
+            serverId: 'srv_home_b',
+            serverIdentityId: 'srv_home_b',
+        });
+    });
+
+    it('withholds certificate routing when the descriptor has no valid Home identity', () => {
+        expect(resolveHomeAuthenticationTarget({
+            kind: 'descriptor',
+            authority: 'account_directory',
+            descriptor: {
+                v: 1,
                 homeServerIdentityId: 'home-b',
                 canonicalServerUrl: 'https://home-b.example.test',
                 revision: 1,
                 endpoints: [{ kind: 'https', url: 'https://edge-b.example.test' }],
             },
-        })).toEqual({
-            endpointUrl: 'https://edge-b.example.test',
-            canonicalServerUrl: 'https://home-b.example.test',
-            // A scanned or pasted descriptor vouches for its own canonical URL, so
-            // first contact may be judged against it rather than the edge endpoint.
-            addressAnchorUrl: 'https://home-b.example.test',
-            serverId: 'home-b',
-            serverIdentityId: 'home-b',
-        });
+        })?.certificateTarget).toEqual({ status: 'unavailable', reason: 'no_approved_application_origin' });
     });
 
     it('uses the saved Home’s selected public address for authentication', async () => {
@@ -39,8 +60,32 @@ describe('resolveHomeAuthenticationTarget', () => {
 
         expect(resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: profile.id })).toMatchObject({
             endpointUrl: enteredUrl,
+            certificateTarget: { status: 'ready', applicationUrl: enteredUrl },
             canonicalServerUrl,
             serverIdentityId,
+        });
+    });
+
+    it('uses the saved canonical gateway when it is declared after another HTTPS endpoint', async () => {
+        const canonicalServerUrl = 'https://selected.example.test:8443/happier';
+        const profile = await adoptHomeProfile({
+            descriptor: {
+                v: 1,
+                homeServerIdentityId: 'srv_selected_gateway',
+                revision: 1,
+                canonicalServerUrl,
+                endpoints: [
+                    { kind: 'https', url: 'https://other.example.test/happier' },
+                    { kind: 'https', url: canonicalServerUrl },
+                ],
+            },
+            source: 'url',
+            descriptorAuthority: 'current_connection_observation',
+        });
+
+        expect(resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: profile.id })).toMatchObject({
+            endpointUrl: canonicalServerUrl,
+            certificateTarget: { status: 'ready', applicationUrl: canonicalServerUrl },
         });
     });
 

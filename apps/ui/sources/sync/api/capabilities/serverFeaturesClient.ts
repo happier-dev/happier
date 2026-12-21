@@ -405,8 +405,10 @@ function getEndpointCacheKey(
     runtimeOrigin: string,
     homeCarrier?: HomeCarrier,
     expectedServerIdentityId?: string,
+    redirect?: 'error',
 ): string {
-    return `endpoint:${endpointUrl}\u0000identity:${expectedServerIdentityId ?? 'unknown'}\u0000runtime:${runtimeOrigin}\u0000carrier:${homeCarrier?.endpointId ?? 'url'}`;
+    const target = `endpoint:${endpointUrl}\u0000identity:${expectedServerIdentityId ?? 'unknown'}\u0000runtime:${runtimeOrigin}\u0000carrier:${homeCarrier?.endpointId ?? 'url'}`;
+    return redirect === 'error' ? `${target}\u0000redirect:error` : target;
 }
 
 function normalizeExplicitEndpointUrl(raw: unknown): string {
@@ -1225,6 +1227,8 @@ export type ProbeServerFeaturesAtUrlOptions = Readonly<{
     runtimeOrigin?: string | null;
     /** Semantic browser Iroh carrier, where a loopback runtime origin cannot exist. */
     homeCarrier?: HomeCarrier;
+    /** An exact certificate operation refuses redirects during its identity observation. */
+    redirect?: 'error';
     /** Cancels this waiter without aborting other consumers' shared request or changing focus. */
     signal?: AbortSignal;
 }>;
@@ -1278,6 +1282,7 @@ export async function probeServerFeaturesAtUrl(
         runtimeOrigin,
         input.homeCarrier,
         String(input.serverId ?? '').trim() || undefined,
+        input.redirect,
     );
     const force = input.force ?? false;
 
@@ -1317,6 +1322,7 @@ export async function probeServerFeaturesAtUrl(
                 '/v1/features',
                 {
                     method: 'GET',
+                    ...(input.redirect ? { redirect: input.redirect } : {}),
                     signal,
                 },
                 { includeAuth: false, retry: 'none' },
