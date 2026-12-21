@@ -1,21 +1,76 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { formatRecoveryKey } from '@happier-dev/protocol';
-import { ACCOUNT_ERASURE_CONFIRMATION_V1, ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasure';
+import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import {
+    ACCOUNT_ERASURE_CONFIRMATION_V1, ACCOUNT_ERASURE_HTTP_PATH_V1,
+    AccountErasureErrorV1Schema, AccountErasureResponseV1Schema,
+} from '@happier-dev/protocol/auth/accountErasure';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
-import { createPqEnrolledTestAccount, createTestAccountRecoveryAuth, createTestAuth } from '../auth.ts';
+import { readAccountIdFromToken } from '../../../../../apps/cli/src/cloud/decodeJwtPayload.ts';
+import { getHappyStacksHomeDir } from '../../../../../apps/stack/scripts/utils/paths/paths.mjs';
+import * as testAuth from '../auth.ts';
 import { startTestDaemon } from '../daemon/daemon.ts';
 import { repoRootDir } from '../paths.ts';
 import { readLoggedCommandProcessOutcome } from '../process/spawnProcess.ts';
 import { runCliJson } from '../uiE2e/cliJson.ts';
 import { removeRetiredReviewFixture } from '../uiE2e/retainedReviewBed.mjs';
 
+class AccountRetirementError extends Error {
+    constructor(details) {
+        super('fixture_account_retirement_failed');
+        this.details = details;
+    }
+}
+
+async function checkAccountRetirement(stage, request, isComplete, erasureStatus) {
+    let response;
+    try { response = await request(); }
+    catch (error) {
+        const { errorCode } = readUnexpectedActionErrorDiagnosticV1(error?.cause ?? error);
+        throw new AccountRetirementError({ stage, status: erasureStatus, ...(errorCode ? { code: errorCode } : {}) });
+    }
+    const body = await response.json().catch(() => undefined);
+    const outcome = stage === 'erasure' ? AccountErasureResponseV1Schema.safeParse(body) : undefined;
+    const status = outcome?.success ? outcome.data.status : erasureStatus;
+    if (isComplete(response, body, status)) return { status, httpStatus: response.status };
+
+    const refusal = AccountErasureErrorV1Schema.safeParse(body);
+    const code = refusal.success ? refusal.data.error
+        : readUnexpectedActionErrorDiagnosticV1({ response: { status: response.status, data: body } }).errorCode;
+    throw new AccountRetirementError({ stage, httpStatus: response.status,
+        ...(status ? { status } : {}), ...(code ? { code } : {}) });
+}
+
+/** Retire an authenticated disposable Account, including a previously retained fixture. */
+export async function retireLiveUsageAccount({ accountId, request }) {
+    assert(accountId, 'Account erasure requires the disposable Account identity');
+    await checkAccountRetirement('profile', () => request('/v1/account/profile'),
+        (response, body) => response.ok && body?.id === accountId);
+    const erasure = await checkAccountRetirement('erasure',
+        () => request(ACCOUNT_ERASURE_HTTP_PATH_V1, 'POST', { confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 }),
+        (response, _body, status) => response.status === 200 && Boolean(status));
+    if (erasure.status === 'deleted') {
+        await checkAccountRetirement('verification', () => request('/v1/account/profile'),
+            response => response.status === 401, erasure.status);
+    }
+    return erasure;
+}
+
 /** Enroll a disposable Account and own its signed CLI, daemon and Sessions. */
 export async function withLiveUsageAccount({ app, home, label, emit, prepareDaemon }, run) {
+    // Older workers silently ignore an extra provisioning option. Require the entry point
+    // whose contract is to await recovery custody before sending Account creation.
+    const provision = testAuth.createTestAuthWithRecoveryCustody;
+    if (typeof provision !== 'function') {
+        throw Object.assign(new Error('The worker testkit does not support fixture recovery custody'), {
+            code: 'fixture_provisioning_unsupported',
+        });
+    }
     const repo = repoRootDir();
     const scratch = await mkdtemp(join(tmpdir(), `${label}-`));
     const cliHomeDir = join(scratch, 'cli');
@@ -26,7 +81,8 @@ export async function withLiveUsageAccount({ app, home, label, emit, prepareDaem
     let accountId;
     let daemon;
     let invoke;
-    let failure;
+    let recoveryDirectory;
+    let recoveryPath;
     const request = (path, method = 'GET', body) => fetch(new URL(path, home), { method, redirect: 'error', headers: {
         ...(auth ? { authorization: `Bearer ${auth.token}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}),
     }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -35,14 +91,26 @@ export async function withLiveUsageAccount({ app, home, label, emit, prepareDaem
         assert.equal(features.status, 200);
         const serverId = FeaturesResponseSchema.parse(await features.json()).capabilities.serverIdentity.serverIdentityId;
         assert(serverId, 'A qualified QA Home must report an identity');
-        auth = await createTestAuth(home.origin);
-        const initial = await request('/v1/account/profile');
-        assert.equal(initial.status, 200);
-        accountId = (await initial.json()).id;
+        const recoveryRoot = join(getHappyStacksHomeDir(), 'usage-qa-recovery');
+        let recoveryKey;
+        auth = await provision(home.origin, async seed => {
+            recoveryKey = formatRecoveryKey(seed);
+            // Keep the key outside the worker's reclaimed scratch and source replica,
+            // as well as outside the logs collected for QA.
+            await mkdir(recoveryRoot, { recursive: true, mode: 0o700 });
+            recoveryDirectory = await mkdtemp(join(recoveryRoot, 'account-'));
+            const path = join(recoveryDirectory, 'recovery.json');
+            await writeFile(path, JSON.stringify({ home: home.origin, recoveryKey }), { flag: 'wx', mode: 0o600 });
+            recoveryPath = path;
+            emit('fixture_recovery_locator', { path });
+        });
+        accountId = readAccountIdFromToken(auth.token);
         assert(accountId, 'Disposable Account identity is required for erasure');
-        const recoveryKey = formatRecoveryKey(auth.accountSigningSeed);
-        auth = (await createPqEnrolledTestAccount(home.origin, serverId, auth)).auth;
-        auth = await createTestAccountRecoveryAuth(home.origin, auth, 'ml-dsa-65');
+        const created = join(recoveryDirectory, 'created.json');
+        await writeFile(created, JSON.stringify({ home: home.origin, accountId, recoveryKey }), { flag: 'wx', mode: 0o600 });
+        await rename(created, recoveryPath);
+        auth = (await testAuth.createPqEnrolledTestAccount(home.origin, serverId, auth)).auth;
+        auth = await testAuth.createTestAccountRecoveryAuth(home.origin, auth, 'ml-dsa-65');
         assert.equal((await (await request('/v1/account/encryption')).json()).mode, 'e2ee');
         const env = { PATH: process.env.PATH, NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS,
             HOME: scratch, HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_NO_BROWSER_OPEN: '1',
@@ -98,35 +166,43 @@ export async function withLiveUsageAccount({ app, home, label, emit, prepareDaem
             }
             return payload?.data ?? payload;
         };
-        await run({ auth, accountId, serverId, machineId, scratch, prepared, cli, act: invoke, ownedSessions, request });
-    } catch (error) {
-        failure = error;
+        return await run({ auth, accountId, serverId, machineId, scratch, prepared, cli, act: invoke, ownedSessions, request });
     } finally {
-        let retirementFailed = false;
+        // A dropped provisioning reply may still have created the Account.
+        let retirementFailed = Boolean(recoveryPath && !accountId);
+        let accountErased = false;
         for (const [owner, retire] of [
             ['sessions', async () => {
                 const outcomes = await Promise.allSettled([...ownedSessions].map(sessionId => invoke('session.stop', { sessionId }, true)));
                 assert(outcomes.every(result => result.status === 'fulfilled'), 'Retire fixture Sessions before stopping the daemon');
             }], ['daemon', () => daemon?.stop()], ['account', async () => {
                 if (!auth || !accountId) return;
-                const profile = await request('/v1/account/profile');
-                assert(profile.ok && (await profile.json()).id === accountId, 'Account erasure requires the disposable Account');
-                const deletion = await request(ACCOUNT_ERASURE_HTTP_PATH_V1, 'POST', { confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 });
-                assert.equal(deletion.status, 200);
-                assert.equal((await request('/v1/account/profile')).status, 401);
+                const erasure = await retireLiveUsageAccount({ accountId, request });
+                if (erasure.status !== 'deleted') throw new AccountRetirementError({ stage: 'erasure', ...erasure });
+                accountErased = true;
+                emit('fixture_account_erasure_result', erasure);
+            }], ['recovery', async () => {
+                if (accountErased || (!recoveryPath && recoveryDirectory)) {
+                    await rm(recoveryDirectory, { recursive: true, force: true });
+                }
             }],
         ]) {
             try { await retire(); }
-            catch { emit('fixture_retirement_failed', { owner }); retirementFailed = true; }
+            catch (error) {
+                const accountFailure = error instanceof AccountRetirementError ? error : undefined;
+                emit('fixture_retirement_failed', { owner, ...accountFailure?.details,
+                    ...(owner === 'account' ? { locator: recoveryPath } : {}) });
+                retirementFailed = true;
+            }
         }
         if (!retirementFailed) {
             try {
                 await removeRetiredReviewFixture(scratch);
                 emit('fixture_retired');
             }
-            catch { emit('fixture_retirement_failed', { owner: 'scratch' }); retirementFailed = true; }
+            catch {
+                emit('fixture_retirement_failed', { owner: 'scratch' });
+            }
         }
-        if (!failure && retirementFailed) failure = new Error('fixture_retirement_failed');
     }
-    if (failure) throw failure;
 }

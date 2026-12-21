@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { parseRecoveryKey } from '@happier-dev/protocol';
+import tweetnacl from 'tweetnacl';
+
+import { withLiveUsageAccount } from './usageLiveAccount.mjs';
+
+if (process.env.USAGE_FIXTURE_TEST_LEGACY_AUTH === '1') {
+    test('a worker with the older testkit refuses before creating an Account', async t => {
+        const scratch = await mkdtemp(join(tmpdir(), 'usage-account-legacy-test-'));
+        t.after(() => rm(scratch, { recursive: true, force: true }));
+        const previous = process.env.TMPDIR;
+        process.env.TMPDIR = scratch;
+        t.after(() => {
+            if (previous === undefined) delete process.env.TMPDIR;
+            else process.env.TMPDIR = previous;
+        });
+        const home = new URL('http://usage-account.fixture.invalid');
+        let provisionRequests = 0;
+        t.mock.method(globalThis, 'fetch', async input => {
+            switch (new URL(input).pathname) {
+                case '/v1/features':
+                    return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_usageFixture' } } });
+                case '/v1/auth':
+                    provisionRequests += 1;
+                    return Response.json({}, { status: 503 });
+                default:
+                    throw new Error('Unexpected fixture request');
+            }
+        });
+
+        const outcome = await withLiveUsageAccount({ app: home, home, label: 'usage-account-legacy', emit() {} }, () => {
+            assert.fail('an older testkit must not run the journey');
+        }).then(() => null, error => error);
+        assert.equal(provisionRequests, 0, 'older testkit issued Account provisioning without durable recovery custody');
+        assert.equal(outcome?.code, 'fixture_provisioning_unsupported');
+    });
+} else {
+    for (const { status, body, diagnostic, formerProfileStatus = 401 } of [
+        { status: 503, body: { error: 'database_transaction_timeout', statusCode: 503 },
+            diagnostic: { code: 'database_transaction_timeout' } },
+        { status: 200, body: { status: 'disabled_pending_completion' },
+            diagnostic: { status: 'disabled_pending_completion' } },
+        { status: 200, body: { status: 'deleted', unconfirmedExternalSteps: [] } },
+        { status: 200, body: { status: 'deleted', unconfirmedExternalSteps: [] }, formerProfileStatus: 503,
+            diagnostic: { stage: 'verification', httpStatus: 503, status: 'deleted' } },
+    ]) test(`persists custody before enrollment and reports ${diagnostic?.stage ?? body.error ?? body.status} beside the setup failure`, async t => {
+        const fixtureRoot = await mkdtemp(join(tmpdir(), 'usage-account-evidence-test-'));
+        t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
+        for (const key of ['HAPPIER_STACK_HOME_DIR', 'TMPDIR']) {
+            const previous = process.env[key];
+            process.env[key] = fixtureRoot;
+            t.after(() => {
+                if (previous === undefined) delete process.env[key];
+                else process.env[key] = previous;
+            });
+        }
+        const accountId = '51082e14-8eba-445f-9f7c-c8d483825ff9';
+        const setupFailure = new Error('test enrollment transport failed');
+        const home = new URL('http://usage-account.fixture.invalid');
+        const events = [];
+        const locator = () => events.find(event => event.step === 'fixture_recovery_locator')?.path;
+        let erased = false;
+        let recoveryKey;
+        const expectedStatus = body.status;
+        t.mock.method(globalThis, 'fetch', async (input, init) => {
+            switch (new URL(input).pathname) {
+                case '/v1/features':
+                    return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_usageFixture' } } });
+                case '/v1/auth': {
+                    assert.ok(locator(), 'emit the private locator before sending the provisioning request');
+                    const stored = JSON.parse(await readFile(locator(), 'utf8'));
+                    recoveryKey = stored.recoveryKey;
+                    assert.equal(stored.home, home.origin);
+                    if (process.platform !== 'win32') assert.equal((await stat(locator())).mode & 0o777, 0o600);
+                    const seed = parseRecoveryKey(recoveryKey);
+                    assert.ok(seed.ok, 'private locator contains a usable recovery key');
+                    const keyPair = tweetnacl.sign.keyPair.fromSeed(seed.bytes);
+                    try {
+                        assert.ok(Buffer.from(keyPair.publicKey).toString('base64') === JSON.parse(init.body).publicKey,
+                            'the retained recovery key must name the Account being created');
+                    } finally {
+                        keyPair.secretKey.fill(0);
+                        seed.bytes.fill(0);
+                    }
+                    const subject = Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url');
+                    return Response.json({ token: `test.${subject}.signature` });
+                }
+                case '/v1/account/profile':
+                    return erased ? Response.json({}, { status: formerProfileStatus }) : Response.json({ id: accountId });
+                case '/v1/auth/challenge': {
+                    const stored = JSON.parse(await readFile(locator(), 'utf8'));
+                    assert.equal(stored.accountId, accountId, 'persist Account identity before the first enrollment request');
+                    assert.ok(stored.recoveryKey === recoveryKey, 'preserve the creation recovery key');
+                    throw setupFailure;
+                }
+                case '/v1/auth/account/delete':
+                    erased = expectedStatus === 'deleted';
+                    return Response.json(body, { status });
+                default:
+                    throw new Error('Unexpected fixture request');
+            }
+        });
+
+        const emit = (step, facts) => events.push({ step, ...facts });
+        await assert.rejects(withLiveUsageAccount({ app: home, home, label: 'usage-account-evidence', emit }, () => {
+            assert.fail('failed enrollment must stop the journey');
+        }), error => error === setupFailure);
+        const publicOutput = JSON.stringify(events);
+        assert.ok(!publicOutput.includes(recoveryKey), 'never report recovery material');
+        assert.ok(!publicOutput.includes(accountId), 'report a locator instead of the Account ID');
+        const retirement = events.filter(event => event.step.startsWith('fixture_retire') || event.step === 'fixture_account_erasure_result');
+        if (diagnostic) {
+            assert.deepEqual(retirement, [{ step: 'fixture_retirement_failed', owner: 'account', stage: 'erasure', httpStatus: status, locator: locator(), ...diagnostic }]);
+            assert.ok(await stat(locator()), 'retain the private locator after a failed erasure');
+        } else {
+            assert.deepEqual(retirement, [{ step: 'fixture_account_erasure_result', status: 'deleted', httpStatus: 200 },
+                { step: 'fixture_retired' }]);
+            await assert.rejects(stat(locator()), { code: 'ENOENT' });
+        }
+    });
+}

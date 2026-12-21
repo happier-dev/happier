@@ -99,10 +99,25 @@ async function signInTestRecoveryKey<T extends TestSigningAuth>(
   return { ...auth, token: response.data.token };
 }
 
-export function createTestAuth(baseUrl: string, options: { allowPlain: true }): Promise<TestSigningAuth | TestAuth>;
+type BeforeTestAuthProvisioning = (accountSigningSeed: Uint8Array) => Promise<void>;
+type TestAuthProvisioningOptions = Readonly<{
+  allowPlain?: true;
+  beforeProvision?: BeforeTestAuthProvisioning;
+}>;
+
+/** Provision an E2EE test Account only after the caller has saved its recovery material. */
+export function createTestAuthWithRecoveryCustody(
+  baseUrl: string, beforeProvision: BeforeTestAuthProvisioning,
+): Promise<TestAuth> {
+  return createTestAuth(baseUrl, { beforeProvision });
+}
+
+export function createTestAuth(baseUrl: string, options: { allowPlain?: never; beforeProvision?: BeforeTestAuthProvisioning }): Promise<TestAuth>;
+export function createTestAuth(baseUrl: string, options: TestAuthProvisioningOptions): Promise<TestSigningAuth | TestAuth>;
 export function createTestAuth(baseUrl: string): Promise<TestAuth>;
-export async function createTestAuth(baseUrl: string, options?: { allowPlain: true }): Promise<TestSigningAuth | TestAuth> {
+export async function createTestAuth(baseUrl: string, options?: TestAuthProvisioningOptions): Promise<TestSigningAuth | TestAuth> {
   const accountSigningSeed = Uint8Array.from(randomBytes(tweetnacl.sign.seedLength));
+  if (options?.beforeProvision) await options.beforeProvision(accountSigningSeed);
   const kp = tweetnacl.sign.keyPair.fromSeed(accountSigningSeed);
   // privacy-kit Bytes is `Uint8Array<ArrayBuffer>`; ensure our buffers are compatible across TS libs.
   const publicKey = Uint8Array.from(kp.publicKey);
