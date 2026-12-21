@@ -1,4 +1,3 @@
-import { DatabaseStatementReadSavedQueryInputV1Schema, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import type { DatabaseCellV1, DatabaseFailureV1, DatabaseOperationResultV1, DatabaseStatementCostV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -111,16 +110,13 @@ function addSourceObservation(children: PluginUiDeclarativeNodeV2[], observedAtM
 function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResourceRuntime {
     const readResource: PluginDynamicResourceRuntime['read'] = async ({ context, readAction: read, signal }) => {
         const input = AnalyticsViewWidgetCaptureInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
-        const { pricing, retainSourceCost, parameters, ...viewBinding } = input;
+        const { pricing, parameters, ...viewBinding } = input;
         const openView: PluginUiDeclarativeNodeV2[] = detailPage ? [] : [{
             kind: 'action', action: ANALYTICS_VIEW_OPEN_ACTION_ID, label: 'Open saved view', variant: 'secondary',
             input: { ...viewBinding, ...(parameters === undefined ? {} : { parameters: [...parameters] }) },
         }];
-        let sourceCost: DatabaseStatementCostV1 | undefined;
-        let sourceBillingOperand: DatabaseStatementReadSavedQueryInputV1 | undefined;
         function resourceContent(document: ReturnType<typeof definePluginDeclarativeDocumentV1>, detail: AnalyticsViewDetail) {
-            return JSON.stringify(detailPage ? { document, detail }
-                : retainSourceCost ? { document, sourceCost, sourceBillingOperand } : document);
+            return JSON.stringify(detailPage ? { document, detail } : document);
         }
         const outcome = await read(readAction, { ...viewBinding, ...(parameters === undefined ? {} : { parameters }),
             ...(pricing === undefined ? {} : { pricing }), includeTrust: true }, { signal });
@@ -137,7 +133,8 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
         if (pricing?.kind === 'estimate' && value !== null && typeof value === 'object'
             && 'kind' in value && value.kind === 'source-estimate') return JSON.stringify(value);
         if (value !== null && typeof value === 'object' && 'ok' in value && value.ok === false) {
-            const failure = value as DatabaseFailureV1;
+            const { cost: _cost, sourceBillingOperand: _operand, ...failure } =
+                value as DatabaseFailureV1 & { cost?: DatabaseStatementCostV1; sourceBillingOperand?: unknown };
             throw new PluginError({ code: failure.code, details: failure });
         }
         if (value && typeof value === 'object' && 'unavailable' in value && value.unavailable === collectorViewUnavailable
@@ -160,7 +157,7 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             ];
             const observation = detailPage ? addSourceObservation(children, observedAtMs) : undefined;
             const document = renderChart(children, productMeasureLabels[measure], chart, query.operation === 'breakdown' ? 'category' : 'period');
-            if (!detailPage && !retainSourceCost) return JSON.stringify(document);
+            if (!detailPage) return JSON.stringify(document);
             return resourceContent(document, {
                 sourceKind: source.kind, dimensions: query.operation === 'breakdown' ? [query.input.dimension.kind] : ['period'],
                 period: { from: query.input.since, to: query.input.until },
@@ -185,13 +182,10 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             children.push({ kind: 'status', label: 'Query trust', value: status.charAt(0).toUpperCase() + status.slice(1),
                 ...(status === 'draft' ? { tone: 'warning' as const } : {}) });
         }
-        if (!result.ok) throw new PluginError({ code: result.code, details: result });
-        if (retainSourceCost) {
-            sourceCost = result.cost;
-            if ('sourceBillingOperand' in value) {
-                const parsed = DatabaseStatementReadSavedQueryInputV1Schema.safeParse(value.sourceBillingOperand);
-                if (parsed.success) sourceBillingOperand = parsed.data;
-            }
+        if (!result.ok) {
+            if (!('cost' in result)) throw new PluginError({ code: result.code, details: result });
+            const { cost: _cost, ...failure } = result;
+            throw new PluginError({ code: failure.code, details: failure });
         }
         const observedAtMs = 'observedAtMs' in value && typeof value.observedAtMs === 'number' ? value.observedAtMs : undefined;
         const observation = detailPage ? addSourceObservation(children, observedAtMs, result.provenance?.savedQuery.revision) : undefined;

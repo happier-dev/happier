@@ -82,7 +82,7 @@ import {
   type WorkflowValueResolutionRuntime,
 } from './input';
 import { findWorkflowStepById, walkWorkflowBlocks } from './workflowDefinitionTraversal';
-import { projectWorkflowViewPaidWorkResult, WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES } from './paidWorkAction';
+import { projectWorkflowPaidWorkResult, WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES } from './paidWorkAction';
 import { WorkflowPaidWorkSourceOutputV1Schema, type WorkflowPaidWorkSourceV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import type { WorkflowWorkspaceSource } from './resolveWorkflowWorkspace';
@@ -3167,11 +3167,16 @@ async function executeActionBlock(
     // used by dispatch; Workflow host context need not repeat that selector.
     const completionServerId = row!.execution?.kind === 'action'
       ? spec?.invocationServerIdForInput?.(row!.execution.input) ?? serverId : serverId;
-    if (invoked.ok && row!.execution?.kind === 'action') {
-      const view = projectWorkflowViewPaidWorkResult(row!.execution.actionId, row!.execution.input, invoked.result);
-      if (view) {
-        invoked = { ...invoked, result: view.projected };
-        if (view.billing) paidSourceUsage = [view.billing];
+    if (row!.execution?.kind === 'action') {
+      const projection = projectWorkflowPaidWorkResult(row!.execution.actionId, row!.execution.input,
+        invoked.ok ? invoked.result : invoked.details);
+      if (projection?.billing && context.deps.settleActionObservation) paidSourceUsage = [projection.billing];
+      if (projection?.kind === 'failure') {
+        const { failure } = projection;
+        invoked = invoked.ok ? { ok: false, errorCode: failure.code, error: ('reason' in failure ? failure.reason : undefined) ?? failure.code, details: failure }
+          : { ...invoked, details: projection.publicDetails };
+      } else if (projection?.kind === 'result' && invoked.ok) {
+        invoked = { ...invoked, result: projection.projected };
       }
     }
     const phase = prepareActionCompletionV1(declaration, invoked, { serverId: completionServerId ?? undefined,
@@ -3283,6 +3288,7 @@ async function executeActionBlock(
       assertWorkflowAbortSignal(context);
     };
     const reviewVerification = await resolveWorkflowReviewVerification(leaf, runtime);
+    const boardSourceReceipts: Promise<WorkflowPaidWorkSourceV1 | undefined>[] = [];
     const builtActionContext: WorkflowActionApprovalContext = { ...await context.holds.track(() => context.deps.action!.buildContext({ runId: context.runId, invocationRecordId, authorization: context.authorization,
       source: context.source,
       workDepth: context.workDepth, workspace: actionWorkspace, ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
@@ -3294,7 +3300,7 @@ async function executeActionBlock(
       ...(selected.role ? { role: selected.role } : {}),
       ...(context.signal ? { signal: context.signal } : {}) })), actionRequestId,
       ...(context.deps.settleActionObservation && actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1
-        ? { retainBoardDigestSourceUsage: (usage: readonly WorkflowPaidWorkSourceV1[]) => { paidSourceUsage = usage; } } : {}),
+        ? { retainBoardDigestSourceUsage: (usage: Promise<WorkflowPaidWorkSourceV1 | undefined>) => { boardSourceReceipts.push(usage); } } : {}),
       ...(reviewVerification ? { reviewVerification } : {}),
       ...(selected.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 } : {}),
       ...(actionSessionId === undefined ? {} : { defaultSessionId: actionSessionId }),
@@ -3423,6 +3429,9 @@ async function executeActionBlock(
         stepAdmissionWitness = undefined;
       }
     });
+    if (boardSourceReceipts.length) {
+      paidSourceUsage = (await Promise.all(boardSourceReceipts)).filter(usage => usage !== undefined);
+    }
     if (!invoked.ok && invoked.errorCode === 'action_failed') {
       // A failed read cannot leave an unknown mutation. Keep it interrupted so
       // the person can Retry, while writes retain their no-replay uncertainty.
@@ -3529,15 +3538,20 @@ async function executeActionBlock(
   // The one-shot call may have returned exact launch ids after this claim was
   // interrupted. Preserve that correspondence before stopping observation.
   const abort = classifyWorkflowAbort(context.signal);
-  if ((abort === 'cancelled' || abort === 'fail_stop') && completed?.kind === 'completed'
-    && row.execution?.kind === 'action'
-    && (getWorkflowActionOutputKindV1(actionId) !== 'command'
+  if ((abort === 'cancelled' || abort === 'fail_stop') && row.execution?.kind === 'action') {
+    if (completed?.kind === 'completed' && (getWorkflowActionOutputKindV1(actionId) !== 'command'
       || WorkflowMachineCommandOutputV1Schema.safeParse(completed.value).success)) {
-    // A successful immediate reply is definitive; failed native launches may
-    // carry details without proving whether an execution was created.
-    row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'cancelled',
-      execution: { ...row.execution, output: completed.value }, ...retainPaidWorkUsage(), result: completed.value });
-    await settleRetainedActionObservation(context, row);
+      row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'cancelled',
+        execution: { ...row.execution, output: completed.value }, ...retainPaidWorkUsage(), result: completed.value });
+      await settleRetainedActionObservation(context, row);
+    } else if (paidSourceUsage.length) {
+      // A paid receipt independently proves that the provider accepted work.
+      row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'cancelled', ...retainPaidWorkUsage(),
+        ...(completed?.kind === 'failed' ? { reason: completed.errorCode,
+          ...(completed.value === undefined ? {} : { result: completed.value }),
+          ...(completed.failureCause === undefined ? {} : { failureCause: completed.failureCause }) } : {}) });
+      await settleRetainedActionObservation(context, row);
+    }
   }
   if (completionState) {
     assertWorkflowAbortSignal(context);
@@ -3582,8 +3596,9 @@ async function executeActionBlock(
     throw new WorkflowLeafFailure('interrupted', completionConsent.code);
   }
   if (completed.kind === 'cancelled') {
-    await context.deps.store.commitFact({ key: row.key, lifecycle: 'cancelled', reason: completed.errorCode,
-      ...(completed.value === undefined ? {} : { result: completed.value }) });
+    row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'cancelled', reason: completed.errorCode,
+      ...retainPaidWorkUsage(), ...(completed.value === undefined ? {} : { result: completed.value }) });
+    if (paidSourceUsage.length) await settleRetainedActionObservation(context, row);
     throw new WorkflowLeafFailure('cancelled', completed.errorCode);
   }
   if (completed.kind !== 'completed') {

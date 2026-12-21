@@ -685,8 +685,8 @@ export type AdmittedClientActionContext = ActionExecutorContext & Readonly<{
 }>;
 
 export type ActionExecutorContext = Readonly<{
-  /** Signed Workflow Usage writer for completed database-backed digest sources. Host-only. */
-  retainBoardDigestSourceUsage?: (usage: readonly import('../../workflows/workflowProgressV1.js').WorkflowPaidWorkSourceV1[]) => void;
+  /** Host-only handoff from an admitted Board source to the signed Workflow Usage writer. */
+  retainBoardDigestSourceUsage?: (usage: Promise<import('../../workflows/workflowProgressV1.js').WorkflowPaidWorkSourceV1 | undefined>) => void;
   /** Host-local tool adaptation. The placement owner supplies its current declaration. */
   prepareContributedToolInput?: (definition: Pick<import('../actionDefinitionV1.js').ActionDefinitionV1,
     'id' | 'surfaces' | 'contextualDefaults'>) => Readonly<{ ok: true; input: unknown }> | ActionExecuteFailure;
@@ -2795,9 +2795,7 @@ export type ActionExecutorDeps = Readonly<{
   ) => Promise<NotificationsNotifyMeResultV1 | ActionExecuteFailure>;
   /** Machine-owned capture/render preparation; delivery stays at notificationsNotifyMe. */
   reportsBoardDigest?: ((input: ReportsBoardDigestInputV1, context: ActionExecutorContext) =>
-    Promise<(ReportsBoardDigestPreparedV1 | ActionExecuteFailure) & Readonly<{
-      sourceUsage?: readonly import('../../workflows/workflowProgressV1.js').WorkflowPaidWorkSourceV1[];
-    }>>) & Readonly<{
+    Promise<ReportsBoardDigestPreparedV1 | ActionExecuteFailure>) & Readonly<{
       quote?: (input: ReportsBoardDigestInputV1, context: ActionExecutorContext, budget: Readonly<{ maximumUsd?: number }>) =>
         Promise<ReportsBoardDigestSourceEstimatesV1 | ActionExecuteFailure>;
     }>;

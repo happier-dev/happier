@@ -10,6 +10,7 @@ import type {
     DatabaseOperationInputV1,
     DatabaseOperationResultV1,
 } from '@happier-dev/plugin-sdk/database';
+import { ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/plugin-sdk/resources';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/errors';
@@ -46,6 +47,14 @@ type CompletedOperation = Readonly<{
 export type ExecuteResolvedDatabaseOperation = (
     input: DatabaseOperationInputV1, context: PluginInvocationContext,
 ) => Promise<CompletedOperation>;
+
+function projectStatementFailureForCaller(result: DatabaseOperationResultV1, caller: PluginInvocationContext['caller']) {
+    if (result.ok || !('cost' in result) || !result.cost
+        || (caller?.kind === 'automationRun' && caller.cause.kind !== 'manual')
+        || (caller?.kind === 'plugin' && caller.pluginId === ANALYTICS_VIEWS_PLUGIN_ID)) return result;
+    const { cost: _privateBilling, ...failure } = result;
+    return failure;
+}
 
 export function createDatabaseRuntime(options: Readonly<{
     resolve: DatabaseOperationResolver;
@@ -161,10 +170,10 @@ export function createDatabaseRuntime(options: Readonly<{
                 }, context);
                 return result.ok && result.operation === 'statement.run'
                     ? { ...result, provenance: { savedQuery: input.savedQuery, status } }
-                    : result;
+                    : projectStatementFailureForCaller(result, context.caller);
             }
             const { result } = await executeResolvedOperation(input, context);
-            return result;
+            return projectStatementFailureForCaller(result, context.caller);
         },
     };
 }

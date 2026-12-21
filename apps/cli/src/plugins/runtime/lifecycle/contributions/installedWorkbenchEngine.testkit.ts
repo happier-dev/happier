@@ -6,7 +6,7 @@ import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DatabaseDescriptorV1Schema, Databa
     type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_TARGETS_CONNECT_ACTION_ID_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
-import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginTestkit, type PluginTestkitInvokeActionOptions } from '@happier-dev/plugin-sdk/testing';
 import { expect } from 'vitest';
 import { loadPluginsFromState } from '@/plugins/discovery/load/installed';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -28,7 +28,8 @@ type StatementResult = ReturnType<typeof DatabaseOperationResultV1Schema.parse>;
 type StatementOptions = Pick<DatabaseStatementReadSavedQueryInputV1, 'demand' | 'pricing' | 'range'>;
 type ReopenedQuery = Readonly<{
     ref: DatabaseStatementReadSavedQueryInputV1['savedQuery'];
-    invokeStatement(input?: StatementOptions, requesterId?: string): Promise<StatementResult>;
+    invokeStatement(input?: StatementOptions, requesterId?: string,
+        invocation?: Pick<PluginTestkitInvokeActionOptions, 'signal' | 'caller' | 'retainResultAfterCallerCancellation'>): Promise<StatementResult>;
 }>;
 
 export async function withReopenedWorkbenchEngineQuery(
@@ -124,10 +125,10 @@ export async function withReopenedWorkbenchEngineQuery(
                     .resolves.toMatchObject({ sql: fixture.sql, connectionRef: saved.connectionRef, ...fixture.definition });
                 await use({
                     ref: saved.ref,
-                    async invokeStatement(input = {}, requesterId = invocation.requesterAccount.accountId) {
+                    async invokeStatement(input = {}, requesterId = invocation.requesterAccount.accountId, options) {
                         const value = await reopened.invokeAction(statement, { operation: 'statement.run', mode: 'read',
                             savedQuery: saved.ref, parameters: [], ...input }, { ...invocation,
-                            requesterAccount: { accountId: requesterId }, surface: 'cli' });
+                            requesterAccount: { accountId: requesterId }, surface: 'cli', ...options });
                         return DatabaseOperationResultV1Schema.parse(value);
                     },
                 });

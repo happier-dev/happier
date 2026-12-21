@@ -4,6 +4,8 @@ import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-d
 import { DatabaseOperationResultV1Schema, DatabaseStatementCostV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DatabaseStatementReadSavedQueryInputV1Schema } from '@happier-dev/database-protocol/v1';
 import type { ActionExecutorContext, WorkflowAcceptedSnapshotV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol';
+import type { PluginInvocationCaller } from '@happier-dev/plugin-sdk';
+import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import type { createActionExecutor } from '@happier-dev/protocol/actions';
 import { WorkflowPaidWorkSourceOutputV1Schema, type WorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowPaidWorkObservationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -40,19 +42,50 @@ export function readWorkflowPaidWorkAction(actionId: string | undefined, input: 
   return undefined;
 }
 
-/** Project a View's ordinary result and retain its original billing operand on the owning Workflow fact. */
-export function projectWorkflowViewPaidWorkResult(actionId: string | undefined, input: unknown, result: unknown) {
-  if (!isWorkflowJsonObject(result) || !('sourceBillingOperand' in result)) return undefined;
+/** A SQL read can incur an external charge before its handler acknowledges Stop. */
+export function retainAutomaticPaidActionResultAfterStop(
+  actionId: string, input: unknown, context: ActionExecutorContext | undefined, caller: PluginInvocationCaller | undefined,
+): boolean {
+  const root = context?.actionCaller;
+  const cause = context?.workflowAutomationCause ?? (root?.kind === 'workflowRun' ? root.automation?.cause
+    : root?.kind === 'automationRun' ? root.cause : caller?.kind === 'automationRun' ? caller.cause : undefined);
+  if (!cause || cause.kind === 'manual') return false;
   const effect = readWorkflowPaidWorkAction(actionId, input);
-  if (effect?.kind !== 'view' && effect?.kind !== 'view_series') return undefined;
-  const { sourceBillingOperand, ...projected } = result;
+  if (effect?.kind !== 'statement' && effect?.kind !== 'view' && effect?.kind !== 'view_series') return false;
+  const pricing = isWorkflowJsonObject(effect.input) ? effect.input.pricing : undefined;
+  return !isWorkflowJsonObject(pricing) || pricing.kind === 'execute';
+}
+
+/** Convert an accepted provider receipt to its existing private Workflow observation. */
+export function readWorkflowPaidWorkSourceUsage(cost: unknown, statementInput: unknown) {
+  const parsed = DatabaseStatementCostV1ProtocolSchema.safeParse(cost);
+  if (!parsed.success) return undefined;
+  const { billingPending, billingObservation, billedUsd } = parsed.data;
+  if (billingPending) return { ...billingPending,
+    ...(isWorkflowJsonObject(statementInput) ? { statementInput } : {}) };
+  if (billingObservation && billedUsd !== undefined) return { ...billingObservation, reportedCostUsd: billedUsd };
+  return undefined;
+}
+
+/** Retain privately before a paid result or typed failure enters the public Workflow fact. */
+export function projectWorkflowPaidWorkResult(actionId: string | undefined, input: unknown, result: unknown) {
+  if (!isWorkflowJsonObject(result)) return undefined;
+  const effect = readWorkflowPaidWorkAction(actionId, input);
+  if (effect?.kind !== 'statement' && effect?.kind !== 'view' && effect?.kind !== 'view_series') return undefined;
+  const authorDetails = isPluginErrorData(result) && isWorkflowJsonObject(result.details) ? result.details : undefined;
+  const { sourceBillingOperand, ...projected } = authorDetails ?? result;
+  if (projected.ok === false) {
+    const { cost, ...publicFailure } = projected;
+    const failure = DatabaseOperationResultV1Schema.safeParse(publicFailure);
+    if (!failure.success || failure.data.ok) return undefined;
+    const billing = readWorkflowPaidWorkSourceUsage(cost, effect.kind === 'statement' ? effect.input : sourceBillingOperand);
+    const publicDetails = authorDetails ? { ...result, details: failure.data } : failure.data;
+    return cost === undefined ? undefined : { kind: 'failure' as const, failure: failure.data, publicDetails, billing };
+  }
+  if (effect.kind === 'statement' || sourceBillingOperand === undefined) return undefined;
   const nestedStatement = isWorkflowJsonObject(result.result) ? result.result : undefined;
-  const cost = DatabaseStatementCostV1ProtocolSchema.safeParse(result.sourceCost ?? nestedStatement?.cost);
-  const billing = cost.success && cost.data.billingPending
-    ? { ...cost.data.billingPending,
-        ...(isWorkflowJsonObject(sourceBillingOperand) ? { statementInput: sourceBillingOperand } : {}) }
-    : undefined;
-  return { projected, billing };
+  const billing = readWorkflowPaidWorkSourceUsage(result.sourceCost ?? nestedStatement?.cost, sourceBillingOperand);
+  return { kind: 'result' as const, projected, billing };
 }
 
 export const WORKFLOW_PAID_WORK_RETAINED_LIFECYCLES = ['completed', 'waiting_for_review', 'failed',

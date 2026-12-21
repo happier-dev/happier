@@ -232,15 +232,6 @@ export const DatabaseFailureCauseV1Schema = z.strictObject({
     constraint: z.optional(name), hint: z.optional(z.string()),
 });
 export type DatabaseFailureCauseV1 = z.infer<typeof DatabaseFailureCauseV1Schema>;
-export const DatabaseFailureV1Schema = z.discriminatedUnion('status', [
-    z.strictObject({ ok: z.literal(false), status: z.literal('failed'), code: name, reason: z.optional(z.string()), cause: z.optional(DatabaseFailureCauseV1Schema) }),
-    z.strictObject({ ok: z.literal(false), status: z.literal('unavailable'), code: name, reason: z.string() }),
-    z.strictObject({ ok: z.literal(false), status: z.literal('cancelled'), code: z.literal('database_cancelled'), reason: z.optional(z.string()) }),
-    z.strictObject({ ok: z.literal(false), status: z.literal('outcome_unknown'), code: z.literal('database_outcome_unknown'), cause: z.optional(DatabaseFailureCauseV1Schema) }),
-    z.strictObject({ ok: z.literal(false), status: z.literal('conflict'), code: z.literal('database_edit_conflict'), changeIndex: nonnegativeInteger, reason: z.enum(['row_changed', 'row_missing', 'relation_changed']) }),
-]);
-export type DatabaseFailureV1 = z.infer<typeof DatabaseFailureV1Schema>;
-const explainPlanJson: z.ZodMiniType<PluginJsonValueV2, PluginJsonValueV2> = z.json();
 export const DatabaseStatementCostV1Schema = z.strictObject({
     estimatedBytes: z.optional(count),
     estimatedBytesAccuracy: z.optional(z.enum(['precise', 'upper_bound'])),
@@ -250,10 +241,20 @@ export const DatabaseStatementCostV1Schema = z.strictObject({
     estimatedUsd: z.optional(z.number().check(z.nonnegative())),
     billedUsd: z.optional(z.number().check(z.nonnegative())),
     billingObservation: z.optional(z.strictObject({ id: name, observedAt: z.number().check(z.int(), z.nonnegative()) })),
-    /** Rows are available. Only a metadata read of this provider job can establish Usage. */
+    /** Only a metadata read of this accepted provider job can establish Usage. */
     billingPending: z.optional(z.strictObject({ id: name, observedAt: z.number().check(z.int(), z.nonnegative()), cursor: name })),
 });
 export type DatabaseStatementCostV1 = z.infer<typeof DatabaseStatementCostV1Schema>;
+
+export const DatabaseFailureV1Schema = z.discriminatedUnion('status', [
+    z.strictObject({ ok: z.literal(false), status: z.literal('failed'), cost: z.optional(DatabaseStatementCostV1Schema), code: name, reason: z.optional(z.string()), cause: z.optional(DatabaseFailureCauseV1Schema) }),
+    z.strictObject({ ok: z.literal(false), status: z.literal('unavailable'), cost: z.optional(DatabaseStatementCostV1Schema), code: name, reason: z.string() }),
+    z.strictObject({ ok: z.literal(false), status: z.literal('cancelled'), cost: z.optional(DatabaseStatementCostV1Schema), code: z.literal('database_cancelled'), reason: z.optional(z.string()) }),
+    z.strictObject({ ok: z.literal(false), status: z.literal('outcome_unknown'), code: z.literal('database_outcome_unknown'), cause: z.optional(DatabaseFailureCauseV1Schema) }),
+    z.strictObject({ ok: z.literal(false), status: z.literal('conflict'), code: z.literal('database_edit_conflict'), changeIndex: nonnegativeInteger, reason: z.enum(['row_changed', 'row_missing', 'relation_changed']) }),
+]);
+export type DatabaseFailureV1 = z.infer<typeof DatabaseFailureV1Schema>;
+const explainPlanJson: z.ZodMiniType<PluginJsonValueV2, PluginJsonValueV2> = z.json();
 
 export const DatabaseOperationResultV1Schema = z.union([
     DatabaseFailureV1Schema,

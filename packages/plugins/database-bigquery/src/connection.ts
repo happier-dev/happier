@@ -110,9 +110,14 @@ async function quoteOnDemand(address: Endpoint, estimatedBytes: string, maximumU
         ...(maximumBytesBilled === undefined ? {} : { maximumBytesBilled }) };
 }
 
-function requireSuccessfulJob(payload: Record<string, unknown>) {
+function readJobRefusal(payload: Record<string, unknown>) {
     const errorResult = object(payload.status).errorResult;
-    if (errorResult) throw new BigQueryRefusal(vendorReason(errorResult));
+    return errorResult ? new BigQueryRefusal(vendorReason(errorResult)) : undefined;
+}
+
+function requireSuccessfulJob(payload: Record<string, unknown>) {
+    const refusal = readJobRefusal(payload);
+    if (refusal) throw refusal;
 }
 
 function queryStatistics(payload: Record<string, unknown>): Record<string, unknown> {
@@ -235,22 +240,28 @@ function parsePage(endpoint: Endpoint, input: DatabaseReadStatementInputV1, curs
         ...(typeof page.pageToken === 'string' ? { pageToken: page.pageToken } : {}) };
 }
 
-async function readJobBilling(address: Endpoint, job: string, observedAt: number, signal?: AbortSignal): Promise<DatabaseStatementCostV1 | undefined> {
+async function readJobBilling(address: Endpoint, job: string, observedAt: number, signal?: AbortSignal): Promise<Readonly<{
+    cost?: DatabaseStatementCostV1; refusal?: BigQueryRefusal;
+}>> {
     const metadata = await call(address, '/jobs/' + encodeURIComponent(job), { query: jobParams(address), signal })
         .catch(() => undefined);
-    if (!metadata) return undefined;
-    requireSuccessfulJob(metadata);
+    if (!metadata) return {};
+    const refusal = readJobRefusal(metadata);
+    const status = object(metadata.status).state;
+    if (status === 'PENDING' || status === 'RUNNING') return { refusal };
     const billedBytes = queryStatistics(metadata).totalBytesBilled;
     const { reservation_id: reservation, edition } = object(metadata.statistics);
     // Reservation jobs can report informational bytes that were never billed on demand.
     if (!(reservation === undefined || reservation === '' || reservation === 'unreserved')
         || !(edition === undefined || edition === 'EDITION_UNSPECIFIED')) {
-        return decimal(billedBytes) ? { billedBytes } : {};
+        return { refusal, cost: decimal(billedBytes) ? { billedBytes } : {} };
     }
     const rate = readBigQueryOnDemandUsdPerTiB(address.location);
-    if (rate === undefined || !decimal(billedBytes)) return undefined;
+    if (rate === undefined || !decimal(billedBytes)) return { refusal };
     const billedUsd = bigQueryBytesToUsd(billedBytes, rate);
-    return billedUsd === undefined ? undefined : { billedBytes, billedUsd, billingObservation: { id: 'bigquery:' + job, observedAt } };
+    return { refusal, ...(billedUsd === undefined ? {} : {
+        cost: { billedBytes, billedUsd, billingObservation: { id: 'bigquery:' + job, observedAt } },
+    }) };
 }
 
 function columnOf(field: unknown): DatabaseColumnV1 {
@@ -356,16 +367,18 @@ export const bigQueryEngine = {
             }
             const request = input.pricing;
             let submittedJob: string | undefined;
+            let acceptedBill: DatabaseStatementCostV1 | undefined;
             try {
                 if (request?.kind === 'billing') {
                     const receipt = openJobCursor(address, input, request.cursor, 'billing:');
                     if (!receipt || typeof receipt.job !== 'string' || typeof receipt.observedAt !== 'number') {
                         return { ok: false, status: 'failed', code: 'invalid_action_input', reason: 'This billing receipt does not belong to the current query.' };
                     }
-                    const billing = await readJobBilling(address, receipt.job, receipt.observedAt, signal);
-                    if (!billing) return { ok: false, status: 'unavailable', code: 'database_target_unavailable',
+                    const { cost, refusal } = await readJobBilling(address, receipt.job, receipt.observedAt, signal);
+                    if (!cost && refusal) throw refusal;
+                    if (!cost) return { ok: false, status: 'unavailable', code: 'database_target_unavailable',
                         reason: 'The BigQuery billing receipt is unavailable.' };
-                    return { ok: true, operation: 'statement.run', results: [], cost: billing };
+                    return { ok: true, operation: 'statement.run', results: [], cost };
                 }
                 if (request?.kind === 'page') {
                     const page = parsePage(address, input, request.cursor);
@@ -400,19 +413,24 @@ export const bigQueryEngine = {
                     jobReference: { projectId: address.project, jobId: job, location: address.location },
                     configuration: { query: { ...query, ...(maximumBytesBilled === undefined ? {} : { maximumBytesBilled }) } },
                 } });
+                const observedAt = Date.now();
+                acceptedBill = { billingPending: { id: 'bigquery:' + job, observedAt,
+                    cursor: encodeJobCursor(address, input, { job, observedAt }, 'billing:') } };
                 requireSuccessfulJob(admission);
                 signal?.throwIfAborted();
                 const page = await queryPage(address, job, { offset: '0' }, input.demand?.rows, signal);
-                submittedJob = undefined; // The result is complete even if its billing receipt is unavailable.
-                const observedAt = Date.now();
-                const billing = await readJobBilling(address, job, observedAt, signal) ?? {
-                    billingPending: { id: 'bigquery:' + job, observedAt,
-                        cursor: encodeJobCursor(address, input, { job, observedAt }, 'billing:') },
-                };
-                return describePage(address, input, page, { job, offset: '0', estimate, maximumBytesBilled, billing });
+                submittedJob = undefined;
+                const { cost, refusal } = await readJobBilling(address, job, observedAt, signal);
+                acceptedBill = cost ?? acceptedBill;
+                if (refusal) throw refusal;
+                const result = describePage(address, input, page, { job, offset: '0', estimate, maximumBytesBilled, billing: acceptedBill });
+                return !result.ok && (acceptedBill.billingPending || acceptedBill.billingObservation)
+                    ? { ...result, cost: acceptedBill } : result;
             } catch (error) {
-                if (signal?.aborted && submittedJob) return requestCancellation(address, submittedJob);
-                return failed(error, signal);
+                const result = signal?.aborted && submittedJob
+                    ? await requestCancellation(address, submittedJob) : failed(error, signal);
+                return acceptedBill && (acceptedBill.billingPending || acceptedBill.billingObservation)
+                    ? { ...result, cost: acceptedBill } : result;
             }
         },
         async close() {},

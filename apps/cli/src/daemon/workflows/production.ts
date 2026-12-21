@@ -1283,16 +1283,14 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         // without releasing input or reopening cancellation custody.
         return await this.commitFactNow({ ...fact, lifecycle: 'cancel_requested' });
       }
-      const exactImmediateOutput = actionLaunch?.output !== undefined && actionLaunch.awaitedRuns === undefined && actionLaunch.awaitedOperations === undefined && actionLaunch.awaitedWorkflows === undefined
-        && fact.result !== undefined
-        && (sameStrictJsonValue(fact.result, actionLaunch.output) || (() => {
-          // A View or Board completion keeps its statement operand out of the
-          // public result. Its exact invocation still owns both outputs.
-          const effect = readWorkflowPaidWorkAction(actionLaunch.actionId, actionLaunch.input);
-          return (effect?.kind === 'view' || effect?.kind === 'view_series' || effect?.kind === 'board')
-            && WorkflowPaidWorkSourceOutputV1Schema.safeParse(actionLaunch.output).success;
-        })())
-        && matchesActionRequest(current.execution) && matchesActionRequest(refreshed?.execution);
+      const exactImmediateOutput = actionLaunch?.output !== undefined
+        && actionLaunch.awaitedRuns === undefined && actionLaunch.awaitedOperations === undefined && actionLaunch.awaitedWorkflows === undefined
+        && matchesActionRequest(current.execution) && matchesActionRequest(refreshed?.execution)
+        && ((fact.result !== undefined && sameStrictJsonValue(fact.result, actionLaunch.output))
+          // An accepted paid Action can keep a private bill even if Stop
+          // prevents it from producing a public result.
+          || (readWorkflowPaidWorkAction(actionLaunch.actionId, actionLaunch.input) !== undefined
+            && WorkflowPaidWorkSourceOutputV1Schema.safeParse(actionLaunch.output).success));
       const exactCancelledCommand = fact.execution === undefined && fact.reason === 'command_cancelled'
         && fact.result !== undefined && current.execution?.kind === 'action'
         && getWorkflowActionOutputKindV1(current.execution.actionId) === 'command'

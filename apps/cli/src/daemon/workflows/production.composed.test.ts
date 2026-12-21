@@ -414,6 +414,19 @@ it.each([
   { name: 'manual-only also refuses nested paid Data View reads', mode: { mode: 'manual' }, dataView: true, billed: [] },
   { name: 'bounded Data View uses its admitted cap and settles the child provider job',
     mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, dataView: true, billed: ['32212254720'] },
+  { name: 'retains the original bill when the first BigQuery result request fails',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, firstResultsFail: true, billed: ['32212254720'] },
+  { name: 'retains the original bill when BigQuery returns malformed rows',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, malformedRows: true, billed: ['32212254720'] },
+  { name: 'retains the original bill when the first Data View source result request fails',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, firstResultsFail: true, dataView: true,
+    metadataUnavailable: true, billed: ['32212254720'] },
+  { name: 'stopping a Statement with an accepted BigQuery job interrupts its first results and retains its bill',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, stopDuringResults: true, billed: ['32212254720'] },
+  { name: 'stopping an ordinary Data View interrupts its first results and retains the source bill',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, stopDuringResults: true, dataView: 'ordinary', billed: ['32212254720'] },
+  { name: 'stopping a series Data View interrupts its first results and retains the source bill',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, stopDuringResults: true, dataView: true, billed: ['32212254720'] },
   { name: 'stopping a Statement settles the late provider result once',
     mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, stopAfterProvider: true, billed: ['32212254720'] },
   { name: 'stopping a Data View settles its late provider result once',
@@ -459,8 +472,11 @@ it.each([
   let chooserCalls = 0;
   const dataView = 'dataView' in scenario ? await (async () => {
     const { plugin: views } = await import('../../../../../packages/plugins/analytics-views/src/manifest');
-    const { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1: ref } = await import('@happier-dev/protocol/actions/actionIds');
+    const { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+    const { ANALYTICS_VIEW_ACTION_IDS } = await import('@happier-dev/plugin-sdk/resources');
     const viewManifest = PluginPortableReleaseManifestV1Schema.parse(views.manifest);
+    const ref = scenario.dataView === 'ordinary' ? { pluginId: viewManifest.id, localId: ANALYTICS_VIEW_ACTION_IDS.read }
+      : WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1;
     const declared = viewManifest.contributes.actions.find(entry => entry.id === ref.localId);
     if (!declared) throw new Error('Expected the registered Data View series Action');
     const { encodeAnalyticsViewArtifact } = await import('../../../../../packages/plugins/analytics-views/src/viewArtifact');
@@ -475,6 +491,8 @@ it.each([
   let metadataUnavailable = 'metadataUnavailable' in scenario;
   let providerMetadataReads = 0;
   let providerResultReads = 0;
+  let providerCancels = 0;
+  let stopDuringResults: (() => Promise<void>) | undefined;
   vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
     if ('clickhouse' in scenario) {
       expect(url.hostname).toBe('fixture-clickhouse');
@@ -501,18 +519,34 @@ it.each([
     }
     if (url.pathname.endsWith('/queries/' + providerJob)) {
       providerResultReads++;
+      if (stopDuringResults) {
+        expect(init.signal).toBeDefined();
+        await stopDuringResults();
+        init.signal?.throwIfAborted();
+        throw new Error('Expected Stop to interrupt BigQuery results');
+      }
+      if ('firstResultsFail' in scenario) return Response.json({}, { status: 503 });
+      if ('malformedRows' in scenario) return Response.json({ jobComplete: true,
+        schema: { fields: [{ name: 'value', type: 'INT64' }] }, rows: [{ f: [] }] });
       return dataView ? Response.json({ jobComplete: true,
         schema: { fields: [{ name: 'week_start', type: 'DATE' }, { name: 'value', type: 'INT64' }] },
         rows: [{ f: [{ v: '2026-10-05' }, { v: '42' }] }] })
         : Response.json({ jobComplete: true, schema: { fields: [{ name: 'value', type: 'INT64' }] },
           rows: [{ f: [{ v: '42' }] }] });
     }
+    if (url.pathname.endsWith('/jobs/' + providerJob + '/cancel')) {
+      providerCancels++;
+      return Response.json({ job: { jobReference: { jobId: providerJob }, status: { state: 'RUNNING' } } });
+    }
     expect(url.pathname.endsWith('/jobs/' + providerJob)).toBe(true);
     providerMetadataReads++;
     if (metadataUnavailable || ('metadataPendingAtStop' in scenario && providerMetadataReads === 1)) {
       return Response.json({ error: { errors: [{ reason: 'backendError' }] } }, { status: 503 });
     }
-    return Response.json({ statistics: { query: { totalBytesBilled: '17179869184' } } });
+    return Response.json({
+      ...('stopDuringResults' in scenario ? { status: { state: 'DONE', errorResult: { reason: 'stopped' } } } : {}),
+      statistics: { query: { totalBytesBilled: '17179869184' } },
+    });
   });
   const ownerId = 'owner';
   try {
@@ -529,7 +563,12 @@ it.each([
         source: { kind: 'database-query', savedQuery: query.ref },
         presentation: { kind: 'table', series: { periodColumn: 'week_start', measureColumn: 'value', granularity: 'week' } } });
       const viewKit = dataView && await dataView.createPluginTestkit({ manifest: dataView.views.manifest, module: dataView.views });
-      const stop = 'stopAfterProvider' in scenario ? new AbortController() : undefined;
+      const stop = 'stopAfterProvider' in scenario || 'stopDuringResults' in scenario ? new AbortController() : undefined;
+      if ('stopDuringResults' in scenario && stop) stopDuringResults = async () => {
+        const cancellation = await runStorage.execute({ operation: 'cancel', runId, expectedRevision: runStorage.run().revision });
+        expect(cancellation).toMatchObject({ intent: 'cancel_requested' });
+        stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+      };
       const returnActionResult = async <T>(result: T) => {
         if (stop && billed.length === 1 && !stop.signal.aborted) {
           const cancellation = await runStorage.execute({ operation: 'cancel',
@@ -547,27 +586,33 @@ it.each([
             chooserCalls++;
             return { ok: true, result: { pluginId: manifest.id, localId } };
           }
+          const caller = request.context.actionCaller;
+          const automation = caller?.kind === 'workflowRun' && caller.automation
+            ? { kind: 'automationRun' as const, runId: caller.runId, ...caller.automation } : undefined;
+          const actionOptions = (signal = request.context.signal) => ({
+            ...(automation === undefined ? {} : { caller: automation }),
+            ...(signal === undefined ? {} : { signal }),
+            ...('stopDuringResults' in scenario ? { retainResultAfterCallerCancellation: true as const } : {}),
+          });
           if (dataView && viewKit && request.action.pluginId === dataView.ref.pluginId) {
             expect(request.action).toEqual(dataView.ref);
             expect(request.context.runtimeAccountId).toBe(ownerId);
             type ActionsService = import('@happier-dev/plugin-sdk/actions').ActionsService;
             const unused = (): never => { throw new Error('Unexpected Data View fixture Action'); };
-            const caller = request.context.actionCaller;
-            const automation = caller?.kind === 'workflowRun' && caller.automation
-              ? { kind: 'automationRun' as const, runId: caller.runId, ...caller.automation } : undefined;
             return await returnActionResult(await viewKit.invokeAction(dataView.ref.localId, request.input, {
-              ...(automation === undefined ? {} : { caller: automation }),
+              ...actionOptions(),
               requesterAccount: { accountId: ownerId }, surface: 'cli', agentCaller: false,
               services: { actions: {
                 execute: (async (ref: string | import('@happier-dev/plugin-sdk').PluginContributionRef,
-                  input: import('@happier-dev/plugin-sdk').JsonValue) => {
+                  input: import('@happier-dev/plugin-sdk').JsonValue, options?: { signal?: AbortSignal }) => {
                   if (ref === 'artifact.get') return { artifact: { ...viewArtifact, ...viewRef,
                     ownerAccountId: ownerId, access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
                   expect(ref).toEqual({ pluginId: manifest.id, localId });
                   const operand = DatabaseStatementReadSavedQueryInputV1Schema.parse(input);
                   expect(operand.savedQuery).toEqual(query.ref);
                   return await query.invokeStatement({ range: operand.range,
-                    ...(operand.pricing === undefined ? {} : { pricing: operand.pricing }) }, ownerId);
+                    ...(operand.pricing === undefined ? {} : { pricing: operand.pricing }) }, ownerId,
+                    actionOptions(options?.signal));
                 }) as ActionsService['execute'], observe: unused, executeAdmittedTargetedOperation: unused,
                 observeAdmittedTargetedOperation: unused, executeWithExecutionOrigin: unused,
                 executeAdmittedTargetedOperationWithExecutionOrigin: unused,
@@ -582,7 +627,7 @@ it.each([
           return await returnActionResult(await query.invokeStatement({
             ...(operand.range === undefined ? {} : { range: operand.range }),
             ...(operand.pricing === undefined ? {} : { pricing: operand.pricing }),
-          }, ownerId));
+          }, ownerId, actionOptions()));
         },
       });
       const automationId = 'automatic-sql';
@@ -631,7 +676,8 @@ it.each([
       };
       // Only the HTTP transport loses replies. The real signed-storage client
       // retries the same operation before the production claim relinquishes it.
-      const usesSignedStorage = stop !== undefined || 'settlementUnavailable' in scenario || 'exactSettled' in scenario;
+      const usesSignedStorage = stop !== undefined || 'settlementUnavailable' in scenario || 'exactSettled' in scenario
+        || 'firstResultsFail' in scenario || 'malformedRows' in scenario;
       const post = usesSignedStorage ? vi.mocked(axios.post).getMockImplementation()! : undefined;
       if (post) vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown, config) => {
         if (!url.endsWith('/v3/automations/runs/workflow-storage')) return await post(url, body, config);
@@ -644,7 +690,7 @@ it.each([
       const storage = usesSignedStorage ? { ...createWorkflowRunStorageClient({ token: 'token', machineId,
         serverHttpBaseUrl: 'https://home.test', createPublisherHeader: async () => 'signed-workflow-publisher',
       }), observeChanges: storageBoundary.observeChanges } : storageBoundary;
-      const inputs = dataView ? { viewRef, range }
+      const inputs = 'dataView' in scenario ? scenario.dataView === 'ordinary' ? { artifactId: viewRef.artifactId, range } : { viewRef, range }
         : { operation: 'statement.run', mode: 'read', savedQuery: query.ref, parameters: [] } as const;
       const queries: WorkflowDefinitionV1['blocks'] = Array.from({
         length: 'queries' in scenario ? scenario.queries : 1,
@@ -721,10 +767,11 @@ it.each([
         if (!('settlementUnavailable' in scenario) && !('metadataUnavailable' in scenario)) return await launch();
         await expect(launch()).rejects.toThrow('workflow_usage_settlement_pending');
         expect(runStorage.run()).toMatchObject({ state: 'running', workflowCustodyState: 'pending' });
-        expect(runStorage.rows()).toContainEqual(expect.objectContaining({ index: expect.objectContaining({ lifecycle: 'completed' }) }));
+        const retainedLifecycle = 'firstResultsFail' in scenario ? 'failed' : 'completed';
+        expect(runStorage.rows()).toContainEqual(expect.objectContaining({ index: expect.objectContaining({ lifecycle: retainedLifecycle }) }));
         expect(billed).toHaveLength(1);
         if (dataView) {
-          const row = runStorage.rows().find(row => row.index.lifecycle === 'completed');
+          const row = runStorage.rows().find(row => row.index.lifecycle === retainedLifecycle);
           if (!row) throw new Error('Expected the retained Data View fact');
           const progress = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
             binding: { v: 1, purpose: 'invocation_progress', accountId: ownerId, runId,
@@ -751,7 +798,9 @@ it.each([
         }
         const recovered = await coordinate({ runId, attempt: 0, expectedRevision: runStorage.run().revision, accountCurrentness,
           acceptedEnvelope, automationId, automationCause });
-        expect(runStorage.run()).toMatchObject({ state: 'succeeded', workflowCustodyState: 'settled' });
+        expect(runStorage.run()).toMatchObject({
+          state: 'firstResultsFail' in scenario ? 'interrupted' : 'succeeded', workflowCustodyState: 'settled',
+        });
         const originalId = 'bigquery:' + providerJob;
         expect(deliveredObservationIds).toEqual('metadataUnavailable' in scenario ? [originalId] : [originalId, originalId, originalId]);
         expect(providerResultReads).toBe(1);
@@ -766,7 +815,14 @@ it.each([
         const attempts = 'indexedStop' in scenario ? (dataView ? 3 : 2) : 1;
         expect(deliveredObservationIds).toEqual(Array<string>(attempts).fill('bigquery:' + providerJob));
         expect(providerResultReads).toBe(1);
+        expect(providerCancels).toBe('stopDuringResults' in scenario ? 1 : 0);
         expect(providerMetadataReads).toBe('metadataPendingAtStop' in scenario ? ('indexedStop' in scenario ? 4 : 2) : 1);
+      } else if ('firstResultsFail' in scenario || 'malformedRows' in scenario) {
+        expect(result).toMatchObject({ state: 'interrupted', reason: 'database_engine_error' });
+        expect(deliveredObservationIds).toEqual(['bigquery:' + providerJob]);
+        expect(providerResultReads).toBe(1);
+        if ('metadataUnavailable' in scenario) expect(providerMetadataReads).toBeGreaterThan(1);
+        else expect(providerMetadataReads).toBe(1);
       } else if (scenario.billed.length) {
         expect(result, JSON.stringify({ result, billed })).toMatchObject({ state: 'succeeded' });
       } else {

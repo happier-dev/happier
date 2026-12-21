@@ -121,7 +121,8 @@ type TestkitRegisteredActionInvocation = Readonly<Pick<PluginTestkitInvokeAction
     input: unknown;
     surface: PluginInvocationSurface;
     signal?: AbortSignal;
-    caller?: PluginActionCaller;
+    caller?: PluginTestkitInvokeActionOptions['caller'];
+    retainResultAfterCallerCancellation?: true;
     sessionId?: string;
     messageAction?: PluginTestkitInvokeActionOptions['messageAction'];
     accountScope?: PluginTestkitInvokeActionOptions['accountScope'];
@@ -1375,7 +1376,9 @@ export async function createPluginTestkit(
         const prepared = invocation.prepare(invocationOptions.input, {
             ...(invocationOptions.signal ? { signal: invocationOptions.signal } : {}),
         });
-        const dispatch = { handler: invokeHandler, ...(invocationOptions.signal ? { signal: invocationOptions.signal } : {}) };
+        const dispatch = { handler: invokeHandler, ...(invocationOptions.signal ? { signal: invocationOptions.signal } : {}),
+            ...(invocationOptions.retainResultAfterCallerCancellation ? { retainResultAfterCallerCancellation: true as const } : {}) };
+
         const result = prepared.kind === 'settled' ? prepared.result
             : invocationOptions.observation
                 ? await prepared.observe(dispatch)

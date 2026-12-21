@@ -3,10 +3,10 @@ import { createHash } from 'node:crypto';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { projectPluginResourceRequesterContext } from '@/plugins/runtime/invocation/services/resourceRequesterContext';
 import { logger } from '@/ui/logger';
-import { DatabaseStatementAdmissionPricingV1ProtocolSchema, DatabaseStatementCostV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
+import { DatabaseStatementAdmissionPricingV1ProtocolSchema } from '@happier-dev/plugin-sdk/database';
 import { AnalyticsViewSourceEstimateV1Schema } from '@happier-dev/database-protocol/v1';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_DOCUMENT_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
-import { isJsonObject, sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { buildReportSnapshotArtifactHeaderV1, type BoardReportSnapshotV1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { REPORTS_BOARD_DIGEST_ACTION_ID_V1, type ReportsBoardDigestInputV1, type ReportsBoardDigestPreparedV1, type ReportsBoardDigestSourceEstimatesV1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
@@ -14,7 +14,6 @@ import { REPORT_SNAPSHOT_RENDER_PATH_V1, ReportSnapshotRenderResponseV1Schema, R
 import type { WorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import type { WidgetDefinitionArtifactPortV1 } from '@happier-dev/protocol/widgets/widgetDefinitionArtifactV1';
 import { formatWidgetInstanceRefKeyV1 } from '@happier-dev/protocol/widgets/widgetInstanceV1';
-import type { WorkflowPaidWorkSourceV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WidgetInstanceRefV1 } from '@happier-dev/protocol/widgets/widgetInstanceV1';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { prepareBoardDigest, type InstalledDigestWidgetDescriptor } from './reportBoardDigest';
@@ -58,9 +57,7 @@ function createdReportSource(context: ActionExecutorContext): string {
  */
 export function createCliReportBoardDigestAction(host: CliReportBoardDigestActionHost): NonNullable<ActionExecutorDeps['reportsBoardDigest']> {
   const capture = async (input: ReportsBoardDigestInputV1, context: ActionExecutorContext, quote?: Readonly<{ maximumUsd?: number }>):
-    Promise<ReportsBoardDigestSourceEstimatesV1 | ((ReportsBoardDigestPreparedV1 | ActionExecuteFailure) & Readonly<{
-      sourceUsage?: readonly WorkflowPaidWorkSourceV1[];
-    }>)> => {
+    Promise<ReportsBoardDigestSourceEstimatesV1 | ReportsBoardDigestPreparedV1 | ActionExecuteFailure> => {
     const effectiveHost = context.externalActionExecutionAuthorization ? host.resolveRequesterHost?.(context) ?? null : host;
     if (!effectiveHost) return { ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable' };
     const acquireLease = effectiveHost.acquirePluginRuntimeRegistryLease ?? acquireAuthoritativePluginRuntimeRegistryLease;
@@ -68,7 +65,6 @@ export function createCliReportBoardDigestAction(host: CliReportBoardDigestActio
     try {
       const admitted = input.admittedSources && new Map(input.admittedSources.map(source => [source.slot, source]));
       const estimates: ReportsBoardDigestSourceEstimatesV1['sources'][number][] = [];
-      const sourceUsage: WorkflowPaidWorkSourceV1[] = [];
       let estimateFailure: string | undefined;
       const preparation = await prepareBoardDigest({
         ...(quote === undefined ? {} : { inspectSourcesOnly: true }),
@@ -100,12 +96,10 @@ export function createCliReportBoardDigestAction(host: CliReportBoardDigestActio
           }
           try {
             const mountInstanceKey = `reports.board.digest:${createHash('sha256').update(slot).digest('hex')}`;
-            const retainSourceCost = analyticsSource && context.retainBoardDigestSourceUsage !== undefined;
             const pricing = quote === undefined ? parsedPricing?.success ? parsedPricing.data : undefined : {
               kind: 'estimate' as const, ...(quote.maximumUsd === undefined ? {} : { maximumUsd: quote.maximumUsd }),
             };
-            const launchInput = { ...resourceInput, ...(pricing === undefined ? {} : { pricing }),
-              ...(retainSourceCost ? { retainSourceCost: true } : {}) };
+            const launchInput = { ...resourceInput, ...(pricing === undefined ? {} : { pricing }) };
             const read = await readUiResource({ requesterAccountId: effectiveHost.accountId,
               requesterContext: projectPluginResourceRequesterContext(context, context),
               callerPluginId: resource.pluginId, expectedCallerOccurrenceId: occurrenceId, resourceId: resource.localId,
@@ -117,20 +111,6 @@ export function createCliReportBoardDigestAction(host: CliReportBoardDigestActio
               if (!estimate.success) estimateFailure ??= 'widget_resource_output_invalid';
               else estimates.push({ slot, input: resourceInput, ...(estimate.data.cost ? { cost: estimate.data.cost } : {}) });
               return { kind: 'failure', errorCode: 'widget_resource_not_inspected' } as const;
-            }
-            if (retainSourceCost && parsed.success && isJsonObject(parsed.data) && 'document' in parsed.data) {
-              const sourceCost = DatabaseStatementCostV1ProtocolSchema.safeParse(parsed.data.sourceCost);
-              if (sourceCost.success) {
-                const { billingObservation, billedUsd, billingPending } = sourceCost.data;
-                if (billingPending) {
-                  const input = parsed.data.sourceBillingOperand;
-                  sourceUsage.push({ ...billingPending, ...(isJsonObject(input) ? { statementInput: input } : {}) });
-                }
-                else if (billingObservation && billedUsd !== undefined) {
-                  sourceUsage.push({ ...billingObservation, reportedCostUsd: billedUsd });
-                }
-              }
-              return { kind: 'success', output: parsed.data.document } as const;
             }
             return parsed.success ? { kind: 'success', output: parsed.data } as const
               : { kind: 'failure', errorCode: 'widget_resource_output_invalid' } as const;
@@ -180,10 +160,9 @@ export function createCliReportBoardDigestAction(host: CliReportBoardDigestActio
       if (preparation.kind === 'inspected') return estimateFailure === undefined
         ? { kind: 'board-source-estimates', sources: estimates.sort((a, b) => a.slot.localeCompare(b.slot)) }
         : { ok: false, errorCode: estimateFailure, error: estimateFailure };
-      const usage = sourceUsage.length ? { sourceUsage } : {};
       return preparation.kind === 'ready'
-        ? { artifactId: preparation.artifactId, notification: preparation.notification, ...usage }
-        : { ok: false, errorCode: preparation.errorCode, error: preparation.errorCode, ...usage };
+        ? { artifactId: preparation.artifactId, notification: preparation.notification }
+        : { ok: false, errorCode: preparation.errorCode, error: preparation.errorCode };
     } finally {
       try { await lease.release(); }
       catch { logger.warnLocalFile('[Report] Board digest runtime lease release failed'); }
@@ -198,8 +177,7 @@ export function createCliReportBoardDigestAction(host: CliReportBoardDigestActio
       const result = await capture(input, context, budget);
       if ('kind' in result) return result;
       if ('artifactId' in result) return { ok: false as const, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
-      const { sourceUsage: _usage, ...failure } = result;
-      return failure;
+      return result;
     },
   });
 }

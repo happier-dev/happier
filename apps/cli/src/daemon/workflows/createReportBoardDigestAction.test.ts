@@ -412,6 +412,64 @@ describe('createCliReportBoardDigestAction', () => {
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('Analytics view') }));
   });
 
+  it('keeps the original failed paid View receipt out of the Board snapshot', async () => {
+    const { analyticsViewDocumentResource } = await import('../../../../../packages/plugins/analytics-views/src/viewWidget');
+    const { ANALYTICS_VIEW_DOCUMENT_ID } = await import('@happier-dev/plugin-sdk/resources');
+    const originalReceipt = { id: 'bigquery:accepted-job', observedAt: 1, cursor: 'original-private-cursor' };
+    const sourceBillingOperand = {
+      operation: 'statement.run', mode: 'read', savedQuery: { ownerAccountId: 'member', rowId: 'query', revision: 1 },
+      parameters: [{ type: 'text', value: 'private-bound-value' }],
+    };
+    const readAction = vi.fn(async () => ({ ok: true as const, result: { ok: false, status: 'failed',
+      code: 'database_engine_error', cost: { billingPending: originalReceipt }, sourceBillingOperand } }));
+    const installedBoard = WorkBoardV1Schema.parse({ ...board, widgets: [{ kind: 'widget', ref: board.widgets![0]!.ref,
+      instance: { v: 1, id: 'sales', definition: { kind: 'installed', surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: 'saved-view' } },
+        bindings: { artifactId: { kind: 'value', value: 'saved-query' } } }, size: 'medium' }] });
+    const readUiResource = vi.fn(async ({ context }: { context: Parameters<typeof analyticsViewDocumentResource.runtime.read>[0]['context'] }) => {
+      const body = await analyticsViewDocumentResource.runtime.read({
+        context, readAction, signal: new AbortController().signal,
+        // Resource demand is unused. The admitted Action is the external Machine boundary.
+        resources: {} as Parameters<typeof analyticsViewDocumentResource.runtime.read>[0]['resources'],
+        observeAction: async () => { throw new Error('A digest only reads the resource'); },
+      });
+      return { kind: 'json', contentType: 'application/json', digest: 'document',
+        bytes: typeof body === 'string' ? new TextEncoder().encode(body) : body };
+    });
+    const create = vi.fn(async (_input: unknown) => ({ artifactId: 'requester-report' }));
+    const readInstalledWidget = vi.fn(async () => ({ title: 'Analytics view', availability: 'available' as const,
+      inputs: { fields: [{ path: 'artifactId', title: 'Saved view', widget: 'text' as const, required: true }] },
+      inputSchema: { type: 'object' as const, properties: { artifactId: { type: 'string' as const } }, required: ['artifactId'], additionalProperties: false },
+      documentSource: { kind: 'resource' as const, resourceId: ANALYTICS_VIEW_DOCUMENT_ID } }));
+    vi.mocked(axios.post).mockResolvedValueOnce({ status: 200, data: { html: '<p>Revenue</p>', attachments: [] } });
+    const requesterHost = { accountId: 'member', serverHttpBaseUrl: 'https://member-home.example',
+      boardArtifacts: { readBoardAccess: async () => workBoardAccessFixture(installedBoard, true) },
+      widgetDefinitionArtifacts: { get: async () => null }, readInstalledWidget, artifactStore: { create },
+      resolveAuthorizationHeaders: async () => ({ Authorization: 'Bearer member' }),
+      acquirePluginRuntimeRegistryLease: (async () => ({ registry: { readPluginOccurrenceId: () => 'occurrence-1', readUiResource }, release: async () => {} })) as never };
+    const action = createCliReportBoardDigestAction({ ...requesterHost,
+      accountId: 'installed-owner', readInstalledWidget: async () => { throw new Error('installed Account must not resolve the requester widget'); },
+      resolveRequesterHost: () => requesterHost });
+    const context = { surface: 'agent', authority: 'account_automation', actionRequestId: 'paid-digest',
+      externalActionExecutionAuthorization: { binding: { accountId: 'member' } } } as ActionExecutorContext;
+    await expect(action({ boardId: 'revenue', discloseSnapshotToHomeForRender: true } as ReportsBoardDigestInputV1, context))
+      .resolves.toMatchObject({ artifactId: 'requester-report' });
+    expect(readAction).toHaveBeenCalledOnce();
+    await expect(readUiResource.mock.results[0]?.value).rejects.toMatchObject({
+      code: 'database_engine_error', details: { ok: false, status: 'failed', code: 'database_engine_error' },
+    });
+    await expect(readUiResource.mock.results[0]?.value).rejects.not.toMatchObject({
+      details: { cost: expect.anything() },
+    });
+    await expect(readUiResource.mock.results[0]?.value).rejects.not.toMatchObject({
+      details: { sourceBillingOperand: expect.anything() },
+    });
+    expect(create).toHaveBeenCalledOnce();
+    const snapshot = create.mock.calls[0];
+    expect(JSON.stringify(snapshot)).toContain('database_engine_error');
+    expect(JSON.stringify(snapshot)).not.toContain('private-bound-value');
+    expect(JSON.stringify(snapshot)).not.toContain('original-private-cursor');
+  });
+
   it('captures once from the authoritative Plugin runtime, persists one snapshot, and requests the authenticated HTML renderer', async () => {
     const release = vi.fn(async () => {});
     const readUiResource = vi.fn(async () => ({

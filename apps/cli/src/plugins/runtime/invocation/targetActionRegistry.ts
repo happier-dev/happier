@@ -9,6 +9,8 @@ import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plug
 import { createPluginActionHandlerNotStartedError } from '@happier-dev/cli-common/plugins/registration/actionHandlerInvocation';
 import { runTracedExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
 import { readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { readWorkflowPaidWorkSourceUsage, retainAutomaticPaidActionResultAfterStop } from '@/daemon/workflows/paidWorkAction';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { projectWorkflowTriggerEventInvocationBinding } from '@/daemon/workflows/workflowActionAdmission';
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -635,7 +637,13 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         let managedWorkloads: PluginInvocationServicesSeed['managedWorkloads'];
         let readDataRole: PluginInvocationServicesSeed['readDataRole'];
         const redactDiagnosticText = params.redactDiagnosticText;
-        const result = await invokePrepared({
+        const qualifiedActionId = indexed.invocation.qualifiedId;
+        const automaticPaidEffect = !invocation.readObservation && retainAutomaticPaidActionResultAfterStop(
+            qualifiedActionId, preparedInput.input, admittedContext, invocation.caller,
+        );
+        const retainAfterStop = invocation.signal && automaticPaidEffect;
+        const pending = invokePrepared({
+            ...(retainAfterStop ? { retainResultAfterCallerCancellation: true as const } : {}),
             recordDiagnostic: diagnostic => logger.warnLocalFile('[Deployment] Unavailable', {
                 ...diagnostic, requestId: invocation.requestId ?? correlationId,
             }),
@@ -1090,6 +1098,15 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 }
             },
         });
+        if (automaticPaidEffect && qualifiedActionId === DATABASE_STATEMENT_RUN_ACTION_ID_V1
+            && admittedContext?.retainBoardDigestSourceUsage) {
+            // The Resource can refuse its document before this accepted provider effect returns.
+            admittedContext.retainBoardDigestSourceUsage(pending.then(result =>
+                result.status === 'executed' && isJsonObject(result.value)
+                    ? readWorkflowPaidWorkSourceUsage(result.value.cost, preparedInput.input) : undefined,
+            () => undefined));
+        }
+        const result = await pending;
         operationSettled = true;
         if (result.status === 'executed' || actionHandlerInvocation === undefined) {
             return result;

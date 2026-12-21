@@ -17,7 +17,7 @@ import {
     resolveAnalyticsViewDefinitionV1,
     type AnalyticsViewHostedConsentInputV1, type AnalyticsViewUpdateInputV1,
 } from './viewContract.js';
-import { retainViewSourceBillingOperand } from './viewSourceBilling.js';
+import { canRetainViewSourceBilling, retainViewSourceBillingOperand } from './viewSourceBilling.js';
 import { projectDatabaseViewChart } from './viewChart.js';
 import { createAnalyticsViewAccountActions, runViewStatement } from './viewAccountActions.js';
 import { AnalyticsViewArtifactIdV1Schema } from './viewInput.js';
@@ -90,7 +90,12 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
                 if (isPluginActionApprovalRequestCreated(output)) return projectNativeJsonValueForTransport(output);
                 // The registered Workbench Action validates its result before returning it.
                 const result = output as DatabaseOperationResultV1;
-                if (!result.ok) return projectNativeJsonValueForTransport(result);
+                if (!result.ok) {
+                    if (!('cost' in result)) return projectNativeJsonValueForTransport(result);
+                    const { cost, ...failure } = result;
+                    return projectNativeJsonValueForTransport(cost && canRetainViewSourceBilling(context.caller)
+                        ? { ...failure, cost, ...retainViewSourceBillingOperand(context.caller, cost, operand) } : failure);
+                }
                 if (result.operation !== 'statement.run') throw new PluginError({ code: 'analytics_view_invalid_source_result' });
                 if (pricing?.kind === 'estimate') return { kind: 'source-estimate',
                     ...(result.cost === undefined ? {} : { cost: result.cost }) };
