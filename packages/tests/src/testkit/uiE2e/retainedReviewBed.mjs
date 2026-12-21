@@ -76,11 +76,16 @@ async function connectManagedTeamIssuer({ stackName, homeId, targetName, identit
 export async function replayReviewJourney(journey, run, options = {}) {
   const { values } = parseArgs({ options: {
     app: { type: 'string' }, home: { type: 'string' }, stack: { type: 'string' },
+    'app-ready-timeout-ms': { type: 'string' },
     'browser-target': { type: 'string' }, 'team-issuer-cli-home': { type: 'string' },
     'home-canonical': { type: 'string' }, 'team-issuer-target': { type: 'string' },
     'team-issuer-identity': { type: 'string', default: 'default' }, 'team-issuer-account': { type: 'string' },
   } });
   const app = origin(values.app, 'App');
+  const appReadyTimeout = values['app-ready-timeout-ms'] === undefined
+    ? undefined : Number(values['app-ready-timeout-ms']);
+  assert.ok(appReadyTimeout === undefined || (Number.isSafeInteger(appReadyTimeout) && appReadyTimeout > 0),
+    'Pass a positive integer to --app-ready-timeout-ms');
   const home = origin(values.home, 'Home');
   const canonicalHome = values['home-canonical'] ? new URL(values['home-canonical']) : null;
   if (canonicalHome) assert.equal(canonicalHome.href, `${canonicalHome.origin}/`, 'Expected a canonical Home origin');
@@ -396,7 +401,7 @@ export async function replayReviewJourney(journey, run, options = {}) {
         verifiedSignup,
         authenticateAndStartDaemon({ page, testDir: cliHomeDir, cliHomeDir,
           serverUrl: home, uiBaseUrl: app, initialUiUrl: uiUrl(), cliLaunchSpec, extraEnv: cliEnv,
-          requireMachineControlReady: true,
+          requireMachineControlReady: true, initialUiReadyTimeoutMs: appReadyTimeout,
           beforeTerminalConnect: async () => {
             // Let sign-up reach the signed Home before starting any wait for its Profile.
             await (profile ?? bindProfile(await page.waitForResponse(isSignedHomeProfile)));
