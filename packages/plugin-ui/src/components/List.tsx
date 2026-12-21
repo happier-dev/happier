@@ -81,6 +81,7 @@ import {
   HappierListSection,
   HappierRowActionsReveal,
   resolveHappierPlainListTextInset,
+  type HappierListSectionProps,
 } from '../presentation/collection/List.js';
 import {
   HappierItemGroup,
@@ -552,7 +553,7 @@ export type ListSectionProps = Readonly<{
   title: string;
   testID?: string;
   style?: HappierStyleProp;
-}>;
+}> & Pick<HappierListSectionProps, 'count' | 'titleRole' | 'disclosure'>;
 
 type ItemSecondaryAction = Readonly<{
   id: string;

@@ -1023,7 +1023,12 @@ describe('Design Home (native)', () => {
       await view.settle();
       expect(document.querySelector('[data-testid="design.home.work.pricing:card"]')).not.toBeNull();
       expect(textOf('design.home.folder.folder-9')).toBeNull();
-      await view.press('Folders');
+      expect(await view.page.getByRole('button', { name: 'Folders, 10' })).toBeDefined();
+      const disclosure = document.querySelector('[aria-label="Folders, 10"]');
+      expect(disclosure?.getAttribute('aria-expanded')).toBe('false');
+      expect(disclosure?.textContent).toContain('10');
+      await view.press('Folders, 10');
+      expect(disclosure?.getAttribute('aria-expanded')).toBe('true');
       await view.pressStarting('Open folder Folder 9');
       expect(textOf('design.home.folders.path')).toContain('Folder 9');
     });
@@ -1041,7 +1046,7 @@ describe('Design Home (native)', () => {
         await view.press('View options');
         await view.pressStarting('List', 'menuitemradio');
       }
-      await view.press('Folders');
+      await view.press('Folders, 10');
       await view.settle();
 
       const scroller = (element: HTMLElement) => {

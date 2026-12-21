@@ -5,6 +5,7 @@ import { Dimensions, Platform, View, type TextStyle, type ViewStyle } from 'reac
 
 import {
   resolveHappierUiPalette,
+  useOptionalHappierUiAccessibility,
   useOptionalHappierUiPalette,
   useOptionalHappierUiTheme,
   useOptionalHappierUiTypography,
@@ -66,6 +67,7 @@ import {
 import { resolveHappierTextStepStyle } from '../layout/pageText.js';
 import { useHappierMaterialColorResolver } from '../layout/Surface.js';
 import { ListGridRow } from './ListGridRow.js';
+import { HappierDisclosureChevron } from './DisclosureChevron.js';
 
 /**
  * The portable list semantics shared by Happier core, executable Plugin UI and
@@ -102,6 +104,8 @@ export type HappierListSectionProps = Readonly<{
   titleContent?: ReactNode;
   /** A quiet, tabular count beside the title, or a section's quiet fact ("3 environments"). */
   count?: number | string;
+  /** A section whose name and count open or close its rows. The caller owns what is shown. */
+  disclosure?: Readonly<{ expanded: boolean; onExpandedChange: (expanded: boolean) => void }>;
   /** What the group's rows share, quiet at the header's end. */
   description?: string;
   /**
@@ -426,6 +430,7 @@ export function HappierListSection({
   title,
   titleContent,
   count,
+  disclosure,
   description,
   titleRole = 'label',
   titleEllipsizeMode,
@@ -440,6 +445,7 @@ export function HappierListSection({
 }: HappierListSectionProps) {
   const theme = useOptionalHappierUiTheme();
   const hostTypography = useOptionalHappierUiTypography();
+  const accessibility = useOptionalHappierUiAccessibility();
   const titleStyle = theme
     ? titleRole === 'micro'
       // A dense collection's group band: the shared group-label step (lab `.grp`), one step under the rows.
@@ -487,14 +493,15 @@ export function HappierListSection({
       )}
     </HappierText>
   );
+  const headingCount = count === undefined ? null : (
+    <HappierText accessible={false} tabularNumbers style={quietStyle}>{String(count)}</HappierText>
+  );
   const stackedLine = stacked === true && !descriptionBelow && (description !== undefined || hasActionProp);
   const heading = stackedLine ? (
     <View style={sectionHeadingStackStyle}>
       <View style={sectionHeadingStyle}>
         {headingTitle}
-        {count === undefined ? null : (
-          <HappierText accessible={false} tabularNumbers style={quietStyle}>{String(count)}</HappierText>
-        )}
+        {headingCount}
         {hasCaption ? <View style={sectionHeadingActionStyle}>{columnCaption}</View> : null}
       </View>
       <View style={sectionHeadingStyle}>
@@ -508,9 +515,7 @@ export function HappierListSection({
     <View style={sectionHeadingStackStyle}>
       <View style={sectionHeadingStyle}>
         {headingTitle}
-        {count === undefined ? null : (
-          <HappierText accessible={false} tabularNumbers style={quietStyle}>{String(count)}</HappierText>
-        )}
+        {headingCount}
         {hasAction ? <View style={sectionHeadingActionStyle}>{action}</View> : null}
       </View>
       <HappierText accessible={false} style={pageDescriptionStyle}>{description}</HappierText>
@@ -520,9 +525,7 @@ export function HappierListSection({
     : (
       <View style={sectionHeadingStyle}>
         {headingTitle}
-        {count === undefined ? null : (
-          <HappierText accessible={false} tabularNumbers style={quietStyle}>{String(count)}</HappierText>
-        )}
+        {headingCount}
         {description === undefined ? null : (
           <HappierText accessible={false} numberOfLines={1} style={[quietStyle, sectionHeadingDescriptionStyle]}>
             {count === undefined ? description : `· ${description}`}
@@ -582,8 +585,25 @@ export function HappierListSection({
       testID={testID}
       style={[sectionStyle, style]}
     >
-      {/** The group owns the accessible name; its visible heading stays out of that name. */}
-      {heading}
+      {disclosure === undefined ? heading : (
+        <HappierPressable
+          accessibilityRole="button"
+          accessibilityLabel={count === undefined ? title : `${title}, ${count}`}
+          expanded={disclosure.expanded}
+          onPress={() => disclosure.onExpandedChange(!disclosure.expanded)}
+          style={sectionHeadingStyle}
+        >
+          {headingTitle}
+          {headingCount}
+          {theme === null ? null : (
+            <HappierDisclosureChevron
+              expanded={disclosure.expanded}
+              color={theme.colors.secondaryText}
+              reducedMotion={accessibility?.reducedMotion ?? false}
+            />
+          )}
+        </HappierPressable>
+      )}
       {children}
     </View>
   );

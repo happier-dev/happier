@@ -22,6 +22,7 @@ import {
   HappierBreadcrumb,
   Icon,
   Item,
+  List,
   ListDetailLayout,
   LoadingState,
   ModalCardFooterActions,
@@ -125,11 +126,6 @@ const KIND_ARTIFACT: Readonly<Record<DesignCatalogKind, string>> = {
 const KIND_TITLE: Readonly<Record<DesignCatalogKind, string>> = {
   work: 'Design works',
   system: 'Design systems',
-};
-/** Works and Design systems read as one catalog (lab Home "Designs"): one group, ordered by the chosen sort. */
-const GROUPS = {
-  axis: [{ key: 'designs', title: 'Designs' }],
-  groupOf: () => 'designs',
 };
 /** A listed design with its cover, once that is read. */
 type HomeRow = DesignCatalogRow & Readonly<{ cover?: DesignCover }>;
@@ -452,32 +448,33 @@ function HomeFolderCards(props: Readonly<{
   if (props.folders.length === 0) return null;
   return (
     <Stack gap="small" testID="design.home.folders.cards">
-      <NavigationList.Group title="Folders" count={props.folders.length} first
-        {...(collapsible ? { expanded: props.expanded, onExpandedChange: props.onExpandedChange } : {})}>
-        {!collapsible || props.expanded ? <Columns columns={4} minColumnWidth={HOME_FOLDER_MIN_WIDTH} gap="small" rowGap="small" testID="design.home.folders.grid">
-          {props.folders.map((folder) => {
-            const count = designCount(props.tree.count(folder.id), 'item');
-            return (
-              <Column key={folder.id} testID="design.home.folders.cell">
-                <Card
-                  padding="small"
-                  onPress={() => props.onOpen(folder.id)}
-                  accessibilityLabel={`Open folder ${folder.name}, ${count}`}
-                  testID={`design.home.folder.${folder.id}`}
-                >
-                  <Row gap="small">
-                    <Icon name="folder" />
-                    <Stack grow gap="none">
-                      <Text emphasis="semiBold" value={folder.name} numberOfLines={1} />
-                      <Text variant="meta" tone="secondary" value={count} />
-                    </Stack>
-                  </Row>
-                </Card>
-              </Column>
-            );
-          })}
-        </Columns> : null}
-      </NavigationList.Group>
+      <ContentInset>
+        <List.Section title="Folders" titleRole="section" count={props.folders.length}
+          {...(collapsible ? { disclosure: { expanded: props.expanded, onExpandedChange: props.onExpandedChange } } : {})} />
+      </ContentInset>
+      {!collapsible || props.expanded ? <Columns columns={4} minColumnWidth={HOME_FOLDER_MIN_WIDTH} gap="small" rowGap="small" testID="design.home.folders.grid">
+        {props.folders.map((folder) => {
+          const count = designCount(props.tree.count(folder.id), 'item');
+          return (
+            <Column key={folder.id} testID="design.home.folders.cell">
+              <Card
+                padding="small"
+                onPress={() => props.onOpen(folder.id)}
+                accessibilityLabel={`Open folder ${folder.name}, ${count}`}
+                testID={`design.home.folder.${folder.id}`}
+              >
+                <Row gap="small">
+                  <Icon name="folder" />
+                  <Stack grow gap="none">
+                    <Text emphasis="semiBold" value={folder.name} numberOfLines={1} />
+                    <Text variant="meta" tone="secondary" value={count} />
+                  </Stack>
+                </Row>
+              </Card>
+            </Column>
+          );
+        })}
+      </Columns> : null}
     </Stack>
   );
 }
@@ -958,7 +955,6 @@ export function DesignHomePage({
   const model = useHappierCollection<HomeRow>({
     items: visibleRows,
     keyOf,
-    groups: GROUPS,
     order: compareDesignCatalogRows(sort),
     openKey: null,
     onOpenChange: (key) => {
@@ -1210,6 +1206,11 @@ export function DesignHomePage({
             canCollapse={!search && visibleRows.length > 0}
             expanded={expandedFolder === openFolder}
             onExpandedChange={(expanded) => setExpandedFolder(expanded ? openFolder : undefined)} />
+          {visibleRows.length > 0 ? (
+            <ContentInset>
+              <List.Section title="Designs" titleRole="section" count={visibleRows.length} />
+            </ContentInset>
+          ) : null}
         </>
       )}
     />
