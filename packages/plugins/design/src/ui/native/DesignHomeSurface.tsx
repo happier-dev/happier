@@ -22,7 +22,6 @@ import {
   HappierBreadcrumb,
   Icon,
   Item,
-  List,
   ListDetailLayout,
   LoadingState,
   ModalCardFooterActions,
@@ -451,8 +450,8 @@ function HomeFolderCards(props: Readonly<{
   return (
     <Stack gap="small" testID="design.home.folders.cards">
       <ContentInset>
-        <List.Section title="Folders" titleRole="section" count={props.folders.length}
-          {...(collapsible ? { disclosure: { expanded: props.expanded, onExpandedChange: props.onExpandedChange } } : {})} />
+        <NavigationList.Group title="Folders" presentation="section" count={props.folders.length}
+          {...(collapsible ? { expanded: props.expanded, onExpandedChange: props.onExpandedChange } : {})} />
       </ContentInset>
       {!collapsible || props.expanded ? <Columns presentation="collectionCards" minColumnWidth={homeCatalogCardMinWidth(stacked)} testID="design.home.folders.grid">
         {props.folders.map((folder) => {
@@ -1210,7 +1209,7 @@ export function DesignHomePage({
             onExpandedChange={(expanded) => setExpandedFolder(expanded ? openFolder : undefined)} />
           {visibleRows.length > 0 ? (
             <ContentInset>
-              <List.Section title="Designs" titleRole="section" count={visibleRows.length} />
+              <NavigationList.Group title="Designs" presentation="section" count={visibleRows.length} />
             </ContentInset>
           ) : null}
         </>

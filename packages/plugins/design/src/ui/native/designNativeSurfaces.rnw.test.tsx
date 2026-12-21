@@ -1025,6 +1025,7 @@ describe('Design Home (native)', () => {
       expect(textOf('design.home.folder.folder-9')).toBeNull();
       expect(await view.page.getByRole('button', { name: 'Folders, 10' })).toBeDefined();
       const disclosure = document.querySelector('[aria-label="Folders, 10"]');
+      expect(disclosure?.closest('[role="heading"]')?.getAttribute('aria-level')).toBe('2');
       expect(disclosure?.getAttribute('aria-expanded')).toBe('false');
       expect(disclosure?.textContent).toContain('10');
       await view.press('Folders, 10');

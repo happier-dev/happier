@@ -3,7 +3,7 @@ import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { useOptionalPluginUiPresentationHost } from '../presentationHost/context.js';
 import { ScrollView, StyleSheet, View, type ViewStyle } from 'react-native';
 
-import { useOptionalHappierUiTypography } from '../environment/context.js';
+import { useOptionalHappierUiAccessibility, useOptionalHappierUiTypography } from '../environment/context.js';
 import {
   HAPPIER_COLLECTION_LIST_TEXT,
   HAPPIER_COLLECTION_LIST_METRICS,
@@ -19,7 +19,7 @@ import { MountedRowTraversalContext, useMountedRowTraversal, useMountedRowTraver
 import { resolveHappierIconSize } from '../presentation/content/Icon.js';
 import { HappierTextField } from '../presentation/form/Fields.js';
 import { HAPPIER_SEARCH_FIELD_METRICS } from '../presentation/form/FieldBox.js';
-import { resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
+import { resolveHappierPageTextStyle, resolveHappierTextStepStyle } from '../presentation/layout/pageText.js';
 import type { HappierStyleProp } from '../presentation/portableTypes.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { Icon, PluginUiIconGlyph, type IconName } from './Icon.js';
@@ -105,6 +105,8 @@ export type NavigationListGroupProps = Readonly<{
   title?: string;
   titleKey?: string;
   count?: number;
+  /** An inset section in the page body uses page heading typography and shows its count at rest. */
+  presentation?: 'list' | 'section';
   /** The first group directly under the header sits closer to it. */
   first?: boolean;
   /** An identity mark before the title (a brand mark the rows share). */
@@ -173,16 +175,20 @@ function NavigationListText(props: Readonly<{
   numberOfLines?: number;
   accessibilityRole?: 'header';
   children: ReactNode;
+  section?: boolean;
 }>): ReactElement {
   const theme = usePluginTheme();
   const typography = useOptionalHappierUiTypography();
+  const typeStyle = props.section
+    ? { ...resolveHappierPageTextStyle('sectionTitle', typography), ...(props.role === 'groupCount' ? { fontWeight: '400' as const } : {}) }
+    : resolveHappierTextStepStyle(HAPPIER_COLLECTION_LIST_TEXT[props.role], typography);
   return (
     <HappierText
       numberOfLines={props.numberOfLines}
       accessibilityRole={props.accessibilityRole}
       tabularNumbers={props.role === 'count' || props.role === 'groupCount'}
       style={{
-        ...resolveHappierTextStepStyle(HAPPIER_COLLECTION_LIST_TEXT[props.role], typography),
+        ...typeStyle,
         color: theme.colors[TEXT_COLOR_ROLE[props.role]],
         ...(props.role === 'groupTitle' || props.role === 'subgroupTitle' || props.role === 'groupHeading' || props.role === 'subtitle' ? { flexShrink: 1 } : null),
       }}
@@ -233,6 +239,11 @@ const NAVIGATION_LIST_HOST: HappierCollectionListHost = Object.freeze({
   surfaceStyle: null,
   // A foldable group's caret, in the quiet glyph ink its rows' icons take.
   useGroupGlyphColor: useNavigationListGlyphColor,
+});
+
+const NAVIGATION_LIST_SECTION_HOST: HappierCollectionListHost = Object.freeze({
+  ...NAVIGATION_LIST_HOST,
+  Text: props => <NavigationListText {...props} section />,
 });
 
 function useNavigationListGlyphColor(): string {
@@ -339,13 +350,15 @@ function NavigationListGroup(props: NavigationListGroupProps): ReactElement {
   const translate = usePluginTranslation();
   const title = resolveAuthorText(translate, props.title, props.titleKey);
   const roving = useMountedRowTraversalItem(false);
+  const reducedMotion = useOptionalHappierUiAccessibility()?.reducedMotion ?? false;
   const theme = usePluginTheme();
   return (
     <>
       {title ? (
         <HappierCollectionListGroupLabel
-          host={NAVIGATION_LIST_HOST}
+          host={props.presentation === 'section' ? NAVIGATION_LIST_SECTION_HOST : NAVIGATION_LIST_HOST}
           title={title}
+          {...(props.presentation === undefined ? {} : { presentation: props.presentation })}
           {...(props.count === undefined ? {} : { count: props.count })}
           {...(props.first === undefined ? {} : { first: props.first })}
           {...(props.mark === undefined ? {} : { mark: props.mark })}
@@ -354,6 +367,7 @@ function NavigationListGroup(props: NavigationListGroupProps): ReactElement {
           {...(props.status === undefined ? {} : { trailing: <NavigationListGroupStatus status={props.status} /> })}
           {...(props.expanded === undefined || props.onExpandedChange === undefined ? {} : {
             disclosure: { expanded: props.expanded, onToggle: () => props.onExpandedChange?.(!props.expanded),
+              ...(props.presentation === 'section' ? { reducedMotion } : {}),
               ...(roving === undefined ? {} : { roving }) },
           })}
         />

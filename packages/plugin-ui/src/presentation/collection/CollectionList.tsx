@@ -1114,8 +1114,9 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
   /**
    * `menu`: the label heads menu-role rows in a popover or sheet, so it starts on their text edge with the
    * menu's row rhythm above it (the same edge `Menu` group labels use), not on the column's content inset.
+   * `section`: an already-inset heading on a scrolling page. Its count and fold cue stay visible while the person scrolls.
    */
-  presentation?: 'list' | 'menu';
+  presentation?: 'list' | 'menu' | 'section';
   /**
    * A disclosure (lab `clgroups`): the label folds its rows. Its glyph, title and count are one press target
    * and the chevron after them turns with the state. Collapsed groups keep the same gap below them.
@@ -1162,7 +1163,8 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
   testID?: string;
 }>): ReactElement {
   const { Text } = props.host;
-  const titleRole = props.level === 'subgroup' ? 'subgroupTitle' : 'groupTitle';
+  const section = props.presentation === 'section';
+  const titleRole = section ? 'groupHeading' : props.level === 'subgroup' ? 'subgroupTitle' : 'groupTitle';
   // Inside a page section's sheet the label heads a group of the sheet's rows
   // (`HappierPageSheetGroup`): the sub-heading step, on the rows' inset.
   const pageSection = useHappierPageSection();
@@ -1174,7 +1176,7 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
   // label's hover or keyboard focus; on touch nothing hovers, so they stay. Hidden, they keep their place and their
   // words stay with assistive tech.
   const revealed = !precisePointer || hovered || focused || props.actionsHeld === true;
-  const revealStyle = revealed ? null : groupLabelRevealHiddenStyle;
+  const revealStyle = section || revealed ? null : groupLabelRevealHiddenStyle;
   const count = props.count !== undefined ? (
     <View style={revealStyle}>
       <Text role="groupCount" {...(props.countTestID === undefined ? {} : { testID: props.countTestID })}>{props.count}</Text>
@@ -1189,7 +1191,7 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
       }]
     : props.presentation === 'menu'
       ? groupLabelMenuStyle
-      : [groupLabelStyle,
+      : section ? groupLabelRowStyle : [groupLabelStyle,
           props.host.groupTitleLineHeight === undefined ? null : { paddingTop: groupLabelPaddingTopPx(props.host.groupTitleLineHeight) },
           props.level === 'subgroup' ? (props.first ? subgroupLabelFirstStyle : subgroupLabelStyle) : props.first ? groupLabelFirstStyle : null,
           props.indentPx ? { paddingLeft: M.contentInset + props.indentPx } : null];
@@ -1208,6 +1210,8 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
       </View>
     );
     const opens = disclosure.onOpen !== undefined;
+    const toggleLabel = disclosure.toggleAccessibilityLabel
+      ?? (section && props.count !== undefined ? `${props.title}, ${props.count}` : props.title);
     // Under a precise pointer the actions come with it; on touch nothing hovers, so they stay.
     const actionsShown = revealed;
     // Siblings, never nested: the lead, the fold control and each action are their own targets.
@@ -1223,7 +1227,7 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
       >
         <HappierPressable
           accessibilityRole="button"
-          accessibilityLabel={opens ? disclosure.openAccessibilityLabel ?? props.title : props.title}
+          accessibilityLabel={opens ? disclosure.openAccessibilityLabel ?? props.title : toggleLabel}
           {...(opens ? {} : { expanded: disclosure.expanded })}
           onPress={opens ? disclosure.onOpen! : disclosure.onToggle}
           {...(disclosure.roving === undefined ? {} : {
@@ -1250,7 +1254,7 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
         {opens && chevron ? (
           <HappierPressable
             accessibilityRole="button"
-            accessibilityLabel={disclosure.toggleAccessibilityLabel ?? props.title}
+            accessibilityLabel={toggleLabel}
             expanded={disclosure.expanded}
             onPress={disclosure.onToggle}
             hitTarget={HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE}
