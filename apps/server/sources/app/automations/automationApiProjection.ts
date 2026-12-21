@@ -547,8 +547,10 @@ export function toAutomationRunV3DetailApiDto(
     const evidenceMode = pluginCause && isHomeMonitorTransitionEventV1(pluginCause.evidence.eventRef) ? 'plain' : mode;
     if (item.workflowCustodyState != null) {
         // Workflow custody keeps the execution recipe separate. The exact Run
-        // detail can still carry an Account-mode retained Event without opening it.
-        const triggerEvidenceEnvelope = pluginCause && evidenceMode === mode ? item.triggerEvidenceEnvelope : null;
+        // detail can still carry an Account-mode retained Event or Conversation
+        // start (a PR comment's pull request lives only there) without opening it.
+        const retainsEvidence = pluginCause ? evidenceMode === mode : cause?.kind === 'conversation';
+        const triggerEvidenceEnvelope = retainsEvidence ? item.triggerEvidenceEnvelope : null;
         assertAutomationStoredContentEnvelopeOuterForMode({ raw: triggerEvidenceEnvelope, mode });
         if (item.resultEnvelope !== null) {
             try {

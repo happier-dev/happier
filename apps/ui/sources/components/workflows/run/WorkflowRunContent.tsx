@@ -179,6 +179,8 @@ export type WorkflowRunContentProps = Readonly<{
     mapUnavailable?: boolean;
     /** Occurrence-owned delivery recovery and immutable cause/history, within this page's scroll owner. */
     occurrenceDetails?: React.ReactNode;
+    /** The pull request start the occurrence's opened evidence names, for the origin fact. */
+    originConversationTrigger?: Parameters<typeof formatWorkflowRunOriginLabel>[1];
     active?: boolean;
     serverId?: string | null;
     /** Exact Session resolved by the canonical conversation owner, including shared conversations. */
@@ -1219,7 +1221,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const onOpenSourceRun = props.onOpenSourceRun;
     const openReplaySource = React.useMemo(() => replay === undefined || onOpenSourceRun === undefined
         ? undefined : () => onOpenSourceRun(replay.sourceRunId), [replay, onOpenSourceRun]);
-    const originLabel = formatWorkflowRunOriginLabel(props.run.origin);
+    const originLabel = formatWorkflowRunOriginLabel(props.run.origin, props.originConversationTrigger);
     const sourceSessionId = props.run.origin.kind === 'direct'
         ? props.run.origin.originSessionId ?? null
         : null;

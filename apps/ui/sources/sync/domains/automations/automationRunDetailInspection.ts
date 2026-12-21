@@ -1,7 +1,7 @@
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { AutomationRunTriggerEvidenceEnvelopeV1ReadSchema, AutomationRunTriggerEvidenceV1Schema, inspectAutomationRunExecutionRecipeOuterV1, matchesCauseEvidence, materializeAutomationRunExecutionRecipeV1, parseAutomationRunExecutionRecipeV1, type AutomationRunExecutionRecipeMaterializationResultV1, type AutomationRunTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
-import { AutomationPluginEventOccurrenceEvidenceV1Schema, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationConversationOccurrenceEvidenceV1Schema, AutomationPluginEventOccurrenceEvidenceV1Schema, type AutomationConversationOccurrenceEvidenceV1, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AUTOMATION_TRIGGER_EVIDENCE_ACCOUNT_SCOPED_BLOB_KIND_V1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { AutomationStoredContentEnvelopeV1ReadSchema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -62,13 +62,18 @@ export type AutomationRunDetailFailureDetailInspection =
     | Readonly<{ kind: 'unavailable'; reason: 'materialUnavailable' | 'currentnessUnavailable' }>
     | Readonly<{ kind: 'invalid'; reason: 'modeMismatch' | 'contentInvalid' }>;
 
-export type AutomationRunDetailEventInspection =
-    | Readonly<{ kind: 'available'; evidence: AutomationPluginEventOccurrenceEvidenceV1 }>
+type AutomationRunDetailRetainedEvidenceInspection<T> =
+    | Readonly<{ kind: 'available'; evidence: T }>
     | Readonly<{ kind: 'unavailable'; reason: 'materialUnavailable' | 'currentnessUnavailable' }>
     | Readonly<{ kind: 'invalid'; reason: 'modeMismatch' | 'contentInvalid' }>;
 
+export type AutomationRunDetailEventInspection = AutomationRunDetailRetainedEvidenceInspection<AutomationPluginEventOccurrenceEvidenceV1>;
+export type AutomationRunDetailConversationInspection = AutomationRunDetailRetainedEvidenceInspection<AutomationConversationOccurrenceEvidenceV1>;
+
 export type AutomationRunDetailPrivateContentInspection = Readonly<{
     event?: AutomationRunDetailEventInspection;
+    /** A retained Workflow Conversation start, kept apart so Event readers never receive it. */
+    conversation?: AutomationRunDetailConversationInspection;
     recipe: AutomationRunDetailRecipeInspection;
     result: AutomationRunDetailResultInspection;
     failureDetail: AutomationRunDetailFailureDetailInspection;
@@ -104,11 +109,15 @@ type AutomationRunDetailInspectionInput = Readonly<{
     material?: AccountScopedContentCryptoMaterial;
 }>;
 
-function readRetainedWorkflowEventEnvelope(detail: AutomationV3RunDetail): string | null {
-    if (detail.executionInputEnvelope !== null) return null;
+type RetainedWorkflowEvidenceEnvelope = Readonly<{ arm: 'event' | 'conversation'; raw: string }>;
+
+function readRetainedWorkflowEvidenceEnvelope(detail: AutomationV3RunDetail): RetainedWorkflowEvidenceEnvelope | null {
+    const raw = detail.triggerEvidenceEnvelope;
+    if (detail.executionInputEnvelope !== null || raw === null) return null;
     const cause = detail.cause;
+    if (cause.kind === 'conversation') return { arm: 'conversation', raw };
     return detail.workflowRun || cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
-        ? detail.triggerEvidenceEnvelope
+        ? { arm: 'event', raw }
         : null;
 }
 
@@ -125,12 +134,18 @@ function openEncryptedContent(
 }
 
 const retainedEventReadSchema = createStoredReadSchema(AutomationPluginEventOccurrenceEvidenceV1Schema);
+const retainedConversationReadSchema = createStoredReadSchema(AutomationConversationOccurrenceEvidenceV1Schema);
 
-async function inspectRetainedWorkflowEvent(
+type RetainedEvidenceReadSchema<T> = Readonly<{
+    safeParse: (value: unknown) => Readonly<{ success: true; data: T }> | Readonly<{ success: false }>;
+}>;
+
+async function inspectRetainedWorkflowEvidence<T extends AutomationPluginEventOccurrenceEvidenceV1 | AutomationConversationOccurrenceEvidenceV1>(
     raw: string,
+    schema: RetainedEvidenceReadSchema<T>,
     params: AutomationRunDetailInspectionInput,
     openContent: OpenRunDetailAccountContent,
-): Promise<AutomationRunDetailEventInspection> {
+): Promise<AutomationRunDetailRetainedEvidenceInspection<T>> {
     const invalid = { kind: 'invalid', reason: 'contentInvalid' } as const;
     let serialized: unknown;
     try {
@@ -153,7 +168,7 @@ async function inspectRetainedWorkflowEvent(
         if (opened.kind !== 'available') return invalid;
         payload = opened.value;
     }
-    const evidence = retainedEventReadSchema.safeParse(payload);
+    const evidence = schema.safeParse(payload);
     return evidence.success && matchesCauseEvidence(params.detail.cause, evidence.data)
         ? { kind: 'available', evidence: evidence.data }
         : invalid;
@@ -343,8 +358,11 @@ export async function inspectAutomationRunDetailPrivateContent(params: Automatio
         return opened;
     };
     try {
-        const eventEnvelope = readRetainedWorkflowEventEnvelope(params.detail);
-        const event = eventEnvelope === null ? {} : { event: await inspectRetainedWorkflowEvent(eventEnvelope, params, openContent) };
+        const retained = readRetainedWorkflowEvidenceEnvelope(params.detail);
+        const event = retained === null ? {}
+            : retained.arm === 'conversation'
+                ? { conversation: await inspectRetainedWorkflowEvidence(retained.raw, retainedConversationReadSchema, params, openContent) }
+                : { event: await inspectRetainedWorkflowEvidence(retained.raw, retainedEventReadSchema, params, openContent) };
         if (params.eventOnly) {
             return { ...event, recipe: { kind: 'absent' }, result: { kind: 'absent' }, failureDetail: { kind: 'absent' } };
         }
@@ -368,7 +386,7 @@ export async function inspectAutomationRunDetailPrivateContent(params: Automatio
         }
         return {
             ...event,
-            recipe: eventEnvelope === null ? await inspectRecipe(params, openContent) : { kind: 'absent' },
+            recipe: retained === null ? await inspectRecipe(params, openContent) : { kind: 'absent' },
             result: await inspectResult(params, openContent),
             failureDetail: await inspectFailureDetail(params, openContent),
         };
@@ -380,11 +398,26 @@ export async function inspectAutomationRunDetailPrivateContent(params: Automatio
 export function createAutomationRunDetailPrivateContentCurrentnessUnavailable(
     detail: AutomationV3RunDetail,
 ): AutomationRunDetailPrivateContentInspection {
+    const retained = readRetainedWorkflowEvidenceEnvelope(detail);
+    const unavailable = { kind: 'unavailable', reason: 'currentnessUnavailable' } as const;
     return {
-        ...(readRetainedWorkflowEventEnvelope(detail) === null
-            ? {} : { event: { kind: 'unavailable', reason: 'currentnessUnavailable' } }),
+        ...(retained === null ? {} : retained.arm === 'conversation' ? { conversation: unavailable } : { event: unavailable }),
         recipe: { kind: 'unavailable', reason: 'currentnessUnavailable' },
         result: { kind: 'unavailable', reason: 'currentnessUnavailable' },
         failureDetail: { kind: 'unavailable', reason: 'currentnessUnavailable' },
     };
+}
+
+/**
+ * The pull request start the Run's own opened Conversation evidence names, from the retained Workflow
+ * occurrence or the admitted recipe. Null until that evidence is opened and matches the Run's cause.
+ */
+export function readAutomationRunDetailConversationTrigger(
+    privateContent: AutomationRunDetailPrivateContentInspection | null | undefined,
+): NonNullable<AutomationConversationOccurrenceEvidenceV1['hostEvidence']> | null {
+    if (!privateContent) return null;
+    const evidence = privateContent.conversation?.kind === 'available' ? privateContent.conversation.evidence
+        : privateContent.recipe.kind === 'available' && privateContent.recipe.evidence?.kind === 'conversation'
+            ? privateContent.recipe.evidence : null;
+    return evidence?.hostEvidence ?? null;
 }

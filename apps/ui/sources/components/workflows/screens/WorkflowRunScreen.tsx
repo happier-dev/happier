@@ -82,6 +82,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 
 import {
     WorkflowRunContent,
+    type WorkflowRunContentProps,
     type WorkflowRunDetailView,
     type WorkflowRunOperationKind,
 } from '../run/WorkflowRunContent';
@@ -404,8 +405,8 @@ export function WorkflowRunScreen(props: Readonly<{
             own (as the editor): the column is where you came from (lab run-A). */}
         <NavigationBackChromeProvider control={columnVisible ? null : hosted ? pageBack : inheritedBack}>
             {target?.kind === 'occurrence' ? <WorkflowOccurrenceRunContent target={target} serverId={readSessionRouteServerId(params)} active={activelyViewed}
-                renderManagedRun={({ runId: managedRunId, occurrenceDetails }) => <WorkflowRunBody runId={managedRunId}
-                    occurrenceDetails={occurrenceDetails} onCloseInvocation={onBack} embedded={props.embedded === true}
+                renderManagedRun={({ runId: managedRunId, occurrenceDetails, conversationTrigger }) => <WorkflowRunBody runId={managedRunId}
+                    occurrenceDetails={occurrenceDetails} originConversationTrigger={conversationTrigger} onCloseInvocation={onBack} embedded={props.embedded === true}
                     acknowledgeFailure={props.acknowledgeFailure !== false} />} />
                 : target === null ? <RunStateFrame embedded={props.embedded === true}>
                     <View style={styles.centered}><SurfaceStateCard testID="workflow-run-unavailable" kind="unavailable"
@@ -423,7 +424,8 @@ const selectMachineName = (machine: Machine | null): string | null | undefined =
     isMachineDisplayNamePending(machine) ? undefined : getMachineDisplayName(machine);
 const selectMachineHomeDir = (machine: Machine | null): string | null => machine?.metadata?.homeDir ?? null;
 
-function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (state: WorkflowRunSummaryV1['state']) => React.ReactNode; onCloseInvocation: () => void; embedded?: boolean; acknowledgeFailure: boolean }>): React.ReactElement {
+function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (state: WorkflowRunSummaryV1['state']) => React.ReactNode;
+    originConversationTrigger?: WorkflowRunContentProps['originConversationTrigger']; onCloseInvocation: () => void; embedded?: boolean; acknowledgeFailure: boolean }>): React.ReactElement {
     const openExecutionRunDetails = useOpenExecutionRunDetails();
     const { theme } = useUnistyles();
     // On a phone each section already stands on the page text inset, which meets the header's Back (NF-32): no
@@ -2529,6 +2531,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             style={props.embedded ? styles.embeddedRoot : styles.root}
         >
             <WorkflowRunContent
+                originConversationTrigger={props.originConversationTrigger}
                 occurrenceDetails={props.occurrenceDetails?.(summary.state) ?? (summary.origin.kind === 'automation'
                     ? <WorkflowOccurrenceRunDetails target={{ kind: 'occurrence', automationId: summary.origin.automationId, runId: summary.id }}
                         serverId={activeAccountScope?.serverId ?? null} active={activelyViewed} managedRunState={summary.state} />

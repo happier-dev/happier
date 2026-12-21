@@ -517,7 +517,8 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     target: Extract<WorkflowRunRouteTarget, { kind: 'occurrence' }>;
     serverId: string | null;
     active: boolean;
-    renderManagedRun: (input: Readonly<{ runId: string; occurrenceDetails: (state: WorkflowRunSummaryV1['state']) => React.ReactNode }>) => React.ReactElement;
+    renderManagedRun: (input: Readonly<{ runId: string; occurrenceDetails: (state: WorkflowRunSummaryV1['state']) => React.ReactNode;
+        conversationTrigger: OccurrenceDetail['conversationTrigger'] }>) => React.ReactElement;
 }>): React.ReactElement | null {
     const { theme } = useUnistyles();
     const styles = stylesheet;
@@ -556,6 +557,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
         ?? (run?.workflowRunState === undefined ? undefined : run.id);
     if (managedRunId !== undefined) return props.renderManagedRun({
         runId: managedRunId, occurrenceDetails: state => <WorkflowOccurrenceRunFacts detail={detail} active={props.active} managedRunState={state} />,
+        conversationTrigger: detail.conversationTrigger,
     });
 
     return (
@@ -570,7 +572,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                 description={t('automationPages.run.description')}
                 meta={run ? [
                     { key: 'state', text: formatAutomationRunStateLabel(run) },
-                    { key: 'cause', text: formatAutomationRunCauseLabel(run.cause) },
+                    { key: 'cause', text: formatAutomationRunCauseLabel(run.cause, { conversationTrigger: detail.conversationTrigger }) },
                     { key: 'admitted', text: formatOccurrenceTime(run.createdAt, unknownDate) },
                 ] : []}
             />
@@ -764,7 +766,8 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                                 />
                             ) : null}
                         </ItemGroup>
-                        <WorkflowOccurrenceCauseAndHistory run={run} events={runHistory} accountLifetime={accountLifetime} active={props.active} />
+                        <WorkflowOccurrenceCauseAndHistory run={run} events={runHistory} accountLifetime={accountLifetime} active={props.active}
+                            conversationTrigger={detail.conversationTrigger} />
                         {privateContent ? (
                             <AutomationRunDetailPrivateContent content={privateContent} accountLifetime={accountLifetime} />
                         ) : null}
@@ -850,8 +853,9 @@ function WorkflowOccurrenceDeliveryItems({ detail }: Readonly<{ detail: Occurren
     </>;
 }
 
-function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdmissionFacts, accountLifetime, active }: Readonly<{
+function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdmissionFacts, accountLifetime, active, conversationTrigger }: Readonly<{
     run: NonNullable<OccurrenceDetail['run']>;
+    conversationTrigger: OccurrenceDetail['conversationTrigger'];
     events: AutomationV3RunDetail['events'];
     includeAdmissionFacts?: boolean;
     accountLifetime: ServerAccountScopeLifetime | null;
@@ -902,7 +906,7 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
                             {/* Every cause kind reads here; the managed header names only some of them. */}
                             <Item
                                 title={t('automations.detail.runMeta.causeTitle')}
-                                detail={formatAutomationRunCauseLabel(run.cause)}
+                                detail={formatAutomationRunCauseLabel(run.cause, { conversationTrigger })}
                                 showChevron={false}
                                 mode="info"
                             />
@@ -1000,7 +1004,8 @@ function WorkflowOccurrenceRunFacts({ detail, active, managedRunState }: Readonl
             {run.replyHandoffState === 'none' ? null : <ItemGroup title={t('automations.detail.runMeta.replyHandoffTitle')}>
                 <WorkflowOccurrenceDeliveryItems detail={detail} />
             </ItemGroup>}
-            <WorkflowOccurrenceCauseAndHistory run={run} events={currentDetail?.detail.events ?? []} includeAdmissionFacts accountLifetime={detail.accountLifetime} active={active} />
+            <WorkflowOccurrenceCauseAndHistory run={run} events={currentDetail?.detail.events ?? []} includeAdmissionFacts accountLifetime={detail.accountLifetime} active={active}
+                conversationTrigger={detail.conversationTrigger} />
             {detail.privateContent?.event ? (
                 <ItemGroup title={t('automations.detail.runDetail.event')}>
                     <WorkflowOccurrenceEventPayload event={detail.privateContent.event} />

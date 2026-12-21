@@ -14,7 +14,7 @@ import type {
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
-import { formatAutomationRunCauseLabel } from '@/components/automations/list/automationListFormatting';
+import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
 import { describeWorkflowOperationProblem, describeWorkflowTargetUnavailableProblem, formatWorkflowConversationProblem } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { readWorkflowInvocationActionApprovalV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -621,9 +621,12 @@ export function formatWorkflowRunStateLabel(state: WorkflowRunStateV1): string {
  * Where a Run came from. A direct Run's originating Session is provenance only:
  * its absence never makes the Run unavailable.
  */
-export function formatWorkflowRunOriginLabel(origin: WorkflowRunSummaryV1['origin']): string {
+export function formatWorkflowRunOriginLabel(
+    origin: WorkflowRunSummaryV1['origin'],
+    conversationTrigger?: AutomationRunCauseLabelContext['conversationTrigger'],
+): string {
     if (origin.kind === 'automation') {
-        return origin.cause ? formatAutomationRunCauseLabel(origin.cause) : t('workflows.run.origin.automation');
+        return origin.cause ? formatAutomationRunCauseLabel(origin.cause, { conversationTrigger }) : t('workflows.run.origin.automation');
     }
     return origin.originSessionId
         ? t('workflows.run.origin.fromSession')

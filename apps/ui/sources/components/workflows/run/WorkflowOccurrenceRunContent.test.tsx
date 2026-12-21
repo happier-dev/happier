@@ -1984,6 +1984,39 @@ describe('canonical Run page occurrence target', () => {
         await screen.unmount();
     });
 
+    it('names the pull request a PR comment start opened on the managed Run header and its cause', async () => {
+        const { buildAutomationConversationOccurrenceEvidenceV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+        // The daemon seals this evidence, pull request included; the immutable cause names only the trigger.
+        const evidence = buildAutomationConversationOccurrenceEvidenceV1({ accountMode: 'plain', bindingId: 'binding-1',
+            occurrenceId: 'github:comment:1', occurredAt: 10,
+            caller: { pluginId: 'happier.channels', contributionLocalId: 'provider/observation-ingest-v1', machineId: 'machine-a' },
+            sender: { principalId: 'github:user:7' }, text: '@happier review this', resultDelivery: { kind: 'none' },
+            hostEvidence: { sessionId: 'session-1', triggerId: 'pr-comment-trigger', triggerRevision: 0, triggerKind: 'prComment',
+                bindingId: 'binding-1', pullRequest: { repository: 'acme/widgets', number: 7 },
+                observationActorPrincipalId: 'github:user:7', actor: { principalId: 'github:user:7', repositoryWriteAccess: true } } });
+        const triggerId = AutomationTriggerIdSchema.parse('pr-comment-trigger');
+        const cause = { kind: 'conversation' as const, triggerId, occurredAt: 10, occurrenceKey: deriveAutomationOccurrenceKeyV1(evidence) };
+        const row = { ...run({ state: 'failed', errorCode: 'workflow_step_timeout', cause, triggerId }), workflowRunState: 'interrupted' as const };
+        const summary = createWorkflowRunSummaryFixture({ id: row.id, ownerAccountId: 'account-a', machineId: 'machine-a',
+            origin: { kind: 'automation', automationId: row.automationId, cause }, state: row.workflowRunState,
+            errorCode: row.errorCode, workflowCustodyState: 'settled', revision: 1 });
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
+        await act(async () => storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(summary)], storage.getState().profileScope));
+        harness.answer(serverId, DETAIL_PATH, { body: detail(row, {
+            workflowRun: { recipeKind: 'workflow-v2', workflowRunId: row.id },
+            triggerEvidenceEnvelope: createCanonicalJsonSigningInput({ t: 'plain', v: evidence }),
+        }) });
+        const screen = await open(row);
+        const namesPullRequest = (node: unknown): boolean => String(node).includes('acme/widgets #7');
+        await waitForHomeGovernance(() => expect(screen.findAllByProps({ title: 'Cause' })
+            .some(item => namesPullRequest(item.props.detail))).toBe(true));
+        const textOf = (node: ReturnType<typeof screen.findByTestId>): string => node === null || node === undefined ? ''
+            : node.children.map(child => typeof child === 'string' ? child : textOf(child)).join('');
+        expect(namesPullRequest(textOf(screen.findByTestId('workflow-run-origin')))).toBe(true);
+        await screen.unmount();
+    });
+
     it('keeps ordinary managed failures free of attention-source recovery', async () => {
         const row = { ...run({ state: 'failed', errorCode: 'workflow_step_timeout' }), workflowRunState: 'interrupted' as const };
         await seedWorkflowSummary(row);

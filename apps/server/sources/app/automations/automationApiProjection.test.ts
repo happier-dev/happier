@@ -697,6 +697,20 @@ describe("Automation API projections", () => {
         expect(() => toAutomationRunV3DetailApiDto(run, "plain")).toThrow(AutomationStoredContentReadError);
     });
 
+    it("returns the retained Account-mode Conversation evidence with exact Workflow Run detail", () => {
+        // A PR comment start seals its pull request inside this evidence; only the Run's own detail carries it.
+        const triggerEvidenceEnvelope = JSON.stringify({ t: "encrypted", c: "opaque-conversation-evidence" });
+        const run = { ...conversationRun(), workflowCustodyState: "settled" as const,
+            workflowAcceptedSnapshotEnvelope: "opaque-accepted-snapshot", triggerEvidenceEnvelope, resultEnvelope: null };
+
+        expect(toAutomationRunV3DetailApiDto(run, "e2ee")).toMatchObject({
+            cause: { kind: "conversation" }, triggerEvidenceEnvelope, executionInputEnvelope: null,
+            workflowRun: { recipeKind: "workflow-v2", workflowRunId: "run-conversation" },
+        });
+        expect(toAutomationRunV3ListApiDto(run)).not.toHaveProperty("triggerEvidenceEnvelope");
+        expect(() => toAutomationRunV3DetailApiDto(run, "plain")).toThrow(AutomationStoredContentReadError);
+    });
+
     it("exposes a strict Event Run frozen recipe to current detail", () => {
         const executionInputEnvelope = strictEventExecutionRecipe();
         const run = {

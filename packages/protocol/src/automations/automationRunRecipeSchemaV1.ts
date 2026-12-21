@@ -12,6 +12,7 @@ import {
   AutomationConversationOccurrenceEvidenceV1Schema,
   AutomationPluginEventOccurrenceEvidenceV1Schema,
   deriveAutomationOccurrenceKeyV1,
+  type AutomationConversationOccurrenceEvidenceV1,
   type AutomationPluginEventOccurrenceEvidenceV1,
 } from './automationOccurrenceV1.js';
 import {
@@ -848,7 +849,9 @@ function readRecipeContent(params: Readonly<{
 
 export function matchesCauseEvidence(
   cause: AutomationRunCause,
-  triggerEvidence: AutomationRunTriggerEvidenceV1 | AutomationPluginEventOccurrenceEvidenceV1 | null,
+  // A retained Workflow occurrence keeps the admitted evidence without the recipe's execution fields.
+  triggerEvidence: AutomationRunTriggerEvidenceV1 | AutomationPluginEventOccurrenceEvidenceV1
+    | AutomationConversationOccurrenceEvidenceV1 | null,
 ): boolean {
   switch (cause.kind) {
     case 'manual':

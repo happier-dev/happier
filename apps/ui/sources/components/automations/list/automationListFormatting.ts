@@ -19,6 +19,7 @@ import { hasTranslation, t, tLoose, type TranslationKey } from '@/text';
 import { formatActionTriggerClause, formatTriggerSummary, type TriggerSummaryContext } from '@/components/workflows/triggers/formatTriggerSummary';
 import { formatOnceScheduleStateLabel, readOnceScheduleState } from '@/components/workflows/triggers/triggerSchedule';
 import type { AutomationV3RunListItem } from '@happier-dev/protocol/automations/automationApiV3';
+import type { AutomationConversationOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -119,12 +120,21 @@ const AUTOMATION_SESSION_LIFECYCLE_STATUS_KEYS = {
     sourceUnavailable: 'automations.detail.trigger.status.sourceUnavailable',
 } as const satisfies Record<AutomationSessionLifecycleTriggerStatus['state'], TranslationKey>;
 
-export function formatAutomationRunCauseLabel(cause: AutomationRunCause, context?: TriggerSummaryContext): string {
+export type AutomationRunCauseLabelContext = TriggerSummaryContext & Readonly<{
+    /** The pull request start the Run's own opened Conversation evidence names; absent until it is opened. */
+    conversationTrigger?: Pick<NonNullable<AutomationConversationOccurrenceEvidenceV1['hostEvidence']>, 'triggerKind' | 'pullRequest'> | null;
+}>;
+
+export function formatAutomationRunCauseLabel(cause: AutomationRunCause, context?: AutomationRunCauseLabelContext): string {
     switch (cause.kind) {
         case 'manual':
             return t('automations.detail.runMeta.cause.manual');
-        case 'conversation':
-            return t('automations.detail.runMeta.cause.conversation');
+        case 'conversation': {
+            const start = context?.conversationTrigger;
+            return start
+                ? formatTriggerSummary({ kind: start.triggerKind, pullRequest: start.pullRequest })
+                : t('automations.detail.runMeta.cause.conversation');
+        }
         case 'trigger':
             switch (cause.triggerKind) {
                 case 'schedule':

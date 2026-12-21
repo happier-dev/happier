@@ -10,7 +10,7 @@ import {
 import {
     createCanonicalJsonSigningInput} from '@happier-dev/protocol/crypto/canonicalJson';
 import {
-    AutomationPluginEventOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1} from '@happier-dev/protocol/automations/automationOccurrenceV1';
+    AutomationPluginEventOccurrenceEvidenceV1Schema, buildAutomationConversationOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1} from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import {
     AutomationRunTriggerEvidenceV1Schema,
     materializeAutomationRunPromptV1,
@@ -25,7 +25,7 @@ import {
 
 import { encodeBase64 } from '@/encryption/base64';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
-import { inspectAutomationRunDetailPrivateContent } from './automationRunDetailInspection';
+import { inspectAutomationRunDetailPrivateContent, readAutomationRunDetailConversationTrigger } from './automationRunDetailInspection';
 
 const ACCOUNT_CURRENTNESS_PLAIN = {
     mode: 'plain' as const,
@@ -82,6 +82,32 @@ function deriveOccurrenceKey(): string {
             occurredAt: EVENT_EVIDENCE.occurredAt,
             payload: EVENT_EVIDENCE.payload,
         },
+    });
+}
+
+// A Session-scoped PR comment start: the pull request is sealed in the occurrence evidence, never the cause.
+const CONVERSATION_EVIDENCE = buildAutomationConversationOccurrenceEvidenceV1({
+    accountMode: 'e2ee', bindingId: 'binding-1', occurrenceId: 'github:comment:1', occurredAt: 1_700_000_000_000,
+    caller: { pluginId: 'happier.channels', contributionLocalId: 'provider/observation-ingest-v1', machineId: 'machine-1' },
+    sender: { principalId: 'github:user:7' }, text: '@happier review this', resultDelivery: { kind: 'none' },
+    hostEvidence: { sessionId: 'session-1', triggerId: 'trigger-pr', triggerRevision: 0, triggerKind: 'prComment',
+        bindingId: 'binding-1', pullRequest: { repository: 'acme/widgets', number: 7 },
+        observationActorPrincipalId: 'github:user:7', actor: { principalId: 'github:user:7', repositoryWriteAccess: true } },
+});
+
+function createConversationDetail(params: Readonly<{
+    triggerEvidenceEnvelope: string;
+    occurrenceKey?: string;
+    executionInputEnvelope?: string | null;
+}>) {
+    return AutomationV3RunDetailSchema.parse({
+        ...createDetail({ recipe: createPlainRecipe() }),
+        triggerId: 'trigger-pr',
+        cause: { kind: 'conversation', triggerId: 'trigger-pr', occurredAt: CONVERSATION_EVIDENCE.occurredAt,
+            occurrenceKey: params.occurrenceKey ?? deriveAutomationOccurrenceKeyV1(CONVERSATION_EVIDENCE) },
+        ...(params.executionInputEnvelope ? {} : { workflowRun: { recipeKind: 'workflow-v2', workflowRunId: 'run-1' } }),
+        executionInputEnvelope: params.executionInputEnvelope ?? null,
+        triggerEvidenceEnvelope: params.triggerEvidenceEnvelope,
     });
 }
 
@@ -235,6 +261,50 @@ describe('inspectAutomationRunDetailPrivateContent', () => {
             ...input, material: ACCOUNT_MATERIAL,
             detail: { ...detail, cause: { ...detail.cause, occurrenceKey } },
         })).resolves.toMatchObject({ event: { kind: 'invalid', reason: 'contentInvalid' } });
+    });
+
+    it('opens a retained Workflow Conversation start apart from Events and refuses a different occurrence', async () => {
+        const pullRequest = { triggerKind: 'prComment', pullRequest: { repository: 'acme/widgets', number: 7 } };
+        const plain = await inspectAutomationRunDetailPrivateContent({
+            detail: createConversationDetail({ triggerEvidenceEnvelope: createCanonicalJsonSigningInput({ t: 'plain', v: CONVERSATION_EVIDENCE }) }),
+            accountCurrentness: ACCOUNT_CURRENTNESS_PLAIN,
+        });
+        expect(plain).toMatchObject({ conversation: { kind: 'available', evidence: CONVERSATION_EVIDENCE }, recipe: { kind: 'absent' } });
+        // Event readers (payload, diagnostics) never receive a Conversation start.
+        expect(plain).not.toHaveProperty('event');
+        expect(readAutomationRunDetailConversationTrigger(plain)).toMatchObject(pullRequest);
+
+        const sealed = JSON.stringify({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            kind: 'automation_trigger_evidence', material: ACCOUNT_MATERIAL, payload: CONVERSATION_EVIDENCE,
+            randomBytes: (length) => new Uint8Array(length).fill(1),
+        }) });
+        const input = { detail: createConversationDetail({ triggerEvidenceEnvelope: sealed }), accountCurrentness: ACCOUNT_CURRENTNESS_E2EE };
+        const locked = await inspectAutomationRunDetailPrivateContent(input);
+        expect(locked).toMatchObject({ conversation: { kind: 'unavailable', reason: 'materialUnavailable' } });
+        expect(readAutomationRunDetailConversationTrigger(locked)).toBeNull();
+        const opened = await inspectAutomationRunDetailPrivateContent({ ...input, material: ACCOUNT_MATERIAL });
+        expect(readAutomationRunDetailConversationTrigger(opened)).toMatchObject(pullRequest);
+
+        const refused = await inspectAutomationRunDetailPrivateContent({ ...input, material: ACCOUNT_MATERIAL,
+            detail: createConversationDetail({ triggerEvidenceEnvelope: sealed,
+                occurrenceKey: deriveAutomationOccurrenceKeyV1({ ...CONVERSATION_EVIDENCE, occurrenceId: 'github:comment:2' }) }) });
+        expect(refused).toMatchObject({ conversation: { kind: 'invalid', reason: 'contentInvalid' } });
+        expect(readAutomationRunDetailConversationTrigger(refused)).toBeNull();
+    });
+
+    it('reads the same Conversation start from an admitted recipe', async () => {
+        const triggerEvidence = { t: 'plain' as const, v: { ...CONVERSATION_EVIDENCE, observationReceivedAt: 1_700_000_000_100 } };
+        const serialized = serializeAutomationRunExecutionRecipeV1({ ...createPlainRecipe(), triggerEvidence });
+        if (serialized.kind !== 'available') throw new Error('Expected the Conversation recipe to serialize');
+        const inspection = await inspectAutomationRunDetailPrivateContent({
+            detail: createConversationDetail({ executionInputEnvelope: serialized.serialized,
+                triggerEvidenceEnvelope: createCanonicalJsonSigningInput(triggerEvidence) }),
+            accountCurrentness: ACCOUNT_CURRENTNESS_PLAIN,
+        });
+        expect(inspection.recipe).toMatchObject({ kind: 'available' });
+        expect(readAutomationRunDetailConversationTrigger(inspection))
+            .toMatchObject({ triggerKind: 'prComment', pullRequest: { repository: 'acme/widgets', number: 7 } });
     });
 
     it('opens the admitted plain recipe, evidence, and result without retaining transport envelopes', async () => {
