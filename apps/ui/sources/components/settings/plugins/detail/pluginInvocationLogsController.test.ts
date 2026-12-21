@@ -288,15 +288,19 @@ describe('usePluginInvocationLogsController', () => {
         await hook.unmount();
     });
 
-    it('forwards the daemon continuation cursor and keeps only the bounded newest pagination window', async () => {
-        const { PLUGIN_INVOCATION_LOG_VIEW_LIMIT, usePluginInvocationLogsController } = await import('./pluginInvocationLogsController');
-        const firstPageRecords = Array.from({ length: PLUGIN_INVOCATION_LOG_VIEW_LIMIT }, (_value, index) => logRecord(index + 1));
-        const secondPageRecords = Array.from({ length: PLUGIN_INVOCATION_LOG_VIEW_LIMIT }, (_value, index) => (
-            logRecord(index + PLUGIN_INVOCATION_LOG_VIEW_LIMIT + 1)
+    it('retains both pages from Load more and keeps the newest window when Follow starts', async () => {
+        const { usePluginInvocationLogsController } = await import('./pluginInvocationLogsController');
+        const pageSize = 100;
+        const firstPageRecords = Array.from({ length: pageSize }, (_value, index) => logRecord(index + 1));
+        const secondPageRecords = Array.from({ length: pageSize }, (_value, index) => (
+            logRecord(index + pageSize + 1)
         ));
         const read = vi.fn()
             .mockResolvedValueOnce(availablePage({ cursor: 100, hasMore: true, records: firstPageRecords }))
-            .mockResolvedValueOnce(availablePage({ cursor: 200, hasMore: false, records: secondPageRecords }));
+            .mockResolvedValueOnce(availablePage({ cursor: 200, hasMore: false, records: secondPageRecords }))
+            .mockImplementationOnce(({ signal }: { signal: AbortSignal }) => new Promise<never>((_, reject) => {
+                signal.addEventListener('abort', () => reject(Object.assign(new Error('cancelled'), { name: 'AbortError' })), { once: true });
+            }));
         const hook = await renderHook(() => usePluginInvocationLogsController({
             pluginId: 'example.plugin',
             targetKey: 'srv_plugin_logs:machine-2:materialization-1',
@@ -327,7 +331,7 @@ describe('usePluginInvocationLogsController', () => {
                 pluginId: 'example.plugin',
                 cursor: 100,
                 logId: 'log-1',
-                limit: PLUGIN_INVOCATION_LOG_VIEW_LIMIT,
+                limit: pageSize,
             },
         }));
         expect(hook.getCurrent().state).toMatchObject({
@@ -336,10 +340,20 @@ describe('usePluginInvocationLogsController', () => {
             hasMore: false,
             following: false,
         });
-        expect(hook.getCurrent().state.records).toHaveLength(PLUGIN_INVOCATION_LOG_VIEW_LIMIT);
-        expect(hook.getCurrent().state.records[0]?.sequence).toBe(PLUGIN_INVOCATION_LOG_VIEW_LIMIT + 1);
-        expect(hook.getCurrent().state.records.at(-1)?.sequence).toBe(PLUGIN_INVOCATION_LOG_VIEW_LIMIT * 2);
-        await hook.unmount();
+        expect(hook.getCurrent().state.records).toEqual([...firstPageRecords, ...secondPageRecords]);
+
+        let follow!: Promise<void>;
+        await act(async () => { follow = hook.getCurrent().startFollowing(); });
+        try {
+            expect(hook.getCurrent().state.records).toEqual(secondPageRecords);
+            expect(read).toHaveBeenNthCalledWith(3, expect.objectContaining({ waitForChanges: true,
+                query: expect.objectContaining({ cursor: 200, logId: 'log-1', limit: pageSize }),
+            }));
+        } finally {
+            act(() => { hook.getCurrent().stopFollowing(); });
+            await follow;
+            await hook.unmount();
+        }
     });
 
     it('fails closed when the selected origin is no longer a current exact machine', async () => {
