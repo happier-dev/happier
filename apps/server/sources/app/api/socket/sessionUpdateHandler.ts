@@ -1432,7 +1432,7 @@ export function sessionUpdateHandler(
         const result = await updateAdmittedSessionMetadataEnvelopeTuple(
             { ...patch, actorUserId: session.scope.accountId, sessionId: session.sessionId },
             { publishCurrentView: true },
-            undefined,
+            { io: socket.nsp.server },
             { requireUnchangedOwnerLeaves: true },
         );
         if (!result.ok) {

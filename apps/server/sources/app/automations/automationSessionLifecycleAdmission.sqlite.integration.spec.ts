@@ -26,6 +26,10 @@ import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerSessionCreateOrLoadRoute } from "@/app/api/routes/session/registerSessionCreateOrLoadRoute";
 import { registerSessionArchiveRoutes } from "@/app/api/routes/session/registerSessionArchiveRoutes";
 import { registerSessionPatchRoute } from "@/app/api/routes/session/registerSessionPatchRoute";
+import { sessionUpdateHandler } from "@/app/api/socket/sessionUpdateHandler";
+import { createFakeSocket, getSocketHandler } from "@/app/api/testkit/socketHarness";
+import type { ClientConnection } from "@/app/events/eventRouter";
+import type { Server } from "socket.io";
 import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
 import { deleteOwnedSession } from "@/app/session/delete/deleteOwnedSession";
@@ -301,6 +305,45 @@ describe("Session lifecycle Automation admission on SQLite", () => {
                             followEvent: { kind: 'needs_you', type: 'approval' } }] } } });
             expect(response.statusCode, response.body).toBe(200);
         });
+        await expect(db.automationRun.findMany({ where: { triggerId: matching.id },
+            select: { admittedPresetPlacement: true } })).resolves.toMatchObject([{
+            admittedPresetPlacement: { kind: 'controller', controllerMachineId: controllerId },
+        }]);
+    });
+
+    it('places an Attention Run on the Pool controller when a restricted Session socket publishes the request', async () => {
+        const current = await source();
+        const matching = await trigger({ ...current, workflow: true, events: ['userActionRequired'], policy: { kind: 'everyMatch' } });
+        const { controllerId, poolTransport } = await attachAccountPoolPreset(current.accountId, matching.automationId);
+        const ownerMetadata = createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 });
+        const session = await db.session.update({ where: { id: current.sessionId },
+            data: { metadataLayoutVersion: 1, ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(ownerMetadata) } });
+        // Another person's Machine runs this Session: its restricted Session process holds the Session key only.
+        const machineOwner = await db.account.create({ data: { publicKey: `m-${randomUUID()}`, encryptionMode: 'plain' } });
+        const machineId = `machine-${randomUUID()}`;
+        // The tuple path reads only Machine presence from the socket server.
+        const socket = createFakeSocket({ nsp: { server: poolTransport.io as unknown as Server }, data: {
+            authAuthority: 'session_runtime', userId: current.accountId, signedCredential: { accountId: machineOwner.id },
+            sessionScopedBinding: { accountId: current.accountId, sessionId: current.sessionId, machineId, proof: 'machine-access-key' },
+            ephemeralRunnerAdmission: { kind: 'restricted-session', sessionId: current.sessionId,
+                scope: { kind: 'runtime-socket', accountId: current.accountId, homeId: serverId, machineId,
+                    installationId: `installation-${randomUUID()}`, tag: session.tag }, binding: {} },
+        } });
+        const connection = { connectionType: 'session-scoped', socket, userId: current.accountId,
+            sessionId: current.sessionId } as unknown as ClientConnection;
+        sessionUpdateHandler(current.accountId, connection.socket, connection);
+        const requestId = `restricted-pool-${current.suffix}`;
+        const acks: unknown[] = [];
+        await getSocketHandler(socket, 'update-state')({ sid: current.sessionId, patch: {
+            mode: 'owner', metadataLayoutVersion: 1, expectedOwnerMetadata: ownerMetadata, ownerMetadata,
+            sharedMetadata: { ciphertext: '{"v":1}', expectedVersion: 0 },
+            agentState: { ciphertext: JSON.stringify({ requests: { [requestId]: { tool: 'Write', arguments: {}, createdAt: 150 } } }),
+                expectedVersion: 0 },
+            activitySummaryV1: { pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0,
+                pendingRequestNewestCreatedAt: 150, newUserActionRequiredOccurrences: [{
+                    sourceTurnId: current.turnId, requestId, requestKind: 'permission', occurredAt: 150,
+                    followEvent: { kind: 'needs_you', type: 'approval' } }] } } }, (ack: unknown) => acks.push(ack));
+        expect(acks).toMatchObject([{ success: true }]);
         await expect(db.automationRun.findMany({ where: { triggerId: matching.id },
             select: { admittedPresetPlacement: true } })).resolves.toMatchObject([{
             admittedPresetPlacement: { kind: 'controller', controllerMachineId: controllerId },
