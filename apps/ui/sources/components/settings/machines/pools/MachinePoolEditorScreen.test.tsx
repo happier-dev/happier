@@ -423,6 +423,15 @@ describe('MachinePoolEditorScreen', () => {
         expect(boundaries.replace).toHaveBeenCalledWith('/settings/machines');
     });
 
+    it('offers only Homes in "Choose a Home"; leaving is the shell\'s Back, never another choice row', async () => {
+        const { MachinePoolEditorRoute } = await import('./MachinePoolEditorScreen');
+        const screen = await renderScreen(<MachinePoolEditorRoute params={{}} />);
+        await act(async () => {});
+
+        expect(screen.findByTestId(`settings.machinePools.home.${boundaries.serverId}`)).toBeTruthy();
+        expect(screen.findByTestId('settings.machinePools.home.back')).toBeFalsy();
+    });
+
     it('keeps Create disabled until the pool has a name, and sends nothing for a blank one', async () => {
         const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
         const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} />);

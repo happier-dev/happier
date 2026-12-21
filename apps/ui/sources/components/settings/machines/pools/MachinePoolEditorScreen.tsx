@@ -828,7 +828,6 @@ function MachinePoolRouteUnavailable() {
  */
 function MachinePoolHomeChooserScreen() {
     const router = useRouter();
-    const navigation = useNavigation();
     const { visibleMachineGroups } = useMachinesSettingsGroups();
     const projections = useMachinePoolProjections(visibleMachineGroups);
 
@@ -878,11 +877,6 @@ function MachinePoolHomeChooserScreen() {
                 title={t('common.unavailable')}
                 mode="info"
             /> : null}
-            <Item
-                testID="settings.machinePools.home.back"
-                title={t('common.back')}
-                onPress={() => safeRouterBack({ router, navigation, fallbackHref: '/settings/machines' })}
-            />
         </ItemGroup>
     </ItemList>;
 }
