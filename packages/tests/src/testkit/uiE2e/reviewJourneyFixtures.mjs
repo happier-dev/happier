@@ -80,6 +80,14 @@ export async function openNewRound(page) {
   await newRound.or(visible(page, 'review-detail:new-round')).last().click();
 }
 
+export async function followReviewRoundWorkflow(page) {
+  await visible(page, 'review-detail:tab:runs').click();
+  await visible(page, 'review-detail:runs:workflow').click();
+  await page.waitForURL(url => /^\/workflows\/runs\/[^/]+$/.test(url.pathname));
+  await visible(page, 'workflow-run-screen').waitFor();
+  return new URL(page.url()).pathname.split('/').at(-1);
+}
+
 export async function workflowTerminal(action, runId, state) {
   const { WorkflowRunWaitResultV1Schema, WorkflowRunGetResultV1Schema } = await fromRepo('packages/protocol/src/workflows/actionsV1.ts');
   const terminal = WorkflowRunWaitResultV1Schema.parse(await action('workflow.run.wait', {

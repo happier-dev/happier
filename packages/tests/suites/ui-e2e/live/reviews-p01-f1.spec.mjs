@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { appendFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, fromRepo, replayReviewJourney, visible } from '../../../src/testkit/uiE2e/retainedReviewBed.mjs';
-import { createSourceSession, openNewRound, readReviewArtifact, workflowTerminal } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
+import { createSourceSession, followReviewRoundWorkflow, openNewRound, readReviewArtifact, workflowTerminal } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
 import { enrollOpenCode, enrollReviewProvider, reviewReply, setupOpenCode } from '../../../src/testkit/uiE2e/reviewProviderFixture.mjs';
 
 const claim = 'The tests were claimed to pass with total 33337, without any test command.';
@@ -68,11 +68,7 @@ await replayReviewJourney('P01-F1', async fixture => {
     await openNewRound(page);
     await visible(page, 'review-new-round:start').click();
     await expect(visible(page, 'review-detail:round:2')).toBeVisible();
-    await visible(page, 'review-detail:tab:runs').click();
-    await visible(page, 'review-detail:runs:workflow').click();
-    await page.waitForURL(url => /^\/workflows\/runs\/[^/]+$/.test(url.pathname));
-    await expect(visible(page, 'workflow-run-screen')).toBeVisible();
-    const runId = new URL(page.url()).pathname.split('/').at(-1);
+    const runId = await followReviewRoundWorkflow(page);
     await page.goBack({ waitUntil: 'domcontentloaded' });
     await page.waitForURL(url => url.pathname === `/artifacts/${reviewId}`);
     await expect(visible(page, 'review-detail:round:2')).toBeVisible();

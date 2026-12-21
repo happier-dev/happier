@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { appendFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, fromRepo, replayReviewJourney, visible } from '../../../src/testkit/uiE2e/retainedReviewBed.mjs';
-import { createSourceSession, openNewRound, readReviewArtifact, workflowTerminal } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
+import { createSourceSession, followReviewRoundWorkflow, openNewRound, readReviewArtifact, workflowTerminal } from '../../../src/testkit/uiE2e/reviewJourneyFixtures.mjs';
 import { enrollOpenCode, reviewReply, setupOpenCode } from '../../../src/testkit/uiE2e/reviewProviderFixture.mjs';
 import { createReviewTeam } from '../../../src/testkit/uiE2e/reviewTeamFixture.mjs';
 
@@ -36,7 +36,10 @@ await replayReviewJourney('P03-F3', async owner => {
   assert.ok(created?.reviewRound);
   const { reviewId } = created.reviewRound;
   const first = created.workflow.runId;
-  await workflowTerminal(action, first, 'succeeded');
+  const firstRun = await workflowTerminal(action, first, 'succeeded');
+  const completedDestinations = run => run.stepProgress?.destinations.filter(destination =>
+    destination.observation?.lifecycle === 'completed') ?? [];
+  assert.ok(completedDestinations(firstRun).some(destination => destination.sessionIds.includes(retained)));
   await action('artifact.access.grants.set', { artifactId: reviewId,
     principal: { kind: 'account', accountId: named.accountId }, accessLevel: 'view' });
 
@@ -52,35 +55,42 @@ await replayReviewJourney('P03-F3', async owner => {
   await submit(1);
   const before = (await readReviewArtifact(action, reviewId)).rounds[0];
   assert.ok(before.comparisonId);
-  assert.equal(before.runs.filter(run => run.kind === 'execution').length, 2);
-  assert.ok(before.runs.some(run => run.sessionId === retained));
+  assert.ok(before.runs.some(run => run.kind === 'workflow' && run.runId === first));
+  async function nativeSessionOpenCount() {
+    const nativeSessions = await readFile(join(testDir, 'opencode-bin/native-opencode-sessions.log'), 'utf8');
+    return nativeSessions.trim().split('\n').map(line => JSON.parse(line))
+      .filter(row => row.modelId === selected.modelId && row.baseUrl).length;
+  }
+  assert.equal(await nativeSessionOpenCount(), 2);
 
   await appendFile(join(cwd, 'src/file-00.txt'), 'second comparison evidence\n');
   const path = `/artifacts/${reviewId}?reviewServerId=${encodeURIComponent(homeId)}`;
-  await browser('start a new comparison with retained and fresh reviewers', async page => {
+  const second = await browser('start a new comparison with retained and fresh reviewers', async page => {
     await open(page, path);
     await openNewRound(page);
     await visible(page, 'review-new-round:start').click();
     await expect(visible(page, 'review-detail:round:2')).toBeVisible();
+    const runId = await followReviewRoundWorkflow(page);
+    await page.goBack({ waitUntil: 'domcontentloaded' });
+    await page.waitForURL(url => url.pathname === `/artifacts/${reviewId}`);
+    await expect(visible(page, 'review-detail:round:2')).toBeVisible();
+    return runId;
   });
   const secondRead = (await action('review.get', { reviewId })).review;
   assert.equal(secondRead.currentRoundOrdinal, 2);
-  assert.notEqual(secondRead.workflowRunId, first);
-  await workflowTerminal(action, secondRead.workflowRunId, 'succeeded');
+  assert.notEqual(second, first);
+  const secondRun = await workflowTerminal(action, second, 'succeeded');
+  assert.ok(completedDestinations(secondRun).some(destination => destination.sessionIds.includes(retained)));
   const [coldFirst, coldSecond] = (await readReviewArtifact(action, reviewId)).rounds;
   assert.equal(coldFirst.comparisonId, before.comparisonId);
   assert.ok(coldSecond.comparisonId);
   assert.notEqual(coldSecond.comparisonId, coldFirst.comparisonId);
-  assert.equal(coldSecond.runs.filter(run => run.kind === 'execution').length, 2);
-  assert.ok(coldSecond.runs.some(run => run.sessionId === retained));
-  assert.ok(coldSecond.runs.some(run => run.kind === 'execution' && run.sessionId !== retained && !coldFirst.runs.some(prior => prior.runId === run.runId)));
+  assert.ok(coldSecond.runs.some(run => run.kind === 'workflow' && run.runId === second));
   assert.equal(coldSecond.state, 'completed');
   assert.equal(reviewTurns.filter(turn => turn.model === selected.modelId && turn.second).length, 2);
   assert.equal(reviewTurns.filter(turn => turn.model === selected.modelId && !turn.second).length, 2);
-  const nativeSessions = (await readFile(join(testDir, 'opencode-bin/native-opencode-sessions.log'), 'utf8'))
-    .trim().split('\n').map(line => JSON.parse(line));
   // One retained native Session and one ephemeral open for each comparison.
-  assert.equal(nativeSessions.filter(row => row.modelId === selected.modelId && row.baseUrl).length, 3);
+  assert.equal(await nativeSessionOpenCount(), 3);
 
   const asNamed = async (id, input) => ({ ok: true, result: await named.action(id, input, { machine: true }) });
   const agent = await startSessionMcpAgent({ testDir, directory: cwd, daemonState: named.daemonState, executeAsPerson: asNamed });
