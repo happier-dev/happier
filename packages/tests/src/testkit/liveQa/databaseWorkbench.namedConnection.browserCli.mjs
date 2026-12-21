@@ -9,6 +9,9 @@
  *   --home-stack=APP_SEAT_STACK --daemon-stack=/worker/daemon-stack \
  *   --app-asset=/path/to/served-entry.js --app-asset-sri=sha256-BASE64
  * The supabase-named-console journey takes --supabase-reader-file=/private/disposable-reader-uri.
+ * neon-insights takes --neon-reader-file=/private/disposable-reader-uri and --neon-schema=dbw_perf_EXACT.
+ * Seed two rows in that schema's rows table (ids 1 and 2, labels dbw-perf-neon-first and dbw-perf-neon-second).
+ * Add a nonunique dbw_perf_unused index on label and give the reader only USAGE and SELECT.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -19,6 +22,7 @@ import { expect } from '@playwright/test';
 import {
     DATABASE_PLUGIN_ID_V1,
     DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+    DATABASE_STATS_READ_ACTION_ID_V1,
     DATABASE_TARGETS_CONNECT_ACTION_ID_V1,
     DATABASE_TARGETS_LIST_ACTION_ID_V1,
     UI_DATABASE_OPEN_ACTION_ID_V1,
@@ -31,7 +35,7 @@ import { PluginAccountAvailabilityMaterializationsReadResponseV1Schema } from '@
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 
 import { buildPluginAppPageRoutePath } from '../../../../../apps/ui/sources/components/plugins/pages/pluginAppPageRoutePath.ts';
-import { decodeWorkbenchSubPath } from '../../../../plugins/database-workbench/src/ui/surface/subPath.ts';
+import { decodeWorkbenchSubPath, encodeWorkbenchPageSubPath } from '../../../../plugins/database-workbench/src/ui/surface/subPath.ts';
 import { WORKBENCH_PAGE_VIEW_ID } from '../../../../plugins/database-workbench/src/ui/surface/views.ts';
 import { createPqEnrolledTestAccount } from '../auth.ts';
 import { setUsername } from '../socialFriends.ts';
@@ -243,6 +247,27 @@ async function verifyRecipientViewOnBoard(fixture, ownerPage, ownerOpen, { board
     }
 }
 
+async function checkNeonInsights(page, open, pageIdentity, descriptor, schema) {
+    const path = mode => buildPluginAppPageRoutePath({
+        ...pageIdentity, subPath: encodeWorkbenchPageSubPath(descriptor, { mode }),
+    });
+    assert((await open(path('overview')))?.ok());
+    await expect(page.getByLabel(/^Size: \d/u)).toBeVisible();
+    await expect(page.getByLabel(/^Statement statistics: (?:On|Off)(?:,|$)/u)).toBeVisible();
+    assert((await open(path('insights')))?.ok());
+    await expect(page.getByTestId('database.insights.header')).toBeVisible();
+    await page.getByRole('tab', { name: 'Tables and indexes' }).click();
+    const index = page.getByText('dbw_perf_unused', { exact: true }).filter({ visible: true }).last();
+    const schemaButton = page.getByRole('button', { name: /^Schema(?:: |$)/u }).filter({ visible: true }).last();
+    await index.or(schemaButton).first().waitFor();
+    if (!await index.isVisible()) {
+        await schemaButton.click();
+        await page.getByRole('menuitemradio', { name: schema, exact: true })
+            .or(page.getByText(schema, { exact: true })).filter({ visible: true }).last().click();
+    }
+    await expect(index).toBeVisible();
+}
+
 function observeWorkbenchInventory(page, home) {
     let inventory;
     page.on('response', async response => {
@@ -264,18 +289,25 @@ function observeWorkbenchInventory(page, home) {
 const config = databaseWorkbenchConfiguration({
     journey: { type: 'string', default: 'named-connection' },
     'supabase-reader-file': { type: 'string' },
+    'neon-reader-file': { type: 'string' },
+    'neon-schema': { type: 'string' },
 });
 const { journey } = config.values;
 const supabase = journey === 'supabase-named-console';
+const neonInsights = journey === 'neon-insights';
+const neonSchema = config.values['neon-schema'];
 assert.ok(['named-connection', 'open-database-catalogue', 'native-console-saved-view', 'shared-board-view-roster',
-    'supabase-named-console'].includes(journey), 'Unknown Palette journey');
+    'supabase-named-console', 'neon-insights'].includes(journey), 'Unknown Palette journey');
+assert.equal(Boolean(config.values['neon-reader-file']), neonInsights, 'Only the Neon Insights journey takes a Neon reader file');
+assert.equal(Boolean(neonSchema), neonInsights, 'Only the Neon Insights journey takes a seeded schema');
+if (neonInsights) assert.match(neonSchema, /^dbw_perf_[0-9a-f]{12}$/u);
 assert.equal(Boolean(config.values['supabase-reader-file']), supabase, 'Only the Supabase journey takes a reader file');
 if (config.values['check-config']) {
     console.log(JSON.stringify({ journey, configuration: 'ok' }));
 } else {
     await withDatabaseWorkbenchAccount(config, async fixture => {
         const action = async (id, input, options) => actionResult(await fixture.action(id, input, options));
-        const postgres = supabase ? null : await startDatabaseWorkbenchPostgres();
+        const postgres = supabase || neonInsights ? null : await startDatabaseWorkbenchPostgres();
         let failed = false;
         try {
             let address, label, sql, markers;
@@ -289,7 +321,7 @@ if (config.values['check-config']) {
                 label = 'DBW Own PostgreSQL read Connection';
                 sql = 'SELECT target FROM public.sentinel WHERE id = 1';
                 markers = ['dbw_selected'];
-            } else {
+            } else if (supabase) {
                 address = new URL((await readFile(config.values['supabase-reader-file'], 'utf8')).trim());
                 assert(address.protocol === 'postgresql:' && ['.supabase.co', '.supabase.com'].some(suffix => address.hostname.endsWith(suffix)),
                     'Expected the disposable Supabase PostgreSQL address');
@@ -302,6 +334,15 @@ if (config.values['check-config']) {
                 label = 'DBW perf supabase reader';
                 sql = 'SELECT label FROM public.dbw_invoices WHERE id IN (1, 2) ORDER BY id';
                 markers = ['supabase-selected-1214', 'supabase-omitted-1214'];
+            } else {
+                address = new URL((await readFile(config.values['neon-reader-file'], 'utf8')).trim());
+                assert(address.protocol === 'postgresql:' && address.hostname.endsWith('.neon.tech'),
+                    'Expected the disposable Neon PostgreSQL address');
+                address.searchParams.set('sslmode', 'verify-full');
+                address.searchParams.delete('uselibpqcompat');
+                label = 'DBW perf neon reader';
+                sql = `SELECT label FROM ${neonSchema}.rows WHERE id IN (1, 2) ORDER BY id`;
+                markers = ['dbw-perf-neon-first', 'dbw-perf-neon-second'];
             }
             const { accountId, homeId, installationId, signed } = fixture;
             const opened = OpenProjectResultV1Schema.parse(await action('projects.open', {
@@ -313,10 +354,11 @@ if (config.values['check-config']) {
                 { onMachine: false, change: true });
             const { secretRef } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(
                 actionResult(await fixture.cli('create-read-secret', ['secrets', 'create', label, '--kind', 'other', '--server-id', signed.serverId], address.href + '\n')));
-            const { target } = DatabaseDescriptorV1Schema.parse(await action(DATABASE_TARGETS_CONNECT_ACTION_ID_V1, {
+            const descriptor = DatabaseDescriptorV1Schema.parse(await action(DATABASE_TARGETS_CONNECT_ACTION_ID_V1, {
                 label, savedSecretRef: secretRef, scope: { kind: 'worktree', accountId, installationId,
                     projectKey: opened.facts.projectKey, workspace: opened.workspace },
             }, { change: true }));
+            const { target } = descriptor;
             assert(target.kind === 'connection');
             assert.equal(target.ownerAccountId, accountId);
             const result = DatabaseOperationResultV1Schema.parse(await action(DATABASE_STATEMENT_RUN_ACTION_ID_V1, {
@@ -332,6 +374,21 @@ if (config.values['check-config']) {
             assert.equal(catalogueMatches[0].label, label);
 
             const pageIdentity = { pluginId: DATABASE_PLUGIN_ID_V1, localId: WORKBENCH_PAGE_VIEW_ID };
+            if (neonInsights) {
+                const read = DatabaseOperationResultV1Schema.parse(await action(DATABASE_STATS_READ_ACTION_ID_V1, {
+                    operation: 'stats.read', target,
+                    request: { kind: 'stats.read', group: 'indexes', selection: { relation: { schema: neonSchema, name: 'rows' } } },
+                }));
+                assert(read.ok && read.operation === 'stats.read' && read.observation.status === 'available' && read.observation.group === 'indexes');
+                assert(read.observation.data.some(row => row.name === 'dbw_perf_unused' && row.scans === '0'
+                    && !row.primary && !row.constraint));
+                await fixture.browserStep(async (page, open) => {
+                    await restoreDatabaseWorkbenchBrowserAccount({ fixture, page, open });
+                    await checkNeonInsights(page, open, pageIdentity, descriptor, neonSchema);
+                }, { restoreAccount: true });
+                console.log(JSON.stringify({ journey, result: 'pass' }));
+                return;
+            }
             const workbenchPath = buildPluginAppPageRoutePath(pageIdentity);
             const machinePath = buildPluginAppPageRoutePath({
                 ...pageIdentity, machine: { serverId: homeId, machineId: signed.machineId, installationId },
