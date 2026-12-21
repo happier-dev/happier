@@ -122,6 +122,14 @@ export type MachineConnectionActionInputById = {
     } & {
         clientId?: string | undefined;
     };
+    readonly "machines.homeClientCertificate.set": {
+        credential: null | {
+            certificatePath: string;
+            keyPath: string;
+        };
+        machineId: string;
+        serverId?: string | undefined;
+    };
     readonly "machines.daemon.stop": ActionDtoShape_09f37c5c79ff72ba;
     readonly "machines.remove": ActionDtoShape_09f37c5c79ff72ba;
     readonly "machines.cli.updateRemote": ActionDtoShape_09f37c5c79ff72ba;
@@ -665,6 +673,9 @@ export type MachineConnectionActionResultById = {
     };
     readonly "machines.metadata.update": {
         version: number;
+    };
+    readonly "machines.homeClientCertificate.set": {
+        status: 'bound' | 'removed';
     };
     readonly "machines.daemon.stop": {
         message: string;
