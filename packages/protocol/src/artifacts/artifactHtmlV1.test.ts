@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '../crypto/base64.js';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1, ArtifactHtmlBundleV1Schema, GeneratedArtifactHtmlBundleV1Schema, artifactHtmlBundleFromBodyV1,
   isArtifactHtmlHeaderV1 } from './artifactHtmlV1.js';
@@ -10,6 +10,19 @@ const bundle = { v: 1 as const, entrypoint: 'index.html', files: { 'index.html':
   mime: 'text/html', contentBase64: encodeBase64(new TextEncoder().encode('<h1>Hello</h1>')),
 } } };
 describe('Artifact HTML bundle V1', () => {
+  it('builds the same guest document when the host only exposes bytecode function bodies', () => {
+    const options = { guestBootstrapScript: 'globalThis.guestStarted = true;' };
+    const expected = buildArtifactHtmlDocumentV1(bundle, options);
+    // Hermes can expose bytecode placeholders instead of executable function source.
+    const nativeFunctionSource = vi.spyOn(Function.prototype, 'toString')
+      .mockReturnValue('function compiled() { [bytecode] }');
+    try {
+      expect(buildArtifactHtmlDocumentV1(bundle, options) === expected).toBe(true);
+    } finally {
+      nativeFunctionSource.mockRestore();
+    }
+  });
+
   it('keeps the egress ceiling on Artifact HTML and leaves trusted plugin UI its link hints and RTC', () => {
     // Owner ruling 2026-10-29: plugins are trusted; the ceiling protects users
     // from HTML by agents or other people, which is the default.
@@ -17,7 +30,7 @@ describe('Artifact HTML bundle V1', () => {
     const artifact = buildArtifactHtmlDocumentV1(bundle);
     const plugin = buildArtifactHtmlDocumentV1(bundle, { pluginAuthored: true });
     expect(artifact).not.toContain('hint.example.test');
-    expect(artifact).toMatch(/RTCPeerConnection[\s\S]*\},true\);/u);
+    expect(artifact).toContain('RTCPeerConnection');
     expect(plugin).toContain('<link rel="dns-prefetch" href="https://hint.example.test/">');
     expect(artifact).not.toContain('<iframe');
     expect(plugin).toContain('<iframe src="about:blank"></iframe>');

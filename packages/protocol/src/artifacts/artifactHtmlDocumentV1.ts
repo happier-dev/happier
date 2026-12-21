@@ -2,7 +2,8 @@ import { parse as parseHtml, serialize, defaultTreeAdapter, type DefaultTreeAdap
 import { parse as parseModule } from 'es-module-lexer/js';
 
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
-import { artifactHtmlFrameAdmissionScriptV1, isArtifactHtmlNetworkHintRelV1 } from './artifactHtmlFrameAdmissionV1.js';
+import { isArtifactHtmlNetworkHintRelV1 } from './artifactHtmlFrameAdmissionV1.js';
+import artifactHtmlGuest from './artifactHtmlGuest.generated.json' with { type: 'json' };
 import { ArtifactHtmlBundleV1Schema, GeneratedArtifactHtmlBundleV1Schema, type ArtifactHtmlBundleV1 } from './artifactHtmlV1.js';
 import type { PluginHostedWebBridgeBootstrapConfigV1 } from '../plugins/ui/hostedWebBridge.js';
 import { normalizeUiSurfaceCapabilityRequestV1, type UiSurfaceCapabilityRequestV1 } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
@@ -32,13 +33,6 @@ const JAVASCRIPT_MIMES = new Set(['text/javascript', 'application/javascript', '
 type Element = DefaultTreeAdapterTypes.Element;
 type ImportMap = Readonly<Record<string, string | null>>;
 
-// These native browser bindings are used only by the serialized guest below.
-// Keep their reflection-only types local so host compilers need no DOM globals.
-declare const XMLHttpRequest: Readonly<{ prototype: {
-  open(this: unknown, method: string, url: string | URL, async?: boolean, username?: string | null, password?: string | null): void;
-} }>;
-
-
 function collectFrameElements(parsed: DefaultTreeAdapterTypes.ParentNode, egressCeiling = true): Element[] {
   const elements: Element[] = [];
   const collect = (node: DefaultTreeAdapterTypes.ParentNode): void => {
@@ -61,30 +55,6 @@ function collectFrameElements(parsed: DefaultTreeAdapterTypes.ParentNode, egress
 }
 function scriptJson(value: unknown): string {
   return JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
-}
-
-/** Installed before authored code; resolves bytes locally, never via a host service. */
-function installBundleResources(urls: Readonly<Record<string, string>>, entrypoint: string): void {
-  const resolve = (value: string, from = entrypoint): string => {
-    const url = new URL(value, from);
-    if (url.origin !== new URL(entrypoint).origin) return url.href;
-    const key = url.origin + url.pathname;
-    if (!Object.hasOwn(urls, key)) throw new TypeError('HTML bundle resource is missing: ' + url.pathname);
-    return urls[key] + url.hash;
-  };
-  Object.defineProperty(globalThis, '__HAPPIER_HTML_BUNDLE_RESOLVE_V1__', { value: resolve, writable: false, configurable: false });
-  const fetchResource = globalThis.fetch.bind(globalThis);
-  globalThis.fetch = (input, init) => {
-    try {
-      const source = input instanceof Request ? input.url : String(input);
-      const target = resolve(source);
-      return fetchResource(input instanceof Request ? new Request(target, input) : target, { ...init, credentials: 'omit' });
-    } catch (error) { return Promise.reject(error); }
-  };
-  const openResource = XMLHttpRequest.prototype.open;
-  XMLHttpRequest.prototype.open = function(method: string, url: string | URL, async = true, username?: string | null, password?: string | null) {
-    return Reflect.apply(openResource, this, [method, resolve(String(url)), async, username, password]);
-  };
 }
 
 /**
@@ -405,7 +375,11 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   const config = options.bootstrapConfig === undefined ? '' : `Object.defineProperty(globalThis,"__HAPPIER_UI_FRAME_BOOTSTRAP_V1__",{value:Object.freeze(${scriptJson(options.bootstrapConfig)}),writable:false,configurable:false});`;
   const links = options.externalHttpLinks === true ? 'Object.defineProperty(globalThis,"__HAPPIER_UI_FRAME_EXTERNAL_LINKS_V1__",{value:true,writable:false,configurable:false});' : '';
   const guest = options.guestBootstrapScript?.replace(/<\/script/giu, '<\\/script') ?? '';
-  setContent(bootstrap, `${config}${links}${artifactHtmlFrameAdmissionScriptV1(egressCeiling)}(${installBundleResources.toString()})(${urlMapJson},${scriptJson(virtualUrl(bundle.entrypoint))});${guest}`);
+  // Compile these browser helpers at build time so Hermes-hosted documents
+  // receive executable source, just as server- and browser-hosted documents do.
+  const admission = egressCeiling ? `${artifactHtmlGuest.admission}();` : '';
+  const resources = `${artifactHtmlGuest.resources}(${urlMapJson},${scriptJson(virtualUrl(bundle.entrypoint))});`;
+  setContent(bootstrap, `${config}${links}${admission}${resources}${guest}`);
   setContent(importMap, `{"imports":${urlMapJson}}`);
   for (const node of [...prefixHead.childNodes].reverse()) {
     defaultTreeAdapter.detachNode(node);
