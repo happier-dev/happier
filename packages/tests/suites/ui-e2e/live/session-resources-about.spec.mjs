@@ -15,7 +15,7 @@ const { chromium, expect } = createRequire(new URL('packages/tests/package.json'
 const { values } = parseArgs({ options: {
     app: { type: 'string' }, home: { type: 'string' }, 'app-revision': { type: 'string' },
     'background-cdp-url': { type: 'string' }, 'partial-observation': { type: 'boolean' },
-    'selected-stop-resume': { type: 'boolean' },
+    'selected-stop-resume': { type: 'boolean' }, 'workflow-stop-resume': { type: 'boolean' },
 } });
 const app = new URL(values.app);
 const home = new URL(values.home);
@@ -71,9 +71,41 @@ async function checkBackground(page, resources, rowId, calls, cleanupFailures) {
     }
 }
 
-async function checkSelectedStopResume({ page, cli, sessionId, machineId, serverId, shim }) {
-    const action = async (label, actionId, input) => {
-        const result = await cli(label, ['session', 'actions', 'execute', sessionId, actionId,
+async function settleWorkflowStop({ action, approve, input, cli, machineId, testDir, assertPending }) {
+    const created = await cli('create-workflow-session', ['session', 'create', '--path', testDir,
+        '--machine-id', machineId, '--agent', 'claude', '--permission-mode', 'read-only']);
+    const anchor = created.data?.session?.id;
+    assert(created.ok && typeof anchor === 'string', 'The signed Workflow has a separate Session owner');
+    const runId = randomUUID();
+    const workflow = (actionId, input) => action(actionId, actionId, { runId, ...input }, anchor);
+    const definition = { version: 1, blocks: [{ kind: 'action', id: 'stop', actionId: 'machines.processes.stop',
+        input: Object.fromEntries(Object.entries(input).map(([key, value]) => [key, { kind: 'literal', value }])),
+    }] };
+    const accepted = await workflow('workflow.run.start', { executionTarget: { kind: 'session' }, source: { kind: 'inline', definition } });
+    const startAsked = accepted.kind === 'approval_request_created';
+    if (startAsked) {
+        await assertPending(accepted);
+        await approve(accepted);
+    } else assert.equal(accepted.run.id, runId);
+    const invocation = async () => (await workflow('workflow.run.invocations.list', { includeContent: true }))
+        .invocationDetails.find(row => row.progress.invocationPath.blockId === 'stop');
+
+    let receipt = await workflow('workflow.run.wait', { conditions: ['attention', 'terminal'] });
+    if (receipt.observation === 'needs_attention') {
+        const pending = (await invocation())?.progress.execution?.output;
+        await assertPending(pending);
+        await approve(pending);
+        receipt = await workflow('workflow.run.wait', { conditions: ['terminal'] });
+    } else assert(startAsked, 'Workflow Stop must wait for signed approval');
+    assert.equal(receipt.run.state, 'succeeded');
+    const completed = await invocation();
+    assert.equal(completed?.index.lifecycle, 'completed');
+    return completed.progress.result;
+}
+
+async function checkSelectedStopResume({ page, cli, sessionId, machineId, serverId, shim, testDir, workflowStop }) {
+    const action = async (label, actionId, input, anchor = sessionId) => {
+        const result = await cli(label, ['session', 'actions', 'execute', anchor, actionId,
             '--input-json', JSON.stringify(input)]);
         assert(result.ok, `${actionId} failed with ${result.error?.code ?? 'no result'}`);
         return result.data.result;
@@ -90,16 +122,29 @@ async function checkSelectedStopResume({ page, cli, sessionId, machineId, server
     const resources = page.getByTestId('session-resources');
     const visibleRow = ref => resources.getByTestId(`machine-processes-row-p:${ref}:cell`);
     await expect(visibleRow(selected.ref)).toBeVisible({ timeout: 90_000 });
-    const pending = await action('selected-stop', 'machines.processes.stop', {
+    const input = {
         ...binding, targets: [{ ref: selected.ref, expect: { level: selected.level, owner: { kind: 'session', sessionId } } }],
-    });
-    assert.equal(pending.kind, 'approval_request_created');
-    assert.equal((await owner('read-before-stop-approval'))?.root?.ref, selected.ref);
-    const decision = await action('approve-stop', 'approval.request.decide', {
-        artifactId: pending.artifactId, decision: 'approve',
-    });
-    const outcome = decision.execution?.result;
-    assert(decision.status === 'executed' && decision.execution.ok && outcome?.status === 'ended');
+    };
+    const assertPending = async pending => {
+        assert.equal(pending?.kind, 'approval_request_created');
+        assert.equal((await owner('read-before-stop-approval'))?.root?.ref, selected.ref);
+    };
+    const approve = async pending => {
+        const decision = await action('approve-stop', 'approval.request.decide', {
+            artifactId: pending.artifactId, decision: 'approve',
+        });
+        assert(decision.status === 'executed' && decision.execution.ok);
+        return decision.execution.result;
+    };
+    let outcome;
+    if (workflowStop) {
+        outcome = await settleWorkflowStop({ action, approve, input, cli, machineId, testDir, assertPending });
+    } else {
+        const pending = await action('selected-stop', 'machines.processes.stop', input);
+        await assertPending(pending);
+        outcome = await approve(pending);
+    }
+    assert.equal(outcome?.status, 'ended');
     assert(outcome.outcomes.some(row => row.ref === selected.ref && row.outcome === 'ended'));
     assert.notEqual((await owner('read-after-stop-approval'))?.root?.ref, selected.ref);
     const message = 'DAEMON_RUNTIME_CONTINUITY_HOLD_selected_stop_resume';
@@ -112,7 +157,9 @@ async function checkSelectedStopResume({ page, cli, sessionId, machineId, server
     assert(replacement, 'The same Session returned with a new proven process');
     await expect(visibleRow(selected.ref)).toHaveCount(0, { timeout: 90_000 });
     await expect(visibleRow(replacement.ref)).toBeVisible({ timeout: 90_000 });
-    console.info('Signed selected-process Stop and Send resumed the Session', { sessionId, stopped: selected.ref, replacement: replacement.ref });
+    console.info('Signed selected-process Stop and Send resumed the Session', {
+        carrier: workflowStop ? 'Workflow' : 'CLI', sessionId, stopped: selected.ref, replacement: replacement.ref,
+    });
 }
 
 const testDir = await mkdtemp(join(tmpdir(), 'happier-resources-about-'));
@@ -124,7 +171,9 @@ await writeFile(join(testDir, 'AGENTS.md'), '# Disposable Session Resources fixt
 const shim = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'provider'),
     scenario: 'daemon-runtime-continuity', runtimeContinuityReleaseFile: releaseFile, captureEnvironmentKeys: [] });
 const partial = values['partial-observation'];
-const selectedStop = values['selected-stop-resume'];
+const workflowStop = values['workflow-stop-resume'];
+assert(!(workflowStop && values['selected-stop-resume']), 'Choose a single selected Stop carrier');
+const selectedStop = values['selected-stop-resume'] || workflowStop;
 assert(!(selectedStop && (partial || values['background-cdp-url'])), 'Choose one Resources replay mode');
 if (partial) {
     assert.equal(process.platform, 'linux', 'The partial observation fixture controls Linux procfs');
@@ -203,7 +252,7 @@ try {
         const resources = page.getByTestId('session-resources');
         const row = resources.getByTestId(/^machine-processes-row-p:[A-Za-z0-9_-]+(?::cell)?$/u).first();
         if (selectedStop) {
-            await checkSelectedStopResume({ page, cli, sessionId, machineId, serverId, shim });
+            await checkSelectedStopResume({ page, cli, sessionId, machineId, serverId, shim, testDir, workflowStop });
             await context.close();
             continue;
         }
