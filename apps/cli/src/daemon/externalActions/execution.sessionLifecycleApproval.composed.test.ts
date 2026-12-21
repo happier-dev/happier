@@ -357,7 +357,7 @@ it.each([
       : sealExternalActionRequesterAccountContextV1({
       authorization: personDecisionRoot, purpose,
       invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
-      credentials: encodeRequesterCredentials(person, { requesterAccountId: 'requester', targetOwnerAccountId: custodianId }),
+      credentials: await encodeRequesterCredentials(person, { requesterAccountId: 'requester', targetOwnerAccountId: custodianId }),
       installationPublicKey: decodeBase64(h.f.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes,
     });
     const open = openExternalActionRequesterAccountContextV1({ authorization: decidingAuthorization, purpose,

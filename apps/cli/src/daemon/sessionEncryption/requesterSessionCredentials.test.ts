@@ -18,6 +18,7 @@ import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol
 import { getAcpNpmRuntimeSpec } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
 import { resolveAccountConfiguredAcpLaunch } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
 import fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { enableExternalActionHttpBody } from '../../../../server/sources/app/api/utils/externalActionHttpBody';
 import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -905,7 +906,7 @@ describe('requester Session lifecycle custody', () => {
       ...(sourceExecutionIdentity ? { sourceExecutionIdentity } : {}) });
     const stored = JSON.parse(await readFile(custody.path, 'utf8'));
     expect(stored).toMatchObject({ v: 2, scope: 'workspace_sync_relationship', endpointRole: 'managed_target', workspace });
-    expect(stored.credentials).toEqual(encodeRequesterCredentials(requesterCredentials));
+    expect(stored.credentials).toEqual(await encodeRequesterCredentials(requesterCredentials));
     expect(stored.executionIdentity).toBeUndefined();
     expect(stored.machineAdmission).toBeUndefined();
     expect(stored.sourceExecutionIdentity).toEqual(sourceExecutionIdentity);
@@ -917,7 +918,7 @@ describe('requester Session lifecycle custody', () => {
     }] });
     const recovered = await requesterCredentialOwner.resolveWorkspaceSyncManagedTargetCredentialCustody({ ...binding,
       serverHttpBaseUrl: origin, machineAdmissionBoundary: host.boundary });
-    expect(recovered).toEqual({ credentials: decodeStoredCredentials(encodeRequesterCredentials(requesterCredentials)), workspace,
+    expect(recovered).toEqual({ credentials: decodeStoredCredentials(await encodeRequesterCredentials(requesterCredentials)), workspace,
       ...(sourceExecutionIdentity ? { sourceExecutionIdentity } : {}) });
     expect(host.requests.some(request => request.path.startsWith('/v2/sessions/'))).toBe(false);
     vi.stubEnv(REQUESTER_SESSION_ID_ENV, binding.relationshipId);
@@ -968,7 +969,7 @@ describe('requester Session lifecycle custody', () => {
       status: 'ready', bindings: [{ sessionId: binding.relationshipId, scope: 'workspace_sync_relationship', attribution }] });
     const recovered = await requesterCredentialOwner.resolveWorkspaceSyncRelationshipCredentialCustody({ ...binding,
       serverHttpBaseUrl: origin, machineAdmissionBoundary: host.boundary });
-    expect(recovered).toEqual({ credentials: decodeStoredCredentials(encodeRequesterCredentials(requesterCredentials)), executionIdentity });
+    expect(recovered).toEqual({ credentials: decodeStoredCredentials(await encodeRequesterCredentials(requesterCredentials)), executionIdentity });
     await expect(requesterCredentialOwner.createWorkspaceSyncRelationshipCredentialCustody({ ...binding,
       credentials: requesterCredentials, executionIdentity: { ...executionIdentity, separationRequired: false },
       homeServerIdentityId: 'srv_original_home' })).rejects.toThrow('requester_session_custody_mismatch');
@@ -1515,7 +1516,7 @@ describe('requester Session lifecycle custody', () => {
       }
       // A supplied but unopened box must not fall back to retained Session custody.
       const wrongRecipient = sealExternalActionRequesterAccountContextV1({ authorization,
-        purpose: { kind: 'external_action' }, credentials: encodeRequesterCredentials(requesterCredentials),
+        purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(requesterCredentials),
         installationPublicKey: tweetnacl.sign.keyPair().publicKey, randomBytes: tweetnacl.randomBytes });
       await expectRefused({ ...dispatch, executionAuthorization: wrongRecipient });
       host.setAccess(false);
@@ -1552,7 +1553,7 @@ describe('requester Session lifecycle custody', () => {
     // This test's Home is a new connection for the process-wide automation index.
     reconnectCliActionAutomationsV1({ token: credentials.token, serverHttpBaseUrl: origin });
     const prepared = await admitRequesterSessionBootstrap({
-      bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeRequesterCredentials(credentials) },
+      bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: await encodeRequesterCredentials(credentials) },
       boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
         getObservedServerIdentityId: () => 'srv_requester_home' }, existingSessionId: sessionId,
       context: { signal: new AbortController().signal,
@@ -1804,7 +1805,7 @@ describe('requester Session lifecycle custody', () => {
     const secret = new Uint8Array(32).fill(23);
     const keyPair = tweetnacl.box.keyPair.fromSecretKey(secret);
     const host = await home({ encryptionSecret: secret, custodianAccountId: 'owner', pqEnrollmentAvailable: true });
-    const projected = encodeRequesterCredentials({ ...credentials, encryption: {
+    const projected = await encodeRequesterCredentials({ ...credentials, encryption: {
       type: 'dataKey', publicKey: keyPair.publicKey, machineKey: keyPair.secretKey,
     } });
     const foreignCredentials = decodeStoredCredentials(projected);
@@ -1844,7 +1845,7 @@ describe('requester Session lifecycle custody', () => {
       kind: 'account_settings', material: { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(24) },
       payload: { actionsSettingsV1: { v: 1, actions: { 'session.message.send': { enabled: false } } } }, randomBytes: tweetnacl.randomBytes,
     }) });
-    const guest = encodeRequesterCredentials({ ...credentials, encryption: {
+    const guest = await encodeRequesterCredentials({ ...credentials, encryption: {
       type: 'dataKey', publicKey: keyPair.publicKey, machineKey: keyPair.secretKey } });
     const expectWithheld = async (session: AdmittedRequesterSessionBootstrap | null | undefined) => {
       if (!session) throw new Error('The guest Session was refused');
@@ -1913,8 +1914,10 @@ describe('requester Session lifecycle custody', () => {
       expect(recovered?.credentials.token).toBe(credentials.token);
       expect(await recovered?.isCurrent()).toBe(true);
       const { credentials: retained } = CustodySchema.parse(JSON.parse(await readFile(durable.path, 'utf8')));
+      // Rootless custody keeps the requester's own public seal key, never its content root.
       expect(decodeStoredCredentials(retained)?.encryption).toEqual({
         type: 'dataKey', publicKey: keyPair.publicKey, machineKey: keyPair.secretKey,
+        accountXWingPublicKey: await deriveAccountXWingDraft11PublicKey(contentRoot),
       });
     } finally { await recovered?.dispose(); }
     expect(await requesterCredentialOwner.resolveRequesterSessionBootstrapFromCustody({
@@ -2538,7 +2541,7 @@ describe('requester Session lifecycle custody', () => {
         } }),
       },
     });
-    const prepare = (targetPath: string) => rpc.invokeLocal(RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3, {
+    const prepare = async (targetPath: string) => rpc.invokeLocal(RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3, {
       kind: 'requester_session_handoff_bootstrap_v1',
       input: { handoffId, sessionId: 'session', sourceMachineId: 'source-machine', targetMachineId: 'machine',
         stateTransfer: 'transfer', workspaceAction: { kind: 'none' }, targetPath,
@@ -2547,7 +2550,7 @@ describe('requester Session lifecycle custody', () => {
           sizeBytes: 0, manifestHash: `sha256:${'0'.repeat(64)}`, endpointCandidates: [
             { kind: 'http', url: 'http://127.0.0.1:1111', expiresAt: Date.now() + 60_000, authorizationToken: 'fixture' },
           ] } } },
-      requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeRequesterCredentials(credentials) },
+      requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: await encodeRequesterCredentials(credentials) },
     }, phase('session.handoff.prepare_target'));
     const custodyPath = requesterCredentialOwner.requesterSessionCredentialPath({
       happyHomeDir: directory!, sessionId: 'session', attribution,

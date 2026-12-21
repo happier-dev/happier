@@ -203,10 +203,25 @@ function readPredecessorEnvelopeTag(dataEncryptionKey: string) {
   return envelope ? readEncryptedDataKeyEnvelopeV1Tag(envelope) : null;
 }
 
-/** The X-Wing public key of the local Account content root, the key OTHER envelopes above open with. */
+/**
+ * Whether these credentials can name their own Account's X-Wing key: from the content root,
+ * or the public key a requester's own custody derived and carried to this Machine.
+ */
+export function hasOwnAccountXWingPublicKey(credentials: ContentEncryption): boolean {
+  const { encryption } = credentials;
+  return !!encryption && (encryption.type === 'legacy' || !!encryption.contentRoot
+    || (encryption.type === 'dataKey' && !!encryption.accountXWingPublicKey));
+}
+
+/**
+ * The X-Wing public key of the local Account content root, the key OTHER envelopes above open with.
+ * Projected requester credentials carry it instead of the root. Either way a seal uses it only
+ * when the Home's signed proof names this exact key (requireOwnAccountSealRecipientV1).
+ */
 export async function readOwnAccountXWingPublicKey(credentials: ContentEncryption): Promise<Uint8Array | null> {
   const { encryption } = credentials;
-  if (!encryption || (encryption.type !== 'legacy' && !encryption.contentRoot)) return null;
+  if (!encryption || !hasOwnAccountXWingPublicKey(credentials)) return null;
+  if (encryption.type === 'dataKey' && !encryption.contentRoot) return encryption.accountXWingPublicKey?.slice() ?? null;
   const seed = withResourceContentRoot(encryption, deriveAccountXWingSeedV1);
   try {
     const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');

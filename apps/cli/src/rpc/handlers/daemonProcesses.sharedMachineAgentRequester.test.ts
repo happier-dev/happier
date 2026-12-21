@@ -96,8 +96,8 @@ it('serves a switched member’s Agent Session on the owner’s shared Machine w
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), sessionActionOrigin,
         sessionActionSource: { machineId: 'bob-machine', installationId: 'bob-installation' } } });
     const purpose = { kind: 'machine_rpc' as const, method: RPC_METHODS.MACHINES_PROCESSES_LIST, params: input };
-    const sealFor = (credentials: StoredCredentials) => sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
-        credentials: encodeRequesterCredentials(credentials, { requesterAccountId: root.binding.accountId,
+    const sealFor = async (credentials: StoredCredentials) => sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
+        credentials: await encodeRequesterCredentials(credentials, { requesterAccountId: root.binding.accountId,
             targetOwnerAccountId: readRequesterAccountContextTargetOwnerAccountIdV1(root, purpose) }),
         installationPublicKey: receiver.publicKey, randomBytes: nacl.randomBytes });
 
@@ -142,7 +142,7 @@ it('serves a switched member’s Agent Session on the owner’s shared Machine w
     };
     try {
         await sampler.start();
-        const answered = await run(request(sealFor(bob)));
+        const answered = await run(request(await sealFor(bob)));
         expect(answered, JSON.stringify(answered)).toMatchObject({ v: 1, machineId, state: 'live' });
         expect(requesterSettingsRefusal).toMatchObject({
             errorCode: 'requester_account_material_unavailable',
@@ -153,9 +153,9 @@ it('serves a switched member’s Agent Session on the owner’s shared Machine w
         expect(requesterReads).not.toContain('/v2/account/settings');
         // Cross-person refusals: another person's sign-in in Bob's root, and a Home grant for someone else.
         requesterReads.length = 0;
-        expect(await run(request(sealFor(carol)))).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+        expect(await run(request(await sealFor(carol)))).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
         expect(requesterReads).not.toContain('/v2/account/settings');
-        expect(await run(request(sealFor(bob), 'carol'))).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+        expect(await run(request(await sealFor(bob), 'carol'))).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
     } finally {
         view.dispose(); pass.dispose(); await sampler.stop();
         await channel.close();

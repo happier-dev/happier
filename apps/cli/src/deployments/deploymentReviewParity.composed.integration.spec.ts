@@ -408,7 +408,7 @@ it.skipIf(process.platform !== 'linux').each([
                 runtimeAccountId: actor.id, serverId: home.serverId, serverIdentityId: home.serverId,
                 actionRequestId: requestId, externalActionTarget: machine } as const;
             const executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization,
-                credentials: encodeRequesterCredentials(credentials), purpose: { kind: 'external_action' },
+                credentials: await encodeRequesterCredentials(credentials), purpose: { kind: 'external_action' },
                 installationPublicKey: home.keys.publicKey, randomBytes: nacl.randomBytes,
                 invocation: { surface: context.surface, caller: context.actionCaller, authority: context.authority },
             });

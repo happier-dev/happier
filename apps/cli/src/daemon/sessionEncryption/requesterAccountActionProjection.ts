@@ -717,7 +717,7 @@ async function projectAdmittedAccountCustody(
           || request.authorization.binding.serverIdentityId !== input.serverIdentityId || !await isCurrent()) return null;
         try {
           const { binding } = request.authorization;
-          const credentials = encodeRequesterCredentials(bootstrap.credentials, { requesterAccountId: stamp.accountId,
+          const credentials = await encodeRequesterCredentials(bootstrap.credentials, { requesterAccountId: stamp.accountId,
             targetOwnerAccountId: readRequesterAccountContextTargetOwnerAccountIdV1(request.authorization, request.purpose) });
           let executorKeyPin = request.executorKeyPin;
           if (credentials.rotatedContent) {

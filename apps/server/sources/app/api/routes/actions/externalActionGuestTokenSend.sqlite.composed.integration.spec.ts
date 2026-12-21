@@ -233,7 +233,7 @@ it.each([
             // the Home-signed requester of this exact Session on this installation, with no sign-in.
             const { serverIdentityId: scopedHome, accountId: scopedAccount, installationId: scopedInstallation } = authorization.binding;
             const bootstrap = scoped ? null : await admitRequesterSessionBootstrap({
-                bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeRequesterCredentials(credentials) },
+                bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: await encodeRequesterCredentials(credentials) },
                 boundary: { serverId: server.homeId, serverHttpBaseUrl: server.baseUrl, happyHomeDir: homeDir },
                 existingSessionId: sharedSession,
                 context: { signal: new AbortController().signal, callerInputAuthorization: authorization,

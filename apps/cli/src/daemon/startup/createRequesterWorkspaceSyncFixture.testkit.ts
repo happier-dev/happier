@@ -817,7 +817,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: wire,
       invocation: hostInvocation,
       purpose: { kind: 'machine_rpc', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE, params: invocation },
-      credentials: encodeRequesterCredentials(credentials), installationPublicKey: Buffer.from(installed.installation.publicKey, 'base64url'),
+      credentials: await encodeRequesterCredentials(credentials), installationPublicKey: Buffer.from(installed.installation.publicKey, 'base64url'),
       randomBytes: tweetnacl.randomBytes });
     const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: sealed,
       serverId: installed.serverId, serverIdentityId: installed.homeServerIdentityId, serverHttpBaseUrl: installed.serverHttpBaseUrl,

@@ -109,7 +109,7 @@ async function callCatalog(receiver: ReturnType<typeof setupReceiver>, input: Re
   } });
   const authorization = sessionActionOrigin ? sealExternalActionRequesterAccountContextV1({
     authorization: root,
-    credentials: encodeRequesterCredentials({ token: jwt(input.requester), encryption: null }),
+    credentials: await encodeRequesterCredentials({ token: jwt(input.requester), encryption: null }),
     purpose: { kind: 'external_action' },
     installationPublicKey: receiver.installation.publicKey,
     randomBytes: tweetnacl.randomBytes,

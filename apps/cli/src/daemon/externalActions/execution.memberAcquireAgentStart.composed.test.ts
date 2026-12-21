@@ -777,7 +777,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     } });
     const executionAuthorization = accountId === 'requester'
       ? sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
-        credentials: encodeRequesterCredentials(credentials, { requesterAccountId: accountId, targetOwnerAccountId: 'custodian' }),
+        credentials: await encodeRequesterCredentials(credentials, { requesterAccountId: accountId, targetOwnerAccountId: 'custodian' }),
         installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes })
       : root;
     return executeExternalAction({ ...owner, actionId, envelope, executionAuthorization,

@@ -137,7 +137,7 @@ it('preserves a live Machine identity through Session-control runtime creation a
         ...actionBinding, machineId: registered.id, installationId: installation.installationId,
         custodianAccountId: 'owner', admittedMachineRole: 'manage', accountEncryptionMode: 'e2ee',
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-      } }), credentials: encodeRequesterCredentials(credentials), purpose: { kind: 'external_action' },
+      } }), credentials: await encodeRequesterCredentials(credentials), purpose: { kind: 'external_action' },
       installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes,
     });
     const dispatch = () => executeExternalAction({ actionId, envelope,

@@ -47,6 +47,7 @@ import { SelectedProviderConnectionV1Schema } from '../../providers/connections/
 import { CallerInputConstraintsV1Schema } from '../../auth/callerInputConstraintsV1.js';
 import { AgentPermissionIntentV1Schema, parseAgentPermissionIntentV1Alias } from '../../runtime/permissionIntentV1.js';
 import { openXWingBoxV1, sealXWingBoxV1, type XWingDraft11Kem, type XWingDraft11Recipient } from '../../crypto/xWingBoxV1.js';
+import { readXWingDraft11PublicKeyBase64 } from '../../crypto/xWingDraft11.js';
 import { RestrictedSessionStartValuesV1Schema, type RestrictedSessionStartValuesV1 } from './restrictedSessionStartValuesV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { WorkspaceSyncPrepareBetweenRequestV1Schema, SessionHandoffWorkspaceCaptureRequestV3Schema, type WorkspaceSyncPrepareBetweenRequestV1 } from '../control/handoff/workspaceSyncSchemas.js';
@@ -81,12 +82,18 @@ import { ManagedControllerAccessV1Schema } from '../../machines/managed/managedM
 import { projectRequesterCredentialsForDestinationV1 } from './sessionRequesterBootstrapSchemasV1.js';
 export { SessionRequesterInstallationSealedBootstrapV1Schema, projectRequesterCredentialsForDestinationV1 } from './sessionRequesterBootstrapSchemasV1.js';
 
-/** Predecessor content keys are portable. Rotated credentials require same-Account custody. */
+/**
+ * Predecessor content keys are portable. Rotated credentials require same-Account custody.
+ * `accountXWingPublicKey` is the requester's own Account X-Wing public key, derived by its own
+ * custody. A receiver seals to it only after the Home's signed proof names it; without it the
+ * receiver cannot create the requester's records (additive, optional).
+ */
 export const SessionRequesterBootstrapCredentialsV1Schema = lazyZodSchema(() => z.strictObject({
     token: z.string().check(z.minLength(1)),
     encryption: z.nullish(z.strictObject({
       publicKey: z.string().check(z.base64()),
       machineKey: z.string().check(z.base64()),
+      accountXWingPublicKey: z.optional(z.string().check(z.refine(value => readXWingDraft11PublicKeyBase64(value) !== null))),
     })),
     rotatedContent: z.optional(RotatedAccountContentCredentialV1Schema),
 }).check(z.refine((credentials) => !credentials.rotatedContent || !credentials.encryption)));

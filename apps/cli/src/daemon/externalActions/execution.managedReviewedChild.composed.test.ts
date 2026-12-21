@@ -300,7 +300,7 @@ it.each([['requester', true, 'one-off', 'ui'], ['team', true, 'one-off', 'ui'], 
   if (delayedChild) {
     const controllerRequester = await prepareRequesterAccountActionContext({
       authorization: sealExternalActionRequesterAccountContextV1({ authorization,
-        credentials: encodeRequesterCredentials(credentials), purpose: { kind: 'external_action' },
+        credentials: await encodeRequesterCredentials(credentials), purpose: { kind: 'external_action' },
         installationPublicKey: controllerKeys.publicKey, randomBytes: nacl.randomBytes }),
       purpose: { kind: 'external_action' }, ...controller, installationPrivateKey: controllerKeys.secretKey,
       serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: serverUrl,

@@ -136,7 +136,7 @@ it.each([
             admittedMachineRole: foreign ? 'use' : 'manage', accountEncryptionMode: mode, deploymentReadAdmission: projectDeploymentReadAdmissionV1(binding.actionId, input),
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
         const authorization = foreign ? sealExternalActionRequesterAccountContextV1({
-            authorization: admitted, credentials: encodeRequesterCredentials(requesterCredentials),
+            authorization: admitted, credentials: await encodeRequesterCredentials(requesterCredentials),
             purpose: { kind: 'external_action' }, installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes,
         }) : admitted;
         const result = await executeExternalAction({ actionId: binding.actionId, envelope,

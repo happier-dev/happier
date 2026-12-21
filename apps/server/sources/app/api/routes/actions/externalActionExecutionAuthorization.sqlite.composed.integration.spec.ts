@@ -8816,7 +8816,7 @@ describe("external Action execution authorization", () => {
                 if (includePolicy && (!invocation || 'ok' in invocation)) throw new Error('Requester policy was not admitted');
                 const executionAuthorization = custody === 'same' ? authorization : sealExternalActionRequesterAccountContextV1({
                     authorization, purpose: { kind: 'external_action' }, installationPublicKey: fixture.keyPair.publicKey, randomBytes,
-                    credentials: cliPersistence.encodeRequesterCredentials(credentials, { requesterAccountId: actor.id, targetOwnerAccountId: custodian.id }),
+                    credentials: await cliPersistence.encodeRequesterCredentials(credentials, { requesterAccountId: actor.id, targetOwnerAccountId: custodian.id }),
                     ...(includeKey && recipient ? { transportMaterial: recipient.material } : {}),
                     ...(invocation && !('ok' in invocation) ? { invocation } : {}),
                 });

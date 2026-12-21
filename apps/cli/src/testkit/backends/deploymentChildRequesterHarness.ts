@@ -121,7 +121,7 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
         ...(reviewedChildProof ? { reviewedChild: reviewedChildProof } : {}),
         recipient: { machineId, installationId: installed.installationId } } as const;
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
-        credentials: encodeRequesterCredentials(bob), installationPublicKey: receiver.publicKey, randomBytes: nacl.randomBytes });
+        credentials: await encodeRequesterCredentials(bob), installationPublicKey: receiver.publicKey, randomBytes: nacl.randomBytes });
     const receiverEncryption = encryptionMode === 'plain' ? { encryptionMode: 'plain' as const }
         : { encryptionKey: new Uint8Array(32).fill(76), encryptionVariant: 'dataKey' as const };
     const receiverCodec = createMachineContentCodec(receiverEncryption);

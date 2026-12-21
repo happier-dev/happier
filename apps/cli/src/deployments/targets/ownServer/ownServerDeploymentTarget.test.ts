@@ -3129,7 +3129,7 @@ describe('own-server target at the Action host boundary', () => {
                                     }),
                                 });
                                 const admitted = await prepareRequester(sealExternalActionRequesterAccountContextV1({
-                                    authorization: signedRoot, purpose: { kind: 'external_action' }, credentials: encodeRequesterCredentials(credentials),
+                                    authorization: signedRoot, purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(credentials),
                                     installationPublicKey, randomBytes,
                                 }));
                                 if (!admitted) throw new Error('Expected signed Preview Create custody');

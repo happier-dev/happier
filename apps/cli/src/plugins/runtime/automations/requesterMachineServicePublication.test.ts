@@ -340,7 +340,7 @@ it.each([
         if (kind === 'backup receiver mcp retained') {
             // Real sealed foreign requester ingress produces retainForOperation; no synthetic private facet.
             const sealed = sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
-                credentials: encodeRequesterCredentials(requesterCredentials),
+                credentials: await encodeRequesterCredentials(requesterCredentials),
                 installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
             requester = await prepareRequesterAccountActionContext({ authorization: sealed, purpose: { kind: 'external_action' },
                 machineId: 'machine', installationId, installationPrivateKey: Buffer.from(installation.privateKey, 'base64url'),

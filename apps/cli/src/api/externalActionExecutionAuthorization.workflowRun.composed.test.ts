@@ -427,7 +427,7 @@ describe('guest Workflow Run through public external Action ingress', () => {
         invocation = projected;
       }
       const authorization = sealExternalActionRequesterAccountContextV1({ authorization: rootAuthorization,
-        purpose: { kind: 'external_action' }, credentials: encodeRequesterCredentials(credentials),
+        purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(credentials),
         invocation,
         installationPublicKey: keys.publicKey, randomBytes });
       const receive = async (envelope: ExternalActionRequestEnvelope, authorization: ExternalActionExecutionAuthorizationV1,
@@ -479,7 +479,7 @@ describe('guest Workflow Run through public external Action ingress', () => {
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(parentEnvelope),
         } });
         const parent = sealExternalActionRequesterAccountContextV1({ authorization: parentRoot,
-          purpose: { kind: 'external_action' }, credentials: encodeRequesterCredentials(credentials),
+          purpose: { kind: 'external_action' }, credentials: await encodeRequesterCredentials(credentials),
           invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user', callerPermissionMode: 'default' },
           installationPublicKey: controllerKeys.publicKey, randomBytes });
         managedReceiver = async body => {

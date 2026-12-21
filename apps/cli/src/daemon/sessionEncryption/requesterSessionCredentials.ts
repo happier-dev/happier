@@ -1463,7 +1463,7 @@ export async function createRequesterSessionCredentialCustody(input: RequesterSe
     ...(input.automationId ? { automationId: input.automationId } : {}),
     ...(input.automationScopePending ? { automationScopePending: true } : {}),
     attribution: input.attribution,
-    credentials: encodeRequesterCredentials(input.credentials, { requesterAccountId: input.attribution.accountId,
+    credentials: await encodeRequesterCredentials(input.credentials, { requesterAccountId: input.attribution.accountId,
       targetOwnerAccountId: input.machineAdmission?.custodianAccountId }),
     ...(input.homeServerIdentityId ? { homeServerIdentityId: input.homeServerIdentityId } : {}),
     ...(input.machineAdmission ? { machineAdmission: { custodianAccountId: input.machineAdmission.custodianAccountId,
@@ -1673,7 +1673,7 @@ export async function createWorkspaceSyncManagedTargetCredentialCustody(input: W
     scope: 'workspace_sync_relationship', endpointRole: 'managed_target' };
   const contents = JSON.stringify(WorkspaceSyncManagedTargetCustodySchema.parse({ v: 2,
     sessionId: binding.sessionId, attribution: binding.attribution, workspace: binding.workspace,
-    scope: binding.scope, endpointRole: binding.endpointRole, credentials: encodeRequesterCredentials(input.credentials),
+    scope: binding.scope, endpointRole: binding.endpointRole, credentials: await encodeRequesterCredentials(input.credentials),
     ...(input.homeServerIdentityId ? { homeServerIdentityId: input.homeServerIdentityId } : {}),
     ...(input.sourceExecutionIdentity ? { sourceExecutionIdentity: input.sourceExecutionIdentity } : {}) }));
   return await writeRequesterCredentialCustody({ ...binding,

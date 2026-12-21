@@ -839,7 +839,7 @@ it('reopens a switched foreign Deploy approval and signed native child on the or
         environmentId: actionInput.environmentId, source: { id: 'source', revision: 1 } }),
       ...(envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
     } });
-    const credentials = encodeRequesterCredentials({ token: token(), encryption: { type: 'legacy', secret: new Uint8Array(32).fill(23) } });
+    const credentials = await encodeRequesterCredentials({ token: token(), encryption: { type: 'legacy', secret: new Uint8Array(32).fill(23) } });
     const sealed = sealExternalActionRequesterAccountContextV1({ authorization, credentials, randomBytes,
       installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), purpose: { kind: 'external_action' },
       transportMaterial: transport.material });
@@ -3484,7 +3484,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(received.executionAuthorization?.requesterAccountContext?.installationId).toBe('alice-installation');
     const opening = { authorization: received.executionAuthorization, purpose: { kind: 'external_action' as const },
       machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey };
-    expect(openExternalActionRequesterAccountContextV1(opening)).toEqual(encodeRequesterCredentials(credentials));
+    expect(openExternalActionRequesterAccountContextV1(opening)).toEqual(await encodeRequesterCredentials(credentials));
     expect(openExternalActionRequesterAccountContextV1({ ...opening, purpose: { kind: 'machine_rpc', method: 'other', params: {} } })).toBeNull();
     expect(JSON.stringify(received)).not.toContain(credentials.token);
   });
@@ -3628,7 +3628,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       authentication: { kind: 'terminal', tokenEpoch: 7 } });
     expect(openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization,
       purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
-      serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey })).toEqual(encodeRequesterCredentials(credentials));
+      serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey })).toEqual(await encodeRequesterCredentials(credentials));
   });
 
   it.each(['unseen', 'app already told', 'pending with forged owner'] as const)('prints the foreign Machine notice once across CLI calls (%s)', async state => {

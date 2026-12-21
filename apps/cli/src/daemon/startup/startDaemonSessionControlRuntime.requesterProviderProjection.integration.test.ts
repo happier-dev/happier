@@ -46,11 +46,11 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { decodeStoredCredentials, encodeRequesterCredentials } from '@/persistence';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
-import { createAccountEncryptionCurrentnessRequestFixture, createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture, createAccountSealCurrentnessFixture, createCurrentSessionProjectionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { artifactKindListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
-import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { createResourceDataKey, openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { buildSessionApprovalConsentsHeaderV1, SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
@@ -84,6 +84,10 @@ it.each([
   ['providers.probe', 'custodian only'],
   ['providers.models.load', 'requester'],
   ['providers.models.load', 'switched E2EE Agent Session Load and Cancel'],
+  ['providers.models.load', 'Agent Session Load Ask sealed to the requester Account'],
+  ['providers.models.load', 'Agent Session Load Ask from a requester without its own seal key'],
+  ['providers.models.load', 'Agent Session Load Ask when the Home proof names another key'],
+  ['providers.models.load', 'Agent Session Load Ask carrying an outsider Account sign-in'],
   ['providers.models.cancel_load', 'agent Session requester'],
   ['providers.binding.status', 'requester'],
   ['providers.binding.status', 'agent Session requester'],
@@ -102,7 +106,12 @@ it.each([
     || explicitDescribeAsk || mismatchedProviderRow || staleProviderRowPolicy;
   const saved = scopedDescribe || unavailableToRequester || catalogOwner === 'saved Machine connection'
     || catalogOwner === 'saved Machine connection with withheld Settings';
-  const switchedModelLoad = catalogOwner === 'switched E2EE Agent Session Load and Cancel';
+  // Without the Session's own Allow, the shared outward Load asks in the requester's Account.
+  const loadAsk = catalogOwner === 'Agent Session Load Ask sealed to the requester Account'
+    || catalogOwner === 'Agent Session Load Ask from a requester without its own seal key'
+    || catalogOwner === 'Agent Session Load Ask when the Home proof names another key'
+    || catalogOwner === 'Agent Session Load Ask carrying an outsider Account sign-in';
+  const switchedModelLoad = loadAsk || catalogOwner === 'switched E2EE Agent Session Load and Cancel';
   const withheld = switchedModelLoad || catalogOwner === 'Machine draft with withheld Settings'
     || catalogOwner === 'saved Machine connection with withheld Settings';
   const exactRestart = actionId === 'session.runtime.refresh';
@@ -147,11 +156,25 @@ it.each([
   const sessionCaller = switchedModelLoad || catalogOwner === 'agent Session requester'
     ? { sessionId: 'requester-source-session', machineId: 'requester-source-machine' }
     : undefined;
+  // The installation-sealed requester credential. An older requester carries no own seal key.
+  // Another person's sign-in and keys, sealed under requester-a's signed root.
+  const outsiderToken = `e30.${Buffer.from(JSON.stringify({ sub: 'outsider-c' })).toString('base64url')}.signature`;
+  const outsider = catalogOwner === 'Agent Session Load Ask carrying an outsider Account sign-in'
+    ? { token: outsiderToken, encryption: { type: 'legacy' as const, secret: randomBytes(32) } } : null;
+  const sealedRequesterCredentials = encryptedRequester ? await (async () => {
+    const encoded = await encodeRequesterCredentials(outsider ?? encryptedRequester, { requesterAccountId: 'requester-a', targetOwnerAccountId: 'worker-b' });
+    if (catalogOwner !== 'Agent Session Load Ask from a requester without its own seal key' || !encoded.encryption) return encoded;
+    const { accountXWingPublicKey: _withheld, ...encryption } = encoded.encryption;
+    return { ...encoded, encryption };
+  })() : null;
+  // requester-a's own Session stays readable with its own key even when an outsider sign-in is sealed.
+  const sourceSessionCredentials = outsider && encryptedRequester
+    ? await encodeRequesterCredentials(encryptedRequester) : sealedRequesterCredentials;
   const createOwnedSession = (id: string, metadata: Record<string, unknown>) => {
     if (switchedModelLoad && encryptedRequester) {
       // The signed source Session predates the Account write switch. Its metadata uses
       // the predecessor key that the installation-sealed requester credential carries.
-      const credentials = decodeStoredCredentials(encodeRequesterCredentials(encryptedRequester));
+      const credentials = decodeStoredCredentials(sourceSessionCredentials);
       if (credentials?.encryption?.type !== 'dataKey') throw new Error('Expected predecessor Session custody');
       const fields = buildSessionMetadataEnvelopeCreateFields({ credentials,
         accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee', encryptionKey: credentials.encryption.machineKey,
@@ -178,7 +201,7 @@ it.each([
   const callerSession = sessionCaller && createOwnedSession(sessionCaller.sessionId,
     createTestMetadata({ machineId: sessionCaller.machineId }));
   const callerConsent = await (async () => {
-    if (!switchedModelLoad || !encryptedRequester || !sessionCaller) return null;
+    if (loadAsk || !switchedModelLoad || !encryptedRequester || !sessionCaller) return null;
     // A Full requester receives its own Session's explicit Allow for the
     // external effect. The shared Machine never reads the broad Account waiver.
     const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact',
@@ -244,19 +267,22 @@ it.each([
   const ambient = { ...fixture.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(custodianToken),
     providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog: custodianCatalog } };
   setActiveAccountSettingsSnapshot(ambient);
-  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => {
+  const profileFor = (authorization: unknown) => authorization === `Bearer ${outsiderToken}` ? 'outsider-c' : 'requester-a';
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (url, init) => {
     const path = new URL(String(url)).pathname;
     requesterFixturePaths.add(path);
-    if (path === '/v1/account/profile') return Response.json({ id: 'requester-a' });
+    if (path === '/v1/account/profile') return Response.json({ id: profileFor(new Headers(init?.headers).get('authorization')) });
     if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
     throw new Error('Unexpected requester fetch');
   }));
   let encryptedResource: unknown;
+  let sealProof: Awaited<ReturnType<typeof createAccountSealCurrentnessFixture>> | undefined;
+  const createdAsks: Record<string, unknown>[] = [];
   vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
     if (options?.headers?.Authorization === `Bearer ${custodianToken}`) privateCustodianReads++;
     const path = new URL(String(url)).pathname;
     requesterFixturePaths.add(path);
-    if (path === '/v1/account/profile') return { status: 200, data: { id: 'requester-a' } };
+    if (path === '/v1/account/profile') return { status: 200, data: { id: profileFor(options?.headers?.Authorization) } };
     if (callerConsent && path === '/v1/artifacts') {
       expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
       const consentSessions = new URL(String(url)).searchParams.get('approvalSessionIds');
@@ -271,7 +297,7 @@ it.each([
       expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
       expect(options?.params).toEqual({ resourceIds: [resourceId] });
       if (encryptedResource) return { status: 200, data: { resources: [encryptedResource] } };
-      const publicKey = encodeRequesterCredentials(encryptedRequester).encryption?.publicKey;
+      const publicKey = sealedRequesterCredentials?.encryption?.publicKey;
       if (!publicKey) throw new Error('Expected requester recipient key');
       const resourceDataKey = randomBytes(32);
       encryptedResource = { resourceId, encryptionMode: 'e2ee',
@@ -284,6 +310,15 @@ it.each([
           capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
       };
       return { status: 200, data: { resources: [encryptedResource] } };
+    }
+    if (loadAsk && encryptedRequester && path === '/v1/account/encryption/currentness'
+      && new URL(String(url)).searchParams.get('recipient') === 'seal') {
+      expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
+      // A Home proof for requester-a that names a key its own custody does not hold.
+      const proofCustody = catalogOwner === 'Agent Session Load Ask when the Home proof names another key'
+        ? { token: requesterToken, encryption: { type: 'legacy' as const, secret: randomBytes(32) } } : encryptedRequester;
+      sealProof ??= await createAccountSealCurrentnessFixture(proofCustody, homeId);
+      return { status: 200, data: { ...sealProof, settingsVersion: 1, accountScopedWriteV2At: 1 } };
     }
     if (path === '/v1/account/encryption/currentness' && readEncrypted) {
       return { status: 200, data: { ...(await readEncrypted()).data,
@@ -344,6 +379,13 @@ it.each([
     }
     const path = new URL(String(url)).pathname;
     requesterFixturePaths.add(path);
+    if (loadAsk && path === '/v1/artifacts') {
+      expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
+      const created = body as Record<string, unknown>;
+      createdAsks.push(created);
+      // The Home keeps the Ask; this fixture stops at the write so the Load settles without a decision.
+      return { status: 409, data: { error: 'conflict' } };
+    }
     if (switchedModelLoad && path === '/v1/artifacts/read') {
       expect(options?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
       return artifactReadResponse(body, id => id === callerConsent?.id ? callerConsent : null);
@@ -524,7 +566,7 @@ it.each([
         expect(invocation.requesterPolicy).toMatchObject({ approvalRequired: false });
         const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
           installationPublicKey: decodeBase64(installation.publicKey, 'base64url'), randomBytes,
-          credentials: encodeRequesterCredentials(encryptedRequester, { requesterAccountId: binding.accountId, targetOwnerAccountId: 'worker-b' }),
+          credentials: sealedRequesterCredentials!,
           invocation: operation === 'load' ? { ...invocation, selectedProviderConnection } : invocation,
           transportMaterial: transport.material,
         });
@@ -575,6 +617,35 @@ it.each([
         }
       });
       const materialsBeforeLoad = requesterSecretMaterialReads;
+      if (loadAsk) {
+        const outcome = await dispatch('load');
+        // Nothing reaches the Provider before the Ask is answered.
+        expect(providerTransportVisits.filter(visit => visit.startsWith('POST'))).toEqual([]);
+        expect(providerDispatches).toBe(0);
+        expect(privateCustodianReads).toBe(0);
+        if (catalogOwner === 'Agent Session Load Ask sealed to the requester Account') {
+          // The guest sealed the Ask's key to the requester's own Account, which opens it with its own custody.
+          const [ask] = createdAsks;
+          expect(createdAsks).toHaveLength(1);
+          expect(await openResourceDataKeyEnvelope({ credentials: encryptedRequester,
+            dataEncryptionKey: String(ask?.dataEncryptionKey), purpose: 'artifact' })).toBeInstanceOf(Uint8Array);
+          expect(outcome).toMatchObject({ ok: false });
+        } else if (catalogOwner === 'Agent Session Load Ask from a requester without its own seal key') {
+          expect(createdAsks).toEqual([]);
+          expect(outcome).toMatchObject({ ok: false, errorCode: 'approvals_not_supported', effectAttempted: false });
+        } else if (outsider) {
+          // Another person's sign-in never becomes requester-a's context, so nothing is asked or run.
+          expect(createdAsks).toEqual([]);
+          expect(outcome).toMatchObject({ kind: 'invalid_request',
+            failureCause: { nativeErrorReason: 'requester_prepare_refused' } });
+        } else {
+          // A proof for another key is refused before anything is written.
+          expect(createdAsks).toEqual([]);
+          expect(outcome).toMatchObject({ ok: false, errorCode: 'recipient_key_unavailable',
+            details: { reason: 'encryption_inconsistent' } });
+        }
+        return;
+      }
       const load = dispatch('load');
       try {
         const submitted = await Promise.race([postStarted.promise, load]);
@@ -646,7 +717,7 @@ it.each([
         ? sealManagedControllerActionCodecV1({ ...recipient, material: transport.material,
           invocation: attachSavedProviderDescribeV1(invocation, requesterCatalog, operand) })
         : sealExternalActionRequesterAccountContextV1({ ...recipient, purpose: { kind: 'external_action' },
-          credentials: encryptedRequester ? encodeRequesterCredentials(encryptedRequester, {
+          credentials: encryptedRequester ? await encodeRequesterCredentials(encryptedRequester, {
             requesterAccountId: binding.accountId, targetOwnerAccountId: 'worker-b' }) : { token: requesterToken },
           ...(transport ? { invocation, transportMaterial: transport.material } : {}),
         });

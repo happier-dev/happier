@@ -4,6 +4,7 @@ import { logger } from '@/ui/logger';
 import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { hasOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { isReviewAgentRunActionIdV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveBoundSessionSecretRequestTarget } from '@happier-dev/protocol/actions/executor/sessionSecretRequestTarget';
 import { decideApprovalRequestTransition, settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
@@ -348,6 +349,12 @@ export function createCliActionExecutorHarness(
           error: 'requester_context_unavailable', effectAttempted: false });
       }
       const mode = binding.accountEncryptionMode;
+      // A new Ask is sealed to the requester's own Account. Credentials from a requester that
+      // carries no own X-Wing key can't name it, so nothing is created.
+      if (!('artifactId' in args) && mode === 'e2ee' && !hasOwnAccountXWingPublicKey(requester.credentials)) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'approvals_not_supported',
+          error: 'approvals_not_supported', effectAttempted: false });
+      }
       const store = createCliApprovalsArtifactStore({
         credentials: requester.credentials, serverId: params.serverId,
         serverIdentityId: requester.authorization.binding.serverIdentityId,

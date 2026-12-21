@@ -138,7 +138,7 @@ it.each([
       if (switchedForeign && (!invocation || 'ok' in invocation)) throw new Error('Requester policy was not admitted');
       const settingsReadsBeforeInvocation = requests.filter(url => url === '/v2/account/settings').length;
       const carried = sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
-        credentials: encodeRequesterCredentials(credentials, { requesterAccountId: accountId, targetOwnerAccountId: decidingAccountId }),
+        credentials: await encodeRequesterCredentials(credentials, { requesterAccountId: accountId, targetOwnerAccountId: decidingAccountId }),
         ...(transportMaterial ? { transportMaterial } : {}),
         ...(invocation && !('ok' in invocation) ? { invocation } : {}),
         installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
@@ -178,7 +178,7 @@ it.each([
       if (sealed && workflow && !switchedForeign) expect(prepared?.authorization.requesterAccountContext).toEqual(carried.requesterAccountContext);
       else expect(prepared?.authorization.requesterAccountContext).toBeUndefined();
       if (!switchedForeign) {
-        const expected = decodeStoredCredentials(encodeRequesterCredentials(credentials))!;
+        const expected = decodeStoredCredentials(await encodeRequesterCredentials(credentials))!;
         expect(readRequesterAccountActionContext(prepared?.authorization)?.credentials)
           .toMatchObject({ token: expected.token, encryption: expected.encryption });
       } else expect(readRequesterAccountActionContext(prepared?.authorization)).toBeNull();
@@ -280,7 +280,7 @@ it.each([
             if (!invocation || 'ok' in invocation) throw new Error('Expected guest binding invocation');
             const sealedBinding = sealExternalActionRequesterAccountContextV1({
               authorization: root, purpose: { kind: 'external_action' },
-              credentials: encodeRequesterCredentials(credentials, { requesterAccountId: accountId, targetOwnerAccountId: decidingAccountId }),
+              credentials: await encodeRequesterCredentials(credentials, { requesterAccountId: accountId, targetOwnerAccountId: decidingAccountId }),
               transportMaterial, invocation,
               installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes,
             });

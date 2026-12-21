@@ -190,6 +190,17 @@ matching 0.3 App and Home sources because older development clients validate
 the selected rows strictly. The persisted Automation shape and the V3
 withdrawal receipt stay the same.
 
+## Requester Asks on another person's Machine (unreleased 0.3)
+
+Installation-sealed requester credentials can carry `accountXWingPublicKey`, the
+requester Account's own X-Wing public key. It is optional and additive. A receiving
+Machine uses it to seal the requester's Ask once the Home's signed seal proof names
+it. If the field is missing, an Ask that needs it is refused with
+`approvals_not_supported` before anything is created. The credential schema is
+closed, so a 0.3 Machine from before this field refuses credentials that carry it.
+Both sides must load together. No stored format changes beyond the same optional
+field in private Session custody.
+
 ## Session start on another person's Machine (unreleased 0.3)
 
 The Home decides whether a start carries the requester's sign-in and answers

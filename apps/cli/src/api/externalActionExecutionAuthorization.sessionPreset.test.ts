@@ -74,7 +74,9 @@ it('projects rootless predecessor handoff custody without re-deciding Home PQ ad
   const prepared = await prepareSessionHandoffRequesterBootstrap({ credentials: { token: 'requester', encryption },
     serverHttpBaseUrl: 'https://home.example', request });
   expect(prepared).toEqual({ ...request, requesterBootstrap: { v: 1, disposition: 'ordinary_requester',
-    credentials: { token: 'requester', encryption: { publicKey: encodeBase64(encryption.publicKey), machineKey: encodeBase64(machineKey) } } } });
+    credentials: { token: 'requester', encryption: { publicKey: encodeBase64(encryption.publicKey), machineKey: encodeBase64(machineKey),
+      // The requester's own public seal key travels; its content root never does.
+      accountXWingPublicKey: encodeBase64(await deriveAccountXWingDraft11PublicKey(encryption.contentRoot)) } } } });
   expect(read).not.toHaveBeenCalled();
 });
 

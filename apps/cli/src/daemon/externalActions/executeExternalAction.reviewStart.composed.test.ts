@@ -146,7 +146,7 @@ async function startReview(request: ReviewRequest = {}) {
         sessionActionSource: { machineId, installationId: installation.installationId } } : {}),
     } });
     const accountAuthorization = request.encrypted ? rootAuthorization : sealExternalActionRequesterAccountContextV1({ authorization: rootAuthorization,
-      credentials: encodeRequesterCredentials(credentials, { requesterAccountId: requesterId, targetOwnerAccountId: custodianAccountId }), purpose: { kind: 'external_action' }, installationPublicKey: installationKey, randomBytes,
+      credentials: await encodeRequesterCredentials(credentials, { requesterAccountId: requesterId, targetOwnerAccountId: custodianAccountId }), purpose: { kind: 'external_action' }, installationPublicKey: installationKey, randomBytes,
       ...(request.agentSession ? {} : {
         invocation: request.unsignedForeignCaller ? {
           caller: { kind: 'session' as const, sessionId: otherSessionId, starterDepth: 0, turnDepth: 0 },

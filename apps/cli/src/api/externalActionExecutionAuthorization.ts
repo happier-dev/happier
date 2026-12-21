@@ -2032,7 +2032,7 @@ async function prepareOriginalAccountAction(
           if ('ok' in sealed) return sealed;
           authorization = sealed;
         } else {
-          const credentials = controllerMaterial ? undefined : encodeRequesterCredentials(input.credentials, {
+          const credentials = controllerMaterial ? undefined : await encodeRequesterCredentials(input.credentials, {
             requesterAccountId: root.accountId, targetOwnerAccountId: root.custodianAccountId,
           });
           const executorKeyPin = foreignLeaf ? undefined : await readOwnInstalledExecutorKeyPin(installed, input.credentials, mode.mode,
@@ -2240,7 +2240,7 @@ async function prepareOriginalAccountAction(
             authorization = sealed;
           } else {
             const { binding: root } = authorization;
-            const credentials = encodeRequesterCredentials(input.credentials, { requesterAccountId: root.accountId,
+            const credentials = await encodeRequesterCredentials(input.credentials, { requesterAccountId: root.accountId,
               targetOwnerAccountId: root.custodianAccountId });
             const operand = selectedProviderConnectionInputKeyV1(actionId);
             const providerStorage = operand && !invocation?.selectedProviderConnection
@@ -2281,7 +2281,7 @@ async function prepareOriginalAccountAction(
             if (refusal) return refusal;
           }
           const purpose = { kind: 'managed_finite_wake', target: wake.target } as const;
-          const credentials = encodeRequesterCredentials(input.credentials, { requesterAccountId: authorization.binding.accountId,
+          const credentials = await encodeRequesterCredentials(input.credentials, { requesterAccountId: authorization.binding.accountId,
             targetOwnerAccountId: readRequesterAccountContextTargetOwnerAccountIdV1(authorization, purpose) });
           const installationPublicKey = decodeBase64(wake.installationPublicKey, 'base64url');
           let executorKeyPin: Awaited<ReturnType<typeof readOwnInstalledExecutorKeyPin>>;

@@ -292,7 +292,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       const issuedToken = `e30.${Buffer.from(JSON.stringify({ sub: requesterAccountId, jti: 'issued-requester' })).toString('base64url')}.fixture`;
       const requesterMode = input.requesterEncryption ?? 'plain';
       const requesterKeys = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(23));
-      const requesterCredentials = requesterMode === 'e2ee' ? encodeRequesterCredentials({ token: issuedToken,
+      const requesterCredentials = requesterMode === 'e2ee' ? await encodeRequesterCredentials({ token: issuedToken,
         encryption: { type: 'dataKey', publicKey: requesterKeys.publicKey, machineKey: requesterKeys.secretKey } }) : { token: issuedToken };
       const restoreAxiosRequest = installAxiosRequestMethodAdapter();
       const service = { pluginId: fixture.gateway.pluginId, localId: 'accounts' };

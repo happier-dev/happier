@@ -552,7 +552,7 @@ describe('managed continuation through the ordinary public Action transport', ()
                 const sealed = sealExternalActionRequesterAccountContextV1({ authorization,
                     purpose: { kind: 'machine_rpc', method: RPC_METHODS.MACHINE_SETUP_PLAN, params,
                         recipient: { machineId: child.machineId, installationId: installation.installationId } },
-                    credentials: encodeRequesterCredentials(credentials),
+                    credentials: await encodeRequesterCredentials(credentials),
                     installationPublicKey: keys.publicKey, randomBytes: nacl.randomBytes });
                 const execution = createExternalActionMachineRpcExecution({ context: {
                     externalActionExecutionAuthorization: sealed, externalActionTarget: target }, effectActionId: 'machines.setup.plan',
