@@ -194,7 +194,8 @@ export function ConnectedServicesConnectMore(props: ConnectedServicesConnectMore
                 <SurfaceStateCard
                     testID="connected-services-first-run"
                     kind="empty"
-                    size="pane"
+                    // The first run owns the page: its hero takes the page state's size (lab csvc P0), not a pane's.
+                    size={phone ? 'phone' : 'page'}
                     icon={(
                         <View style={styles.firstRunMarks}>
                             {catalog.filter(entry => getConnectedServiceSetupPresentation(entry.service, entry.entry)?.firstRun === true).slice(0, 3).map((entry) => (

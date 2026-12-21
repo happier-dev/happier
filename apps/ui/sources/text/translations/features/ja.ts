@@ -18301,7 +18301,7 @@ const providerCompletenessTranslations = { ja: {
             adapterInvalid: 'エージェントのプロバイダーアダプターを検証できませんでした。',
             unknown: '新しい互換性条件を確認する必要があります。',
         },
-        unsavedDescription: 'このプロバイダーの下書きを破棄しますか？保存済みシークレットはアカウントで共有されるため、引き続き利用できます。',
+        unsavedDescription: 'このプロバイダーの下書きを破棄しますか？保存したキーはシークレットに残ります。',
         recoveryActions: {
             reviewFeatures: 'プロバイダーの利用可否を確認',
             chooseConnection: 'プロバイダーを選択',

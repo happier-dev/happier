@@ -18241,7 +18241,7 @@ const providerCompletenessTranslations = { zhHans: {
             adapterInvalid: '无法验证此智能体的提供商适配器。',
             unknown: '有一项较新的兼容性条件需要检查。',
         },
-        unsavedDescription: '要丢弃此提供商草稿吗？“已存密钥”是账户共享对象，仍会保留。',
+        unsavedDescription: '要丢弃此提供商草稿吗？已保存的密钥仍保留在“已存密钥”中。',
         recoveryActions: {
             reviewFeatures: '查看提供商可用性',
             chooseConnection: '选择提供商',

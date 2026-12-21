@@ -18351,7 +18351,7 @@ const providerCompletenessTranslations = { pt: {
             adapterInvalid: 'Não foi possível validar o adaptador do fornecedor do agente.',
             unknown: 'Uma condição de compatibilidade mais recente requer revisão.',
         },
-        unsavedDescription: 'Descartar este rascunho de fornecedor? Os Segredos guardados são objetos partilhados da conta e continuarão disponíveis.',
+        unsavedDescription: 'Descartar este rascunho de fornecedor? As chaves que guardou ficam nos Segredos.',
         recoveryActions: {
             reviewFeatures: 'Rever disponibilidade dos fornecedores',
             chooseConnection: 'Escolher fornecedor',

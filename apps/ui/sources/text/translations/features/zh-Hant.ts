@@ -18261,7 +18261,7 @@ const providerCompletenessTranslations = { zhHant: {
             adapterInvalid: '無法驗證此代理程式的供應商轉接器。',
             unknown: '較新的相容性條件需要檢視。',
         },
-        unsavedDescription: '要捨棄此供應商草稿嗎？「已儲存的祕密」是帳戶共用物件，仍會保留。',
+        unsavedDescription: '要捨棄此供應商草稿嗎？已儲存的金鑰仍保留在「已儲存的祕密」中。',
         recoveryActions: {
             reviewFeatures: '檢視供應商可用性',
             chooseConnection: '選擇供應商',

@@ -18379,7 +18379,7 @@ const providerCompletenessTranslations = { ca: {
             adapterInvalid: 'No s’ha pogut validar l’adaptador de proveïdor de l’agent.',
             unknown: 'Cal revisar una condició de compatibilitat més recent.',
         },
-        unsavedDescription: 'Vols descartar aquest esborrany de proveïdor? Els Secrets desats són objectes compartits del compte i continuaran disponibles.',
+        unsavedDescription: 'Vols descartar aquest esborrany de proveïdor? Les claus que has desat es queden a Secrets.',
         recoveryActions: {
             reviewFeatures: 'Revisa la disponibilitat dels proveïdors',
             chooseConnection: 'Tria un proveïdor',

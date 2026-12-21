@@ -148,16 +148,12 @@ export function ProviderAddDetailSections(
               ? 'settingsProvidersCollection.addDetail.sourceBuiltIn'
               : 'settingsProvidersCollection.addDetail.sourcePlugin',
           )}
-          subtitle={[
-            t(
-              source.provenance === 'first_party'
-                ? 'settingsProvidersCollection.addDetail.sourceBuiltInBody'
-                : 'settingsProvidersCollection.addDetail.sourcePluginBody',
-            ),
-            source.websiteUrl ? hostOf(source.websiteUrl) : null,
-          ]
-            .filter(Boolean)
-            .join(' · ')}
+          // The website is said once, by its own link row below.
+          subtitle={t(
+            source.provenance === 'first_party'
+              ? 'settingsProvidersCollection.addDetail.sourceBuiltInBody'
+              : 'settingsProvidersCollection.addDetail.sourcePluginBody',
+          )}
           icon={glyph(
             source.provenance === 'first_party'
               ? 'shield-check'

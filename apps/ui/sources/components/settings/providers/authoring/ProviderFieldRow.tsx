@@ -16,7 +16,8 @@ export function ProviderOptionalTag(): React.ReactElement {
 
 /**
  * A provider form field as a page row: the label (and what it is for) on the left, the field on the
- * right, beneath the label on narrow widths; multi-line fields always sit beneath it.
+ * right, beneath the label on narrow widths. Multi-line fields, and the mono values (a base URL, a path)
+ * that a right-hand field would cut, always sit beneath it at the column's width (lab PA1's key field).
  */
 export const ProviderFieldRow = React.memo(React.forwardRef<TextInput, Readonly<{
     testID?: string;
@@ -43,7 +44,7 @@ export const ProviderFieldRow = React.memo(React.forwardRef<TextInput, Readonly<
             titleAccessory={props.optional ? <ProviderOptionalTag /> : undefined}
             subtitle={props.description}
             subtitleLines={0}
-            accessoryLayout={props.multiline ? 'stacked' : 'adaptive'}
+            accessoryLayout={props.multiline || props.monospace ? 'stacked' : 'adaptive'}
             showChevron={false}
             rightElement={(
                 <FieldTextInput

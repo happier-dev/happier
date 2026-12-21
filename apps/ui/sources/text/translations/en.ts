@@ -7600,7 +7600,7 @@ const enSettingsProviders = {
     destinationMachine: 'This machine',
     destinationAccount: 'Account',
     unsavedDescription:
-      'Discard this provider draft? Saved Secrets are shared account objects and will remain available.',
+      'Discard this provider draft? Keys you saved stay in Secrets.',
   },
   errors: {
     secretMissingTitle: 'API key needed',

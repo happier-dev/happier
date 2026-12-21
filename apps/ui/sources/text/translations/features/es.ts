@@ -18301,7 +18301,7 @@ const providerCompletenessTranslations = { es: {
             adapterInvalid: 'No se ha podido validar el adaptador de proveedor del agente.',
             unknown: 'Hay que revisar una condición de compatibilidad más reciente.',
         },
-        unsavedDescription: '¿Descartar este borrador de proveedor? Los Secretos guardados son objetos compartidos de la cuenta y seguirán disponibles.',
+        unsavedDescription: '¿Descartar este borrador de proveedor? Las claves que guardaste siguen en Secretos.',
         recoveryActions: {
             reviewFeatures: 'Revisar disponibilidad de proveedores',
             chooseConnection: 'Elegir proveedor',

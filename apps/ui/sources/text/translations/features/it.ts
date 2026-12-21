@@ -18365,7 +18365,7 @@ const providerCompletenessTranslations = { it: {
             adapterInvalid: 'Non è stato possibile convalidare l’adattatore del provider dell’agente.',
             unknown: 'Una condizione di compatibilità più recente richiede una verifica.',
         },
-        unsavedDescription: 'Eliminare questa bozza del provider? I Segreti salvati sono oggetti condivisi dell’account e resteranno disponibili.',
+        unsavedDescription: 'Eliminare questa bozza del provider? Le chiavi salvate restano nei Segreti.',
         recoveryActions: {
             reviewFeatures: 'Controlla la disponibilità dei provider',
             chooseConnection: 'Scegli provider',

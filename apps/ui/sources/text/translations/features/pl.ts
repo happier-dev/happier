@@ -18393,7 +18393,7 @@ const providerCompletenessTranslations = { pl: {
             adapterInvalid: 'Nie udało się zweryfikować adaptera dostawcy dla tego agenta.',
             unknown: 'Nowszy warunek zgodności wymaga sprawdzenia.',
         },
-        unsavedDescription: 'Odrzucić ten szkic dostawcy? Zapisane sekrety są współdzielonymi obiektami konta i pozostaną dostępne.',
+        unsavedDescription: 'Odrzucić ten szkic dostawcy? Zapisane klucze zostają w Sekretach.',
         recoveryActions: {
             reviewFeatures: 'Sprawdź dostępność dostawców',
             chooseConnection: 'Wybierz dostawcę',

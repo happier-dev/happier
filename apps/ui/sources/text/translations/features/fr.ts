@@ -18376,7 +18376,7 @@ const providerCompletenessTranslations = { fr: {
             adapterInvalid: 'L’adaptateur de provider de l’agent n’a pas pu être validé.',
             unknown: 'Une condition de compatibilité plus récente demande une vérification.',
         },
-        unsavedDescription: 'Abandonner ce brouillon de provider ? Les secrets enregistrés sont des objets partagés du compte et resteront disponibles.',
+        unsavedDescription: 'Abandonner ce brouillon de provider ? Les clés enregistrées restent dans Secrets.',
         recoveryActions: {
             reviewFeatures: 'Vérifier la disponibilité des providers',
             chooseConnection: 'Choisir un provider',

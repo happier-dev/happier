@@ -7224,7 +7224,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             destinationScope: 'Geltungsbereich des Ziels',
             destinationMachine: 'Dieser Rechner',
             destinationAccount: 'Konto',
-            unsavedDescription: 'Diesen Provider-Entwurf verwerfen? Gespeicherte Secrets gehören zum Konto und bleiben verfügbar.',
+            unsavedDescription: 'Diesen Provider-Entwurf verwerfen? Gespeicherte Schlüssel bleiben in Secrets.',
         },
         errors: {
             machineOfflineTitle: "Dieser Rechner ist offline",
