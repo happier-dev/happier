@@ -24094,6 +24094,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
     },
 
     problem: {
+        sessionReplyTimedOut: 'Der Agent hat nicht rechtzeitig geantwortet.',
         preExecution: {
             machineCheckFailed: "Happier konnte den Rechner dieses Workflows nicht prüfen.",
             agentProbeFailed: "Happier konnte nicht prüfen, ob der ausgewählte Agent starten kann.",

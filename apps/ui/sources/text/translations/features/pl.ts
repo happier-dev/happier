@@ -24610,6 +24610,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
     },
 
     problem: {
+        sessionReplyTimedOut: 'Agent nie odpowiedział na czas.',
         preExecution: {
             machineCheckFailed: "Happier nie mógł sprawdzić maszyny używanej przez ten przepływ pracy.",
             agentProbeFailed: "Happier nie mógł sprawdzić, czy wybrany agent może się uruchomić.",

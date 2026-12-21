@@ -24458,6 +24458,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
     },
 
     problem: {
+        sessionReplyTimedOut: '智能体未能及时回复。',
         preExecution: {
             machineCheckFailed: "Happier 无法检查此工作流使用的机器。",
             agentProbeFailed: "Happier 无法检查所选智能体能否启动。",

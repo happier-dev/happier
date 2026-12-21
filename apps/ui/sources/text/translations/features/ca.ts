@@ -24600,6 +24600,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
     },
 
     problem: {
+        sessionReplyTimedOut: 'L’agent no ha respost a temps.',
         preExecution: {
             machineCheckFailed: "Happier no ha pogut comprovar la màquina que fa servir aquest flux de treball.",
             agentProbeFailed: "Happier no ha pogut comprovar si l’agent seleccionat es pot iniciar.",

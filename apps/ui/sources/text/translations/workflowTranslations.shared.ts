@@ -1275,6 +1275,7 @@ export const en = {
     problem: {
         pullRequestHeadUnavailable,
         preExecution: preExecutionProblemCopy,
+        sessionReplyTimedOut: 'The agent didn’t reply in time.',
         commandFailed: 'The command failed.',
         title: 'That did not work',
         waitingTitle: 'Not possible yet',

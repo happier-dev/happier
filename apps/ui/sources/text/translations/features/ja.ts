@@ -24518,6 +24518,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
     },
 
     problem: {
+        sessionReplyTimedOut: 'エージェントから時間内に応答がありませんでした。',
         preExecution: {
             machineCheckFailed: "Happier はこのワークフローで使うマシンを確認できませんでした。",
             agentProbeFailed: "Happier は選択したエージェントを起動できるか確認できませんでした。",

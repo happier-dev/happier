@@ -102,6 +102,12 @@ describe('workflowProblemPresentation', () => {
         });
     });
 
+    it('keeps the typed Agent reply timeout on an interrupted Run', () => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'interrupted', errorCode: 'session_reply_timeout' })).toMatchObject({
+            message: 'workflows.problem.sessionReplyTimedOut', repair: 'none', accessibilitySemantics: 'alert',
+        });
+    });
+
     it('names the selected Machine only for a target refusal', () => {
         const context = { machineName: 'Build computer' };
         expect(resolveWorkflowProblemPresentation(actionError('target_unavailable'), undefined, context).message)

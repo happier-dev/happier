@@ -24478,6 +24478,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
     },
 
     problem: {
+        sessionReplyTimedOut: '代理程式未能及時回覆。',
         preExecution: {
             machineCheckFailed: "Happier 無法檢查此工作流程使用的機器。",
             agentProbeFailed: "Happier 無法檢查選取的代理程式能否啟動。",

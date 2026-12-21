@@ -24621,6 +24621,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
     },
 
     problem: {
+        sessionReplyTimedOut: 'Агент не ответил вовремя.',
         preExecution: {
             machineCheckFailed: "Happier не смог проверить машину, которую использует этот рабочий процесс.",
             agentProbeFailed: "Happier не смог проверить, может ли запуститься выбранный агент.",
