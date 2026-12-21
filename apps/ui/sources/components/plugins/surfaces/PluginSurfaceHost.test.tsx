@@ -20050,10 +20050,8 @@ describe('installed Session widget through the mounted plugin controller', () =>
         });
         const context = (reactNativeSurfaceProps.at(-1) as { renderContext: RenderContext }).renderContext;
         if (!resourceGranted) {
-            // Borrowed Account host reads install these same method names, but
-            // never grant the widget's selected plugin Resource.
-            expect(context.hostApi.version().methods).toContain('readResource');
-            expect(context.hostApi.version().methods).toContain('watchResource');
+            expect(context.hostApi.version().methods).not.toContain('readResource');
+            expect(context.hostApi.version().methods).not.toContain('watchResource');
             await vi.waitFor(() => expect(screen.getTextContent(), surfaceFixtureDiagnostics(screen, pluginId)).toContain('Review status is unavailable'));
             expect(resourceReadMock).not.toHaveBeenCalled();
             expect(resourceWatchOpenMock).not.toHaveBeenCalled();
