@@ -1067,7 +1067,7 @@ export type DeploymentsActionInputById = {
         machineId?: string | undefined;
         includeDeleted?: true | undefined;
         includeTotal?: true | undefined;
-        projection?: 'activity' | 'previewHead' | undefined;
+        projection?: 'activity' | 'insights' | 'previewHead' | undefined;
         dataTargetLinks?: true | undefined;
         environmentIds?: string[] | undefined;
         previewRepositoryId?: string | undefined;
@@ -2297,6 +2297,19 @@ export type DeploymentsActionResultById = {
             previewTargetLinkId?: string | undefined;
             previewCompanionOfEnvironmentId?: string | undefined;
             name?: string | undefined;
+            insights?: undefined | {
+                product: {
+                    status: 'available';
+                    events: number;
+                    pageviews: number;
+                } | {
+                    status: 'unavailable';
+                };
+                errors: {
+                    status: 'unavailable';
+                };
+                regression: null;
+            };
         }[];
         nextCursor: null | string;
         projectSources?: ActionDtoShape_e2f778e8f4755693;
