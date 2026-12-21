@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { fileURLToPath } from 'node:url';
@@ -167,6 +167,49 @@ describe('scoped bundled publication', () => {
       if (!published.ok) throw new Error(JSON.stringify(published.diagnostics));
       expect(published.manifest.contributes.accountCollections).toMatchObject([collection]);
       await check();
+    } finally { fixture.cleanup(); }
+  });
+
+  it('refuses a committed same-version Account Collection change against the approved publication baseline', async () => {
+    const fixture = await createScopedPublicationFixture();
+    try {
+      unlinkSync(fixture.uiPath);
+      const sourcePath = join(fixture.repoRoot, 'packages/plugins/inspector/src/manifest.ts');
+      const assetPath = join(fixture.happyCliDir, 'assets/bundled-plugin-manifests/inspector.json');
+      const source = readFileSync(sourcePath, 'utf8');
+      const options = parseGeneratorCliArgs(['--root', fixture.repoRoot, '--workspace', 'plugins-inspector', '--mode', 'write']);
+      const publish = (publishedManifestBaseline?: { repositoryDir: string; revision: string }) =>
+        withWorkspaceBundleLock(lease => publishBundledPluginEntries({ ...options, publishedManifestBaseline }, lease),
+          { lockPath: join(fixture.repoRoot, 'publication.lock') });
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: fixture.repoRoot, encoding: 'utf8' }).trim();
+
+      async function generateVersionOne(maxLength: number) {
+        const definition = defineAccountCollection({
+          id: 'marks', schemaVersion: 1, rowIdField: 'id', serverReadable: ['id'], indexes: [],
+          identityFields: [],
+          schema: { type: 'object', properties: { id: { type: 'string', maxLength } }, required: ['id'], additionalProperties: false },
+        });
+        const collection = projectPluginAccountCollectionDeclaration(definition.id, definition);
+        writeFileSync(sourcePath, source.replace('"contributes":{',
+          `"contributes":{"accountCollections":[${JSON.stringify(collection)}],`));
+        await publish();
+        return [readFileSync(sourcePath), readFileSync(assetPath)] as const;
+      }
+
+      const approved = await generateVersionOne(64);
+      const incompatible = await generateVersionOne(128);
+      git('init', '-q');
+      const commit = (sourceBytes: Buffer, manifestBytes: Buffer, message: string) => {
+        writeFileSync(sourcePath, sourceBytes);
+        writeFileSync(assetPath, manifestBytes);
+        git('add', '--', sourcePath, assetPath);
+        git('-c', 'user.name=Publication fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', message);
+        return git('rev-parse', 'HEAD');
+      };
+      const revision = commit(...approved, 'approved version one');
+      commit(...incompatible, 'changed version one');
+      await expect(publish({ repositoryDir: fixture.repoRoot, revision }))
+        .rejects.toThrow(/'marks' at its published schemaVersion 1.*Bump its schemaVersion/u);
     } finally { fixture.cleanup(); }
   });
 

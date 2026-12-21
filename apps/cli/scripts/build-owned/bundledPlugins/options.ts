@@ -1,6 +1,7 @@
 import type { GeneratorMode } from './outputs.ts';
 
 export type GeneratorScope = 'all' | 'projections';
+export type PublishedManifestBaseline = Readonly<{ repositoryDir: string; revision: string }>;
 
 export type GeneratorOptions = Readonly<{
   rootDir: string;
@@ -33,6 +34,7 @@ export type GeneratorOptions = Readonly<{
   /** Private source-runtime output; never publishes into the checkout. */
   daemonOutputRoot?: string;
   inheritedFailuresStdin: boolean;
+  publishedManifestBaseline?: PublishedManifestBaseline;
   /** Npm publication explicitly prepares installed runtime/package bytes. */
   packageArtifacts?: boolean;
 }>;
@@ -217,7 +219,15 @@ export function parseGeneratorCliArgs(argv: readonly string[]): GeneratorOptions
     throw new Error('--scope projections is a check-only scope; write mode always publishes the complete output set');
   }
   const scope: GeneratorScope = daemonProjectionsOnly || (mode === 'check' && !packageArtifacts) ? 'projections' : 'all';
+  // Exact commit captures have no Git directory. Their caller supplies the
+  // approved parent in the repository that owns its objects.
+  const repositoryDir = process.env.HAPPIER_PUBLISHED_MANIFEST_REPOSITORY;
+  const revision = process.env.HAPPIER_PUBLISHED_MANIFEST_BASE;
+  if (Boolean(repositoryDir) !== Boolean(revision)) {
+    throw new Error('Published manifest baseline requires both its repository and revision');
+  }
   return {
+    ...(repositoryDir && revision ? { publishedManifestBaseline: { repositoryDir, revision } } : {}),
     rootDir,
     mode,
     scope,

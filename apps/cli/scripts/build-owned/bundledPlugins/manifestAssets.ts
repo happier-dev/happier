@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { renderCompactJsonLiteral } from './literals.ts';
 import { bundledPluginManifestAssetRelativePath } from './manifestAssetPath.mjs';
+import type { PublishedManifestBaseline } from './options.ts';
 import type { BundledPluginPackage } from './projectionFacts.ts';
 
 const { compactActionSchemas } = await import('./actionSchemas.ts');
@@ -16,7 +17,14 @@ type AdmittedManifest = Extract<ReturnType<typeof ingestPluginManifestV2>, { ok:
 
 const CLI_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
-/** The committed asset is the published contract; an unpublished working copy may still change. */
+function readApprovedAsset(baseline: PublishedManifestBaseline, relativePath: string): Buffer | null {
+  const path = `apps/cli/${relativePath}`;
+  const options = { cwd: baseline.repositoryDir };
+  const listed = execFileSync('git', ['ls-tree', '--name-only', baseline.revision, '--', path], options);
+  return listed.length === 0 ? null : execFileSync('git', ['cat-file', 'blob', `${baseline.revision}:${path}`], options);
+}
+
+/** A local author can compare the working copy with their committed projection. */
 function readCommittedAsset(relativePath: string): Buffer | null {
   try {
     return execFileSync('git', ['cat-file', 'blob', `HEAD:./${relativePath}`], { cwd: CLI_ROOT, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -44,10 +52,17 @@ function publishedContributions(published: Readonly<Record<string, unknown>>): P
  * contract at a published version strands every Account that saved the old one
  * (channel-state at v25, v30 and v35). Refuse it here, where it is produced.
  */
-function assertCollectionVersionsBumped(manifest: AdmittedManifest, published: Buffer | null): void {
+function assertCollectionVersionsBumped(
+  manifest: AdmittedManifest,
+  relativePath: string,
+  readPublishedAsset: (relativePath: string) => Buffer | null,
+): void {
+  const contributions = manifest.contributes?.accountCollections ?? [];
+  if (contributions.length === 0) return;
+  const published = readPublishedAsset(relativePath);
   if (published === null) return;
   const before = collectionDigests(manifest.id, publishedContributions(decodeBundledDeclarationManifest(published)));
-  for (const [collectionId, contract] of collectionDigests(manifest.id, manifest.contributes?.accountCollections ?? [])) {
+  for (const [collectionId, contract] of collectionDigests(manifest.id, contributions)) {
     const previous = before.get(collectionId);
     if (previous === undefined || previous.schemaVersion !== contract.schemaVersion
       || previous.contractDigest === contract.contractDigest) continue;
@@ -59,8 +74,13 @@ function assertCollectionVersionsBumped(manifest: AdmittedManifest, published: B
 /** Admit compact declaration assets without changing authored runtime agreement facts. */
 export function renderCliBundledPluginManifestAssets(params: Readonly<{
   pluginPackages: readonly BundledPluginPackage[];
+  publishedManifestBaseline?: PublishedManifestBaseline;
   readPublishedAsset?: (relativePath: string) => Buffer | null;
 }>): readonly Readonly<{ relativePath: string; out: string }>[] {
+  const { publishedManifestBaseline } = params;
+  const readPublishedAsset = params.readPublishedAsset ?? (publishedManifestBaseline
+    ? (relativePath: string) => readApprovedAsset(publishedManifestBaseline, relativePath)
+    : readCommittedAsset);
   return params.pluginPackages.map((entry) => {
     const admitted = ingestPluginManifestV2(compactActionSchemas(entry.manifest));
     if (!admitted.ok) {
@@ -73,7 +93,7 @@ export function renderCliBundledPluginManifestAssets(params: Readonly<{
       throw new Error(`Bundled plugin '${entry.pluginId}' declares optional host access (${optional.map(request => request.id).join(', ')}); bundled plugins have no installation review, so declare it as required`);
     }
     const relativePath = bundledPluginManifestAssetRelativePath(entry.pluginPackageId);
-    assertCollectionVersionsBumped(admitted.manifest, (params.readPublishedAsset ?? readCommittedAsset)(relativePath));
+    assertCollectionVersionsBumped(admitted.manifest, relativePath, readPublishedAsset);
     const out = renderBundledDeclarationAsset(`${renderCompactJsonLiteral(admitted.manifest)}\n`);
     return { relativePath, out };
   });

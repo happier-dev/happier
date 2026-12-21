@@ -807,6 +807,13 @@ export async function planBundledManifestCheck({ repo, git = gitAt(repo), base, 
     ...(generatorChanged || sharedRoots.size ? ['packages/plugins'] : [])] };
 }
 
+function bundledManifestBaselineEnvironment(repo, base) {
+  return base ? {
+    HAPPIER_PUBLISHED_MANIFEST_REPOSITORY: repo,
+    HAPPIER_PUBLISHED_MANIFEST_BASE: base,
+  } : {};
+}
+
 async function prepareBundledManifestCheck({ repo, git = gitAt(repo), base, tree, paths, env = process.env, recordInputs,
   reportCandidateInputs, includeOutputChanges }) {
   const candidate = await planBundledManifestCheck({ repo, git, base, tree, paths, includeOutputChanges });
@@ -821,7 +828,7 @@ async function prepareBundledManifestCheck({ repo, git = gitAt(repo), base, tree
       nodeArgs: ['--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs'),
         ...graph.conditions.map(condition => `--conditions=${condition}`)],
       args,
-      cwd: dir, env: treeEnvironment(dir, env),
+      cwd: dir, env: { ...treeEnvironment(dir, env), ...bundledManifestBaselineEnvironment(repo, base) },
     });
     if (result.status === 'passed') return [];
     const detail = result.loadError.message.replaceAll(`${dir}/`, '');
@@ -878,7 +885,7 @@ export async function renderBundledManifestPublication({ repo, base, tree, paths
   recordInputs?.(inputs);
   try {
     const entries = outputs.length ? await regenerateCommitOutputs({
-      repo, tree, outputs, env, installDir, capturePaths, recordInputs() {},
+      repo, base, tree, outputs, env, installDir, capturePaths, recordInputs() {},
     }) : [];
     const files = entries.map(([path, entry]) => {
       if (!entry) throw new Error(`Bundled manifest generator did not produce ${path}`);
@@ -1100,7 +1107,7 @@ function verifyRendererWrites(before, after, owns) {
 
 /** Render only the families the frozen packet carries. The caller publishes
  * only the named, producer-owned files from this disposable source capture. */
-export async function regenerateCommitOutputs({ repo, tree, outputs = [], env, recordInputs = () => {}, installDir = repo, capturePaths }) {
+export async function regenerateCommitOutputs({ repo, base, tree, outputs = [], env, recordInputs = () => {}, installDir = repo, capturePaths }) {
   const git = gitAt(repo);
   // The Action writer can project outside the SDK. It claims remaining
   // requested paths only if its exact output inventory includes them.
@@ -1178,7 +1185,8 @@ export async function regenerateCommitOutputs({ repo, tree, outputs = [], env, r
       try {
         before = sourceSnapshot(dir);
         const graph = BUNDLED_MANIFEST_GRAPH;
-        await run(graph.entry, ['--root', dir, '--mode', 'write', '--daemon-projections', '--daemon-output-root', staging]);
+        await run(graph.entry, ['--root', dir, '--mode', 'write', '--daemon-projections', '--daemon-output-root', staging],
+          { runnerEnv: { ...treeEnvironment(dir, env), ...bundledManifestBaselineEnvironment(repo, base) } });
         verifyRendererWrites(before, sourceSnapshot(dir), () => false);
         const { parseBundledPluginPublicationFailures } =
           await import(new URL('packages/cli-common/bundledPluginPublicationPolicy.mjs', tooling).href);
@@ -1663,6 +1671,8 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous, tooli
     })) return { reuse: true };
     return;
   }
+  if (previous.publicationBase !== base && (!previous.publicationBase || !base
+    || commitChangedPaths({ repo, base: previous.publicationBase, tree: base }).some(({ path }) => BUNDLED_MANIFEST_ASSET.test(path)))) return;
   const moved = changes.map(({ path }) => path).filter(path => recordedGeneratedInputsChanged(previous.inputs, [path]));
   if (!moved.length) return { reuse: true };
   const direct = previous.inputs.filter(input => !['apps/cli', 'apps/ui', 'apps/stack/scripts', 'scripts'].includes(input));
@@ -1780,7 +1790,8 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
       entrypoint: join(dir, BUNDLED_MANIFEST_GRAPH.entry),
       nodeArgs: ['--conditions=happier-source', '--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs')],
       args: ['--root', dir, '--mode', 'write', ...workspaceArgs], cwd: dir,
-      env: { ...treeEnvironment(dir, env), HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE: 'artifact',
+      env: { ...treeEnvironment(dir, env), ...bundledManifestBaselineEnvironment(repo, base),
+        HAPPIER_WORKSPACE_BUNDLE_PUBLICATION_MODE: 'artifact',
         // Only a regular publication seat can expand. Rolling and borrowed renders keep their normal width.
         HAPPIER_BUNDLED_PLUGIN_INSPECTORS: scopedOnly === false && (!scoped || publication.selected.size > 1)
           ? String(projectionInspectionConcurrency()) : '2' },
@@ -1813,7 +1824,7 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
       if (before.get(path)?.stamp === after.get(path)?.stamp) return [];
       return [[path, after.has(path) ? readFileSync(join(dir, path)).toString('base64') : null]];
     });
-    return { files, sourceTree: tree, sourcePaths: new Set(paths), walk: replay?.walk ?? completedBundledWalk(observe),
+    return { files, sourceTree: tree, publicationBase: base, sourcePaths: new Set(paths), walk: replay?.walk ?? completedBundledWalk(observe),
       selected: scoped ? publication.selected : undefined,
       inputs: [...new Set([...inputs, ...(plan?.inputs ?? []), ...productPaths])],
       translations: productPaths.has(PLUGIN_TRANSLATION_KEYS),
