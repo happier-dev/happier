@@ -201,16 +201,17 @@ it.each([
             const curtain = () => box.querySelector('[data-testid="launch-curtain"]');
             expect(curtain()).toBeTruthy();
             expect(held?.style.opacity, 'Welcome is hidden while the Loading mark is present').toBe('0');
-            await act(async () => releaseFonts?.());
-            await vi.waitFor(async () => {
-                await act(async () => {});
-                expect(curtainFade).toHaveBeenCalledOnce();
+            // Deliver the existing curtain release frame while the Welcome atlas is pending.
+            await act(async () => {
+                await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
             });
+            expect(curtainFade, 'Loading leaves after Still layout while the atlas is pending').toHaveBeenCalledOnce();
             expect(curtain()).toBeTruthy();
             expect(held?.style.opacity, 'Welcome is hidden while the Loading mark is leaving').toBe('0');
             await act(async () => finishCurtainFade());
             expect(curtain()).toBeNull();
             expect(Number(held?.style.opacity)).toBeGreaterThan(0);
+            expect(box.querySelector('[data-testid="welcome-planet"] [data-glyph-first-draw-ms]')).toBeNull();
             await act(async () => login().click());
             expect(onAction).toHaveBeenCalledOnce();
             expect(scene()).toBeNull();

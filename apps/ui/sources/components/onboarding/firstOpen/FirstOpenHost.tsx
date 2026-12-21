@@ -58,32 +58,27 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
     }, []);
     // The scene holds its last frame until the Welcome's own planet has painted under it (the desktop swap's rule).
     const welcomePainted = useRef(false);
-    const [destinationPainted, setDestinationPainted] = useState(false);
     const buildSettled = useRef(false);
     // Only a Welcome planet on screen reports a paint. A Welcome left before its planet drew, or a destination without
     // one (a Home that cannot be reached), has nothing to wait for.
     const planets = useRef(0);
-    const [planetMounted, setPlanetMounted] = useState(false);
     const mountPlanet = useCallback(() => {
         planets.current++;
-        setPlanetMounted(true);
         return () => {
             planets.current--;
             if (planets.current > 0) return;
-            setPlanetMounted(false);
             if (activePlay.current && buildSettled.current) settle();
         };
     }, [settle]);
     const welcomePaint = useMemo(() => ({
         onPainted: () => {
             welcomePainted.current = true;
-            setDestinationPainted(true);
             if (activePlay.current && buildSettled.current) settle();
         },
         mountPlanet,
         planet: scene ? { create: scene.createOpeningPlanet, durationS: scene.openingSceneSeconds } : undefined,
     }), [mountPlanet, scene, settle]);
-    const stillPaint = useMemo(() => ({ onPainted: welcomePaint.onPainted, mountPlanet }), [mountPlanet, welcomePaint]);
+    const preparingPaint = useMemo(() => ({ onPainted: welcomePaint.onPainted, mountPlanet }), [mountPlanet, welcomePaint]);
     const fadeToRest = useCallback(() => {
         activePlay.current = false;
         opacity.setValue(0.65);
@@ -201,9 +196,9 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
     }, [interrupt, playing, scene, skip]);
 
     const contentLayout = phase === 'preparing' ? onFirstLayout : null;
-    // A cold start's Loading planet stays until the opening's first frame (or its Still) is up.
-    const waitsForPaint = decision !== 'overlay-eligible' && !destinationPainted;
-    useLaunchCurtainHold((decision !== 'overlay-eligible' && phase === 'preparing') || (waitsForPaint && planetMounted && !playing));
+    // A Still destination can use the page base if its decorative planet has not painted yet.
+    const preparingLaunch = decision !== 'overlay-eligible' && phase === 'preparing';
+    useLaunchCurtainHold(preparingLaunch);
     const Scene = scene?.FirstOpenScene;
     const holdingDestination = (decision === 'in-app' && phase === 'preparing') || stillBehindCurtain;
     return (
@@ -215,7 +210,7 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
                 importantForAccessibility={holdingDestination ? 'no-hide-descendants' : undefined}>
                 <FirstOpenContentLayout.Provider value={contentLayout}>
                     <FirstOpenWelcomeEpoch.Provider value={typeof phase === 'object' ? phase.epoch : replicaClosed ? null : replica}>
-                        <FirstOpenOwnsWelcomePaint.Provider value={playing ? welcomePaint : waitsForPaint ? stillPaint : null}>
+                        <FirstOpenOwnsWelcomePaint.Provider value={playing ? welcomePaint : preparingLaunch ? preparingPaint : null}>
                             <FirstOpenWelcomeModelContext.Provider value={waitingForReplica ? publishWelcome : null}>
                                 {children}
                             </FirstOpenWelcomeModelContext.Provider>

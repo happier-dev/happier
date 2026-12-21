@@ -48,11 +48,12 @@ it('lets the Loading mark go when the person signs up before the Welcome planet 
         { nativeEvent: { layout: { x: 0, y: 0, width: 450, height: 550 } } }));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
     await advancePaint();
-    // The Welcome is laid out, but its planet has not drawn: the mark still stands over it.
-    expect(curtain()).toBe('up');
+    // Still Welcome has laid out, so the Loading mark leaves while its planet is pending.
+    expect(curtain()).toBe('leaving');
 
     await screen.update(page(true));
     await advancePaint();
+    expect(screen.findByTestId('signed-in')).toBeTruthy();
     expect(curtain()).toBe('leaving');
     await screen.unmount();
 });
