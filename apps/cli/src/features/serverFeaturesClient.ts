@@ -22,6 +22,8 @@ export type CliServerFeaturesSnapshot =
       features: ServerFeatures;
       /** Whether the descriptor-bearing projection was authenticated or public/advisory. */
       provenance?: 'authenticated' | 'public';
+      /** The exact base URL used by the feature request. */
+      observedServerUrl?: string;
     }>
   | Readonly<{ status: 'unsupported'; reason: 'endpoint_missing' | 'invalid_payload' }>
   | Readonly<{
@@ -130,6 +132,7 @@ async function requestServerFeaturesSnapshot(
   const authenticatedPath = '/v1/features/authenticated';
   const publicPath = '/v1/features';
   const fetchImpl = params.fetchImpl ?? fetchWithConfiguredHomeTransport;
+  const observedServerUrl = normalizeBaseUrl(params.serverUrl);
 
   try {
     return await withAbortTimeout<CliServerFeaturesSnapshot>(params.timeoutMs, async (signal) => {
@@ -142,11 +145,11 @@ async function requestServerFeaturesSnapshot(
       const conditionalEtag = projection === 'public' ? conditionalPublic?.retained?.etag : undefined;
       const baseHeaders: Record<string, string> | undefined = authorizationHeaders
         ? { ...authorizationHeaders }
-        : token ? { Authorization: `Bearer ${await sessionSignInToken(token, () => `${normalizeBaseUrl(params.serverUrl)}${requestPath}`)}` } : undefined;
+        : token ? { Authorization: `Bearer ${await sessionSignInToken(token, () => `${observedServerUrl}${requestPath}`)}` } : undefined;
       const requestHeaders = conditionalEtag
         ? { ...(baseHeaders ?? {}), 'If-None-Match': conditionalEtag }
         : baseHeaders;
-      let response = await fetchWithCredentialRedirectRefusal(`${normalizeBaseUrl(params.serverUrl)}${requestPath}`, {
+      let response = await fetchWithCredentialRedirectRefusal(`${observedServerUrl}${requestPath}`, {
         method: 'GET',
         redirect: params.redirect ?? 'manual',
         ...(requestHeaders ? { headers: requestHeaders } : {}),
@@ -155,7 +158,7 @@ async function requestServerFeaturesSnapshot(
 
       if (projection === 'authenticated' && token && !params.resolveAuthorizationHeaders && isEndpointMissing(response.status)) {
         provenance = 'public';
-        response = await fetchWithCredentialRedirectRefusal(`${normalizeBaseUrl(params.serverUrl)}${publicPath}`, {
+        response = await fetchWithCredentialRedirectRefusal(`${observedServerUrl}${publicPath}`, {
           method: 'GET',
           redirect: params.redirect ?? 'manual',
           signal,
@@ -196,7 +199,7 @@ async function requestServerFeaturesSnapshot(
       signal.throwIfAborted();
       if (!parsed) return { status: 'unsupported', reason: 'invalid_payload' };
 
-      const ready: Extract<CliServerFeaturesSnapshot, { status: 'ready' }> = { status: 'ready', features: parsed, provenance };
+      const ready: Extract<CliServerFeaturesSnapshot, { status: 'ready' }> = { status: 'ready', features: parsed, provenance, observedServerUrl };
       if (conditionalPublic && projection === 'public') {
         const responseEtag = response.headers.get('etag')?.trim();
         if (responseEtag) publicEtags.set(conditionalPublic.key, { etag: responseEtag, snapshot: ready });

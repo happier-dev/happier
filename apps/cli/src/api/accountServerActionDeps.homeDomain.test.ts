@@ -10,6 +10,11 @@ import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
 
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { reloadConfiguration } from '@/configuration';
+import { setServerProfileEndpointsById } from '@/server/serverProfiles';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { createAccountServerActionDeps } from './accountServerActionDeps';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -145,6 +150,56 @@ describe('Home family CLI adapter', () => {
       actionId: 'home.mtls.test', input: {}, context: { surface: 'mcp', authority: 'account_automation', serverId: 'home' },
     })).resolves.toEqual({ status: 'unavailable', reason: 'connection_required' });
     expect(attempts).toEqual([]);
+  });
+
+  it.each([
+    { connection: 'verified HTTPS', carrier: 'https://gateway.home.test', identity: 'srv_certificate_home',
+      expected: ['POST https://gateway.home.test/v1/home/mtls/test'] },
+    { connection: 'unverified HTTPS', carrier: 'https://gateway.home.test', identity: undefined,
+      expected: ['GET https://gateway.home.test/v1/features/authenticated', 'POST https://gateway.home.test/v1/home/mtls/test'] },
+    { connection: 'loopback Iroh', carrier: 'http://127.0.0.1:30872', identity: undefined,
+      expected: ['GET http://127.0.0.1:30872/v1/features/authenticated', 'GET https://gateway.home.test/v1/features',
+        'POST https://gateway.home.test/v1/home/mtls/test'] },
+  ])('counts certificate Test network waves over $connection', async ({ carrier, identity, expected }) => {
+    await withTempDir('happier-certificate-test-dispatch-', async homeDir => {
+      const gateway = 'https://gateway.home.test';
+      const identityId = 'srv_certificate_home';
+      const paths: string[] = [];
+      const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+        'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'NO_PROXY']);
+      const transport = vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) => {
+        const url = new URL(request instanceof Request ? request.url : String(request));
+        paths.push(`${init?.method ?? 'GET'} ${url.href}`);
+        if (!url.pathname.startsWith('/v1/features')) throw new Error(`Unexpected feature request: ${url.href}`);
+        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: identityId } } });
+      });
+      const restoreGateway = installAxiosFastifyAdapter({ app, origin: gateway });
+      app.post('/v1/home/mtls/test', async request => {
+        paths.push(`POST ${gateway}${request.url}`);
+        expect(request.headers.authorization).toBe('Bearer bound');
+        return { status: 'recognized', identity: { displayName: 'Machine certificate' }, eligibility: 'existing' };
+      });
+      try {
+        env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+          HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined,
+          NO_PROXY: 'gateway.home.test,127.0.0.1' });
+        reloadConfiguration();
+        await setServerProfileEndpointsById({ id: 'certificate-home', serverUrl: gateway, webappUrl: gateway, use: false });
+        const deps = createAccountServerActionDeps({
+          token: 'bound', serverId: 'certificate-home', serverHttpBaseUrl: carrier, serverIdentityId: identity,
+          resolveServerFeaturesSnapshot: () => observeServerFeaturesSnapshot({ serverUrl: carrier, token: 'bound' }),
+        });
+        await expect(deps.homeDomainAction!({
+          actionId: 'home.mtls.test', input: {}, context: { surface: 'cli', authority: 'present_user', serverId: 'certificate-home' },
+        })).resolves.toEqual({ status: 'recognized', identity: { displayName: 'Machine certificate' }, eligibility: 'existing' });
+        expect(paths).toEqual(expected);
+      } finally {
+        restoreGateway();
+        transport.mockRestore();
+        env.restore();
+        reloadConfiguration();
+      }
+    });
   });
 
   it('keeps an unavailable Folder transport status instead of calling it unsupported', async () => {

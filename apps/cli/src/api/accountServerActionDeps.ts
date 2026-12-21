@@ -1801,12 +1801,18 @@ export function createAccountServerActionDeps(input: Readonly<{
         if (actionContext?.surface !== 'cli' || actionContext.authority !== 'present_user'
           || actionContext.externalActionCredential || actionContext.externalActionExecutionAuthorization) return unavailable;
         const snapshot = serverIdentityId ? undefined : await input.resolveServerFeaturesSnapshot?.();
-        const observedIdentity = serverIdentityId ?? (snapshot?.status === 'ready' && snapshot.provenance === 'authenticated'
-          ? normalizeServerIdentityIdCapability(snapshot.features.capabilities.serverIdentity?.serverIdentityId) : undefined);
+        const authenticatedSnapshot = snapshot?.status === 'ready' && snapshot.provenance === 'authenticated'
+          ? snapshot : undefined;
+        const observedIdentity = serverIdentityId ?? normalizeServerIdentityIdCapability(
+          authenticatedSnapshot?.features.capabilities.serverIdentity?.serverIdentityId,
+        );
         if (!observedIdentity) return unavailable;
         const { resolveCliHomeCertificateTarget } = await import('@/auth/resolveCliHomeCertificateTarget');
         certificateGateway = await resolveCliHomeCertificateTarget({
-          serverId, serverIdentityId: observedIdentity, ...(signal ? { signal } : {}),
+          serverId,
+          serverIdentityId: observedIdentity,
+          verifiedEndpointUrl: serverIdentityId ? serverHttpBaseUrl : authenticatedSnapshot?.observedServerUrl,
+          ...(signal ? { signal } : {}),
         });
         if (!certificateGateway) return unavailable;
       }
