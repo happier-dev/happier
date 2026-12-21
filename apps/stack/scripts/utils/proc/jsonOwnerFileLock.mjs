@@ -172,24 +172,71 @@ export function isJsonOwnerFileLockActive(lockPath, options = {}) {
   return !shouldReclaimJsonOwnerLock(lockPath, staleAfterMs, nowMs, options);
 }
 
-// Only current exclusive tickets participate. Former shared-reader queue files
-// are deliberately ignored. Tickets are immutable, complete owner records;
-// unique filenames make departure cleanup safe against replacement races.
-function readExclusiveWaiters(waitersPath) {
-  const waiters = [];
-  let names;
-  try { names = readdirSync(waitersPath); }
+const exclusiveTicket = /^exclusive-(\d+)-([a-f0-9-]+)\.json$/u;
+const heldRank = /^held-(\d+)-([a-f0-9-]+)\.json$/u;
+const refusedRank = /^refused-(\d+)-([a-f0-9-]+)-([a-f0-9]{64})\.json$/u;
+
+function queueNames(waitersPath) {
+  try { return readdirSync(waitersPath); }
   catch (error) {
-    if (error.code === 'ENOENT') return waiters;
+    if (error.code === 'ENOENT') return [];
     throw error;
   }
+}
+
+function compareTickets(a, b) {
+  return a.sequence < b.sequence ? -1 : a.sequence > b.sequence ? 1
+    : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+// Retained positions affect the next ordinal, but never participate in exclusion.
+function readExclusiveWaiters(waitersPath) {
+  return queueNames(waitersPath).flatMap(name => {
+    const match = exclusiveTicket.exec(name);
+    return match ? [{ name, sequence: BigInt(match[1]), id: match[2] }] : [];
+  }).sort(compareTickets);
+}
+
+function refusedPosition(waitersPath, names, key) {
+  let position;
   for (const name of names) {
-    const match = /^exclusive-(\d+)-[a-f0-9-]+\.json$/.exec(name);
-    if (!match) continue;
-    waiters.push({ name, sequence: BigInt(match[1]) });
+    const match = refusedRank.exec(name);
+    if (match?.[3] !== key) continue;
+    const path = join(waitersPath, name);
+    const revision = readJsonOwnerLockSnapshot(path).owner?.revision;
+    if (typeof revision !== 'string') continue;
+    if (position) return null;
+    position = { path, sequence: BigInt(match[1]), id: match[2], revision };
   }
-  return waiters.sort((a, b) => a.sequence < b.sequence ? -1 : a.sequence > b.sequence ? 1
-    : a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  return position;
+}
+
+export function hasRetainedJsonOwnerFileLockPosition(lockPath, { key, revision }) {
+  const waitersPath = `${lockPath}.waiters`;
+  const position = refusedPosition(waitersPath, queueNames(waitersPath), key);
+  return Boolean(position && position.revision !== revision);
+}
+
+function nextQueueSequence(waitersPath, names) {
+  let last = 0n;
+  for (const name of names) {
+    const waiting = exclusiveTicket.exec(name);
+    const refused = refusedRank.exec(name);
+    const held = heldRank.exec(name);
+    const match = waiting ?? refused ?? held;
+    if (!match) continue;
+    if (held) {
+      const path = join(waitersPath, name);
+      const pid = readJsonOwnerLockSnapshot(path).owner?.pid;
+      if (pid && observePidLiveness(pid).status === 'dead') {
+        try { unlinkSync(path); } catch {}
+        continue;
+      }
+    }
+    const sequence = BigInt(match[1]);
+    if (sequence > last) last = sequence;
+  }
+  return last + 1n;
 }
 
 // Only the first live waiter needs to retire departed callers behind it.
@@ -233,6 +280,11 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
   const waitersPath = `${lockPath}.waiters`;
   let ownTicketPath = null;
   let firstWaiter;
+  let ready;
+  let ordinal;
+  let retainedPath;
+  let reusedPosition = false;
+  let canRetainPosition = false;
   let observedOwnerIdentity = null;
   const readOwnerIdentity = () => {
     const snapshot = readJsonOwnerLockSnapshot(lockPath);
@@ -241,8 +293,10 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
   const observer = createFileChangeObserver([dirname(lockPath), waitersPath], {
     isRelevant(directory, filename) {
       return filename == null || (directory === waitersPath
-        ? /^exclusive-\d+-[a-f0-9-]+\.json$/.test(String(filename))
-        : String(filename) === basename(lockPath) && readOwnerIdentity() !== observedOwnerIdentity);
+        ? exclusiveTicket.test(String(filename))
+        : (String(filename) === basename(lockPath) && readOwnerIdentity() !== observedOwnerIdentity)
+          || (ownTicketPath && firstWaiter === basename(ownTicketPath)
+            && options.isReadinessChange?.(String(filename))));
     },
   });
   // Heartbeats report liveness, not a change of exclusion. Native events wake
@@ -250,7 +304,9 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
   const readWaitSnapshot = () => {
     observedOwnerIdentity = readOwnerIdentity();
     firstWaiter = firstExclusiveWaiter(waitersPath, basename(ownTicketPath));
-    return JSON.stringify([observedOwnerIdentity, firstWaiter]);
+    ready = !options.canGrant || (firstWaiter === basename(ownTicketPath)
+      && observedOwnerIdentity === 'null' && options.canGrant());
+    return JSON.stringify([observedOwnerIdentity, firstWaiter, ready]);
   };
   try {
     options.signal?.throwIfAborted();
@@ -264,19 +320,42 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
       // the queue during the call. Here ENOENT means the lock's folder is gone.
       try { mkdirSync(waitersPath); }
       catch (error) { if (error.code !== 'EEXIST') throw error; }
-      const existing = readExclusiveWaiters(waitersPath);
-      // Sequence zero sorts ahead of ordinary tickets even for resident
-      // callers. An existing lock holder retains its turn.
-      const sequence = options.queueFirst ? 0n : (existing.at(-1)?.sequence ?? 0n) + 1n;
-      ownTicketPath = join(waitersPath, `exclusive-${sequence}-${randomUUID()}.json`);
+      const names = queueNames(waitersPath);
+      const position = options.queuePosition;
+      const saved = position && refusedPosition(waitersPath, names, position.key);
+      let claimPath;
+      if (options.wait !== false && saved && saved.revision !== position.revision) {
+        claimPath = join(waitersPath, `held-${saved.sequence}-${randomUUID()}.json`);
+        try { renameSync(saved.path, claimPath); }
+        catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+          claimPath = undefined;
+        }
+      }
+      if (claimPath) {
+        ordinal = `${saved.sequence}-${saved.id}`;
+      } else if (options.queueFirst) {
+        // Repair priority keeps the existing preparation head's expected turn.
+        // The same sequence with a longer ID sorts immediately after that head.
+        const head = options.canGrant && exclusiveTicket.exec(firstExclusiveWaiter(waitersPath));
+        ordinal = head ? `${head[1]}-${head[2]}a${randomUUID()}` : `0-${randomUUID()}`;
+      } else {
+        ordinal = `${nextQueueSequence(waitersPath, names)}-${randomUUID()}`;
+      }
+      ownTicketPath = join(waitersPath, `exclusive-${ordinal}.json`);
       try {
         publishOwnerRecord(ownTicketPath, serializeJsonOwnerLock({ createdAtMs: startedAt, updatedAtMs: startedAt }, options.ownerIdentity), { create: true });
+        reusedPosition = Boolean(claimPath);
+        canRetainPosition = Boolean(position && saved === undefined);
         break;
       } catch (error) {
-        // A departing owner can remove the still-empty queue between mkdir
-        // and publication (macOS reports EINVAL while the removal is running).
-        // A complete ticket prevents all later removal.
+        if (claimPath) renameSync(claimPath, saved.path);
+        // The last departing owner can remove an empty queue before publication.
         if (!['ENOENT', 'EINVAL'].includes(error.code) || Date.now() - startedAt > timeoutMs) throw error;
+      } finally {
+        if (claimPath) {
+          try { unlinkSync(claimPath); } catch {}
+        }
       }
     }
     while (true) {
@@ -289,12 +368,25 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
         return;
       }
       const atHead = firstWaiter === basename(ownTicketPath);
-      if (atHead) {
+      if (atHead && ready) {
         acquiredAtMs = Date.now();
         ownLockRaw = serializeJsonOwnerLock({ createdAtMs: acquiredAtMs, updatedAtMs: acquiredAtMs }, options.ownerIdentity);
         try {
           publishOwnerRecord(lockPath, ownLockRaw, { create: true });
           acquired = true;
+          // A restored ticket can enter ahead of this one before exclusion.
+          // Decide queue order and seat availability together at grant.
+          if (options.canGrant && (firstExclusiveWaiter(waitersPath, basename(ownTicketPath)) !== basename(ownTicketPath)
+            || !options.canGrant())) {
+            unlinkSync(lockPath);
+            acquired = false;
+            ownLockRaw = null;
+            continue;
+          }
+          if (canRetainPosition) {
+            retainedPath = join(waitersPath, `held-${ordinal}.json`);
+            linkSync(ownTicketPath, retainedPath);
+          }
           // A holder is no longer queued. Its ordinary owner record/heartbeat
           // remains the sole exclusion authority, including stale-reclaim policy.
           unlinkSync(ownTicketPath);
@@ -311,7 +403,7 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
       try { mtimeMs = statSync(lockPath).mtimeMs; } catch {}
       const observedAtMs = Date.now();
       const lockState = inspectJsonOwnerLockSnapshot(snapshot, staleAfterMs, observedAtMs, mtimeMs, options);
-      if (atHead && lockState.reclaimable) {
+      if (atHead && lockState.reclaimable && (snapshot.exists || ready)) {
         reclaimJsonOwnerLockSnapshot(lockPath, snapshot.raw);
         continue;
       }
@@ -349,10 +441,31 @@ export async function withJsonOwnerFileLock(fn, options = {}) {
         if (publishOwnerRecord(lockPath, nextRaw, { expectedRaw: ownLockRaw })) ownLockRaw = nextRaw;
       } catch {}
     }, heartbeatIntervalMs);
-    return await fn({ waited, lockPath, owner: readJsonOwnerLockSnapshot(lockPath).owner });
+    const admittedRank = retainedPath;
+    const position = admittedRank && {
+      release() {
+        try { unlinkSync(admittedRank); }
+        catch (error) { if (error.code !== 'ENOENT') throw error; }
+        try { rmdirSync(waitersPath); } catch {}
+      },
+      refuse() {
+        const { key, revision } = options.queuePosition;
+        publishOwnerRecord(join(waitersPath, `refused-${ordinal}-${key}.json`),
+          JSON.stringify({ revision }), { create: true });
+        this.release();
+      },
+    };
+    const result = await fn({ waited, lockPath, owner: readJsonOwnerLockSnapshot(lockPath).owner,
+      position, reusedPosition, ordinal });
+    // The seat owner receives the position only after the grant callback succeeds.
+    retainedPath = undefined;
+    return result;
   } finally {
     observer.close();
     if (heartbeat) clearInterval(heartbeat);
+    if (retainedPath) {
+      try { unlinkSync(retainedPath); } catch {}
+    }
     if (ownTicketPath) {
       try { unlinkSync(ownTicketPath); } catch {}
     }

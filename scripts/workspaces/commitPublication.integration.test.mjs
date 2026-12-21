@@ -12,7 +12,7 @@ import { renderIndexedBundledDeclaration } from '../../apps/cli/src/plugins/proj
 import { finalizeFrozenCommit } from './commitGate.mjs';
 import { checkRollingGeneratedFreshness, publicationRenderScope } from './commitTreeEntryLoads.mjs';
 import { withCommittedCommitGate } from './commitGateBootstrap.mjs';
-import { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
+import { acquireCommitPreparation, commitGateLockPath, withCommitLock, withCommitPreparation } from './commitWriterLock.mjs';
 
 const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
 const privateIndex = fileURLToPath(new URL('../git/commitFromPrivateIndex.mjs', import.meta.url));
@@ -2371,6 +2371,54 @@ test('a queued candidate replays from Git objects onto a new parent and conflict
   assert.match(invalid.stderr, /stale_base/);
   assert.match(invalid.stderr, /shared\.txt/u);
   assert.equal(git('rev-parse', 'HEAD'), head);
+});
+
+test('the frozen commit gate carries a patch conflict rank into the corrected candidate', async t => {
+  const { repo, git, base, commit } = fixture(t);
+  const ref = 'refs/heads/v0.3';
+  const message = 'fix(tooling): update shared file\n\nLane: FIXTURE';
+  const original = commit('shared.txt', 'original packet\n', message);
+  git('read-tree', base);
+  const moved = commit('shared.txt', 'concurrent correction\n');
+  git('update-ref', ref, moved);
+  writeFileSync(join(repo, 'shared.txt'), 'corrected packet\n');
+  git('add', 'shared.txt');
+  const corrected = git('commit-tree', git('write-tree'), '-p', moved, '-m', message);
+  const refused = await finalizeFrozenCommit({ repo, candidate: original, ref });
+  assert.equal(refused.gate?.check, 'stale_base', JSON.stringify(refused));
+  assert.match(refused.gate.findings[0], /Patch conflicts with HEAD in: shared\.txt/u);
+
+  // The quick pool is full. A newer packet reaches its head before the
+  // author resubmits, and must observe that correction's publication first.
+  const holders = await Promise.all([
+    acquireCommitPreparation({ repo, render: false }),
+    acquireCommitPreparation({ repo, render: false }),
+  ]);
+  const waiting = Promise.withResolvers();
+  const newer = withCommitPreparation({ repo, render: false, onWait: waiting.resolve }, async () => {
+    return git('rev-parse', ref);
+  });
+  let retry;
+  const queued = Promise.withResolvers();
+  const originalError = console.error;
+  const notices = t.mock.method(console, 'error', (...args) => {
+    if (args.some(line => line.includes('preparation-queued') && line.includes(corrected))) queued.resolve();
+    originalError(...args);
+  });
+  try {
+    await waiting.promise;
+    retry = finalizeFrozenCommit({ repo, candidate: corrected, ref });
+    await Promise.race([queued.promise, retry]);
+    holders[0]();
+    const result = await retry;
+    assert.ok(result.commit, JSON.stringify(result));
+    assert.equal(await newer, result.commit);
+    assert.equal(git('show', result.commit + ':shared.txt'), 'corrected packet');
+  } finally {
+    notices.mock.restore();
+    for (const release of holders) release();
+    await Promise.allSettled([newer, retry]);
+  }
 });
 
 for (const upgradeWriter of [false, true]) {

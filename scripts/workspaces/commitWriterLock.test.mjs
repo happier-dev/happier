@@ -113,6 +113,79 @@ test('a designated repair gets the next numbered render turn without displacing 
   }
 });
 
+test('the first corrected packet keeps its refused queue rank across an empty waiters queue', async t => {
+  const repo = mkdtempSync(join(tmpdir(), 'happier-commit-refusal-rank-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', repo]);
+  const refused = { gate: { verdict: 'refused', check: 'stale_base', findings: ['patch conflicts'] } };
+  const packet = { lane: 'FIXTURE', subject: 'fix: correct the patch', paths: ['src/change.txt'], revision: 'original' };
+  const order = [];
+  const all = [];
+  const launch = (label, identity, result) => {
+    const entered = Promise.withResolvers();
+    const waiting = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const task = withCommitPreparation({
+      repo, render: true, packet: identity, onWait: waiting.resolve,
+    }, async () => {
+      order.push(label);
+      entered.resolve(label);
+      await release.promise;
+      return result;
+    });
+    all.push({ task, release: release.resolve });
+    return { task, entered: entered.promise, waiting: waiting.promise, release: release.resolve };
+  };
+
+  const incumbent = launch('incumbent');
+  const predecessor = launch('predecessor');
+  try {
+    await Promise.all([incumbent.entered, predecessor.entered]);
+    const original = launch('original', packet, refused);
+    await original.waiting;
+    predecessor.release();
+    await original.entered;
+    original.release();
+    assert.equal(await original.task, refused);
+
+    // Empty the waiters queue before the three newer arrivals. Keep both
+    // render seats occupied so the head waiter has not received a seat.
+    const refill = launch('refill');
+    await refill.entered;
+    const newer = [];
+    for (const label of ['first newer', 'second newer', 'third newer']) {
+      const arrival = launch(label);
+      await arrival.waiting;
+      newer.push(arrival);
+    }
+    const different = launch('different packet', { ...packet, paths: ['src/other.txt'] });
+    await different.waiting;
+    const corrected = launch('first correction', { ...packet, revision: 'corrected' }, refused);
+    await corrected.waiting;
+    assert.deepEqual(order, ['incumbent', 'predecessor', 'original', 'refill']);
+    refill.release();
+    const next = await Promise.race([...newer, different, corrected].map(arrival => arrival.entered));
+    assert.equal(next, 'first correction', 'rank must precede even the newer head waiting for a seat');
+    corrected.release();
+    assert.equal(await corrected.task, refused);
+
+    const repeated = launch('second correction', { ...packet, revision: 'corrected again' });
+    await repeated.waiting;
+    const pending = [...newer, different, repeated];
+    for (const label of ['first newer', 'second newer', 'third newer', 'different packet', 'second correction']) {
+      const next = await Promise.race(pending.map(arrival => arrival.entered));
+      assert.equal(next, label);
+      pending.shift().release();
+    }
+    assert.deepEqual(order.slice(4), [
+      'first correction', 'first newer', 'second newer', 'third newer', 'different packet', 'second correction',
+    ]);
+  } finally {
+    for (const arrival of all) arrival.release();
+    await Promise.all(all.map(arrival => arrival.task));
+  }
+});
+
 test('two blocked renders leave two preparation seats for packets without a render', async t => {
   const repo = mkdtempSync(join(tmpdir(), 'happier-commit-preparation-classes-test-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
@@ -217,13 +290,13 @@ test('one scoped render can progress behind two full renders without blocking a 
     // Keep both quick seats occupied until the scoped borrower is waiting
     // inside quick admission as well as having waited on the scoped lock.
     const dir = commitGateLockPath(repo) + '.prepare';
-    const lock = join(dir, 'quick-admission.lock');
-    if (!existsSync(lock)) {
+    const waiters = join(dir, 'quick-admission.lock.waiters');
+    if (!existsSync(waiters) || !readdirSync(waiters).some(name => name.startsWith('exclusive-'))) {
       const borrowed = Promise.withResolvers();
       const link = fs.linkSync;
       const hook = t.mock.method(fs, 'linkSync', (from, to) => {
         link(from, to);
-        if (to === lock) borrowed.resolve();
+        if (String(to).startsWith(join(waiters, 'exclusive-'))) borrowed.resolve();
       });
       syncBuiltinESMExports();
       try {

@@ -1,13 +1,15 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { readLinuxAdmissionMemory } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
-import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../packages/cli-common/fileChangeObserver.mjs';
 import { readProcessInstanceFingerprintSync } from '../../packages/cli-common/processInstance.mjs';
-import { JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
+import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../packages/cli-common/fileChangeObserver.mjs';
+import {
+  hasRetainedJsonOwnerFileLockPosition, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE, withJsonOwnerFileLock,
+} from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
 import { observePidLiveness } from '../../apps/stack/scripts/utils/proc/pids.mjs';
 import { gitIn } from './commitProducerClosure.mjs';
 
@@ -81,41 +83,63 @@ async function waitForPreparation(dir, available, onWait) {
   }
 }
 
-export async function acquireCommitPreparation({ repo, dir = commitGateLockPath(repo) + '.prepare', onWait, render, queueFirst, wait = true }) {
+const preparationAdmission = (dir, render) => join(dir, render === false ? 'quick-admission.lock' : 'admission.lock');
+
+export async function acquireCommitPreparation({
+  repo, dir = commitGateLockPath(repo) + '.prepare', onWait, render, queueFirst, wait = true, queuePosition, onRetryRank,
+}) {
   mkdirSync(dir, { recursive: true });
-  let release;
-  // Only the FIFO head of each class watches for a seat. Legacy markers
-  // count as renders during cutover. Queued packets have no capture on disk.
-  await withJsonOwnerFileLock(async () => {
-    const available = holders => {
-      const inClass = holders.filter(name => isQuickPreparation(name) === (render === false));
-      // Old render holders may still fill their former seats during a
-      // reload. Count them against renders, leaving both quick seats usable.
-      return render === undefined ? holders.length < MAX_COMMIT_PREPARATIONS
-        : inClass.length < PREPARATIONS_PER_CLASS;
-    };
-    if (wait) await waitForPreparation(dir, available, onWait);
-    else if (!available(preparationHolders(dir))) return;
-    release = markPreparation(dir, render);
-  }, { lockPath: join(dir, render === false ? 'quick-admission.lock' : 'admission.lock'), queueFirst, wait, timeoutMs: Infinity, staleAfterMs: 240_000, onWait })
-    .catch(error => {
-      if (wait || error.code !== JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE) throw error;
+  try {
+    return await withJsonOwnerFileLock(({ position, reusedPosition, ordinal }) => {
+      const release = markPreparation(dir, render, undefined, position);
+      if (reusedPosition) onRetryRank?.('preparation-rank-restored', ordinal);
+      if (position) {
+        release.retainRefusedRank = () => {
+          try {
+            position.refuse();
+            onRetryRank?.('preparation-rank-retained', ordinal);
+          } catch (error) {
+            console.error(`WARNING commit preparation could not retain refused rank: ${error.message}`);
+          }
+        };
+      }
+      return release;
+    }, {
+      lockPath: preparationAdmission(dir, render), timeoutMs: Infinity, staleAfterMs: 240_000,
+      onWait, queueFirst, wait, queuePosition,
+      isReadinessChange: name => preparationOwner.test(name),
+      canGrant() {
+        const holders = preparationHolders(dir);
+        // Old render holders may still fill their former seats during a
+        // reload. Count them against renders, leaving both quick seats usable.
+        if (render === undefined) return holders.length < MAX_COMMIT_PREPARATIONS;
+        return holders.filter(name => isQuickPreparation(name) === (render === false)).length < PREPARATIONS_PER_CLASS;
+      },
     });
-  return release;
+  } catch (error) {
+    if (wait || error.code !== JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE) throw error;
+  }
 }
 
-function markPreparation(dir, render, suffix = render === false ? '-0' : '') {
+function markPreparation(dir, render, suffix = render === false ? '-0' : '', position) {
   const marker = join(dir, 'active-' + process.pid + '-' + randomUUID() + suffix);
   writeFileSync(marker, readProcessInstanceFingerprintSync(process.pid) ?? '', { flag: 'wx' });
   return () => {
     try {
       rmSync(marker, { force: true });
+      position?.release();
     } catch (error) {
       // The next admission can retire a dead holder. Never hide a publication
       // or skip index reconciliation because its marker could not be removed.
       console.error(`WARNING commit preparation release failed for ${marker}: ${error.message}`);
     }
   };
+}
+
+async function settlePreparation(run, release) {
+  const result = await run();
+  if (result?.gate?.verdict === 'refused') release.retainRefusedRank?.();
+  return result;
 }
 
 // An admitted peer may finish, but a succession of faster full renders can
@@ -129,7 +153,9 @@ export async function withCommitPreparation(options, run, publication) {
   // A scoped packet can win an ordinary render seat. Keep it across
   // tooling reloads just like any other holder of the same class.
   if (publication?.releasePreparation) {
-    if ((publication.preparationRender ?? true) === options.render) return await run();
+    if ((publication.preparationRender ?? true) === options.render) {
+      return await settlePreparation(run, publication.releasePreparation);
+    }
     publication.releasePreparation();
     delete publication.releasePreparation;
   }
@@ -158,24 +184,39 @@ export async function withCommitPreparation(options, run, publication) {
     reported = true;
     options.onWait?.();
   };
+  const packet = options.packet;
+  const queuePosition = packet && {
+    key: createHash('sha256').update(JSON.stringify([packet.lane, packet.subject, [...packet.paths].sort()])).digest('hex'),
+    revision: packet.revision,
+  };
+  const admission = { dir, render: options.render, onWait: reportWait, queuePosition, onRetryRank: options.onRetryRank };
   // A full FIFO replay must not overtake its predecessors on a borrowed quick seat.
   if (options.scoped && !(replay && pool === 'admission')) {
+    const keepRenderRank = queuePosition && hasRetainedJsonOwnerFileLockPosition(preparationAdmission(dir, true), queuePosition);
+    const keepQuickRank = queuePosition && hasRetainedJsonOwnerFileLockPosition(preparationAdmission(dir, false), queuePosition);
+    if (keepRenderRank && keepQuickRank) admission.queuePosition = undefined;
+    else if (keepRenderRank) {
+      const release = await acquireCommitPreparation(admission);
+      return runPreparation(release, true, run, publication);
+    }
     // A departing render can leave a vacant seat already owed to the FIFO.
     // Take it only if both admission and the seat are available immediately.
-    const release = await acquireCommitPreparation({ dir, render: true, wait: false });
-    if (release) return runPreparation(release, true, run, publication);
+    if (!keepQuickRank || keepRenderRank) {
+      const release = await acquireCommitPreparation({ ...admission, render: true, wait: false });
+      if (release) return runPreparation(release, true, run, publication);
+    }
     // Only one borrower joins quick admission. Another cannot occupy the
     // last quick seat or block its head waiter.
     // Avoid invalidating a multi-plugin replay. Wait before borrowing so
     // unrelated scoped work and both quick seats remain available.
     if (options.pluginEdit) await waitForPreparation(dir, holders => !holders.some(name => name.endsWith('-1')), reportWait);
     const result = await withJsonOwnerFileLock(async () => runPreparation(
-      await acquireCommitPreparation({ dir, render: false, onWait: reportWait }), false, () => run(true),
+      await acquireCommitPreparation({ ...admission, render: false }), false, () => run(true),
     ), { lockPath: join(dir, 'scoped-admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait: reportWait });
     if (!result?.requiresFullPreparation) return result;
   }
   const release = await acquireCommitPreparation({
-    dir, render: options.render, queueFirst: options.render === true && !replay && options.queueFirst, onWait: reportWait,
+    ...admission, queueFirst: options.render === true && !replay && options.queueFirst,
   });
   return runPreparation(release, options.render, run, publication);
 }
@@ -184,10 +225,10 @@ async function runPreparation(release, render, run, publication) {
   if (publication) {
     publication.preparationRender = render;
     publication.releasePreparation = release;
-    return await run();
+    return await settlePreparation(run, release);
   }
   try {
-    return await run();
+    return await settlePreparation(run, release);
   } finally {
     release();
   }

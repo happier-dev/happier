@@ -994,9 +994,14 @@ async function publishFrozenCommit({
     if (!usesRollingWriter) return await run();
     const scoped = scope === 'scoped';
     const pluginEdit = scoped && selectBundledManifestChecks(changedPaths).selected.size > 0;
-    return await withCommitPreparation({ repo, render, scoped, pluginEdit, queueFirst, beforeQueue, onWait: () => {
-      reportCommitPublicationSegment('preparation-queued', { candidate, render, scoped });
-    } }, run, publication);
+    const packet = !dry && !rollingGeneratedOutputs && {
+      lane, subject: git(['show', '-s', '--format=%s', candidate]).trim(), paths: changedPaths, revision: `${base}:${originalTree}`,
+    };
+    return await withCommitPreparation({
+      repo, render, scoped, pluginEdit, queueFirst, beforeQueue, packet,
+      onWait: () => reportCommitPublicationSegment('preparation-queued', { candidate, render, scoped }),
+      onRetryRank: (segment, ordinal) => reportCommitPublicationSegment(segment, { candidate, ordinal }),
+    }, run, publication);
   } catch (error) {
     if (!scratch || published) throw error;
     const staleTooling = currentTooling('failed-before-publication');

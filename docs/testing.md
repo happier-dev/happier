@@ -1155,6 +1155,10 @@ refresh. Already running renders and quick publications can continue.
 During a multi-plugin retry, new scoped plugin edits wait for its reservation
 to clear before borrowing a quick seat. Other scoped work can continue. A conflict returns
 `stale_base`. Refresh the patch and resubmit it.
+The first corrected submission can reuse the refused packet's preparation
+position on v0.3. Keep the same Lane trailer, commit subject and authored
+paths when refreshing the patch. A refusal during preflight before admission
+has no queue position. Existing preparation seat holders keep their seats.
 Merge packets require their original first parent. On v0.3 the gate pushes
 fast-forward only before updating the local ref by compare-and-swap. It can
 fetch and fast-forward to a competing publication if local work permits it.
