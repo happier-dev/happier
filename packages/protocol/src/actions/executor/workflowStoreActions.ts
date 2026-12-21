@@ -200,17 +200,22 @@ export async function readStoreCopyWorkflowVersion(input: WorkflowStoreVersionIn
   const readLocalMembers = async () => {
     const members = new Map<string, WorkflowDefinitionGetResultV1>();
     if (!saved) return members;
-    for await (const member of readWorkflowBundleMembers({ ...input, definition: saved.definition })) {
+    for await (const member of readWorkflowBundleMembers({ ...input, definition: saved.definition, readAll: true })) {
       const memberLineage = member.metadata.storeCopy?.lineage;
       if (memberLineage?.memberKey && memberLineage.source.sourceId === lineage.source.sourceId
           && memberLineage.source.itemId === lineage.source.itemId) members.set(memberLineage.memberKey, member);
     }
     return members;
   };
-  const [{ title, description, publication }, localMembers] = await Promise.all([
-    readStoreCopyWorkflowPublication({ ...input, source }),
-    readLocalMembers(),
-  ]);
+  // Compare consumes both sources. Preserve the pinned Registry refusal if both reads fail.
+  const local = readLocalMembers().then(
+    members => ({ ok: true as const, members }),
+    (error: unknown) => ({ ok: false as const, error }),
+  );
+  const { title, description, publication } = await readStoreCopyWorkflowPublication({ ...input, source });
+  const localResult = await local;
+  if (!localResult.ok) throw localResult.error;
+  const localMembers = localResult.members;
   const idsByMember = new Map((publication.members ?? []).map(member => [member.key,
     localMembers.get(member.key)?.definitionId ?? input.ports.newId()]));
   const bundle = materializeRegistryWorkflowV1(publication, idsByMember);

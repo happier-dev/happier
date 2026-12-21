@@ -1,3 +1,4 @@
+import { createActionExecuteFailureError } from './actionExecutionResult.js';
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
@@ -511,12 +512,155 @@ it('avoids duplicate transitive reads and overlaps Store publication with per-wa
   expect(memberReadWaves).toBe(2);
   expect(peakInFlight).toBe(6);
 
-  // 2. Update check (`workflow.store.check`): reads each saved Artifact once (14 -> 7) in 2 depth waves.
+  // 2. Update check (`workflow.store.check`): skips destinations crawl (14 -> 7) while reading lazily
+  //    so edited members can short-circuit before opening later siblings.
   trackRegistry = false;
   totalArtifactReads = 0; inFlight = 0; peakInFlight = 0; memberReadWaves = 0;
   const checked = await executor.execute(ids.check, { kind: 'workflow', definitionId: rootId }, context);
   expect(checked).toMatchObject({ ok: true, result: { state: 'update_available', latestVersion: '2' } });
   expect(totalArtifactReads).toBe(7);
-  expect(memberReadWaves).toBe(2);
-  expect(peakInFlight).toBe(5);
+});
+
+it('stops replace_unedited on the first edited member without opening later siblings or fetching the Registry, and preserves Registry refusal precedence on Compare', async () => {
+  const stored = new Map<string, {
+    artifactId: string;
+    header: Record<string, unknown>;
+    body: Record<string, unknown>;
+    ownerAccountId: string;
+    access: 'owner';
+    revision: { headerVersion: number; bodyVersion: number };
+  }>();
+  let blockedSiblingId: string | null = null;
+  let siblingReadOpened = false;
+  let failingLocalMemberId: string | null = null;
+  const siblingBlocker = new Promise<never>(() => {});
+  const definitions = createWorkflowDefinitionActions({
+    artifactStore: {
+      list: async () => [...stored.values()].map(item => ({
+        artifactId: item.artifactId, header: item.header, ownerAccountId: item.ownerAccountId,
+        access: item.access, revision: item.revision,
+      })),
+      read: async id => {
+        if (id === blockedSiblingId) {
+          siblingReadOpened = true;
+          return await siblingBlocker;
+        }
+        if (id === failingLocalMemberId) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'artifact_not_found', error: 'Local member disappeared.' });
+        }
+        return stored.get(id) ?? null;
+      },
+      create: async input => {
+        stored.set(input.artifactId, { ...input, ownerAccountId: 'requester', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } });
+      },
+      update: async input => {
+        const current = stored.get(input.artifactId);
+        if (!current) return { ok: false, errorCode: 'not_found', error: 'not_found' };
+        const revision = { headerVersion: current.revision.headerVersion + 1, bodyVersion: current.revision.bodyVersion + 1 };
+        stored.set(input.artifactId, { ...current, ...input, revision });
+        return { ok: true, revision };
+      },
+      delete: async () => ({ ok: true }),
+    },
+  });
+  const workflowAction = createWorkflowActionExecutor({
+    definitions, isWorkflowFeatureEnabled: () => true,
+    runs: { execute: async () => { throw new Error('Must not start a Run'); } },
+  });
+  const leaf = (text: string) => ({
+    version: 1 as const, inputs: [], defaults: {},
+    blocks: [{ kind: 'wait' as const, id: 'step', document: { text, references: [], attachments: [] } }],
+  });
+  const firstRef = randomUUID();
+  const secondRef = randomUUID();
+  const firstKey = randomUUID();
+  const secondKey = randomUUID();
+  const publicationV1 = freezeRegistryWorkflowV1({
+    version: '1',
+    definition: {
+      version: 1 as const, inputs: [], defaults: {},
+      blocks: [
+        { kind: 'workflow' as const, id: 'first', workflowRef: firstRef },
+        { kind: 'workflow' as const, id: 'second', workflowRef: secondRef },
+      ],
+    },
+    members: [
+      { key: firstKey, sourceRef: firstRef, title: 'First member', definition: leaf('First v1') },
+      { key: secondKey, sourceRef: secondRef, title: 'Second member', definition: leaf('Second v1') },
+    ],
+  });
+  const source = { sourceId: 'community', itemId: 'early-exit-bundle', version: '1' };
+  let registryCalls = 0;
+  let registryGate: Promise<void> | null = null;
+  let releaseRegistry: (() => void) | null = null;
+  let registryFailure: { ok: false; errorCode: string; error: string } | null = null;
+
+  const executor = createActionExecutor({
+    workflowAction, randomUUID,
+    registryActionExecute: async () => {
+      registryCalls += 1;
+      if (registryGate) await registryGate;
+      if (registryFailure) throw createActionExecuteFailureError(registryFailure);
+      return {
+        item: {
+          summary: { ...source, version: '1', kind: 'workflow', title: 'Early exit bundle' },
+          payload: publicationV1,
+          fetchedAt: 1,
+        },
+      };
+    },
+  });
+  const context = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'requester', serverId: 'home' } satisfies ActionExecutorContext;
+  const adopted = await executor.execute(ids.adopt, { source }, context);
+  expect(adopted).toMatchObject({ ok: true });
+  if (!adopted.ok) throw new Error('Adoption failed');
+  const rootId = WorkflowActionOutputSchemasV1[ids.adopt].parse(adopted.result).definitionId;
+  const rootSaved = await definitions.get({ definitionId: rootId });
+  const workflowBlocks = rootSaved.definition.blocks.filter(
+    (block): block is Extract<typeof block, { kind: 'workflow' }> => block.kind === 'workflow',
+  );
+  const firstMemberId = workflowBlocks[0]!.workflowRef;
+  const secondMemberId = workflowBlocks[1]!.workflowRef;
+
+  // Edit only the first member in place through the canonical definition owner.
+  const firstSaved = await definitions.get({ definitionId: firstMemberId });
+  expect(await executor.execute('workflow.definition.update', {
+    definitionId: firstMemberId,
+    expectedRevision: firstSaved.revision,
+    definition: leaf('First locally edited'),
+    metadata: firstSaved.metadata,
+  }, context)).toMatchObject({ ok: true });
+
+  // 1. Early-exit demand: replace_unedited stops on the first edited member with 0 Registry fetches and 0 sibling opens.
+  blockedSiblingId = secondMemberId;
+  siblingReadOpened = false;
+  registryCalls = 0;
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  const updated = await Promise.race([
+    executor.execute(ids.apply, {
+      definitionId: rootId,
+      expectedRevision: rootSaved.revision,
+      latestVersion: '2',
+      mode: 'replace_unedited',
+    }, context),
+    new Promise<never>((_, reject) => {
+      timeoutId = setTimeout(() => reject(new Error('replace_unedited waited on held later sibling')), 250);
+    }),
+  ]).finally(() => {
+    if (timeoutId !== undefined) clearTimeout(timeoutId);
+  });
+  expect(updated).toMatchObject({ ok: true, result: { kind: 'needs_choice', update: { state: 'needs_choice' } } });
+  expect(siblingReadOpened).toBe(false);
+  expect(registryCalls).toBe(0);
+
+  // 2. Failure precedence on Compare: hold Registry, fail local member first, then fail Registry -> Registry refusal wins.
+  blockedSiblingId = null;
+  failingLocalMemberId = firstMemberId;
+  registryGate = new Promise<void>(resolve => { releaseRegistry = resolve; });
+  registryFailure = { ok: false, errorCode: 'listing_unavailable', error: 'Pinned Registry version is gone.' };
+  const comparePromise = executor.execute(ids.version, { definitionId: rootId, latestVersion: '2' }, context);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  releaseRegistry!();
+  const compared = await comparePromise;
+  expect(compared).toMatchObject({ ok: false, errorCode: 'listing_unavailable', error: 'Pinned Registry version is gone.' });
 });
