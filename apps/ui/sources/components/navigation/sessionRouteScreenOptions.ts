@@ -32,8 +32,11 @@ export function createSessionPageScreenOptions(): Readonly<Record<string, Native
         'automations/when-turn-finishes': t('sessionInfo.title'),
     };
     // Session Info keeps its "Session Info" bar title (owner 2026-11-17) like its sub-pages.
-    return Object.fromEntries(
-        Object.entries(titles).map(([name, headerTitle]) => [name, { headerShown: true, headerTitle }]));
+    return {
+        ...Object.fromEntries(Object.entries(titles).map(([name, headerTitle]) => [name, { headerShown: true, headerTitle }])),
+        // The pushed Resources pages own their named Back within the Session Slot's history.
+        resources: SESSION_SURFACE_OPTIONS,
+    };
 }
 
 /**

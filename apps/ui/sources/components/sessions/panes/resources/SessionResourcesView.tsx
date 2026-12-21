@@ -167,8 +167,7 @@ export const SessionResourcesView = React.memo(function SessionResourcesView(pro
       machineName={presence.name ?? t('common.unknown')} homeDir={presence.homeDir ?? undefined}
       agentId={agentId} memoryTotal={host?.memoryTotalBytes ?? null} cores={host ? resolveMachineCpuCapacityCores(host) : null}
       detail={detail} failure={reading.failure} connection={reading.connection} active={reading.active} processPending={reading.processPending}
-      binding={reading.accountBinding} onRetry={reading.retry} processRef={processRef} onProcessRefChange={setProcessRef}
-      pushedDetail={controlled} />
+      binding={reading.accountBinding} onRetry={reading.retry} processRef={processRef} onProcessRefChange={setProcessRef} />
   );
 });
 
@@ -188,8 +187,6 @@ export type SessionResourcesBodyProps = Readonly<{
   processRef: string | null;
   processPending?: boolean;
   onProcessRefChange: (ref: string | null) => void;
-  /** Process Detail is its own pushed page (the phone route): the native Back is its way back. */
-  pushedDetail?: boolean;
 }> & Presentation;
 
 /**
@@ -304,7 +301,7 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
 
   const pageFacts = page ? <View style={styles.pageFacts}><PaneHeaderLineView line={line} testID="session-resources-facts" /></View> : null;
   const head = page && !ref ? (
-    <MachineTabSubHead placement="page" underNativeChrome title={t('session.rightPanel.tabs.resources')}
+    <MachineTabSubHead placement="page" title={t('session.rightPanel.tabs.resources')}
       back={props.onBack ? { label: t('sessionInfo.title'), onPress: props.onBack, testID: 'session-resources-route-back' } : null}>
       {pageFacts}
     </MachineTabSubHead>
@@ -340,15 +337,13 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
               platform={live.platform} homeDir={props.homeDir} samples={selected.history}
               ceiling={owner?.ceiling} onCopyCommand={selected.row.level === 'proven' ? controller.copy : null}
               onOpenSession={null} {...(page ? { onBack: back, backLabel: t('session.rightPanel.tabs.resources'),
-                // One Back (lab r3 `tab-detail` at 390): a pushed detail's is the phone's own; the title says what the
-                // person recognises, and the line under it what it is and where.
+                // One Back (lab r3 `tab-detail` at 390), named for the Resources page it returns to.
                 head: { title: processTitle ?? t('machineProcesses.phone.back'),
-                  description: [selectedIdentity?.identity, machineName].filter(Boolean).join(' · '),
-                  underNativeChrome: props.pushedDetail === true },
+                  description: [selectedIdentity?.identity, machineName].filter(Boolean).join(' · ') },
                 notice: connection === 'live' ? undefined : pageFacts } : { contained: true })} />
           ) : (
             <>
-              {page ? <MachineTabSubHead title={null} {...(props.pushedDetail ? { placement: 'page' as const, underNativeChrome: true } : {})}
+              {page ? <MachineTabSubHead placement="page" title={null}
                 back={{ label: t('session.rightPanel.tabs.resources'), onPress: back, testID: 'machine-processes-back' }}
                 notice={connection === 'live' ? undefined : pageFacts} /> : null}
               {detail && !props.processPending && !unavailable ? <SurfaceStateCard kind="empty" title={t('machineProcesses.kill.recheckedGone')} /> : unavailableCard}

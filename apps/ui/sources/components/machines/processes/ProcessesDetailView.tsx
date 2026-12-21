@@ -20,10 +20,9 @@ export function ProcessesDetailView({ onBack, backLabel, notice, contained, head
   /** The body stands on the page's text edge without a head of its own (a side pane, whose band names the process). */
   contained?: boolean;
   /**
-   * The head's title and subtitle when the caller names the process its own way (Session Resources' list identity),
-   * and whether it stands under a phone's native chrome, whose Back then is the page's one Back.
+   * The pushed Session Resources page's title and subtitle. Machine tab details use the default subhead.
    */
-  head?: Readonly<{ title: string; description?: string | null; underNativeChrome?: boolean }>;
+  head?: Readonly<{ title: string; description?: string | null }>;
 }>) {
   const body = <ProcessDetail {...detail} />;
   if (!onBack && !contained) return body;
@@ -31,7 +30,7 @@ export function ProcessesDetailView({ onBack, backLabel, notice, contained, head
     <>
       {onBack ? (
         <MachineTabSubHead title={head?.title ?? describeProcessTitle(detail.row)} description={head?.description ?? null}
-          notice={notice} {...(head?.underNativeChrome ? { placement: 'page' as const, underNativeChrome: true } : {})}
+          notice={notice} placement={head ? 'page' : 'tab'}
           back={{ label: backLabel ?? t('machineProcesses.phone.back'), onPress: onBack, testID: 'machine-processes-back' }} />
       ) : null}
       <ItemGroup surface="none" header="none">
