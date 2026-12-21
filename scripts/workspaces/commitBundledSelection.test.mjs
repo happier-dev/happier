@@ -1,10 +1,11 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { planBundledManifestCheck } from './commitTreeEntryLoads.mjs';
+import { planBundledManifestCheck, renderBundledProductOutputs } from './commitTreeEntryLoads.mjs';
 
 function selectionRepo(t) {
   const repo = mkdtempSync(join(tmpdir(), 'happier-plugin-selection-'));
@@ -193,4 +194,68 @@ test('shared source selection follows module require and eager readers of deferr
   write(descriptors, lazy + "\nimport '../../../../packages/shared/src/deferred.js';");
   git('commit', '-qam', 'also read the deferred module eagerly');
   assert.deepEqual(await selected('leaf'), ['plugins-one', 'plugins-two']);
+});
+
+test('empty bundled selection survives unrelated parent additions after the packet deletes a shared source', async t => {
+  const { git, repo, write } = selectionRepo(t);
+  const removed = 'packages/tests/src/testkit/oldFixture.ts';
+  const plugin = 'packages/plugins/one/src/manifest.ts';
+  write('apps/cli/scripts/build-owned/generateBundledPluginEntries.ts', 'export {};');
+  write('packages/tests/package.json', '{"name":"@happier-dev/tests"}');
+  write('packages/plugins/one/package.json', '{"name":"@happier-dev/plugins-one"}');
+  write(plugin, "export * from '../../../../apps/ui/sources/deferred/fixture.js';");
+  write(removed, 'export const value = true;');
+  const record = message => {
+    git('add', '.');
+    git('commit', '-qm', message);
+    return git('rev-parse', 'HEAD');
+  };
+  const base = record('shared fixture');
+  const nextTree = () => {
+    git('rm', '--cached', '-q', removed);
+    const tree = git('write-tree');
+    git('add', removed);
+    return tree;
+  };
+  const render = (base, tree, previous) => renderBundledProductOutputs({
+    repo, base, tree, paths: [removed], scopedOnly: true, previous,
+  });
+  const trace = join(repo, '.git', 'trace.jsonl');
+  const saved = process.env.GIT_TRACE2_EVENT;
+  const walks = async run => {
+    writeFileSync(trace, '');
+    process.env.GIT_TRACE2_EVENT = trace;
+    try {
+      const result = await run();
+      const traversals = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+        .filter(row => row.event === 'start' && row.argv.includes('ls-tree') && row.argv.includes('-r')).length;
+      return { result, traversals };
+    } finally {
+      if (saved === undefined) delete process.env.GIT_TRACE2_EVENT;
+      else process.env.GIT_TRACE2_EVENT = saved;
+    }
+  };
+  const firstTree = nextTree();
+  const first = await walks(() => render(base, firstTree));
+  assert.deepEqual(first.result.files, []);
+  assert.ok(first.traversals > 0, 'the first packet needs a walk of both revisions');
+
+  write('apps/ui/sources/unrelated/newFixture.ts', 'export const unrelated = true;');
+  const unrelated = record('add unrelated App fixture');
+  const unrelatedTree = nextTree();
+  const retry = await walks(() => render(unrelated, unrelatedTree, first.result));
+  assert.deepEqual(retry.result.files, []);
+  assert.equal(retry.traversals, 0, 'an unrelated parent should retain both completed walks');
+
+  // A new directory can satisfy a missing import, making the removed helper
+  // reachable from an existing plugin root on the parent side of the check.
+  write('apps/ui/sources/deferred/fixture.ts', "export * from '../../../../packages/tests/src/testkit/oldFixture.js';");
+  const resolved = record('satisfy missing plugin dependency');
+  assert.deepEqual(await render(resolved, nextTree(), retry.result), { requiresFullPreparation: true });
+
+  // An unobserved addition inside a plugin can itself become a graph root.
+  git('rm', '-q', 'apps/ui/sources/deferred/fixture.ts');
+  write('packages/plugins/one/src/newRoot.ts', "export * from '../../../tests/src/testkit/oldFixture.js';");
+  const newRoot = record('add standalone plugin root');
+  assert.deepEqual(await render(newRoot, nextTree(), retry.result), { requiresFullPreparation: true });
 });

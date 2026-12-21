@@ -999,7 +999,7 @@ export function commitLocalImportClosure({ repo, base, tree, observe, roots, gen
   return { findings: [...faults.keys.values()].sort() };
 }
 
-const observedRevisionInput = (observe, { path, status }) => observe.files.has(path)
+export const observedRevisionInputChanged = (observe, { path, status }) => observe.files.has(path)
   || COMMIT_RESOLUTION_CONFIG.test(path)
   || (status === 'A' && [...observe.missingDirectories].some(dir => path.startsWith(dir + '/')));
 
@@ -1022,7 +1022,7 @@ export function recordedCommitImportInputsUnchanged({ repo, observe, prior, base
   if (observe.unstable) return false;
   moved ??= [...commitChangedPaths({ repo, base: prior.base, tree: base }),
     ...commitChangedPaths({ repo, base: prior.tree, tree })];
-  if (moved.some(row => observedRevisionInput(observe, row))) return false;
+  if (moved.some(row => observedRevisionInputChanged(observe, row))) return false;
   if (!intervening && changedSourcesMayImportRemovedExports(gitIn(repo), tree, observe.reverseTerms, moved)) return false;
   // The fast writer turn judges the new committed tree. Dirty producer reads
   // already guarded the initial preflight and cannot invalidate its Git inputs.

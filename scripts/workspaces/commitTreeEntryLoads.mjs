@@ -18,7 +18,8 @@ import { BUNDLED_MANIFEST_ASSET, selectBundledManifestChecks } from './commitPlu
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { projectionInspectionConcurrency } from './commitWriterLock.mjs';
 import { DEPENDENCY_INPUT } from './commitLockfile.mjs';
-import { COMMIT_RESOLUTION_CONFIG, COMMIT_SOURCE_PATH, commitChangedPaths, createRevisionViewReader, rootsDependingOnSources } from './commitProducerClosure.mjs';
+import { COMMIT_RESOLUTION_CONFIG, COMMIT_SOURCE_PATH, commitChangedPaths, createRevisionViewReader,
+  observedRevisionInputChanged, rootsDependingOnSources } from './commitProducerClosure.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { SERVER_GENERATED_CLIENT_INPUTS, SERVER_SCHEMA_SYNC, serverGeneratedClientPaths } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
 import { BUNDLED_MANIFEST_GRAPH, ENTRY_GRAPHS } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
@@ -685,6 +686,7 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
   // the candidate contains the changed import edges and all their inputs.
   const views = base && base !== tree && paths.some(path => !candidate.blobs.has(path))
     ? [candidate, readView(base)] : [candidate];
+  let observedGenerator;
   for (const view of views) {
     const rev = view.tree;
     const generator = view.read(entry) ?? '';
@@ -701,7 +703,10 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
     for (const path of paths) {
       if (!await sameSharedSourceRuntime(git, base, tree, path, mixedPacket)) runtimePaths.push(path);
     }
-    if (!runtimePaths.length) continue;
+    if (!runtimePaths.length) {
+      observedGenerator = undefined;
+      continue;
+    }
     if (rootsDependingOnSources({ roots: generatorRoots, changed: runtimePaths, view, runtimeOnly: true,
       // The source writer never requests --package-artifacts. An eager
       // import, even from this same module, remains a writer input.
@@ -725,9 +730,13 @@ async function bundledPluginsReadingSharedSource({ repo, git, base, tree, paths,
       const root = /^packages\/plugins\/[^/]+/u.exec(file)?.[0];
       if (root) result.add(root);
     }
-    // Only a completed candidate traversal describes the next retry. A literal
-    // or generator hit exits early, and deletions also walk the old tree.
-    if (observe && views.length === 1) observe.generator = generator;
+    // Keep an observation only when every required traversal completes
+    // with the same generator. A literal or generator hit exits early.
+    observedGenerator = view === candidate || observedGenerator === generator ? generator : undefined;
+  }
+  if (observe && observedGenerator !== undefined) {
+    observe.generator = observedGenerator;
+    if (views.length > 1) observe.parent = base;
   }
   return new Set([...bundled].filter(([, { root }]) => result.has(root)).map(([name]) => name));
 }
@@ -1619,10 +1628,11 @@ export async function publicationRenderScope({ repo, base, tree, paths }) {
     ? 'scoped' : scope;
 }
 
-// Only a complete traversal can rule out new readers on a later parent.
-// Generator hits and deletions deliberately leave the walk unavailable.
-function completedBundledWalk(observe) {
-  return observe?.generator === undefined ? undefined : { files: observe.files, generator: observe.generator };
+// An empty selection can retain a deletion's two walks by comparing both revisions.
+function completedBundledWalk(observe, { allowParent = false } = {}) {
+  if (observe?.generator === undefined || (observe.parent && !allowParent)) return;
+  const { files, missingDirectories, generator, parent } = observe;
+  return { files, missingDirectories, generator, parent };
 }
 
 // A retry may have captured entire apps just to resolve imports. Compare the
@@ -1639,8 +1649,17 @@ async function planBundledReplay({ repo, git, base, tree, paths, previous, tooli
   // An empty selection has no outputs to replay. It stays empty only while
   // the complete reverse walk still describes the same import graph.
   if (previous.selected?.size === 0) {
-    if (previous.walk.generator !== undefined && changes.every(({ status, path }) => status === 'M' && COMMIT_SOURCE_PATH.test(path)
-      && !previous.walk.files.has(path) && !generatorReadsPath(previous.walk.generator, path))) return { reuse: true };
+    const walk = previous.walk;
+    if (!walk?.missingDirectories) return;
+    const compared = walk.parent
+      ? [...changes, ...commitChangedPaths({ repo, base: walk.parent, tree: base })] : changes;
+    if (compared.every(change => {
+      const { path, status } = change;
+      // An added plugin source may be a root even if no prior import probed it.
+      if (status !== 'M' && (status !== 'A' || path.startsWith('packages/plugins/') || isPluginProductOutput(path))) return false;
+      return COMMIT_SOURCE_PATH.test(path) && !observedRevisionInputChanged(walk, change)
+        && !generatorReadsPath(walk.generator, path);
+    })) return { reuse: true };
     return;
   }
   const moved = changes.map(({ path }) => path).filter(path => recordedGeneratedInputsChanged(previous.inputs, [path]));
@@ -1722,9 +1741,10 @@ export async function renderBundledProductOutputs({ repo, base, tree, paths, env
         for (const path of observed) inputs.add(path.split('/', 1)[0]);
       }
       const empty = { files: [], inputs: [...inputs], verified: () => false };
-      if (observe.generator === undefined) return empty;
+      const walk = completedBundledWalk(observe, { allowParent: true });
+      if (!walk) return empty;
       return { ...empty, sourceTree: tree, sourcePaths: new Set(paths),
-        selected: new Set(), walk: completedBundledWalk(observe) };
+        selected: new Set(), walk };
     }
     return;
   }
