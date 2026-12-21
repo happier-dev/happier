@@ -116,7 +116,7 @@ export async function writeSessionPullRequestRelationForInvocation(input: JsonVa
   const records = await Promise.all([...unique.values()].map(async operand => ({
     ...operand, record: await collection.get(operand.bindingId, { signal }),
   })));
-  const native: typeof request.bindings = [];
+  const native: Array<(typeof request.bindings)[number]> = [];
   const local: RelationMutation[] = [];
   for (const { record, bindingId, expectedRevision } of records) {
     if (!record) continue;
