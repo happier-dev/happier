@@ -16242,6 +16242,13 @@ through the canonical JSON Schema compiler before prompt loading or scope work.
 Omission means an empty options object; undeclared nonempty options are explicitly
 unsupported. Plugins own option names and descriptions; hosts have no vendor-key list.
 
+A plugin can declare `metadata.reviewDefaultScopes` to select a default profile
+for a Review scope. The CLI profile catalog applies those defaults before normal
+catalog order. Explicit profile selections keep their own profile and source
+custody. For a public Review start, the admitted inventory profile and its custody
+travel to the Run. DeepSec selects its change-review profile for worktree and
+selected paths and its security-audit profile for repository scope.
+
 An optional `optionsInputHints` declaration exposes a public subset of those
 options using the existing static, localized input-field grammar. Hosts resolve
 only its declared fields through the shared input-field owner; they do not derive
@@ -16362,7 +16369,9 @@ CodeRabbit passes the captured base through native `--base-commit`. DeepSec
 also requires a clean tracked checkout for committed comparisons and passes
 the host-selected paths with `--files-from`. The engines run in the live
 checkout. Partial working-tree subjects, checkout mismatches and unavailable
-checkout facts retain the engine's visible scope refusal.
+checkout facts retain the engine's visible scope refusal. DeepSec reports these
+as `deepsec_scope_failed`. Repository audits against a captured comparison use
+the same refusal.
 
 ### Workflow Review findings (0.3 development)
 

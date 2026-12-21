@@ -16,6 +16,7 @@ import { checkDeepSecReadiness, type DeepSecReadiness } from './readiness.js';
 import type { DeepSecProviderRoute } from '../providerBinding.js';
 import type { ParsedDeepSecCommentOutEntry } from './commentOut.js';
 import { parseDeepSecExport } from './exportOutput.js';
+import { DEEPSEC_SCOPE_FAILED } from './scopePreflight.js';
 
 export type DeepSecTempFileRequest = Readonly<{
   suffix: string;
@@ -118,10 +119,11 @@ export type RunDeepSecReviewParams = Readonly<{
  * representability in that format belongs here. */
 function selectedFilesForNativeList(selectedFiles: readonly string[] | undefined): readonly string[] {
   if (!selectedFiles || selectedFiles.length === 0) {
-    throw new Error('selectedFiles must include at least one file path');
+    throw new PluginError({ code: DEEPSEC_SCOPE_FAILED, message: 'selectedFiles must include at least one file path', retryable: false });
   }
   if (selectedFiles.some(filePath => !filePath || filePath !== filePath.trim() || /[\r\n]/.test(filePath))) {
-    throw new Error('selectedFiles must be non-empty single-line paths without leading or trailing whitespace');
+    throw new PluginError({ code: DEEPSEC_SCOPE_FAILED,
+      message: 'selectedFiles must be non-empty single-line paths without leading or trailing whitespace', retryable: false });
   }
   return selectedFiles;
 }

@@ -16,6 +16,7 @@ const DEEPSEC_CHANGE_MODE_OPTIONS = DEEPSEC_REVIEW_MODES
 export type DeepSecReviewProfileKind = 'review' | 'repository_security_audit';
 export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKind) {
   const repositoryAudit = kind === 'repository_security_audit';
+  const reviewScopes = repositoryAudit ? ['repository'] : ['worktree', 'paths'];
   return {
     id: repositoryAudit ? 'repository-security-audit' : 'review',
     intent: 'review' as const,
@@ -30,7 +31,7 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
       io: 'streaming' as const,
     },
     compatibleAgents: ['deepsec'],
-    metadata: { reviewCostConsentOption: 'confirmedCostWarning', reviewInstructionsInput: 'unsupported', savedReviewImport: true },
+    metadata: { reviewScopes, reviewDefaultScopes: reviewScopes, reviewCostConsentOption: 'confirmedCostWarning', reviewInstructionsInput: 'unsupported', savedReviewImport: true },
     optionsInputHints: { fields: [
       ...(!repositoryAudit ? [{
         path: 'mode', title: 'Review scope', widget: 'select' as const,

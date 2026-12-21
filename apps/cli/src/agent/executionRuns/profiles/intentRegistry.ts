@@ -8,6 +8,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginSourceCustodyV1Schema, pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import type { ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
 import { readReviewEngineOptionsV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 
@@ -427,6 +428,7 @@ export function resolveExecutionRunProfileSelectionForAgent(
     agentId: string;
     profileId?: string | null;
     profileSourceCustody?: PluginSourceCustodyV1 | null;
+    reviewScope?: ReviewEngineScope;
   }>,
 ): ExecutionRunProfileSelection | null {
   const explicitProfileId = params.profileId?.trim();
@@ -440,13 +442,18 @@ export function resolveExecutionRunProfileSelectionForAgent(
     return { profileId: explicitProfileId,
       profileSourceCustody: descriptor.sourceCustody };
   }
+  let defaultSelection: ExecutionRunProfileSelection | null = null;
+  const reviewScope = params.intent === 'review' ? params.reviewScope ?? 'worktree' : undefined;
   for (const profileId of catalog.profileDescriptorIdsByIntent.get(params.intent) ?? []) {
     const descriptor = catalog.profileDescriptorsById.get(profileId);
-    if (descriptor && isCompatibleAgentId(descriptor, params.agentId, catalog)) {
-      return { profileId, profileSourceCustody: descriptor.sourceCustody };
-    }
+    if (!descriptor || !isCompatibleAgentId(descriptor, params.agentId, catalog)) continue;
+    const selection = { profileId, profileSourceCustody: descriptor.sourceCustody };
+    if (!reviewScope) return selection;
+    const scopedDefaults = descriptor.definition.metadata?.reviewDefaultScopes;
+    if (Array.isArray(scopedDefaults) && scopedDefaults.includes(reviewScope)) return selection;
+    defaultSelection ??= selection;
   }
-  return null;
+  return defaultSelection;
 }
 
 export function resolveExecutionRunProfileContributionDescriptor(

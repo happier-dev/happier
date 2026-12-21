@@ -73,6 +73,7 @@ import {
   type ExecutionRunStartResult,
   type ExecutionRunState,
 } from './executionRunTypes';
+import { reviewScopeForInput } from '@happier-dev/protocol/reviews/reviewEngines';
 import type { ExecutionRunStructuredMeta } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
@@ -366,6 +367,7 @@ async function prepareExecutionRunManagerStartParams(
       agentId: resolveExecutionRunRuntimeBackendId(params.backendTarget),
       profileId: params.profileId,
       profileSourceCustody: params.profileSourceCustody,
+      reviewScope: reviewScopeForInput(params.intentInput),
     });
     if (selection) params = { ...params, profileId: selection.profileId,
       ...(selection.profileSourceCustody ? { profileSourceCustody: selection.profileSourceCustody } : {}) };

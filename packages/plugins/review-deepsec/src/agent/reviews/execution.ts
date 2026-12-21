@@ -29,7 +29,7 @@ import {
 import { createDeepSecTempFiles } from './tempFiles.js';
 import { prepareDeepSecModelAccess, DeepSecProviderHarnessMismatchError } from './modelAccess.js';
 import { isPluginError } from '@happier-dev/plugin-sdk';
-import { preflightDeepSecReviewScope } from './scopePreflight.js';
+import { DEEPSEC_SCOPE_FAILED, preflightDeepSecReviewScope } from './scopePreflight.js';
 import { buildDeepSecCostWarning } from './costWarning.js';
 
 type NormalizedDeepSecStart = Readonly<{
@@ -279,7 +279,7 @@ function createOutput(params: Readonly<{
     ...(readiness
       ? { status: 'failed', error: { code: 'deepsec_readiness_failed' } }
       : selectedScopeDiagnostics
-        ? { status: 'failed', error: { code: 'deepsec_scope_failed' } }
+        ? { status: 'failed', error: { code: DEEPSEC_SCOPE_FAILED } }
         : failureDiagnostics
           ? { status: 'failed', error: { code: failureDiagnostics[0].code } }
           : {}),
@@ -400,7 +400,7 @@ function createRuntime(
           channel: 'assistant',
           text: createOutput({ runId: request.runId, findings: normalizeDeepSecFindings([]), runResult }),
         });
-        return { status: 'failed', diagnostic: { code: 'deepsec_scope_failed', severity: 'error' } };
+        return { status: 'failed', diagnostic: { code: DEEPSEC_SCOPE_FAILED, severity: 'error' } };
       }
       const modelAccess = prepareDeepSecModelAccess(request, startInput.agentCli);
       const agentCli = await resolveAgentCliReadiness({

@@ -1027,7 +1027,7 @@ describe('activate', () => {
     if (!opened) throw new Error('Expected native DeepSec execution run');
     const events = await watchToTerminal(opened);
     await opened.dispose();
-    expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'deepsec_execution_failed' } });
+    expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'deepsec_scope_failed' } });
     expect(fixture.stat).toHaveBeenCalledWith({ root: 'workspace', relativePath: selectedPath },
       { signal: expect.any(AbortSignal) });
     expect(fixture.run).not.toHaveBeenCalled();
@@ -1245,7 +1245,7 @@ describe('activate', () => {
     if (!opened) throw new Error('Expected DeepSec execution');
     const events = await watchToTerminal(opened);
     await opened.dispose();
-    expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'deepsec_execution_failed',
+    expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'deepsec_scope_failed',
       message: state === 'dirty' ? expect.stringMatching(/tracked|clean/) : expect.stringMatching(/checkout|SCM/),
     } });
     expect(fixture.run).not.toHaveBeenCalled();
@@ -1266,7 +1266,7 @@ describe('activate', () => {
     if (!opened) throw new Error('Expected DeepSec execution');
     const events = await watchToTerminal(opened);
     await opened.dispose();
-    expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'deepsec_execution_failed' } });
+    expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'deepsec_scope_failed' } });
     expect(fixture.run).not.toHaveBeenCalled();
   });
 

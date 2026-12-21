@@ -865,6 +865,29 @@ describe('createActionExecutor (review.start)', () => {
     }, { surface: 'ui' })).toMatchObject({ ok: true, result: { results: [{ ok: true }, { ok: true }] } });
     expect(requests.map(request => request.retentionPolicy)).toEqual(['resumable', 'ephemeral']);
   });
+  it('starts the implicit Review with the scope-compatible profile admitted by the inventory', async () => {
+    const requests: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
+    const profileId = 'installed-repository-review';
+    const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'repository-review', installSource: 'archive' } as const;
+    const records = createInMemoryReviewRecordPortV1();
+    const executor = createCoreActionExecutor({
+      reviewRecords: () => records,
+      reviewEnginesList: async ({ scope }) => ({ items: scope === 'repository'
+        ? [{ value: 'codex', label: 'Codex', enabled: true, profileId, profileSourceCustody }] : [] }),
+      executionRunStart: async (_sessionId, input) => {
+        requests.push(ExecutionRunStartRequestSchema.parse(input));
+        return { runId: 'repository-review', callId: 'call', sidechainId: 'call' };
+      },
+    } as ActionExecutorDeps);
+    const result = await executor.execute('review.start', {
+      sessionId: 's1', scope: 'repository', instructions: 'Review.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }],
+    }, { surface: 'ui' });
+    expect(result).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+    expect(requests.map(request => [request.profileId, request.profileSourceCustody]))
+      .toEqual([[profileId, profileSourceCustody]]);
+  });
+
   it.each([true, false])('admits only the explicitly selected profile availability with no default reviewer (enabled: %s)', async enabled => {
     const requests: ReturnType<typeof ExecutionRunStartRequestSchema.parse>[] = [];
     const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'authored-review', installSource: 'archive' } as const;

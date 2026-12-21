@@ -43,6 +43,28 @@ describe('executionRun intent profile registry', () => {
       .toThrow(/source custody/);
   });
 
+  it('selects a declared default for the Review scope before using catalog order', () => {
+    const catalog = buildExecutionRunProfileCatalog([
+      { id: 'repository-security-audit', scopes: ['repository'] },
+      { id: 'review', scopes: ['worktree', 'paths'] },
+    ].map(({ id, scopes }) => ({
+      pluginId: 'acme.review', sourceCustody: managedProfileCustody,
+      definition: {
+        id, intent: 'review' as const, title: id, promptAsset: 'review-prompt', compatibleAgents: ['reviewer'],
+        defaults: { retention: 'ephemeral' as const, runClass: 'bounded' as const, io: 'streaming' as const },
+        metadata: { reviewScopes: scopes, reviewDefaultScopes: scopes },
+      },
+    })), { resolveAgentIdentity: () => ({ pluginId: 'acme.review', localId: 'reviewer' }) });
+    const context = { intent: 'review', agentId: 'public-reviewer' } as const;
+    expect(resolveExecutionRunProfileSelectionForAgent(catalog, { ...context, reviewScope: 'worktree' }))
+      .toEqual({ profileId: 'acme.review/review', profileSourceCustody: managedProfileCustody });
+    expect(resolveExecutionRunProfileSelectionForAgent(catalog, { ...context, reviewScope: 'repository' }))
+      .toEqual({ profileId: 'acme.review/repository-security-audit', profileSourceCustody: managedProfileCustody });
+    expect(resolveExecutionRunProfileSelectionForAgent(catalog, { ...context, reviewScope: 'worktree',
+      profileId: 'acme.review/repository-security-audit', profileSourceCustody: managedProfileCustody }))
+      .toEqual({ profileId: 'acme.review/repository-security-audit', profileSourceCustody: managedProfileCustody });
+  });
+
   it('admits only engine options declared by the selected plugin profile before loading prompt assets', async () => {
     let promptReads = 0;
     const catalog = buildExecutionRunProfileCatalog([{

@@ -755,10 +755,12 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             const defaultCostConsent = inv.reviewEngineAdmission?.defaultCostConsent;
             const reviewer = costOption && defaultCostConsent !== undefined && selectedOptions?.[costOption] === undefined
               ? { ...selection, options: { ...selectedOptions, [costOption]: defaultCostConsent } } : selection;
+            const intent = engineInput.intent ?? 'review';
+            const profile = engineInput.profileId || intent !== 'review' ? engineInput : selectedItem;
             return startExecutionRunWithSelection(
               sessionId,
               {
-                intent: engineInput.intent ?? 'review',
+                intent,
                 ...(engineInput.runnerAgentTarget ? { runnerAgentTarget: engineInput.runnerAgentTarget } : {}),
                 ...(engineInput.roleId ? { roleId: engineInput.roleId } : {}),
                 ...(engineInput.launchProfileId ? { launchProfileId: engineInput.launchProfileId } : {}),
@@ -796,10 +798,10 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
                     }
                   : {}),
                 launchOrigin: resolveExecutionRunLaunchOrigin(ctx),
-                ...(engineInput.profileId && engineInput.profileSourceCustody
+                ...(profile.profileId && profile.profileSourceCustody
                   ? {
-                      profileId: engineInput.profileId,
-                      profileSourceCustody: engineInput.profileSourceCustody,
+                      profileId: profile.profileId,
+                      profileSourceCustody: profile.profileSourceCustody,
                     }
                   : {}),
                 ...(engineInput.secretReferenceOverlay
