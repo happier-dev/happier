@@ -77,7 +77,11 @@ async function replay() {
                     result = await erase(headers);
                 }
                 assert.equal(result.status, 200);
-                assert.equal((await fetch(new URL(profilePath, home), { headers, redirect: 'error' })).status, 401);
+                const disposition = record(await result.json());
+                const former = await fetch(new URL(profilePath, home), { headers, redirect: 'error' });
+                note('account-retirement', { role, status: safeCode(disposition.status), formerCredential: former.status });
+                assert.equal(former.status, 401);
+                assert.equal(disposition.status, 'deleted');
             }]);
             await writeFile(join(testDir, 'recovery'), recoveryKey, { mode: 0o600 });
             phase = 'recover the visitor as a present user';
@@ -110,11 +114,12 @@ async function replay() {
             assert(machines[0].active);
             const machineId = machines[0].id;
             async function action(id: string, input: Row, secret?: { name: string; stdin: string }, approve = true): Promise<Row> {
-                const envelope = await cli(['actions', 'invoke', id, '--machine-id', machineId, '--request-id', randomUUID(), '--yes',
+                const requestId = randomUUID();
+                const envelope = await cli(['actions', 'invoke', id, '--machine-id', machineId, '--request-id', requestId, '--yes',
                     ...(secret ? ['--name', secret.name, '--kind', 'apiKey'] : ['--input-json', JSON.stringify(input)])], secret?.stdin);
                 const out = record(envelope.data);
                 const result = record(record(record(envelope).execution).result ?? record(out.execution).result ?? out.result ?? envelope.data);
-                note('signed-action', { role, action: id, ok: envelope.ok && result.ok !== false, code: safeCode(record(envelope.error).code ?? result.error) });
+                note('signed-action', { role, action: id, requestId, ok: envelope.ok && result.ok !== false, code: safeCode(record(envelope.error).code ?? result.error) });
                 assert(envelope.ok && result.ok !== false && result.status !== 'error');
                 if (!approve || result.kind !== 'approval_request_created') return result;
                 const { artifactId } = result;
@@ -283,17 +288,34 @@ async function replay() {
         const humanQuery = result?.isError !== true && nestedRows(result).some(row => row.searchQuery === 'uptime');
         note('agent-store-query-get', { sessionId, humanQuery, readCodes: codes(result) });
         assert(humanQuery);
-        phase = 'submit the signed Set for the other known row';
-        const changed = await invoke(`Call ${call(set, { ...scope, filters: {}, searchQuery: newQuery })} once. Report the result.`);
-        const setResult = resultFor(changed, set, input => input.accountId === visitor.accountId && input.searchQuery === newQuery);
-        const signedWrite = setResult?.isError !== true && nestedRows(setResult).some(row => row.ok === true);
-        note('agent-store-query-set', { sessionId, signedWrite, writeCodes: codes(setResult) });
-        assert(signedWrite);
+        const kind = { include: ['app'], exclude: [] };
+        const source = { include: ['builtin:compose-catalog'], exclude: [] };
+        const routeFilters = (url: URL) => record(JSON.parse(url.searchParams.get('filters') ?? '{}'));
+        const signedSet = async (filters: Row, searchQuery: string) => {
+            const changed = await invoke(`Call ${call(set, { ...scope, filters, searchQuery })} once. Report the result.`);
+            const result = resultFor(changed, set, input => input.accountId === visitor.accountId && input.searchQuery === searchQuery);
+            const signedWrite = result?.isError !== true && nestedRows(result).some(row => row.ok === true);
+            note('agent-store-query-set', { sessionId, signedWrite, writeCodes: codes(result) });
+            assert(signedWrite);
+            await page.waitForURL(url => url.searchParams.get('q') === searchQuery && ['kind', 'source'].every(key => {
+                const actual = routeFilters(url)[key];
+                return (actual === undefined) === (filters[key] === undefined);
+            }));
+            assert.deepEqual(routeFilters(new URL(page.url())), filters);
+        };
+        phase = 'narrow to Apps before the signed source condition';
+        await signedSet({ kind }, 'uptime');
+        assert.equal(await field.inputValue(), 'uptime');
+        phase = 'submit the signed source condition and query for the other known App';
+        await signedSet({ kind, source }, newQuery);
         phase = 'match the signed Set to the mounted field and route';
         await field.waitFor();
         assert.equal(await field.inputValue(), newQuery);
-        assert.equal(new URL(page.url()).searchParams.get('q'), newQuery);
-        note('mounted-agent-query', { sessionId, matched: true });
+        await page.waitForURL(url => url.searchParams.get('q') === newQuery && !!routeFilters(url).source);
+        const narrowed = routeFilters(new URL(page.url()));
+        assert.deepEqual(narrowed.kind, kind);
+        assert.deepEqual(narrowed.source, source);
+        note('mounted-agent-query', { sessionId, matched: true, source: source.include[0] });
         phase = 'match the signed Set to the rendered exact row';
         const dozzle = builtIn('Dozzle');
         await dozzle.or(visible('store.kind.search.empty')).or(visible('store.kind.search.failure')).first().waitFor();
@@ -302,9 +324,26 @@ async function replay() {
         assert(await dozzle.isVisible());
         assert.equal(await builtIn('Uptime Kuma').count(), 0);
         assert(await field.isEnabled(), 'The user must be able to revise the active query');
+        phase = 'clear only the kind, then add it after the signed source restriction';
+        await signedSet({ source }, newQuery);
+        assert.equal(await field.inputValue(), newQuery);
+        await dozzle.waitFor();
+        await signedSet({ source, kind }, newQuery);
+        assert.deepEqual(routeFilters(new URL(page.url())), narrowed);
+        await dozzle.waitFor();
+        await visible('store.filter-filter-token:source:remove').waitFor();
+        note('agent-store-condition-order', { sessionId, dozzle: true, clearKindRetainedSource: true });
+
+        phase = 'clear only the source and query while retaining the kind';
+        await visible('store.filter-filter-token:source:remove').click();
+        await page.waitForURL(url => !routeFilters(url).source);
+        assert.deepEqual(routeFilters(new URL(page.url())).kind, kind);
+        assert.equal(await field.inputValue(), newQuery);
+        await dozzle.waitFor();
         await field.press('Escape');
         assert.equal(await field.inputValue(), '');
-        note('agent-store-query-cleared', { sessionId });
+        assert.deepEqual(routeFilters(new URL(page.url())).kind, kind);
+        note('agent-store-query-cleared', { sessionId, retainedKind: 'app' });
 
         phase = 'refuse an Agent change when the Store owner is no longer presented';
         await open('/settings/account');
