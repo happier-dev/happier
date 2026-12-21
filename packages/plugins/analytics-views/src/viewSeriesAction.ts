@@ -6,7 +6,7 @@ import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
 import { isDatabaseQueryAnalyticsViewV1, type AnalyticsViewSeriesInputV1, type AnalyticsViewSourceEstimateV1 } from './viewContract.js';
-import { canRetainViewSourceBilling, retainViewSourceBillingOperand } from './viewSourceBilling.js';
+import { projectFailedViewSourceResult, retainViewSourceBillingOperand } from './viewSourceBilling.js';
 import { projectAnalyticsViewSeries, type AnalyticsViewSeriesResult } from './viewSeries.js';
 import { readProductAnalyticsSeries } from './viewProductAnalytics.js';
 import { readAnalyticsView } from './viewStorage.js';
@@ -66,10 +66,7 @@ export async function readAnalyticsViewSeries(
     }
     const statement = output as DatabaseOperationResultV1;
     if (!statement.ok) {
-        if (!('cost' in statement)) throw new PluginError({ code: statement.code, details: statement });
-        const { cost, ...failure } = statement;
-        throw new PluginError({ code: failure.code, details: cost && canRetainViewSourceBilling(context.caller)
-            ? { ...failure, cost, ...retainViewSourceBillingOperand(context.caller, cost, operand) } : failure });
+        throw new PluginError({ code: statement.code, details: projectFailedViewSourceResult(statement, context.caller, operand) });
     }
     if (statement.operation !== 'statement.run') throw new PluginError({ code: 'analytics_view_invalid_source_result' });
     if (pricing?.kind === 'estimate') return { kind: 'source-estimate', ...(statement.cost === undefined ? {} : { cost: statement.cost }) };
@@ -85,6 +82,7 @@ export async function readAnalyticsViewSeries(
     }
     const completeness = result.completeness.complete && statement.completeness?.complete === false
         ? statement.completeness : result.completeness;
-    return { ...projectAnalyticsViewSeries({ queryRef, range, mapping, observedAtMs: context.invokedAtMs,
-        result: { ...result, completeness } }), ...sourceCost };
+    const series = projectAnalyticsViewSeries({ queryRef, range, mapping, observedAtMs: context.invokedAtMs,
+        result: { ...result, completeness } });
+    return Object.assign(series, sourceCost);
 }
