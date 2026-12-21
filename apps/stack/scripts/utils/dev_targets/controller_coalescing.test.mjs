@@ -48,6 +48,40 @@ async function exactSocketPeer(t) {
   return { repo: fixture.root, nextPeer, close: () => peers.return() };
 }
 
+test('a granted GREEN refused before tests preserves RED and never reports zero executed cases', {
+  timeout: 15000, skip: process.platform !== 'linux',
+}, async t => {
+  const { repo, nextPeer } = await exactSocketPeer(t);
+  const frame = join(repo, 'submission.json');
+  await writeFile(frame, JSON.stringify({
+    id: 'refused-green', submittedAt: Date.now(), request: { red: 'red', resourceClass: 'focused-validation' },
+    selection: { repo, workers: [{ name: 'worker' }] }, phaseRequests: { RED: {}, GREEN: {} },
+  }));
+  const child = spawn(process.execPath, [join(repoRoot, 'scripts/testing/lib/exactTreeSubmit.mjs'), '--submit', frame],
+    { signal: t.signal });
+  let output = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { output += data; });
+  const closed = once(child, 'close');
+  for (const phase of ['RED', 'GREEN']) {
+    const { request, publish, next } = await nextPeer();
+    assert.equal(request.phase, phase);
+    const attempt = { attemptId: phase, worker: 'worker' };
+    publish({ ...attempt, state: 'offer' });
+    assert.equal((await next()).state, 'accept');
+    publish({ ...attempt, state: 'granted', facts: { slotId: phase, admittedAt: Date.now() } });
+    if (phase === 'RED') {
+      publish({ ...attempt, stream: 'stdout', data: Buffer.from('[exact-tree] phase-result RED=137\n').toString('base64') });
+      assert.equal((await next()).state, 'output-written');
+      publish({ ...attempt, state: 'settled', result: { status: 0 } });
+    } else {
+      publish({ ...attempt, state: 'settled', result: { status: 1, code: 'HSTACK_DISK_UNAVAILABLE' } });
+    }
+  }
+  assert.equal((await closed)[0], 1, output);
+  assert.match(output, /result=HSTACK_DISK_UNAVAILABLE/u);
+  assert.match(output, /pair verdict=invalid RED=137 GREEN=unknown/u);
+});
+
 test('controller loss requeues an accepted offer before payload delivery at its original position', {
   timeout: 15000, skip: process.platform !== 'linux',
 }, async t => {

@@ -1980,6 +1980,29 @@ workerTest('rejects a selected tree without its pnpm lockfile before admission',
   assert.doesNotMatch(output, /wait=|checkout=|the payload must not run/u);
 });
 
+workerTest('a refused install after checkout reports an unrun phase without a test count', async t => {
+  const { start } = await workerFixture(t, {
+    tests: ['probe.test.ts'],
+    setupSource(repo) {
+      writeFileSync(join(repo, 'component/probe.test.ts'), '// never reached\n');
+      const target = join(repo, 'apps/stack/scripts/utils/dev_targets');
+      mkdirSync(target, { recursive: true });
+      writeFileSync(join(target, 'remote_validation_workspace.mjs'), `
+        export async function prepareRemoteValidationWorkspace() {
+          throw Object.assign(new Error('worker disk headroom reserved by live grants'), { code: 'HSTACK_DISK_UNAVAILABLE' });
+        }
+      `);
+    },
+  });
+  let output = '';
+  const result = await start([process.execPath, '-e', 'throw new Error("payload started")', '--'],
+    undefined, data => { output += data; });
+  assert.equal(result.status, 1, output);
+  assert.match(output, /RED verdict=not-run.*worker disk headroom reserved by live grants/u);
+  assert.match(output, /pair verdict=invalid RED=unknown GREEN=0/u);
+  assert.doesNotMatch(output, /payload started|RED tests=|GREEN wait=/u);
+});
+
 workerTest('does not count a test collection failure as RED', async t => {
   const { start } = await workerFixture(t, {
     tests: ['probe.test.ts'],

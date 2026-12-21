@@ -222,14 +222,19 @@ async function runAdmittedPhase(args, signal, isolatedPhaseRequest) {
   const original = isolatedPhaseRequest ?? await readWorkerRequest();
   const name = original.baselineProbe ? 'BASELINE' : args[0];
   const request = !scoped && name === 'BASELINE' ? exactBaselineRequest(original) : original;
-  let count = 0;
+  let count;
   let validated = false;
   let failures;
   try {
     failures = await executeAdmittedPhase([name, ...args.slice(1)], signal, request, { scoped, onCount: executed => { count = executed; } });
     validated = true;
+  } catch (error) {
+    if (count === undefined && !String(error.code).startsWith('exact-tree-test-')) {
+      console.error(`[exact-tree] ${name} verdict=not-run: ${error.message}`);
+    }
+    throw error;
   } finally {
-    if (original.red || request.baselineProbe) {
+    if (count !== undefined && (original.red || request.baselineProbe)) {
       const result = writeExactPhaseResult(count, failures);
       if (scoped) console.log(`[exact-tree] phase-result ${name}=${result}`);
       else await writeFile(countFile(name), `${result}\n`).catch(error => {

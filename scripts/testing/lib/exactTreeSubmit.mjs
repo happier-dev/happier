@@ -44,6 +44,8 @@ export async function runExactSubmission(submission, { signal, counts }) {
         admission: phaseSubmission.phaseRequests[offeredPhase] },
       onPending: () => console.error(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} pending`),
       onGrant: ({ worker, slotId, admittedAt, ioPreferredOver, ioDecision }) => {
+        // Override the skipped-phase zero until the worker reports an actual count.
+        if (counts) counts[phase] = undefined;
         // The configured pool is not a claim that every broker could grant.
         const pool = selection.workers.map(candidate => candidate.name).join(',');
         const samples = ioDecision?.samples.map(({ name, pressure, ageMs, position }) => {

@@ -2717,7 +2717,8 @@ as unrelated. For a custom command that wraps several steps, its exit status
 supplies the verdict. Use a direct Vitest command when you need the runner to
 verify assertion evidence. For a pair, the runner prints a single `pair verdict`
 with executed RED and GREEN case counts. A skipped phase has count zero. A phase
-without a recoverable count reports `unknown`. A custom command keeps its
+without a recoverable count reports `unknown`, including when worker preparation
+failed before the test command ran. A custom command keeps its
 exit-status contract. An invalid pair exits nonzero. `runExactTree.mjs --help`
 prints usage before any service submission.
 
