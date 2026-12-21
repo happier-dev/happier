@@ -4561,6 +4561,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.widgets.metric.beforeDeploy": "era {value} antes del último despliegue",
   "plugins.telemetry.widgets.metric.description": "Rendimiento de la aplicación y analítica de producto",
   "plugins.telemetry.widgets.metric.funnelNoTrend": "La conversión del embudo se muestra como un valor numérico.",
+  "plugins.telemetry.widgets.moreRoutes": "+{count} más",
   "plugins.telemetry.widgets.p95": "p95",
   "plugins.telemetry.widgets.requests": "Solicitudes",
   "plugins.telemetry.widgets.requestsWorked": "de las solicitudes se completaron correctamente",

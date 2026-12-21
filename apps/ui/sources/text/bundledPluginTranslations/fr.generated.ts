@@ -4561,6 +4561,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.widgets.metric.beforeDeploy": "{value} avant le dernier déploiement",
   "plugins.telemetry.widgets.metric.description": "Performances de l’application et analyse produit",
   "plugins.telemetry.widgets.metric.funnelNoTrend": "Le taux de conversion de l’entonnoir est disponible en valeur chiffrée.",
+  "plugins.telemetry.widgets.moreRoutes": "+{count} de plus",
   "plugins.telemetry.widgets.p95": "p95",
   "plugins.telemetry.widgets.requests": "Requêtes",
   "plugins.telemetry.widgets.requestsWorked": "des requêtes ont abouti",

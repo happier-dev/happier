@@ -121,6 +121,7 @@
   "plugins.telemetry.widgets.metric.beforeDeploy": "前回のデプロイ前は {value}",
   "plugins.telemetry.widgets.metric.description": "アプリのパフォーマンスとプロダクト分析",
   "plugins.telemetry.widgets.metric.funnelNoTrend": "ファネルのコンバージョン率は数値で表示できます。",
+  "plugins.telemetry.widgets.moreRoutes": "他 {count} 件",
   "plugins.telemetry.widgets.p95": "p95",
   "plugins.telemetry.widgets.requests": "リクエスト",
   "plugins.telemetry.widgets.requestsWorked": "リクエスト成功率",

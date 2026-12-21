@@ -121,6 +121,7 @@
   "plugins.telemetry.widgets.metric.beforeDeploy": "上次部署前為 {value}",
   "plugins.telemetry.widgets.metric.description": "應用程式效能與產品分析",
   "plugins.telemetry.widgets.metric.funnelNoTrend": "漏斗轉換率以數值顯示。",
+  "plugins.telemetry.widgets.moreRoutes": "另外 {count} 則",
   "plugins.telemetry.widgets.p95": "p95",
   "plugins.telemetry.widgets.requests": "請求",
   "plugins.telemetry.widgets.requestsWorked": "的請求成功",

@@ -215,6 +215,14 @@ const MAX_TELEMETRY_NUMBER_FORMATTERS = 64;
 let lastTelemetryNumberFormatCtor: typeof Intl.NumberFormat | undefined;
 const telemetryNumberFormatters = new Map<string, Intl.NumberFormat>();
 
+/**
+ * The share of requests that worked, to a tenth of a percent and rounded down, so a day with any failure never
+ * reads as 100%.
+ */
+export function formatWorkedShare(errorRate: number, locale: string | undefined): string {
+  return `${formatTelemetryNumber(locale, 1, Math.floor(Math.round((1 - errorRate) * 1e6) / 1e3) / 10)}%`;
+}
+
 function formatTelemetryNumber(
   locale: string | undefined,
   fractionDigits: number,

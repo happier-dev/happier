@@ -4584,6 +4584,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.widgets.metric.beforeDeploy": "was {value} before the last deploy",
   "plugins.telemetry.widgets.metric.description": "App performance and product analytics",
   "plugins.telemetry.widgets.metric.funnelNoTrend": "Funnel conversion is available as a number.",
+  "plugins.telemetry.widgets.moreRoutes": "+{count} more",
   "plugins.telemetry.widgets.p95": "p95",
   "plugins.telemetry.widgets.requests": "Requests",
   "plugins.telemetry.widgets.requestsWorked": "of requests worked",
