@@ -100,9 +100,7 @@ async function replay(config: ReturnType<typeof configuration>) {
         const features = await fetch(new URL('/v1/features', config.home), { redirect: 'error' });
         assert.equal(features.status, 200);
         assert.equal((await features.json()).homeConnectionDescriptor?.homeServerIdentityId, config.homeId);
-        const initial = await createTestAuth(config.home, { allowPlain: true, beforeProvision: async seed => {
-            await writeFile(join(testDir, 'recovery'), formatRecoveryKey(seed), { mode: 0o600 });
-        } });
+        const initial = await createTestAuth(config.home, { allowPlain: true });
         let token = initial.token;
         cleanup.push(['erase disposable Account and retire its token', async () => {
             const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
@@ -119,9 +117,10 @@ async function replay(config: ReturnType<typeof configuration>) {
             assert.equal(erased.status, 200);
             assert.equal((await fetch(new URL(profilePath, config.home), { headers, redirect: 'error' })).status, 401);
         }]);
+        const recovery = formatRecoveryKey(initial.accountSigningSeed);
+        await writeFile(join(testDir, 'recovery'), recovery, { mode: 0o600 });
         const auth = await createTestAccountRecoveryAuth(config.home, initial);
         token = auth.token;
-        const recovery = formatRecoveryKey(auth.accountSigningSeed);
 
         const signedProfile = await fetch(new URL(profilePath, config.home), { headers: { Authorization: `Bearer ${token}` } });
         assert.equal(signedProfile.status, 200);
