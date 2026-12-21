@@ -312,7 +312,7 @@ describe('Social native surfaces', () => {
     }
   });
 
-  it('keeps retained Posts visible when the connected-accounts read fails and retries that read alone', async () => {
+  it('shows the retained Posts row while connected inventory is pending and retries only failed inventory', async () => {
     const { default: surface } = await import('./SocialPostsSurface.js');
     const saved = { id: 'retained-inventory-failure', account: nativeAccount, scheduledAt: NOW,
       parts: [{ text: 'Retained release after inventory failure' }], automation: null,
@@ -638,7 +638,7 @@ describe('Social native surfaces', () => {
     expect(document.body.textContent).toContain('1 need you');
   });
 
-  it('keeps retained Settings attention when the connected-accounts read fails and retries that read alone', async () => {
+  it('shows the retained Settings attention while connected inventory is pending and retries only failed inventory', async () => {
     const { default: surface } = await import('./SocialSettingsSurface.js');
     const inventory = Promise.withResolvers<typeof nativeAccounts>();
     let accountReads = 0;
