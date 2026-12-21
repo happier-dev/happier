@@ -2366,8 +2366,10 @@ export async function startDaemon(
       'plugin_runtime', pluginRuntimeOwner.initialize(), reportOptionalCapabilityUnavailable,
     );
     // The installed Event declaration owner subscribes before the first catalog read.
-    void pluginRuntimeInitialization.then(result => {
-      if (result.status === 'ready') return accountCatalogWarmup.prepareMcpEventSources();
+    const mcpEventSourcesReady = pluginRuntimeInitialization.then(async result => {
+      if (result.status === 'ready') {
+        await pluginRuntimeOwner.prepareMcpEventSources(accountCatalogWarmup.prepareMcpEventSources);
+      }
     }).catch(() => logger.debug('[DAEMON RUN] MCP event catalog warmup unavailable'));
     const recoverPluginDatabaseAllocations = () => {
       void pluginRuntimeOwner.recoverDaemonDatabaseAllocations();
@@ -5026,6 +5028,7 @@ export async function startDaemon(
             registry: connectedAccountRequestAuthRegistry, getHttpPort: readConnectedAccountRequestAuthHttpPort },
           issueRequestAuth: issueMcpEventRequestAuth,
           connectEventServer: connectMcpEventServer,
+          awaitEventSourcesReady: () => mcpEventSourcesReady,
         },
         createAgentCatalogObservation,
         connectedAccountProviderRequestAuth,

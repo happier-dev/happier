@@ -115,6 +115,7 @@ export function createDaemonPluginTransferRpcResolver(
 export type DaemonPluginRuntimeOwner = Readonly<{
   changeService: DaemonPluginChangeOwner;
   initialize: () => Promise<void>;
+  prepareMcpEventSources: (prepareCatalog: () => Promise<void>) => Promise<void>;
   /** Retry failed Account admission when the existing Machine transport authenticates. */
   recoverAccountCensusAfterConnect: () => Promise<void>;
   /** Replays the exact current install-registry snapshot after transport recovery. */
@@ -1269,6 +1270,12 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       runtimeRefresh = initialization;
       params.reloadController.setRuntimeInitialization(initialization, recoverFailedAccountCensus);
       return initialization;
+    },
+    async prepareMcpEventSources(prepareCatalog) {
+      // Catalog hydration notifies the declaration subscriber synchronously.
+      // Its queued refresh owns when the new declarations can be read.
+      await prepareCatalog();
+      await runtimeRefresh;
     },
     async recoverAccountCensusAfterConnect() {
       await recoverFailedAccountCensus(true);

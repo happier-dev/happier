@@ -207,6 +207,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
     agentIsolation?: Pick<HostAgentIsolationLaunchContext, 'read'>;
     requestAuth?: Parameters<typeof prepareRequesterMcpTestOperation>[0]['requestAuth'];
     connectEventServer?: MachineMcpEventConnector;
+    awaitEventSourcesReady?: () => Promise<void>;
     readLocalMachineId?: () => string;
     /** Installed host composition only; never an RPC-supplied material override. */
     prepareRequesterTest?: (input: Readonly<{

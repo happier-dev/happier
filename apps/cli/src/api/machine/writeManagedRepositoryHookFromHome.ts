@@ -1,3 +1,4 @@
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { buildSep3415EventSourceInstanceIdV1, McpSep3415AutomationEventSourceConfigV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -33,6 +34,7 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
     rpc: RpcHandlerRegistrar;
     readCredentials(): Promise<StoredCredentials | null>;
     connectMcpEventServer?: MachineMcpEventConnector;
+    awaitMcpEventSourcesReady?: () => Promise<void>;
 }>) {
     input.rpc.registerHandler<ManagedPluginWebhookRequestV1, ManagedPluginWebhookResultV1>(
         MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1,
@@ -67,6 +69,7 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                     if (encrypted && request.sourceInstanceId !== definition.data.sourceInstanceId) {
                         return { kind: 'unavailable', code: 'mcp_webhook_source_identity_mismatch' };
                     }
+                    if (input.awaitMcpEventSourcesReady) await raceWithAbort(input.awaitMcpEventSourcesReady(), signal);
                     const lease = await acquireExecutableAuthoritativePluginRuntimeRegistryLease({ signal });
                     try {
                         const declaration = lease.registry.contributes.automationEligibleEvents?.find(({ event }) =>

@@ -787,6 +787,7 @@ export class ApiMachineClient {
     private pendingChangesSyncDemand: AccountChangesSyncDemand | null = null;
     private projectionSchedulingClosed = false;
     private connectMcpEventServer: NonNullable<MachineRpcHandlerDeps['mcpServers']>['connectEventServer'];
+    private awaitMcpEventSourcesReady: NonNullable<MachineRpcHandlerDeps['mcpServers']>['awaitEventSourcesReady'];
     private accountChangesObserverTransportGeneration: number | null = null;
     private accountChangesCheckpoint: AccountChangesCheckpoint | undefined;
     private updateListeners = new Set<(update: Update, managedWakeId?: string) => boolean | void>();
@@ -2542,6 +2543,7 @@ export class ApiMachineClient {
         registerManagedRepositoryHookFromHome({
             rpc: this.rpcHandlerManager,
             connectMcpEventServer: async (id, signal) => this.connectMcpEventServer?.(id, signal) ?? null,
+            awaitMcpEventSourcesReady: async () => { await this.awaitMcpEventSourcesReady?.(); },
             readCredentials: async () => {
                 if (configuration.activeServerId !== machineRuntimeServerId || this.projectionSchedulingClosed) return null;
                 const credentials = await readStoredCredentialsForServerId(machineRuntimeServerId);
@@ -2623,6 +2625,7 @@ export class ApiMachineClient {
         sessionPendingResetStartInstalled?: boolean;
     }>): MachineRpcLifecycleRegistration {
         this.connectMcpEventServer = deps?.mcpServers?.connectEventServer;
+        this.awaitMcpEventSourcesReady = deps?.mcpServers?.awaitEventSourcesReady;
         const readMachineRuntimeServerHttpBaseUrl = this.readMachineRuntimeServerHttpBaseUrl;
         const executionRunRuntimeAccountId = readAccountIdFromToken(this.token) ?? undefined;
         const executionRunServerId = this.machineRuntimeServerId;
