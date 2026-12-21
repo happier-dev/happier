@@ -27,7 +27,11 @@ import { createClientCredential } from '../../../sdk/src/clientCredential';
 import { connectExternalMcp, parseMcpActionExecuteResult } from '../../src/testkit/externalMcp';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { recordCanvasPngText } from '../../src/testkit/uiE2e/recordCanvasPngText';
-import { createUsageWidgetPresets, flattenWidgetLayoutWidgetsV1, WidgetAreaPresetV1Schema, type UsageWidgetPresetId } from '@happier-dev/protocol/widgets';
+import { createUsageWidgetPresets, flattenWidgetLayoutWidgetsV1, readWidgetSurfaceArtifactHeaderV1, readWidgetSurfaceArtifactV1, WidgetAreaLayoutV1Schema, WidgetAreaPresetV1Schema, type UsageWidgetPresetId } from '@happier-dev/protocol/widgets';
+import { buildAccountStoredContentCompatibilityHttpHeadersV1, createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, projectSessionSharedMetadataV1 } from '@happier-dev/protocol';
+import { seedUsageQaQuota } from '../../src/testkit/usageQa/seedUsageQaQuota';
+import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
@@ -95,7 +99,7 @@ const daily = widget(overview, 'usage_daily');
 const privateModel = 'recap-private-model-witness';
 const summaryHeroId = `${summary}.body.hero-value`;
 
-async function selectView(page: Page, id: UsageWidgetPresetId) {
+async function selectSavedUsageView(page: Page, id: string) {
   const picker = page.getByTestId('usage-views.current');
   if (await picker.isVisible()) {
     await picker.click();
@@ -104,7 +108,18 @@ async function selectView(page: Page, id: UsageWidgetPresetId) {
     await page.getByTestId(`usage-views.tabs:${id}`).click();
   }
   await expect(page).toHaveURL(url => url.searchParams.get('layoutId') === id);
+}
+
+async function selectView(page: Page, id: UsageWidgetPresetId) {
+  await selectSavedUsageView(page, id);
   await expect(page.getByTestId(`${widget(id)}.frame.title`)).toBeVisible();
+}
+
+async function openSessionComposer(page: Page, webUrl: string, session: string) {
+  const expectedPathname = `/session/${session}`;
+  const targetUrl = `${webUrl}${expectedPathname}?happier_hmr=0`;
+  await gotoDomContentLoadedWithRetries(page, targetUrl);
+  await waitForAuthenticatedRouteUi({ page, targetUrl, expectedPathname, requiredTestIds: ['session-composer-input'] });
 }
 
 async function openWidgetMenu(page: Page, id: string) {
@@ -386,6 +401,109 @@ test.describe('ui e2e: usage dashboard', () => {
         }
       });
     }
+
+    test('reopens saved Resets bindings and reads accepted queue inputs and quota observations from Home', { tag: '@usage' }, async ({ page }) => {
+      test.setTimeout(540_000);
+      if (!uiBaseUrl) throw new Error('Missing Usage Web fixture');
+      const { baseUrl } = await selectUsageHome('plain');
+      const account = await createUsageAccount(baseUrl, 'plain');
+      const headers = { ...account.headers,
+        ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
+      const request = async <T>(path: string, method = 'GET', body?: unknown): Promise<T> => {
+        const response = await fetchJson<T>(`${baseUrl}${path}`, { method, headers, body: JSON.stringify(body) });
+        if (response.status !== 200 || response.data === undefined) throw new Error(`${method} ${path.split('?')[0]} returned ${response.status}`);
+        return response.data;
+      };
+      const metadata = { path: '/saved-resets', flavor: 'codex' };
+      const ownerMetadata = createSessionOwnerMetadataV1({ metadata });
+      if (!ownerMetadata.ok) throw new Error('Invalid Resets fixture Session metadata');
+      const { session: { id: sessionId } } = await request<{ session: { id: string } }>('/v1/sessions', 'POST', {
+        tag: randomUUID(), encryptionMode: 'plain', metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+        sharedMetadata: { ciphertext: JSON.stringify(projectSessionSharedMetadataV1({ metadata, agentState: null })) },
+        ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata.ownerMetadata),
+        agentState: null, dataEncryptionKey: null,
+      });
+      await seedUsageQaQuota({ request, material: null,
+        writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), nowMs: Date.now() });
+      await installAuthBootstrapStorageSnapshot(page, account.authSnapshot);
+      const usageUrl = `${uiBaseUrl}/settings/usage?happier_hmr=0&layoutId=overview`;
+      await gotoDomContentLoadedWithRetries(page, usageUrl);
+      await waitForAuthenticatedRouteUi({ page, targetUrl: usageUrl, expectedPathname: '/settings/usage',
+        requiredTestIds: ['usage-page.header', 'usage-views.create'] });
+      const fixtures = [
+        { name: 'Resets single', session: sessionId, period: {}, exact: true },
+        { name: 'Resets duplicate', session: [sessionId, sessionId], period: {}, exact: true },
+        { name: 'Resets all', session: sessionId, period: { relative: 'all' }, exact: false },
+        { name: 'Resets year', session: sessionId, period: { relative: 'year' }, exact: false },
+      ];
+      const views: Array<{ layoutId: string; exact: boolean }> = [];
+      for (const { name, session, period, exact } of fixtures) {
+        await page.getByTestId('usage-views.create').click();
+        await page.getByTestId('web-prompt-input').fill(name);
+        await page.getByTestId('web-prompt-confirm').click();
+        await expect(page.getByTestId('web-prompt-input')).toHaveCount(0);
+        const artifacts = await request<Array<{ id: string; header: string }>>('/v1/artifacts');
+        const artifact = artifacts.find(row => readWidgetSurfaceArtifactHeaderV1({ artifactId: row.id,
+          header: decodePlainArtifactStoredContent(row.header) })?.title === name);
+        if (!artifact) throw new Error(`Home did not return ${name}`);
+        const path = `/v1/artifacts/${artifact.id}`;
+        const stored = await request<{ body: string; bodyVersion: number }>(path);
+        const body = decodePlainArtifactStoredContent(stored.body);
+        const saved = readWidgetSurfaceArtifactV1({ artifactId: artifact.id,
+          header: decodePlainArtifactStoredContent(artifact.header),
+          body: body && typeof body === 'object' && 'body' in body && typeof body.body === 'string' ? body.body : '' });
+        if (!saved) throw new Error(`Home did not return the saved layout body for ${name}`);
+        const { owner } = saved.surface;
+        if (owner.kind !== 'corePage' || !owner.layoutId) throw new Error(`Missing saved layout ID for ${name}`);
+        const { layoutId } = owner;
+        await expect(page).toHaveURL(url => url.searchParams.get('layoutId') === layoutId);
+        const layout = WidgetAreaLayoutV1Schema.parse({ ...saved, items: [{
+          kind: 'widget', size: 'full', instance: { v: 1, id: layoutId, definition: { kind: 'builtin', id: 'usage_resets' },
+            bindings: { session: { kind: 'value', value: session }, period: { kind: 'value', value: period },
+              costBasis: { kind: 'value', value: 'auto' } } },
+        }] });
+        const updated = await request<{ success: boolean }>(path, 'POST', {
+          expectedBodyVersion: stored.bodyVersion,
+          body: encodePlainArtifactStoredContent({ body: JSON.stringify(layout) }),
+        });
+        expect(updated.success).toBe(true);
+        views.push({ layoutId, exact });
+      }
+
+      const localId = randomUUID();
+      const pendingText = 'Run the saved follow-up';
+      const queued = await request<{ didWrite: boolean; pending?: { localId: string } }>(`/v2/sessions/${sessionId}/pending`, 'POST', {
+        localId, messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: pendingText } } },
+      });
+      expect(queued).toMatchObject({ didWrite: true, pending: { localId } });
+      await openSessionComposer(page, uiBaseUrl, sessionId);
+      await expect(page.getByText(pendingText, { exact: true })).toBeVisible();
+
+      const usage = page.getByTestId('app-rail-usage');
+      if (await usage.isVisible()) {
+        await usage.click();
+      } else {
+        await page.getByTestId('app-rail-more.trigger').click();
+        await page.getByTestId('app-rail-more:app-rail-usage').click();
+      }
+      for (const { layoutId, exact } of views) {
+        await expect(page.getByTestId('usage-views.current').or(page.getByTestId(`usage-views.tabs:${layoutId}`)).first()).toBeVisible();
+        await selectSavedUsageView(page, layoutId);
+        const frame = `usage-area.widget.${layoutId}`;
+        await expect(page.getByTestId(`${frame}.body.calendarExport`)).toBeVisible();
+        const reset = page.getByTestId(`${frame}.body.resetStart.${localId}.open`);
+        if (exact) {
+          await expect(reset).toBeEnabled();
+          await reset.click();
+          const quotaOption = page.getByRole('button', { name: /^Codex Studio · Five-hour\. resets / });
+          await expect(quotaOption).toBeVisible();
+          await page.keyboard.press('Escape');
+          await expect(quotaOption).toBeHidden();
+        } else {
+          await expect(reset).toHaveCount(0);
+        }
+      }
+    });
 
     test('generates a story from native Usage and exports the same total as PNG', { tag: '@usage' }, async ({ page }) => {
       test.setTimeout(540_000);
