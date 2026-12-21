@@ -97,6 +97,7 @@ import type { ProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/chan
 import type { ProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { createLazyJsonResourceContent, createUsageQueryResourceContent } from './usageQueryResourceEncoding';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
+import { buildHttpConditionalCacheKey, readConditionalHttpCache, resolveHttpConditionalScope, writeConditionalHttpCache } from '@/sync/api/httpConditionalCache';
 import { createCapturedServerReadTransport, type CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { createTaskLimiter, runTasksWithLimit } from '@/sync/runtime/orchestration/runTasksWithLimit';
@@ -458,8 +459,28 @@ export async function readUiUsageModelPrices(context: UsageQueryAccountContext, 
             headers: { Authorization: `Bearer ${context.credentials.token}`, ...(refresh ? { 'Content-Type': 'application/json' } : {}) },
             ...(body === undefined ? {} : { body: JSON.stringify(body) }) };
         const value = !refresh && transport && scope
-            ? await modelPriceReads.run(JSON.stringify([bindingKey, path]), sharedSignal => transport.read(path, { ...init, signal: sharedSignal }, undefined, consume),
-                { scope, signal: cancellation.signal })
+            ? await modelPriceReads.run(JSON.stringify([bindingKey, path]), sharedSignal => {
+                const validatorScope = resolveHttpConditionalScope({
+                    namespace: 'usage-model-prices', credentials: context.credentials,
+                    accountId: context.accountLifetime.scope.accountId, serverId: context.accountLifetime.scope.serverId,
+                    request: transport,
+                });
+                const cacheKey = buildHttpConditionalCacheKey(validatorScope, path);
+                const held = readConditionalHttpCache<UsageModelPriceCatalog>(cacheKey);
+                const headers = { ...init.headers, ...(held ? { 'If-None-Match': held.etag } : {}) };
+                return transport.read(path, { ...init, headers, signal: sharedSignal }, undefined, async response => {
+                    throwIfAborted(sharedSignal);
+                    if (response.status === 304 && held) return held.value;
+                    if (response.status === 401 || response.status === 403 || response.status === 404) {
+                        writeConditionalHttpCache(validatorScope, cacheKey, null);
+                    }
+                    const catalog = await consume(response);
+                    throwIfAborted(sharedSignal);
+                    const etag = response.headers.get('etag')?.trim();
+                    writeConditionalHttpCache(validatorScope, cacheKey, etag ? { etag, value: catalog } : null);
+                    return catalog;
+                });
+            }, { scope, signal: cancellation.signal })
             : await consume(await context.request(path, { ...init, signal: cancellation.signal }));
         requireCurrent(context, cancellation.signal);
         if (refresh) invalidateUsageQueryResources(context.accountLifetime);
