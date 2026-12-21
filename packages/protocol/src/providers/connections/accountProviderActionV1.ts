@@ -15,7 +15,7 @@ import { addProviderConnectionV1, bindProviderConnectionSecretV1,
   addOrUpdateProviderManualModelsV1, removeProviderManualModelV1, deleteProviderConnectionV1,
   setProviderModelVisibilityV1, resetProviderModelVisibilityV1, setProviderModelPickerVisibilityV1,
   setProviderExperimentalConfirmationV1, removeProviderMachineGrantV1, resolveProviderAccountGrantV1, readSavedSecretSlotBindingIdAtScopeV1 } from '../settings/operationsV1.js';
-import type { ProviderSettingsV1 } from '../settings/v1.js';
+import type { ProviderSettingsV1, SavedSecretSlotBindingsV1 } from '../settings/v1.js';
 import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from './v1.js';
 import { prepareProviderConnectionCreationV1 } from './creationV1.js';
 import { projectProviderConnectionTombstoneV1 } from './tombstoneV1.js';
@@ -85,7 +85,7 @@ function accountEndpoints(connection: ProviderConnectionV1, source: NonNullable<
 }
 
 function probeCredentials(definition: NonNullable<ReturnType<typeof sourceFor>>['definition'], protocol: ProviderWireProtocol,
-  slots: ProviderSettingsV1['secretBindingsByConnectionId'][string] | undefined, connectionId: string): AccountProviderHttpRequestV1['credentials'] {
+  slots: SavedSecretSlotBindingsV1 | undefined, connectionId: string): AccountProviderHttpRequestV1['credentials'] {
   const declared = definition.credential;
   if (!declared) return [];
   const savedSecretId = readSavedSecretSlotBindingIdAtScopeV1(slots, null, declared.slotId);
