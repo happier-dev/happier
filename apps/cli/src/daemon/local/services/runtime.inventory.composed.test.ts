@@ -202,22 +202,28 @@ describe('Services inventory admission', () => {
         } finally { await runtime.stop(); }
     });
 
-    it('publishes Session lifecycle changes with only passive summary demand', async () => {
+    it('publishes passive Session lifecycle changes without reading workspace details and refreshes details on demand', async () => {
         const sessionProcessSource = {};
         let listening = false;
+        const projectPath = '/tmp/passive-program-project';
+        let workspaceId = 'initial-workspace';
+        const workspaceFacts = vi.fn(() => [{ id: workspaceId, path: projectPath }]);
         const scan = vi.fn(async () => ({
             listeners: listening ? [{ address: '127.0.0.1', port: 4000, pid: 1002, protocol: 'tcp' as const }] : [],
-            processes: listening ? new Map([[1002, { pid: 1002, command: 'python3 -m http.server' }]]) : new Map(),
+            processes: listening ? new Map([[1002, { pid: 1002, command: 'python3 -m http.server', cwd: projectPath }]]) : new Map(),
             workspaces: [], diagnostics: [],
         }));
         const runtime = createLocalServicesDaemonRuntime({
-            machineId: 'session-lifecycle', inventoryEnabled: () => true, startLoop: false, sessionProcessSource, scan,
+            machineId: 'session-lifecycle', inventoryEnabled: () => true, startLoop: false, sessionProcessSource, scan, workspaceFacts,
         });
         const summaries: unknown[] = [];
         const unsubscribe = runtime.subscribeSummary(summary => summaries.push(summary));
         try {
             await runtime.refreshInventoryNow();
             expect(summaries.at(-1)).toMatchObject({ runningCount: 0 });
+            expect(workspaceFacts).toHaveBeenCalledTimes(1);
+            workspaceFacts.mockClear();
+            workspaceId = 'current-workspace';
             listening = true;
             invalidateProcessLaunchDiscovery({});
             await new Promise<void>(resolve => setImmediate(resolve));
@@ -226,7 +232,118 @@ describe('Services inventory admission', () => {
             await vi.waitFor(() => expect(summaries.at(-1)).toMatchObject({ runningCount: 1 }));
             expect(scan).toHaveBeenCalledTimes(2);
             expect(runtime.inventoryRoutes.watcherCount()).toBe(0);
+            expect.soft(workspaceFacts).not.toHaveBeenCalled();
+
+            const details = await runtime.inventoryRoutes.getSnapshot();
+            expect(details.entries.find(entry => entry.port === 4000)?.provenance?.workspace)
+                .toMatchObject({ id: 'current-workspace', association: 'cwd_containment' });
+            expect(workspaceFacts).toHaveBeenCalledTimes(1);
+            workspaceFacts.mockClear();
+
+            listening = false;
+            invalidateProcessLaunchDiscovery(sessionProcessSource);
+            await vi.waitFor(() => expect(summaries.at(-1)).toMatchObject({ runningCount: 0 }));
+            expect(workspaceFacts).not.toHaveBeenCalled();
         } finally {
+            unsubscribe();
+            await runtime.stop();
+        }
+    });
+
+    it('refreshes current workspace details for readers joining a passive scan and wakes a subscribed launcher', async () => {
+        const sessionProcessSource = {};
+        const projectPath = '/tmp/passive-program-project';
+        let listening = false;
+        let workspaceId = 'initial-workspace';
+        let passiveScan: { started: () => void; complete: Promise<void> } | undefined;
+        const workspaceFacts = vi.fn(() => [{ id: workspaceId, path: projectPath }]);
+        const scan = vi.fn(async () => {
+            if (passiveScan) {
+                const held = passiveScan;
+                passiveScan = undefined;
+                held.started();
+                await held.complete;
+            }
+            return {
+                listeners: listening ? [{ address: '127.0.0.1', port: 4000, pid: 1002, protocol: 'tcp' as const }] : [],
+                processes: listening ? new Map([[1002, { pid: 1002, command: 'python3 -m http.server', cwd: projectPath }]]) : new Map(),
+                workspaces: [], diagnostics: [],
+            };
+        });
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId: 'launcher-lifecycle', inventoryEnabled: () => true, startLoop: false, sessionProcessSource, scan, workspaceFacts,
+        });
+        const unsubscribe = runtime.subscribeSummary(() => {});
+        const firstScanStarted = Promise.withResolvers<void>();
+        const releaseScan = Promise.withResolvers<void>();
+        const firstProjectionRead = Promise.withResolvers<void>();
+        const releaseProjection = Promise.withResolvers<void>();
+        const abort = new AbortController();
+        let launchWatch: ReturnType<typeof runtime.inventoryRoutes.watchLauncherSnapshot> | undefined;
+        try {
+            await runtime.refreshInventoryNow();
+            workspaceFacts.mockClear();
+            scan.mockClear();
+
+            workspaceId = 'reviewed-workspace';
+            listening = true;
+            passiveScan = { started: firstScanStarted.resolve, complete: releaseScan.promise };
+            invalidateProcessLaunchDiscovery(sessionProcessSource);
+            await firstScanStarted.promise;
+            const firstReader = runtime.inventoryRoutes.getSnapshot();
+            const secondReader = runtime.inventoryRoutes.getSnapshot();
+            releaseScan.resolve();
+            const [details, joined] = await Promise.all([firstReader, secondReader]);
+            expect(joined).toBe(details);
+            expect(details.entries.find(entry => entry.port === 4000)?.provenance?.workspace)
+                .toMatchObject({ id: 'reviewed-workspace', association: 'cwd_containment' });
+            expect(workspaceFacts).toHaveBeenCalledTimes(1);
+            expect(scan).toHaveBeenCalledTimes(2);
+
+            const launcher = LocalServiceLauncherSnapshotV1Schema.parse(await runtime.launcherRoutes.getSnapshot({ scope: 'machine' }));
+            expect(launcher.targets.length).toBeGreaterThan(0);
+            workspaceFacts.mockClear();
+            const immediate = await runtime.inventoryRoutes.watchLauncherSnapshot({
+                targets: [],
+                readSnapshot: async () => LocalServiceLauncherSnapshotV1Schema.parse(
+                    await runtime.launcherRoutes.getSnapshot({ scope: 'machine', discovery: 'cached' }),
+                ),
+            });
+            expect(immediate).toMatchObject({ changed: true });
+            expect(workspaceFacts).not.toHaveBeenCalled();
+
+            launchWatch = runtime.inventoryRoutes.watchLauncherSnapshot({
+                targets: launcher.targets, signal: abort.signal,
+                readSnapshot: async () => {
+                    const snapshot = LocalServiceLauncherSnapshotV1Schema.parse(
+                        await runtime.launcherRoutes.getSnapshot({ scope: 'machine', discovery: 'cached' }),
+                    );
+                    firstProjectionRead.resolve();
+                    await releaseProjection.promise;
+                    return snapshot;
+                },
+            });
+            await firstProjectionRead.promise;
+            workspaceFacts.mockClear();
+            listening = false;
+            invalidateProcessLaunchDiscovery(sessionProcessSource);
+            await vi.waitFor(() => expect(runtime.getSummary()).toMatchObject({ runningCount: 0 }));
+            expect(workspaceFacts).toHaveBeenCalledTimes(1);
+            releaseProjection.resolve();
+            let settled: Awaited<typeof launchWatch> | undefined;
+            void launchWatch.then(result => { settled = result; });
+            await vi.waitFor(() => expect(settled).toMatchObject({
+                changed: true,
+                snapshot: { targets: [{
+                    id: launcher.targets[0]?.id, state: 'unavailable', unavailableReason: 'stale_service', actions: [],
+                }] },
+            }));
+            expect(runtime.inventoryRoutes.watcherCount()).toBe(0);
+        } finally {
+            releaseScan.resolve();
+            releaseProjection.resolve();
+            abort.abort();
+            await launchWatch;
             unsubscribe();
             await runtime.stop();
         }
