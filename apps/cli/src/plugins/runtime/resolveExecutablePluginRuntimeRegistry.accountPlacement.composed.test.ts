@@ -24,7 +24,7 @@ import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotFor
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { manifest } from '@/session/actions/accountSessionMachineSource.testkit';
+import { accountScopeConsumerPluginId, accountScopeProtocol, manifest } from '@/session/actions/accountSessionMachineSource.testkit';
 import * as persistence from '@/persistence';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -174,7 +174,7 @@ it('reads Growth placement on the Machine for its admitted Account and refuses m
     }
 });
 
-it.each([false, true])('retains local Account custody through Machine Actions and Resource reads (restoring: %s)', async (restoring) => {
+it.each(['local', 'restoring', 'workflow requester'] as const)('retains Account custody through Machine Actions and Resource reads (%s)', async (scenario) => {
     const accountId = 'local-placement-owner';
     const origin = 'http://local-placement.test';
     const credentials = { token: 'e30.' + Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url') + '.signature', encryption: null };
@@ -210,8 +210,9 @@ it.each([false, true])('retains local Account custody through Machine Actions an
     let runtime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
     try {
         await runWithServerHttpBaseUrl(origin, () => authored.publishArtifacts(credentials));
-        const parentId = 'acme.machine-placement-parent';
+        const parentId = accountScopeConsumerPluginId;
         const parent = definePlugin({ id: parentId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
+          contributionPoints: { 'account-scopes': accountScopeProtocol.point() },
           inputTypes: { source: { title: 'Source', semantic: 'configured-source', valueSchema: { type: 'string' }, options: { resource: 'sources' } } },
           resources: { sources: { source: 'dynamic', scope: 'global', kind: 'config', contentType: 'application/json',
             runtime: { read: async () => '', observe: () => ({ dispose() {} }) } } },
@@ -234,7 +235,15 @@ it.each([false, true])('retains local Account custody through Machine Actions an
                 api.actions.register('start', (input, context) => context.services.actions.execute({ pluginId: 'acme.machine-placement-parent', localId: 'link' }, input));
                 api.actions.register('link', (input, context) => context.services.actions.execute({ pluginId: 'acme.account-session-source', localId: 'account-only' }, input));
                 api.actions.register('read-set', input => input.sessionIds);
-                api.actions.register('watch', (_input, context) => context.services.actions.execute({ pluginId: 'acme.account-session-source', localId: 'account-scope' }, {}));
+                api.actions.register('watch', async (_input, context) => {
+                    const observation = context.services.targetedContributions.observeForSelf(
+                        ${JSON.stringify(parent.contributionPoints['account-scopes'])}, { onInvalidated() {} },
+                    );
+                    try {
+                        const snapshot = await observation.readCurrent({ signal: context.signal });
+                        return await context.services.actions.executeAdmittedTargetedOperation(snapshot.contributions[0].operations.read, {});
+                    } finally { observation.dispose(); }
+                });
                 api.resources.registerDynamicResource('sources', {
                     async read({ readAction, signal }) {
                         const result = await readAction({ pluginId: 'acme.account-session-source', localId: 'account-scope' }, {}, { signal });
@@ -261,7 +270,7 @@ it.each([false, true])('retains local Account custody through Machine Actions an
         });
         const actionId = formatQualifiedPluginActionId({ pluginId: parentId, localId: 'watch' });
         const fixtureShutdown = Promise.withResolvers<void>();
-        const initialization = restoring ? runWithServerHttpBaseUrl(origin, () => registry.activatePluginsForValidation([parentId])) : undefined;
+        const initialization = scenario === 'restoring' ? runWithServerHttpBaseUrl(origin, () => registry.activatePluginsForValidation([parentId])) : undefined;
         if (initialization) controller.setRuntimeInitialization(Promise.race([initialization, fixtureShutdown.promise]));
         try {
             const options = await runWithServerHttpBaseUrl(origin, () => executor.execute('action.options.resolve',
@@ -271,14 +280,23 @@ it.each([false, true])('retains local Account custody through Machine Actions an
             fixtureShutdown.resolve();
             await initialization;
         }
-        if (restoring) return;
-        const result = await runWithServerHttpBaseUrl(origin, () => executeAppliedDaemonPluginActionWithController({
-            actionId: buildQualifiedPluginContributionKey({ pluginId: 'acme.machine-placement-parent', localId: 'start' }), input: { sessionId: 'spawned-on-machine' },
-            surface: 'cli', defaultSessionId: 'spawned-on-machine',
-        }, runtime!.controller));
-        expect(result, JSON.stringify(requests)).toEqual({ matched: true, result: { ok: true, result: { value: 'account-only' } } });
+        if (scenario === 'restoring') return;
+        if (scenario === 'local') {
+            const result = await runWithServerHttpBaseUrl(origin, () => executeAppliedDaemonPluginActionWithController({
+                actionId: buildQualifiedPluginContributionKey({ pluginId: parentId, localId: 'start' }), input: { sessionId: 'spawned-on-machine' },
+                surface: 'cli', defaultSessionId: 'spawned-on-machine',
+            }, runtime!.controller));
+            expect(result, JSON.stringify(requests)).toEqual({ matched: true, result: { ok: true, result: { value: 'account-only' } } });
+        }
+        const requesterAccountId = scenario === 'workflow requester' ? 'workflow-requester' : accountId;
+        const requesterCredentials = scenario === 'workflow requester'
+            ? { token: `e30.${Buffer.from(JSON.stringify({ sub: requesterAccountId })).toString('base64url')}.signature`, encryption: null }
+            : credentials;
+        if (scenario === 'workflow requester') {
+            await runWithServerHttpBaseUrl(origin, () => ensureCliActionPolicySettings(requesterCredentials, origin));
+        }
         const watchAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'watch-root', binding: {
-            serverIdentityId: 'placement-home', accountId, custodianAccountId: accountId,
+            serverIdentityId: 'placement-home', accountId: requesterAccountId, custodianAccountId: accountId,
             authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
             machineId: 'session-machine', installationId: 'installation', actionId: 'action.invoke', requestId: 'watch-submit',
             requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'session-machine' },
@@ -286,14 +304,14 @@ it.each([false, true])('retains local Account custody through Machine Actions an
         // Supply the host-local custody produced at signed Watch admission.
         const isCurrent = async () => true;
         const projected = await projectRequesterAccountActionAuthorization({ authorization: watchAuthorization,
-            serverIdentityId: 'placement-home', bootstrap: { credentials, serverHttpBaseUrl: origin, isCurrent,
-                attribution: { serverId: 'placement-home', accountId, machineId: 'session-machine', installationId: 'installation' } },
+            serverIdentityId: 'placement-home', bootstrap: { credentials: requesterCredentials, serverHttpBaseUrl: origin, isCurrent,
+                attribution: { serverId: 'placement-home', accountId: requesterAccountId, machineId: 'session-machine', installationId: 'installation' } },
         });
         const snapshot = getActiveAccountSettingsSnapshot();
         if (!projected || !snapshot) throw new Error('Expected admitted Watch Account custody');
         const requesterAuthorization = rebindRequesterAccountActionContext(projected, projected, {
-            authorization: projected, credentials, serverHttpBaseUrl: origin, isCurrent,
-            savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: origin, isCurrent }),
+            authorization: projected, credentials: requesterCredentials, serverHttpBaseUrl: origin, isCurrent,
+            savedSecretOperationContext: createInvocationSavedSecretOperationContextV1({ credentials: requesterCredentials, snapshot, serverHttpBaseUrl: origin, isCurrent }),
             accountSettingsContext: { ...snapshot, whenRefreshed: null },
             accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
             resolveEncryption: async () => null, refreshAccountSettings: isCurrent,
@@ -307,12 +325,14 @@ it.each([false, true])('retains local Account custody through Machine Actions an
         }, {
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
             serverId: 'placement-home', serverIdentityId: 'placement-home',
+            ...(scenario === 'workflow requester' ? { defaultSessionId: 'workflow-routing-session' } : {}),
             actionRequestId: watchAuthorization.binding.requestId,
             externalActionTarget: watchAuthorization.binding.target,
             externalActionExecutionAuthorization: requesterAuthorization,
             signExternalActionApprovalInput: () => { throw new Error('A safe Watch setup should settle without signing an approval'); },
         }));
-        expect(watch).toEqual({ ok: true, result: { scope: { serverId: 'placement-home', accountId } } });
+        expect(watch).toEqual({ ok: true, result: { scope: { serverId: 'placement-home', accountId: requesterAccountId } } });
+        if (scenario === 'workflow requester') return;
         // A received request with missing private custody must not borrow the
         // Machine owner's Account, even though the same local runtime is ready.
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'remote-root', binding: {

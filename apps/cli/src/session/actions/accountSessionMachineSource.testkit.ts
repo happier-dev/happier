@@ -1,5 +1,5 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
-import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolJsonValue, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 
 const inputSchema = defineProtocolObject({ sessionId: defineProtocolString() }, { policy: 'closed' });
@@ -10,12 +10,19 @@ const protocol = defineContributionProtocol({ id: 'session-source', version: 1, 
         resultSchema,
         action: { surfaces: ['plugin', 'cli'], dangerLevel: 'safe' } },
 } });
+const emptyInputSchema = defineProtocolObject({}, { policy: 'closed' });
+const scopeResultSchema = defineProtocolJsonValue();
+export const accountScopeProtocol = defineContributionProtocol({ id: 'account-scope-source', version: 1, operations: {
+    read: { required: true, input: { kind: 'protocolDefined', schema: emptyInputSchema },
+        resultSchema: scopeResultSchema, action: { surfaces: ['plugin'], dangerLevel: 'safe' } },
+} });
+export const accountScopeConsumerPluginId = 'acme.machine-placement-parent';
 const plugin = definePlugin({
     id: 'acme.account-session-source', version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
     contributionPoints: { sources: protocol.point() },
     actions: {
         'account-scope': { title: 'Read Account Home scope', surfaces: ['plugin', 'cli'], dangerLevel: 'safe', readOnly: true,
-            inputSchema: defineProtocolObject({}, { policy: 'closed' }),
+            inputSchema: emptyInputSchema, resultSchema: scopeResultSchema,
             execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
             run: async (_input, context) => ({ scope: context.accountScope ?? null }) },
         'account-only': { title: 'Read Account data for Session', surfaces: ['plugin', 'cli'], dangerLevel: 'safe', inputSchema,
@@ -77,9 +84,14 @@ const plugin = definePlugin({
             sessionTarget: { field: 'sessionId', cardinality: 'one' },
             run: async () => ({ value: 'local-handler-must-not-run' }) },
     },
-    contributesTo: { 'acme.account-session-source': { sources: {
-        'account-source': protocol.contribute({ operations: { read: protocol.operations.read.bind('read-account-source') } }),
-    } } },
+    contributesTo: {
+        'acme.account-session-source': { sources: {
+            'account-source': protocol.contribute({ operations: { read: protocol.operations.read.bind('read-account-source') } }),
+        } },
+        [accountScopeConsumerPluginId]: { 'account-scopes': {
+            'scope-provider': accountScopeProtocol.contribute({ operations: { read: accountScopeProtocol.operations.read.bind('account-scope') } }),
+        } },
+    },
 });
 
 export const manifest = plugin.manifest;

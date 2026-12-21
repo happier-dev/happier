@@ -3812,7 +3812,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 deps: (await import('@/session/actions/createCliActionDeps')).createCliActionDeps({
                     token: accountCredentials.token,
                     credentials: accountCredentials,
-                    sessionId: request.sessionId ?? '',
+                    // The Account host has no bound Session. The routing Session
+                    // stays a contextual default, not this executor's own Session.
+                    sessionId: '',
                     ...resolveSessionMetadataCryptoFromCredentials(accountCredentials),
                     serverId: accountServerId,
                     serverHttpBaseUrl: requester?.serverHttpBaseUrl ?? notificationServerHttpBaseUrl,
