@@ -34,6 +34,20 @@ export function retainStaleSubmission({ id, repo, request, submittedAt }) {
   writeFileSync(staleFrame(id), JSON.stringify({ repo, request: staleInput(request), submittedAt }), { flag: 'wx', mode: 0o600 });
 }
 
+export function staleLauncherError({ id, repo, request, submittedAt }, { cause, canRetainArrival = true } = {}) {
+  const reason = cause ? ` ${cause.message}.` : '';
+  let message = `stale-launcher:${reason} resubmit once with the current primary runExactTree.mjs`;
+  if (canRetainArrival && id && submittedAt && !request.queueFirst) {
+    try {
+      retainStaleSubmission({ id, repo, request, submittedAt });
+      message += ` --retry-stale=${id} followed by the identical original arguments`;
+    } catch (error) {
+      console.error(`[exact-tree] cannot retain arrival: ${error.message}`);
+    }
+  }
+  return Object.assign(new Error(message, { cause }), { code: 'stale-launcher' });
+}
+
 export function takeStaleArrival(id, repo, request) {
   const file = staleFrame(id);
   const original = JSON.parse(readFileSync(file, 'utf8'));

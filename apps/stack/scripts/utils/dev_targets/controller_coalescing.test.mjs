@@ -1,13 +1,16 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { on, once } from 'node:events';
 import { appendFileSync, existsSync, watch } from 'node:fs';
 import { mkdir, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 
@@ -112,6 +115,91 @@ test('a withdrawn worker cannot acquire a queued exact phase and remaining peers
   await writeFile(path, 'nl3');
   second.publish({ state: 'offer', attemptId: 'removed', worker: 'nl2' });
   assert.deepEqual(await result, { code: 'no-compatible-worker' });
+});
+
+test('pre-grant placement refresh preserves one retry only for stale tooling', {
+  timeout: 15000, skip: process.platform !== 'linux',
+}, async t => {
+  const { takeStaleArrival } = await import('../../../../../scripts/testing/lib/exactTreeInput.mjs');
+  const diskFloor = new URL('../../../../../scripts/workspaces/commitGateDiskFloor.mjs', import.meta.url);
+  for (const mode of ['stale', 'replacement', 'queue-first', 'broken', 'after-grant']) await t.test(mode, async t => {
+    const { repo, nextPeer } = await exactSocketPeer(t);
+    const path = join(repo, 'placement.json');
+    await writeFile(path, 'old');
+    const preload = join(repo, 'load-old-disk-floor.mjs');
+    // Load the pre-publication export into the submitter's ESM module cache.
+    // In the broken control a fresh process also sees the incompatible source.
+    await writeFile(preload, `
+      import { registerHooks } from 'node:module';
+      const diskFloor = ${JSON.stringify(diskFloor.href)};
+      const legacy = registerHooks({ load(url, context, next) {
+        return url === diskFloor
+          ? { format: 'module', source: 'export const CONTROLLER_DISK_FLOOR_BYTES = 0;', shortCircuit: true }
+          : next(url, context);
+      } });
+      await import(diskFloor);
+      if (${mode !== 'broken'}) legacy.deregister();
+    `);
+    const submittedAt = Date.now();
+    const arrivedAt = mode === 'replacement' ? submittedAt - 60_000 : submittedAt;
+    const id = randomUUID();
+    const frame = join(repo, 'submission.json');
+    const staleFrame = join(tmpdir(), `exact-tree-${id}.stale.json`);
+    t.after(() => rm(staleFrame, { force: true }));
+    const request = { resourceClass: 'focused-validation', green: 'green',
+      queueFirst: mode === 'queue-first',
+      ...(mode === 'after-grant' && { red: 'red' }) };
+    const version = (await stat(path, { bigint: true })).ctimeNs.toString();
+    await writeFile(frame, JSON.stringify({
+      repo, id, submittedAt, arrivedAt, request, phaseRequests: { RED: {}, GREEN: {} },
+      selection: { repo, workers: [{ name: 'worker' }], placement: { path, version } },
+    }));
+    const child = spawn(process.execPath, [
+      ...(mode === 'broken' ? [] : ['--import', pathToFileURL(preload).href]),
+      join(repoRoot, 'scripts/testing/lib/exactTreeSubmit.mjs'), '--submit', frame,
+    ], { signal: t.signal, env: { ...process.env,
+      ...(mode === 'broken' && { NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`].filter(Boolean).join(' ') }),
+    } });
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { output += data; });
+    const closed = once(child, 'close');
+    const next = () => Promise.race([nextPeer(), closed.then(() => assert.fail(output))]);
+    let peer = await next();
+    if (mode === 'after-grant') {
+      assert.equal(peer.request.phase, 'RED');
+      const attempt = { attemptId: 'old', worker: 'worker' };
+      peer.publish({ ...attempt, state: 'offer' });
+      assert.equal((await peer.next()).state, 'accept');
+      peer.publish({ ...attempt, state: 'granted', facts: { slotId: 'red', admittedAt: Date.now() } });
+      peer.publish({ ...attempt, stream: 'stdout', data: Buffer.from('[exact-tree] phase-result RED=1\n').toString('base64') });
+      assert.equal((await peer.next()).state, 'output-written');
+      peer.publish({ ...attempt, state: 'settled', result: { status: 0 } });
+      peer = await next();
+    }
+    assert.equal(peer.request.phase, 'GREEN');
+    assert.equal(peer.request.arrivedAt, arrivedAt);
+    await writeFile(path, 'new');
+    let acceptedOffer = false;
+    peer.socket.on('data', () => { acceptedOffer = true; });
+    const disconnected = once(peer.socket, 'close');
+    peer.publish({ state: 'offer', attemptId: 'new', worker: 'worker' });
+    assert.equal((await closed)[0], 1, output);
+    await disconnected;
+    assert.equal(acceptedOffer, false, output);
+    assert.match(output, /does not provide an export named 'COMMIT_GATE_DISK_LOW'/u);
+    if (mode === 'stale' || mode === 'replacement') {
+      assert.match(output, /result=stale-launcher/u);
+      assert.ok(output.includes(`--retry-stale=${id}`), output);
+      assert.throws(() => takeStaleArrival(id, repo, { ...request, green: 'different' }), /identical exact request/u);
+      assert.equal(takeStaleArrival(id, repo, request), submittedAt);
+      assert.throws(() => takeStaleArrival(id, repo, request), { code: 'ENOENT' });
+    } else {
+      if (mode === 'queue-first') assert.match(output, /result=stale-launcher/u);
+      else assert.doesNotMatch(output, /stale-launcher/u);
+      assert.doesNotMatch(output, /--retry-stale=/u);
+      assert.equal(existsSync(staleFrame), false);
+    }
+  });
 });
 
 for (const pin of [undefined, 'nl2']) test(`requalified Linux workers respect ${pin ?? 'automatic'} placement and original arrival`, {

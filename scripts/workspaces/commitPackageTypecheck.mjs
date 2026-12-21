@@ -2689,7 +2689,7 @@ function exactGrantedWorkerLaunch({ remoteRepo, turnRef, commit, controllerTree,
 
 /** Prepare only the worker and phase selected by the real admission grant. */
 export async function stageExactTreePhase({ repo, selection, toolingRoot = resolve(import.meta.dirname, '../..'), toolingTree, request, id, submittedAt }, { phase, worker, connection, signal, env = process.env }) {
-  const { exactTreePhases, readExactTreeCommand, retainStaleSubmission } = await import('../testing/lib/exactTreeInput.mjs');
+  const { exactTreePhases, readExactTreeCommand, staleLauncherError } = await import('../testing/lib/exactTreeInput.mjs');
   const selected = exactTreePhases(request).find(candidate => candidate.name === phase);
   if (!selected) throw new Error(`Unknown exact phase ${phase}`);
   // Only legacy submitters can still carry the pre-9b2dee80f872 launcher.
@@ -2703,18 +2703,10 @@ export async function stageExactTreePhase({ repo, selection, toolingRoot = resol
     const { isDirectVitestCommand } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
     if ((!launcher || launcher.includes('const policy = await resolvePackageCommandPolicy(argv,'))
       && (request.tests.length || isDirectVitestCommand(readExactTreeCommand(request.command).argv, resolve(repo, request.component)))) {
-      let message = '[exact-tree] stale-launcher: resubmit once with the current primary runExactTree.mjs';
       // A standalone baseline probe no longer contains both original trees.
-      if (id && submittedAt && request.red && !request.queueFirst) {
-        try {
-          retainStaleSubmission({ id, repo, request, submittedAt });
-          message += ` --retry-stale=${id} followed by the identical original arguments`;
-        } catch (error) {
-          console.error(`[exact-tree] cannot retain arrival: ${error.message}`);
-        }
-      }
-      console.error(message);
-      throw Object.assign(new Error(message), { code: 'stale-launcher' });
+      const error = staleLauncherError({ id, repo, request, submittedAt }, { canRetainArrival: Boolean(request.red) });
+      console.error(`[exact-tree] ${error.message}`);
+      throw error;
     }
   }
   const state = commitPackageTypecheckStateDir(repo, env);

@@ -1,14 +1,33 @@
-import { fork } from 'node:child_process';
+import { fork, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync, unlinkSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exactPlacementVersion, runScheduledExactPhase } from '../../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs';
 import { projectExactAdmission } from '../../../apps/stack/scripts/utils/proc/admission_client.mjs';
-import { exactBaselineRequest } from './exactTreeInput.mjs';
+import { exactBaselineRequest, staleLauncherError } from './exactTreeInput.mjs';
 import { judgeExactRedBaseline, readExactPhaseResult, reportPairVerdict } from './exactTreeVerdict.mjs';
 
 const entry = fileURLToPath(import.meta.url);
+const placementTooling = new URL('../../workspaces/commitPackageTypecheck.mjs', import.meta.url);
+
+async function loadPlacementTooling(submission, signal, canRetry) {
+  try { return await import(placementTooling.href); }
+  catch (error) {
+    if (!canRetry || !(error instanceof SyntaxError)
+        || !/^The requested module '\.\.?\/[^']+' does not provide an export named '[^']+'$/u.test(error.message)) throw error;
+
+    // A queued client can have linked an old dependency before a symbol move.
+    // A fresh import must work before advising a retry with the same input.
+    const probe = spawn(process.execPath, ['--input-type=module', '-e', 'await import(process.argv[1])', placementTooling.href],
+      { signal, stdio: 'ignore' });
+    const [status] = await once(probe, 'close').catch(() => []);
+    signal?.throwIfAborted();
+    if (status !== 0) throw error;
+
+    throw staleLauncherError(submission, { cause: error });
+  }
+}
 
 // Scoped phases already stream stdout through their controller attempt. Observe
 // only the runner's result record; payload logs keep their existing delivery.
@@ -36,6 +55,7 @@ export async function runExactSubmission(submission, { signal, counts }) {
   const { request, id, submittedAt, arrivedAt, selection } = submission;
   let redFailures;
   let baselineFailures;
+  let hasGrant = false;
   async function runPhase(phase, phaseSubmission = submission, offeredPhase = phase) {
     const phaseRequestedAt = Date.now();
     console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} phaseRequestedAt=${phaseRequestedAt}`);
@@ -44,7 +64,7 @@ export async function runExactSubmission(submission, { signal, counts }) {
         const { placement } = selection;
         const version = exactPlacementVersion(placement.path);
         if (version !== placement.version) {
-          const { exactConnections } = await import('../../workspaces/commitPackageTypecheck.mjs');
+          const { exactConnections } = await loadPlacementTooling(submission, signal, !hasGrant);
           // Only automatic submissions can gain workers. Older frames lack pin provenance.
           const pinned = placement.automatic ? undefined : selection.workers.map(worker => worker.name);
           const { workers } = await exactConnections(selection.repo, process.env, request.resourceClass, pinned);
@@ -57,6 +77,7 @@ export async function runExactSubmission(submission, { signal, counts }) {
         admission: phaseSubmission.phaseRequests[offeredPhase] },
       onPending: () => console.error(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} pending`),
       onGrant: ({ worker, slotId, admittedAt, ioPreferredOver, ioDecision }) => {
+        hasGrant = true;
         // Override the skipped-phase zero until the worker reports an actual count.
         if (counts) counts[phase] = undefined;
         // The configured pool is not a claim that every broker could grant.
@@ -114,6 +135,9 @@ export async function reportExactResult({ id, submittedAt, request }, run, signa
     if (result.status !== 0) {
       throw new Error(`Exact tree validation failed on ${result.worker ?? 'the Linux worker pool'} (${outcome})`);
     }
+  } catch (error) {
+    if (error?.code === 'stale-launcher') outcome = error.code;
+    throw error;
   } finally {
     const settledAt = Date.now();
     console.log(`[exact-tree] request=${id} class=${request.resourceClass} result=${signal.aborted ? 'cancelled' : outcome} settledAt=${settledAt} durationMs=${settledAt - submittedAt}`);
