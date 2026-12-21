@@ -24,11 +24,13 @@ fi
 invoked_cwd=$(pwd -P) || exit 1
 executor_repo_root=$repo_root
 command_repo_root=
+command_repo_explicit=0
 case "${1-}" in
   --repo=*) command_repo_root=${1#--repo=}; shift; [ -n "$command_repo_root" ] || exit 64 ;;
   --repo) shift; command_repo_root=${1-}; [ -n "$command_repo_root" ] || exit 64; shift ;;
 esac
 if [ -n "$command_repo_root" ]; then
+  command_repo_explicit=1
   case "$command_repo_root" in
     /*) command_repo_root=$(CDPATH= cd -- "$command_repo_root" && pwd -P) || exit 1 ;;
     *) printf '%s\n' '[preferred-execution] --repo requires an absolute sibling checkout' >&2; exit 1 ;;
@@ -924,7 +926,7 @@ restart_launcher() {
     [ "${explicit_tty-0}" != 1 ] || set -- --tty "$@"
     set -- --allow-target "--target=$explicit_target" "$@"
   fi
-  [ -z "$command_repo_root" ] || set -- "--repo=$command_repo_root" "$@"
+  [ "$command_repo_explicit" = 0 ] || set -- "--repo=${command_repo_root:-$executor_repo_root}" "$@"
   [ "$select_git_worker" = 0 ] || set -- --select-git-worker "$@"
   if [ "${restart_via_execution_host-0}" = 1 ]; then
     exec node "$script_dir/../scripts/execution_host_bridge.mjs" "--native-launcher=$launcher_path" -- "$@"
@@ -942,6 +944,20 @@ ensure_launcher_control_scope() {
   restart_in_control_scope=1
   restart_launcher "$@"
 }
+
+# Check the original cwd before --cwd or package dispatch can select a path in
+# the launcher's checkout. Git worktrees and ordinary clones both have a marker.
+if [ "$command_repo_explicit" = 0 ] && [ "$select_git_worker" = 0 ] && [ "$list_execution_workers" = 0 ]; then
+  caller_checkout=$invoked_cwd
+  while [ -n "$caller_checkout" ] && [ "$caller_checkout" != "$repo_root" ]; do
+    if [ -f "$caller_checkout/.git" ] || [ -d "$caller_checkout/.git" ]; then
+      printf '[preferred-execution] current Git checkout %s differs from launcher checkout %s. Pass --repo=<absolute sibling checkout> or use the intended checkout launcher.\n' \
+        "$caller_checkout" "$repo_root" >&2
+      exit 64
+    fi
+    caller_checkout=${caller_checkout%/*}
+  done
+fi
 
 explicit_target=
 allow_target=0

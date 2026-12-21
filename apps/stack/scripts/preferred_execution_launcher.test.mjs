@@ -6582,6 +6582,56 @@ test('native launcher preserves the canonical repository cwd boundary', async ()
   assert.equal(result.stdout, '');
 });
 
+test('native launcher requires an explicit repo from a different Git checkout', { skip: process.platform === 'win32' }, async t => {
+  const root = await physicalLauncherRoot(t, 'hstack-caller-checkout-');
+  const { launcher: primaryLauncher } = await installNativeAdmissionFixture({ root });
+  const primary = join(root, 'native-owner');
+  const sibling = join(root, 'basis');
+  const outside = join(root, 'outside');
+  const primaryAlias = join(root, 'primary-alias');
+  const siblingAlias = join(root, 'basis-alias');
+  const env = { ...executionNeutralEnv, CI: '1', HOME: root, HAPPIER_STACK_STORAGE_DIR: join(root, 'stacks') };
+  const git = (...args) => {
+    const result = spawnSync('git', args, { cwd: primary, env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  git('init', '-q');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'basis');
+  git('worktree', 'add', '--detach', sibling, 'HEAD');
+  await Promise.all([
+    mkdir(join(sibling, 'nested')),
+    mkdir(outside),
+    symlink(primary, primaryAlias),
+    symlink(sibling, siblingAlias),
+  ]);
+  for (const dir of [primary, join(primary, 'apps', 'stack'), join(sibling, 'nested')]) {
+    await writeFile(join(dir, 'checkout-marker'), `${dir}\n`);
+  }
+  const run = (cwd, ...args) => spawnSync('/bin/sh', [primaryLauncher, ...args, '--', 'cat', 'checkout-marker'], {
+    cwd, env, encoding: 'utf8',
+  });
+
+  for (const [cwd, args] of [[join(siblingAlias, 'nested'), ['--cwd=apps/stack']], [sibling, []]]) {
+    const result = run(cwd, ...args);
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, /--repo/);
+    assert.ok(result.stderr.includes(sibling), result.stderr);
+  }
+
+  for (const [cwd, args, expected] of [
+    [primary, [], primary],
+    [join(primaryAlias, 'apps', 'stack'), [], join(primary, 'apps', 'stack')],
+    [outside, ['--cwd=apps/stack'], join(primary, 'apps', 'stack')],
+    [join(sibling, 'nested'), [`--repo=${siblingAlias}`], join(sibling, 'nested')],
+    [sibling, ['--repo', primary, '--cwd=.'], primary],
+  ]) {
+    const result = run(cwd, ...args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), expected);
+  }
+});
+
 test('a linked worktree launcher hands its own --repo dispatch to the primary checkout executor', { skip: process.platform === 'win32' }, async t => {
   const root = await physicalLauncherRoot(t, 'hstack-worktree-launcher-');
   const primary = join(root, 'primary');
