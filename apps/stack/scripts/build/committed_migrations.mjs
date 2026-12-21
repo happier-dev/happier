@@ -78,7 +78,13 @@ export async function publishCommittedMigrationSelection({ repoDir, env = proces
   const selection = await readCommittedMigrationSelection({ repoDir });
   const path = join(repoDir, COMMITTED_MIGRATIONS_DESCRIPTOR);
   const bytes = JSON.stringify(selection);
-  if (await readFile(path, 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error; }) === bytes) return;
+  const previous = await readFile(path, 'utf8').then(JSON.parse).catch(error => {
+    if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
+    return null;
+  });
+  // The revision records which commit supplied the selection. Moving HEAD
+  // alone must not publish a Prisma input change or invalidate server cutover.
+  if (previous && JSON.stringify({ ...previous, revision: selection.revision }) === bytes) return;
   await mkdir(dirname(path), { recursive: true });
   await writeFile(`${path}.${process.pid}.tmp`, bytes);
   await rename(`${path}.${process.pid}.tmp`, path);

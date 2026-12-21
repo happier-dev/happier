@@ -696,7 +696,7 @@ async function prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentN
     throw Object.assign(new Error('[local] selected server source changed after restart preparation'),
       { code: 'source_bundle_unavailable' });
   }
-  logger.log(`[local] server: ${built.lastGreen ? 'retained' : 'captured'} source generation ${built.identity} ready`);
+  logger.log(`[local] server: ${built.lastGreen ? 'retained' : 'captured'} source generation ${built.identity} selected`);
   const launchSpec = { ...resolveServerRuntimeLaunchSpec({ sourceRuntimeLaunch: built,
     migrationsEnabled: !preparedMigrations && resolveServerMigrationsEnabled(serverEnv), env: serverEnv,
     stackBaseDir: sourceRuntimeOptions.stackBaseDir }), source: 'runtime' };
@@ -2387,6 +2387,7 @@ export function createDevServerReloadExecutor({
           restartFailureTracker.reset();
           if (preparedSourceRuntimeLaunchSpec) {
             priorRuntimeServerLaunchSpec = preparedSourceRuntimeLaunchSpec;
+            logger.log(`[local] server: source generation ${preparedSourceRuntimeLaunchSpec.identity} activated (pid=${serverProcRef.current.pid})`);
             if (sourceRuntimeOptions) {
               const { retainAfterSourcePublication } = await import('../../build/build_source_runtime.mjs');
               await retainAfterSourcePublication(sourceRuntimeOptions);

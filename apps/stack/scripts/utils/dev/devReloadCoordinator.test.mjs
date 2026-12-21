@@ -1,4 +1,6 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import fsSync, { writeFileSync, readFileSync, watch } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -11,6 +13,7 @@ import { createMinimalMonorepoFixture } from '../../testkit/core/minimal_monorep
 import { spawnTestProcess } from '../../testkit/core/spawn_test_process.mjs';
 import { run } from '../proc/proc.mjs';
 import { BuildInputDriftError } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
+import { publishCommittedMigrationSelection } from '../../build/committed_migrations.mjs';
 
 import {
   createDevDependencyReload,
@@ -2207,6 +2210,57 @@ test('an explicit forced target still revokes a completed generation before acti
   await onChange({ eventType: 'change', filename: 'app.ts' });
   assert.deepEqual(calls.slice(1), ['server:build:1', 'server:build:2', 'server:restart:2']);
   await onChange.watcher.close();
+});
+
+test('a committed app edit activates the first prepared server despite migration selection republication', async t => {
+  const fixture = await createMinimalMonorepoFixture(t, { prefix: 'hstack-reload-committed-server-' });
+  const serverDir = fixture.path('apps/server');
+  const source = join(serverDir, 'src/index.ts');
+  const migration = join(serverDir, 'prisma/migrations/initial');
+  await fs.mkdir(migration, { recursive: true });
+  await fs.mkdir(join(serverDir, 'src'), { recursive: true });
+  await fs.writeFile(join(migration, 'migration.sql'), 'SELECT 1;\n');
+  await fs.writeFile(source, 'export const value = 0;');
+  const git = (...args) => execFileSync('git', ['-C', fixture.root, ...args]);
+  const commit = (message) => git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', message);
+  git('init', '-q');
+  git('add', 'apps/server');
+  commit('initial server');
+
+  const publish = () => publishCommittedMigrationSelection({ repoDir: fixture.root, env: {} });
+  await publish();
+  const attempts = [];
+  const activations = [];
+  let prepared;
+  const onChange = startCoordinator({
+    descriptors: await createDevServerReloadDescriptors({ serverDir }),
+    executors: [
+      {
+        target: 'server',
+        createPlan: createDevServerReloadPlan,
+        async build({ generation }) {
+          prepared = await fs.readFile(source, 'utf8');
+          attempts.push(generation);
+          await publish();
+        },
+        restart({ generation }) {
+          activations.push([generation, prepared]);
+        },
+      },
+    ],
+    calls: [],
+  });
+  t.after(() => onChange.watcher.close());
+  await onChange.readSignature();
+
+  const nextSource = 'export const value = 1;';
+  await fs.writeFile(source, nextSource);
+  git('add', 'apps/server/src/index.ts');
+  commit('app-only server change');
+  await onChange({ eventType: 'change', filename: 'index.ts', watchPath: join(serverDir, 'src') });
+
+  assert.deepEqual(activations, [[1, nextSource]]);
+  assert.deepEqual(attempts, [1]);
 });
 
 test('the server descriptor producer preserves migration-plan safety during source capture', async t => {

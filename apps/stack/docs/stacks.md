@@ -350,6 +350,9 @@ background dev sessions. The reload coordinator finishes the active work and
 coalesces intervening changes into a pass over the newest inputs. Local services
 activate when their own preparation and readiness checks pass. Optional worker
 publication proceeds independently, with failures reported in the Stack log.
+The committed migration selection is republished when its migration inputs
+change. For a watched server replacement, the Stack log identifies the selected
+source generation and then reports its activation with the serving process PID.
 
 With `--no-watch`, the checkout still advances and server and daemon refreshes
 require an explicit restart. An unchanged daemon generation or a failed build
