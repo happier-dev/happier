@@ -7,7 +7,7 @@ import type { ActionExecuteResult, ActionFailureCauseV1 } from '@happier-dev/pro
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { Modal } from '@/modal';
-import type { PluginUiActionFailureV1, PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
+import { readPluginUiOpenSurfaceFailureReasonV1, type PluginUiActionFailureV1, type PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -296,6 +296,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // A transport wrapper can say Forbidden while its producer names unavailable
     // infrastructure. Present that validated cause before the wrapper's generic copy.
     const cause = record.failureCause === undefined ? null : readActionFailureCauseV1(record.failureCause);
+    const openSurfaceReason = readPluginUiOpenSurfaceFailureReasonV1(cause ?? undefined);
+    if (openSurfaceReason) return t(`pluginSurfaces.openRefusal.${openSurfaceReason}`);
     if (cause?.phase.startsWith('plugin.webhook.')) {
         switch (cause.errorCode) {
             case 'idempotency_conflict':

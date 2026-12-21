@@ -2350,6 +2350,20 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
   },
   pluginSurfaces: {
+  openRefusal: {
+    plugin_surface_open_destination_unknown: "此外掛目標已無法使用。",
+    plugin_surface_open_destination_ambiguous: "有多個外掛目標符合這項要求。",
+    plugin_surface_open_destination_platform_unavailable: "此裝置不支援開啟這個外掛目標。",
+    plugin_surface_open_destination_owner_unavailable: "無法從這裡開啟此外掛目標。",
+    plugin_surface_open_instance_key_unsupported: "無法使用目前的選擇開啟此外掛目標。",
+    plugin_surface_open_launch_input_unsupported: "無法使用提供的資料開啟此外掛目標。",
+    plugin_surface_open_origin_unavailable: "此外掛目標的來源無法使用。",
+    plugin_surface_open_payload_invalid: "外掛送出了無效的目標開啟要求。",
+    plugin_surface_open_sub_path_invalid: "外掛頁面中的此位置無法使用。",
+    plugin_surface_open_sub_path_unsupported: "無法在指定位置開啟此外掛目標。",
+    plugin_surface_open_window_unsupported: "無法在個別視窗中開啟此外掛目標。",
+    plugin_surface_open_unavailable: "無法開啟外掛目標。",
+  },
     originReason: {
         home_unreachable: "無法從此 Home 連線至這台機器。",
         release_unavailable: "此安裝沒有可用的已驗證版本。",

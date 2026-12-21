@@ -13526,6 +13526,14 @@ Database Console use the database root for that step. Omitting the field
 preserves single-location navigation. Matching App, Protocol, SDK and
 Workbench builds carry this field under the unpublished direct cut.
 
+The V1 `openSurface` host can also forward its known navigation refusal in
+the existing Action `failureCause` envelope using the code-only
+`nativeErrorReason` field. The outer refusal code remains the host's decision.
+App readers that predate the wording accept the strict envelope and use their
+generic refusal copy. A newer App accepts a refusal without a cause. This
+transient diagnostic grants no navigation authority and introduces no wire
+field, persistence format, or version requirement.
+
 In unreleased 0.3, the closed signed Source Setup requirements request binds
 the selected Source and Home. An encrypted request carries only those
 server-visible identifiers beside the sealed input. The reviewed Artifact

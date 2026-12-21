@@ -2388,6 +2388,20 @@ export const ca: TranslationStructure = {
     ...commitProposalTranslations.ca,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.ca,
     pluginSurfaces: {
+    openRefusal: {
+        plugin_surface_open_destination_unknown: "Aquesta destinació del connector ja no està disponible.",
+        plugin_surface_open_destination_ambiguous: "Més d’una destinació del connector coincideix amb aquesta sol·licitud.",
+        plugin_surface_open_destination_platform_unavailable: "Aquesta destinació del connector no està disponible en aquest dispositiu.",
+        plugin_surface_open_destination_owner_unavailable: "Aquesta destinació del connector no es pot obrir des d’aquí.",
+        plugin_surface_open_instance_key_unsupported: "Aquesta destinació del connector no es pot obrir amb aquesta selecció.",
+        plugin_surface_open_launch_input_unsupported: "Aquesta destinació del connector no es pot obrir amb les dades proporcionades.",
+        plugin_surface_open_origin_unavailable: "La font d’aquesta destinació del connector no està disponible.",
+        plugin_surface_open_payload_invalid: "El connector ha enviat una sol·licitud no vàlida per obrir una destinació.",
+        plugin_surface_open_sub_path_invalid: "Aquesta ubicació dins de la pàgina del connector no està disponible.",
+        plugin_surface_open_sub_path_unsupported: "Aquesta destinació del connector no es pot obrir en una ubicació concreta.",
+        plugin_surface_open_window_unsupported: "Aquesta destinació del connector no es pot obrir en una finestra separada.",
+        plugin_surface_open_unavailable: "No s’ha pogut obrir la destinació del connector.",
+    },
         originReason: {
             home_unreachable: "No es pot accedir a aquesta màquina des d’aquesta llar.",
             release_unavailable: "No hi ha cap versió verificada disponible per a aquesta instal·lació.",

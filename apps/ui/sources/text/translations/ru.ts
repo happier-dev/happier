@@ -2386,6 +2386,20 @@ export const ru: TranslationStructure = {
     ...commitProposalTranslations.ru,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.ru,
     pluginSurfaces: {
+    openRefusal: {
+        plugin_surface_open_destination_unknown: "Этот раздел плагина больше недоступен.",
+        plugin_surface_open_destination_ambiguous: "Этому запросу соответствует несколько разделов плагина.",
+        plugin_surface_open_destination_platform_unavailable: "Этот раздел плагина недоступен на этом устройстве.",
+        plugin_surface_open_destination_owner_unavailable: "Отсюда нельзя открыть этот раздел плагина.",
+        plugin_surface_open_instance_key_unsupported: "С этим выбором нельзя открыть раздел плагина.",
+        plugin_surface_open_launch_input_unsupported: "С переданными данными нельзя открыть этот раздел плагина.",
+        plugin_surface_open_origin_unavailable: "Источник этого раздела плагина недоступен.",
+        plugin_surface_open_payload_invalid: "Плагин отправил недопустимый запрос на открытие раздела.",
+        plugin_surface_open_sub_path_invalid: "Это место на странице плагина недоступно.",
+        plugin_surface_open_sub_path_unsupported: "Этот раздел плагина нельзя открыть в указанном месте.",
+        plugin_surface_open_window_unsupported: "Этот раздел плагина нельзя открыть в отдельном окне.",
+        plugin_surface_open_unavailable: "Не удалось открыть раздел плагина.",
+    },
         originReason: {
             home_unreachable: "Эта машина недоступна из этого Home.",
             release_unavailable: "Для этой установки нет проверенного выпуска.",

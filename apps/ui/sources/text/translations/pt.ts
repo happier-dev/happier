@@ -2589,6 +2589,20 @@ export const pt: TranslationStructure = {
     ...commitProposalTranslations.pt,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.pt,
     pluginSurfaces: {
+    openRefusal: {
+        plugin_surface_open_destination_unknown: "Este destino do plugin já não está disponível.",
+        plugin_surface_open_destination_ambiguous: "Mais do que um destino do plugin corresponde a este pedido.",
+        plugin_surface_open_destination_platform_unavailable: "Este destino do plugin não está disponível neste dispositivo.",
+        plugin_surface_open_destination_owner_unavailable: "Não é possível abrir este destino do plugin a partir daqui.",
+        plugin_surface_open_instance_key_unsupported: "Não é possível abrir este destino do plugin com esta seleção.",
+        plugin_surface_open_launch_input_unsupported: "Não é possível abrir este destino do plugin com os dados fornecidos.",
+        plugin_surface_open_origin_unavailable: "A origem deste destino do plugin não está disponível.",
+        plugin_surface_open_payload_invalid: "O plugin enviou um pedido inválido para abrir um destino.",
+        plugin_surface_open_sub_path_invalid: "Esta localização na página do plugin não está disponível.",
+        plugin_surface_open_sub_path_unsupported: "Não é possível abrir este destino do plugin numa localização específica.",
+        plugin_surface_open_window_unsupported: "Não é possível abrir este destino do plugin numa janela separada.",
+        plugin_surface_open_unavailable: "Não foi possível abrir o destino do plugin.",
+    },
         originReason: {
             home_unreachable: "Esta máquina não está acessível a partir deste Home.",
             release_unavailable: "Não há uma versão verificada disponível para esta instalação.",

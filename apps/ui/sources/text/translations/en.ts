@@ -1410,6 +1410,20 @@ const enSessionRemotePermissionGrants =
   sessionRemotePermissionGrantTranslations.en;
 
 const enPluginSurfaces = {
+  openRefusal: {
+    plugin_surface_open_destination_unknown: "This plugin destination is no longer available.",
+    plugin_surface_open_destination_ambiguous: "More than one plugin destination matches this request.",
+    plugin_surface_open_destination_platform_unavailable: "This plugin destination is unavailable on this device.",
+    plugin_surface_open_destination_owner_unavailable: "This plugin destination can’t open from here.",
+    plugin_surface_open_instance_key_unsupported: "This plugin destination can’t open with that selection.",
+    plugin_surface_open_launch_input_unsupported: "This plugin destination can’t open with the supplied data.",
+    plugin_surface_open_origin_unavailable: "The source for this plugin destination is unavailable.",
+    plugin_surface_open_payload_invalid: "This plugin sent an invalid request to open a destination.",
+    plugin_surface_open_sub_path_invalid: "This location within the plugin page isn’t available.",
+    plugin_surface_open_sub_path_unsupported: "This plugin destination can’t open at a specific location.",
+    plugin_surface_open_window_unsupported: "This plugin destination can’t open in a separate window.",
+    plugin_surface_open_unavailable: "The plugin destination couldn’t open.",
+  },
   originReason: {
       home_unreachable: "This machine can’t be reached from this Home.",
       release_unavailable: "No verified release is available for this installation.",

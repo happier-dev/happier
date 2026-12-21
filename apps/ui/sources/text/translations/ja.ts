@@ -2534,6 +2534,20 @@ export const ja: TranslationStructure = {
     ...commitProposalTranslations.ja,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.ja,
     pluginSurfaces: {
+    openRefusal: {
+        plugin_surface_open_destination_unknown: "このプラグインの移動先は利用できなくなりました。",
+        plugin_surface_open_destination_ambiguous: "このリクエストに一致するプラグインの移動先が複数あります。",
+        plugin_surface_open_destination_platform_unavailable: "このデバイスでは、このプラグインの移動先を利用できません。",
+        plugin_surface_open_destination_owner_unavailable: "ここからは、このプラグインの移動先を開けません。",
+        plugin_surface_open_instance_key_unsupported: "現在の選択では、このプラグインの移動先を開けません。",
+        plugin_surface_open_launch_input_unsupported: "渡されたデータでは、このプラグインの移動先を開けません。",
+        plugin_surface_open_origin_unavailable: "このプラグインの移動先を提供するソースは利用できません。",
+        plugin_surface_open_payload_invalid: "プラグインからの移動先を開くリクエストが無効です。",
+        plugin_surface_open_sub_path_invalid: "プラグインページ内のこの場所は利用できません。",
+        plugin_surface_open_sub_path_unsupported: "このプラグインの移動先を指定の場所で開くことはできません。",
+        plugin_surface_open_window_unsupported: "このプラグインの移動先を別ウィンドウで開くことはできません。",
+        plugin_surface_open_unavailable: "プラグインの移動先を開けませんでした。",
+    },
         originReason: {
             home_unreachable: "この Home からこのマシンに接続できません。",
             release_unavailable: "このインストールで利用できる検証済みリリースがありません。",

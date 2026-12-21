@@ -2385,6 +2385,20 @@ export const pl: TranslationStructure = {
     ...commitProposalTranslations.pl,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.pl,
     pluginSurfaces: {
+    openRefusal: {
+        plugin_surface_open_destination_unknown: "To miejsce we wtyczce nie jest już dostępne.",
+        plugin_surface_open_destination_ambiguous: "Do tego żądania pasuje więcej niż jedno miejsce we wtyczce.",
+        plugin_surface_open_destination_platform_unavailable: "To miejsce we wtyczce jest niedostępne na tym urządzeniu.",
+        plugin_surface_open_destination_owner_unavailable: "Nie można stąd otworzyć tego miejsca we wtyczce.",
+        plugin_surface_open_instance_key_unsupported: "Nie można otworzyć tego miejsca we wtyczce przy tym wyborze.",
+        plugin_surface_open_launch_input_unsupported: "Nie można otworzyć tego miejsca we wtyczce z podanymi danymi.",
+        plugin_surface_open_origin_unavailable: "Źródło tego miejsca we wtyczce jest niedostępne.",
+        plugin_surface_open_payload_invalid: "Wtyczka wysłała nieprawidłowe żądanie otwarcia miejsca.",
+        plugin_surface_open_sub_path_invalid: "Ta część strony wtyczki jest niedostępna.",
+        plugin_surface_open_sub_path_unsupported: "Tego miejsca we wtyczce nie można otworzyć w określonym położeniu.",
+        plugin_surface_open_window_unsupported: "Tego miejsca we wtyczce nie można otworzyć w osobnym oknie.",
+        plugin_surface_open_unavailable: "Nie udało się otworzyć miejsca we wtyczce.",
+    },
         originReason: {
             home_unreachable: "Ta maszyna jest nieosiągalna z tego Home.",
             release_unavailable: "Dla tej instalacji nie ma zweryfikowanego wydania.",

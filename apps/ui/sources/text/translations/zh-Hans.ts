@@ -2365,6 +2365,20 @@ export const zhHans: TranslationStructure = {
     ...walkthroughSettingsTranslations['zh-Hans'],
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations['zh-Hans'],
     pluginSurfaces: {
+    openRefusal: {
+        plugin_surface_open_destination_unknown: "此插件目标已不可用。",
+        plugin_surface_open_destination_ambiguous: "有多个插件目标匹配此请求。",
+        plugin_surface_open_destination_platform_unavailable: "此设备不支持打开这个插件目标。",
+        plugin_surface_open_destination_owner_unavailable: "无法从这里打开此插件目标。",
+        plugin_surface_open_instance_key_unsupported: "无法使用当前选择打开此插件目标。",
+        plugin_surface_open_launch_input_unsupported: "无法使用提供的数据打开此插件目标。",
+        plugin_surface_open_origin_unavailable: "此插件目标的来源不可用。",
+        plugin_surface_open_payload_invalid: "插件发出了无效的目标打开请求。",
+        plugin_surface_open_sub_path_invalid: "插件页面中的此位置不可用。",
+        plugin_surface_open_sub_path_unsupported: "无法在指定位置打开此插件目标。",
+        plugin_surface_open_window_unsupported: "无法在单独的窗口中打开此插件目标。",
+        plugin_surface_open_unavailable: "无法打开插件目标。",
+    },
         originReason: {
             home_unreachable: "无法从此 Home 连接到这台机器。",
             release_unavailable: "此安装没有可用的已验证版本。",

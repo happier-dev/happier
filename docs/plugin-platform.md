@@ -16195,6 +16195,12 @@ readers consume the extended closed error envelope together; no wire epoch or
 new presenter is introduced. Caller-authored
 HTML's existing restricted method ceiling is unchanged.
 
+A refused `hostApi.openSurface` carries a known navigation reason in
+`PluginError.data.failureCause`. Forward the cause with the same refusal
+code as `errorCode` to `presentActionFailure` for localized host copy. The
+carrier uses the existing code-only V1 cause shape. Earlier hosts that have
+the presenter can still use the coarse refusal code.
+
 The local daemon Action endpoint carries the caller's Action request ID on a
 refusal when the Action supplies no ID. The Agent shell bridge includes that ID
 in its JSON error when the Session tool supplies one. Pi includes the ID with

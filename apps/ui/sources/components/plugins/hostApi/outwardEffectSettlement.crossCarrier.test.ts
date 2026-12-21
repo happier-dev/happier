@@ -1,4 +1,5 @@
 import { ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import type {
@@ -34,6 +35,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createPluginSurfaceResourceReadHandler } from '@/components/plugins/surfaces/pluginSurfaceResourceRead';
+import { createPluginSurfaceDestinationNavigationBinding } from '../surfaces/pluginSurfaceDestinationNavigation';
 
 /**
  * One settlement rule, two physical carriers.
@@ -946,6 +948,47 @@ describe('outward-effect settlement across the React Native and hosted-web carri
 
 
 describe('Action failure presentation through plugin UI carriers', () => {
+    it('can present the generic refusal when the producer omits a typed cause', async () => {
+        const mount = createMount({});
+        const carrier = await createAuthorCarrier(mount, 'hosted');
+        try {
+            const presentation = await carrier.api.presentActionFailure!({ ok: false, errorCode: 'unavailable' });
+            expect(presentation.reason).toBe(t('common.requestFailed'));
+            expect(presentation.technicalDetails).toEqual([expect.objectContaining({ key: 'code', value: 'unavailable' })]);
+        } finally {
+            carrier.dispose();
+            mount.host.dispose?.();
+        }
+    });
+
+    it.each(['native', 'hosted'] as const)('%s presents why the requested plugin destination could not open', async kind => {
+        const navigation = createPluginSurfaceDestinationNavigationBinding({ placements: [], targetKind: 'app' });
+        const mount = createMount({ openSurface: navigation.openSurface });
+        const carrier = await createAuthorCarrier(mount, kind);
+        try {
+            const refusal = await carrier.api.openSurface(destination).then(
+                () => { throw new Error('Opening an unknown destination must refuse'); },
+                (error: unknown) => error,
+            );
+            if (!isPluginError(refusal)) throw refusal;
+            const failureCause = refusal.data.failureCause;
+            const failure = {
+                ok: false as const,
+                errorCode: refusal.code,
+                ...(failureCause === undefined ? {} : { failureCause }),
+            };
+            const presentation = await carrier.api.presentActionFailure!(failure);
+            expect(failure).toMatchObject({
+                errorCode: 'unavailable',
+                failureCause: { nativeErrorReason: 'plugin_surface_open_destination_unknown' },
+            });
+            expect(presentation.reason).toBe('This plugin destination is no longer available.');
+        } finally {
+            carrier.dispose();
+            mount.host.dispose?.();
+        }
+    });
+
     it.each(['native', 'hosted'] as const)('%s returns the host presenter and disclosure fields', async kind => {
         const mount = createMount({});
         const carrier = await createAuthorCarrier(mount, kind);

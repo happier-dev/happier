@@ -2147,6 +2147,20 @@ export const de: TranslationStructure = {
     ...commitProposalTranslations.de,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.de,
     pluginSurfaces: {
+    openRefusal: {
+        plugin_surface_open_destination_unknown: "Dieses Plugin-Ziel ist nicht mehr verfügbar.",
+        plugin_surface_open_destination_ambiguous: "Mehrere Plugin-Ziele passen zu dieser Anfrage.",
+        plugin_surface_open_destination_platform_unavailable: "Dieses Plugin-Ziel ist auf diesem Gerät nicht verfügbar.",
+        plugin_surface_open_destination_owner_unavailable: "Dieses Plugin-Ziel lässt sich von hier aus nicht öffnen.",
+        plugin_surface_open_instance_key_unsupported: "Dieses Plugin-Ziel lässt sich mit dieser Auswahl nicht öffnen.",
+        plugin_surface_open_launch_input_unsupported: "Dieses Plugin-Ziel lässt sich mit den übergebenen Daten nicht öffnen.",
+        plugin_surface_open_origin_unavailable: "Die Quelle für dieses Plugin-Ziel ist nicht verfügbar.",
+        plugin_surface_open_payload_invalid: "Das Plugin hat eine ungültige Anfrage zum Öffnen eines Ziels gesendet.",
+        plugin_surface_open_sub_path_invalid: "Diese Stelle auf der Plugin-Seite ist nicht verfügbar.",
+        plugin_surface_open_sub_path_unsupported: "Dieses Plugin-Ziel lässt sich nicht an einer bestimmten Stelle öffnen.",
+        plugin_surface_open_window_unsupported: "Dieses Plugin-Ziel lässt sich nicht in einem eigenen Fenster öffnen.",
+        plugin_surface_open_unavailable: "Das Plugin-Ziel konnte nicht geöffnet werden.",
+    },
         originReason: {
             home_unreachable: "Dieser Rechner ist von diesem Home aus nicht erreichbar.",
             release_unavailable: "Für diese Installation ist keine verifizierte Version verfügbar.",
