@@ -13,6 +13,7 @@ import type { AgentSessionHostServices } from '@happier-dev/plugin-sdk/agents/ru
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import {
   createSessionOwnerMetadataV1,
+  projectSessionObservedControlsV1,
   projectSessionOwnerCompatibilityViewV1,
   projectSessionSharedMetadataV1,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -163,6 +164,41 @@ describe('createSessionRuntimeModelsPublisher', () => {
       source.publish({ currentModelId: null, observedAt: 0, catalogConfidence: 'account_unverified', models: [] });
       await publisher.flush();
       expect(session.getMetadataSnapshot().sessionModelsV1?.activeSelectionV1).toBeUndefined();
+    } finally { publisher.dispose(); binding.dispose(); publications.dispose(); }
+  });
+  it.each([false, true])('publishes observed bound OpenCode effort through private catalog telemetry (retained row: %s)', async (hasRetainedRow) => {
+    const connectionId = ProviderConnectionIdSchema.parse('pc_opencode_effort');
+    const model = { id: 'vendor/reasoner', name: 'Reasoner', modelOptions: [{
+      id: 'reasoning_effort', name: 'Effort', type: 'select', currentValue: 'high',
+      options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
+    }] };
+    const unrelated = { id: 'vendor/unverified', name: 'Unverified' };
+    const session = createSession(createTestMetadata({
+      providerBindingV1: {
+        v: 1, connectionId, contributionKey: null, connectionRevision: 1, model,
+        protocol: 'openai-chat', materialization: 'spawnEnv',
+        compatibilityFingerprint: 'compatibility', bindingSecurityFingerprint: 'security',
+        displaySnapshot: { providerName: 'Provider', connectionName: 'Work',
+          connectionRole: 'named', connectionDisplayNameMode: 'custom' },
+      },
+      ...(hasRetainedRow ? { sessionModelsV1: { v: 1, agentId: 'opencode', updatedAt: 1,
+        currentModelId: model.id, availableModels: [model, unrelated] } } : {}),
+    }));
+    const source = createSource();
+    const publications = createNativeAgentSessionPublications({ agentId: 'opencode', session: null,
+      signal: new AbortController().signal, isCurrent: () => true, supportsInFlightSteer: false });
+    const binding = publications.services.models.bind(source);
+    const publisher = createSessionRuntimeModelsPublisher({ agentId: 'opencode',
+      session, source: publications.modelsSource });
+    try {
+      source.publish({ currentModelId: model.id, observedAt: 0, catalogConfidence: 'account_unverified',
+        models: [{ id: model.id, name: model.name }, unrelated],
+        currentReasoningEffort: { providerConnectionId: connectionId, modelId: model.id, value: 'low' } });
+      await publisher.flush();
+      const metadata = session.getMetadataSnapshot();
+      expect(projectSessionObservedControlsV1(metadata)?.model).toEqual({ id: model.id, reasoningEffort: 'low' });
+      expect(metadata.sessionModelsV1?.availableModels.map(candidate => candidate.id)).toEqual([model.id]);
+      expect(metadata.providerBindingV1?.model?.modelOptions?.[0]?.currentValue).toBe('high');
     } finally { publisher.dispose(); binding.dispose(); publications.dispose(); }
   });
   it.each([false, true])('keeps catalog readback separate from current-runner proof (prior observation: %s)', async (hasPriorObservation) => {

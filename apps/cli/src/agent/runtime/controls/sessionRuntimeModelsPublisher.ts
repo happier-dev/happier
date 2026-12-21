@@ -8,7 +8,7 @@ import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/provi
 import type { ProviderBoundModelRef } from '@happier-dev/protocol';
 import type { SessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { isProviderSourceModelCatalogConfidenceUsable } from '@/providers/modelManagement/sourceCatalog';
-import { applyActiveModelFacts } from '@/providers/sessions/applyActiveModelFacts';
+import { applyActiveModelFacts, projectBoundModelDescriptor } from '@/providers/sessions/applyActiveModelFacts';
 import type { AuthorizedSessionModelTransitionTarget } from '@/providers/sessions/sessionModelTransitionCoordinator';
 
 type SessionModelsState = NonNullable<Metadata['sessionModelsV1']>;
@@ -205,17 +205,23 @@ function applyRuntimeReasoningEffort(
     return state;
   }
   const modelIndex = state.availableModels.findIndex(model => model.id === effort.modelId);
-  const model = state.availableModels[modelIndex];
+  // Private catalog telemetry has no membership claim. The matching native
+  // observation can still update the descriptor the binding already admitted.
+  const model = state.availableModels[modelIndex] ?? (
+    runtime.catalogConfidence === 'account_unverified'
+      ? projectBoundModelDescriptor(binding.model)
+      : undefined
+  );
   const options = model?.modelOptions;
   const optionIndex = options?.findIndex(option => option.id === PROVIDER_REASONING_EFFORT_OPTION_ID) ?? -1;
   const option = options?.[optionIndex];
-  if (!model || !options || !option || option.currentValue === effort.value) return state;
+  if (!model || !options || !option || (modelIndex !== -1 && option.currentValue === effort.value)) return state;
+  const observedModel = { ...model, modelOptions: options.with(optionIndex, { ...option, currentValue: effort.value }) };
   return {
     ...state,
-    availableModels: state.availableModels.with(modelIndex, {
-      ...model,
-      modelOptions: options.with(optionIndex, { ...option, currentValue: effort.value }),
-    }),
+    availableModels: modelIndex === -1
+      ? [...state.availableModels, observedModel]
+      : state.availableModels.with(modelIndex, observedModel),
   };
 }
 
