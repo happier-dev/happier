@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -16,16 +16,11 @@ import {
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
-import {
-  sealSavedSecretResourceRecipientEnvelopeV1,
-  sealSavedSecretResourceStoredContentV1,
-} from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
 import { createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import type { startDatabaseWorkbenchFixture } from './databaseWorkbench';
+import { createDatabaseWorkbenchSavedSecret, type startDatabaseWorkbenchFixture } from './databaseWorkbench';
 import type { trackDatabaseWorkbenchDeployments } from './databaseWorkbenchDeployments';
 
 
@@ -84,24 +79,24 @@ export async function provisionDatabaseWorkbenchEnvironment(
       throw new Error(`DBW deployment fixture ${actionId} refused (${result.errorCode})`);
     return result.result;
   }
-  const catalog = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list']
-    .parse(await asPerson('registries.sources.list', { kind: 'app' }))
-    .sources.find(
-      (source) =>
-        'packageContent' in source &&
-        source.origin.pluginId === 'happier.deployment.templates',
-    );
-  if (!catalog)
-    throw new Error('DBW deployment fixture daemon omitted the shipped app catalog');
-  const item = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[
-    'registries.items.read'
-  ].parse(
-    await asPerson('registries.items.read', {
-      kind: 'app',
-      sourceId: catalog.id,
-      itemId: 'postgresql',
-    }),
-  ).item;
+  // Package-backed app sources are projected by the live App and fetched
+  // from their serving daemon. Keep both reads inside that signed client.
+  const { catalog, item } = await owner.withPersonActionClient(async execute => {
+    async function readCatalog(actionId: 'registries.sources.list' | 'registries.items.read', input: unknown) {
+      const result = await execute(actionId, input, {
+        externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
+      });
+      if (!result.ok) throw new Error(`DBW deployment fixture ${actionId} refused (${result.errorCode})`);
+      return result.result;
+    }
+    const catalog = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list']
+      .parse(await readCatalog('registries.sources.list', { kind: 'app' }))
+      .sources.find(source => 'packageContent' in source && source.origin.pluginId === 'happier.deployment.templates');
+    if (!catalog) throw new Error('DBW deployment fixture daemon omitted the shipped app catalog');
+    const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read']
+      .parse(await readCatalog('registries.items.read', { kind: 'app', sourceId: catalog.id, itemId: 'postgresql' }));
+    return { catalog, item };
+  });
   if (
     item.payload.kind !== 'app' ||
     item.payload.state !== 'ready' ||
@@ -230,45 +225,9 @@ export async function provisionDatabaseWorkbenchEnvironment(
       '-c',
       sql,
     ]);
-  async function password(name: string) {
-    const resourceId = randomUUID();
-    const resourceDataKey = Uint8Array.from(randomBytes(32));
-    try {
-      await reviewed('secrets.shared.create', {
-        resourceId,
-        displayName: name,
-        kind: 'password',
-        encryptionMode: 'e2ee',
-        storedContent: sealSavedSecretResourceStoredContentV1({
-          resourceId,
-          mode: 'e2ee',
-          resourceDataKey,
-          randomBytes,
-          content: { v: 1, name, kind: 'password', value: randomUUID() },
-        }),
-        keyEnvelopes: [
-          {
-            recipientAccountId: readAccountIdFromToken(
-              owner.credentials.token,
-            ),
-            ...sealSavedSecretResourceRecipientEnvelopeV1({
-              resourceDataKey,
-              recipientContentPublicKey:
-                owner.credentials.encryption.publicKey,
-              randomBytes,
-            }),
-          },
-        ],
-      });
-    } finally {
-      resourceDataKey.fill(0);
-    }
-    return {
-      kind: 'secret' as const,
-      ref: formatSharedSavedSecretRefV1(resourceId),
-      resourceRevision: 1,
-    };
-  }
+  const password = (name: string) => createDatabaseWorkbenchSavedSecret(owner, fixture.server.baseUrl, {
+    name, kind: 'password', value: randomUUID(),
+  });
   async function bind(set: unknown[], remove: unknown[] = []) {
     const result = DeploymentBindingsSetResultV1Schema.parse(
       await reviewed(
@@ -294,7 +253,7 @@ export async function provisionDatabaseWorkbenchEnvironment(
       contentHeaderVersion: current.contentHeaderVersion,
       contentBodyVersion: current.contentBodyVersion,
       patch,
-    });
+    }, true);
   }
   const writeRole = {
     purpose: 'dataRole',
