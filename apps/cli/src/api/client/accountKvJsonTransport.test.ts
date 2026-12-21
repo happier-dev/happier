@@ -2,6 +2,12 @@ import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createCliAccountKvJsonCollectionTransport, createCliAccountKvJsonTransport, resolveCliAccountContentStorageContext } from './accountKvJsonTransport';
 import { createCliTaskResourceOptions } from './taskResourceTransport';
+import { createCliTasksActionDeps } from '@/session/actions/cliActionDeps/tasks';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
+import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { TaskResourceV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
 import { deriveAccountMachineKeyFromRecoverySecret, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -13,7 +19,7 @@ import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1
 import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { legacyAccountKvVectors } from '../../../../../packages/protocol/src/crypto/fixtures/accountKvLegacyV0';
-import { decryptResult, decodeBase64, encrypt, encodeBase64 } from '@/api/encryption';
+import { decryptResult, decodeBase64, encrypt, encodeBase64, getRandomBytes } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
 import tweetnacl from 'tweetnacl';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -334,6 +340,96 @@ it('round trips a Task through a re-paired terminal using only rotated Account c
     const sealed = await crypto.sealAccount(task);
     expect(sealed).toMatch(/^pqc2:/);
     expect(await crypto.openAccount(sealed)).toEqual({ value: task });
+});
+
+it('reads retained Task resources with one history borrow per Action and keeps edit custody current', async () => {
+    const homeId = 'srv_task_recovery';
+    const accountId = 'task-recovery-account';
+    const serverBaseUrl = 'https://task-recovery.test';
+    const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId });
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`;
+    const credentials = { token, encryption: { type: 'rotatedContent', contentRoot: account.contentRoot,
+        recoveryLocator: account.locator } } as const satisfies StoredCredentials;
+    const predecessor = { token, encryption: { type: 'legacy', secret: account.original } } as const;
+    const { crypto } = createCliTaskResourceOptions({
+        credentials, accountId, serverBaseUrl, requireCurrent: () => undefined,
+        resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${token}` }),
+    });
+    const task = async (id: string, dataKey: Uint8Array, encryptedDataKey: string) => {
+        const todo = createTodoItemV1({ id, title: `Title of ${id}` }, 1);
+        return TaskResourceV1Schema.parse({ ownerAccountId: accountId, taskId: id, version: 1, access: 'owner',
+            encryptionMode: 'e2ee', encryptedDataKey,
+            content: { t: 'encrypted', k: 'task', c: await crypto.seal(todo, dataKey) } });
+    };
+    const recipient = await resolveVerifiedResourceRecipientV1({ ...account.currentness, homeId, accountId });
+    const oldRecipient = await resolveVerifiedResourceRecipientV1({ ...account.originalCurrentness, homeId, accountId });
+    if (!recipient || !oldRecipient) throw new Error('Expected the signed Task recipients');
+    const currentKey = getRandomBytes(32);
+    const envelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient },
+        purpose: 'task', dataKey: currentKey, randomBytes: getRandomBytes });
+    const current = await task('current', currentKey, envelope.encryptedDataKey);
+    const oldBox = await createResourceDataKey({ credentials: predecessor, mode: 'e2ee', suite: 'legacy', purpose: 'task' });
+    if (oldBox.mode !== 'e2ee') throw new Error('Expected the retained BOX Task key');
+    const retained = [await task('retained-box', oldBox.dataKey, oldBox.dataEncryptionKey),
+        ...await Promise.all(Array.from({ length: 19 }, async (_, index) => {
+            const dataKey = getRandomBytes(32);
+            const oldEnvelope = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: oldRecipient },
+                purpose: 'task', dataKey, randomBytes: getRandomBytes });
+            return task(`retained-other-${index}`, dataKey, oldEnvelope.encryptedDataKey);
+        }))];
+    const taskRows = [current, ...retained];
+    const { post } = accountKvHttp([], account.currentness);
+    post.mockImplementation(async (url, body, options) => {
+        expect(url).toBe(serverBaseUrl + ACCOUNT_RECOVERY_HISTORY_PATH_V1);
+        expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
+        expect(body).toEqual({ homeId, accountId, locator: account.history.binding.ed25519Pk });
+        return { status: 200, data: account.history };
+    });
+    const authenticatedHome = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+        expect(String(url)).toBe(serverBaseUrl + '/v1/features/authenticated');
+        expect(new Headers(options?.headers).get('authorization')).toBe(`Bearer ${token}`);
+        return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+    });
+    let count = 2;
+    const request = vi.spyOn(axios, 'request').mockImplementation(async ({ method, url }) => {
+        expect(method).toBe('GET');
+        const path = new URL(url!).pathname;
+        if (path === '/v1/tasks') return { status: 200, data: { tasks: retained.slice(0, count), selectionApplied: true } };
+        return { status: 200, data: taskRows.find(row => path.endsWith(`/${row.taskId}`)) };
+    });
+    const deps = (requestCredentials: StoredCredentials) => createCliTasksActionDeps({
+        credentials: requestCredentials, serverId: homeId,
+    }, { homeAccountId: accountId, actionHomeId: homeId, todoHomeBaseUrl: serverBaseUrl, todoHomeServerId: homeId,
+        resolveServerRequestHeaders: () => ({ Authorization: `Bearer ${requestCredentials.token}` }),
+    }).internalTaskAction!;
+    const read = deps(credentials);
+    const context = { surface: 'cli', authority: 'present_user', serverId: homeId } as const;
+    const readInput = { ownerAccountId: accountId, taskId: 'retained-other-0' };
+    await expect(read({ context, actionId: 'tasks.internal.read', input: { ...readInput, taskId: 'current' } }))
+        .resolves.toMatchObject({ status: 'applied', todo: { title: 'Title of current' } });
+    expect(authenticatedHome).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+
+    await expect(read({ context, actionId: 'tasks.internal.read', input: readInput }))
+        .resolves.toMatchObject({ status: 'applied', todo: { title: 'Title of retained-other-0' } });
+    expect(post).toHaveBeenCalledTimes(1);
+    for (count of [2, 20]) {
+        post.mockClear();
+        const tasks = retained.slice(0, count).map(({ ownerAccountId, taskId }) => ({ ownerAccountId, taskId }));
+        await expect(read({ context, actionId: 'tasks.internal.list', input: { selection: { kind: 'ids', tasks } } }))
+            .resolves.toMatchObject({ status: 'ok', todos: tasks.map(({ taskId }) => ({ id: taskId, title: `Title of ${taskId}` })) });
+        expect(post).toHaveBeenCalledTimes(1);
+    }
+
+    post.mockClear();
+    request.mockClear();
+    await expect(read({ context, actionId: 'tasks.internal.edit', input: { ...readInput, expectedVersion: 1, fields: { title: 'New title' } } }))
+        .resolves.toMatchObject({ status: 'failed', reason: 'resource_encryption_material_unavailable' });
+    const scoped = deps({ ...credentials, credentialProvenance: 'api_token' });
+    await expect(scoped({ context, actionId: 'tasks.internal.read', input: readInput }))
+        .resolves.toMatchObject({ status: 'failed', reason: 'resource_encryption_material_unavailable' });
+    expect(post).not.toHaveBeenCalled();
+    expect(request.mock.calls.every(([call]) => call.method === 'GET')).toBe(true);
 });
 
 it('writes from recovery-secret credentials using the data key', async () => {

@@ -3,6 +3,9 @@ import { applyTodoSessionLinkV1, TodoSessionLinkErrorV1, TodoSessionLinkInputV1S
 import { executeInternalTaskAction, executeInternalTaskReorder } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { configuration } from '@/configuration';
 import { readRequesterTokenAccountKvCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliTaskResourceOptions, createCliTaskResourceClient } from '@/api/client/taskResourceTransport';
@@ -35,11 +38,12 @@ export function createCliTasksActionDeps(
       const requireCurrent = () => {
         if (!shouldContinue()) throw Object.assign(new Error('task_scope_mismatch'), { code: 'task_scope_mismatch' });
       };
-      const { createCliAccountKvJsonCollectionTransport } = await import('@/api/client/accountKvJsonTransport');
-      return executeInternalTaskAction({ actionId, input, scope: { serverId: actionHomeId, accountId }, requireCurrent, createId: randomUUID,
+      const { createCliAccountKvJsonCollectionTransport, withCliReadRecoveryHistory } = await import('@/api/client/accountKvJsonTransport');
+      const run = (readHistory?: ResourceDataKeyHistory) => executeInternalTaskAction({
+        actionId, input, scope: { serverId: actionHomeId, accountId }, requireCurrent, createId: randomUUID,
         claimant, linkedEvidence,
         ...(!tokenCreate ? { resources: createCliTaskResourceOptions({ credentials, accountId, serverBaseUrl: todoHomeBaseUrl,
-          requireCurrent, signal, resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, actionId, request) }) } : {}),
+          requireCurrent, signal, readHistory, resolveAuthorizationHeaders: request => resolveServerRequestHeaders(context, actionId, request) }) } : {}),
         port: createCliAccountKvJsonCollectionTransport({ credentials, serverBaseUrl: todoHomeBaseUrl, signal, shouldContinue,
           resolveAuthorizationHeaders: async request => {
             requireCurrent();
@@ -49,6 +53,12 @@ export function createCliTasksActionDeps(
           },
         }),
       });
+      if (getActionSpec(actionId).sideEffectClass !== 'read') return run();
+      return withCliReadRecoveryHistory({ credentials, serverBaseUrl: todoHomeBaseUrl, signal, shouldContinue,
+        resolveAuthorizationHeaders: () => resolveServerRequestHeaders(context, actionId, {
+          method: 'GET', path: ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
+        }),
+      }, run);
     },
     listReorder: async ({ actionId, input, context, signal }) => {
       if (actionId !== 'tasks.internal.reorder' || !params.credentials || !homeAccountId) return { status: 'unavailable' };

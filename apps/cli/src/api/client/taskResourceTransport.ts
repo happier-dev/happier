@@ -4,10 +4,11 @@ import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot }
 import axios from './credentialAxios';
 import { createCliAccountKvCipher, createCliAccountKvJsonCollectionTransport, resolveCliAccountContentStorageContext } from './accountKvJsonTransport';
 import { decodeBase64, encodeBase64, getRandomBytes, encryptWithDataKey, decryptWithDataKeyResult } from '@/api/encryption';
-import { openResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { openResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 
 export function createCliTaskResourceOptions(params: Readonly<{
   credentials: StoredCredentials; accountId: string; serverBaseUrl: string; requireCurrent: () => void; signal?: AbortSignal;
+  readHistory?: ResourceDataKeyHistory;
   resolveAuthorizationHeaders: (request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
 }>): TaskResourceClientOptionsV1 {
   const base = params.serverBaseUrl.replace(/\/+$/, '');
@@ -44,7 +45,8 @@ export function createCliTaskResourceOptions(params: Readonly<{
       randomBytes: getRandomBytes, open, seal,
       openAccount: async ciphertext => (await accountCipher('identity')).open(ciphertext),
       sealAccount: async value => (await accountCipher('fresh-authority')).sealEncrypted(value),
-      openKey: async dataEncryptionKey => (await openResourceDataKey({ credentials: params.credentials, mode: 'e2ee', dataEncryptionKey, purpose: 'task' })).dataKey,
+      openKey: async dataEncryptionKey => (await openResourceDataKey({ credentials: params.credentials, mode: 'e2ee',
+        dataEncryptionKey, purpose: 'task', history: params.readHistory })).dataKey,
     },
     request: async request => {
       const response = await axios.request<unknown>({ method: request.method, url: `${base}${request.path}`, data: request.body,

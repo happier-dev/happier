@@ -89,15 +89,19 @@ export async function readCliAccountPredecessorHistory(
  */
 export async function withCliReadRecoveryHistory<T>(
   params: Parameters<typeof readCliAccountPredecessorHistory>[0] & Readonly<{
+    /** Resolve the operation's Home authorization only if a record needs history. */
+    resolveAuthorizationHeaders?: () => Readonly<Record<string, string>> | null;
     /** A page can still present rows that open with current custody while the history endpoint is unavailable. */
     allowUnavailableHistory?: boolean;
   }>,
   use: (history: Pick<ReturnType<typeof createRecoverySelectedResealHistoryReader>, 'read'>) => Promise<T>,
 ): Promise<T> {
-  const { allowUnavailableHistory, ...read } = params;
+  const { allowUnavailableHistory, resolveAuthorizationHeaders, ...read } = params;
   const history = createRecoverySelectedResealHistoryReader(async () => {
     try {
-      return await readCliAccountPredecessorHistory(read);
+      const authorizationHeaders = resolveAuthorizationHeaders ? resolveAuthorizationHeaders() : read.authorizationHeaders;
+      if (authorizationHeaders === null) return null;
+      return await readCliAccountPredecessorHistory({ ...read, authorizationHeaders });
     } catch (error) {
       if (!allowUnavailableHistory || !read.admittedCurrentness) throw error;
       read.signal?.throwIfAborted();
