@@ -245,12 +245,14 @@ export const designSourceActions = {
             const project = completed(await context.services.actions.execute('projects.sources.read', { serverId, sourceId }, options));
             if (!project.ok) unavailable(project.error, 'The Project Source could not be opened.');
             if (project.source.revision !== expectedRevision) unavailable('source_conflict', 'The Project Source changed. Open the latest version to continue.');
-            const { artifact } = completed(await context.services.actions.execute('artifact.get', {
-                artifactId, revision: { bodyVersion: revision.bodyVersion },
-            }, options));
-            if (!artifact) unavailable('artifact_unavailable', 'The Design System could not be opened.');
-            if (artifact.header.kind !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) unavailable('artifact_wrong_kind', 'Select a Design System Artifact.');
             if (project.source.owner?.kind === 'team') {
+                // Validate the selected System before preparing a Team grant. For an Account Source,
+                // the Project Source update already admits the exact Artifact revision.
+                const { artifact } = completed(await context.services.actions.execute('artifact.get', {
+                    artifactId, revision: { bodyVersion: revision.bodyVersion },
+                }, options));
+                if (!artifact) unavailable('artifact_unavailable', 'The Design System could not be opened.');
+                if (artifact.header.kind !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) unavailable('artifact_wrong_kind', 'Select a Design System Artifact.');
                 const principal = project.source.owner;
                 const grants = completed(await context.services.actions.execute('artifact.access.grants.list', {
                     artifactId, requestedAudience: [principal],
