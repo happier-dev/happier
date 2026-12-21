@@ -1156,7 +1156,9 @@ describe('createCliActionDeps hook dispatch', () => {
     createSpawnedSession.mockImplementation(realCreation.createSpawnedSession);
     lookupSessionsByTags.mockResolvedValue({ state: 'available', tags: [], sessions: [] });
     validateStoredAuthTokenAgainstActiveServer.mockResolvedValue({ state: 'valid', httpStatus: 200 });
-    const userRole = { ...BUILT_IN_ROLES_V1.reviewer, name: 'Payments reviewer', instructions: 'Review payment retry safety.' };
+    // A Session start admits only a Role that runs as a Session.
+    const userRole = { ...BUILT_IN_ROLES_V1.reviewer, name: 'Payments reviewer', instructions: 'Review payment retry safety.',
+      runsAs: { kind: 'session' } };
     const stored = { artifactId: 'payments-reviewer', header: { kind: 'role.v1' }, body: JSON.stringify(userRole),
       revision: { headerVersion: 1, bodyVersion: 1 }, ownerAccountId: 'account', access: 'owner' as const };
     // Artifact storage and native process launch are system boundaries. Source
@@ -1187,7 +1189,7 @@ describe('createCliActionDeps hook dispatch', () => {
     });
     expect(spawn.mock.calls[0]?.[0]).toMatchObject({ initialSessionRolesV1: {
       roleId, overrides: {}, notes: '', sessionRoles: {
-        [roleId]: { roleId, instructions: 'Account-specific instructions.' },
+        [roleId]: { roleId, instructions: roleInstructionsFromTextV1('Account-specific instructions.') },
         builder: { roleId: 'builder' }, 'payments-reviewer': { roleId: 'payments-reviewer', name: 'Payments reviewer' },
       },
     } });
@@ -1209,7 +1211,8 @@ describe('createCliActionDeps hook dispatch', () => {
     lookupSessionsByTags.mockResolvedValue({ state: 'available', tags: [], sessions: [] });
     validateStoredAuthTokenAgainstActiveServer.mockResolvedValue({ state: 'valid', httpStatus: 200 });
     const roleId = 'legacy-payments-reviewer';
-    const role = { ...BUILT_IN_ROLES_V1.reviewer, name: 'Legacy payments reviewer', instructions: 'Review payment retry safety.' };
+    const role = { ...BUILT_IN_ROLES_V1.reviewer, name: 'Legacy payments reviewer', instructions: 'Review payment retry safety.',
+      runsAs: { kind: 'session' } };
     const stored = { id: roleId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
       header: encodePlainArtifactStoredContent({ kind: 'role.v1', title: role.name }),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify(role) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -1218,6 +1221,7 @@ describe('createCliActionDeps hook dispatch', () => {
     const classification = { status: 'partial', unclassifiedCount: 1, reason: 'unclassified_legacy_rows' };
     const headerQueries: string[] = [];
     const bodyReads: string[][] = [];
+    let roleReads = 0;
     // HTTP and the native launch/socket are the replaced system boundaries.
     // Artifact selection, Role resolution, Action and creation settlement stay real.
     const defaultGet = vi.mocked(axios.get).getMockImplementation()!;
@@ -1229,6 +1233,8 @@ describe('createCliActionDeps hook dispatch', () => {
         return { status: 200, data: { items: url.searchParams.has('unclassified') ? [legacyHeader] : [],
           hasUnclassified: true, coverage: classification } };
       }
+      // Start admission opens the selected Role by id; the id read needs no classification.
+      if (url.pathname === `/v1/artifacts/${roleId}`) { roleReads += 1; return { status: 200, data: stored }; }
       if (url.pathname === '/v2/sessions/legacy-role-session') throw new Error('Session visibility is not available yet');
       if (url.pathname.startsWith('/v1/machines/')) return defaultGet(input, options);
       throw new Error(`Unexpected legacy Role GET ${url.pathname}`);
@@ -1264,10 +1270,11 @@ describe('createCliActionDeps hook dispatch', () => {
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', disposition: 'created', sessionId: 'legacy-role-session' } });
       expect(spawn).toHaveBeenCalledTimes(1);
       expect(spawn.mock.calls[0]?.[0]).toMatchObject({ initialSessionRolesV1: { roleId, sessionRoles: {
-        [roleId]: { roleId, instructions: role.instructions },
+        [roleId]: { roleId, instructions: roleInstructionsFromTextV1(role.instructions) },
       } } });
       expect(headerQueries).toEqual(['indexed', 'true']);
       expect(bodyReads).toEqual([[roleId]]);
+      expect(roleReads).toBe(1);
       expect(post).toHaveBeenCalledTimes(1);
     } finally { get.mockRestore(); post.mockRestore(); socket.mockRestore(); resetActiveAccountSettingsSnapshotForTests(); }
   });
