@@ -1,7 +1,7 @@
 /** Follow the configured backup from Store Installed into native Inventory, Run, Verify and History. */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -356,11 +356,12 @@ async function replay(config: ReturnType<typeof configuration>) {
         assert(manifest);
         assert.equal(manifest.environmentId, row.id);
         assert.equal(manifest.configRevision, inventory.configRevision);
-        step = 'verify the exact snapshot with an independent native operation';
-        const verification = DeploymentBackupVerifyResultV1Schema.parse(await invoke(verifyAction, {
+        const verificationInput = {
             ...recorded.backupTarget, backupOperationId: run.operationId, snapshotId: manifest.snapshot.snapshotId,
-            level: 'manifestReadBack',
-        }, [...target, '--yes']));
+            level: 'manifestReadBack' as const,
+        };
+        step = 'verify the exact snapshot with an independent native operation';
+        const verification = DeploymentBackupVerifyResultV1Schema.parse(await invoke(verifyAction, verificationInput, [...target, '--yes']));
         assert.equal(verification.environmentId, row.id);
         assert.equal(verification.backupOperationId, run.operationId);
         assert.equal(verification.snapshotId, manifest.snapshot.snapshotId);
@@ -371,9 +372,49 @@ async function replay(config: ReturnType<typeof configuration>) {
         assert.equal(history.history.entries.find(item => item.operationId === verification.operationId)?.action, 'verify');
         assert.equal(history.lastSuccessfulBackup?.operationId, run.operationId);
         assert.equal(history.lastVerification?.operationId, verification.operationId);
+
+        step = 'temporarily disconnect the disposable repository and capture a native Verify failure';
+        const offlineRepository = join(testDir, 'repository-offline');
+        await rename(repository, offlineRepository);
+        try {
+            await assert.rejects(() => invoke(verifyAction, verificationInput, [...target, '--yes']));
+        } finally {
+            await rename(offlineRepository, repository);
+        }
+        const readHistory = async () => DeploymentBackupHistoryResultV1Schema.parse(await invoke(historyAction, recorded.backupTarget, target));
+        const failed = await readHistory();
+        const failure = failed.lastVerification;
+        assert(failure?.result === 'failed' && failure.code && failure.step);
+        assert.equal(failure.backupOperationId, run.operationId);
+        assert.equal(failure.snapshotId, manifest.snapshot.snapshotId);
+        assert.equal(failed.lastSuccessfulBackup?.operationId, run.operationId);
+        assert.equal(failed.history.entries.find(item => item.operationId === failure.operationId)?.state, 'failed');
+        note({ result: 'typed-verification-failure', operationId: failure.operationId, code: failure.code, failureStep: failure.step });
+
+        step = 'run a new backup without clearing the separate Verify failure';
+        const nextRun = DeploymentBackupRunResultV1Schema.parse(await invoke(runAction, recorded.backupTarget, [...target, '--yes']));
+        const nextManifest = nextRun.manifests.find(item => item.sourceId === source.sourceId && item.kind === 'volume');
+        assert(nextManifest);
+        const afterRun = await readHistory();
+        assert.equal(afterRun.lastSuccessfulBackup?.operationId, nextRun.operationId);
+        assert.equal(afterRun.lastVerification?.operationId, failure.operationId);
+        assert.equal(afterRun.lastVerification?.result, 'failed');
+
+        step = 'repair the Verify result with the exact next snapshot, then reopen native Backups';
+        const recovered = DeploymentBackupVerifyResultV1Schema.parse(await invoke(verifyAction, {
+            ...verificationInput, backupOperationId: nextRun.operationId, snapshotId: nextManifest.snapshot.snapshotId,
+        }, [...target, '--yes']));
+        const afterVerify = await readHistory();
+        assert.equal(afterVerify.lastVerification?.operationId, recovered.operationId);
+        assert.equal(afterVerify.lastVerification?.result, 'verified');
+        assert.equal(afterVerify.history.entries.find(item => item.operationId === failure.operationId)?.state, 'failed');
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await visible('project-deployments.environment.settings.backups.sources').waitFor();
+        await visible(`project-deployments.environment.settings.backups.history.${nextRun.operationId}`).waitFor();
         note({ result: 'passed', environmentId: row.id, projectSourceId: row.projectSourceId, machineId,
             configRevision: inventory.configRevision, snapshotsBeforeRun: inventory.snapshots.length, installedRepositoryReads: 0,
-            backupOperationId: run.operationId, verificationOperationId: verification.operationId });
+            backupOperationId: run.operationId, verificationOperationId: verification.operationId,
+            verifyFailureId: failure.operationId, nextBackupOperationId: nextRun.operationId, recoveredVerifyId: recovered.operationId });
     } catch (error) {
         console.error(JSON.stringify({ journey: 'store-configured-backup', result: 'failed', appSha: config.appSha,
             step, errorType: error instanceof Error ? error.name : 'unknown error',
@@ -387,9 +428,16 @@ async function replay(config: ReturnType<typeof configuration>) {
         if (auth) {
             try {
                 const headers = { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' };
-                const result = await fetch(new URL(ACCOUNT_ERASURE_HTTP_PATH_V1, config.home), {
+                const erase = () => fetch(new URL(ACCOUNT_ERASURE_HTTP_PATH_V1, config.home), {
                     method: 'POST', headers, body: JSON.stringify({ confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 }), redirect: 'error',
                 });
+                let result = await erase();
+                if (result.status === 401 || result.status === 403) {
+                    await result.body?.cancel();
+                    auth = await createTestAccountRecoveryAuth(config.home, auth, 'ml-dsa-65');
+                    headers.Authorization = `Bearer ${auth.token}`;
+                    result = await erase();
+                }
                 assert.equal(result.status, 200);
                 assert.equal((await fetch(new URL('/v1/account/profile', config.home), { headers, redirect: 'error' })).status, 401);
                 accountErased = true;
