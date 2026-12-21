@@ -3,7 +3,7 @@ import type { StyleProp, TextStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
-import { encodeBase64 } from '@/encryption/base64';
+import { packAssetKey } from '@happier-dev/plugin-ui/presentation';
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { resolvePublicPackAssetStoreReference, type PublicPackListing } from '@/components/store/catalog/resolvePublicPackAssetStoreReference';
@@ -15,6 +15,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 import { PackListingCallout } from '@/components/expressions/PackListingCallout';
 import { PostedExpressionList } from '@/components/expressions/PostedExpressionList';
+import { useExactPackAssetUris } from '@/components/expressions/useExactPackAssetUris';
 import { View } from 'react-native';
 
 import { projectDiscussionMessageReferences } from './discussionTimelineProjection';
@@ -49,37 +50,11 @@ export function DiscussionMessageContent(props: Readonly<{
     const bodyRef = React.useRef<View>(null);
     const [packListing, setPackListing] = React.useState<PublicPackListing | null>(null);
     const closePackListing = React.useCallback(() => setPackListing(null), []);
-    const carriesPackAsset = React.useMemo(() => projection !== null
-        && [...projection.inline.values()].some(reference => reference.packAsset !== undefined), [projection]);
+    const packAssets = React.useMemo(() => projection
+        ? [...projection.inline.values()].flatMap(reference => reference.packAsset ? [reference.packAsset] : [])
+        : [], [projection]);
     const lifetime = props.accountLifetime;
-    const [openedAssets, setOpenedAssets] = React.useState<Readonly<{
-        projection: typeof projection;
-        lifetime: ServerAccountScopeLifetime;
-        thumbnails: ReadonlyMap<string, Readonly<{ uri: string }>>;
-    }> | null>(null);
-    React.useEffect(() => {
-        if (!projection || !lifetime?.isCurrent()) return;
-        const assets = [...projection.inline].flatMap(([ref, reference]) => reference.packAsset
-            ? [{ ref, asset: reference.packAsset }] : []);
-        if (!assets.length) return;
-        const abort = new AbortController();
-        const retire = lifetime.onRetire(() => {
-            abort.abort();
-            setOpenedAssets(null);
-        });
-        void import('./readDiscussionAssetMember').then(async ({ readDiscussionAssetMembers }) => {
-            if (abort.signal.aborted) return;
-            const members = await readDiscussionAssetMembers(lifetime.scope, assets.map(({ asset }) => asset), abort.signal);
-            const thumbnails = assets.flatMap(({ ref }, index) => {
-                const member = members[index];
-                return member ? [[ref, { uri: `data:${member.mediaType};base64,${encodeBase64(member.bytes)}` }] as const] : [];
-            });
-            if (!abort.signal.aborted) {
-                setOpenedAssets({ projection, lifetime, thumbnails: new Map(thumbnails) });
-            }
-        }).catch(() => { /* An unavailable image leaves its authored label in the body. */ });
-        return () => { abort.abort(); retire.dispose(); };
-    }, [lifetime, projection]);
+    const openedAssets = useExactPackAssetUris(packAssets, lifetime);
     const testID = `session-discussion-message-content-${props.message.id}`;
     const expressions = React.useMemo(() => projection?.expressions.map((expression, index) => ({
         key: String(index), testID: `${testID}-expression-${index}`, expression,
@@ -90,9 +65,8 @@ export function DiscussionMessageContent(props: Readonly<{
             resolve: (ref, sourceToken) => {
                 const reference = projection.inline.get(ref);
                 if (reference?.packAsset) {
-                    const thumbnail = openedAssets?.projection === projection && openedAssets.lifetime === lifetime
-                        && reference.token === sourceToken ? openedAssets.thumbnails.get(ref) : undefined;
-                    return thumbnail ? { label: reference.packAsset.label, thumbnail, foreground: ink, background: referenceChipFill(ink) } : null;
+                    const uri = reference.token === sourceToken ? openedAssets.get(packAssetKey(reference.packAsset)) : undefined;
+                    return uri ? { label: reference.packAsset.label, thumbnail: { uri }, foreground: ink, background: referenceChipFill(ink) } : null;
                 }
                 return reference ? {
                     label: reference.label, glyph: reference.glyph,
@@ -111,7 +85,7 @@ export function DiscussionMessageContent(props: Readonly<{
                 }
             },
         };
-    }, [ink, lifetime, openedAssets, projection, props.onOpenTaskSource, props.resolveSessionLabel, props.serverId, router]);
+    }, [ink, openedAssets, projection, props.onOpenTaskSource, props.resolveSessionLabel, props.serverId, router]);
     // Every message body is Markdown, with or without mentions: an Agent's answer keeps its emphasis and code blocks.
     if (!projection) return <Text testID={testID} selectable style={props.textStyle}>
         {t('session.collaboration.discussion.contentUnavailable')}
@@ -119,7 +93,7 @@ export function DiscussionMessageContent(props: Readonly<{
     const markdown = <MarkdownView testID={testID} markdown={projection.text} textStyle={props.textStyle}
         selectable inlineReferences={inlineReferences} {...(props.profile ? { profile: props.profile } : {})} />;
     // Only a body that carries a pack image gets the anchor its Get pack callout hangs from.
-    const body = carriesPackAsset ? <View ref={bodyRef} collapsable={false}>
+    const body = packAssets.length > 0 ? <View ref={bodyRef} collapsable={false}>
         {markdown}
         {packListing ? <PackListingCallout testID={`${testID}-pack`} listing={packListing} anchorRef={bodyRef}
             onClose={closePackListing} /> : null}
