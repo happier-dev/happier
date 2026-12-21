@@ -6,7 +6,7 @@ import { join } from 'node:path';
 /** Capture and verify one selected Supabase Link with a seeded project-owned
  * object in the provider's extensions schema. The caller owns the Free project
  * and binds its writer on a disposable Environment. */
-export async function replaySupabaseBackup({ resources, placement, action, environment, saveSecret, bind, writer }) {
+export async function replaySupabaseBackup({ resources, placement, action, environment, saveSecret, bind, writer, restore }) {
     const { home, homeId: serverId, accountId, signed, installationId, testDir, browserStep } = resources;
     const { environmentId, projectSourceId, linkId: targetLinkId } = placement;
     const path = await mkdtemp(join(testDir, 'backup-repository-'));
@@ -31,10 +31,12 @@ export async function replaySupabaseBackup({ resources, placement, action, envir
             backupBindings: [{ ...binding, source: password }],
         }, { change: true });
         assert.equal(configured.kind, 'configured');
-        const readHistory = async () => action('deployments.backups.history', {
+        const activeTarget = async () => ({
             ...address, targetLinkId, machineId: signed.machineId, installationId,
             expectedRevision: (await environment()).environment.revision,
-            configRevision: configured.configuration.configRevision,
+        });
+        const readHistory = async () => action('deployments.backups.history', {
+            ...await activeTarget(), configRevision: configured.configuration.configRevision,
         });
         const seen = new Set((await readHistory()).history.entries.map(({ operationId }) => operationId));
         await bind('write', (await saveSecret('Backup writer', writer)).source);
@@ -60,9 +62,14 @@ export async function replaySupabaseBackup({ resources, placement, action, envir
             assert.equal(capture.state, 'succeeded');
             assert.equal(capture.snapshotIds.length, 1);
             assert.ok(capture.excludedPostgresSchemas.some(item => item.name === 'extensions' && item.projectObjectCount >= 1));
+            const exclusions = /extensions.*project object/;
+            if (restore) {
+                await restore({ page, resources, capture, exclusions, target: await activeTarget() });
+                return;
+            }
             const rowId = prefix + '.history.' + capture.operationId;
             const row = page.getByTestId(rowId);
-            await row.getByText(/extensions.*project object/).waitFor();
+            await row.getByText(exclusions).waitFor();
             await row.getByTestId(rowId + '.more').click();
             await page.getByTestId(rowId + '.repositoryCheck').click();
             await result.filter({ hasText: 'passed' }).waitFor();
@@ -73,7 +80,8 @@ export async function replaySupabaseBackup({ resources, placement, action, envir
             assert.equal(verification.level, 'repositoryCheck');
             assert.equal(verification.result, 'verified');
         });
-        console.log('PASS Supabase scoped Capture and exact-snapshot Repository check');
+        console.log(restore ? 'PASS Supabase selected Restore and typed refusal with native scope readback'
+            : 'PASS Supabase scoped Capture and exact-snapshot Repository check');
     } catch (error) {
         failed = true;
         throw error;
