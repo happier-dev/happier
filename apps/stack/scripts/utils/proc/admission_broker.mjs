@@ -320,7 +320,7 @@ const requestsDiskWrite = request => {
   if (!request.cacheBaseDir) return false;
   const diskClass = resolveAdmissionDiskClass(diskClassFor(request));
   return diskClass === 'dependency-install' || diskClass === 'source-replica'
-    || workerDiskAdditionalBytes(diskClass, request.requiredAdditionalBytes) > 0;
+    || workerDiskAdditionalBytes(diskClass, request.requiredAdditionalBytes, request.resourceClass) > 0;
 };
 const holdsDiskWrite = slot => slot && !slot.diskIdle && (slot.recoveringDisk || slot.diskReservations?.length > 0);
 const releasesDiskSpaceWhenIdle = slot => slot.diskRequest?.resourceClass === 'gate-entry-loads';

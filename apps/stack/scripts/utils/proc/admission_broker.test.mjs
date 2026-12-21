@@ -6350,6 +6350,21 @@ const inspectIoTestDisk = request => inspectWorkerDiskBudget({ ...request, comma
   observeFilesystem: () => ({ device: 'worker-scratch', totalBytes: 120_000_000_000, availableBytes: 90_000_000_000 }),
 });
 
+test('a live QA browser leaves the rotational writer for a checkout while explicit writes still wait', linux, async t => {
+  const { root } = await fixture(t, { cpuCores: 64, admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
+    readMemory: () => ({ availableMemoryKiB: 64 * 1024 ** 2, totalMemoryKiB: 64 * 1024 ** 2 }),
+    readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true });
+  const browser = { resourceClass: 'qa-browser', cpuCost: 3, floorKiB: HEAVYWEIGHT_COMMAND_RESOURCES['qa-browser'].memoryKiB, noWait: true };
+  const session = await (await acquire(root, 10, t, browser)).admit();
+  const checkout = await (await acquire(root, 10, t, { noWait: true })).admit();
+  const second = await (await acquire(root, 10, t, browser)).admit();
+  const writing = await acquire(root, 10, t, { ...browser, requiredAdditionalBytes: 1024 });
+  assert.equal((await writing.next()).reason, 'HSTACK_DISK_UNAVAILABLE');
+  await second.release();
+  await checkout.release();
+  await session.release();
+});
+
 test('a protected install holds only its writer and reports the disk wait to focused checkouts', linux, async t => {
   const { root } = await fixture(t, { cpuCores: 64, admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
     readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true });

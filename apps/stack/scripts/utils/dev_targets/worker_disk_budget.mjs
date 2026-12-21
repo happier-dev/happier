@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { reapHistoricalTempRoots } from './historical_temp_roots.mjs';
 import { measureColdDependencyBytes } from './dependency_materialization.mjs';
-import { resolveAdmissionDiskClass } from './command_resources.mjs';
+import { QA_BROWSER_ADMISSION_CLASS, resolveAdmissionDiskClass } from './command_resources.mjs';
 import { getHappierTempRootForUid, prepareHappierTempDirOwnerCleanup, readHappierTempDirOwnerForDirectory,
   readHappierTempDirOwnerLiveness } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
 
@@ -27,10 +27,13 @@ const measuredValidationScratchBytes = 2_352_234_496;
 // Full-tree entry-load extraction on the loaded 0.3 worker, 2026-12-13.
 const measuredEntryLoadScratchBytes = 1_400_000_000;
 
-export function workerDiskAdditionalBytes(commandClass, requiredAdditionalBytes = 0) {
+export function workerDiskAdditionalBytes(commandClass, requiredAdditionalBytes = 0, resourceClass = commandClass) {
   const diskClass = resolveAdmissionDiskClass(commandClass);
   if (diskClass === 'gate-entry-loads') return Math.max(requiredAdditionalBytes, measuredEntryLoadScratchBytes);
-  if (diskClass === 'validation') return Math.max(requiredAdditionalBytes, measuredValidationScratchBytes);
+  // Interactive Chromium uses an installed worker, without extracting a test tree.
+  if (diskClass === 'validation' && resourceClass !== QA_BROWSER_ADMISSION_CLASS) {
+    return Math.max(requiredAdditionalBytes, measuredValidationScratchBytes);
+  }
   return requiredAdditionalBytes;
 }
 
@@ -205,7 +208,7 @@ function workerWriteRoots(commandClass, { repoDir, cacheBaseDir, scratchRoot, ou
 
 // Refuse exhaustion and measured additional writes. Resident
 // dependencies, caches and other jobs' outputs are not additional demand.
-export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass = 'runtime-build', scratchRoot, outputRoot,
+export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass = 'runtime-build', resourceClass, scratchRoot, outputRoot,
   additionalWriteRoots = [], requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, revisionInstall,
   reservations = new Map(), observeFilesystem = observeWorkerFilesystem }) {
   if (!Number.isSafeInteger(requiredAdditionalBytes) || requiredAdditionalBytes < 0) {
@@ -215,8 +218,8 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
     throw new Error('worker host disk floor must be a nonnegative safe integer');
   }
   // The same catalog owns memory and disk demand.
+  requiredAdditionalBytes = workerDiskAdditionalBytes(commandClass, requiredAdditionalBytes, resourceClass);
   commandClass = resolveAdmissionDiskClass(commandClass);
-  requiredAdditionalBytes = workerDiskAdditionalBytes(commandClass, requiredAdditionalBytes);
   if (!Object.hasOwn(writeRootsByClass, commandClass)) throw new Error(`unknown worker disk class: ${commandClass}`);
   const observations = new Map();
   const writes = workerWriteRoots(commandClass, { repoDir, cacheBaseDir, scratchRoot, outputRoot });
@@ -270,8 +273,8 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
       : `worker disk headroom below host floor after measured additional writes (${minimumFreeBytes} + ${demand(shortfall)} bytes)` };
 }
 
-export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass, scratchRoot, outputRoot, additionalScratchRoots = [], requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, revisionInstall, procRoot = '/proc', ownerUid = process.getuid(), observeFilesystem = observeWorkerFilesystem, maintenance = false }) {
-  const options = { repoDir, cacheBaseDir, commandClass, scratchRoot, outputRoot, diskScratch, revisionInstall, requiredAdditionalBytes, minimumFreeBytes, observeFilesystem };
+export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass, resourceClass, scratchRoot, outputRoot, additionalScratchRoots = [], requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, revisionInstall, procRoot = '/proc', ownerUid = process.getuid(), observeFilesystem = observeWorkerFilesystem, maintenance = false }) {
+  const options = { repoDir, cacheBaseDir, commandClass, resourceClass, scratchRoot, outputRoot, diskScratch, revisionInstall, requiredAdditionalBytes, minimumFreeBytes, observeFilesystem };
   const initial = await inspectWorkerDiskBudget(options);
   const reclamation = [];
   let current = initial;

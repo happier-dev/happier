@@ -254,6 +254,16 @@ test('validation refuses less than the measured validation scratch footprint on 
   }
 });
 
+test('QA browser startup still needs the worker emergency space plus its actual writes', async () => {
+  const { admitWorkerDiskBudget } = await import('./worker_disk_budget.mjs');
+  const options = { repoDir: '/fixture/repo', cacheBaseDir: '/fixture/cache', commandClass: 'validation',
+    resourceClass: 'qa-browser', minimumFreeBytes: 8_600_000_000,
+    observeFilesystem: () => ({ device: 'fixture', availableBytes: 8_600_001_024, totalBytes: 100_000_000_000 }) };
+  assert.equal((await admitWorkerDiskBudget({ ...options, requiredAdditionalBytes: 1024 })).admitted, true);
+  assert.equal((await inspectWorkerDiskBudget({ ...options, requiredAdditionalBytes: 1025 })).admitted, false);
+  assert.equal((await inspectWorkerDiskBudget({ ...options, minimumFreeBytes: 8_600_001_025 })).admitted, false);
+});
+
 test('every admission resource class has executable disk admission', async () => {
   const { HEAVYWEIGHT_COMMAND_RESOURCES } = await import('./remote_commands.mjs');
   const { inspectWorkerDiskBudget } = await import('./worker_disk_budget.mjs');
