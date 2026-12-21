@@ -166,6 +166,7 @@ export const GithubPreviewResultV1Schema = defineProtocolUnion([
   GithubDetailUnavailableSchema,
   defineProtocolObject({ kind: defineProtocolLiteral('preview'),
     headSha: defineProtocolString({ minLength: 1 }),
+    pullRequestId: IdentifierSchema.optional(),
     previews: defineProtocolArray(defineProtocolUnion([
       defineProtocolObject({ kind: defineProtocolLiteral('preview'),
         environmentId: defineProtocolString({ minLength: 1 }),
@@ -783,6 +784,8 @@ export const GithubOverviewResultV1Schema = defineProtocolUnion([
     reviewDecision: ReviewDecisionSchema.nullable().optional(),
     headBranch: LabelSchema.optional(),
     baseBranch: LabelSchema.optional(),
+    /** GitHub's durable REST id used by the deployment preview collection. */
+    pullRequestId: IdentifierSchema.optional(),
     requestedReviewers: defineProtocolArray(GithubRequestedReviewerV1Schema).optional(),
     headRevision: IdentifierSchema.optional(),
     /** Base tip from the same exact PR read as headRevision. */

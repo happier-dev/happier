@@ -1996,6 +1996,10 @@ function WritesSection({
 
 type GithubOverviewValueV1 = Extract<GithubOverviewResultV1, { kind: 'overview' }>;
 
+function readOverviewPullRequestId(overview: GithubOverviewValueV1 | null): string | null {
+  return overview?.kindId === 'pull-request' ? overview.pullRequestId ?? null : null;
+}
+
 function githubOverviewStatusLabel(
   input: TriageDetailSurfaceInputV1,
   overview: GithubOverviewValueV1 | null,
@@ -2276,7 +2280,8 @@ function OverviewPanel({
             </Row>
           </Stack>
         )}
-        {kindId === 'pull-request' ? <GithubPullRequestPreviewStep input={input} closed={exact?.state === 'closed'} /> : null}
+        {kindId === 'pull-request' ? <GithubPullRequestPreviewStep input={input} closed={exact?.state === 'closed'}
+          pullRequestId={readOverviewPullRequestId(exact)} /> : null}
         <WritesSection
           input={input}
           kindId={kindId}
@@ -4491,7 +4496,8 @@ function GithubStoryOverview({
         loading={exact === null && overview.failure === null && (ask === undefined || ask === null || ask.length === 0)}
         changes={kindId === 'pull-request' ? <GithubChangeStep overview={exact} onOpenFile={onOpenFile} /> : null}
         // Preview follows Checks in the story (DEPLOY-COMPOSE-1107 P15); the slot keeps their order.
-        checks={kindId === 'pull-request' ? <><GithubChecksStep /><GithubPullRequestPreviewStep input={input} closed={exact?.state === 'closed'} /></> : null}
+        checks={kindId === 'pull-request' ? <><GithubChecksStep /><GithubPullRequestPreviewStep input={input} closed={exact?.state === 'closed'}
+          pullRequestId={exact === null && overview.failure === null ? undefined : readOverviewPullRequestId(exact)} /></> : null}
         trailing={byline.length === 0 ? undefined : <Text variant="micro" tone="secondary" value={byline.join(' · ')} />}
         notice={readFailure === undefined ? undefined : (
           <Stack gap="small">

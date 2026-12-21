@@ -460,6 +460,7 @@ export async function readGithubOverview(
         pullRequestStatus: status,
         ...(capabilities === undefined ? {} : { capabilities }),
         ...(checksView === undefined ? {} : { checks: checksView }),
+        ...(read.facts?.pullRequestId ? { pullRequestId: read.facts.pullRequestId } : {}),
         requiredChecks: {
           state: requiredState,
           failingCount: countsKnown && required.length > 0 ? required.filter((row) => row.state === 'failed').length : null,

@@ -1166,7 +1166,7 @@ describe('deployment scoped read transport', () => {
             const later = new URL(request.url).searchParams.has('cursor');
             const page = later ? rows.slice(1) : rows.slice(0, 1);
             return { body: { ok: true, items: page.map(row => row.environment), currentDeployments: page.map(row => row.deployment),
-                nextCursor: later ? null : 'later' } };
+                coverage: 'complete', nextCursor: later ? null : 'later' } };
         } });
         const store = createPluginDeploymentCollectionHostReadStore({ lifetime: account.accountLifetime });
         const entry = store.getEntry({ hostRead: 'deployments.environments.list', input: { serverId } });
@@ -1174,12 +1174,15 @@ describe('deployment scoped read transport', () => {
         const value = () => JSON.parse(new TextDecoder().decode(entry.getSnapshot().value?.bytes)) as {
             items: { environment: { id: string }; currentDeployment: { state: string } | null }[];
             controllerAvailability: { machineId: string; state: string }[];
+            coverage?: 'complete' | 'partial';
+            hasNextPage: boolean;
         };
         const push = (environmentId: string, deploymentId: string) => publishHomeAccountChange(serverId,
             [buildDeploymentAccountChangeV1({ environmentId, deploymentId, revision: 2 }).entityId], { changeKinds: ['account'] });
         const reads = () => homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments').length;
         try {
             await entry.refresh();
+            expect(value()).toMatchObject({ coverage: 'complete', hasNextPage: false });
             expect(value().items.map(row => row.environment.id)).toEqual(['first', 'later', 'hosted']);
             const presence = vi.spyOn(await import('@/sync/domains/machines/reachability/machinePresence'), 'resolveMachinePresence');
             const rename = (scope: typeof machineScope, displayName: string) => {

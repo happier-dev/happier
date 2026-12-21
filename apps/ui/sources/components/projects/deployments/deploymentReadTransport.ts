@@ -1384,7 +1384,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
         const { allPages, ...pageQuery } = query;
         if (!allPages) return transport.listEnvironments(scope, pageQuery, options);
         const items: DeploymentEnvironmentCollectionV1['items'][number][] = [];
-        let coverage: DeploymentEnvironmentCollectionV1['coverage'];
+        let coverage: DeploymentEnvironmentCollectionV1['coverage'] = 'complete';
         let totalCount: number | undefined;
         let cursor = pageQuery.cursor;
         do {
@@ -1392,7 +1392,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             if (!page.ok) return page;
             if (totalCount === undefined) totalCount = page.value.totalCount;
             items.push(...page.value.items);
-            if ('coverage' in page.value && page.value.coverage === 'partial') coverage = 'partial';
+            if (coverage !== 'partial' && page.value.coverage !== 'complete') coverage = page.value.coverage;
             cursor = page.value.nextCursor ?? undefined;
         } while (cursor !== undefined);
         return { ok: true, value: { items, nextCursor: null, ...(totalCount === undefined ? {} : { totalCount }),

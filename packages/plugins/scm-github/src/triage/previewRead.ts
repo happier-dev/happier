@@ -80,7 +80,7 @@ export async function readGithubPreview(input: unknown, context: GithubTriageInv
         { phase: 'deployment.github.preview.read', causeKind: 'native_failure', error },
         recordDiagnostic); }
     }));
-    const result: GithubPreviewResultV1 = { kind: 'preview', headSha, previews };
+    const result: GithubPreviewResultV1 = { kind: 'preview', headSha, pullRequestId, previews };
     const unavailablePreview = previews.find(preview => readActionOutputDiagnostic(preview));
     return unavailablePreview ? withActionFailureDiagnostic(result,
       { phase: 'deployment.github.preview.read', causeKind: 'native_failure', error: unavailablePreview }) : result;

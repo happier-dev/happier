@@ -48,21 +48,18 @@ const previewCollectionProjection: PluginUiResourceProjection<PreviewCollectionS
   decode: (content) => {
     try {
       const parsed = JSON.parse(new TextDecoder().decode(content.bytes)) as {
-        ok?: unknown;
         coverage?: unknown;
-        nextCursor?: unknown;
+        hasNextPage?: unknown;
         items?: unknown;
       };
       if (
-        parsed?.ok === true
-        && parsed.coverage === 'complete'
-        && (parsed.nextCursor === null || parsed.nextCursor === undefined)
+        parsed?.coverage === 'complete'
+        && parsed.hasNextPage === false
         && Array.isArray(parsed.items)
       ) {
         type PreviewEnvironmentItem = Parameters<typeof selectCurrentPreviewEnvironmentsV1>[0][number] & Readonly<{ id: string }>;
-        const current = selectCurrentPreviewEnvironmentsV1(
-          parsed.items as readonly PreviewEnvironmentItem[],
-        );
+        const rows = parsed.items as readonly Readonly<{ environment: PreviewEnvironmentItem }>[];
+        const current = selectCurrentPreviewEnvironmentsV1(rows.map(row => row.environment));
         return Object.freeze({
           digest: content.digest,
           environmentIds: Object.freeze(current.map((item) => item.id)),
@@ -97,6 +94,7 @@ function failureText(
  */
 function useGithubPullRequestPreview(
   input: TriageDetailSurfaceInputV1,
+  pullRequestId: string | null | undefined,
 ): Readonly<{
   result: GithubPreviewResultV1 | null;
   serverId: string | null;
@@ -119,37 +117,36 @@ function useGithubPullRequestPreview(
     input.observation.snapshot.reviewRevision?.headSha ?? null;
   const { active, activeSignal } = useTabPanelActivity();
   const [attempt, setAttempt] = React.useState(0);
+  const authority = React.useMemo(
+    () => ({ instance, localRef, pullRequestId, routingToken, serverId, observedHead, attempt }),
+    [instance, localRef, pullRequestId, routingToken, serverId, observedHead, attempt],
+  );
+  const [settled, setSettled] = React.useState<Readonly<{
+    authority: typeof authority;
+    collectionDigest: string | undefined;
+    pullRequestId: string | null | undefined;
+    result: GithubPreviewResultV1;
+  }> | null>(null);
+  // The standalone panel's Overview remains manual; its first Preview read already observed this ID.
+  const readPullRequestId = pullRequestId === null && settled !== null && settled.authority.instance === instance && settled.authority.localRef === localRef
+    && settled.authority.routingToken === routingToken && settled.authority.serverId === serverId
+    ? settled.pullRequestId ?? null
+    : pullRequestId;
   const query = React.useMemo(() => {
     const route = routingToken === null ? null : parseGithubRoutingToken(routingToken);
-    return serverId !== null && route !== null
-      ? buildGithubPreviewEnvironmentQueryV1(serverId, route, [localRef.entryId]) : null;
-  }, [serverId, routingToken, localRef.entryId]);
+    return serverId !== null && route !== null && typeof readPullRequestId === 'string'
+      ? buildGithubPreviewEnvironmentQueryV1(serverId, route, [readPullRequestId]) : null;
+  }, [serverId, routingToken, readPullRequestId]);
   const observedCollection = useLivePluginResourceProjection({ hostRead: 'deployments.environments.list', input: query ?? { serverId: serverId ?? '' } },
     previewCollectionProjection, selectPreviewCollection, { enabled: pullRequest && query !== null && active }).value;
-  const collection = query === null ? 'unavailable' : observedCollection;
+  const collection = pullRequestId === undefined ? undefined : query === null ? 'unavailable' : observedCollection;
   const collectionDigest = collection === 'unavailable' ? 'unavailable' : collection?.digest;
   const knownEnvironmentIds = collection !== 'unavailable' && collection !== undefined
     ? collection.environmentIds
     : undefined;
   const knownEmpty = knownEnvironmentIds !== undefined && knownEnvironmentIds.length === 0 && observedHead !== null;
-  const authority = React.useMemo(
-    () => ({
-      instance,
-      localRef,
-      routingToken,
-      serverId,
-      observedHead,
-      attempt,
-      collectionDigest,
-    }),
-    [instance, localRef, routingToken, serverId, observedHead, attempt, collectionDigest],
-  );
-  const [settled, setSettled] = React.useState<Readonly<{
-    authority: typeof authority;
-    result: GithubPreviewResultV1;
-  }> | null>(null);
   const readable = pullRequest && serverId !== null && routingToken !== null;
-  const settledAuthority = settled?.authority;
+  const alreadyRead = settled?.authority === authority && settled.collectionDigest === collectionDigest;
   React.useEffect(() => {
     if (
       !readable ||
@@ -157,7 +154,7 @@ function useGithubPullRequestPreview(
       knownEmpty ||
       !active ||
       activeSignal.aborted ||
-      settledAuthority === authority
+      alreadyRead
     )
       return undefined;
     const controller = new AbortController();
@@ -198,7 +195,8 @@ function useGithubPullRequestPreview(
                           failure: failure(child.publication.failure) } }
                       : child) }
             : { kind: 'unavailable', failure: failure(UNREADABLE_RESULT) };
-      setSettled({ authority, result });
+      setSettled({ authority, collectionDigest, result,
+        pullRequestId: (result.kind === 'preview' ? result.pullRequestId : undefined) ?? readPullRequestId });
     });
     return () => {
       activeSignal.removeEventListener('abort', abort);
@@ -207,12 +205,14 @@ function useGithubPullRequestPreview(
   }, [
     readable,
     collection,
+    collectionDigest,
+    readPullRequestId,
     knownEmpty,
     knownEnvironmentIds,
     active,
     activeSignal,
     authority,
-    settledAuthority,
+    alreadyRead,
     execute,
     instance,
     localRef,
@@ -234,10 +234,10 @@ function useGithubPullRequestPreview(
 
 /** The Forge adapter owns the admitted read and GitHub's publication control. */
 export function GithubPullRequestPreviewStep({
-  input, closed,
-}: Readonly<{ input: TriageDetailSurfaceInputV1; closed: boolean }>): React.ReactElement {
+  input, closed, pullRequestId,
+}: Readonly<{ input: TriageDetailSurfaceInputV1; closed: boolean; pullRequestId: string | null | undefined }>): React.ReactElement {
   const text = usePluginTranslation();
-  const { result, serverId, retry } = useGithubPullRequestPreview(input);
+  const { result, serverId, retry } = useGithubPullRequestPreview(input, pullRequestId);
   const number = input.observation.entryRef.entryId;
   const branch = input.observation.snapshot.branches?.head ?? null;
   const pullRequest = React.useMemo(() => ({ number, branch }), [number, branch]);

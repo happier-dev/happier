@@ -46,7 +46,7 @@ async function mountOverview(
   settlement?: PluginUiActionControlExecution,
   admittedReview?: Readonly<{ reviewId: string }>,
   beforePreviewRead?: (signal?: AbortSignal) => Promise<void>,
-  environmentsResourcePayload?: Record<string, unknown>,
+  environmentsResourcePayload?: Record<string, unknown> | ((resource: PluginUiResourceReference) => Record<string, unknown>),
   machineDisplayNames?: Readonly<Record<string, string>>,
 ) {
   const transportOptions = {
@@ -153,7 +153,8 @@ async function mountOverview(
               rows: [{ rowId: comment.id, finding, comment }],
             })), digest };
           }
-          return { contentType: 'application/json', bytes: new TextEncoder().encode(JSON.stringify(environmentsResourcePayload ?? { digest })), digest };
+          const payload = typeof environmentsResourcePayload === 'function' ? environmentsResourcePayload(resource) : environmentsResourcePayload;
+          return { contentType: 'application/json', bytes: new TextEncoder().encode(JSON.stringify(payload ?? { digest })), digest };
         },
         watchResource: async ({ resource }) => {
           if (typeof resource !== 'string' && 'readAuthority' in resource)
@@ -210,6 +211,22 @@ async function mountOverview(
 }
 
 describe('the PR Overview Preview step', () => {
+  it('watches the durable PR ID and opens the child from the controller collection', async () => {
+    const pullRequestId = '987654321';
+    const { detail, previewReads } = await mountOverview({ pullRequestId, operation: 'deploy', domainState: 'active' },
+      'srv_preview', false, undefined, undefined, undefined, resource => {
+        const request = typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'deployments.environments.list'
+          ? resource.input as { previewPullRequestIds?: readonly string[] } : undefined;
+        const items = request?.previewPullRequestIds?.[0] === pullRequestId ? [{ environment: {
+          id: 'preview-child', purpose: 'preview', previewTemplateEnvironmentId: 'preview-template',
+          previewRepositoryId: 'preview-source', previewPullRequestId: pullRequestId, previewTargetLinkId: 'template-runtime',
+        } }] : [];
+        return { items, coverage: 'complete', hasNextPage: false, hasPreviousPage: false };
+      });
+    await vi.waitFor(() => detail.getByText('pr-1284.example.test'));
+    expect(previewReads).toEqual([expect.objectContaining({ environmentIds: ['preview-child'] })]);
+  });
+
   it('opens the admitted persisted finding through the production PR summary and shared finding body', async () => {
     const { detail, resourceReads } = await mountOverview({}, 'srv_preview', false, undefined, { reviewId: 'embedded-review' });
     await vi.waitFor(() => detail.getByText('1 finding to decide'));
@@ -404,8 +421,14 @@ describe('the PR Overview Preview step', () => {
   });
 
   it('reads no previews or deployment Resource while hidden and observes current state on return', async () => {
-    const { detail, previewReads, resourceReads, changed } = await mountOverview({ operation: 'deploy', receiptState: 'running', domainState: 'active' }, 'srv_preview', true);
+    const pullRequestId = '987654321';
+    const { detail, previewReads, resourceReads, changed } = await mountOverview({
+      pullRequestId, operation: 'deploy', receiptState: 'running', domainState: 'active',
+    }, 'srv_preview', true);
     await vi.waitFor(() => detail.getByText(`Deploying ${SHA}`));
+    await vi.waitFor(() => expect(resourceReads).toContainEqual(expect.objectContaining({
+      hostRead: 'deployments.environments.list', input: expect.objectContaining({ previewPullRequestIds: [pullRequestId] }),
+    })));
     await act(async () => { await detail.press(await detail.getByRole('tab', { name: 'Files' })); });
     const before = [previewReads.length, resourceReads.length];
     await changed({ receiptState: undefined });
@@ -520,7 +543,7 @@ describe('the PR Overview Preview step', () => {
       undefined,
       undefined,
       undefined,
-      { ok: true, items: [], coverage: 'complete', nextCursor: null },
+      { items: [], coverage: 'complete', hasNextPage: false, hasPreviousPage: false },
     );
     await vi.waitFor(() => detail.getByText('The ask'));
     expect(previewReads).toHaveLength(0);
