@@ -10,7 +10,7 @@ import type { StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
 // Genuine OS boundary: preserve real reads while observing the indexed-file syscall budget.
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, lstat: vi.fn(actual.lstat) };
+  return { ...actual, lstat: vi.fn(actual.lstat), stat: vi.fn(actual.stat) };
 });
 
 const fixtures: string[] = [];
@@ -199,6 +199,25 @@ describe('verified storage recognizers', () => {
       expect(result?.verdict ?? null, name).toBe(['Cookies', 'Local Storage'].includes(name) ? null : 'safe');
     }
     expect(await recognizeStorageCandidate({ path: join(profile, 'Cache'), size }, facts)).toBeNull();
+  });
+  it('reads a protected folder identity once per whole-disk suggestion listing', async () => {
+    const home = await fixture();
+    const protectedPath = join(home, 'retained');
+    await mkdir(protectedPath);
+    const candidates = Array.from({ length: 20 }, (_, index) => ({ path: join(home, `empty-${index}`), size }));
+    await Promise.all(candidates.map(candidate => mkdir(candidate.path)));
+    let candidateCount = 1;
+    const suggestions = createStorageSuggestions({ readCatalogItems: async () => [],
+      readProtectionFacts: () => ({ homeDir: home, userProtectedFolders: [protectedPath] }),
+      readCompletedScan: async () => ({ status: 'complete', scope: 'whole-disk',
+        candidates: [...candidates.slice(0, candidateCount), { path: protectedPath, size }] }) });
+    const readStat = vi.mocked(fsPromises.stat);
+    for (candidateCount of [1, candidates.length]) {
+      readStat.mockClear();
+      const listed = await suggestions.list({ callerKind: 'person' });
+      expect(listed.items.map(item => item.path).sort()).toEqual(candidates.slice(0, candidateCount).map(candidate => candidate.path).sort());
+      expect(readStat.mock.calls.filter(([path]) => path === protectedPath)).toHaveLength(1);
+    }
   });
   it('reads each repository ignore set once and collapses rechecked nested empty folders only from a completed whole-disk snapshot', async () => {
     const home = await fixture(); const repo = join(home, 'repo'); await mkdir(repo); await writeFile(join(repo, 'package.json'), '{}');

@@ -304,7 +304,21 @@ export async function classifyPath(path: string, facts: StorageProtectionFacts):
 /** One read's candidates share physical protection facts, never a cross-read cache. */
 export async function classifyPaths(candidates: readonly Readonly<{ path: string; managedItemPath?: string }>[],
   facts: StorageProtectionFacts): Promise<StoragePathClassification[]> {
-  if (!candidates.length) return [];
+  return createStoragePathClassifier(facts)(candidates);
+}
+
+type StorageClassificationCandidate = Readonly<{ path: string; managedItemPath?: string }>;
+
+/** Scope one classifier to one observation. Review and apply start fresh. */
+export function createStoragePathClassifier(facts: StorageProtectionFacts) {
+  let compiled: ReturnType<typeof compileStoragePathClassifier> | undefined;
+  return async (candidates: readonly StorageClassificationCandidate[]): Promise<StoragePathClassification[]> => {
+    if (!candidates.length) return [];
+    return (await (compiled ??= compileStoragePathClassifier(facts)))(candidates);
+  };
+}
+
+async function compileStoragePathClassifier(facts: StorageProtectionFacts) {
   const platform = facts.platform ?? process.platform;
   const env = { ...(facts.env ?? process.env), HOME: facts.homeDir, USERPROFILE: facts.homeDir };
   const expand = (value: string) => {
@@ -342,8 +356,16 @@ export async function classifyPaths(candidates: readonly Readonly<{ path: string
     } } : {}) };
   const readKey = physicalComparisonKeys(platform);
   const comparison = createStoragePathComparator(platform);
-  return timeWebLatencyPhase('storage.classification.candidates', async () => {
-    const relatedRules = createRuleLookup(physicalRules, readKey, platform);
+  const relatedRules = createRuleLookup(physicalRules, readKey, platform);
+  const protectedIdentities = new Map<string, Promise<Awaited<ReturnType<typeof readProtectedIdentity>>>>();
+  async function readProtectedIdentity(path: string) {
+    try { return await stat(storagePathToFs(expand(path)), { bigint: true }); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+  const classify = (candidates: readonly StorageClassificationCandidate[]) => timeWebLatencyPhase('storage.classification.candidates', async () => {
     const expanded = candidates.map(candidate => ({ path: expand(candidate.path),
       managedItemPath: candidate.managedItemPath ?? facts.managedItemPath }));
     const paths = await physicalStoragePathsWithoutFollowingLeaf(expanded.flatMap(candidate => [candidate.path,
@@ -366,17 +388,25 @@ export async function classifyPaths(candidates: readonly Readonly<{ path: string
       }
       if (direct.tier === 'keep') return direct;
       // Directory identity catches alternate Unicode/case spellings on APFS/NTFS.
-      for (const protectedPath of facts.userProtectedFolders ?? []) {
-        let protectedStat; try { protectedStat = await stat(storagePathToFs(expand(protectedPath)), { bigint: true }); } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error;
+      const ancestors = new Map<string, Awaited<ReturnType<typeof readAncestorIdentity>>>();
+      async function readAncestorIdentity(path: string) {
+        try { return await lstat(storagePathToFs(path), { bigint: true }); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+          throw error;
         }
+      }
+      for (const protectedPath of facts.userProtectedFolders ?? []) {
+        let identity = protectedIdentities.get(protectedPath);
+        if (!identity) { identity = readProtectedIdentity(protectedPath); protectedIdentities.set(protectedPath, identity); }
+        const protectedStat = await identity;
+        if (!protectedStat) continue;
         let ancestor = physical;
         while (true) {
-          try {
-            const entry = await lstat(storagePathToFs(ancestor), { bigint: true });
-            if (!entry.isSymbolicLink() && entry.dev === protectedStat.dev && entry.ino === protectedStat.ino)
-              return { tier: 'keep', reason: { code: 'user_protected', detail: { path: protectedPath } }, loses: [{ code: 'user_protected', detail: { path: protectedPath } }] };
-          } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+          if (!ancestors.has(ancestor)) ancestors.set(ancestor, await readAncestorIdentity(ancestor));
+          const entry = ancestors.get(ancestor);
+          if (entry && !entry.isSymbolicLink() && entry.dev === protectedStat.dev && entry.ino === protectedStat.ino)
+            return { tier: 'keep', reason: { code: 'user_protected', detail: { path: protectedPath } }, loses: [{ code: 'user_protected', detail: { path: protectedPath } }] };
           const parent = ancestor.startsWith('bytes:') ? storagePathDirname(ancestor) : (platform === 'win32' ? win32 : posix).dirname(ancestor);
           if (parent === ancestor) break; ancestor = parent;
         }
@@ -384,4 +414,5 @@ export async function classifyPaths(candidates: readonly Readonly<{ path: string
       return direct;
     }));
   });
+  return classify;
 }
