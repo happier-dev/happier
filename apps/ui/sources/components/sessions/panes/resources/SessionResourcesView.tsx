@@ -321,7 +321,7 @@ export const SessionResourcesBody = React.memo(function SessionResourcesBody(pro
       reason={t('session.rightPanel.resources.olderReason')}
       action={{ label: t('session.rightPanel.resources.openMachine', { machine: machineName }), onPress: openMachine }} />
   ) : (
-    <ProcessesStateCard machineName={machineName} online={connection !== 'offline'}
+    <ProcessesStateCard machineName={machineName} online={connection !== 'offline'} namesMachine
       status={unavailable || connection === 'stale' ? 'unavailable' : 'loading'}
       reason={detail?.state === 'unavailable' ? detail.reason : undefined} failure={props.failure} onRetry={onRetry} />
   );

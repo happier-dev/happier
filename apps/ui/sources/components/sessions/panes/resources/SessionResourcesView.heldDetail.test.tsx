@@ -64,6 +64,18 @@ it('shows the cause, not loading, for a process opened while the connection is s
   } finally { await screen.unmount(); }
 });
 
+// DESIGN-ACCEPT-1221 N4: no page header here says the Machine is offline, so the pane's notice names it.
+it('names the offline Machine when it has nothing from before to show', async () => {
+  const screen = await renderScreenWithHappierUi(hosted(
+    <SessionResourcesBody serverId="home" machineId="m1" sessionId={SPECIMEN_SESSION_ID} machineName="build-box"
+      memoryTotal={64 * 1024 ** 3} cores={32} detail={null} connection="offline" active binding={null}
+      onRetry={() => {}} processRef={null} onProcessRefChange={() => {}} />));
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('machine-processes-offline-empty')).not.toBeNull());
+    expect(screen.getTextContent()).toContain('build-box is offline');
+  } finally { await screen.unmount(); }
+});
+
 it('names a process in its menu and confirmations as its Session row does', async () => {
   const answer = createProcessesAnswer({ owners: [{ rowId: 'session:s1', owner: { kind: 'session', sessionId: 's1' }, state: 'running',
     totals: { memoryBytes: 1, cpuPercent: 0, processCount: 1 },
