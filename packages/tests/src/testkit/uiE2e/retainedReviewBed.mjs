@@ -289,18 +289,28 @@ export async function replayReviewJourney(journey, run, options = {}) {
       console.log(JSON.stringify({ journey, erasedDisposableAccount: true }));
     };
     await managedBrowser(`ordinary sign-up and Terminal Connect (${label})`, async page => {
-      const profile = page.waitForResponse(response => {
+      const isSignedProfile = response => {
         const url = new URL(response.url());
         return url.origin === home && url.pathname === '/v1/account/profile' && response.ok();
-      }).then(async signedProfile => {
-        // Terminal Connect can navigate and discard the browser's response body.
-        // Match the Account using the authorization from that successful Profile request.
-        record.authorization = await signedProfile.request().headerValue('authorization');
-        ({ id: record.accountId } = await readSignedProfile(record.authorization));
-        assert.ok(record.accountId, 'Ordinary sign-up must return a signed Profile');
-      });
-      // Record the exact disposable Account for cleanup even when pairing later fails.
-      void profile.catch(() => {});
+      };
+      let profile;
+      const bindProfile = signedProfile => {
+        profile ??= (async () => {
+          // Terminal Connect can navigate and discard the browser's response body.
+          record.authorization = await signedProfile.request().headerValue('authorization');
+          ({ id: record.accountId } = await readSignedProfile(record.authorization));
+          assert.ok(record.accountId, 'Ordinary sign-up must return a signed Profile');
+        })();
+        // Keep the exact Account for cleanup even when pairing later fails.
+        void profile.catch(() => {});
+        return profile;
+      };
+      const observeProfile = response => {
+        if (!isSignedProfile(response)) return;
+        page.off('response', observeProfile);
+        void bindProfile(response);
+      };
+      page.on('response', observeProfile);
       const requiresHomeConfirmation = canonicalHome && canonicalHome.origin !== home;
       let observedHomeChallenge = false;
       const confirmKnownHome = async () => {
@@ -326,7 +336,8 @@ export async function replayReviewJourney(journey, run, options = {}) {
           serverUrl: home, uiBaseUrl: app, initialUiUrl: uiUrl(), cliLaunchSpec, extraEnv: cliEnv,
           requireMachineControlReady: true,
           beforeTerminalConnect: async () => {
-            await profile;
+            // Let sign-up reach the signed Home before starting any wait for its Profile.
+            await (profile ?? bindProfile(await page.waitForResponse(isSignedProfile)));
             assert.ok(!requiresHomeConfirmation || observedHomeChallenge, 'Sign-up must prove the selected Home');
             await prepareAccount?.(page, open);
           } }).then(daemon => { record.daemon = daemon; }),
