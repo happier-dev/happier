@@ -2043,6 +2043,39 @@ describe('plugin app page host route (EU-5b)', () => {
         expect(routerBack).not.toHaveBeenCalled();
     });
 
+    it('gives a phone canvas page opened over another screen its tab\u2019s Back at its own place, and none on a wide screen', async () => {
+        // A main screen is left through the tab bar (owner 11-10); a phone canvas page claims the bottom and has
+        // none, so opened over another screen (a Project's Studio) it takes the tab's Back, as the hosted header would.
+        const { Dimensions } = await import('react-native');
+        const { AuthProvider } = await import('@/auth/context/AuthContext');
+        const back = vi.fn();
+        const wrap = (phone: boolean) => (children: React.ReactNode) => (
+            <AuthProvider initialCredentials={pageConnection!.credentials}>
+            <DestinationInstanceHost tabId="studio-over-project" ref={{ kind: `plugin:${NOTES_PLUGIN_ID}:notes`, params: {} }}
+                pathname={NOTES_PAGE_PATH} phone={phone} focused visible
+                navigation={{ push() {}, replace() {}, back, canGoBack: () => true }}>
+                {children}
+            </DestinationInstanceHost>
+            </AuthProvider>
+        );
+        routerLocation.pathname = NOTES_PAGE_PATH;
+        const wide = await renderPage({ projection: daemonProjection({ headerStyle: 'canvas' }), wrap: wrap(false) });
+        await vi.waitFor(() => expect(readRenderContext().surface.page).toBeDefined());
+        expect(readRenderContext().surface.page?.back).toBeUndefined();
+        await wide.unmount();
+
+        const window = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        try {
+            reactNativeSurfaceProps.length = 0;
+            await renderPage({ projection: daemonProjection({ headerStyle: 'canvas' }), wrap: wrap(true) });
+            await vi.waitFor(() => expect(readRenderContext().surface.page?.back).toBe(true));
+            await readRenderContext().hostApi.pageBack!();
+            expect(back).toHaveBeenCalledOnce();
+            expect(routerBack).not.toHaveBeenCalled();
+            expect(routerReplacements).toEqual([]);
+        } finally { window.mockRestore(); }
+    });
+
     it('keeps the host header and offers no page Machine chip on an ordinary page', async () => {
         await renderPage();
         await vi.waitFor(() => expect(readRenderContext().surface.page).toBeDefined());

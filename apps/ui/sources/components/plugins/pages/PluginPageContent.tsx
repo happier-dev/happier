@@ -13,7 +13,7 @@ const LazyPhoneMainTabLine = retryableLazy(
 );
 import { useDeviceType } from '@/utils/platform/responsive';
 import {
-    type DestinationScreenOptions, useDestinationFocus, useDestinationInstanceKey,
+    type DestinationScreenOptions, useDestinationFocus, useDestinationInstanceKey, useDestinationNavigation,
     useDestinationPageTitle, useDestinationRouter, useDestinationVisibility,
 } from '@/components/appShell/workspace/DestinationInstanceHost';
 
@@ -478,13 +478,16 @@ export function PluginPageContent(props: Readonly<{
     }, [consumePageBack, rootPath, router]);
     const headerFallbackLeft = React.useCallback(() => <DefaultBackButton label={pageLabel} onPress={takeEntryBack} />,
         [pageLabel, takeEntryBack]);
-    // A canvas page draws no host header, so it takes the Back that header would draw, by the same rule: an entry
-    // pushed on a phone takes its fallback step; otherwise the stack's Back, which a main screen hides.
-    const subscribeStack = React.useCallback((onChange: () => void) => navigation?.addListener('state', onChange) ?? (() => {}),
-        [navigation]);
-    const stackBack = React.useSyncExternalStore(subscribeStack, () => navigation?.canGoBack() ?? false, () => false);
+    // A canvas page draws no host header, so it takes the Back that header would draw, from the same owner (the
+    // tab's navigation when hosted): an entry pushed on a phone takes its fallback step; otherwise the stack's Back,
+    // which a main screen hides because its tab bar is the way around. A phone canvas page claims the bottom and has
+    // no tab bar, so over another screen (a Project's Studio) it keeps that Back at its own place too.
+    const tabNavigation = useDestinationNavigation();
+    const subscribeStack = React.useCallback((onChange: () => void) => tabNavigation?.addListener('state', onChange) ?? (() => {}),
+        [tabNavigation]);
+    const stackBack = React.useSyncExternalStore(subscribeStack, () => tabNavigation?.canGoBack() ?? false, () => false);
     const canvasBack = !canvasPage ? null : phoneEntry ? takeEntryBack
-        : stackBack && !mainScreen ? () => navigation?.goBack() : null;
+        : stackBack && (phone || !mainScreen) ? () => tabNavigation?.goBack() : null;
     canvasBackRef.current = canvasBack;
     const hasCanvasBack = canvasBack !== null;
     const canvasChrome = React.useMemo(() => {
