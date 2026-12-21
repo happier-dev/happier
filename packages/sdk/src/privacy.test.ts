@@ -560,6 +560,13 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       expectsContentAccess: true,
     },
     {
+      caseName: 'the body-authoritative Approval queue',
+      actionId: 'approval.request.list',
+      input: { status: 'open', actionId: 'plugins.install' },
+      options: undefined,
+      expectsContentAccess: true,
+    },
+    {
       caseName: 'template.preview',
       actionId: 'template.preview',
       input: { source: { kind: 'artifact', serverId: pins.serverIdentityId,

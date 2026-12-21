@@ -72,6 +72,8 @@ function createApprovalRequestActionSpecs(): readonly [
   return Object.freeze([
   {
     id: 'approval.request.list', returnsContent: 'none', toolExposure: { mcp: 'direct' }, executionPlacement: 'account', approvalPolicy: { control: true }, approval: {result: 'required'},
+    // The queue verifies indexed matches against their opened Approval bodies.
+    requesterAccountContentDemandForInput: () => true,
     prompting: { voiceHotPath: true },
     title: 'List approval requests',
     description: 'List approval queue entries from targeted approval artifact headers, with the Automation and Discussion each request belongs to.',
