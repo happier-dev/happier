@@ -1,6 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, expect, it, vi } from 'vitest';
-import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createServedHomeAccountToken, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
@@ -9,6 +10,8 @@ import { createPlainSessionCurrentProjectionRecordFixture,
     createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { renderHook } from '@/dev/testkit';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { encodeBase64 } from '@/encryption/base64';
+import { SecretBoxEncryption } from '@/sync/encryption/encryptor';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { openSessionOwnerDisplayEnvelopeV1, openSessionSharedDisplayEnvelopeV1, sealSessionSharedDisplayEnvelopeV1, sealSessionOwnerDisplayEnvelopeV1,
     projectSessionDisplayV1} from '@happier-dev/protocol/sessions';
@@ -203,6 +206,82 @@ it('reuses a cold list’s 90 snapshots without repairing display sidecars for o
     expect(persisted.writes).toHaveLength(0);
     expect(homes.httpRequests.filter(request => request.path === '/v2/sessions/read-batch').map(request => request.body))
         .toEqual([expect.objectContaining({ sessionIds: ids })]);
+});
+
+it('writes only the 50 owed legacy tuples in a mixed E2EE recovery batch and writes nothing on replay', async () => {
+    const accountId = 'display-recovery';
+    const secret = new Uint8Array(32).fill(23);
+    const persisted = createSessionMetadataHttpBoundary(() => ({}));
+    const rows = Array.from({ length: 100 }, (_, index) => {
+        const id = `recovery-${index}`;
+        return { id, metadata: { name: `Recovered ${index}`, path: `/recovery/${index}`, host: 'recovery-host' } };
+    });
+    const ciphertexts = await new SecretBoxEncryption(secret).encrypt(rows.map(row => row.metadata));
+    for (const [index, row] of rows.entries()) {
+        const { ownerMetadata: _ownerMetadata, ...base } = createPlainSessionCurrentProjectionRecordFixture({
+            id: row.id, metadataVersion: 7, agentStateVersion: 4,
+        });
+        persisted.replaceSession(row.id, SessionCurrentProjectionRecordV1Schema.parse({
+            ...base, encryptionMode: 'e2ee', metadataLayoutVersion: 0,
+            metadata: encodeBase64(ciphertexts[index]!, 'base64'),
+        }));
+    }
+    const transport = createSessionReadBatchHttpBoundary(request => persisted.handle(request.url, {
+        method: request.method, headers: request.headers,
+        ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+    }) ?? undefined);
+    homes = await serveAccountHomes({
+        homes: [{
+            key: 'owner', serverUrl: 'https://display-recovery.test', accountId, currentAccount: true, accountMode: 'e2ee',
+            credentials: { token: createServedHomeAccountToken(accountId, true), secret: encodeBase64(secret, 'base64url') },
+            encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+        }],
+        route: request => transport.handle(request),
+    });
+    const home = homes.homes.owner!;
+    const acquire = (selected: typeof rows) => runWithServerRequestAuthorityForServerAccountScope({
+        serverId: home.id, activeRequest: serverFetch,
+    }, authority => readSessionSnapshotsForAuthority({
+        authority, sessionIds: selected.map(row => row.id), includeTurns: false, awaitDisplayProjectionMaintenance: true,
+    }));
+    const patches = () => homes!.httpRequests.filter(request => request.method === 'PATCH');
+    const readPersisted = async (id: string) => {
+        const response = persisted.handle(new URL(`/v2/sessions/${id}`, home.serverUrl));
+        if (!response) throw new Error('Expected the persisted recovery tuple');
+        return SessionCurrentProjectionRecordV1Schema.parse((await response.json()).session);
+    };
+    const settled = rows.slice(0, 50);
+    const owed = rows.slice(50);
+    await acquire(settled);
+    expect(patches()).toHaveLength(50);
+    const before = await Promise.all(rows.map(row => readPersisted(row.id)));
+    const opened = await acquire(rows);
+    expect(patches().slice(50).map(request => request.path).sort())
+        .toEqual(owed.map(row => `/v2/sessions/${row.id}`).sort());
+    expect(patches().slice(50).every(request => (request.body as { mode?: unknown }).mode === 'owner_migration')).toBe(true);
+    const after = await Promise.all(rows.map(row => readPersisted(row.id)));
+    for (const [index, row] of rows.entries()) {
+        expect(opened.get(row.id)).toMatchObject({ ok: true, snapshot: {
+            displayProjectionMaintenance: 'satisfied', session: { ownerMetadataView: row.metadata },
+        } });
+        if (index < settled.length) {
+            expect(after[index]).toEqual(before[index]);
+        } else {
+            expect(before[index]).toMatchObject({ metadataVersion: 7, metadataLayoutVersion: 0 });
+            expect(after[index]).toMatchObject({
+                metadataVersion: 8, metadataLayoutVersion: 1,
+                displayProjectionV1: { sourceMetadataVersion: 8 },
+            });
+        }
+    }
+    const replay = await acquire(rows);
+    for (const row of rows) {
+        expect(replay.get(row.id)).toMatchObject({ ok: true, snapshot: {
+            displayProjectionMaintenance: 'satisfied', session: { ownerMetadataView: row.metadata },
+        } });
+    }
+    expect(patches()).toHaveLength(100);
+    expect(await Promise.all(rows.map(row => readPersisted(row.id)))).toEqual(after);
 });
 
 it.each(['default', 'read-only'] as const)('retains full Session content with %s tuple-maintenance demand', async demand => {
