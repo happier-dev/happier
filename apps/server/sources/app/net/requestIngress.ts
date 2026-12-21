@@ -6,6 +6,22 @@ export const IROH_REQUEST_IP = 'iroh';
 
 const irohSockets = new WeakSet<object>();
 const ingressRequestIps = new WeakMap<object, string>();
+const certificateGatewayRequests = new WeakSet<object>();
+
+/** Classify the actual accepted peer using the API listener's startup-compiled proxy policy. */
+export function admitCertificateGatewayRequest(
+    request: Pick<IncomingMessage, 'socket'>,
+    trustGateway: (address: string, hop: number) => boolean,
+): void {
+    const peer = request.socket.remoteAddress;
+    if (peer && readIngressRequestIp(request) === null && trustGateway(peer, 0)) {
+        certificateGatewayRequests.add(request);
+    }
+}
+
+export function isCertificateGatewayRequest(request: Pick<IncomingMessage, 'socket'>): boolean {
+    return certificateGatewayRequests.has(request) && readIngressRequestIp(request) === null;
+}
 
 /** Internal listeners receive no trusted proxy hop; peer-supplied forwarding headers are dropped. */
 export function removeUntrustedProxyHeaders(request: IncomingMessage): void {

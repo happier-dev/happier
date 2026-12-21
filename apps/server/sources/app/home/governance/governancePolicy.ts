@@ -13,6 +13,7 @@ import { validateManagedIdentityNetworkPolicyForSave } from "@/app/auth/provider
 import { isHomeTeamProviderPolicyWithinDeploymentCeiling } from "@/app/auth/providers/teamProviderDeploymentCeiling";
 import { getActivePrismaRuntime } from "@/storage/prisma";
 import { inTx, type Tx } from "@/storage/inTx";
+import { readTeamsUsingHomeIdentityMethodsInTx } from "@/app/teams/identity/teamIdentityConnectionProjection";
 
 import { authorizeHomeGovernanceMutationInTx } from "./homeCapabilities";
 import { recordHomeAdministrationEventInTx } from "@/app/home/audit/homeAdministrationEvents";
@@ -23,6 +24,7 @@ import {
     readHomeAuthenticationLockEnv,
 } from "./homeAuthenticationPolicyEnv";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+import { readHomeConfigEnvOrigin } from "@/app/home/settings/homeConfigOverlay";
 import type { EffectiveAuthMethodDecision } from "@/app/auth/methods/effectiveAuthMethods";
 import type { ProviderCatalogContext } from "@/app/auth/providers/providerReference";
 import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthenticationReadCapture';
@@ -148,12 +150,16 @@ export function resolveIdentityConnectionProviderKindPolicy(
     return context.kind === "home" ? "allowed" : resolveTeamProviderKindPolicy(policy, kind);
 }
 
+type CertificatePolicyRefusal = Extract<HomeGovernanceErrorCodeV1,
+    "account_would_lose_all_login_routes" | "home_policy_certificate_required_by_team"
+>;
+
 export type HomeGovernancePolicySetResult =
     | Readonly<{ status: "applied"; policy: HomeGovernancePolicyRecord }>
     | Readonly<{ status: "revision_conflict"; policy: HomeGovernancePolicyRecord }>
     | Readonly<{ status: "forbidden" }>
     | Readonly<{ status: "invalid_policy" }>
-    | Readonly<{ status: "refused"; code: Extract<HomeGovernanceErrorCodeV1, "managed_default_machine_not_member_usable"> }>
+    | Readonly<{ status: "refused"; code: Extract<HomeGovernanceErrorCodeV1, "managed_default_machine_not_member_usable"> | CertificatePolicyRefusal }>
     /**
      * The patch widens sign-in, admission or storage policy without `confirmWidening`; nothing was
      * written. The route admits that operand only from a present person (never automation authority).
@@ -241,7 +247,7 @@ function storagePolicyWidens(
 }
 
 type AuthenticationPolicyAssessment =
-    | Readonly<{ valid: false }>
+    | Readonly<{ valid: false; code?: CertificatePolicyRefusal }>
     | Readonly<{ valid: true; widens: boolean }>;
 
 /**
@@ -264,10 +270,15 @@ type AuthenticationPolicyAssessment =
 async function assessAuthenticationPolicyChangeInTx(
     tx: Tx,
     policy: HomeAuthenticationPolicyV1 | null,
-    env: NodeJS.ProcessEnv,
+    stored: HomeAuthenticationPolicyReadV1,
+    requestEnv: NodeJS.ProcessEnv,
     emailDeliveryReady: boolean,
 ): Promise<AuthenticationPolicyAssessment> {
-    const stored = (await readHomeGovernancePolicyInTx(tx)).authentication;
+    // A Home Settings save can change eligibility without moving the policy revision.
+    const origin = readHomeConfigEnvOrigin(requestEnv);
+    const env = origin
+        ? await (await import("@/app/home/settings/homeSettings")).readHomeConfigEnvInTx(tx, origin.base)
+        : requestEnv;
     const current = await resolveEffectiveHomeAuthMethodsInTx(tx, {
         env,
         homeAuthenticationPolicyOverride: stored,
@@ -291,17 +302,29 @@ async function assessAuthenticationPolicyChangeInTx(
     if (policy?.recommendedProvisioningMode
         && !effective.decisions.some((decision) =>
             decision.allowedProvisionModes.includes(policy.recommendedProvisioningMode!))) return { valid: false };
-    if (!effective.decisions.some((decision) => decision.actions.some((action) =>
-        action.enabled && (action.id === "login" || action.id === "provision")))) return { valid: false };
+    const currentDecisions = current.status === "ready" ? current.decisions : [];
+    const offersCertificateLogin = (decisions: readonly EffectiveAuthMethodDecision[]) => decisions.some(
+        decision => decision.id === "mtls" && decision.actions.some(action => action.id === "login" && action.enabled),
+    );
+    const withdrawsCertificateLogin = offersCertificateLogin(currentDecisions) && !offersCertificateLogin(effective.decisions);
+    const retainsEntry = effective.decisions.some(decision => decision.actions.some(action =>
+        action.enabled && (action.id === "login" || action.id === "provision")));
+    if (!retainsEntry && !withdrawsCertificateLogin) return { valid: false };
 
+    if (withdrawsCertificateLogin) {
+        const teams = await readTeamsUsingHomeIdentityMethodsInTx(tx, ["mtls"]);
+        if (teams.get("mtls")?.length) return { valid: false, code: "home_policy_certificate_required_by_team" };
+    }
     const loginStranding = await checkHomeAuthenticationPolicyRetainsLoginRoutesInTx(tx, {
         env,
-        currentDecisions: current.status === "ready" ? current.decisions : [],
+        currentDecisions,
         prospectiveDecisions: effective.decisions,
     });
-    if (!loginStranding.ok) return { valid: false };
+    if (!loginStranding.ok || !retainsEntry) return withdrawsCertificateLogin
+        && (loginStranding.ok || loginStranding.reason === "account_would_lose_all_login_routes")
+        ? { valid: false, code: "account_would_lose_all_login_routes" }
+        : { valid: false };
 
-    const currentDecisions = current.status === "ready" ? current.decisions : [];
     const signInServiceOn = (service: HomeSignInServicePolicyV1 | null | undefined) =>
         service !== null && service !== undefined && service.mode !== "disabled";
     const widens = addsAny(enabledActionKeys(currentDecisions), enabledActionKeys(effective.decisions))
@@ -405,8 +428,12 @@ export async function setHomeGovernancePolicyInTx(
 
     let widening = false;
     if (input.patch.authenticationPolicy !== undefined) {
-        const assessment = await assessAuthenticationPolicyChangeInTx(tx, input.patch.authenticationPolicy, input.env, input.emailDeliveryReady);
-        if (!assessment.valid) return { status: "invalid_policy" };
+        const assessment = await assessAuthenticationPolicyChangeInTx(
+            tx, input.patch.authenticationPolicy, projectPolicyRow(current).authentication, input.env, input.emailDeliveryReady,
+        );
+        if (!assessment.valid) return assessment.code
+            ? { status: "refused", code: assessment.code }
+            : { status: "invalid_policy" };
         // §3.4 bound 5: widening is the owner's confirmed decision, never a side effect of a save.
         if (assessment.widens && input.patch.confirmWidening !== true) return { status: "widening_unconfirmed" };
         widening = assessment.widens;

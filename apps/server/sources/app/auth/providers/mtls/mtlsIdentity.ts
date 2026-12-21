@@ -2,10 +2,14 @@ import {
     ACCOUNT_IDENTITY_PROVIDER_LOGIN_MAX_CODE_UNITS,
     ACCOUNT_IDENTITY_PROVIDER_USER_ID_MAX_CODE_UNITS,
 } from "@/app/auth/providers/accountIdentityBounds";
-import { readAuthMtlsFeatureEnv, type AuthMtlsIdentitySource } from "@/app/features/catalog/readFeatureEnv";
+import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
+import { readHomeConfigEnvOrigin } from "@/app/home/settings/homeConfigOverlay";
+import { readAuthMtlsFeatureEnv, type AuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { resolveKeylessAccountsEnabled } from "@/app/features/e2ee/resolveKeylessAccountsEnabled";
 import type { IncomingMessage } from 'node:http';
-import { isIrohIngressRequest } from '@/app/net/requestIngress';
+import { isCertificateGatewayRequest } from '@/app/net/requestIngress';
+import { hasDedicatedCertificateGateways } from '@/app/api/utils/apiProxyTrust';
+import { z } from "zod/mini";
 
 /** Forwarded certificate identity is meaningful only behind its trusted ingress. */
 export function isMtlsLoginEnabled(env: NodeJS.ProcessEnv): boolean {
@@ -13,18 +17,19 @@ export function isMtlsLoginEnabled(env: NodeJS.ProcessEnv): boolean {
     if (!mtlsEnv.enabled) return false;
     if (mtlsEnv.mode !== "forwarded") return false;
     if (!mtlsEnv.trustForwardedHeaders) return false;
-    if (!resolveKeylessAccountsEnabled(env)) return false;
+    if (!hasDedicatedCertificateGateways(env) || !resolveKeylessAccountsEnabled(env)) return false;
     return true;
 }
 
-function readSingleHeader(headers: Record<string, unknown>, headerNameLower: string): string | null {
-    const raw = headers[headerNameLower];
-    if (typeof raw === "string") return raw.trim() || null;
-    if (Array.isArray(raw)) {
-        const first = raw.find((v) => typeof v === "string" && v.trim());
-        return typeof first === "string" ? first.trim() : null;
-    }
-    return null;
+function readSingleHeader(
+    headers: Record<string, unknown>,
+    request: Partial<Pick<IncomingMessage, 'headersDistinct'>>,
+    name: string,
+): string | null {
+    if ((request.headersDistinct?.[name]?.length ?? 0) > 1) return null;
+    const raw = headers[name];
+    const value = Array.isArray(raw) && raw.length === 1 ? raw[0] : raw;
+    return typeof value === "string" ? value.trim() || null : null;
 }
 
 function normalizeEmailLikeIdentity(raw: string | null): string | null {
@@ -39,7 +44,7 @@ function normalizeIssuer(raw: string | null): string | null {
     return trimmed ? trimmed : null;
 }
 
-function extractSubjectCommonName(subject: string | null): string | null {
+export function extractSubjectCommonName(subject: string | null): string | null {
     if (!subject) return null;
     // Best-effort extraction for forwarded X.509 subject strings like:
     // "CN=Alice Example,OU=Users,O=Example Corp"
@@ -48,80 +53,133 @@ function extractSubjectCommonName(subject: string | null): string | null {
     return cn || null;
 }
 
-function pickIdentityValue(params: {
-    identitySource: AuthMtlsIdentitySource;
-    email: string | null;
-    upn: string | null;
-    subject: string | null;
-    fingerprint: string | null;
-}): string | null {
-    switch (params.identitySource) {
-        case "san_email":
-            return params.email;
-        case "san_upn":
-            return params.upn;
-        case "subject_cn":
-            return extractSubjectCommonName(params.subject);
-        case "fingerprint":
-            return params.fingerprint;
-    }
-}
+export const MtlsIdentityProfileSchema = z.strictObject({
+    email: z.nullable(z.string()),
+    upn: z.nullable(z.string()),
+    subject: z.nullable(z.string()),
+    fingerprint: z.nullable(z.string()),
+    issuer: z.nullable(z.string()),
+});
 
+export type MtlsIdentityProfile = Readonly<z.infer<typeof MtlsIdentityProfileSchema>>;
 export type MtlsIdentity = Readonly<{
     providerUserId: string;
     providerLogin: string | null;
-    profile: Readonly<{
-        email: string | null;
-        upn: string | null;
-        subject: string | null;
-        fingerprint: string | null;
-        issuer: string | null;
-    }>;
+    profile: MtlsIdentityProfile;
 }>;
 
-export function resolveMtlsIdentityFromForwardedHeaders(params: {
-    env: NodeJS.ProcessEnv;
-    headers: Record<string, unknown>;
-    request: Pick<IncomingMessage, 'socket'>;
-}): MtlsIdentity | null {
-    if (isIrohIngressRequest(params.request)) return null;
-    const mtlsEnv = readAuthMtlsFeatureEnv(params.env);
-    if (!mtlsEnv.trustForwardedHeaders) {
-        return null;
-    }
-
-    const email = normalizeEmailLikeIdentity(readSingleHeader(params.headers, mtlsEnv.forwardedEmailHeader));
-    const upn = normalizeEmailLikeIdentity(readSingleHeader(params.headers, mtlsEnv.forwardedUpnHeader));
-    const subject = readSingleHeader(params.headers, mtlsEnv.forwardedSubjectHeader);
-    const fingerprintRaw = readSingleHeader(params.headers, mtlsEnv.forwardedFingerprintHeader);
-    const fingerprint = fingerprintRaw ? fingerprintRaw.replace(/^sha256:/i, "").trim() : null;
-    const issuer = normalizeIssuer(readSingleHeader(params.headers, mtlsEnv.forwardedIssuerHeader));
-
-    const providerUserId = pickIdentityValue({
-        identitySource: mtlsEnv.identitySource,
-        email,
-        upn,
-        subject,
-        fingerprint,
-    });
+export function projectMtlsIdentity(profile: MtlsIdentityProfile, settings: AuthMtlsFeatureEnv): MtlsIdentity | null {
+    const values = {
+        san_email: profile.email,
+        san_upn: profile.upn,
+        subject_cn: extractSubjectCommonName(profile.subject),
+        fingerprint: profile.fingerprint,
+    };
+    const providerUserId = values[settings.identitySource];
     if (!providerUserId) return null;
-    // Forwarded certificate values reach AccountIdentity unchanged, so they must satisfy the same
-    // semantic ceilings the other provider leaves enforce. Refusing an over-long value here keeps
-    // two distinct certificate subjects from being rejected by, or truncated into, one stored row.
-    const publishesLogin = mtlsEnv.identitySource === "san_email";
+    const publishesLogin = settings.identitySource === "san_email";
     if (providerUserId.length > (publishesLogin
         ? ACCOUNT_IDENTITY_PROVIDER_LOGIN_MAX_CODE_UNITS
         : ACCOUNT_IDENTITY_PROVIDER_USER_ID_MAX_CODE_UNITS)) return null;
+    return { providerUserId, providerLogin: publishesLogin ? providerUserId : null, profile };
+}
 
-    return {
-        providerUserId,
-        providerLogin: publishesLogin ? providerUserId : null,
-        profile: {
-            email,
-            upn,
-            subject,
-            fingerprint,
-            issuer,
-        },
-    };
+/**
+ * A deployment selecting a different subject mapping must first establish it in
+ * the ordinary Home settings transaction. An older deployment without saved
+ * settings needs evidence from the existing row before it can retain the link.
+ */
+export function readMtlsMappingAdmission(env: NodeJS.ProcessEnv, settings = readAuthMtlsFeatureEnv(env)):
+    "compatible" | "changed" | "unrecorded" {
+    const origin = readHomeConfigEnvOrigin(env);
+    const source = origin?.settingsValues[FEATURE_ENV_KEYS.authMtlsIdentitySource];
+    if (typeof source === "string" && source !== settings.identitySource) return "changed";
+    if (source === undefined && settings.identitySource !== "san_email"
+        && origin?.base[FEATURE_ENV_KEYS.authMtlsIdentitySource] !== undefined) return "unrecorded";
+    return "compatible";
+}
+
+export function acceptsMtlsIdentityBinding(
+    env: NodeJS.ProcessEnv,
+    existing: Readonly<{ providerUserId: string; profile: unknown; eligibilityStatus: string }>,
+    identity: MtlsIdentity,
+): boolean {
+    if (existing.providerUserId !== identity.providerUserId || existing.eligibilityStatus === "ineligible") return false;
+    const settings = readAuthMtlsFeatureEnv(env);
+    const mapping = readMtlsMappingAdmission(env, settings);
+    const previous = MtlsIdentityProfileSchema.safeParse(existing.profile);
+    if (mapping === "changed" || (mapping === "unrecorded" && (!previous.success
+        || projectMtlsIdentity(previous.data, settings)?.providerUserId !== existing.providerUserId))) return false;
+    return true;
+}
+
+type MtlsRequestInput = Readonly<{
+    env: NodeJS.ProcessEnv;
+    headers: Record<string, unknown>;
+    request: Pick<IncomingMessage, 'socket'> & Partial<Pick<IncomingMessage, 'headersDistinct'>>;
+}>;
+
+export function resolveMtlsIdentityFromForwardedHeaders(params: MtlsRequestInput): MtlsIdentity | null {
+    if (!isCertificateGatewayRequest(params.request)) return null;
+    const mtlsEnv = readAuthMtlsFeatureEnv(params.env);
+    if (!mtlsEnv.trustForwardedHeaders) return null;
+    const email = normalizeEmailLikeIdentity(readSingleHeader(params.headers, params.request, mtlsEnv.forwardedEmailHeader));
+    const upn = normalizeEmailLikeIdentity(readSingleHeader(params.headers, params.request, mtlsEnv.forwardedUpnHeader));
+    const subject = readSingleHeader(params.headers, params.request, mtlsEnv.forwardedSubjectHeader);
+    const fingerprintRaw = readSingleHeader(params.headers, params.request, mtlsEnv.forwardedFingerprintHeader);
+    const fingerprint = fingerprintRaw ? fingerprintRaw.replace(/^sha256:/i, "").trim() : null;
+    const issuer = normalizeIssuer(readSingleHeader(params.headers, params.request, mtlsEnv.forwardedIssuerHeader));
+
+    return projectMtlsIdentity({ email, upn, subject, fingerprint, issuer }, mtlsEnv);
+}
+
+function isAllowedEmailIdentity(params: { providerUserId: string; allowedDomains: readonly string[] }): boolean {
+    if (params.allowedDomains.length === 0) return true;
+    const atIndex = params.providerUserId.lastIndexOf("@");
+    const domain = atIndex >= 0 ? params.providerUserId.slice(atIndex + 1).trim().toLowerCase() : "";
+    return Boolean(domain) && params.allowedDomains.includes(domain);
+}
+
+function isAllowedIssuer(profile: MtlsIdentityProfile, allowedIssuers: readonly string[]): boolean {
+    if (allowedIssuers.length === 0) return true;
+    if (!profile.issuer) return false;
+    const normalizedDnLower = profile.issuer.trim().replace(/\s+/g, " ").toLowerCase();
+    if (!normalizedDnLower) return false;
+
+    const cn = (() => {
+        if (!normalizedDnLower.includes("=")) return normalizedDnLower;
+        const match = normalizedDnLower.match(/(?:^|,|\/)\s*cn\s*=\s*([^,\/]+)\s*(?:,|\/|$)/i);
+        const value = match?.[1]?.trim() ?? "";
+        return value || null;
+    })();
+
+    const dnEntry = `dn=${normalizedDnLower}`;
+    const cnEntry = cn ? `cn=${cn}` : null;
+
+    // Allowed list entries are already normalized (via normalizeAuthMtlsIssuerValue at env read time).
+    if (allowedIssuers.includes(dnEntry)) return true;
+    if (cnEntry && allowedIssuers.includes(cnEntry)) return true;
+    return false;
+}
+
+export function isMtlsIdentityEligible(identity: MtlsIdentity, settings: AuthMtlsFeatureEnv): boolean {
+    const emailIdentity = settings.identitySource === "san_email" || settings.identitySource === "san_upn";
+    return isAllowedIssuer(identity.profile, settings.allowedIssuers)
+        && (!emailIdentity || isAllowedEmailIdentity({
+            providerUserId: identity.providerUserId, allowedDomains: settings.allowedEmailDomains,
+        }));
+}
+
+/** Login, linking and operator diagnostics use the same presentation and filtering of peer evidence. */
+export function readMtlsRequestEvidence(params: MtlsRequestInput):
+    | { status: "recognized"; identity: MtlsIdentity }
+    | { status: "connection_required" | "certificate_required" | "not_eligible" } {
+    if (!isCertificateGatewayRequest(params.request)) return { status: "connection_required" };
+    const identity = resolveMtlsIdentityFromForwardedHeaders(params);
+    if (!identity) return { status: "certificate_required" };
+    const settings = readAuthMtlsFeatureEnv(params.env);
+    if (!isMtlsIdentityEligible(identity, settings) || readMtlsMappingAdmission(params.env, settings) === "changed") {
+        return { status: "not_eligible" };
+    }
+    return { status: "recognized", identity };
 }

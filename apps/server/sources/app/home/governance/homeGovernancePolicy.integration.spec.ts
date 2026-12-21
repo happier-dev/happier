@@ -4,10 +4,12 @@ import type { AccountStatusV1, HomeRoleV1, HomeTeamProviderPolicyV1 } from "@hap
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 
 import { db } from "@/storage/db";
+import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { resolveManagedIdentityNetworkPolicy } from "@/app/auth/providers/managed/managedIdentityNetworkPolicy";
+import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
 import { publishHomeGovernanceChangedInTx } from "./governanceChanges";
 
 import {
@@ -678,6 +680,94 @@ describe("Home governance policy singleton", () => {
         expect(accountCredentialRows).toBe(1);
         await expect(db.account.findUnique({ where: { id: member.id } })).resolves.not.toBeNull();
         await expect(db.homeGovernancePolicy.count()).resolves.toBe(0);
+    });
+
+    it("reports when disabling certificate login would take away a person's last sign-in route", async () => {
+        const owner = await createAccount("owner");
+        const member = await db.account.create({
+            data: {
+                homeRole: "member",
+                status: "active",
+                encryptionMode: "plain",
+                AccountIdentity: { create: {
+                    provider: "mtls",
+                    providerUserId: "certificate-only@example.test",
+                    eligibilityStatus: "eligible",
+                } },
+            },
+        });
+
+        const policy = {
+            actorAccountId: owner,
+            env: {
+                ...POLICY_ENV,
+                HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1",
+                HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: "1",
+                HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+                HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+                HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            },
+            patch: {
+                expectedRevision: 0,
+                authenticationPolicy: { v: 1 as const, enabledMethodIds: ["key_challenge" as const, "email_password" as const] },
+            },
+        };
+
+        expect(await setHomeGovernancePolicy(policy)).toEqual({ status: "refused", code: "account_would_lose_all_login_routes" });
+        await expect(db.homeGovernancePolicy.count()).resolves.toBe(0);
+        await db.accountIdentity.create({ data: {
+            accountId: member.id, provider: "email", providerUserId: "certificate-only@example.test",
+        } });
+        await db.accountPasswordCredential.create({ data: {
+            accountId: member.id,
+            credential: {
+                v: 1,
+                kind: "plain_password_hash",
+                hash: await hashPasswordMaterial(new TextEncoder().encode("member backup password")),
+            },
+        } });
+        expect(await setHomeGovernancePolicy(policy)).toMatchObject({ status: "applied" });
+    });
+
+    it("assesses a certificate disable against trust saved after the request was captured", async () => {
+        const owner = await createAccount("owner");
+        const env = await readHomeConfigEnv({
+            ...POLICY_ENV,
+            HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1",
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+        });
+        await db.homeSettings.create({
+            data: {
+                id: "home",
+                revision: 1,
+                values: { HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: true },
+            },
+        });
+        try {
+            await db.account.create({
+                data: {
+                    homeRole: "member",
+                    status: "active",
+                    encryptionMode: "plain",
+                    AccountIdentity: { create: {
+                        provider: "mtls",
+                        providerUserId: "newly-eligible-certificate@example.test",
+                        eligibilityStatus: "eligible",
+                    } },
+                },
+            });
+            await expect(setHomeGovernancePolicy({
+                actorAccountId: owner,
+                env,
+                patch: { expectedRevision: 0, authenticationPolicy: { v: 1, enabledMethodIds: ["key_challenge"] } },
+            })).resolves.toEqual({ status: "refused", code: "account_would_lose_all_login_routes" });
+            await expect(db.homeGovernancePolicy.count()).resolves.toBe(0);
+        } finally {
+            await db.homeSettings.delete({ where: { id: "home" } });
+        }
     });
 
     it("rejects a policy that strands the last active Home administrator", async () => {

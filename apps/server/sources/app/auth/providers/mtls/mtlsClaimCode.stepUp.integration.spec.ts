@@ -12,13 +12,14 @@ import {
     consumeAccountEncryptionFirstKeyExternalAuthProofInTx,
     consumeAccountPasswordEnrollmentExternalAuthProofInTx,
 } from "@/app/auth/accountEncryptionFirstKeyExternalAuthProof";
+import { readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import {
     createLightSqliteHarness,
     type LightSqliteHarness,
 } from "@/testkit/lightSqliteHarness";
-import { acquireMtlsAuthenticationClaimInTx, beginMtlsTeamHandoff, createMtlsClaimCode, createMtlsTeamHandoff } from "./mtlsClaimCode";
+import { acquireMtlsAuthenticationClaimInTx, beginMtlsBrowserHandoff, createMtlsBrowserHandoffInTx, createMtlsClaimCode } from "./mtlsClaimCode";
 
 function sha256Hex(value: string): string {
     return createHash("sha256")
@@ -33,6 +34,7 @@ describe("mTLS first-key step-up claim consumption", () => {
         HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "true",
         HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
         HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "true",
+        HAPPIER_SERVER_TRUST_PROXY: "192.0.2.7",
         HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "san_email",
         HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS: "example.com",
         HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS: "cn=Example Root CA",
@@ -64,11 +66,16 @@ describe("mTLS first-key step-up claim consumption", () => {
 
     it("starts a prepared Team handoff in the browser exactly once", async () => {
         const returnTo = "https://app.example.com/join";
-        const admissionReference = await createMtlsTeamHandoff({ returnTo, teamId: "team-1", ttlMs: 60_000 });
+        const env = process.env;
+        const reference = await inTx(tx => createMtlsBrowserHandoffInTx(tx, {
+            env, scope: { purpose: "sign_in" }, returnTo,
+            proofHash: sha256Hex("initiating-app-proof"), ttlMs: 60_000,
+            team: { teamId: "team-1" },
+        }));
 
-        await expect(beginMtlsTeamHandoff({ admissionReference, returnTo: "https://other.example.com" })).resolves.toBe(false);
-        await expect(beginMtlsTeamHandoff({ admissionReference, returnTo })).resolves.toBe(true);
-        await expect(beginMtlsTeamHandoff({ admissionReference, returnTo })).resolves.toBe(false);
+        await expect(beginMtlsBrowserHandoff({ env, reference, returnTo: "https://other.example.com" })).resolves.toBe(false);
+        await expect(beginMtlsBrowserHandoff({ env, reference, returnTo })).resolves.toBe(true);
+        await expect(beginMtlsBrowserHandoff({ env, reference, returnTo })).resolves.toBe(false);
     });
 
     async function createFixture() {
@@ -90,6 +97,7 @@ describe("mTLS first-key step-up claim consumption", () => {
         const proof = "fresh-mtls-browser-proof";
         const requestDigest = `aemrb1_${"A".repeat(43)}`;
         const pending = await createMtlsClaimCode({
+            env: await inTx(readHomeConfigEnvInTx),
             userId: account.id,
             ttlMs: 60_000,
             stepUp: {
@@ -130,6 +138,7 @@ describe("mTLS first-key step-up claim consumption", () => {
         const proof = "fresh-mtls-browser-proof";
         const requestDigest = "A".repeat(43);
         const pending = await createMtlsClaimCode({
+            env: await inTx(readHomeConfigEnvInTx),
             userId: account.id,
             ttlMs: 60_000,
             stepUp: {
@@ -270,6 +279,8 @@ describe("mTLS first-key step-up claim consumption", () => {
         const fixture = await createPasswordEnrollmentFixture();
 
         await expect(inTx(async (tx) => await acquireMtlsAuthenticationClaimInTx(tx, {
+            env: process.env,
+            proof: fixture.externalAuthProof.proof,
             code: fixture.externalAuthProof.pending,
         }))).resolves.toBeNull();
     });

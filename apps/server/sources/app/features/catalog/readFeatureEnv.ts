@@ -4,7 +4,7 @@ import { MachineLiveStreamRelayCapsV1Schema, type MachineLiveStreamRelayCaps } f
 import { LocalServiceHomeExposureModeV1Schema, type LocalServiceHomeExposureModeV1, type LocalServicePublicPolicyV1 } from '@happier-dev/protocol/local/services/public/v1';
 import { PLUGIN_WEBHOOK_MAX_RAW_BODY_BYTES_V1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import { PluginDataCollectionsCapabilitiesSchema, type PluginDataCollectionsCapabilities } from '@happier-dev/protocol/features/payload/capabilities/pluginDataCollectionsCapabilities';
-import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { readServerConfig, splitHomeCertificateIssuers } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { normalizeMachineTunnelAllowedPorts, normalizeMachineTunnelPreferredEncoding, normalizeMachineTunnelPositiveInt, normalizeMachineTunnelSupportedEncodings, type MachineTunnelSubstreamCapabilities } from '@happier-dev/protocol/features/payload/capabilities/machineTunnelCapabilities';
 import { type PeerTcpTunnelEncoding } from '@happier-dev/protocol/machines/peer/mediation/tunnel/encoding';
 import { resolvePeerMediationGrantSigningConfig } from '@/app/machines/peer/mediation/mintDirectRouteGrantV1';
@@ -455,25 +455,6 @@ export function normalizeAuthMtlsIssuerValue(raw: string): string {
 
   // Treat as an exact DN entry.
   return `dn=${normalized}`;
-}
-
-function parseIssuerAllowlist(raw: string | undefined): string[] {
-  if (typeof raw !== "string") return [];
-  const trimmed = raw.trim();
-  if (!trimmed) return [];
-
-  // DN strings commonly contain commas; avoid splitting on commas when the input looks DN-shaped.
-  if (trimmed.includes("=")) {
-    // Allow multiple DN entries via newline or semicolon separation.
-    return trimmed
-      .split(/[;\n]+/g)
-      .map((s) => s.trim())
-      .filter(Boolean);
-  }
-
-  // Otherwise treat as a standard CSV/whitespace list of CN values.
-  // CN strings commonly include spaces; split on comma/newline only.
-  return parseCommaList(trimmed);
 }
 
 export function readPublicProfilesFeatureEnv(env: NodeJS.ProcessEnv): Readonly<{ enabled: boolean }> {
@@ -1029,7 +1010,7 @@ export function readAuthMtlsFeatureEnv(env: NodeJS.ProcessEnv): AuthMtlsFeatureE
   const identitySource = readFeatureConfig(env, 'authMtlsIdentitySource') as AuthMtlsFeatureEnv["identitySource"];
 
   const allowedEmailDomains = Object.freeze(parseCsvList(env[FEATURE_ENV_KEYS.authMtlsAllowedEmailDomains]).map((s) => s.toLowerCase()));
-  const allowedIssuers = Object.freeze(parseIssuerAllowlist(env[FEATURE_ENV_KEYS.authMtlsAllowedIssuers]).map(normalizeAuthMtlsIssuerValue).filter(Boolean));
+  const allowedIssuers = Object.freeze(splitHomeCertificateIssuers(env[FEATURE_ENV_KEYS.authMtlsAllowedIssuers]).map(normalizeAuthMtlsIssuerValue).filter(Boolean));
 
   const forwardedEmailHeader = (env[FEATURE_ENV_KEYS.authMtlsForwardedEmailHeader] ?? FEATURE_READER_DEFAULTS.authMtlsForwardedEmailHeader.default)
     .toString()

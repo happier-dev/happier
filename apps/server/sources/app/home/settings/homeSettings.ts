@@ -136,7 +136,7 @@ export async function readHomeConfigSnapshot(base: ServerConfigEnv = process.env
     });
 }
 
-async function readHomeConfigSnapshotInTx(tx: Tx, base: ServerConfigEnv): Promise<HomeConfigSnapshot> {
+export async function readHomeConfigSnapshotInTx(tx: Tx, base: ServerConfigEnv = process.env): Promise<HomeConfigSnapshot> {
     const effectiveBase = base === process.env ? (readRuntimeHomeBaseEnv() ?? base) : base;
     if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres") {
         // Neither singleton is required to exist. Seed the join so an empty Home

@@ -37,6 +37,7 @@ describe("native Plain password reset", () => {
         const reenrolledPassword = "new enrollment password";
         vi.stubEnv("HAPPIER_FEATURE_AUTH_MTLS__ENABLED", "true");
         vi.stubEnv("HAPPIER_FEATURE_AUTH_MTLS__MODE", "forwarded");
+        vi.stubEnv("HAPPIER_SERVER_TRUST_PROXY", "127.0.0.1");
         vi.stubEnv("HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS", "true");
         vi.stubEnv("HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED", "true");
         vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
@@ -57,7 +58,7 @@ describe("native Plain password reset", () => {
             const targetCredential = target.json().targetCredential;
             const requestDigest = createPasswordCredentialMutationDigestV1({ v: 1, action: "connect", accountId: prepared.account.id, expectedCredentialRevision: null, normalizedNativeEmail: email, newCredentialDigest: createPasswordCredentialTargetDigestV1(targetCredential) });
             const proof = "fixture-password-enrollment-proof";
-            const pending = await createMtlsClaimCode({ userId: prepared.account.id, ttlMs: 60_000, stepUp: { purpose: "account_password_enrollment", providerUserId: "reset-review-mtls", proofHash: createHash("sha256").update(proof).digest("hex"), requestDigest } });
+            const pending = await createMtlsClaimCode({ env: process.env, userId: prepared.account.id, ttlMs: 60_000, stepUp: { purpose: "account_password_enrollment", providerUserId: "reset-review-mtls", proofHash: createHash("sha256").update(proof).digest("hex"), requestDigest } });
             const enrolled = await post("/v1/account/password/enroll", { v: 1, kind: "plain", email, targetCredential, reauthentication: { provider: "mtls", pending, proof } });
             expect(enrolled.statusCode, enrolled.body).toBe(200);
             const newIdentity = await db.accountIdentity.findUniqueOrThrow({ where: { accountId_provider: { accountId: prepared.account.id, provider: "email" } } });

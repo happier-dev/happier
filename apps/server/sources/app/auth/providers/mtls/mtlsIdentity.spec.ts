@@ -6,9 +6,21 @@ import {
     ACCOUNT_IDENTITY_PROVIDER_USER_ID_MAX_CODE_UNITS,
 } from "@/app/auth/providers/accountIdentityBounds";
 import { resolveMtlsIdentityFromForwardedHeaders } from "@/app/auth/providers/mtls/mtlsIdentity";
+import { hasDedicatedCertificateGateways, resolveApiTrustProxy } from "@/app/api/utils/apiProxyTrust";
+import { admitCertificateGatewayRequest, admitIrohIngressSocket } from "@/app/net/requestIngress";
 
 // An ordinary accepted socket boundary; no network connection or file descriptor is opened.
-const request = { socket: new Socket() };
+function acceptedRequest(remoteAddress: string, proxySelection: string, transport: "http" | "iroh" = "http") {
+    const socket = new Socket();
+    Object.defineProperty(socket, "remoteAddress", { value: remoteAddress });
+    if (transport === "iroh") admitIrohIngressSocket(socket);
+    const request = { socket };
+    const env = { HAPPIER_SERVER_TRUST_PROXY: proxySelection };
+    const trust = resolveApiTrustProxy(env);
+    if (typeof trust === "function" && hasDedicatedCertificateGateways(env)) admitCertificateGatewayRequest(request, trust);
+    return request;
+}
+const request = acceptedRequest("192.0.2.10", "192.0.2.10");
 
 describe("resolveMtlsIdentityFromForwardedHeaders", () => {
     it("returns null when forwarded headers are not trusted", () => {
@@ -23,6 +35,25 @@ describe("resolveMtlsIdentityFromForwardedHeaders", () => {
         });
 
         expect(identity).toBeNull();
+    });
+
+    it("requires the actual ingress peer to be a configured certificate gateway", () => {
+        function resolveForPeer(remoteAddress: string, trustedGateways: string, transport: "http" | "iroh" = "http") {
+            return resolveMtlsIdentityFromForwardedHeaders({
+                request: acceptedRequest(remoteAddress, trustedGateways, transport),
+                env: {
+                    HAPPIER_SERVER_TRUST_PROXY: trustedGateways,
+                    HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+                },
+                headers: { "x-happier-client-cert-email": "alice@example.com" },
+            });
+        }
+
+        expect(resolveForPeer("192.0.2.10", "192.0.2.10")?.providerUserId).toBe("alice@example.com");
+        expect(resolveForPeer("192.0.2.11", "192.0.2.10")).toBeNull();
+        expect(resolveForPeer("192.0.2.10", "true")).toBeNull();
+        expect(resolveForPeer("192.0.2.10", "192.0.2.0/24")).toBeNull();
+        expect(resolveForPeer("192.0.2.10", "192.0.2.10", "iroh")).toBeNull();
     });
 
     it("normalizes SAN email/UPN to lowercase and includes issuer in the profile", () => {

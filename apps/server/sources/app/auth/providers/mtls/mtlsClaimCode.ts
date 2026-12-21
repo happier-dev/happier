@@ -3,10 +3,15 @@ import { z } from "zod/mini";
 import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema, type AccountEncryptionMigrateExternalAuthBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
 import { PasswordCredentialMutationDigestV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 
-import { db } from "@/storage/db";
+import { db, isPrismaErrorCode } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
+import { readHomeTrustedProxies, readServerConfig } from "@happier-dev/protocol/serverConfig/serverConfigCodec";
+import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from "@/app/api/utils/apiRateLimitDefaults";
+import { resolveConfiguredCanonicalServerUrl, resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+
+import { MtlsIdentityProfileSchema } from "./mtlsIdentity";
 
 const MTLS_CLAIM_CODE_PREFIX = "mtls_claim_";
 const MtlsSecurityBindingSchema = z.string().check(z.regex(/^[0-9a-f]{64}$/));
@@ -17,30 +22,40 @@ const MtlsTeamInvitationReferenceSchema = z.strictObject({
     teamId: z.string().check(z.minLength(1)),
 });
 
-const MtlsTeamHandoffSchema = z.strictObject({
-    purpose: z.literal("native_team_handoff"),
+export const MtlsProofHashSchema = z.string().check(z.regex(/^[0-9a-f]{64}$/));
+
+const MtlsClaimAuthorizationSchema = z.strictObject({
+    purpose: z.literal("sign_in"),
+    proofHash: MtlsProofHashSchema,
+});
+
+export type MtlsBrowserScope = Readonly<{ purpose: "sign_in" }>;
+
+const MtlsTeamHandoffContextSchema = z.strictObject({
+    teamId: z.string().check(z.minLength(1)),
+    invitation: z.optional(MtlsTeamInvitationReferenceSchema),
+});
+
+const MtlsBrowserHandoffSchema = z.strictObject({
+    purpose: z.literal("native_mtls_handoff"),
     stage: z.enum(["prepared", "browser_started"]),
     returnTo: z.string().check(z.minLength(1)),
-    teamId: z.string().check(z.minLength(1)),
+    authorization: MtlsClaimAuthorizationSchema,
     securityBinding: MtlsSecurityBindingSchema,
-    invitation: z.optional(MtlsTeamInvitationReferenceSchema),
+    team: z.optional(MtlsTeamHandoffContextSchema),
 });
 
 const MtlsIdentityClaimSchema = z.strictObject({
     providerUserId: z.string().check(z.minLength(1)),
     providerLogin: z.nullable(z.string().check(z.minLength(1))),
-    profile: z.strictObject({
-        email: z.nullable(z.string()),
-        upn: z.nullable(z.string()),
-        subject: z.nullable(z.string()),
-        fingerprint: z.nullable(z.string()),
-        issuer: z.nullable(z.string()),
-    }),
+    profile: MtlsIdentityProfileSchema,
 });
 
 const MtlsAuthenticationClaimSchema = z.strictObject({
     purpose: z.literal("native_authentication_claim"),
     identity: MtlsIdentityClaimSchema,
+    returnTo: z.string().check(z.minLength(1)),
+    authorization: MtlsClaimAuthorizationSchema,
     securityBinding: MtlsSecurityBindingSchema,
     team: z.optional(z.strictObject({
         teamId: z.string().check(z.minLength(1)),
@@ -50,11 +65,6 @@ const MtlsAuthenticationClaimSchema = z.strictObject({
 });
 
 export type MtlsTeamInvitationReference = z.infer<typeof MtlsTeamInvitationReferenceSchema>;
-export type MtlsTeamHandoff = Readonly<{
-    returnTo: string;
-    teamId: string;
-    invitation?: MtlsTeamInvitationReference;
-}>;
 export type MtlsAuthenticationClaim = z.infer<typeof MtlsAuthenticationClaimSchema>;
 export type AcquiredMtlsAuthenticationClaim = Readonly<{
     key: string;
@@ -62,12 +72,16 @@ export type AcquiredMtlsAuthenticationClaim = Readonly<{
     claim: MtlsAuthenticationClaim;
 }>;
 
-function resolveMtlsSecurityBinding(env: NodeJS.ProcessEnv): string {
+export function resolveMtlsSecurityBinding(env: NodeJS.ProcessEnv): string {
     const policy = readAuthMtlsFeatureEnv(env);
     const canonicalSet = (values: readonly string[]) =>
         [...new Set(values)].sort();
+    const peers = readHomeTrustedProxies(readServerConfig(env, API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY));
     return createHash("sha256")
         .update(JSON.stringify({
+            home: resolveConfiguredCanonicalServerUrl(env),
+            gateway: resolveConfiguredPublicServerUrl(env),
+            trustedPeers: peers.kind === "list" ? canonicalSet(peers.addresses) : peers.kind,
             enabled: policy.enabled,
             mode: policy.mode,
             trustForwardedHeaders: policy.trustForwardedHeaders,
@@ -103,174 +117,110 @@ const MtlsPasswordEnrollmentStepUpClaimSchema = z.strictObject({
     requestDigest: PasswordCredentialMutationDigestV1Schema,
 });
 
-async function createMtlsClaimCodeWithStore(store: Pick<Tx, "repeatKey">, params: {
-    userId: string;
-    ttlMs: number;
-    stepUp: Readonly<{
-        purpose: "account_encryption_first_key" | "account_password_enrollment";
-        providerUserId: string;
-        proofHash: string;
-        requestDigest: string;
-    }>;
-}): Promise<string> {
-    const ttlMs =
-        Number.isFinite(params.ttlMs) && params.ttlMs > 0
-            ? params.ttlMs
-            : 60_000;
-    for (let i = 0; i < 3; i++) {
-        const code = randomKeyNaked(32);
-        const key = `${MTLS_CLAIM_CODE_PREFIX}${code}`;
-        try {
-            await store.repeatKey.create({
-                data: {
-                    key,
-                    value: JSON.stringify({
-                        userId: params.userId,
-                        ...params.stepUp,
-                        securityBinding: resolveMtlsSecurityBinding(process.env),
-                    }),
-                    expiresAt: new Date(Date.now() + ttlMs),
-                },
-            });
-            return code;
-        } catch {
-            // Retry the existing claim allocation on a rare key collision.
-        }
-    }
-    throw new Error("mtls-claim-code-unavailable");
-}
-
-export async function createMtlsClaimCode(params: {
-    userId: string;
-    ttlMs: number;
-    stepUp: Readonly<{
-        purpose: "account_encryption_first_key" | "account_password_enrollment";
-        providerUserId: string;
-        proofHash: string;
-        requestDigest: string;
-    }>;
-}): Promise<string> {
-    return await createMtlsClaimCodeWithStore(db, params);
-}
-
-async function createMtlsAuthenticationClaimCodeWithStore(
-    store: Pick<Tx, "repeatKey">,
-    params: Readonly<{
-        identity: MtlsAuthenticationClaim["identity"];
-        ttlMs: number;
-        team?: NonNullable<MtlsAuthenticationClaim["team"]>;
-    }>,
-): Promise<string> {
-    const ttlMs = Number.isFinite(params.ttlMs) && params.ttlMs > 0 ? params.ttlMs : 60_000;
-    const value = JSON.stringify(MtlsAuthenticationClaimSchema.parse({
-        purpose: "native_authentication_claim",
-        identity: params.identity,
-        securityBinding: resolveMtlsSecurityBinding(process.env),
-        ...(params.team ? { team: params.team } : {}),
-    }));
-    for (let i = 0; i < 3; i++) {
-        const code = randomKeyNaked(32);
-        try {
-            await store.repeatKey.create({
-                data: {
-                    key: `${MTLS_CLAIM_CODE_PREFIX}${code}`,
-                    value,
-                    expiresAt: new Date(Date.now() + ttlMs),
-                },
-            });
-            return code;
-        } catch {
-            // Retry the existing RepeatKey allocation on a rare collision.
-        }
-    }
-    throw new Error("mtls-claim-code-unavailable");
-}
-
-export async function createMtlsAuthenticationClaimCode(params: Parameters<typeof createMtlsAuthenticationClaimCodeWithStore>[1]): Promise<string> {
-    return await createMtlsAuthenticationClaimCodeWithStore(db, params);
-}
-
-export async function createMtlsTeamHandoff(params: MtlsTeamHandoff & { ttlMs: number }): Promise<string> {
-    const ttlMs = Number.isFinite(params.ttlMs) && params.ttlMs > 0 ? params.ttlMs : 60_000;
-    for (let i = 0; i < 3; i++) {
+async function allocateMtlsReference(store: Pick<Tx, "repeatKey">, value: string, expiresAt: Date): Promise<string> {
+    for (let attempt = 0; attempt < 3; attempt++) {
         const reference = randomKeyNaked(32);
         try {
-            await db.repeatKey.create({
-                data: {
-                    key: `${MTLS_CLAIM_CODE_PREFIX}${reference}`,
-                    value: JSON.stringify({
-                        purpose: "native_team_handoff",
-                        stage: "prepared",
-                        returnTo: params.returnTo,
-                        teamId: params.teamId,
-                        securityBinding: resolveMtlsSecurityBinding(process.env),
-                        ...(params.invitation ? { invitation: params.invitation } : {}),
-                    }),
-                    expiresAt: new Date(Date.now() + ttlMs),
-                },
-            });
+            await store.repeatKey.create({ data: { key: `${MTLS_CLAIM_CODE_PREFIX}${reference}`, value, expiresAt } });
             return reference;
-        } catch {
-            // Retry the existing RepeatKey allocation on a rare collision.
+        } catch (error) {
+            if (!isPrismaErrorCode(error, "P2002")) throw error;
         }
     }
-    throw new Error("mtls-team-handoff-unavailable");
+    throw new Error("mtls-claim-code-unavailable");
 }
 
-export async function beginMtlsTeamHandoff(params: { admissionReference: string; returnTo: string }): Promise<boolean> {
-    const key = `${MTLS_CLAIM_CODE_PREFIX}${params.admissionReference.trim()}`;
-    return await inTx(async (tx) => {
-        const row = await tx.repeatKey.findUnique({ where: { key }, select: { value: true, expiresAt: true } });
-        if (!row || row.expiresAt.getTime() <= Date.now()) return false;
-        const parsed = (() => {
-            try { return MtlsTeamHandoffSchema.safeParse(JSON.parse(row.value)); } catch { return null; }
-        })();
-        if (!parsed?.success
-            || parsed.data.stage !== "prepared"
-            || parsed.data.returnTo !== params.returnTo
-            || parsed.data.securityBinding !== resolveMtlsSecurityBinding(process.env)) return false;
+function mtlsClaimExpiry(ttlMs: number): Date {
+    return new Date(Date.now() + (Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : 60_000));
+}
+
+export async function createMtlsClaimCode(params: Readonly<{
+    env: NodeJS.ProcessEnv;
+    userId: string;
+    ttlMs: number;
+    stepUp: Readonly<{
+        purpose: "account_encryption_first_key" | "account_password_enrollment";
+        providerUserId: string;
+        proofHash: string;
+        requestDigest: string;
+    }>;
+}>): Promise<string> {
+    const value = JSON.stringify({
+        userId: params.userId, ...params.stepUp, securityBinding: resolveMtlsSecurityBinding(params.env),
+    });
+    return allocateMtlsReference(db, value, mtlsClaimExpiry(params.ttlMs));
+}
+
+export async function createMtlsBrowserHandoffInTx(store: Pick<Tx, "repeatKey">, params: Readonly<{
+    env: NodeJS.ProcessEnv;
+    scope: MtlsBrowserScope;
+    returnTo: string;
+    proofHash: string;
+    ttlMs: number;
+    team?: z.infer<typeof MtlsTeamHandoffContextSchema>;
+}>): Promise<string> {
+    const value = MtlsBrowserHandoffSchema.parse({
+        purpose: "native_mtls_handoff",
+        stage: "prepared",
+        returnTo: params.returnTo,
+        authorization: { ...params.scope, proofHash: params.proofHash },
+        securityBinding: resolveMtlsSecurityBinding(params.env),
+        ...(params.team ? { team: params.team } : {}),
+    });
+    return allocateMtlsReference(store, JSON.stringify(value), mtlsClaimExpiry(params.ttlMs));
+}
+
+type MtlsHandoffInput = Readonly<{
+    env: NodeJS.ProcessEnv;
+    reference: string;
+    returnTo: string;
+}>;
+
+function readStoredJson(value: string): unknown {
+    try { return JSON.parse(value); } catch { return null; }
+}
+
+async function readMtlsHandoffInTx(tx: Tx, input: MtlsHandoffInput) {
+    const key = `${MTLS_CLAIM_CODE_PREFIX}${input.reference}`;
+    const row = await tx.repeatKey.findUnique({ where: { key }, select: { value: true, expiresAt: true } });
+    if (!row || row.expiresAt.getTime() <= Date.now()) return null;
+    const parsed = MtlsBrowserHandoffSchema.safeParse(readStoredJson(row.value));
+    if (!parsed.success || parsed.data.returnTo !== input.returnTo
+        || parsed.data.securityBinding !== resolveMtlsSecurityBinding(input.env)) return null;
+    return { key, row, handoff: parsed.data };
+}
+
+export async function beginMtlsBrowserHandoff(input: MtlsHandoffInput): Promise<boolean> {
+    return inTx(async tx => {
+        const stored = await readMtlsHandoffInTx(tx, input);
+        if (!stored || stored.handoff.stage !== "prepared") return false;
         const updated = await tx.repeatKey.updateMany({
-            where: { key, value: row.value, expiresAt: { gt: new Date() } },
-            data: { value: JSON.stringify({ ...parsed.data, stage: "browser_started" }) },
+            where: { key: stored.key, value: stored.row.value, expiresAt: { gt: new Date() } },
+            data: { value: JSON.stringify({ ...stored.handoff, stage: "browser_started" }) },
         });
         return updated.count === 1;
     });
 }
 
-export async function completeMtlsTeamHandoffInTx(
+export async function completeMtlsBrowserHandoffInTx(
     tx: Tx,
-    params: {
-        admissionReference: string;
-        returnTo: string;
-        identity: MtlsAuthenticationClaim["identity"];
-    },
-): Promise<{ code: string; teamId: string } | null> {
-    const key = `${MTLS_CLAIM_CODE_PREFIX}${params.admissionReference.trim()}`;
-    const row = await tx.repeatKey.findUnique({ where: { key }, select: { value: true, expiresAt: true } });
-    if (!row || row.expiresAt.getTime() <= Date.now()) return null;
-    const parsed = (() => {
-        try { return MtlsTeamHandoffSchema.safeParse(JSON.parse(row.value)); } catch { return null; }
-    })();
-    if (!parsed?.success
-        || parsed.data.stage !== "browser_started"
-        || parsed.data.returnTo !== params.returnTo
-        || parsed.data.securityBinding !== resolveMtlsSecurityBinding(process.env)) return null;
-    const claimValue = JSON.stringify(MtlsAuthenticationClaimSchema.parse({
+    input: MtlsHandoffInput & Readonly<{ identity: MtlsAuthenticationClaim["identity"] }>,
+): Promise<Readonly<{ code: string; admissionReference?: string }> | null> {
+    const stored = await readMtlsHandoffInTx(tx, input);
+    if (!stored || stored.handoff.stage !== "browser_started") return null;
+    const { handoff, row, key } = stored;
+    const deleted = await tx.repeatKey.deleteMany({ where: { key, value: row.value, expiresAt: { gt: new Date() } } });
+    if (deleted.count !== 1) return null;
+    const value = MtlsAuthenticationClaimSchema.parse({
         purpose: "native_authentication_claim",
-        identity: params.identity,
-        securityBinding: resolveMtlsSecurityBinding(process.env),
-        team: {
-            teamId: parsed.data.teamId,
-            admissionReference: params.admissionReference.trim(),
-            ...(parsed.data.invitation ? { invitation: parsed.data.invitation } : {}),
-        },
-    }));
-    const updated = await tx.repeatKey.updateMany({
-        where: { key, value: row.value, expiresAt: { gt: new Date() } },
-        data: { value: claimValue },
+        authorization: handoff.authorization,
+        returnTo: handoff.returnTo,
+        identity: input.identity,
+        securityBinding: handoff.securityBinding,
+        ...(handoff.team ? { team: { ...handoff.team, admissionReference: input.reference } } : {}),
     });
-    if (updated.count !== 1) return null;
-    return { code: params.admissionReference.trim(), teamId: parsed.data.teamId };
+    const code = await allocateMtlsReference(tx, JSON.stringify(value), row.expiresAt);
+    return { code, ...(handoff.team ? { admissionReference: input.reference } : {}) };
 }
 
 /**
@@ -280,25 +230,27 @@ export async function completeMtlsTeamHandoffInTx(
  */
 export async function acquireMtlsAuthenticationClaimInTx(
     tx: Tx,
-    params: Readonly<{ code: string; admissionReference?: string }>,
+    params: Readonly<{
+        env: NodeJS.ProcessEnv;
+        code: string;
+        proof: string;
+        scope?: MtlsBrowserScope;
+        admissionReference?: string;
+    }>,
 ): Promise<AcquiredMtlsAuthenticationClaim | null> {
     const code = params.code.toString().trim();
-    if (!code) return null;
+    if (!/^[A-Za-z0-9]{8,128}$/.test(code) || !params.proof) return null;
     const key = `${MTLS_CLAIM_CODE_PREFIX}${code}`;
     const row = await tx.repeatKey.findUnique({
         where: { key },
         select: { value: true, expiresAt: true },
     });
     if (!row || row.expiresAt.getTime() <= Date.now()) return null;
-    let decoded: unknown;
-    try {
-        decoded = JSON.parse(row.value);
-    } catch {
-        return null;
-    }
-    const parsed = MtlsAuthenticationClaimSchema.safeParse(decoded);
-    if (!parsed.success
-        || parsed.data.securityBinding !== resolveMtlsSecurityBinding(process.env)) return null;
+    const parsed = MtlsAuthenticationClaimSchema.safeParse(readStoredJson(row.value));
+    const scope = params.scope ?? { purpose: "sign_in" };
+    if (!parsed.success || parsed.data.securityBinding !== resolveMtlsSecurityBinding(params.env)) return null;
+    const authorization = parsed.data.authorization;
+    if (authorization.purpose !== scope.purpose || !proofHashMatches(params.proof, authorization.proofHash)) return null;
     const team = parsed.data.team;
     if ((team?.admissionReference ?? undefined) !== params.admissionReference) return null;
     return { key, value: row.value, claim: parsed.data };
@@ -338,6 +290,7 @@ async function consumeMtlsPurposeBoundStepUpClaimInTx(
         proof: string;
         requestDigest: string;
         methodCurrent: boolean;
+        env: NodeJS.ProcessEnv;
     }>,
     purpose: "account_encryption_first_key" | "account_password_enrollment",
 ): Promise<
@@ -409,7 +362,7 @@ async function consumeMtlsPurposeBoundStepUpClaimInTx(
     if (
         !params.methodCurrent
         || claim.data.securityBinding
-            !== resolveMtlsSecurityBinding(process.env)
+            !== resolveMtlsSecurityBinding(params.env)
     ) {
         await tx.repeatKey.deleteMany({
             where: { key, value: row.value },
@@ -430,6 +383,7 @@ async function consumeMtlsPurposeBoundStepUpClaimInTx(
     const deleted = await tx.repeatKey.deleteMany({
         where: {
             key,
+            value: row.value,
             expiresAt: { gt: now },
         },
     });
@@ -451,6 +405,7 @@ export async function consumeMtlsFirstKeyStepUpClaimInTx(
         proof: string;
         requestDigest: AccountEncryptionMigrateExternalAuthBindingDigestV1;
         methodCurrent: boolean;
+        env: NodeJS.ProcessEnv;
     }>,
 ) {
     return await consumeMtlsPurposeBoundStepUpClaimInTx(tx, params, "account_encryption_first_key");
@@ -464,6 +419,7 @@ export async function consumeMtlsPasswordEnrollmentStepUpClaimInTx(
         proof: string;
         requestDigest: string;
         methodCurrent: boolean;
+        env: NodeJS.ProcessEnv;
     }>,
 ) {
     return await consumeMtlsPurposeBoundStepUpClaimInTx(tx, params, "account_password_enrollment");

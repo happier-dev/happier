@@ -20,6 +20,8 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'team_owner_transfer_required',
   /** The policy changed since the editor loaded it. */
   'home_policy_revision_conflict',
+  'account_would_lose_all_login_routes',
+  'home_policy_certificate_required_by_team',
   /** Home settings changed since the editor loaded them. */
   'home_settings_revision_conflict',
   'operator_cost_rate_version_conflict',
@@ -182,6 +184,8 @@ const HOME_GOVERNANCE_ERROR_HTTP_STATUS = {
   home_owner_transfer_required: 409,
   team_owner_transfer_required: 409,
   home_policy_revision_conflict: 409,
+  account_would_lose_all_login_routes: 409,
+  home_policy_certificate_required_by_team: 409,
   home_policy_widening_unconfirmed: 409,
   home_settings_revision_conflict: 409,
   operator_cost_rate_version_conflict: 409,

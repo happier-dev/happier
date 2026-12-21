@@ -36,7 +36,7 @@ describe("Account Security native password lifecycle", () => {
                 HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "true",
                 HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "true",
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-                HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test", HAPPIER_SERVER_IDENTITY_ID: "srv_security_home" } });
+                HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1", HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test", HAPPIER_SERVER_IDENTITY_ID: "srv_security_home" } });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
@@ -311,6 +311,7 @@ describe("Account Security native password lifecycle", () => {
         });
         const browserProof = "purpose-bound-enrollment-proof";
         const pending = await createMtlsClaimCode({
+            env: process.env,
             userId: account.id,
             ttlMs: 60_000,
             stepUp: {

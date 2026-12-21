@@ -7,7 +7,7 @@ import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/acco
 import { resolveKeylessAutoProvisionEligibility } from "@/app/auth/keyless/resolveKeylessAutoProvisionEligibility";
 import { isEffectiveHomeAuthMethodActionEnabledInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { linkIdentityInTx } from "@/app/auth/providers/accountIdentityLifecycle";
-import type { MtlsIdentity } from "@/app/auth/providers/mtls/mtlsIdentity";
+import { acceptsMtlsIdentityBinding, readMtlsMappingAdmission, type MtlsIdentity } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { provisionFreshAccountInTx } from "@/app/auth/provisionFreshAccountInTx";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
@@ -71,6 +71,7 @@ export async function finalizeMtlsAuthenticationInTx(
             invitation?: MtlsTeamInvitationReference;
         }>;
         claim?: AcquiredMtlsAuthenticationClaim;
+        env?: NodeJS.ProcessEnv;
     }>,
 ): Promise<Readonly<{
     token: string;
@@ -78,7 +79,7 @@ export async function finalizeMtlsAuthenticationInTx(
     teamId?: string;
     teamInvitationContinuation?: TeamInvitationPostAuthContinuationV1;
 }>> {
-    const env = await readHomeConfigEnvInTx(tx);
+    const env = params.env ?? await readHomeConfigEnvInTx(tx);
     if (params.team?.invitation && !await isTeamMembershipAdmissionEnabled({ tx, env })) abort("not-eligible");
     const team = params.team
         ? await tx.team.findUnique({
@@ -90,11 +91,15 @@ export async function finalizeMtlsAuthenticationInTx(
 
     const existingIdentity = await tx.accountIdentity.findFirst({
         where: { provider: "mtls", providerUserId: params.identity.providerUserId },
-        select: { accountId: true },
+        select: { accountId: true, providerUserId: true, profile: true, eligibilityStatus: true },
     });
+    const settings = readAuthMtlsFeatureEnv(env);
+    const mapping = readMtlsMappingAdmission(env, settings);
+    if (mapping === "changed") abort("not-eligible");
     const existingAccount = existingIdentity !== null;
     let accountId: string;
     if (existingIdentity) {
+        if (!acceptsMtlsIdentityBinding(env, existingIdentity, params.identity)) abort("not-eligible");
         await acquireAccountSessionOwnerMetadataFencesInTx(tx, [existingIdentity.accountId], "content");
         if (!await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
             env,
@@ -121,7 +126,7 @@ export async function finalizeMtlsAuthenticationInTx(
         accountId = existingIdentity.accountId;
     } else {
         const invitation = params.team?.invitation;
-        if (!readAuthMtlsFeatureEnv(env).autoProvision
+        if (!settings.autoProvision
             || !await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
                 env,
                 methodId: "mtls",
@@ -135,6 +140,9 @@ export async function finalizeMtlsAuthenticationInTx(
                 methodId: "mtls",
                 mode: "keyless",
             }))) abort("not-eligible");
+        if (mapping === "unrecorded" && await tx.accountIdentity.findFirst({ where: { provider: "mtls" }, select: { id: true } })) {
+            abort("not-eligible");
+        }
         const eligibility = resolveKeylessAutoProvisionEligibility(env);
         if (!eligibility.ok) abort(eligibility.error);
         accountId = randomUUID();

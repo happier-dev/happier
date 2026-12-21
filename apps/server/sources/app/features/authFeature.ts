@@ -1,6 +1,7 @@
 import { normalizeAuthMethodId } from "@happier-dev/protocol/auth/providers";
 
 import type { FeaturesPayloadDelta, FeaturesResponse } from "./types";
+import { hasDedicatedCertificateGateways } from "@/app/api/utils/apiProxyTrust";
 import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
 import { resolveDeploymentAuthProviderFeatures } from "@/app/auth/providers/deploymentProviderFeatures";
 import { readAuthFeatureEnv, readAuthMtlsFeatureEnv } from "./catalog/readFeatureEnv";
@@ -172,6 +173,13 @@ export function resolveAuthFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDelta
                     "HAPPIER_FEATURE_AUTH_MTLS__MODE",
                     "HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS",
                 ],
+            });
+        } else if (!hasDedicatedCertificateGateways(env)) {
+            misconfig.push({
+                code: "auth_mtls_not_configured",
+                kind: "auth-mtls-config",
+                message: "Certificate sign-in requires dedicated gateway peer addresses in HAPPIER_SERVER_TRUST_PROXY. Restart after changing that setting.",
+                envVars: ["HAPPIER_SERVER_TRUST_PROXY"],
             });
         } else {
             const availability = resolveKeylessAccountsAvailability(env);

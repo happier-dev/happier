@@ -380,9 +380,11 @@ export async function checkHomeAuthenticationPolicyRetainsLoginRoutesInTx(
                 ...(removed.includes("key_challenge") ? [{ publicKey: { not: null } }] : []),
                 // Providers can have retained aliases. Read possible identity
                 // holders and leave provider normalization to the route owner.
-                ...(removed.some(methodId => methodId !== "email_password")
+                ...(removed.some(methodId => methodId !== "email_password" && methodId !== "key_challenge" && methodId !== "mtls")
                     ? [{ AccountIdentity: { some: { eligibilityStatus: { not: "ineligible" as const } } } }]
-                    : []),
+                    : removed.includes("mtls")
+                        ? [{ AccountIdentity: { some: { provider: "mtls", eligibilityStatus: { not: "ineligible" as const } } } }]
+                        : []),
             ],
         }];
     });

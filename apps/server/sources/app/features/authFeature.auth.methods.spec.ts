@@ -19,6 +19,7 @@ describe("resolveAuthFeature (auth.methods)", () => {
             HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
             HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
             HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_SERVER_TRUST_PROXY: "192.0.2.10",
             HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
         } as NodeJS.ProcessEnv);
@@ -85,6 +86,7 @@ describe("resolveAuthFeature (auth.methods)", () => {
             HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
             HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
             HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_SERVER_TRUST_PROXY: "192.0.2.10",
             HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: "1",
             HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "required_e2ee",
@@ -104,6 +106,7 @@ describe("resolveAuthFeature (auth.methods)", () => {
             HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
             HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
             HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_SERVER_TRUST_PROXY: "192.0.2.10",
             HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "required_e2ee",
             HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "e2ee",

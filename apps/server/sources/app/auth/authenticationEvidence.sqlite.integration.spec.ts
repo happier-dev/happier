@@ -24,6 +24,7 @@ describe("authentication-evidence native method currentness", () => {
                 HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "true",
                 HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
                 HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "true",
+                HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1",
                 HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "true",
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             },

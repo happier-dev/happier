@@ -1052,6 +1052,7 @@ describe("featuresRoutes", () => {
                 HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
                 HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
                 HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+                HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1",
                 HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS: "CN=Example Root CA\ncn=Example Intermediate CA",
                 HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS: "example.com, example.org",
             });
