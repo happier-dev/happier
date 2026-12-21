@@ -1,4 +1,5 @@
-import type { Response } from '@playwright/test';
+import type { Page, Response } from '@playwright/test';
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import {
   gotoCommittedWithRetries,
@@ -6,6 +7,7 @@ import {
   gotoDomContentLoadedWithRetries,
   hasPathname,
   normalizeLoopbackBaseUrl,
+  openOwnedAppRoute,
 } from './pageNavigation';
 import * as pageNavigation from './pageNavigation';
 
@@ -845,5 +847,73 @@ describe('waitForSessionActionsHomeUi', () => {
     expect(sessionsTabActivated).toBe(true);
     expect(counts.get('session-getting-started-kind-connect_machine')).toBeGreaterThanOrEqual(2);
     expect(counts.get('session-getting-started-kind-create_session')).toBeGreaterThanOrEqual(1);
+  });
+});
+
+
+describe('openOwnedAppRoute', () => {
+  const url = 'https://app.example.test/deployments/project';
+  const entryBundle = 'https://app.example.test/apps/ui/index.ts.bundle?platform=web';
+
+  function browserBoundary() {
+    const events = new EventEmitter();
+    const goto = vi.fn(async () => null);
+    const page = { goto, url: () => url, waitForTimeout: vi.fn(),
+      on: events.on.bind(events), off: events.off.bind(events) } as unknown as Page;
+    function requestFailed(requestUrl: string, errorText: string) {
+      events.emit('requestfailed', { url: () => requestUrl, failure: () => ({ errorText }) });
+    }
+    return { events, goto, page, requestFailed };
+  }
+
+  it('restarts on the App entry-bundle interruption while the first Link readiness is still pending', async () => {
+    const { events, goto, page, requestFailed } = browserBoundary();
+    const firstReadiness = Promise.withResolvers<void>();
+    const secondReadiness = Promise.withResolvers<void>();
+    const received = Promise.withResolvers<void>();
+    const ready = vi.fn(() => secondReadiness.promise).mockImplementationOnce(() => {
+      received.resolve();
+      return firstReadiness.promise;
+    });
+    const emit = vi.fn();
+    const opened = openOwnedAppRoute({ page, url, ready, emit });
+    await received.promise;
+    requestFailed(entryBundle, 'net::ERR_NETWORK_CHANGED');
+    secondReadiness.resolve();
+    await opened;
+    firstReadiness.resolve();
+    expect(goto).toHaveBeenCalledTimes(2);
+    expect(ready).toHaveBeenCalledTimes(2);
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(events.listenerCount('requestfailed')).toBe(0);
+  });
+
+  it.each([
+    ['https://other.example.test/apps/ui/index.ts.bundle', 'net::ERR_NETWORK_CHANGED'],
+    ['https://app.example.test/v1/account/profile', 'net::ERR_NETWORK_CHANGED'],
+    [entryBundle, 'net::ERR_CONNECTION_REFUSED'],
+  ])('propagates readiness failure after an unrelated request failure (%s, %s)', async (requestUrl, errorText) => {
+    const { events, goto, page, requestFailed } = browserBoundary();
+    const failure = new Error('Selected Link did not mount');
+    const ready = async () => {
+      requestFailed(requestUrl, errorText);
+      throw failure;
+    };
+    await expect(openOwnedAppRoute({ page, url, ready })).rejects.toBe(failure);
+    expect(goto).toHaveBeenCalledTimes(1);
+    expect(events.listenerCount('requestfailed')).toBe(0);
+  });
+
+  it('surfaces a second entry-bundle interruption after one retry', async () => {
+    const { events, goto, page, requestFailed } = browserBoundary();
+    const readiness = Promise.withResolvers<void>();
+    const ready = () => {
+      requestFailed(entryBundle, 'net::ERR_NETWORK_CHANGED');
+      return readiness.promise;
+    };
+    await expect(openOwnedAppRoute({ page, url, ready, emit: vi.fn() })).rejects.toThrow('interrupted twice');
+    readiness.resolve();
+    expect(goto).toHaveBeenCalledTimes(2);
+    expect(events.listenerCount('requestfailed')).toBe(0);
   });
 });

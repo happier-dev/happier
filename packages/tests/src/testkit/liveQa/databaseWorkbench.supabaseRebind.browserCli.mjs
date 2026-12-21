@@ -262,12 +262,12 @@ async function replay(resources, fixture, { rebindOnly, lastLook, palette, paire
             await bind('readOnlyPassword', (await saveSecret('History sibling reader', peer.poolerReader)).source, sibling);
             const databaseRole = login => decodeURIComponent(new URL(login).username).split('.')[0];
             await resources.browserStep((page, open) => replaySupabasePairedHistory({ page,
-                visitFirst: () => open('/deployments/' + encodeURIComponent(owned.projectSourceId), {
+                visitFirst: ready => open('/deployments/' + encodeURIComponent(owned.projectSourceId), {
                     deploymentEnvironment: owned.environmentId, deploymentService: owned.linkId,
-                }),
-                visitSecond: () => open('/deployments/' + encodeURIComponent(sibling.projectSourceId), {
+                }, ready),
+                visitSecond: ready => open('/deployments/' + encodeURIComponent(sibling.projectSourceId), {
                     deploymentEnvironment: sibling.environmentId, deploymentService: sibling.linkId,
-                }),
+                }, ready),
                 firstMarker: historyFirstMarker, afterMarker: historyAfterMarker, secondMarker: peer.marker,
                 firstRole: databaseRole(historyReader), secondRole: databaseRole(peer.poolerReader),
                 focusMonaco: focusMonacoEditor, historyMenuFor: databaseWorkbenchHistoryMenu,

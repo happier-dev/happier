@@ -56,10 +56,13 @@ async function replay(resources) {
         await browserStep(async (page, open) => {
             const id = name => page.getByTestId(name).filter({ visible: true }).last();
             const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).last();
+            const connect = id('database.panel.connect');
+            const availabilityUnknown = id('project-services-page-availability-unknown');
+            const routeReady = () => connect.or(availabilityUnknown).first().waitFor();
             const [profile] = await Promise.all([
                 page.waitForResponse(response => response.ok() && new URL(response.url()).origin === home
                     && new URL(response.url()).pathname === '/v1/account/profile', { timeout: 420_000 }),
-                open(projectPath),
+                open(projectPath, {}, routeReady),
             ]);
             assert.equal((await profile.json()).id, accountId);
             report('signed browser Profile confirmed on exact Home');
@@ -69,9 +72,6 @@ async function replay(resources) {
                 await page.keyboard.insertText(statement);
             };
             let step = 'R1 connect once and browse native row';
-            const connect = id('database.panel.connect');
-            const availabilityUnknown = id('project-services-page-availability-unknown');
-            await connect.or(availabilityUnknown).first().waitFor();
             if (await availabilityUnknown.isVisible() && !await connect.isVisible()) {
                 await availabilityUnknown.getByRole('button', { name: 'Check again', exact: true }).click();
             }

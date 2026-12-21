@@ -14,32 +14,13 @@ function consoleAt(page, visit, focusMonaco, historyMenuFor, report, placement) 
         const open = page.getByTestId('project-deployments.database.query').filter({ visible: true }).last();
         const consoleTab = buttons('Console');
         const run = buttons('Run');
-        let interruption;
-        const observe = request => {
-            if (new URL(request.url()).pathname !== '/apps/ui/index.ts.bundle') return;
-            interruption = request.failure()?.errorText?.match(/^net::ERR_[A-Z_]+$/u)?.[0];
-        };
-        const mount = async () => {
-            report('open ' + placement + ' Deployment Link');
-            await visit();
-            report('mount ' + placement + ' Database Link');
-            await open.waitFor();
-            await open.click();
-            report('mount ' + placement + ' Console');
-            await consoleTab.press('Enter');
-            await run.waitFor();
-        };
-        page.on('requestfailed', observe);
-        try {
-            await mount();
-        } catch (error) {
-            if (interruption !== 'net::ERR_NETWORK_CHANGED') throw error;
-            report('reopen ' + placement + ' Deployment Link after ' + interruption);
-            interruption = undefined;
-            await mount();
-        } finally {
-            page.off('requestfailed', observe);
-        }
+        report('open ' + placement + ' Deployment Link');
+        await visit(() => open.waitFor());
+        report('mount ' + placement + ' Database Link');
+        await open.click();
+        report('mount ' + placement + ' Console');
+        await consoleTab.press('Enter');
+        await run.waitFor();
     }
     async function enter(query) {
         await editor.waitFor();
@@ -87,7 +68,7 @@ export async function replaySupabasePairedHistory({
     const selected = (marker, role) => [marker, role].join(' / ');
     await page.setViewportSize({ width: 1440, height: 900 });
     const first = consoleAt(page, visitFirst, focusMonaco, historyMenuFor, report, 'primary');
-    const second = consoleAt(page, () => visitSecond(page), focusMonaco, historyMenuFor, report, 'secondary');
+    const second = consoleAt(page, visitSecond, focusMonaco, historyMenuFor, report, 'secondary');
 
     await second.open();
     report('record the exact secondary query');

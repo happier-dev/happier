@@ -1,4 +1,4 @@
-import type { Page, Response } from '@playwright/test';
+import type { Page, Request, Response } from '@playwright/test';
 
 export { normalizeLoopbackBaseUrl } from '../network/loopbackBaseUrl';
 import { expandLoopbackBaseUrlCandidates } from '../network/loopbackBaseUrl';
@@ -21,6 +21,46 @@ export async function gotoDomContentLoadedWithRetries(page: GotoPage, url: strin
 
 export async function gotoCommittedWithRetries(page: GotoPage, url: string, timeoutMs = 90_000): Promise<Response | null> {
   return gotoWithRetries(page, url, timeoutMs, 'commit');
+}
+
+const WORKBENCH_APP_BUNDLE_PATH = '/apps/ui/index.ts.bundle';
+const APP_BUNDLE_INTERRUPTION = 'net::ERR_NETWORK_CHANGED';
+
+/** Wait for the selected route's control. Browser actions belong after readiness. */
+export async function openOwnedAppRoute({ page, url, ready, emit = console.log }: Readonly<{
+  page: GotoPage & Pick<Page, 'on' | 'off'>;
+  url: string;
+  ready: () => Promise<void>;
+  emit?: (event: Readonly<{ step: string; code: typeof APP_BUNDLE_INTERRUPTION }>) => void;
+}>): Promise<void> {
+  const app = new URL(url).origin;
+  async function mount(): Promise<'ready' | 'interrupted'> {
+    const interrupted = Promise.withResolvers<'interrupted'>();
+    let bundleInterrupted = false;
+    const observe = (request: Request) => {
+      const failedUrl = new URL(request.url());
+      if (failedUrl.origin === app && failedUrl.pathname === WORKBENCH_APP_BUNDLE_PATH
+          && request.failure()?.errorText === APP_BUNDLE_INTERRUPTION) {
+        bundleInterrupted = true;
+        interrupted.resolve('interrupted');
+      }
+    };
+    async function navigate(): Promise<'ready' | 'interrupted'> {
+      await gotoCommittedWithRetries(page, url);
+      if (bundleInterrupted) return 'interrupted';
+      await ready();
+      return 'ready';
+    }
+    page.on('requestfailed', observe);
+    try {
+      return await Promise.race([navigate(), interrupted.promise]);
+    } finally {
+      page.off('requestfailed', observe);
+    }
+  }
+  if (await mount() === 'ready') return;
+  emit({ step: 'App bundle interrupted before the owned route mounted', code: APP_BUNDLE_INTERRUPTION });
+  if (await mount() === 'interrupted') throw new Error('The same App bundle request was interrupted twice');
 }
 
 async function gotoWithRetries(page: GotoPage, url: string, timeoutMs: number, waitUntil: 'commit' | 'domcontentloaded'): Promise<Response | null> {
