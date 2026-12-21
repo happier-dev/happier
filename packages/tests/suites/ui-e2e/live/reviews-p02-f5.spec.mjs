@@ -84,12 +84,19 @@ await replayReviewJourney('P02-F5', async owner => {
   });
   await assertResolved(1);
   await member.browser('cold Inbox receives a renewed request without navigating', async page => {
-    const socketRead = page.waitForEvent('websocket', { predicate: socket => new URL(socket.url()).host === new URL(home).host });
-    void socketRead.catch(() => {});
+    const homeHost = new URL(home).host;
+    const isHomeSocket = socket => new URL(socket.url()).host === homeHost && !socket.isClosed();
+    let observedSocket;
+    // Observe the connection throughout cold startup. Its readiness budget
+    // starts once the Inbox has mounted.
+    page.on('websocket', socket => {
+      if (isHomeSocket(socket)) observedSocket = socket;
+    });
     await open(page, '/inbox');
-    const socket = await socketRead;
     await expect(visible(page, 'inbox.screen')).toBeVisible();
     await expect(visible(page, 'inbox.empty')).toBeVisible();
+    const socket = observedSocket && !observedSocket.isClosed() ? observedSocket
+      : await page.waitForEvent('websocket', { predicate: isHomeSocket });
     await expect(row(page)).toBeHidden();
     let navigations = 0;
     page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++; });
