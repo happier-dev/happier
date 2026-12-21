@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, rm, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { runWithGitScmCommandRunner, runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
+import { createRealGitScmBackendRuntimeServices, runWithGitScmCommandRunner, runWithRealGitScmRuntime } from '../testkit/scmRuntime.test-support.js';
 import { createGitBackend } from '../backend.js';
 
 const removeArchivedClean = (input: Parameters<NonNullable<ReturnType<typeof createGitBackend>['worktreeRemoveArchivedClean']>>[0]) =>
@@ -112,6 +112,51 @@ describe('archived Session Git worktree cleanup', () => {
     expect(result).toEqual({ status: 'retained', reason: 'checkout_mismatch' });
     await expect(access(foreign.path)).resolves.toBeUndefined();
   });
+
+  it('prunes disjoint origin tips in one Git observation and still removes an exact equivalent checkout', async () => {
+    const f = await fixture();
+    git(f.repo, 'update-ref', '--no-deref', '-d', 'refs/remotes/origin/HEAD');
+    const base = git(f.repo, 'rev-parse', 'main');
+    await writeFile(join(f.path, 'session-work'), 'saved');
+    git(f.path, 'add', 'session-work');
+    git(f.path, 'commit', '-m', 'session work');
+    const gitRuntime = createRealGitScmBackendRuntimeServices();
+    const census = async () => {
+      const commands: string[][] = [];
+      const result = await runWithRealGitScmRuntime(() => runWithGitScmCommandRunner(input => {
+        commands.push([...input.args]);
+        return 'stdoutConsumer' in input ? gitRuntime.runCommandStreaming!(input) : gitRuntime.runCommand(input);
+      }, () => removeArchivedClean({ context: f.context, request: f.request })));
+      return { result, commands };
+    };
+    const addOrigins = async (start: number, end: number) => {
+      for (let index = start; index < end; index += 1) {
+        git(f.repo, 'switch', '-c', `unrelated-${index}`, base);
+        await writeFile(join(f.repo, `unrelated-${index}`), 'unrelated');
+        git(f.repo, 'add', `unrelated-${index}`);
+        git(f.repo, 'commit', '-m', `unrelated ${index}`);
+        git(f.repo, 'update-ref', `refs/remotes/origin/unrelated-${index}`, 'HEAD');
+        git(f.repo, 'switch', 'main');
+      }
+    };
+    await addOrigins(0, 2);
+    const few = await census();
+    await addOrigins(2, 20);
+    const many = await census();
+    expect(few.result).toEqual({ status: 'retained', reason: 'unpublished_commits' });
+    expect(many.result).toEqual(few.result);
+    expect(many.commands).toHaveLength(few.commands.length);
+    expect(many.commands.filter(args => args[0] === 'cherry')).toEqual([]);
+
+    git(f.repo, 'switch', '-c', 'equivalent', base);
+    git(f.repo, 'merge', '--squash', 'session-exact');
+    git(f.repo, 'commit', '-m', 'published work');
+    git(f.repo, 'update-ref', 'refs/remotes/origin/equivalent', 'HEAD');
+    git(f.repo, 'switch', 'main');
+    const landed = await census();
+    expect(landed.result).toEqual({ status: 'removed' });
+    await expect(access(f.path)).rejects.toMatchObject({ code: 'ENOENT' });
+  }, 60_000);
 
   it('skips repeated remote/patch-id publication scan on second pass when HEAD OID is unchanged', async () => {
     const f = await fixture();

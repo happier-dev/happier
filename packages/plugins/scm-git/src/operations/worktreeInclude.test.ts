@@ -38,6 +38,37 @@ async function createRepoFixture() {
 }
 
 describe('.worktreeinclude safe copy on worktree creation', () => {
+    it('does not enumerate unrelated ignored files for a narrow include glob', async () => {
+        const { root, repo } = await createRepoFixture();
+        const worktreePath = join(root, 'wt-narrow-include');
+        git(repo, 'worktree', 'add', '-b', 'narrow-include', worktreePath);
+        for (const checkout of [repo, worktreePath]) {
+            await writeFile(join(checkout, '.gitignore'), '.env.local\n.environment.cfg\nnode_modules/\n');
+        }
+        await writeFile(join(repo, '.env.local'), 'MODE=local\n');
+        await writeFile(join(repo, '.environment.cfg'), 'literal\n');
+        for (let packageIndex = 0; packageIndex < 6; packageIndex += 1) {
+            const dir = join(repo, 'node_modules', `dep-${packageIndex}`);
+            await mkdir(dir, { recursive: true });
+            await Promise.all(Array.from({ length: 50 }, (_, index) => writeFile(join(dir, `file-${index}.js`), '')));
+        }
+        await writeFile(join(repo, '.worktreeinclude'), '.env.*\n.environment.cfg\n');
+        const gitRuntime = createRealGitScmBackendRuntimeServices();
+        const ignoredEnumerationSizes: number[] = [];
+        const result = await runWithBackendRuntimeServices({
+            ...gitRuntime,
+            async runCommand(input) {
+                const result = await gitRuntime.runCommand(input);
+                if (input.args[0] === 'ls-files' && input.args.includes('--ignored')) {
+                    ignoredEnumerationSizes.push(result.stdout.split('\0').filter(Boolean).length);
+                }
+                return result;
+            },
+        }, () => copyWorktreeIncludeFiles({ repoRoot: repo, worktreePath }));
+        expect(result).toEqual({ copiedPaths: ['.environment.cfg', '.env.local'], skippedPaths: [], refusedPaths: [] });
+        expect(ignoredEnumerationSizes).toEqual([2]);
+    });
+
     it.each(['source', 'destination'] as const)('reports a failed %s ignore check as copy_failed without copying or skipping', async (failureLocation) => {
         const { root, repo } = await createRepoFixture();
         const worktreePath = join(root, 'wt-ignore-failure');

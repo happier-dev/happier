@@ -102,7 +102,7 @@ type BranchRange = Readonly<{ head: string; mergeBase: string; hasMergeCommit: b
 type BranchChanges = { branch: string[]; tip: string[] };
 
 /** Paths each whole branch and its last commit change. */
-async function readBranchChanges(input: GitReadInput, branches: readonly BranchRange[]): Promise<readonly BranchChanges[] | null> {
+async function readBranchChanges(input: GitReadInput, branches: readonly Pick<BranchRange, 'head' | 'mergeBase'>[]): Promise<readonly BranchChanges[] | null> {
     const changes = branches.map((): BranchChanges => ({ branch: [], tip: [] }));
     // The second form replaces the commit's parents for the rest of the process, so it comes last.
     const stdin = branches.map(({ head, mergeBase }) => `${head}\n${head} ${mergeBase}\n`).join('');
@@ -150,7 +150,7 @@ const pathSetKey = (paths: readonly string[]): string => [...paths].sort().join(
 
 /** Of the given path sets, those that some single commit on the base changed exactly. */
 async function readPathSetsChangedByOneCommit(
-    input: GitReadInput & Readonly<{ baseRef: string }>,
+    input: GitReadInput & Readonly<{ baseRefs: readonly string[] }>,
     pathSets: readonly (readonly string[])[],
     mergeBases: readonly string[],
 ): Promise<ReadonlySet<string> | null> {
@@ -167,7 +167,7 @@ async function readPathSetsChangedByOneCommit(
         if (commit !== undefined && wanted.has(key)) found.add(key);
     };
     const complete = await readGitRecords({ ...input, separator: '\0',
-        stdin: [input.baseRef, ...(common ? [`^${common}`] : []), '--',
+        stdin: [...input.baseRefs, ...(common ? [`^${common}`] : []), '--',
             // One path that cannot be expressed means walking metadata without a path limit.
             ...(anchors.has(null) ? [] : anchors), ''].join('\n'),
         args: ['log', '--no-follow', '--no-show-signature', '--full-history', '--no-merges', '--no-renames',
@@ -185,6 +185,31 @@ async function readPathSetsChangedByOneCommit(
     });
     settle();
     return complete ? found : null;
+}
+
+/**
+ * Exclude a set of possible bases in one observation when they share the same exact range.
+ * A matching path set is only a prerequisite; each base still needs its own patch proof.
+ */
+export async function mayAnyGitBaseContainEquivalentPatch(input: GitReadInput & Readonly<{
+    head: string;
+    baseTips: readonly string[];
+}>): Promise<boolean> {
+    const reach = await readGitCommitReach({ ...input, heads: input.baseTips, notReachableFrom: [input.head] });
+    if (!reach) return true;
+    const diverged = [...reach].filter(([, facts]) => facts.commits > 0);
+    if (diverged.length === 0) return false;
+    const mergeBase = diverged[0]![1].boundary[0];
+    if (!mergeBase || diverged.some(([, { boundary }]) => boundary.length !== 1 || boundary[0] !== mergeBase)) {
+        return true;
+    }
+    const changes = await readBranchChanges(input, [{ head: input.head, mergeBase }]);
+    const change = changes?.[0];
+    // An empty tip cannot rule out a rebase using path-set evidence.
+    if (!change || change.tip.length === 0) return true;
+    const candidates = await readPathSetsChangedByOneCommit({ ...input, baseRefs: diverged.map(([base]) => base) },
+        [change.branch, change.tip].filter(paths => paths.length > 0), [mergeBase]);
+    return !candidates || candidates.size > 0;
 }
 
 /**
@@ -221,7 +246,7 @@ async function readGitBranchIntegrations(input: GitReadInput & Readonly<{
     if (branches.length === 0) return integrations;
 
     const changes = await readBranchChanges(input, branches);
-    const landed = changes && await readPathSetsChangedByOneCommit(input,
+    const landed = changes && await readPathSetsChangedByOneCommit({ ...input, baseRefs: [input.baseRef] },
         changes.flatMap(({ branch, tip }) => [branch, tip]).filter(paths => paths.length > 0),
         branches.map(({ mergeBase }) => mergeBase));
     await mapWithConcurrency([...branches.entries()], BRANCH_COMPARE_CONCURRENCY, async ([index, { head, mergeBase, hasMergeCommit }]) => {
@@ -237,7 +262,7 @@ async function readGitBranchIntegrations(input: GitReadInput & Readonly<{
             return;
         }
         const { mergeStatus, incomplete } = await detectPatchIdMergedInBase({ cwd: input.cwd, baseRef: input.baseRef,
-            headRef: head, mergeBase, signal: input.signal });
+            headRef: head, mergeBase, branchEvidence: { changedPaths: branch, hasMergeCommit }, signal: input.signal });
         integrations.set(head, incomplete ? UNMERGED_INCOMPLETE : { mergeStatus });
     });
     return integrations;
