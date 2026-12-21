@@ -3,9 +3,8 @@ import { HomeGovernanceErrorV1Schema, HomeReachabilityGetInputV1Schema, HomeReac
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
-import { readHomeReachability, setHomeIrohMode } from "@/app/home/reachability/homeReachability";
-import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
-import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import { projectHomeReachability, readHomeReachability, setHomeIrohMode } from "@/app/home/reachability/homeReachability";
+import { readRequestHomeEnv, readRequestHomeEnvAndSettingsRevision } from "@/app/home/settings/requestHomeEnv";
 import { resolveInferredPublicServerAccess } from "@/app/integrations/publicUrl/publicServerUrlInference";
 import { inReadSnapshot } from "@/storage/inTx";
 
@@ -60,8 +59,10 @@ export function registerHomeReachabilityRoutes(app: Fastify): void {
         },
         async (request, reply) => {
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
-            const env = await readRequestHomeEnv(request);
-            const outcome = await setHomeIrohMode({ actorAccountId: request.userId, mode: request.body.mode, env });
+            const { env, revision } = await readRequestHomeEnvAndSettingsRevision(request);
+            const outcome = await setHomeIrohMode({
+                actorAccountId: request.userId, mode: request.body.mode, settingsRevision: revision, env,
+            });
             switch (outcome.status) {
                 case "forbidden":
                     return await reply.code(FORBIDDEN_STATUS).send({ error: "home_governance_forbidden" as const });
@@ -78,9 +79,17 @@ export function registerHomeReachabilityRoutes(app: Fastify): void {
                         .code(homeGovernanceErrorHttpStatusV1("home_settings_revision_conflict"))
                         .send({ error: "home_settings_revision_conflict" as const });
                 case "applied": {
-                    // The mode was stored in this request, so read the overlay again for the answer.
-                    const access = await resolveInferredPublicServerAccess(process.env).catch(() => null);
-                    return await reply.send(await readHomeReachability({ env: await readHomeConfigEnv(), access }));
+                    const access = await resolveInferredPublicServerAccess(env).catch(() => null);
+                    const projectedEnv = access?.inferred
+                        ? await readRequestHomeEnv(request, { inferred: { HAPPIER_PUBLIC_SERVER_URL: access.inferred.url } })
+                        : env;
+                    return await reply.send(projectHomeReachability({
+                        env: projectedEnv,
+                        access,
+                        iroh: outcome.endpoint,
+                        irohAvailable: true,
+                        appliedMode: outcome.mode,
+                    }));
                 }
             }
         },

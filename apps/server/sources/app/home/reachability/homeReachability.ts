@@ -8,7 +8,6 @@ import { readHomeConfigValueSource } from "@/app/home/settings/homeConfigProvena
 import {
     HomeSettingsMutationAbortError,
     REACHABILITY_ROUTED_SETTING_KEYS,
-    readHomeSettingsInTx,
     setHomeSettingsInTx,
 } from "@/app/home/settings/homeSettings";
 import type { InferredPublicServerAccess } from "@/app/integrations/publicUrl/publicServerUrlInference";
@@ -83,13 +82,14 @@ export function projectHomeReachability(params: Readonly<{
     access: InferredPublicServerAccess | null;
     iroh: HomeIrohEndpointState;
     irohAvailable: boolean;
+    appliedMode?: HomeIrohModeV1;
 }>): HomeReachabilityV1 {
     return {
         ...projectHomeIngressReachability(params),
         webApp: projectWebApp(params.env),
         iroh: {
             availability: params.irohAvailable ? "available" : "not_available",
-            mode: readServerConfig(params.env, SERVER_CONFIG.HAPPIER_HOME_IROH_MODE) === "disabled" ? "disabled" : "enabled",
+            mode: params.appliedMode ?? (readServerConfig(params.env, SERVER_CONFIG.HAPPIER_HOME_IROH_MODE) === "disabled" ? "disabled" : "enabled"),
             modeFixed: readHomeConfigValueSource(params.env, IROH_MODE_KEY) === "deployment",
             state: projectIrohState(params.iroh),
             endpointId: params.iroh.snapshot?.endpoint.endpointId ?? null,
@@ -111,7 +111,7 @@ export async function readHomeReachability(params: Readonly<{
 }
 
 export type HomeIrohModeSetResult =
-    | Readonly<{ status: "applied" }>
+    | Readonly<{ status: "applied"; mode: HomeIrohModeV1; endpoint: HomeIrohEndpointState }>
     | Readonly<{ status: "forbidden" }>
     | Readonly<{ status: "not_available" }>
     | Readonly<{ status: "needs_public_address" }>
@@ -135,12 +135,12 @@ function hasHttpsPublicAddress(env: ServerConfigEnv): boolean {
 export async function setHomeIrohMode(params: Readonly<{
     actorAccountId: string;
     mode: HomeIrohModeV1;
+    settingsRevision: number;
     /** The live configuration overlay of the request. */
     env: ServerConfigEnv;
 }>): Promise<HomeIrohModeSetResult> {
     const composition = readHomeIrohComposition();
     const written = await inTx(async (tx) => {
-        const current = await readHomeSettingsInTx(tx);
         const refuse = (reason: "not_available" | "needs_public_address") => ({ status: "preparation_refused" as const, reason });
         // The settings owner admits and authorizes the actor once, then runs this preparation.
         const result = await setHomeSettingsInTx<ReturnType<typeof refuse>>(tx, {
@@ -148,7 +148,7 @@ export async function setHomeIrohMode(params: Readonly<{
             write: () => {
                 if (!composition || readHomeConfigValueSource(params.env, IROH_MODE_KEY) === "deployment") return refuse("not_available");
                 if (params.mode === "disabled" && !hasHttpsPublicAddress(params.env)) return refuse("needs_public_address");
-                return { expectedRevision: current.revision, values: { [IROH_MODE_KEY]: params.mode } };
+                return { expectedRevision: params.settingsRevision, values: { [IROH_MODE_KEY]: params.mode } };
             },
             routedKeys: REACHABILITY_ROUTED_SETTING_KEYS,
         });
@@ -173,7 +173,8 @@ export async function setHomeIrohMode(params: Readonly<{
         if (error instanceof HomeSettingsMutationAbortError) return { status: error.status };
         throw error;
     });
-    if (written.status !== "applied" || !composition) return written;
+    if (written.status !== "applied") return written;
+    if (!composition) return { status: "not_available" };
 
     const state = params.mode === "disabled" ? await retireHomeIrohEndpoint() : await resumeHomeIrohEndpoint();
     log({ module: "iroh", status: state.status, reason: state.failureReason ?? undefined }, `Home direct connections turned ${params.mode === "disabled" ? "off" : "on"} by the owner`);
@@ -182,5 +183,5 @@ export async function setHomeIrohMode(params: Readonly<{
         continuityStore: composition.continuityStore,
         visibility: "authenticated",
     });
-    return written;
+    return { status: "applied", mode: params.mode, endpoint: state };
 }

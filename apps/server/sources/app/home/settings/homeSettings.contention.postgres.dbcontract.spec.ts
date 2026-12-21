@@ -111,7 +111,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("H
     }
 
     async function writeSettings(writer: "settings" | "iroh", actorAccountId: string) {
-        if (writer === "iroh") return await setHomeIrohMode({ actorAccountId, mode: "disabled", env: reachabilityEnv });
+        if (writer === "iroh") return await setHomeIrohMode({ actorAccountId, mode: "disabled", settingsRevision: 0, env: reachabilityEnv });
         return await setHomeSettings({ actorAccountId,
             write: { expectedRevision: 0, values: { HAPPIER_HOME_DISPLAY_NAME: "Hot cursor Home" } } });
     }
