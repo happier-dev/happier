@@ -826,6 +826,7 @@ test('an SDK edit still renders Protocol exports without running the unrelated A
 test('Protocol and plugin UI edits render scoped exports but escalate multi-plugin work before rendering', async t => {
   const protocol = 'packages/protocol/src/usage/coach.ts';
   const action = 'packages/protocol/src/actions/executor/workflowAccountActions.ts';
+  const consumers = ['apps/ui/sources/compose.ts', 'apps/server/sources/run.ts', 'apps/cli/src/send.ts'];
   const sdkEntry = 'packages/sdk/scripts/generateActions.ts';
   const sdkOutput = 'packages/sdk/src/actions/generated.ts';
   const markdown = 'packages/protocol/src/messages/markdownPlainText.ts';
@@ -866,6 +867,7 @@ test('Protocol and plugin UI edits render scoped exports but escalate multi-plug
     ...Object.fromEntries(routes.map(path => [path, 'old'])),
     [approval]: 'old',
     [action]: props,
+    ...Object.fromEntries(consumers.map(path => [path, 'export {};'])),
     [sdkEntry]: `import { copyFileSync } from 'node:fs'; copyFileSync('${action}', '${sdkOutput}');`,
     [sdkOutput]: 'old',
     [protocol]: props,
@@ -884,9 +886,16 @@ test('Protocol and plugin UI edits render scoped exports but escalate multi-plug
   const revised = props.replace('string', 'string | number');
   const actionPacket = change(action, revised);
   assert.equal(await publicationRenderScope(actionPacket), 'scoped');
-  const actionRender = await renderRuntimeGeneratedOutputs({ ...actionPacket, scopedOnly: true });
+  for (const path of consumers) write(path, 'export const send = true;');
+  git('add', ...consumers);
+  const mixed = { ...actionPacket, tree: git('write-tree'), paths: [action, ...consumers] };
+  assert.equal(await publicationRenderScope(mixed), 'scoped');
+  assert.deepEqual((await renderBundledProductOutputs({ ...mixed, scopedOnly: true })).files, []);
+  const actionRender = await renderRuntimeGeneratedOutputs({ ...mixed, scopedOnly: true });
   assert.deepEqual(actionRender.files, [...routes.map(key => [key, 'route']), [approval, 'approved'], [sdkOutput, revised]]);
+  assert.equal(await publicationRenderScope({ ...mixed, paths: [...mixed.paths, 'pnpm-lock.yaml'] }), 'full');
   assert.equal(await publicationRenderScope({ ...actionPacket, paths: [action, sdkEntry] }), 'full');
+  for (const path of consumers) change(path, 'export {};');
   change(action, props);
   const isolated = change(markdown, 'export const limit = 2;');
   assert.equal(await publicationRenderScope(isolated), 'scoped');

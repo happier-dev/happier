@@ -1414,12 +1414,18 @@ function runtimeGeneratedSelection(repo, git, base, tree, paths, conservative) {
   };
 }
 
+// A consumer can land with its Protocol producer. The writer selection still
+// covers the whole packet, including App paths that select their own outputs.
+const isProtocolSourcePacket = paths => paths.some(path => path.startsWith('packages/protocol/src/'))
+  && paths.every(path => TEST_OR_DOC.test(path) || path.startsWith('packages/protocol/src/')
+    || path.startsWith('apps/ui/sources/') || path.startsWith('apps/server/sources/') || path.startsWith('apps/cli/src/'));
+
 function runtimeGenerationScope(selected, standalone, paths) {
   // The router, approval metadata and SDK methods read the Action catalog
   // without running the SDK declaration compiler.
   if (standalone.every(({ entry }) => entry === sdkActionsEntry)
     && selected.metadata && !selected.translations && !selected.api && !selected.toolchain
-    && paths.every(path => TEST_OR_DOC.test(path) || path.startsWith('packages/protocol/src/'))) return 'scoped';
+    && isProtocolSourcePacket(paths)) return 'scoped';
   if (Object.values(selected).some(Boolean)) return 'full';
   if (!standalone.length) return 'none';
   if (standalone.length === 1 && standalone[0].entry === websiteSliceEntry
@@ -1599,7 +1605,7 @@ export async function publicationRenderScope({ repo, base, tree, paths }) {
     if (scope === 'full') return 'full';
     // Let the bundled renderer select the actual readers on the replayed tree,
     // just as for other shared sources. It escalates before a multi-plugin run.
-    if (sources.length && sources.every(path => path.startsWith('packages/protocol/src/'))) return 'scoped';
+    if (isProtocolSourcePacket(sources)) return 'scoped';
     return sources.length === 1 && await sameSharedSourceRuntime(git, base, tree, sources[0]) ? 'scoped' : 'full';
   }
   // A shared edit can reach a plugin through an import. Use scoped admission
