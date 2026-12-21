@@ -91,7 +91,11 @@ export async function resolveManagedPresetPool(params: Context & Readonly<{
         ({ ok: true as const, value: { kind: 'unavailable' as const, poolId: params.input.poolId, reason, code } });
     try {
         const initial = await inReadSnapshot(async tx => {
-            const found = await getMachinePresetInTx(tx, { ...params, input: { homeId: params.input.preset.homeId, id: params.input.preset.id } });
+            const found = await getMachinePresetInTx(tx, {
+                ...params,
+                input: { homeId: params.input.preset.homeId, id: params.input.preset.id },
+                includeLastUsedAt: false,
+            });
             if (found.kind === 'refused') throw new ManagedMachineError(found.code);
             const preset = found.preset;
             if (preset.revision !== params.input.preset.revision) throw new ManagedMachineError('request_conflict');

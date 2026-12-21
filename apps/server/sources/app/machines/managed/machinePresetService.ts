@@ -1099,7 +1099,10 @@ export async function readMachinePresetSetupSourcesInTx(tx: Tx, params: PresetCo
     };
 }
 
-export async function getMachinePresetInTx(tx: Tx, params: PresetPreparationContext & Readonly<{ input: ManagedMachinePresetGetInputV1 }>): Promise<ManagedMachinePresetGetResultV1> {
+export async function getMachinePresetInTx(tx: Tx, params: PresetPreparationContext & Readonly<{
+    input: ManagedMachinePresetGetInputV1;
+    includeLastUsedAt?: boolean;
+}>): Promise<ManagedMachinePresetGetResultV1> {
     if (!params.presetPreparationAdmission) await requireHomeInTx(tx, params.input.homeId);
     const row = await tx.managedMachinePreset.findFirst({ where: { id: params.input.id, homeId: params.input.homeId } });
     const owner = row ? ownerOf(row) : null;
@@ -1110,7 +1113,7 @@ export async function getMachinePresetInTx(tx: Tx, params: PresetPreparationCont
     const access = row ? params.presetPreparationAdmission ? { teamArchivedAt: null }
         : owner?.kind === 'team' ? teamAccess : await resolvePresetAccessInTx(tx, params, owner!, 'read') : null;
     if (!row || !access) return { kind: "refused", code: "preset_not_found" };
-    const lastUsedAt = params.presetPreparationAdmission ? undefined
+    const lastUsedAt = params.presetPreparationAdmission || params.includeLastUsedAt === false ? undefined
         : (await readPresetLastUsedTimesInTx(tx, row.homeId, [row.id])).get(row.id);
     return { kind: "found", preset: projectPreset(inheritPresetOwnerArchive(row, access.teamArchivedAt), lastUsedAt) };
 }

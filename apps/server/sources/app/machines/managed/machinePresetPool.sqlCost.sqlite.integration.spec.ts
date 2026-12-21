@@ -227,8 +227,8 @@ describe('machinePresetPool resolveManagedPresetPool SQL cost (SQLite integratio
 
         // K=10 must use the same set read as K=2.
         console.info({ K2: smallSqlCount, K10: largeSqlCount });
-        // One preset last-used read and one batched locality read.
-        expect([smallSqlCount.managedMachineReads, largeSqlCount.managedMachineReads]).toEqual([2, 2]);
+        // Pool placement needs the batched locality read only. The preset's last-used time is a display fact.
+        expect([smallSqlCount.managedMachineReads, largeSqlCount.managedMachineReads]).toEqual([1, 1]);
         expect([smallSqlCount.poolReads, largeSqlCount.poolReads]).toEqual([2, 2]);
     });
 });
