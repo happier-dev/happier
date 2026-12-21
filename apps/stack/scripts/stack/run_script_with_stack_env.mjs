@@ -12,6 +12,12 @@ import { getComponentDir, resolveStackEnvPath } from '../utils/paths/paths.mjs';
 import { resolveLocalhostHost } from '../utils/paths/localhost_host.mjs';
 import { killProcessTree, run } from '../utils/proc/proc.mjs';
 import { pruneLogsByCount } from '../utils/proc/pruneLogsByCount.mjs';
+import {
+  isExecutionHostStackService,
+  publishExecutionHostStackReady,
+  shouldReleaseExecutionHostStack,
+  startExecutionHostStackService,
+} from '../utils/service/execution_host_stack_service.mjs';
 import { coercePort } from '../utils/server/port.mjs';
 import { waitForHttpOk } from '../utils/server/server.mjs';
 import { getCliHomeDirFromEnvOrDefault } from '../utils/stack/dirs.mjs';
@@ -361,6 +367,20 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
   if (isStartLike && wantsRestart && !isStartLikeJsonDryRun) {
     assertRestartHasNoControlOnlyArgs(args);
   }
+  if (isStartLike && !isStartLikeJsonDryRun && !args.includes('--help') && !args.includes('-h')
+      && shouldReleaseExecutionHostStack()) {
+    await startExecutionHostStackService({
+      rootDir, stackName, command: scriptPath === 'dev.mjs' ? 'dev' : 'start', args, background,
+    });
+    return;
+  }
+  const serviceStartup = isStartLike && isExecutionHostStackService();
+  let serviceReady = false;
+  const publishServiceReady = async (pid) => {
+    if (!serviceStartup) return;
+    await publishExecutionHostStackReady(pid);
+    serviceReady = true;
+  };
   await withStackEnv({
     stackName,
     extraEnv,
@@ -377,6 +397,7 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
         }
       : null,
     fn: async ({ env, envPath, stackEnv, runtimeStatePath, runtimeState }) => {
+      if (serviceStartup) delete env.NOTIFY_SOCKET;
       if (isStartLikeJsonDryRun) {
         // JSON is a dry-run owned by the inner command. Do not preflight, stop, allocate ports,
         // claim runtime state, or wait for readiness in the outer stack wrapper.
@@ -785,6 +806,7 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
                   `[stack] log: ${logPath}`
               );
             }
+            await publishServiceReady(child.pid);
           } catch (e) {
             // Attach some log context so failures are debuggable even when a higher-level
             // command cleans up the sandbox directory afterwards.
@@ -932,6 +954,7 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
                 `[stack] log: ${logPath}`
             );
           }
+          await publishServiceReady(child.pid);
         } catch (e) {
           try {
             const tail = await readLastLines(logPath, 160);
@@ -970,4 +993,6 @@ export async function runStackScriptWithStackEnv({ rootDir, stackName, scriptPat
       await run(process.execPath, [join(rootDir, 'scripts', scriptPath), ...args], { cwd: rootDir, env });
     },
   });
+  // Reusing an already running Stack needs no new systemd main PID.
+  if (serviceStartup && !serviceReady) await publishServiceReady();
 }

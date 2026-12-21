@@ -21,6 +21,7 @@ import { renderQrAscii } from './utils/ui/qr.mjs';
 import { resolveMobileQrPayload } from './utils/mobile/dev_client_links.mjs';
 import { worktreeSpecFromDir } from './utils/git/worktrees.mjs';
 import { stopStackForTuiExit } from './utils/tui/cleanup.mjs';
+import { shouldReleaseExecutionHostStack } from './utils/service/execution_host_stack_service.mjs';
 import {
   extractTuiLaunchOptions,
   inferTuiStackName,
@@ -1375,7 +1376,7 @@ async function main() {
   }
 
   let exiting = false;
-  async function shutdownAndExit(code = 0) {
+  async function shutdownAndExit(code = 0, { stopOwnedStack = true } = {}) {
     if (exiting) return;
     exiting = true;
 
@@ -1421,7 +1422,7 @@ async function main() {
     // Best-effort cleanup: when the TUI runs a long-lived `dev/start` command, ensure all
     // stack-owned infra processes are stopped (server/expo/daemon) even if the child exits early.
     let cleanupError = null;
-    if (stackName && isTuiStartLikeForwardedArgs(forwarded)) {
+    if (stopOwnedStack && stackName && isTuiStartLikeForwardedArgs(forwarded)) {
       const expectedRuntimeOwner = runtimeOwnershipTracker.getExpectedOwner();
       if (expectedRuntimeOwner) {
         try {
@@ -1457,9 +1458,16 @@ async function main() {
     });
   }
 
-  // Ensure we still clean up if the process receives an actual signal (e.g. watch reload / external stop).
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+  const detachOnSignal = shouldReleaseExecutionHostStack();
+  const handleTerminalSignal = detachOnSignal
+    ? () => { void shutdownAndExit(0, { stopOwnedStack: false }).catch(error => {
+        console.error(`[tui] detach failed: ${error.message}`);
+        process.exit(1);
+      }); }
+    : shutdown;
+  process.on('SIGINT', handleTerminalSignal);
+  process.on('SIGTERM', handleTerminalSignal);
+  if (detachOnSignal) process.on('SIGHUP', handleTerminalSignal);
 
   ensureTuiStdinMode(process.stdin);
   const onData = (d) => {

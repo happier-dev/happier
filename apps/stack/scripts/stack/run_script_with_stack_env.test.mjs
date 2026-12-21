@@ -8,10 +8,57 @@ import { join } from 'node:path';
 
 import { captureStackRuntimeStopSnapshot } from '../utils/stack/runtime_state.mjs';
 import { withStackEnv } from './stack_environment.mjs';
+import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
+import { runNodeCapture } from '../testkit/core/run_node_capture.mjs';
 import {
   killDetachedProcessGroup,
   spawnDaemonLikeProcess,
 } from '../testkit/core/spawn_daemon_like_process.mjs';
+
+test('Linux execution-host re-entry starts the Stack through the user manager', {
+  skip: process.platform !== 'linux',
+}, async (t) => {
+  const fixture = await createTempFixture(t);
+  const stackName = 'qa-execution-host-service';
+  const stackDir = fixture.path('stacks', stackName);
+  const managerLog = fixture.path('manager.json');
+  await mkdir(stackDir, { recursive: true });
+  await mkdir(fixture.path('scripts'));
+  await writeFile(join(stackDir, 'env'), `HAPPIER_STACK_REPO_DIR=${fixture.root}\n`);
+  await writeFile(fixture.path('scripts', 'dev.mjs'), 'throw new Error("ran the Stack inside the execution-host scope");\n');
+  await writeFile(fixture.path('systemd-run'), `#!${process.execPath}\n`
+    + `require('node:fs').writeFileSync(${JSON.stringify(managerLog)}, JSON.stringify(process.argv.slice(2)));\n`, { mode: 0o700 });
+  const owner = new URL('./run_script_with_stack_env.mjs', import.meta.url).href;
+  const result = await runNodeCapture(['--input-type=module', '-e', `
+    import { runStackScriptWithStackEnv } from ${JSON.stringify(owner)};
+    await runStackScriptWithStackEnv(${JSON.stringify({
+      rootDir: fixture.root, stackName, scriptPath: 'dev.mjs', args: ['--mobile', '--watch'], background: true,
+    })});
+  `], { env: {
+    PATH: `${fixture.root}:${process.env.PATH}`,
+    HOME: fixture.root,
+    HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'),
+    HAPPIER_STACK_EXECUTION_HOST_REENTRY: '1',
+  } });
+  const invocation = await readFile(managerLog, 'utf8').then(JSON.parse, () => null);
+  assert.ok(invocation, `Stack start did not reach the user manager\n${result.stderr}`);
+  assert.equal(result.code, 0, result.stderr);
+  assert.ok(invocation.includes('--user'));
+  assert.ok(invocation.includes('--property=KillMode=process'));
+  assert.ok(!invocation.includes('--scope'));
+  assert.match(invocation.join(' '), /qa-execution-host-service/);
+  assert.match(invocation.join(' '), /--mobile.*--watch/);
+});
+
+test('execution-host service placement is limited to Linux re-entry', async () => {
+  const { shouldReleaseExecutionHostStack } = await import('../utils/service/execution_host_stack_service.mjs');
+  const reentry = { HAPPIER_STACK_EXECUTION_HOST_REENTRY: '1' };
+  assert.equal(shouldReleaseExecutionHostStack({ platform: 'linux', env: reentry }), true);
+  assert.equal(shouldReleaseExecutionHostStack({ platform: 'linux', env: {} }), false);
+  for (const platform of ['darwin', 'win32']) {
+    assert.equal(shouldReleaseExecutionHostStack({ platform, env: reentry }), false);
+  }
+});
 
 async function withHealthyStackServer(run, { dropConnection = false } = {}) {
   const server = createServer((_request, response) => {
