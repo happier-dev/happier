@@ -20,8 +20,7 @@ import {
 import { homeAdmissionCarrierVerdict, readHomeAdmissionExplicitRefusal, readHomeAdmissionRequestRejection, type HomeAdmissionReadObservation } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { parseToken } from '@/utils/auth/parseToken';
-import { createCapturedServerReadTransport, type CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
-import { lendHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
+import { createCapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { bufferResponse } from '@/sync/http/bufferResponse';
 import { bindAccountEncryptionObservation, captureAccountEncryptionObservationForHome,
     matchesAccountEncryptionObservationCredentials } from '@/sync/http/accountEncryptionObservationBinding';
@@ -210,6 +209,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                 // Material survives access renewal. Use the current bearer for each demanded identity read.
                 const credentials = owner.requestCredentials;
                 const observation = captureAccountEncryptionObservationForHome({ serverId, endpointUrl: serverUrl, credentials });
+                let publishedTerminalRefusal = false;
                 const transport = createCapturedServerReadTransport({ serverId, credentials,
                     profile: getServerProfileById(serverId) ?? { serverUrl }, accountEncryptionObservation: observation,
                     ...(onAdmission ? {
@@ -217,42 +217,27 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                         onCarrier: result => onAdmission.publish(homeAdmissionCarrierVerdict(result)),
                         onAuthenticationRefusal: async (response: Response) => {
                             const refusal = await readHomeAdmissionExplicitRefusal(response);
-                            if (refusal) onAdmission.publish(refusal);
+                            if (refusal && !publishedTerminalRefusal) {
+                                publishedTerminalRefusal = true;
+                                onAdmission.publish(refusal);
+                            }
                         },
                     } : {}),
                 });
-                let rejectedResponse: Response | null = null;
-                const readTransport: CapturedServerReadTransport = onAdmission
-                    ? lendHttpConditionalTransportScope({
-                        serverId: transport.serverId,
-                        ...(transport.scope ? { scope: transport.scope } : {}),
-                        get key() { return transport.key; },
-                        ...(transport.sharedReadKey !== undefined ? { get sharedReadKey() { return transport.sharedReadKey; } } : {}),
-                        read: (path, init, options, consumeResponse) => transport.read(path, init, options, async response => {
-                            const copy = await bufferResponse(response);
-                            if (!copy.ok) rejectedResponse = copy.clone();
-                            return await consumeResponse(copy);
-                        }),
-                    }, transport)
-                    : transport;
                 const request = bindAccountEncryptionObservation(async (path: string, init?: RequestInit) =>
-                    transport.read(path, init, { includeAuth: false, retry: 'none' }, async response => {
-                        const copy = await bufferResponse(response);
-                        if (onAdmission && !copy.ok) rejectedResponse = copy.clone();
-                        return copy;
-                    }), observation);
+                    transport.read(path, init, { includeAuth: false, retry: 'none' }, bufferResponse), observation);
                 try {
-                    const identity = await fetchAccountEncryptionIdentity(credentials, { request, readTransport, usage: 'identity',
+                    const identity = await fetchAccountEncryptionIdentity(credentials, { request, readTransport: transport, usage: 'identity',
                         ...(onAdmission?.signal ? { signal: onAdmission.signal } : {}) });
                     onAdmission?.publish({ kind: 'ready' });
                     return identity;
                 } catch (error) {
-                    if (onAdmission) {
-                        const failure = readHomeAdmissionRequestRejection(error);
-                        const refusal = rejectedResponse && (!failure || !failure.retryable)
-                            ? await readHomeAdmissionExplicitRefusal(rejectedResponse) : null;
-                        const verdict = refusal ?? failure;
-                        if (verdict) onAdmission.publish(verdict);
+                    if (onAdmission && !publishedTerminalRefusal) {
+                        const verdict = readHomeAdmissionRequestRejection(error);
+                        if (verdict) {
+                            publishedTerminalRefusal = true;
+                            onAdmission.publish(verdict);
+                        }
                     }
                     throw error;
                 }

@@ -493,7 +493,7 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
         }
     });
 
-    it("carries typed Home admission refusals (credential_scope_retired and update_required) to a joining resolveScopedAccountEncryption waiter", async () => {
+    it("carries typed Home admission refusals (credential_scope_retired and update_required) once per attempt whether admission joins or initiates the shared flight", async () => {
         const cases = [
             {
                 name: "credential_scope_retired",
@@ -524,68 +524,77 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
             },
         ] as const;
 
-        for (const testCase of cases) {
-            vi.stubEnv("EXPO_PUBLIC_HAPPY_STORAGE_SCOPE", `curr-owner-refusal-${testCase.name}-${crypto.randomUUID()}`);
-            const { upsertAndActivateServer } = await import("@/sync/domains/server/serverRuntime");
-            const { createCapturedServerReadTransport } = await import("@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport");
-            const { resolveScopedAccountEncryption } = await import("@/sync/encryption/scopedAccountEncryption");
-            const {
-                fetchOperationAccountEncryptionIdentity,
-                invalidateAccountEncryptionModeCache,
-            } = await import("./apiAccountEncryptionMode");
+        for (const position of ["joining", "initiating"] as const) {
+            for (const testCase of cases) {
+                vi.stubEnv("EXPO_PUBLIC_HAPPY_STORAGE_SCOPE", `curr-owner-refusal-${position}-${testCase.name}-${crypto.randomUUID()}`);
+                const { upsertAndActivateServer } = await import("@/sync/domains/server/serverRuntime");
+                const { createCapturedServerReadTransport } = await import("@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport");
+                const { resolveScopedAccountEncryption } = await import("@/sync/encryption/scopedAccountEncryption");
+                const {
+                    fetchOperationAccountEncryptionIdentity,
+                    invalidateAccountEncryptionModeCache,
+                } = await import("./apiAccountEncryptionMode");
 
-            const home = await upsertAndActivateServer({
-                serverUrl: `https://curr-owner-${testCase.name}.example.test`,
-                name: `Curr Owner ${testCase.name}`,
-            });
-            const credentials = {
-                token: `e30.${Buffer.from(JSON.stringify({ sub: `acct-${testCase.name}` })).toString("base64url")}.sig`,
-                secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-                custody: "historical" as const,
-            };
+                const home = await upsertAndActivateServer({
+                    serverUrl: `https://curr-owner-${position}-${testCase.name}.example.test`,
+                    name: `Curr Owner ${position} ${testCase.name}`,
+                });
+                const credentials = {
+                    token: `e30.${Buffer.from(JSON.stringify({ sub: `acct-${position}-${testCase.name}` })).toString("base64url")}.sig`,
+                    secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                    custody: "historical" as const,
+                };
 
-            const gate = createDeferred<void>();
-            let currentnessCalls = 0;
-            setRuntimeFetch(async (url) => {
-                if (new URL(String(url)).pathname === "/v1/account/encryption/currentness") {
-                    currentnessCalls += 1;
-                    await gate.promise;
-                    return Response.json(testCase.body, { status: testCase.status });
-                }
-                return new Response("{}", { status: 200 });
-            });
+                const entered = createDeferred<void>();
+                const gate = createDeferred<void>();
+                let currentnessCalls = 0;
+                setRuntimeFetch(async (url) => {
+                    if (new URL(String(url)).pathname === "/v1/account/encryption/currentness") {
+                        currentnessCalls += 1;
+                        entered.resolve();
+                        await gate.promise;
+                        return Response.json(testCase.body, { status: testCase.status });
+                    }
+                    return new Response("{}", { status: 200 });
+                });
 
-            const rawRequest = createServerFetchAtEndpoint({ endpointUrl: home.serverUrl, serverId: home.id, credentials });
-            const profile = createCapturedServerReadTransport({
-                serverId: home.id,
-                credentials,
-                profile: { serverUrl: home.serverUrl },
-            });
+                const rawRequest = createServerFetchAtEndpoint({ endpointUrl: home.serverUrl, serverId: home.id, credentials });
+                const profile = createCapturedServerReadTransport({
+                    serverId: home.id,
+                    credentials,
+                    profile: { serverUrl: home.serverUrl },
+                });
 
-            const published: unknown[] = [];
-            const nonAdmissionPromise = fetchOperationAccountEncryptionIdentity(credentials, {
-                request: rawRequest,
-                readTransport: profile,
-            });
-            const admissionPromise = resolveScopedAccountEncryption({
-                serverId: home.id,
-                serverUrl: home.serverUrl,
-                credentials,
-                onAdmission: {
-                    isCurrent: () => true,
-                    publish: (verdict) => { published.push(verdict); },
-                },
-            });
+                const published: Array<{ kind: string }> = [];
+                const startNonAdmission = () => fetchOperationAccountEncryptionIdentity(credentials, {
+                    request: rawRequest,
+                    readTransport: profile,
+                });
+                const startAdmission = () => resolveScopedAccountEncryption({
+                    serverId: home.id,
+                    serverUrl: home.serverUrl,
+                    credentials,
+                    onAdmission: {
+                        isCurrent: () => true,
+                        publish: (verdict) => { published.push(verdict as { kind: string }); },
+                    },
+                });
 
-            await new Promise((resolve) => setTimeout(resolve, 20));
-            gate.resolve();
+                const firstPromise = position === "joining" ? startNonAdmission() : startAdmission();
+                await entered.promise;
+                const secondPromise = position === "joining" ? startAdmission() : startNonAdmission();
 
-            await expect(nonAdmissionPromise).rejects.toThrow();
-            await expect(admissionPromise).rejects.toThrow();
-            expect(currentnessCalls, `${testCase.name}: joining admission must share the 1 physical GET`).toBe(1);
-            expect(published, `${testCase.name}: joining admission must receive exact typed Home refusal`).toContainEqual(testCase.expectedVerdict);
+                await new Promise((resolve) => setTimeout(resolve, 20));
+                gate.resolve();
 
-            invalidateAccountEncryptionModeCache();
+                await expect(firstPromise).rejects.toThrow();
+                await expect(secondPromise).rejects.toThrow();
+                const terminalPublished = published.filter((v) => v.kind !== "selected" && v.kind !== "connecting");
+                expect(currentnessCalls, `${position}/${testCase.name}: shared flight must issue 1 physical GET`).toBe(1);
+                expect(terminalPublished, `${position}/${testCase.name}: must publish exactly one typed terminal refusal`).toEqual([testCase.expectedVerdict]);
+
+                invalidateAccountEncryptionModeCache();
+            }
         }
     });
 });
