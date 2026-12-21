@@ -80,16 +80,16 @@ export function useHappierCollectionLayout(): HappierCollectionLayoutState | nul
 }
 
 /**
- * The list pane is the whole page (a phone): a press pushes what it opens in the list's place, so a navigation row
- * ends with the chevron and nothing on it reads as selected.
+ * Membership in the list pane, with whether that pane pushes its detail in place. A navigation row on a
+ * pushing pane ends with the chevron and nothing on it reads as selected.
  *
  * @internal Provided only by the split geometry (`HappierListDetailLayout`) around its list pane.
  */
-export const HappierListPanePushesContext = createContext<boolean | null>(null);
+export const HappierListPaneContext = createContext<Readonly<{ pushes: boolean }> | null>(null);
 
 /** @internal */
 export function useHappierListPanePushes(): boolean {
-  return useContext(HappierListPanePushesContext) === true;
+  return useContext(HappierListPaneContext)?.pushes ?? false;
 }
 
 /**

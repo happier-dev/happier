@@ -4,7 +4,7 @@ import { View } from 'react-native';
 import { MarkSlotGlyphPx } from '../../components/pageHeaderMark.js';
 import type { HappierUiTheme } from '../../environment/types.js';
 import { useOptionalHappierUiPalette, useOptionalHappierUiTypography } from '../../environment/context.js';
-import { HappierListPanePushesContext } from '../collection/collectionLayout.js';
+import { HappierListPaneContext } from '../collection/collectionLayout.js';
 import { HappierDisclosureChevron } from '../collection/DisclosureChevron.js';
 import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_LIST_TEXT } from '../collection/CollectionList.js';
 import { HAPPIER_COLLECTION_ROW_METRICS } from '../collection/CollectionRowContent.js';
@@ -265,15 +265,15 @@ export function HappierTreeRow(props: HappierTreeRowProps) {
     props.presentation === 'table'
       ? HAPPIER_TREE_ROW_METRICS.tableMinHeightPx
       : HAPPIER_TREE_ROW_METRICS.minHeightPx;
-  // A phone-narrow tree (lab c-art Tp) takes the touch rhythm whatever the pointer; a row is its own hit
-  // area, so no finger floor grows it (DESIGN.md → touch targets are hit areas, not drawn sizes).
-  // A tree inside the navigation rail follows its column's rhythm, even when the pane is phone-narrow.
-  const inListRail = useContext(HappierListPanePushesContext) === false;
-  const navigationRail = inListRail && props.presentation !== 'table' && !props.touch;
-  const compact = !navigationRail && props.compact;
-  const lineHeight = navigationRail ? HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight
+  // The list pane owns the mark slot in either layout. A stacked pane still takes the phone tree's
+  // touch pitch when it is compact, and every row remains its own hit area.
+  const listPane = useContext(HappierListPaneContext);
+  const listPaneTree = listPane !== null && props.presentation !== 'table';
+  const sideRailPitch = listPaneTree && !listPane.pushes && !props.touch;
+  const compact = !sideRailPitch && props.compact;
+  const lineHeight = sideRailPitch ? HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight
     : props.touch || compact ? heights.touch : heights.precise;
-  const glyphGap = navigationRail ? HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap : HAPPIER_TREE_ROW_METRICS.glyphGapPx;
+  const glyphGap = listPaneTree ? HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap : HAPPIER_TREE_ROW_METRICS.glyphGapPx;
   return (
     <HappierPressable
       testID={props.testID}
@@ -373,8 +373,8 @@ export function HappierTreeRow(props: HappierTreeRowProps) {
             {props.selection ?? null}
             {props.mark ? (
               <View aria-hidden style={{ alignItems: 'center', justifyContent: 'center',
-                ...(navigationRail ? { width: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox } : {}) }}>
-                {navigationRail ? <MarkSlotGlyphPx glyphPx={HAPPIER_COLLECTION_LIST_METRICS.rowGlyph}>{props.mark}</MarkSlotGlyphPx> : props.mark}
+                ...(listPaneTree ? { width: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox } : {}) }}>
+                {listPaneTree ? <MarkSlotGlyphPx glyphPx={HAPPIER_COLLECTION_LIST_METRICS.rowGlyph}>{props.mark}</MarkSlotGlyphPx> : props.mark}
               </View>
             ) : null}
             {props.selectionMark ?? null}
