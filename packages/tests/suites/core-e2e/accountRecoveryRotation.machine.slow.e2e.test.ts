@@ -1,16 +1,24 @@
+import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { connectUiActionClient } from '@happier-tests/ui-action-client';
 import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { MACHINE_LIST_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { InternalTaskMutationOutputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { ActionOperationGetV1ResponseSchema, ActionOperationRevisionEphemeralV1Schema, ActionOperationSnapshotV1Schema, type ActionOperationRevisionEphemeralV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import {
+  ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1,
+  AccountApiTokenSelfV1Schema,
+  parseAccountApiTokenBearerV1,
+} from '@happier-dev/protocol/auth/accountApiTokens';
 import { buildProviderAccountUsageRecordId, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
 import { openProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_MS } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
@@ -23,6 +31,7 @@ import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happ
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentEnvironmentCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { buildMachineContentRootUpgradePathV1, MachineContentRootUpgradeStateV1Schema } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
@@ -71,6 +80,8 @@ import { startTestDaemon } from '../../src/testkit/daemon/daemon';
 import { enrollProjectDaemonHome, startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
 import { claimTestHomeOwner } from '../../src/testkit/homeOwner';
+import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
+import { sanitizeCliTestEnv } from '../../src/testkit/process/cliTestEnv';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2, fetchSessionsV2 } from '../../src/testkit/sessions';
 import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/socialFriends';
@@ -208,7 +219,8 @@ async function startRotatedMachine() {
       return result.data;
     };
     const installation = MachineInstallationIdentityV1Schema.parse(JSON.parse(await readFile(join(cliHomeDir, 'installation-identity.json'), 'utf8')));
-    return { accountId, accountXWingPk, baseUrl, bearer, cli, createAccount: home.createAccount,
+    return { accountId, accountXWingPk, baseUrl, bearer, cli, cliHomeDir, createAccount: home.createAccount,
+      sourceOptions, testDir, credentials,
       installation, invoke, invokeCliAction, originalMachine, repaired, repairedCredential,
       request, serverId, workspace, close };
   } catch (error) {
@@ -237,6 +249,40 @@ describe('real Machine re-pair after Account recovery rotation', () => {
   // Cold nl1 reached daemon launch in 283 s, leaving 137 s for Machine readiness and cold-host variation.
   beforeAll(async () => { fixture = await startRotatedMachine(); }, 420_000);
   afterAll(async () => { await fixture?.close(); });
+
+  it('creates a usable API token from the re-paired own terminal after recovery rotation', async () => {
+    const { accountId, baseUrl, cliHomeDir, credentials, request, sourceOptions, testDir } = fixture;
+    const app = await connectUiActionClient({ serverUrl: baseUrl, credentials });
+    try {
+      const policy = await app.executeConfirmed('actions.policy.set', {
+        actionId: ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, audience: 'cli', mode: 'allowed',
+      });
+      if (!policy.ok) throw new Error(`The App waiver was refused (${policy.errorCode})`);
+      expect(readRecord(policy.result).mode).toBe('allowed');
+    } finally { await app.close(); }
+
+    const env = sanitizeCliTestEnv({ ...process.env, CI: '1', NODE_OPTIONS: sourceOptions,
+      HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_SERVER_URL: baseUrl, HAPPIER_WEBAPP_URL: baseUrl,
+      HAPPIER_TOKEN: undefined, HAPPIER_ACCOUNT_SETTINGS_MODE: 'blocking',
+      HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1' });
+    const launch = await resolveCliTestLaunchSpec({ testDir, env }, { preferSourceEntrypoint: true });
+    try {
+      // The one-time token stays in memory instead of using the normal CLI log fixture.
+      const { stdout } = await promisify(execFile)(launch.command, [
+        ...launch.args, 'auth', 'api-tokens', 'create', '--label', 'After Account recovery rotation', '--yes', '--json',
+      ], { cwd: launch.cwd, env: { ...env, ...launch.env } })
+        .catch(() => { throw new Error('The rotated terminal command did not complete issuance'); });
+      const data = readRecord(readRecord(JSON.parse(stdout)).data);
+      const parsed = typeof data.token === 'string' ? parseAccountApiTokenBearerV1(data.token) : null;
+      if (!parsed) throw new Error('The rotated terminal did not return a usable token');
+      const authenticated = await request(ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1,
+        { headers: { authorization: `Bearer ${data.token}` } });
+      expect(authenticated.status).toBe(200);
+      expect(AccountApiTokenSelfV1Schema.parse(await authenticated.json())).toMatchObject({
+        accountId, credentialId: parsed.tokenId, accountEncryptionMode: 'e2ee',
+      });
+    } finally { await launch.cleanup?.(); }
+  });
 
   async function waitForMachineContentRoot() {
     const { accountXWingPk, installation, repaired, repairedCredential, request } = fixture;
