@@ -2662,6 +2662,10 @@ inputs, placed Session helpers, and raw commands keep the existing reservation
 history and resolve preparation on the worker. Brokers that predate the separate
 history keep the original Vitest reservation and recording key.
 
+Before dispatch, an exact Git transfer retries a recognized SSH connection
+failure once on the same worker and turn, sharing the existing Git lock
+collision retry. This keeps the original grant and never reruns a test.
+
 Linux exact invocations using the older worker path, including UI pairs that
 keep both phases in one command, can recover once from SSH loss while waiting
 for admission. It spreads reconnects over one minute, keeping the

@@ -2225,6 +2225,12 @@ function retryableSshConnection(reason) {
   return reason === 'ssh-connect-unreachable' || reason === 'ssh-connect-timeout' || reason === 'ssh-multiplex-session-refused';
 }
 
+function retryableGitConnection({ status, stderr }) {
+  // SSH (255) and Git (128) can both report a connection failure before dispatch.
+  return (status === 255 || status === 128)
+    && retryableSshConnection((stderr ?? '').split(/\r?\n/u).map(classifyDevTargetSshDiagnostic).find(Boolean));
+}
+
 export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, entry, args, cwd, env, worker = ssh.alias,
   log = console.error, spawnWorker = spawn, signal, toolPaths = GIT_WORKER_TOOL_PATHS, request, streamOutput = false, exactWait }) {
   const { buildSshWorkerArgs, posixQuote, wrapRemoteScript } = await import('../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
@@ -2574,8 +2580,10 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
         // A push may replace the ref with an unrelated chain (another controller state).
         const pushTurn = async revision => {
           let push = await io.push(ssh, revision, `refs/heads/${turnRef}`, signal, toolingRefspec);
-          if (push.status !== 0 && /(?:could not lock config file|cannot lock ref)[^\n]*(?:File exists|reference already exists)/iu.test(push.stderr ?? '')) {
-            log(`[rolling-head-typecheck] worker ${worker}: retrying a Git lock collision for ${label}`);
+          const connection = exactTests && retryableGitConnection(push);
+          if (connection || (push.status !== 0 && /(?:could not lock config file|cannot lock ref)[^\n]*(?:File exists|reference already exists)/iu.test(push.stderr ?? ''))) {
+            signal?.throwIfAborted();
+            log(`[rolling-head-typecheck] worker ${worker}: retrying a Git ${connection ? 'connection failure' : 'lock collision'} for ${label}`);
             push = await io.push(ssh, revision, `refs/heads/${turnRef}`, signal, toolingRefspec);
           }
           return push;
@@ -2602,12 +2610,7 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
           log(`[rolling-head-typecheck] worker ${worker} Git push failed for ${label}: ${stderr}`);
           lastFailure = unavailable('worker-git-push-failed', worker);
           if (retry && lane !== CHANGED_TESTS_LANE) continue;
-          // Replays and changed tests only retry a known connection failure.
-          // SSH (255) or Git (128) can fail before the worker receives its command.
-          if ((lane === 'replay' || lane === CHANGED_TESTS_LANE) && (push.status === 255 || push.status === 128)) {
-            const reason = stderr.split(/\r?\n/u).map(classifyDevTargetSshDiagnostic).find(Boolean);
-            if (retryableSshConnection(reason)) continue;
-          }
+          if ((lane === 'replay' || lane === CHANGED_TESTS_LANE) && retryableGitConnection(push)) continue;
           return lastFailure;
         }
         if (exactTests) {

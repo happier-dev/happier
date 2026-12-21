@@ -1937,6 +1937,37 @@ workerTest('does not count a test collection failure as RED', async t => {
   assert.doesNotMatch(output, /GREEN checkout=|GREEN wait=/u);
 });
 
+workerTest('an exact transfer retries a refused handshake once on the same turn before dispatch', async t => {
+  const { repo: scratch } = fixture(t);
+  const repo = new URL('../../', import.meta.url).pathname;
+  const toolingTree = process.env.HAPPIER_EXACT_TREE_TEST_TOOLING
+    ?? execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
+  const reset = 'kex_exchange_identification: read: Connection reset by peer\r\n';
+  const run = async (...failures) => {
+    const pushes = [];
+    const dispatched = [];
+    const result = await runExactTreeValidation({
+      repo, toolingTree, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(scratch, 'state') },
+      workers: ['mac3-linux'], request: { green: toolingTree, resourceClass: 'focused-validation' },
+      transport: {
+        ssh: alias => ({ alias }), listRefs: () => '',
+        push: ({ alias }, commit, ref) => {
+          pushes.push({ alias, commit, ref });
+          return failures.shift() ?? { status: 0 };
+        },
+        dispatch: worker => { dispatched.push(worker); return { status: 255, stderr: reset }; },
+      },
+    });
+    assert.ok(pushes.length > 0);
+    for (const push of pushes) assert.deepEqual(push, pushes[0]);
+    return [pushes.length, dispatched, result.code ?? result.status];
+  };
+  const refusal = { status: 128, stderr: reset + 'fatal: Could not read from remote repository.' };
+  assert.deepEqual(await run(refusal), [2, ['mac3-linux'], 255]);
+  assert.deepEqual(await run({ status: 255, stderr: reset }, refusal), [2, [], 'worker-git-push-failed']);
+  assert.deepEqual(await run({ status: 255, stderr: 'Permission denied (publickey).' }), [1, [], 'worker-git-push-failed']);
+});
+
 workerTest('reports a lost worker and retires only that isolated turn', async t => {
   const { repo: scratch } = fixture(t);
   const repo = new URL('../../', import.meta.url).pathname;
