@@ -60,7 +60,7 @@ import {
 } from '@/sync/store/domains/workflowRuns';
 import { isSessionRetiredForServer, resolveSessionListMachineDisplaysForServer } from '@/sync/store/domains/sessions';
 import { buildSessionListIndexWithServerScope } from './sessionListIndex/buildSessionListIndexWithServerScope';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { normalizeSessionAddress, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import {
   listSessionAddressesForSessionIdFromLocalState,
@@ -1764,7 +1764,7 @@ function mergeRetainedSessionArchiveRowsIntoIndex(params: Readonly<{
       sessions: candidates,
       machines: resolveSessionListMachineDisplaysForServer(state, machineKey),
       layoutV1, previousIndex,
-      serverScope: { serverId, serverName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId) },
+      serverScope: { serverId, serverName: resolveHomeListDisplayLabel(getServerProfileById(serverId), serverId) },
     });
   }
   return result;

@@ -55,6 +55,109 @@ function record(id: string, active: boolean, manager?: { sessionId: string }, fl
     }) : createSessionViewerFixture() };
 }
 
+it.each([
+    { source: 'ordinary', filteredListing: false },
+    { source: 'query', filteredListing: true },
+])('uses the compact unnamed peer qualifier on the mounted $source source', async ({ filteredListing }) => {
+    const peerHost = 'unnamed-session-peer.test:9443';
+    const peerSession = record('session-from-unnamed-peer', true);
+    const homes = await serveSessionActionHome({
+        homes: [
+            { key: 'peer', serverUrl: 'https://' + peerHost, accountId: 'peer' },
+            { key: 'current', serverUrl: 'https://session-current-home.test', accountId: 'current', currentAccount: true,
+                settings: { sessionSpacesEnabled: false } },
+        ],
+        route(request) {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                return Response.json(createRootLayoutFeaturesResponse({
+                    features: { sessions: { enabled: true, filteredListing: { enabled: filteredListing } } },
+                }));
+            }
+            if (['/v2/sessions', '/v2/sessions/active', '/v2/sessions/query'].includes(request.path)) {
+                return Response.json(createSessionListSourceFixture({
+                    sessions: request.home === 'peer' ? [peerSession] : [record('session-from-current-home', true)],
+                    hasNext: false, nextCursor: null, attentionNextCursor: null, attentionHasNext: false,
+                }));
+            }
+            return serveEmptyRunWindow(request, request.home)
+                ?? createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
+                    { method: request.method, headers: request.headers })
+                ?? undefined;
+        },
+    });
+    try {
+        const { updateEffectiveHomeViewState, loadEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+        const { startConcurrentSessionCacheSync, stopConcurrentSessionCacheSync } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+        const { SessionsListPaneContent } = await import('@/components/sessions/shell/SessionsListPaneContent');
+        const { SESSION_LIST_SURFACE_OWNER_SIDEBAR } = await import('@/components/sessions/shell/surface/sessionListSurfaceOwnership');
+        const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndex');
+        const { peer, current } = homes.homes;
+        if (!peer || !current) throw new Error('Both qualifier fixture Homes must be available');
+        const previous = loadEffectiveHomeViewState();
+        const groupId = 'qualifier-homes';
+        await updateEffectiveHomeViewState(state => ({
+            ...state, activeTargetKind: 'group', activeTargetId: groupId,
+            groups: [{ id: groupId, name: 'Both homes', serverIds: [current.profileId, peer.profileId], presentation: 'flat-with-badge' }],
+        }), { scope: 'tab' });
+        startConcurrentSessionCacheSync();
+        try {
+            const screen = await renderMountedCurrentUiContext(<CorePluginUiPresentationScope>
+                <SessionsListPaneContent fallbackGuidanceVariant="sidebar"
+                    surfaceOwnership={{ ownerKey: SESSION_LIST_SURFACE_OWNER_SIDEBAR, visible: true, interactive: true, dataActive: true }} />
+            </CorePluginUiPresentationScope>, { withModalProvider: true });
+            try {
+                const occurrence = buildSessionListIndexNodeId({ type: 'session', serverId: peer.id, sessionId: peerSession.id });
+                const badge = () => screen.findHostByTestId('session-list-row-home-' + occurrence);
+                await waitForHomeGovernance(async () => {
+                    await measureMountedCollections(screen);
+                    expect(badge(), screen.getTextContent()).not.toBeNull();
+                });
+                const queryReads = homes.httpRequests.filter(request => request.home === 'peer' && request.path === '/v2/sessions/query');
+                expect(queryReads.length > 0).toBe(filteredListing);
+                const row = screen.findHostByTestId('session-list-item-' + occurrence);
+                expect(row?.props.accessibilityLabel).toContain(peerHost);
+                expect.soft(row?.props.accessibilityLabel, 'ordinary or query qualifier').not.toContain('https://');
+                expect(screen.getTextContent()).toContain(peerHost);
+                if (!filteredListing) {
+                    const { storage } = await import('@/sync/domains/state/storageStore');
+                    const address = { serverId: peer.id, sessionId: peerSession.id };
+                    const beginArchive = () => storage.getState().beginSessionArchive(address);
+                    const started: { operation: ReturnType<typeof beginArchive> } = { operation: null };
+                    await act(async () => { started.operation = beginArchive(); });
+                    const { operation } = started;
+                    if (operation === null) throw new Error('The peer Session must admit a pending archive');
+                    try {
+                        // Publish the next ordinary page without the row while the archive is still pending.
+                        await act(async () => {
+                            storage.getState().applyServerScopedSessionListRows(peer.id, [], { source: 'ordinary', mode: 'replace' });
+                        });
+                        expect(storage.getState().sessionListIndexByServerId[peer.id]?.some(item =>
+                            item.type === 'session' && item.sessionId === peerSession.id)).not.toBe(true);
+                        expect(badge()).not.toBeNull();
+                        const retained = screen.findHostByTestId('session-list-item-' + occurrence);
+                        expect(retained?.props.accessibilityLabel).toContain(peerHost);
+                        expect.soft(retained?.props.accessibilityLabel, 'pending archive qualifier').not.toContain('https://');
+                    } finally {
+                        await act(async () => { storage.getState().finishSessionArchive(operation); });
+                    }
+                    expect(badge()).toBeNull();
+                }
+            } finally { await screen.unmount(); }
+        } finally {
+            stopConcurrentSessionCacheSync();
+            await updateEffectiveHomeViewState(state => previous ?? {
+                ...state, activeTargetKind: null, activeTargetId: null,
+                groups: state.groups.filter(group => group.id !== groupId),
+            }, { scope: 'tab' });
+        }
+    } finally {
+        standardCleanup();
+        await homes.dispose();
+    }
+});
+
 it('offers a retry when the signed Home features cannot verify its identity', async () => {
     const accountId = 'library-identity';
     const identity = 'srv_library_identity';

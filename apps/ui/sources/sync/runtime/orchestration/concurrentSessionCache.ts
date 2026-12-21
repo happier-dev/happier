@@ -1,4 +1,4 @@
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { notifyLocalServicePublicPreviewChange } from '@/sync/domains/local/services/publicPreview/changes';
 import { attachManagedSessionHumanPresenceSocket } from '@/sync/domains/session/humanPresence/attachManagedSessionHumanPresenceSocket';
 import { attachManagedSessionConsumptionSocket } from '@/sync/runtime/attachManagedSessionConsumptionSocket';
@@ -406,7 +406,7 @@ export function resolveConcurrentTargets(params: Readonly<{
             id: scopeId,
             ...(!selected.has(scopeId) ? { observationOnly: true as const } : {}),
             serverUrl,
-            serverName: resolveHomeDisplayLabel(profile, scopeId),
+            serverName: resolveHomeListDisplayLabel(profile, scopeId),
             ...(profile.canonicalServerUrl ? { canonicalServerUrl: serverUrl } : {}),
             ...(profile.homeConnectionDescriptor
                 ? {

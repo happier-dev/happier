@@ -104,8 +104,12 @@ export function resolveHomeDisplayLabel(
 }
 
 /** The same Home name for the list heading and its narrow row qualifier. An unnamed peer keeps its saved host and route. */
-export function resolveHomeListDisplayLabel(profile: HomeDisplayProfile | null | undefined, serverId: string): string {
-    return resolveHomeLabel(profile, serverId, undefined, 'title', 'compact');
+export function resolveHomeListDisplayLabel(
+    profile: HomeDisplayProfile | null | undefined,
+    serverId: string,
+    currentServerId?: string,
+): string {
+    return resolveHomeLabel(profile, serverId, currentServerId, 'title', 'compact');
 }
 
 /** The same label inside a sentence ("Sign out of this Home"): only the current unnamed Home's words change case. */

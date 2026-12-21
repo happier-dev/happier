@@ -1,5 +1,5 @@
 import { EMPTY_ACTIVE_SESSION_MACHINES, reconcileActiveSessionMachines, type ActiveSessionMachineState } from './activeSessionMachines';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { normalizeSessionOrderingNumber, reconcileSessionLifecycleProjection } from '../../domains/session/sessionLifecycleProjection';
 import type {
     ScmCommitSelectionPatch,
@@ -1814,7 +1814,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     previousIndex,
                     serverScope: {
                         serverId,
-                        serverName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId),
+                        serverName: resolveHomeListDisplayLabel(getServerProfileById(serverId), serverId),
                     },
                 });
                 if (nextIndex === previousIndex) continue;
@@ -2110,7 +2110,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                         previousIndex: previousIndex ?? null,
                         serverScope: {
                             serverId,
-                            serverName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId),
+                            serverName: resolveHomeListDisplayLabel(getServerProfileById(serverId), serverId),
                         },
                     });
                 };
@@ -2337,7 +2337,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                         previousIndex: state.sessionListIndexByServerId[serverId] ?? null,
                         serverScope: {
                             serverId,
-                            serverName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId),
+                            serverName: resolveHomeListDisplayLabel(getServerProfileById(serverId), serverId),
                         },
                     }),
                 )
@@ -2464,7 +2464,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 previousIndex: previousIndexKey ? state.sessionListIndexByServerId[previousIndexKey] ?? null : null,
                 serverScope: {
                     serverId,
-                    serverName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId),
+                    serverName: resolveHomeListDisplayLabel(getServerProfileById(serverId), serverId),
                 },
             });
             const nextRowsByServerId = publishSessionListHomeValue(previousRowsByServerId, serverId, nextRows);
@@ -2546,7 +2546,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 previousIndex: previousIndexKey ? state.sessionListIndexByServerId[previousIndexKey] ?? null : null,
                 serverScope: {
                     serverId,
-                    serverName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId),
+                    serverName: resolveHomeListDisplayLabel(getServerProfileById(serverId), serverId),
                 },
             });
             const nextRowsByServerId = publishSessionListHomeValue(previousRowsByServerId, serverId, nextRows);
@@ -3340,7 +3340,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                         machines: resolveSessionListMachineDisplaysForServer(state, serverId),
                         layoutV1: indexSettings.layoutV1,
                         previousIndex: state.sessionListIndexByServerId[serverId] ?? null,
-                        serverScope: { serverId, serverName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId) },
+                        serverScope: { serverId, serverName: resolveHomeListDisplayLabel(getServerProfileById(serverId), serverId) },
                     });
                 }
             }
