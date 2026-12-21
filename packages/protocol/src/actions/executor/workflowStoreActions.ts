@@ -98,7 +98,8 @@ async function workflowBundleMemberContentChanged(input: Readonly<{
     for await (const member of readWorkflowBundleMembers(input)) {
       const lineage = member.metadata.storeCopy?.lineage;
       const source = input.lineage.source;
-      if (!lineage?.memberKey || lineage.source.sourceId !== source.sourceId || lineage.source.itemId !== source.itemId
+      // Adopted bundle members have no description. Adding one edits the saved copy even if its steps are unchanged.
+      if (member.metadata.description || !lineage?.memberKey || lineage.source.sourceId !== source.sourceId || lineage.source.itemId !== source.itemId
           || lineage.source.version !== source.version || hashRegistryCopyContentV1(member.definition) !== lineage.baseContentHash) return true;
     }
     return false;
@@ -225,6 +226,7 @@ export async function readStoreCopyWorkflowVersion(input: WorkflowStoreVersionIn
         const current = currentMembers.get(key);
         return { key, definitionId: local?.definitionId ?? idsByMember.get(key)!,
           ...(local ? { local: { title: local.metadata.title, definition: local.definition,
+            ...(local.metadata.description === undefined ? {} : { description: local.metadata.description }),
             automations: local.metadata.storeCopy?.automations ?? [] } } : {}),
           ...(current ? { current: { title: current.title, definition: current.definition,
             automations: bundle.automations.filter(recipe => recipe.memberKey === key).map(({ name, triggers }) => ({ name, triggers })) } } : {}),

@@ -239,9 +239,10 @@ export function listWorkflowDraftDifferences(
           kind: member.local ? 'onlyLocal' as const : 'onlyCurrent' as const }];
         const differences = listWorkflowDraftDifferences(
           buildWorkflowEditorDraftFromDefinition({ draftId: member.key, name: member.local.title, definition: member.local.definition }),
-          buildWorkflowEditorDraftFromDefinition({ draftId: member.key, name: member.current.title, definition: member.current.definition }));
+          buildWorkflowEditorDraftFromDefinition({ draftId: member.key, name: member.current.title, definition: member.current.definition }),
+          { local: member.local.description ?? '', current: member.current.description ?? '' });
         const automations = automationDifferences(member.local.automations, member.current.automations);
-        return differences.name || differences.settings || differences.blocks.length || automations.length
+        return differences.name || differences.description || differences.settings || differences.blocks.length || automations.length
           ? [{ key: member.key, definitionId: member.definitionId, label, kind: 'changed' as const, differences: { ...differences, automations } }] : [];
       }) } : {}),
   };

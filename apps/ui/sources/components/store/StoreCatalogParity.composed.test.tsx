@@ -294,7 +294,7 @@ it('browses, installs, updates and reports the same Community Workflow through i
     expect(receivedReports).toEqual([report]);
 });
 
-async function adoptStoreBundleUpdateFixture(suffix: string) {
+async function adoptStoreBundleUpdateFixture(suffix: string, upstreamText = 'New upstream') {
     const { answer, sourceId } = await setup(suffix, 'workflow');
     const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
     const { parseWorkflowDefinitionRefV1 } = await import('@happier-dev/protocol/workflows/workflowDefinitionRefV1');
@@ -315,8 +315,8 @@ async function adoptStoreBundleUpdateFixture(suffix: string) {
         fetchedAt: 1,
     });
     answer('/v1/community-index/listings/bundle/versions/1', { body: publication('1', 'Original') });
-    answer('/v1/community-index/listings/bundle/versions', { body: publication('2', 'New upstream') });
-    answer('/v1/community-index/listings/bundle/versions/2', { body: publication('2', 'New upstream') });
+    answer('/v1/community-index/listings/bundle/versions', { body: publication('2', upstreamText) });
+    answer('/v1/community-index/listings/bundle/versions/2', { body: publication('2', upstreamText) });
     const recipient = captureActiveServerAccountScopeLifetime();
     if (!recipient) throw new Error('Expected the recipient Account');
     const definitionId = await adoptStoreWorkflow(source, recipient);
@@ -380,6 +380,29 @@ it('requires a choice before replacing a Store Workflow bundle with a locally ed
         latestVersion: '2', mode: 'replace_unedited', recipient }))
         .toMatchObject({ kind: 'needs_choice', update: { state: 'needs_choice', latestVersion: '2' } });
     expect(await checkStoreCopyUpdate(input)).toMatchObject({ state: 'needs_choice', latestVersion: '2' });
+});
+
+it('compares a description-only Workflow bundle member edit before replacing the copy', async () => {
+    const { definitionId, root, lineage, member, recipient } = await adoptStoreBundleUpdateFixture('workflow-member-description', 'Original');
+    const { updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
+    const { listWorkflowDraftDifferences } = await import('@/sync/domains/workflows/workflowDraftDifferences');
+    const { applyStoreCopyWorkflowUpdate, checkStoreCopyUpdate, readStoreCopyWorkflowVersion } = await import('./community/storeCopyUpdate');
+    const check = () => checkStoreCopyUpdate({ kind: 'workflow', definitionId, lineage, definition: root.definition, recipient });
+    expect(await check()).toMatchObject({ state: 'update_available', latestVersion: '2' });
+
+    const description = 'Review the deployment checklist before publishing.';
+    await updateWorkflowDefinition({ definitionId: member.definitionId, expectedRevision: member.revision,
+        definition: member.definition, metadata: { ...member.metadata, description }, accountLifetime: recipient });
+    const upstream = await readStoreCopyWorkflowVersion({ definitionId, latestVersion: '2', recipient });
+    const draft = buildWorkflowEditorDraftFromDefinition({ draftId: definitionId, name: root.metadata.title, definition: root.definition });
+    expect(listWorkflowDraftDifferences(draft, draft, undefined, upstream.comparison).members).toEqual([
+        expect.objectContaining({ definitionId: member.definitionId, kind: 'changed',
+            differences: expect.objectContaining({ description: { local: description, current: '' }, blocks: [] }) }),
+    ]);
+    expect(await check()).toMatchObject({ state: 'needs_choice', latestVersion: '2' });
+    expect(await applyStoreCopyWorkflowUpdate({ definitionId, expectedRevision: root.revision,
+        latestVersion: '2', mode: 'replace_unedited', recipient })).toMatchObject({ kind: 'needs_choice' });
 });
 
 it('keeps bundled Workflow updates on the root instead of replacing an opened member with the root', async () => {

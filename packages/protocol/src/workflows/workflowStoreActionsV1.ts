@@ -3,7 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { RegistryItemPointerV1Schema } from '../registries/registryContentRefV1.js';
 import { RegistryCopyLineageV1Schema, createStoreCopyUpdateStatusV1Schema } from '../registries/registryCopyLineageV1.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
-import { WorkflowArtifactRevisionV1Schema } from './workflowDefinitionV1.js';
+import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionMetadataV1Schema } from './workflowDefinitionV1.js';
 import { WorkflowDefinitionIdV1Schema } from './workflowIdsV1.js';
 import { RegistryCopyMemberKeyV1Schema } from '../registries/registryCopyLineageV1.js';
 import { StoreWorkflowAutomationRecipeV1Schema } from '../registries/registryWorkflowPublicationV1.js';
@@ -17,6 +17,7 @@ export const WorkflowStoreVersionInputV1Schema = lazyZodSchema(() => z.union([
 export type WorkflowStoreVersionInputV1 = z.infer<typeof WorkflowStoreVersionInputV1Schema>;
 const WorkflowStoreComparisonContentV1Schema = lazyZodSchema(() => z.strictObject({
   title: z.string(), definition: WorkflowDefinitionV1Schema,
+  description: WorkflowDefinitionMetadataV1Schema.shape.description,
   automations: z.array(StoreWorkflowAutomationRecipeV1Schema),
 }));
 export const WorkflowStoreVersionResultV1Schema = lazyZodSchema(() => z.strictObject({
