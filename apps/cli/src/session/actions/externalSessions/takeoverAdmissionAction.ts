@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 
 import { ExternalSessionOperationResumeInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { isRetryablePersistedTakeoverAdmissionFailureV1, projectExternalSessionOperationProgressV1 } from '@happier-dev/protocol/sessions/external/operationV1';
-import type { ExternalSessionOperationActionResponseV1, ExternalSessionOperationRecordV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext, ExternalSessionOperationActionResponseV1, ExternalSessionOperationRecordV1 } from '@happier-dev/protocol';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
+import { resolveSessionResumeControlIntent } from '@/session/services/sessionExplicitStopIntent';
 import type { ExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
 import type {
   SpawnSessionOptions,
@@ -74,7 +75,7 @@ type TakeoverAdmissionActionDependencies = Readonly<{
     resolved: ResolvedExternalTakeoverSpawn;
     options: Pick<
       SpawnSessionOptions,
-      'transcriptStorage' | 'persistedTakeoverAdmission'
+      'transcriptStorage' | 'persistedTakeoverAdmission' | 'executionAuthorization'
     >;
     signal?: AbortSignal;
     spawnSession(options: SpawnSessionOptions): Promise<SpawnSessionResult>;
@@ -96,9 +97,17 @@ type TakeoverAdmissionActionDependencies = Readonly<{
   nowMs?: () => number;
 }>;
 
+type TakeoverAdmissionExecutionContext = ActionExecutorContext & Readonly<{ requestStartedAtMs?: number }>;
+
+type ContinuePersistedTakeover = (
+  input: unknown,
+  admission?: ExternalSessionOperationAccountAdmission,
+  executionContext?: TakeoverAdmissionExecutionContext,
+) => Promise<ExternalSessionOperationActionResponseV1>;
+
 export type ExternalSessionTakeoverAdmissionActionExecutor = Readonly<{
-  resume(input: unknown, admission?: ExternalSessionOperationAccountAdmission): Promise<ExternalSessionOperationActionResponseV1>;
-  retry(input: unknown, admission?: ExternalSessionOperationAccountAdmission): Promise<ExternalSessionOperationActionResponseV1>;
+  resume: ContinuePersistedTakeover;
+  retry: ContinuePersistedTakeover;
 }>;
 
 function failure(
@@ -256,6 +265,7 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
     raw: unknown,
     intent: 'resume' | 'retry',
     admission?: ExternalSessionOperationAccountAdmission,
+    executionContext?: TakeoverAdmissionExecutionContext,
   ): Promise<ExternalSessionOperationActionResponseV1> => {
       const parsed = ExternalSessionOperationResumeInputV1Schema.safeParse(raw);
       if (!parsed.success) {
@@ -439,6 +449,20 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
         admissionStage = 'prepare_spawn';
         const preparedSpawn = await dependencies.prepareSpawn(activeRecord, undefined, context);
         context = preparedSpawn.admissionContext ?? context;
+        const linked = context.linked;
+        const requestId = executionContext?.actionRequestId;
+        const requestedAt = executionContext?.requestStartedAtMs;
+        const actorAccountId = executionContext?.runtimeAccountId;
+        // Forward the current person’s dated intent to the existing Stop/Resume
+        // owner. The new launch must still reject a Stop after this request.
+        const executionAuthorization = linked?.rawSession.id === activeRecord.request.sessionId
+          && requestId && requestedAt !== undefined
+          && (actorAccountId === undefined || actorAccountId === context.accountScope?.accountSubject)
+          && resolveSessionResumeControlIntent({
+            rawSession: linked.rawSession, metadata: linked.metadata, actionContext: executionContext,
+          }) === 'person'
+          ? { provenance: 'user_request' as const, requestId, requestedAt }
+          : undefined;
         admissionStage = 'register_wait';
         admissionWait = dependencies.admissionWaiter.register({
           mode: 'persisted',
@@ -450,6 +474,7 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
           resolved: preparedSpawn,
           options: {
             transcriptStorage: 'persisted',
+            ...(executionAuthorization ? { executionAuthorization } : {}),
             persistedTakeoverAdmission: {
               mode: 'persisted',
               operationId: activeRecord.operationId,
@@ -576,7 +601,7 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
     };
 
   return Object.freeze({
-    resume: async (raw, admission) => await execute(raw, 'resume', admission),
-    retry: async (raw, admission) => await execute(raw, 'retry', admission),
+    resume: async (raw, admission, context) => await execute(raw, 'resume', admission, context),
+    retry: async (raw, admission, context) => await execute(raw, 'retry', admission, context),
   });
 }

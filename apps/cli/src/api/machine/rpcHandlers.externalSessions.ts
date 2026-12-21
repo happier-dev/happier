@@ -170,6 +170,7 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
     ExternalSessionExternalLinkedTakeoverPhaseRunner | null;
   takeoverAdmission: ExternalSessionTakeoverAdmissionActionExecutor | null;
   accountAdmission?: ExternalSessionOperationAccountAdmission;
+  executionContext?: RpcActionExecutorContext;
 }>): Promise<ActionExecuteResult> {
   // Import continuations outlive their RPC, just like materialize Start. Only
   // the executor's committed running revision acknowledges admission; early
@@ -211,8 +212,8 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
       return {
         ok: true,
         result: input.actionId === 'sessions.external.operation.retry'
-          ? await input.takeoverAdmission.retry(input.raw, input.accountAdmission)
-          : await input.takeoverAdmission.resume(input.raw, input.accountAdmission),
+          ? await input.takeoverAdmission.retry(input.raw, input.accountAdmission, input.executionContext)
+          : await input.takeoverAdmission.resume(input.raw, input.accountAdmission, input.executionContext),
       };
     }
     if (input.actionId === 'sessions.external.operation.resume') {
@@ -417,22 +418,13 @@ export function createExternalSessionRpcActionExecutor(
           takeoverAdmission,
         });
       case 'sessions.external.operation.resume':
-        return await executeExternalSessionOperationContinuation({
-          actionId,
-          raw: input,
-          record: await readTakeoverOperation(input, accountAdmission) || null,
-          accountAdmission,
-          materialize,
-          takeoverPhaseRunner,
-          externalLinkedTakeoverPhaseRunner,
-          takeoverAdmission,
-        });
       case 'sessions.external.operation.retry':
         return await executeExternalSessionOperationContinuation({
           actionId,
           raw: input,
           record: await readTakeoverOperation(input, accountAdmission) || null,
           accountAdmission,
+          executionContext,
           materialize,
           takeoverPhaseRunner,
           externalLinkedTakeoverPhaseRunner,

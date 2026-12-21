@@ -1,3 +1,4 @@
+import { executeExternalSessionOperationContinuation } from '@/api/machine/rpcHandlers.externalSessions';
 import { waitForSessionWebhook } from '@/daemon/spawn/waitForSessionWebhook';
 import { createStoppedTakeoverQuiescenceFixture } from '@/testkit/backends/externalSessionFixtures';
 import { createHash } from 'node:crypto';
@@ -10,6 +11,7 @@ import {
   resolveExternalSessionOperationTimelineV1,
   type ExternalSessionOperationRecordV1,
 } from '@happier-dev/protocol';
+import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ExternalSessionPersistedTakeoverImportRecord } from './materializeAction';
@@ -300,6 +302,79 @@ function externalLinkedAdmissionReadyRecord(): ExternalSessionOperationRecordV1 
 }
 
 describe('external-session persisted takeover admission action', () => {
+  it.each([
+    { authority: 'present_user', runtimeAccountId: 'owner', archivedAt: null, acceptsExplicitResume: true },
+    { authority: 'account_automation', runtimeAccountId: 'owner', archivedAt: null, acceptsExplicitResume: false },
+    { authority: 'present_user', runtimeAccountId: 'owner', archivedAt: 12, acceptsExplicitResume: false },
+    { authority: 'present_user', runtimeAccountId: 'other', archivedAt: null, acceptsExplicitResume: false },
+  ] as const)('carries only a person’s valid Resume to the exact stopped Session ($authority, $runtimeAccountId, archivedAt=$archivedAt)', async ({
+    authority, runtimeAccountId, archivedAt, acceptsExplicitResume,
+  }) => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-takeover-resume-intent-'));
+    try {
+      const record = admissionReadyRecord();
+      const { sessionId } = record.request;
+      const accountScope = { activeServerDir, accountSubject: 'owner' };
+      const accountAdmission = { accountScope, credentials: { token: 'fixture-token', encryption: null } };
+      await writeExternalSessionOperationRecord(activeServerDir, record, { accountScope });
+      const metadata = writeSessionExplicitStopV1ToMetadata({}, {
+        v: 1, cause: 'explicit_stop', requestId: 'earlier-stop', requestedAtMs: 10,
+      });
+      const linked = {
+        rawSession: {
+          id: sessionId, metadataVersion: 1, seq: 3, createdAt: 1, updatedAt: 10,
+          active: false, activeAt: 10, archivedAt, metadata: JSON.stringify(metadata), dataEncryptionKey: null,
+        },
+        metadata,
+        sessionPath: '/workspace',
+        agentId: 'example',
+        machineId: record.request.source.machineId,
+        remoteSessionId: record.request.source.remoteSessionId,
+        linkGeneration: record.request.source.linkGeneration,
+        source: { kind: 'jsonl' as const, path: '/tmp/session.jsonl' },
+      };
+      // Stop at the launch boundary. The daemon owns applying the dated intent
+      // to the current Stop and clearing it only after successful admission.
+      const spawnSession = vi.fn(async (_options: SpawnSessionOptions): Promise<SpawnSessionResult> => ({
+        type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'test runtime launch refusal',
+      }));
+      const takeoverAdmission = createExternalSessionTakeoverAdmissionActionExecutor({
+        activeServerDir,
+        operationExclusion: createExternalSessionOperationExclusion({ activeServerDir, ownerId: 'admission-owner' }),
+        prepareSpawn: async () => ({
+          ...resolvedSpawn({ directory: '/workspace', existingSessionId: sessionId }),
+          admissionContext: { ...accountAdmission, linked },
+        }),
+        spawnSession,
+        spawnResolvedTakeoverSession,
+        admissionWaiter: createPersistedTakeoverAdmissionWaiter(),
+        isHostedAdmissionAvailable: () => true,
+      });
+      const caller = { executionContext: {
+        authority, runtimeAccountId, surface: 'rpc' as const, actionRequestId: 'explicit-resume', requestStartedAtMs: 20,
+      } };
+      await executeExternalSessionOperationContinuation({
+        ...caller,
+        accountAdmission,
+        actionId: 'sessions.external.operation.resume',
+        raw: { sessionId, operationId: record.operationId, revision: record.revision },
+        record,
+        takeoverAdmission,
+        materialize: null,
+        takeoverPhaseRunner: null,
+        externalLinkedTakeoverPhaseRunner: null,
+      });
+      expect(spawnSession).toHaveBeenCalledOnce();
+      const launched = spawnSession.mock.calls[0]?.[0];
+      expect(launched?.existingSessionId).toBe(sessionId);
+      expect(launched?.executionAuthorization).toEqual(acceptsExplicitResume ? {
+        provenance: 'user_request', requestId: 'explicit-resume', requestedAt: 20,
+      } : undefined);
+    } finally {
+      await rm(activeServerDir, { recursive: true, force: true });
+    }
+  });
+
   it('settles the admitted A attempt in A after ambient Account selection changes', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-persisted-admission-account-'));
     const credentialsFor = (sub: string) => ({
