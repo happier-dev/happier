@@ -254,6 +254,14 @@ describe('Review metadata demand', () => {
             expect(ordinary.items.map(row => row.reviewId)).toEqual([current, passive, stale, settled, separate, owned]);
             expect(ordinary.items.find(row => row.reviewId === settled)?.needsYou.requestedVerdict).toBe(false);
 
+            const attention = { scope: 'needsYou', limit: 1, projectSourceId };
+            const firstDebt = await read(attention);
+            expect(firstDebt.items.map(row => row.reviewId)).toEqual([current]);
+            expect(firstDebt.cursor).toEqual(expect.any(String));
+            const nextDebt = await read({ ...attention, cursor: firstDebt.cursor });
+            expect(nextDebt.items.map(row => row.reviewId)).toEqual([separate]);
+            expect(nextDebt.cursor).toBeNull();
+
             const input = { scope: 'myWork', limit: 1, projectSourceId };
             const captureFirst = async () => {
                 const joins: { rows: number; bytes: number }[] = [];
@@ -423,6 +431,11 @@ describe('Review metadata demand', () => {
         expect(second.items.map(row => ({ id: row.reviewId, counts: row.counts })))
             .toEqual([{ id: matches[1], counts: { total: 1, needsDecision: 1, findingsBySeverity: {}, blockingCount: 0 } }]);
         expect(second.cursor).toBeNull();
+        const debt = await inTx(tx => listReviewsInTx(tx, {
+            actorAccountId: owner.id, projectSourceId, scope: 'needsYou', limit: 10,
+        }));
+        expect(debt.items.map(row => row.reviewId)).toEqual(matches);
+        expect(debt.cursor).toBeNull();
     });
 
     it('groups only authorized workflow history and never imports a decision from another Review', async () => {

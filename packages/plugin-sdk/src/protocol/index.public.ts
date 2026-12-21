@@ -281,7 +281,7 @@ export type {
 export { ProtocolDeploymentReceiptOperationV1Schema, ProtocolDeploymentEnvironmentHeaderV1Schema, ProtocolDeploymentReceiptHeaderV1Schema } from './deploymentHeaders.js';
 export type { DeploymentEnvironmentHeaderV1, DeploymentReceiptHeaderV1 } from './deploymentHeaders.js';
 export type { ProtocolNoticeArtifactV1, ProtocolOwnedNoticeV1 } from './accountNotice.js';
-export { readOwnedNoticeArtifactV1 } from './accountNotice.js';
+export { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readOwnedAccountNoticeHeaderV1, readOwnedNoticeArtifactV1 } from './accountNotice.js';
 export { ProtocolServiceHealthNoticeSourceV1Schema, ProtocolServiceHealthNoticePageV1Schema } from './accountNotice.js';
 export { ProtocolServiceHealthNoticeMachineV1Schema, ProtocolDeploymentEnvironmentGetResultV1Schema } from './accountNotice.js';
 export type { ServiceHealthNoticeSourceV1, ServiceHealthNoticePageV1, ServiceHealthNoticeMachineV1 } from './accountNotice.js';

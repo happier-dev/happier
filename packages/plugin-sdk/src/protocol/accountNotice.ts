@@ -1,4 +1,5 @@
 import { readOwnedNoticeArtifactV1 as canonicalReadOwnedNoticeArtifactV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+export { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readOwnedAccountNoticeHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { ServiceHealthNoticeSourceV1ProtocolSchema, ServiceHealthNoticePageV1ProtocolSchema,
     ServiceHealthNoticeMachineV1ProtocolSchema, type AccountNoticeArtifactHeaderV1, type ServiceHealthNoticeMachineV1,
     type ServiceHealthNoticeSourceV1, type ServiceHealthNoticePageV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';

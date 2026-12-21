@@ -12,7 +12,7 @@ import { projectActiveConfiguredSourceRows, readStoredActiveConfiguredSourceRows
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../targetedContributions.js';
 import { requireTriageAccountStorage, TRIAGE_ACCOUNT_STORAGE_UNAVAILABLE_CODE } from '../requiredAccountStorage.js';
 import { REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
-import { REVIEW_ACCOUNT_DATA_INSTANCE_V1, readOneReviewAttentionV1 } from '../reviews/source.js';
+import { REVIEW_ACCOUNT_DATA_INSTANCE_V1, readOneReviewAttentionV1, readUnresolvedReviewNoticeIdsV1 } from '../reviews/source.js';
 import { buildTriageQueueNoticeActivity, readTriageAttentionQueue } from './queue.js';
 
 type Operation = NonNullable<TriageAdmittedSourceV1['operations']['readAttention']>;
@@ -27,6 +27,8 @@ type Feed = {
 async function followFeed(context: BackgroundServiceContext, instance: TriageConfiguredSourceInstanceV1, operation: Operation, feed: Feed,
   readQueue: () => ReturnType<typeof readTriageAttentionQueue>) {
   const signal = feed.controller.signal;
+  const activeReviews = instance.instance.sourceInstanceId === REVIEW_ACCOUNT_DATA_INSTANCE_V1.sourceInstanceId
+    ? new Set<string>() : undefined;
   while (!signal.aborted) {
     const result = TriageReadAttentionResultV1Schema.parse(await context.services.actions.executeAdmittedTargetedOperation(operation, {
       v: 1, instance, ...(feed.cursor === undefined ? {} : { cursor: feed.cursor }),
@@ -61,6 +63,7 @@ async function followFeed(context: BackgroundServiceContext, instance: TriageCon
     const itemChains = new Map<string, Promise<unknown>>();
     for (const item of result.items) {
       signal.throwIfAborted();
+      activeReviews?.add(item.localRef.entryId);
       const entryRef = { source: instance.instance.source, ...item.localRef };
       const key = `${buildTriageEntryRouteSegmentV1(entryRef)}\0${item.reason}`;
       const previous = itemChains.get(key);
@@ -69,6 +72,20 @@ async function followFeed(context: BackgroundServiceContext, instance: TriageCon
     await Promise.all(itemChains.values());
     feed.cursor = result.cursor;
     if (result.nextPage) continue;
+    if (activeReviews) {
+      const noticeContext = { services: context.services, signal };
+      const unresolved = await readUnresolvedReviewNoticeIdsV1(noticeContext);
+      for (const reviewId of unresolved) {
+        if (activeReviews.has(reviewId)) continue;
+        try {
+          const item = await readOneReviewAttentionV1(reviewId, noticeContext);
+          if (item.resolved) await publishItem({ source: instance.instance.source, ...item.localRef }, item);
+        } catch (error) {
+          if (signal.aborted) throw error;
+          context.services.logger.warn('Review notice reconciliation unavailable');
+        }
+      }
+    }
     if (result.pollIntervalMs === undefined) return;
     await sleepWithSignal(result.pollIntervalMs, signal);
   }

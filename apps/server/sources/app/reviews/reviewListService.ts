@@ -111,8 +111,10 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
     if (updated?.op === 'between') smart.push(sql`${updatedAt} BETWEEN ${new Date(updated.fromMs)} AND ${new Date(updated.toMs)}`);
     else if (updated?.op === 'before') smart.push(sql`${updatedAt} < ${new Date(updated.atMs)}`);
     else if (updated?.op === 'after') smart.push(sql`${updatedAt} > ${new Date(updated.atMs)}`);
-    if (needsDecision !== undefined) {
-        const finding = sql`EXISTS (SELECT 1 FROM review_comments c WHERE c.review_id = ${artifactId} AND ${roots('c')} AND ${actionable('c')})`;
+    const finding = needsDecision !== undefined || scope === 'needsYou'
+        ? sql`EXISTS (SELECT 1 FROM review_comments c WHERE c.review_id = ${artifactId} AND ${roots('c')} AND ${actionable('c')})`
+        : undefined;
+    if (needsDecision !== undefined && finding) {
         smart.push(needsDecision ? finding : sql`NOT ${finding}`);
     }
     let manual: ReturnType<typeof sql> | undefined;
@@ -149,10 +151,13 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
         branches.push({ selection, applyReviewIds: true, hasIdFilter: false });
     }
     const owned = sql`${accountId} = ${actorAccountId}`;
-    const open = scope === 'myWork' ? sql`${artifactId} IN (${openRequestedReviewIdsSql(actorAccountId)})` : undefined;
+    const open = scope === undefined ? undefined : sql`${artifactId} IN (${openRequestedReviewIdsSql(actorAccountId)})`;
+    const attention = scope === 'needsYou' ? sql`(${open} OR ${finding})` : undefined;
+    const myWork = scope === 'myWork' ? open : undefined;
     const take = limit + 1;
     const runBranch = async (branch: SelectionBranch): Promise<ReviewCandidateRow[]> => {
         const common = [sql`${col('a', 'deletedAt')} IS NULL`, runtime.raw(artifactOrdinarySqlPredicate(mysql)), ...branch.selection];
+        if (attention) common.push(attention);
         if (branch.applyReviewIds && reviewIds !== undefined) {
             common.push(sql`${artifactId} IN (${sqlTextSetSubquery(provider, reviewIds, 'utf8mb4_unicode_ci')})`);
         }
@@ -178,14 +183,14 @@ async function readReviewCandidatesInTx(tx: Tx, input: ReviewListRequestV1 & { a
             const receivedGrant = branch.hasIdFilter
                 ? sql`(${artifactId} IN (${received}) OR ${artifactFolderAccessSqlPredicate(actorAccountId)})`
                 : sql`${artifactId} IN (${received} UNION ALL SELECT a.${name('id')} FROM ${artifact} a WHERE ${artifactFolderAccessSqlPredicate(actorAccountId)})`;
-            const receivedPage = page([sql`${accountId} <> ${actorAccountId}`, receivedGrant, ...(open ? [open] : [])]);
+            const receivedPage = page([sql`${accountId} <> ${actorAccountId}`, receivedGrant, ...(myWork ? [myWork] : [])]);
             candidateQuery = sql`SELECT * FROM (
                 SELECT * FROM (${page([owned])}) owned_reviews
                 UNION ALL SELECT * FROM (${receivedPage}) received_reviews
             ) admitted ORDER BY ${name('updatedAt')} DESC, id DESC LIMIT ${take}`;
         } else {
             const granted = sql`${artifactId} IN (SELECT c.${name('artifactId')} FROM (${team.candidates}) c)`;
-            candidateQuery = page([granted, ...(team.bucket ? [team.bucket] : []), ...(open ? [sql`(${owned} OR ${open})`] : [])]);
+            candidateQuery = page([granted, ...(team.bucket ? [team.bucket] : []), ...(myWork ? [sql`(${owned} OR ${myWork})`] : [])]);
         }
         return await tx.$queryRaw<ReviewCandidateRow[]>(candidateQuery);
     };
@@ -263,7 +268,7 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
     const last = page.at(-1);
     return { items: page.flatMap(row => {
         const rowNeedsYou = needsYou.get(row.reviewId);
-        if (!rowNeedsYou) return [];
+        if (!rowNeedsYou || (parsed.scope === 'needsYou' && !rowNeedsYou.needsYou)) return [];
         return [{
             projectSourceId: row.projectSourceId,
             workflowId: row.workflowId,

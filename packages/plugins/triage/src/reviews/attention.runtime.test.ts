@@ -3,15 +3,84 @@ import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/backgroun
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
+import { runTriageAttention } from '../attention/runtime.js';
 import { TRIAGE_PLUGIN } from '../manifest.js';
 import { REVIEW_DESCRIPTOR_V1 } from './contribution.js';
 import { readReviewAttentionV1 } from './source.js';
-import type { TriageReadAttentionInputV1 } from '@happier-dev/triage-protocol/v1';
+import { reviewTriageRouteV1, type TriageReadAttentionInputV1 } from '@happier-dev/triage-protocol/v1';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 
 type Notice = Parameters<PluginInvocationContext['services']['notifications']['send']>[0];
 
 describe('Review attention invalidation', () => {
+  it('finds off-page Review debt without opening clean history and settles an existing notice after reconnect', async () => {
+    vi.useFakeTimers();
+    const { watchableCollections } = createTestkitCorpusCollections();
+    const listeners = new Map<string, (event: { payload: unknown }) => Promise<void>>();
+    const notices: Notice[] = [];
+    const reviewReads: unknown[] = [];
+    const reviewHeaderReads: string[][] = [];
+    const controller = new AbortController();
+    const accountId = '3160a9b5-f765-45be-a43f-70ebc630c6db';
+    const counts = { total: 0, needsDecision: 0 };
+    let hasDebt = true;
+    const review = (reviewId: string, requestedVerdict: boolean) => ({
+      reviewId, subjectKind: 'comparison', state: 'completed', counts,
+      needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: requestedVerdict,
+        requestedVerdict, pendingDecisions: false, canSubmitVerdict: reviewId === 'owed' },
+    });
+    const context = { signal: controller.signal, services: {
+      storage: { account: { collection: () => watchableCollections.sourceInstances } },
+      events: { host: { subscribe: (target: { eventId: string }, listener: (event: { payload: unknown }) => Promise<void>) => {
+        listeners.set(target.eventId, listener); return { dispose() {} };
+      } } },
+      targetedContributions: { observeForSelf: () => ({ readCurrent: async () => ({ contributions: [{
+        contributor: { pluginId: 'happier.triage', contributionId: 'reviews' },
+        descriptor: REVIEW_DESCRIPTOR_V1, operations: { readAttention: { role: 'readAttention' } },
+      }] }), dispose() {} }) },
+      actions: {
+        executeAdmittedTargetedOperation: async (_operation: unknown, input: TriageReadAttentionInputV1) => readReviewAttentionV1(input, context),
+        execute: async (id: string, input: { scope?: string; cursor?: string; artifactIds?: string[] }) => {
+          if (id === 'reviews.list') {
+            reviewReads.push(input);
+            if (input.scope === 'needsYou') return { items: hasDebt ? [review('owed', true)] : [], cursor: null };
+            return input.cursor ? { items: [review('owed', hasDebt)], cursor: null }
+              : { items: [review('clean', false)], cursor: 'next' };
+          }
+          if (id === 'artifact.list' && input.artifactIds) {
+            reviewHeaderReads.push(input.artifactIds);
+            return { items: input.artifactIds.map(artifactId => ({ artifactId, header: { title: artifactId } })) };
+          }
+          if (id === 'artifact.list') {
+            const opened = notices.at(-1);
+            return { items: opened && !opened.resolved ? [{ artifactId: 'notice', ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
+              header: { v: 1, kind: 'account_notice.v1', title: 'owed', status: 'open', type: 'decision', resolved: false,
+                source: { kind: 'plugin', pluginId: 'happier.triage', itemId: opened.itemId },
+                page: { pageId: 'triage', subPath: reviewTriageRouteV1('owed') } },
+            }] : [] };
+          }
+          if (id === 'review.get') return { review: review('owed', hasDebt), reviewHeader: { title: 'owed' }, human: { needsYou: review('owed', hasDebt).needsYou } };
+          throw new Error(`Unexpected Action ${id}`);
+        },
+      }, notifications: { send: async (notice: Notice) => { notices.push(notice); return { deliveries: [], replayed: false }; } },
+      logger: { warn() {} },
+    } } as unknown as BackgroundServiceContext;
+    const running = runTriageAttention(context);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reviewReads).toEqual([expect.objectContaining({ scope: 'needsYou' })]);
+      expect(reviewHeaderReads).toEqual([['owed']]);
+      expect(notices).toEqual([expect.objectContaining({ title: 'owed', resolved: false })]);
+      hasDebt = false;
+      await listeners.get('@happier/automation/event-sources-invalidated')?.({ payload: { reason: 'reconnect' } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reviewReads).toEqual([expect.objectContaining({ scope: 'needsYou' }), expect.objectContaining({ scope: 'needsYou' })]);
+      expect(reviewHeaderReads).toEqual([['owed']]);
+      expect(notices).toHaveLength(2);
+      expect(notices[1]).toMatchObject({ itemId: notices[0]?.itemId, title: 'owed', resolved: true });
+    } finally { controller.abort(); await running; vi.useRealTimers(); }
+  });
+
   it.each([
     { storage: 'ready', refusal: undefined },
     { storage: 'unbound', refusal: 'triage_account_storage_unavailable' },
@@ -51,13 +120,14 @@ describe('Review attention invalidation', () => {
         executeAdmittedTargetedOperation: async (_operation: unknown, input: TriageReadAttentionInputV1) => {
           calls.push('list'); return readReviewAttentionV1(input, context);
         },
-        execute: async (id: string, input: { reviewId: string }) => {
-          if (id === 'artifact.list') return { items: [{ artifactId: 'review-a',
+        execute: async (id: string, input: { reviewId: string; artifactIds?: string[] }) => {
+          if (id === 'artifact.list') return { items: input.artifactIds ? [{ artifactId: 'review-a',
             ownerAccountId: '5e3a0581-6f3d-4e73-bf40-383db0be6c3e',
             header: { v: 1, kind: 'review.v1', reviewId: 'review-a', title: 'Review title',
               ...(requestedBy ? { requestedBy } : {}) },
-          }] };
-          if (id === 'reviews.list') return { items: [{ reviewId: 'review-a', subjectKind: 'comparison', counts, needsYou: facts() }], cursor: null };
+          }] : [] };
+          if (id === 'reviews.list') return { items: needsYou
+            ? [{ reviewId: 'review-a', subjectKind: 'comparison', counts, needsYou: facts() }] : [], cursor: null };
           calls.push(`${id}:${input.reviewId}`);
           return { review: { reviewId: input.reviewId, subjectKind: 'comparison', counts }, human: { needsYou: facts() } };
         },
@@ -110,6 +180,7 @@ describe('Review attention invalidation', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(calls).toEqual(['list', 'review.get:review-a', 'review.get:review-a', 'review.get:review-a', 'list']);
       expect(notices.at(-1)).toMatchObject({ itemId: notices[0]?.itemId, resolved: true });
+      expect(notices).toHaveLength(4);
     } finally { controller.abort(); await running.catch(() => {}); await kit.dispose(); vi.useRealTimers(); }
   });
 });
