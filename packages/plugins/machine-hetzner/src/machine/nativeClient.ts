@@ -308,7 +308,11 @@ export function createHetznerNativeClient(options: HetznerNativeClientOptions) {
         if (action?.status === 'running') return { kind: 'incomplete' as const, remaining,
           nativeOperation: { ...resource, deleteActionId: action.id } };
         if (action?.status === 'error') throw new HetznerNativeError('native_action_failed');
-        if ((await inspectServer(resource)).kind !== 'absent') return { kind: 'incomplete' as const, remaining, nativeOperation: resource };
+        // An initial DELETE without an action already returned exact not_found.
+        // A successful action or a later continuation still needs server readback.
+        if ((continuing || action !== undefined) && (await inspectServer(resource)).kind !== 'absent') {
+          return { kind: 'incomplete' as const, remaining, nativeOperation: resource };
+        }
       } catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'incomplete' as const, code: codeOf(error), remaining,
         ...(error instanceof HetznerNativeError && error.nativeCause ? { nativeCause: error.nativeCause } : {}) })); }
       remaining.shift();
