@@ -9,12 +9,14 @@ import { createAuthenticationFailure } from '@/auth/flows/authenticationFailure'
 import { authenticationErrorMessage } from '@/auth/flows/authenticationErrorMessage';
 import { readHomeEnrollmentTransportFailure } from '@/auth/enrollment/homeEnrollmentTransport';
 import { createServerFetchAtEndpoint, readHomeTransportFailure } from '@/sync/http/client';
+import { readHomeClientCertificateFailure, type HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
+import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
 import { classifyEndpointResponse } from '@/sync/runtime/connectivity/classifyEndpointResponse';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { getSavedHomeConnectionAddress, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createAccountServiceReturn } from '@/auth/accountDirectory/accountDirectoryNavigation';
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { ExactHomeDestinationNotice } from '@/components/account/auth/ExactHomeDestinationNotice';
@@ -28,6 +30,7 @@ import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePos
 import { admitInternalRouteHref, tryAdmitInternalRouteHref } from '@/utils/path/routeUtils';
 
 type CertificateProblem =
+    | { kind: 'certificate-transport'; code: HomeClientCertificateFailureCode }
     | { kind: 'refused'; cause: ReturnType<typeof createAuthenticationFailure>; serverUrl: string }
     | { kind: 'unavailable'; code: NonNullable<ReturnType<typeof readHomeTransportFailure>> | 'iroh_transport_unavailable' | 'http_unavailable'; serverId?: string }
     | { kind: 'unverified-home'; code: 'no_approved_application_origin' | 'iroh_transport_failed_closed'; serverId?: string }
@@ -51,6 +54,11 @@ function readCertificateClaimFailure(response: Response, body: unknown, serverId
 function certificateProblemCopy(problem: CertificateProblem): { title: string; subtitle: string } {
     const home = 'serverId' in problem && problem.serverId ? resolveHomeDisplayName(getServerProfileById(problem.serverId)) : null;
     switch (problem.kind) {
+        case 'certificate-transport': {
+            const copy = describeHomeCertificateFailure(problem.code);
+            return copy ? { title: copy.title, subtitle: copy.body }
+                : { title: t('common.error'), subtitle: t('errors.operationFailed') };
+        }
         case 'unavailable':
             return {
                 title: home ? t('welcome.homeUnreachableTitle', { home }) : t('welcome.serverUnavailableTitle'),
@@ -97,40 +105,9 @@ export default function MtlsCallbackScreen() {
             let failureReturnTo = '/';
             let attemptedServerId: string | undefined;
             try {
-                const error = typeof params.error === 'string' ? params.error.trim().toLowerCase() : '';
                 const pendingState = await TokenStorage.readPendingExternalAuthContinuationState();
                 if (!mounted) return;
                 const pending = pendingState.value;
-                if (error === 'account-disabled') {
-                    if (!pendingState.serverMismatch && pending?.provider === 'mtls' && pending.serverUrl
-                        && await TokenStorage.isPendingExternalAuthContinuationCurrent(pending)) {
-                        if (!mounted) return;
-                        setFailure({
-                            kind: 'refused',
-                            cause: createAuthenticationFailure(403, { error }),
-                            serverUrl: pending.serverUrl,
-                            returnTo: '/',
-                        });
-                        return;
-                    }
-                }
-                if (error === 'restore_required') {
-                    if (!pendingState.serverMismatch && pending?.provider === 'mtls' && pending.accountContinuation
-                        && pending.serverUrl && await TokenStorage.isPendingExternalAuthContinuationCurrent(pending)) {
-                        const destination = createAccountServiceReturn(pending.accountContinuation);
-                        if (!destination) return;
-                        await TokenStorage.clearPendingExternalAuth({ serverUrl: pending.serverUrl, serverId: pending.serverId });
-                        if (!mounted) return;
-                        if (!await TokenStorage.recordAccountDirectoryOAuthReturn({ ...pending.accountContinuation,
-                            homeAuthenticationFailure: { homeServerIdentityId: pending.accountContinuation.homeServerIdentityId, code: 'restore_required' },
-                        }, { expectedCredentialTokenDigest: pending.accountContinuation.credentialTokenDigest })) return;
-                        router.replace(admitInternalRouteHref(destination));
-                        return;
-                    }
-                    router.replace('/restore');
-                    return;
-                }
-
                 const serverId = String(pending?.serverId ?? '').trim();
                 const serverUrl = String(pending?.serverUrl ?? '').trim().replace(/\/+$/, '');
                 if (pendingState.serverMismatch || pending?.provider !== 'mtls' || !serverId || !serverUrl) {
@@ -152,33 +129,65 @@ export default function MtlsCallbackScreen() {
                 const admissionReferenceMatches = pending.teamContinuation
                     ? callbackAdmissionReference === pending.teamContinuation.admissionReference
                     : callbackAdmissionReference === '';
-                if (!admissionReferenceMatches) {
-                    await TokenStorage.clearPendingExternalAuth(target);
+                const callbackAttemptId = typeof params.desktopAttemptId === 'string' ? params.desktopAttemptId : undefined;
+                if (!admissionReferenceMatches || callbackAttemptId !== pending.desktopAttemptId) {
                     if (mounted) setFailure({ kind: 'invalid-link', returnTo: failureReturnTo });
                     return;
                 }
+                const clearExact = () => TokenStorage.clearPendingExternalAuth({ ...target, removeExact: continuationPending });
                 const ownsContinuation = async () => mounted
                     && await TokenStorage.isPendingExternalAuthContinuationCurrent(continuationPending) && mounted;
+                const readCarrierTarget = () => {
+                    const profile = getServerProfileById(serverId);
+                    return {
+                        serverIdentityId: pending.accountContinuation?.homeServerIdentityId
+                            ?? pending.teamContinuation?.homeServerIdentityId
+                            ?? profile?.serverIdentityId ?? serverId,
+                        canonicalServerUrl: profile?.canonicalServerUrl ?? profile?.serverUrl ?? serverUrl,
+                    };
+                };
+                const currentProfileAddress = () => getSavedHomeConnectionAddress(readCarrierTarget()).replace(/\/+$/, '');
+                if (currentProfileAddress() !== serverUrl) {
+                    if (mounted) setFailure({ kind: 'unverified-home', code: 'no_approved_application_origin', serverId, returnTo: failureReturnTo });
+                    return;
+                }
                 if (!await ownsContinuation()) {
                     if (!mounted) return;
-                    await TokenStorage.clearPendingExternalAuth(target);
                     if (mounted) setFailure({ kind: 'invalid-link', returnTo: failureReturnTo });
                     return;
                 }
+                const finishRestoreRequired = async () => {
+                    if (!await ownsContinuation() || !await clearExact() || !mounted) return;
+                    if (pending.accountContinuation) {
+                        const destination = createAccountServiceReturn(pending.accountContinuation);
+                        if (!destination) return;
+                        if (!await TokenStorage.recordAccountDirectoryOAuthReturn({ ...pending.accountContinuation,
+                            homeAuthenticationFailure: { homeServerIdentityId: pending.accountContinuation.homeServerIdentityId, code: 'restore_required' },
+                        }, { expectedCredentialTokenDigest: pending.accountContinuation.credentialTokenDigest }) || !mounted) return;
+                        router.replace(admitInternalRouteHref(destination));
+                        return;
+                    }
+                    if (pending.teamContinuation) {
+                        setFailure({ kind: 'restore-required', returnTo: failureReturnTo });
+                        return;
+                    }
+                    await continueToHome(serverId, () => { if (mounted) router.replace('/restore'); });
+                };
+                const proof = pending.proof;
                 const code = typeof params.code === 'string' ? params.code : '';
-                if (!code.trim()) {
-                    await TokenStorage.clearPendingExternalAuth(target);
+                if (!proof || !code.trim() || pending.intent === 'signup') {
                     if (mounted) setFailure({ kind: 'invalid-link', returnTo: failureReturnTo });
                     return;
                 }
-                const acquired = pending.accountContinuation
-                    ? await acquireAccountServiceAuthTransport({ serverIdentityId: pending.accountContinuation.homeServerIdentityId,
-                        canonicalServerUrl: serverUrl })
-                    : null;
-                if (acquired) closeTransport = acquired.close;
-                if (!mounted) return;
-                const requestAtTarget = createServerFetchAtEndpoint({ endpointUrl: serverUrl, serverId,
-                    ...acquired?.transport, runtimeOrigin: acquired?.transport.runtimeOrigin ?? undefined });
+                const acquired = await acquireAccountServiceAuthTransport(readCarrierTarget());
+                closeTransport = acquired.close;
+                if (!await ownsContinuation() || currentProfileAddress() !== serverUrl) return;
+                const requestAtTarget = createServerFetchAtEndpoint({
+                    endpointUrl: serverUrl,
+                    serverId,
+                    ...acquired.transport,
+                    runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
+                });
 
                 const res = await requestAtTarget(
                     '/v1/auth/mtls/claim',
@@ -187,30 +196,37 @@ export default function MtlsCallbackScreen() {
                         headers: { 'content-type': 'application/json' },
                         body: JSON.stringify({
                             code,
+                            proof,
                             ...(pending.teamContinuation
                                 ? { admissionReference: pending.teamContinuation.admissionReference }
                                 : {}),
                         }),
                         signal: controller.signal,
+                        redirect: 'error',
                     },
-                    { includeAuth: false },
+                    { includeAuth: false, retry: 'none' },
                 );
-                const { json, bodyFailure } = await res.json().then(
+                const readClaimBody = (response: Response) => response.json().then(
                     json => ({ json, bodyFailure: null }),
                     (error: unknown): { json: null; bodyFailure: ReturnType<typeof readHomeTransportFailure> } => ({
                         json: null,
                         bodyFailure: readHomeTransportFailure(error),
                     }),
                 );
-                if (!await ownsContinuation()) return;
+                const { json, bodyFailure } = await readClaimBody(res);
+                if (!await ownsContinuation() || currentProfileAddress() !== serverUrl) return;
                 if (!res.ok || !json || typeof json.token !== 'string'
                     || (pending.teamContinuation && json.teamId !== pending.teamContinuation.teamId)) {
-                    await TokenStorage.clearPendingExternalAuth(target);
-                    if (!mounted) return;
                     let problem: CertificateProblem;
                     if (bodyFailure) problem = { kind: 'unavailable', code: bodyFailure, serverId };
                     else if (!res.ok) problem = readCertificateClaimFailure(res, json, serverId, serverUrl);
                     else problem = { kind: typeof json?.token === 'string' ? 'invalid-link' : 'failed' };
+                    if (problem.kind === 'restore-required') {
+                        await finishRestoreRequired();
+                        return;
+                    }
+                    if (problem.kind !== 'unavailable') await clearExact();
+                    if (!mounted) return;
                     setFailure({ ...problem, returnTo: failureReturnTo });
                     return;
                 }
@@ -223,7 +239,7 @@ export default function MtlsCallbackScreen() {
                     if (!pending.teamContinuation
                         || !parsed.success
                         || parsed.data.teamId !== pending.teamContinuation.teamId) {
-                        await TokenStorage.clearPendingExternalAuth(target);
+                        await clearExact();
                         if (mounted) setFailure({ kind: 'invalid-link', returnTo: failureReturnTo });
                         return;
                     }
@@ -234,7 +250,7 @@ export default function MtlsCallbackScreen() {
                     );
                     if (!mounted) return;
                     if (!updatedPending) {
-                        await TokenStorage.clearPendingExternalAuth(target);
+                        await clearExact();
                         if (mounted) setFailure({ kind: 'failed', returnTo: failureReturnTo });
                         return;
                     }
@@ -242,11 +258,11 @@ export default function MtlsCallbackScreen() {
                     retainPostAuthInvitation = true;
                 }
 
-                const token = String(json.token);
+                const credentials: AuthCredentials = { token: json.token };
                 const finishCredentialCustody = async () => {
                     if (!await ownsContinuation()) return;
                     if (!retainPostAuthInvitation) {
-                        await TokenStorage.clearPendingExternalAuth(target);
+                        await clearExact();
                     }
                     if (!mounted) return;
                     if (pending.accountContinuation) {
@@ -256,7 +272,7 @@ export default function MtlsCallbackScreen() {
                             ...pending.accountContinuation,
                             authenticatedHome: {
                                 homeServerIdentityId: pending.accountContinuation.homeServerIdentityId,
-                                credentials: { token },
+                                credentials,
                             },
                         }, { expectedCredentialTokenDigest: pending.accountContinuation.credentialTokenDigest })) {
                             throw new Error('Account Service credential custody changed');
@@ -285,7 +301,7 @@ export default function MtlsCallbackScreen() {
                 };
                 await presentFirstKeyCredentialLifecycle({
                     run: async () =>
-                        await loginWithCredentials({ token }, { target, signInMethodId: 'mtls' }),
+                        await loginWithCredentials(credentials, { target, signInMethodId: 'mtls' }),
                     onCompleted: finishCredentialCustody,
                     onFinishCompleted: finishCredentialCustody,
                 });
@@ -293,7 +309,10 @@ export default function MtlsCallbackScreen() {
                 if (!mounted) return;
                 const enrollmentFailure = readHomeEnrollmentTransportFailure(error);
                 const destination = { returnTo: failureReturnTo, serverId: attemptedServerId };
-                if (enrollmentFailure === 'iroh_transport_failed_closed' || enrollmentFailure === 'no_approved_application_origin') {
+                const certificateFailure = readHomeClientCertificateFailure(error);
+                if (certificateFailure) {
+                    setFailure({ ...destination, kind: 'certificate-transport', code: certificateFailure.code });
+                } else if (enrollmentFailure === 'iroh_transport_failed_closed' || enrollmentFailure === 'no_approved_application_origin') {
                     setFailure({ ...destination, kind: 'unverified-home', code: enrollmentFailure });
                 } else {
                     const code = enrollmentFailure ?? readHomeTransportFailure(error);
@@ -307,7 +326,7 @@ export default function MtlsCallbackScreen() {
             mounted = false;
             controller.abort();
         };
-    }, [continueToHome, loginWithCredentials, params.admissionReference, params.code, params.error, replaceAdmitted]);
+    }, [continueToHome, loginWithCredentials, params.admissionReference, params.code, params.desktopAttemptId, replaceAdmitted]);
 
     // The connect family with a certificate key at the end of the line: one quiet line while the Home checks it, and a
     // refusal or an unreachable Home as the family's problem, its typed cause said as the Home said it.

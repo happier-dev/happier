@@ -1,6 +1,11 @@
 import { Platform } from 'react-native';
+import { withApprovedHomeCertificateDispatch } from '@/sync/runtime/homeCarrierPolicy';
+import { readHomeClientCertificateFailure, type HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
+import { homeClientCertificateNative } from '@/sync/runtime/homeClientCertificates/native';
+import { supportsHomeClientCertificateTransport } from '@/sync/runtime/homeClientCertificates/runtime';
+import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 
-import type { AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import { acquireAccountServiceAuthTransport, type AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import type { AuthCredentialLifecycleResult, AuthCredentialPersistenceOptions } from '@/auth/context/AuthContext';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { createHomeOAuthRequestContext, createTeamOAuthRequestContext } from '@/auth/providers/homeExternalAuthTarget';
@@ -51,6 +56,7 @@ export type ExecuteHomeAuthenticationOptions = Readonly<{
     request: WelcomeAuthenticationMethod;
     loginWithCredentials: LoginWithCredentials;
     returnTo: string;
+    automatic?: true;
     transport?: AccountDirectoryAuthTransport;
     keyChallengeV2Available?: boolean;
     /** Verified /v1/features observation from Welcome; reused only for the same current Home. */
@@ -178,7 +184,7 @@ function transportFields(transport: AccountDirectoryAuthTransport | undefined) {
     };
 }
 
-function parseNativeMtlsStart(value: unknown): Readonly<{ startUrl: string; admissionReference: string }> | null {
+function parseMtlsBrowserStart(value: unknown): Readonly<{ startUrl: string; admissionReference: string }> | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
     const record = value as Record<string, unknown>;
     if (typeof record.startUrl !== 'string' || !record.startUrl.trim()) return null;
@@ -186,7 +192,7 @@ function parseNativeMtlsStart(value: unknown): Readonly<{ startUrl: string; admi
     return { startUrl: record.startUrl, admissionReference: record.admissionReference };
 }
 
-function resolveNativeMtlsStartUrl(raw: string, exactServerUrl: string): string | null {
+function resolveMtlsBrowserStartUrl(raw: string, exactServerUrl: string): string | null {
     try {
         const base = new URL(`${exactServerUrl.replace(/\/+$/, '')}/`);
         const value = raw.trim();
@@ -208,8 +214,23 @@ function resolveNativeMtlsStartUrl(raw: string, exactServerUrl: string): string 
  * fallthrough (L02-R28).
  */
 export type CertificateAuthenticationFailure =
-    | Readonly<{ kind: 'certificate_failed'; reason: 'certificate_required' | 'certificate_rejected' }>
+    | Readonly<{ kind: 'certificate_failed'; reason: 'certificate_required' | 'certificate_rejected' | 'destination_unavailable' | 'restore_required' | 'consent_required' }>
+    | Readonly<{ kind: 'certificate_failed'; reason: 'transport_failed'; code: HomeClientCertificateFailureCode }>
     | Readonly<{ kind: 'certificate_failed'; reason: 'request_failed'; message?: string }>;
+
+function readCertificateAccountRefusal(status: number, payload: unknown): CertificateAuthenticationFailure | null {
+    if (typeof payload !== 'object' || payload === null || !('error' in payload)) return null;
+    if (status === 401 && payload.error === 'mtls-required') {
+        return { kind: 'certificate_failed', reason: 'certificate_required' };
+    }
+    if (status === 403 && payload.error === 'not-eligible') {
+        return { kind: 'certificate_failed', reason: 'certificate_rejected' };
+    }
+    if (status === 409 && payload.error === 'restore-required') {
+        return { kind: 'certificate_failed', reason: 'restore_required' };
+    }
+    return null;
+}
 
 export type HomeAuthenticationExecutionOutcome =
     | CertificateAuthenticationFailure
@@ -238,7 +259,7 @@ export async function executeHomeAuthentication(
         return { kind: 'no_effect', reason: 'unsupported_execution' };
     }
     const target = resolveHomeAuthenticationTarget(request.authority.target);
-    if (target && !options.accountContinuation && !options.teamAdmission?.invitationToken
+    if (target && !(options.automatic && executionKind === 'mtls') && !options.accountContinuation && !options.teamAdmission?.invitationToken
         && await moveAccountCredentialJourneyToMain({ kind: 'home', profileRef: target.serverId, returnTo: options.returnTo })) {
         await options.onExternalAuthStarted?.();
         return { kind: 'handled' };
@@ -512,34 +533,47 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
         return;
     }
 
+    if (request.execution.kind !== 'mtls' || request.action.id === 'connect') return;
     try {
-        const desktopHomeCertificate = !options.teamAdmission && desktopHostKind() === 'tauri';
-        if (Platform.OS !== 'web' || desktopHomeCertificate) {
-            const callbackUrl = new URL(`${resolveAppUrlScheme()}:///mtls`);
+        const certificateTarget = resolvedTarget.certificateTarget;
+        if (certificateTarget.status !== 'ready') return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+        const desktopHomeCertificate = desktopHostKind() === 'tauri';
+        const isWebBrowser = Platform.OS === 'web' && !desktopHomeCertificate;
+        const webOrigin = isWebBrowser ? globalThis.location?.origin : undefined;
+        if (isWebBrowser && !webOrigin) return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+        const crossOriginBrowser = isWebBrowser && webOrigin !== new URL(certificateTarget.applicationUrl).origin;
+        const certificateOrigin = resolveHomeClientCertificateOrigin(certificateTarget.applicationUrl);
+        const nativeBinding = Platform.OS !== 'web' && supportsHomeClientCertificateTransport && certificateOrigin
+            ? await homeClientCertificateNative?.readBinding(certificateOrigin)
+            : null;
+        if (options.signal?.aborted) return;
+        const useApprovedNativeCertificate = nativeBinding?.status === 'available' && !nativeBinding.locked;
+        const needsBrowserHandoff = crossOriginBrowser || desktopHomeCertificate
+            || (Platform.OS !== 'web' && !useApprovedNativeCertificate);
+        if (options.automatic && needsBrowserHandoff) {
+            return { kind: 'certificate_failed', reason: 'consent_required' };
+        }
+        if (needsBrowserHandoff) {
+            const callbackUrl = webOrigin
+                ? new URL('/mtls', webOrigin)
+                : new URL(`${resolveAppUrlScheme()}:///mtls`);
+            let mtlsPending: PendingExternalAuth | null = null;
             try {
-                if (options.signal?.aborted) throw new Error('Home authentication cancelled');
-                if (!options.teamAdmission) {
-                    const desktopAttemptId = desktopHomeCertificate
-                        ? encodeHex(await getRandomBytesAsync(16))
-                        : undefined;
-                    if (desktopAttemptId) callbackUrl.searchParams.set('desktopAttemptId', desktopAttemptId);
-                    const pending = {
-                        provider: 'mtls',
-                        ...callbackTarget,
-                        ...(desktopAttemptId ? { desktopAttemptId } : {}),
-                        returnTo: options.accountContinuation?.returnTo ?? options.returnTo,
-                        ...(options.accountContinuation ? { accountContinuation: options.accountContinuation } : {}),
-                    };
+                if (options.signal?.aborted) return;
+                const proof = encodeBase64(await getRandomBytesAsync(32), 'base64url');
+                const proofHash = encodeHex(await digest('SHA-256', new TextEncoder().encode(proof))).toLowerCase();
+                const desktopAttemptId = desktopHomeCertificate
+                    ? encodeHex(await getRandomBytesAsync(16))
+                    : undefined;
+                if (options.signal?.aborted) return;
+                if (desktopAttemptId) callbackUrl.searchParams.set('desktopAttemptId', desktopAttemptId);
+                const openBrowserHandoff = async (pending: PendingExternalAuth, startUrl: string) => {
                     if (!await TokenStorage.setPendingExternalAuth(pending, callbackTarget)) {
                         throw new Error('Failed to persist pending mTLS authentication');
                     }
-                    const legacyStartUrl = resolveNativeMtlsStartUrl(
-                        `/v1/auth/mtls/start?returnTo=${encodeURIComponent(callbackUrl.href)}`,
-                        callbackTarget.serverUrl,
-                    );
-                    if (!legacyStartUrl) throw new Error('Invalid mTLS start URL');
+                    mtlsPending = pending;
                     if (options.signal?.aborted) throw new Error('Home authentication cancelled');
-                    const handoff = await openExternalAuthenticationUrl(legacyStartUrl, desktopAttemptId);
+                    const handoff = await openExternalAuthenticationUrl(startUrl, desktopAttemptId);
                     if (options.signal?.aborted) return;
                     if (desktopHomeCertificate && handoff === 'system_browser') {
                         const presentation = describeHomeAuthenticationAction({ execution: { kind: 'mtls' }, providerName: '' });
@@ -552,33 +586,68 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
                         });
                     }
                     await options.onExternalAuthStarted?.();
+                };
+                if (!options.teamAdmission) {
+                    const pending = {
+                        provider: 'mtls',
+                        proof,
+                        ...callbackTarget,
+                        ...(desktopAttemptId ? { desktopAttemptId } : {}),
+                        returnTo: options.accountContinuation?.returnTo ?? options.returnTo,
+                        ...(options.accountContinuation ? { accountContinuation: options.accountContinuation } : {}),
+                    };
+                    const startQuery = new URLSearchParams({ returnTo: callbackUrl.href, proofHash });
+                    const startUrl = resolveMtlsBrowserStartUrl(`/v1/auth/mtls/start?${startQuery}`, certificateTarget.applicationUrl);
+                    if (!startUrl) throw new Error('Invalid mTLS start URL');
+                    await openBrowserHandoff(pending, startUrl);
                     return;
                 }
-                const requestAtTarget = createServerFetchAtEndpoint({
-                    endpointUrl: callbackTarget.serverUrl,
-                    serverId: callbackTarget.serverId,
-                    ...transportFields(options.transport),
-                    signal: options.signal,
-                });
-                const response = await requestAtTarget('/v1/auth/mtls/start', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        returnTo: callbackUrl.href,
-                        teamId: options.teamAdmission.teamId,
-                        ...(options.teamAdmission.invitationToken
-                            ? { admission: { kind: 'team_invitation' as const, token: options.teamAdmission.invitationToken } }
-                            : {}),
-                    }),
-                }, { includeAuth: false, retry: 'none' });
-                const payload = await response.json().catch(() => null);
+                const teamAdmission = options.teamAdmission;
+                const acquiredHome = await acquireAccountServiceAuthTransport({
+                    serverIdentityId: resolvedTarget.serverIdentityId,
+                    canonicalServerUrl: resolvedTarget.canonicalServerUrl,
+                }, options.transport);
+                const readPreparedHandoff = async () => {
+                    try {
+                        if (options.signal?.aborted) return null;
+                        const requestAtTarget = createServerFetchAtEndpoint({
+                            endpointUrl: callbackTarget.serverUrl,
+                            serverId: callbackTarget.serverId,
+                            ...transportFields(acquiredHome.transport),
+                            signal: options.signal,
+                        });
+                        return await requestAtTarget('/v1/auth/mtls/start', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            redirect: 'error',
+                            body: JSON.stringify({
+                                returnTo: callbackUrl.href,
+                                proofHash,
+                                teamId: teamAdmission.teamId,
+                                ...(teamAdmission.invitationToken
+                                    ? { admission: { kind: 'team_invitation' as const, token: teamAdmission.invitationToken } }
+                                    : {}),
+                            }),
+                        }, { includeAuth: false, retry: 'none' }, async (response) => ({
+                            response,
+                            payload: await response.json().catch(() => null),
+                        }));
+                    } finally {
+                        await acquiredHome.close();
+                    }
+                };
+                const preparedHandoff = await readPreparedHandoff();
+                if (!preparedHandoff || options.signal?.aborted) return;
+                const { response, payload } = preparedHandoff;
                 if (!response.ok) throw createAuthenticationFailure(response.status, payload);
-                const start = parseNativeMtlsStart(payload);
-                const startUrl = start ? resolveNativeMtlsStartUrl(start.startUrl, callbackTarget.serverUrl) : null;
+                const start = parseMtlsBrowserStart(payload);
+                const startUrl = start ? resolveMtlsBrowserStartUrl(start.startUrl, certificateTarget.applicationUrl) : null;
                 if (!start || !startUrl) throw new Error('Invalid mTLS start response');
                 const pending = {
                     provider: 'mtls',
+                    proof,
                     ...callbackTarget,
+                    ...(desktopAttemptId ? { desktopAttemptId } : {}),
                     teamContinuation: {
                         v: 1 as const,
                         purpose: 'team_admission' as const,
@@ -588,40 +657,41 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
                         destination: { kind: 'team_sign_in' as const, teamId: options.teamAdmission.teamId },
                     },
                 };
-                if (!await TokenStorage.setPendingExternalAuth(pending, callbackTarget)) {
-                    throw new Error('Failed to persist pending mTLS authentication');
-                }
-                if (options.signal?.aborted) throw new Error('Home authentication cancelled');
-                await openExternalAuthenticationUrl(startUrl);
-                if (options.signal?.aborted) return;
-                await options.onExternalAuthStarted?.();
+                await openBrowserHandoff(pending, startUrl);
             } catch (error) {
-                await TokenStorage.clearPendingExternalAuth(callbackTarget).catch(() => false);
+                if (mtlsPending) {
+                    await TokenStorage.clearPendingExternalAuth({ ...callbackTarget, removeExact: mtlsPending }).catch(() => false);
+                }
                 throw error;
             }
             return;
         }
-        const requestAtTarget = createServerFetchAtEndpoint({
-            endpointUrl: callbackTarget.serverUrl,
-            serverId: callbackTarget.serverId,
-            ...transportFields(options.transport),
+        const { response, payload } = await withApprovedHomeCertificateDispatch({
+            target: certificateTarget,
+            canonicalAuthUrl: resolvedTarget.canonicalServerUrl,
+            expectedHome: { serverIdentityId: resolvedTarget.serverIdentityId, verification: { kind: 'enrollment' } },
+            credentials: null,
             signal: options.signal,
-        });
-        const response = await requestAtTarget('/v1/auth/mtls', {
+        }, requestCertificate => requestCertificate('/v1/auth/mtls', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(options.teamAdmission?.invitationToken
-                ? { admission: { kind: 'team_invitation', token: options.teamAdmission.invitationToken } }
-                : {}),
-        }, { includeAuth: false });
-        const payload = await response.json().catch(() => null);
+            body: JSON.stringify({
+                ...(options.teamAdmission ? { teamId: options.teamAdmission.teamId } : {}),
+                ...(options.teamAdmission?.invitationToken
+                    ? { admission: { kind: 'team_invitation', token: options.teamAdmission.invitationToken } }
+                    : {}),
+            }),
+        }, async response => ({ response, payload: await response.json().catch(() => null) })));
+        const currentHome = resolveHomeAuthenticationTarget(request.authority.target);
+        if (currentHome?.serverIdentityId !== resolvedTarget.serverIdentityId
+            || currentHome.serverId !== resolvedTarget.serverId
+            || currentHome.certificateTarget.status !== 'ready'
+            || currentHome.certificateTarget.applicationUrl !== certificateTarget.applicationUrl) {
+            return { kind: 'certificate_failed', reason: 'destination_unavailable' };
+        }
         if (options.signal?.aborted) return;
-        if (response.status === 401 && payload?.error === 'mtls-required') {
-            return { kind: 'certificate_failed', reason: 'certificate_required' };
-        }
-        if (response.status === 403 && payload?.error === 'not-eligible') {
-            return { kind: 'certificate_failed', reason: 'certificate_rejected' };
-        }
+        const refusal = readCertificateAccountRefusal(response.status, payload);
+        if (refusal) return refusal;
         if (!response.ok) throw createAuthenticationFailure(response.status, payload);
         if (!payload || typeof payload.token !== 'string') throw new Error('Invalid mTLS response');
         if (options.signal?.aborted) return;
@@ -632,6 +702,8 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
         });
     } catch (error) {
         if (options.signal?.aborted) return;
+        const transportFailure = readHomeClientCertificateFailure(error);
+        if (transportFailure) return { kind: 'certificate_failed', reason: 'transport_failed', code: transportFailure.code };
         const message = authenticationErrorMessage(error, resolvedTarget.canonicalServerUrl, { isPersonalHome });
         return { kind: 'certificate_failed', reason: 'request_failed', ...(message ? { message } : {}) };
     }

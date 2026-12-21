@@ -386,9 +386,12 @@ it('opens the proven Home after a Home-owned certificate return while another Ho
     expect(getActiveServerId()).toBe(homeA.serverIdentityId);
     const target = { serverId: fixture.home.homeServerIdentityId, serverUrl: homeB.serverUrl };
     createdCredentialTarget = target;
-    await TokenStorage.setPendingExternalAuth({ provider: 'mtls', ...target, returnTo: '/' }, target);
+    await TokenStorage.setPendingExternalAuth({ provider: 'mtls', proof: 'initiating-home-b-proof', ...target, returnTo: '/' }, target);
     boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
-        if (path === '/v1/auth/mtls/claim' && endpoint === homeB.serverUrl) return Response.json({ token: fixture.token });
+        if (path === '/v1/auth/mtls/claim' && endpoint === homeB.serverUrl) {
+            expect(JSON.parse(String(init?.body))).toEqual({ code: 'mtls-code', proof: 'initiating-home-b-proof' });
+            return Response.json({ token: fixture.token });
+        }
         return fixture.request(endpoint, path, init);
     });
 
@@ -408,7 +411,7 @@ it('opens the proven Home after a Home-owned certificate return while another Ho
     expect(await TokenStorage.getCredentialsForServerUrl(homeA.serverUrl, { serverId: homeA.id })).toBeNull();
 });
 
-it.each(['oauth', 'mtls-claim', 'mtls-redirect', 'mtls-web'] as const)('presents a disabled Account on its captured Home after %s proof without committing credentials', async (flow) => {
+it.each(['oauth', 'mtls-claim', 'mtls-web'] as const)('presents a disabled Account on its captured Home after %s proof without committing credentials', async (flow) => {
     const fixture = createDirectoryHttpFixture();
     const homeA = await adoptHomeProfile({ descriptor: { ...fixture.home.connectionDescriptor,
         homeServerIdentityId: 'srv_home_a', canonicalServerUrl: 'https://home-a.test',
@@ -418,12 +421,16 @@ it.each(['oauth', 'mtls-claim', 'mtls-redirect', 'mtls-web'] as const)('presents
     await setActiveServerId(homeA.id, { scope: 'device' });
     const activeHomeA = getActiveServerId();
     boundary.params.accountMode = 'plain';
-    boundary.params.error = flow === 'mtls-redirect' ? 'account-disabled' : '';
-    boundary.params.code = flow === 'mtls-redirect' ? '' : 'mtls-code';
+    boundary.params.error = '';
+    boundary.params.code = 'mtls-code';
     const provider = flow === 'oauth' ? 'github' : 'mtls';
     await TokenStorage.setPendingExternalAuth({ provider, proof: 'proof-b', serverUrl: homeB.serverUrl,
         serverId: 'srv_home_b', returnTo: '/setup/wizard' }, { serverUrl: homeB.serverUrl, serverId: 'srv_home_b' });
     boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path === '/health' && endpoint === homeB.serverUrl && flow === 'mtls-web') return Response.json({});
+        if (path === '/v1/features' && endpoint === homeB.serverUrl && flow === 'mtls-web') {
+            return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home_b' } } });
+        }
         if (path === '/v1/auth/external/github/finalize-keyless' || path === '/v1/auth/mtls/claim' || path === '/v1/auth/mtls') {
             expect(endpoint).toBe(homeB.serverUrl);
             return new Response(JSON.stringify({ error: 'account-disabled', message: 'private diagnostics' }), { status: 403 });
@@ -434,19 +441,28 @@ it.each(['oauth', 'mtls-claim', 'mtls-redirect', 'mtls-web'] as const)('presents
         : provider === 'mtls' ? <MtlsCallbackScreen /> : <OAuthProviderReturn />}</AuthProvider>);
     if (flow === 'mtls-web') {
         const target = { kind: 'descriptor', authority: 'current_connection', descriptor: fixture.home.connectionDescriptor } as const;
-        const outcome = await executeHomeAuthentication({
-            request: {
-                method: { id: 'mtls', enabledActions: [{ id: 'login', mode: 'keyless' }] },
-                action: { id: 'login', mode: 'keyless' }, execution: { kind: 'mtls' },
-                authority: { purpose: 'home', target }, intendedHome: target,
-            },
-            loginWithCredentials: async () => { throw new Error('Failed proof cannot commit credentials'); },
-            returnTo: '/setup/wizard',
-        });
-        expect(outcome).toEqual({
-            kind: 'certificate_failed', reason: 'request_failed',
-            message: t('errors.accountDisabled', { home: homeB.serverUrl }),
-        });
+        const location = Object.getOwnPropertyDescriptor(globalThis, 'location');
+        Object.defineProperty(globalThis, 'location', { configurable: true, value: new URL(homeB.serverUrl) });
+        try {
+            const outcome = await executeHomeAuthentication({
+                request: {
+                    method: { id: 'mtls', enabledActions: [{ id: 'login', mode: 'keyless' }] },
+                    action: { id: 'login', mode: 'keyless' }, execution: { kind: 'mtls' },
+                    authority: { purpose: 'home', target }, intendedHome: target,
+                },
+                loginWithCredentials: async () => { throw new Error('Failed proof cannot commit credentials'); },
+                returnTo: '/setup/wizard',
+            });
+            expect(boundary.request.mock.calls.filter(([endpoint, path]) =>
+                endpoint === homeB.serverUrl && path === '/v1/auth/mtls')).toHaveLength(1);
+            expect(outcome).toEqual({
+                kind: 'certificate_failed', reason: 'request_failed',
+                message: t('errors.accountDisabled', { home: homeB.serverUrl }),
+            });
+        } finally {
+            if (location) Object.defineProperty(globalThis, 'location', location);
+            else delete (globalThis as { location?: Location }).location;
+        }
     } else {
         const reason = t('errors.accountDisabled', { home: homeB.serverUrl });
         await vi.waitFor(() => expect(screen?.getTextContent()).toContain(reason));
@@ -500,7 +516,7 @@ it.each([
 ])('preserves exact Home callback custody for $provider (superseded=$superseded, restoreRequired=$restoreRequired, accountCredentialReplaced=$accountCredentialReplaced)', async ({ provider, superseded, restoreRequired, accountCredentialReplaced }) => {
     boundary.params.code = 'mtls-code';
     boundary.params.accountMode = restoreRequired ? 'e2ee' : 'plain';
-    boundary.params.error = provider === 'mtls' && restoreRequired ? 'restore_required' : '';
+    boundary.params.error = '';
     const fixture = createDirectoryHttpFixture();
     fixture.state.homes = [];
     fixture.state.preferredHomeServerIdentityId = null;
@@ -543,7 +559,11 @@ it.each([
             if (accountCredentialReplaced && !restoreRequired) {
                 await TokenStorage.accountDirectoryAuthCredentials.set(directoryTarget, { token: 'replacement-directory-token' });
             }
-            return new Response(JSON.stringify({ token: fixture.token }));
+            if (path === '/v1/auth/mtls/claim' && restoreRequired) {
+                expect(JSON.parse(String(init?.body))).toEqual({ code: 'mtls-code', proof: 'proof-b' });
+                return Response.json({ error: 'restore-required' }, { status: 409 });
+            }
+            return Response.json({ token: fixture.token });
         }
         return fixture.request(endpoint, path, init);
     });

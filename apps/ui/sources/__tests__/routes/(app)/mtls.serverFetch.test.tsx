@@ -15,7 +15,7 @@ installTokenStorageWebPlatformMocks();
 installDisconnectedServerSocketBoundary();
 const boundary = vi.hoisted<{
     replace: Mock;
-    params: { code: string; admissionReference: string | undefined };
+    params: { code: string; admissionReference: string | undefined; error?: string };
 }>(() => ({
     replace: vi.fn(),
     params: { code: 'mtls-code', admissionReference: undefined },
@@ -72,7 +72,6 @@ let claimStatus: number;
 let claimGate: Promise<void> | null;
 let failRecovery = false;
 let request: ReturnType<typeof vi.fn<typeof import('@/utils/system/runtimeFetch')['runtimeFetch']>>;
-let clearCustody: MockInstance<typeof import('@/auth/storage/tokenStorage')['TokenStorage']['clearPendingExternalAuth']>;
 let login: MockInstance<NonNullable<ReturnType<typeof import('@/auth/context/AuthContext')['getCurrentAuth']>>['loginWithCredentials']>;
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), {
     status, headers: { 'Content-Type': 'application/json' },
@@ -127,7 +126,6 @@ beforeEach(async () => {
     homes.push(other);
     await setActiveServerId(other.id, { scope: 'device' });
     await seedPending();
-    clearCustody = vi.spyOn(TokenStorage, 'clearPendingExternalAuth');
 });
 
 afterEach(async () => {
@@ -162,7 +160,7 @@ afterEach(async () => {
 });
 
 async function seedPending(team = false) {
-    const pending: PendingExternalAuth = { provider: 'mtls', serverId: home.id, serverUrl: home.serverUrl,
+    const pending: PendingExternalAuth = { provider: 'mtls', serverId: home.id, serverUrl: home.serverUrl, proof: 'client-held-attempt-proof',
         ...(team ? { teamContinuation: { v: 1, purpose: 'team_admission', admissionReference: 'mtls-admission-1',
             teamId: 'team-1', homeServerIdentityId: home.id, destination: { kind: 'team_sign_in', teamId: 'team-1' },
         } } : { returnTo: '/setup/wizard' }),
@@ -184,7 +182,7 @@ async function mountRoute() {
 function claimCalls() {
     return request.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v1/auth/mtls/claim');
 }
-async function assertRefused(destination: string) {
+async function assertRefused(destination: string, retained?: PendingExternalAuth) {
     // A refused callback is the family's problem state, never an alert; Retry returns to the exact sign-in it came from.
     await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-problem') ?? null).not.toBeNull());
     expect(Modal.alert).not.toHaveBeenCalled();
@@ -192,9 +190,8 @@ async function assertRefused(destination: string) {
     await screen?.pressByTestIdAsync('mtls-callback-retry');
     expect(boundary.replace).toHaveBeenCalledWith(destination);
     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();
-    expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+    expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toEqual(retained ?? null);
     expect(login).not.toHaveBeenCalled();
-    expect(clearCustody).toHaveBeenCalledWith({ serverId: home.id, serverUrl: home.serverUrl });
 }
 
 describe('MtlsCallbackScreen', () => {
@@ -204,10 +201,9 @@ describe('MtlsCallbackScreen', () => {
         await mountRoute();
         await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/setup/wizard'));
         expect(claimCalls()).toHaveLength(1);
-        expect(JSON.parse(String(claimCalls()[0]?.[1]?.body))).toEqual({ code: 'mtls-code' });
+        expect(JSON.parse(String(claimCalls()[0]?.[1]?.body))).toEqual({ code: 'mtls-code', proof: 'client-held-attempt-proof' });
         expect(globalFetch).not.toHaveBeenCalled();
         expect(login).toHaveBeenCalledWith({ token }, { signInMethodId: 'mtls', target: { serverId: home.id, serverUrl: home.serverUrl } });
-        expect(clearCustody).toHaveBeenCalledWith({ serverId: home.id, serverUrl: home.serverUrl });
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
         expect(getActiveServerUrl()).toBe(home.serverUrl);
@@ -242,6 +238,8 @@ describe('MtlsCallbackScreen', () => {
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
     });
     it.each(['request', 'response body'])('shows an unreachable Home after a network failure in the claim %s', async (step) => {
+        const pending = (await TokenStorage.readPendingExternalAuthContinuationState()).value;
+        expect(pending).not.toBeNull();
         const answer = request.getMockImplementation();
         request.mockImplementation(async (input, init) => {
             if (new URL(String(input)).pathname === '/v1/auth/mtls/claim') {
@@ -259,26 +257,35 @@ describe('MtlsCallbackScreen', () => {
         expect(claimCalls()).toHaveLength(1);
         expect(boundary.replace).not.toHaveBeenCalled();
         expect(login).not.toHaveBeenCalled();
-        if (step === 'response body') {
-            expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
-        }
+        expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toEqual(pending);
     });
 
     it.each([
         [401, 'invalid-code', 'terminal.invalidConnectionLink', 'connectedServices.errors.accountAuthenticationRestartRequired'],
         [403, 'e2ee-required', 'settingsAccount.requireE2eeNeedsEncryptionTitle', 'settingsAccount.encryptionRequiredByHome'],
         [403, 'terms_acceptance_required', 'settings.termsOfService', 'settingsAccount.nativePassword.cloudTermsRequired'],
-        [409, 'restore-required', 'settingsAccount.restoreRequiredTitle', 'settingsAccount.restoreRequiredBody'],
         [503, 'unavailable', 'welcome.homeUnreachableTitle(home=Fathom Studio)', 'connectedServices.errors.accountAuthenticationUnavailable'],
         [500, 'unexpected', 'common.error', 'errors.operationFailed'],
     ])('presents the certificate claim outcome for HTTP %i %s', async (status, error, title, body) => {
         claimStatus = status;
         claimResponse = { error };
+        const pending = status === 503 ? await seedPending() : undefined;
         await mountRoute();
-        await assertRefused('/setup/wizard');
+        await assertRefused('/setup/wizard', pending);
         expect(screen?.getTextContent()).toContain(title);
         expect(screen?.getTextContent()).toContain(body);
         expect(claimCalls()).toHaveLength(1);
+    });
+
+    it('routes an existing encrypted Account to restore on its original Home', async () => {
+        claimStatus = 409;
+        claimResponse = { error: 'restore-required' };
+        await mountRoute();
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/restore'));
+        expect(getActiveServerUrl()).toBe(home.serverUrl);
+        expect(claimCalls()).toHaveLength(1);
+        expect(login).not.toHaveBeenCalled();
+        expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
     });
 
     it('shows the named Home as unreachable when the Account Service cannot use its carrier', async () => {
@@ -291,7 +298,7 @@ describe('MtlsCallbackScreen', () => {
         }, source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
         storage.setState(state => ({ localSettings: { ...state.localSettings, homeApplicationCarrierEligibility: 'standard_only' } }));
         const target = { serverId: homeIdentity, serverUrl: home.serverUrl };
-        expect(await TokenStorage.setPendingExternalAuth({ provider: 'mtls', ...target, returnTo: '/setup/wizard', accountContinuation: {
+        expect(await TokenStorage.setPendingExternalAuth({ provider: 'mtls', ...target, returnTo: '/setup/wizard', proof: 'client-held-attempt-proof', accountContinuation: {
             endpoint: fixture.service.endpointUrl, canonicalServerUrl: fixture.service.endpointUrl,
             serverIdentityId: fixture.service.serverIdentityId, homeServerIdentityId: homeIdentity,
             entryIntent: { kind: 'enter', target: { kind: 'explicit', homeServerIdentityId: homeIdentity } },
@@ -304,9 +311,12 @@ describe('MtlsCallbackScreen', () => {
         expect(login).not.toHaveBeenCalled();
     });
 
-    it('offers only Go to Home when there is no sign-in to return to', async () => {
+    it('refuses a restore redirect and only offers Go to Home without a pending sign-in', async () => {
         expect(await TokenStorage.clearPendingExternalAuth({ serverId: home.id, serverUrl: home.serverUrl })).toBe(true);
+        boundary.params.code = '';
+        boundary.params.error = 'restore_required';
         await mountRoute();
+        expect(boundary.replace).not.toHaveBeenCalled();
         await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-problem') ?? null).not.toBeNull());
         expect(screen?.getTextContent()).toContain('terminal.invalidConnectionLink');
         expect(screen?.findByTestId('mtls-callback-retry')).toBeNull();
@@ -315,10 +325,30 @@ describe('MtlsCallbackScreen', () => {
         expect(claimCalls()).toHaveLength(0);
     });
 
+    it('keeps an unbound callback from issuing an Account claim', async () => {
+        const { proof: _proof, ...pending } = await seedPending();
+        expect(await TokenStorage.setPendingExternalAuth(pending, { serverId: home.id, serverUrl: home.serverUrl })).toBe(true);
+        await mountRoute();
+        await vi.waitFor(() => expect(screen?.findByTestId('mtls-callback-problem') ?? null).not.toBeNull());
+        expect(claimCalls()).toHaveLength(0);
+        expect(login).not.toHaveBeenCalled();
+    });
+
+    it('preserves the initiator’s bound attempt on an unsigned browser refusal', async () => {
+        const pending = { ...await seedPending(), proof: 'client-held-attempt-proof' };
+        expect(await TokenStorage.setPendingExternalAuth(pending, { serverId: home.id, serverUrl: home.serverUrl })).toBe(true);
+        boundary.params.code = '';
+        boundary.params.error = 'account-disabled';
+        await mountRoute();
+        await assertRefused('/setup/wizard', pending);
+        expect(claimCalls()).toHaveLength(0);
+    });
+
     it('rejects an unexpected Team admission reference on an ordinary Home callback', async () => {
+        const pending = await seedPending();
         boundary.params.admissionReference = 'mtls-admission-1';
         await mountRoute();
-        await assertRefused('/setup/wizard');
+        await assertRefused('/setup/wizard', pending);
         expect(screen?.getTextContent()).toContain('terminal.invalidConnectionLink');
         expect(claimCalls()).toHaveLength(0);
     });
@@ -327,9 +357,8 @@ describe('MtlsCallbackScreen', () => {
         claimResponse = { token, teamId: 'team-1' };
         await mountRoute();
         await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith(teamReturn()));
-        expect(JSON.parse(String(claimCalls()[0]?.[1]?.body))).toEqual({ code: 'mtls-code', admissionReference: 'mtls-admission-1' });
+        expect(JSON.parse(String(claimCalls()[0]?.[1]?.body))).toEqual({ code: 'mtls-code', proof: 'client-held-attempt-proof', admissionReference: 'mtls-admission-1' });
         expect(login).toHaveBeenCalledWith({ token }, { signInMethodId: 'mtls', target: { serverId: home.id, serverUrl: home.serverUrl } });
-        expect(clearCustody).toHaveBeenCalledWith({ serverId: home.id, serverUrl: home.serverUrl });
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
     });
@@ -346,10 +375,10 @@ describe('MtlsCallbackScreen', () => {
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toEqual({ token });
     });
     it('rejects a callback whose Team admission reference does not match pending custody', async () => {
-        await seedPending(true);
+        const pending = await seedPending(true);
         boundary.params.admissionReference = 'mtls-admission-other';
         await mountRoute();
-        await assertRefused(teamReturn());
+        await assertRefused(teamReturn(), pending);
         expect(claimCalls()).toHaveLength(0);
     });
     it.each(['wrong Team', 'missing token', 'mismatched invitation continuation'])('fails %s through the exact Team recovery path', async (failure) => {

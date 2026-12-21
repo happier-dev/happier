@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Platform } from 'react-native';
+import { encodeHex } from '@/encryption/hex';
+import { digest } from '@/platform/digest';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
+import type { HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { executeHomeAuthentication } from './executeHomeAuthentication';
 
@@ -13,6 +16,11 @@ const boundary = vi.hoisted(() => {
     return {
         request: vi.fn<RuntimeFetch>(),
         openUrl: vi.fn<(url: string) => Promise<void>>(),
+        approvedCertificateOrigin: { current: '' },
+        certificatePreparationFailure: { current: null as HomeClientCertificateFailureCode | null },
+        startEndpoint: vi.fn(async (_origin: string, _bindingId: string) => ({
+            handle: 'native-certificate', port: 49_151, capability: 'local-certificate-admission',
+        })),
         environment,
     };
 });
@@ -23,6 +31,25 @@ vi.mock('react-native', async () => {
         Linking: { openURL: boundary.openUrl },
     });
 });
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        async readBinding(origin: string) {
+            if (origin !== boundary.approvedCertificateOrigin.current) return null;
+            return { status: 'available', locked: false, managed: true, label: 'Organisation', issuer: null, expiresAt: null };
+        },
+        async prepareBinding(origin: string) {
+            if (boundary.certificatePreparationFailure.current) {
+                return { status: 'failed', code: boundary.certificatePreparationFailure.current };
+            }
+            return origin === boundary.approvedCertificateOrigin.current
+                ? { status: 'ready', bindingId: 'approved' }
+                : { status: 'unbound' };
+        },
+        startEndpoint: boundary.startEndpoint,
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+    },
+}));
 vi.mock('@/utils/system/runtimeFetch', () => {
     // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
     const mocked = { runtimeFetch: boundary.request ,
@@ -51,7 +78,7 @@ const target = {
     authority: 'trusted_enrollment' as const,
     descriptor: {
         v: 1 as const,
-        homeServerIdentityId: 'home-team',
+        homeServerIdentityId: 'srv_home_team',
         canonicalServerUrl: 'https://home.example.test',
         revision: 1,
         endpoints: [{ kind: 'https' as const, url: 'https://edge.example.test' }],
@@ -64,13 +91,16 @@ const request = {
     authority: { purpose: 'home', target },
     intendedHome: target,
 } satisfies WelcomeAuthenticationMethod;
-const credentialTarget = { serverId: 'home-team', serverUrl: 'https://edge.example.test' };
+const credentialTarget = { serverId: 'srv_home_team', serverUrl: 'https://edge.example.test' };
 
 describe('executeHomeAuthentication native mTLS', () => {
     beforeEach(() => {
         boundary.request.mockReset();
         boundary.openUrl.mockReset();
         boundary.environment.scheme = undefined;
+        boundary.approvedCertificateOrigin.current = '';
+        boundary.certificatePreparationFailure.current = null;
+        boundary.startEndpoint.mockClear();
         boundary.request.mockResolvedValue(new Response(JSON.stringify({
             startUrl: '/v1/auth/mtls/start/browser?reference=opaque',
             admissionReference: 'mtls-admission-1',
@@ -78,14 +108,99 @@ describe('executeHomeAuthentication native mTLS', () => {
         boundary.openUrl.mockResolvedValue(undefined);
     });
 
+    it('requires explicit consent before automatic native certificate entry opens a chooser or browser', async () => {
+        const options = { request, returnTo: '/', loginWithCredentials: vi.fn(), automatic: true } as const;
+        await expect(executeHomeAuthentication(options)).resolves.toEqual({ kind: 'certificate_failed', reason: 'consent_required' });
+        expect(boundary.request).not.toHaveBeenCalled();
+        expect(boundary.openUrl).not.toHaveBeenCalled();
+        expect(options.loginWithCredentials).not.toHaveBeenCalled();
+    });
+
+    it('hands a cross-origin browser to the exact certificate gateway and returns to the initiating web app', async () => {
+        const originalOs = Platform.OS;
+        Platform.OS = 'web';
+        const location = { origin: 'https://app.example.test', assign: vi.fn() };
+        vi.stubGlobal('location', location);
+        vi.stubGlobal('window', { location });
+        const storage = installLocalStorageMock();
+        const locks = installWebLockManagerMock();
+        const loginWithCredentials = vi.fn();
+        const gateway = 'https://edge.example.test:8443/happier';
+        const descriptor = { ...target.descriptor, endpoints: [{ kind: 'https' as const, url: gateway }] };
+        const crossOriginTarget = { ...target, descriptor };
+        try {
+            await expect(executeHomeAuthentication({
+                request: { ...request, authority: { purpose: 'home', target: crossOriginTarget }, intendedHome: crossOriginTarget },
+                loginWithCredentials,
+                returnTo: '/setup/wizard',
+            })).resolves.toEqual({ kind: 'handled' });
+
+            expect(location.assign).toHaveBeenCalledOnce();
+            const start = new URL(String(location.assign.mock.calls[0]?.[0]));
+            expect(start.origin + start.pathname).toBe(gateway + '/v1/auth/mtls/start');
+            expect(start.searchParams.get('returnTo')).toBe('https://app.example.test/mtls');
+            const pending = await TokenStorage.readPendingExternalAuthStateForServerUrl(
+                gateway, { serverId: descriptor.homeServerIdentityId },
+            );
+            expect(pending.value).toMatchObject({
+                provider: 'mtls', returnTo: '/setup/wizard', proof: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+            });
+            expect(start.searchParams.get('proofHash'))
+                .toBe(encodeHex(await digest('SHA-256', new TextEncoder().encode(pending.value!.proof!))).toLowerCase());
+            expect(start.href).not.toContain(pending.value!.proof!);
+            expect(boundary.request).not.toHaveBeenCalled();
+            expect(loginWithCredentials).not.toHaveBeenCalled();
+        } finally {
+            locks.restore();
+            storage.restore();
+            vi.unstubAllGlobals();
+            Platform.OS = originalOs;
+        }
+    });
+
     it('returns the server’s typed missing-certificate outcome to the sign-in step', async () => {
         const originalOs = Platform.OS;
         Platform.OS = 'web';
+        vi.stubGlobal('location', { origin: 'https://edge.example.test' });
         try {
-            boundary.request.mockResolvedValueOnce(Response.json({ error: 'mtls-required' }, { status: 401 }));
+            boundary.request.mockImplementation(async (input) => {
+                if (String(input).endsWith('/v1/features')) {
+                    return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home_team' } } });
+                }
+                if (String(input).endsWith('/health')) return Response.json({});
+                return Response.json({ error: 'mtls-required' }, { status: 401 });
+            });
             const outcome = await executeHomeAuthentication({ request, loginWithCredentials: vi.fn(), returnTo: '/' });
             expect(outcome).toEqual({ kind: 'certificate_failed', reason: 'certificate_required' });
         } finally {
+            vi.unstubAllGlobals();
+            Platform.OS = originalOs;
+        }
+    });
+
+    it('continues a direct keyless certificate request through ordinary encrypted Account recovery', async () => {
+        const originalOs = Platform.OS;
+        Platform.OS = 'web';
+        vi.stubGlobal('location', { origin: 'https://edge.example.test' });
+        try {
+            boundary.request.mockImplementation(async (input) => {
+                if (String(input).endsWith('/v1/features')) {
+                    return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home_team' } } });
+                }
+                if (String(input).endsWith('/health')) return Response.json({});
+                expect(String(input)).toBe('https://edge.example.test/v1/auth/mtls');
+                return Response.json({ error: 'restore-required' }, { status: 409 });
+            });
+            const loginWithCredentials = vi.fn();
+            const outcome = await executeHomeAuthentication({
+                request, loginWithCredentials, returnTo: '/',
+                transport: { runtimeOrigin: 'http://127.0.0.1:49152' },
+            });
+            expect(outcome).toEqual({ kind: 'certificate_failed', reason: 'restore_required' });
+            expect(loginWithCredentials).not.toHaveBeenCalled();
+            expect(boundary.openUrl).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
             Platform.OS = originalOs;
         }
     });
@@ -97,13 +212,21 @@ describe('executeHomeAuthentication native mTLS', () => {
         const caller = new AbortController();
         const loginWithCredentials = vi.fn().mockResolvedValue({ kind: 'completed' });
         const onAuthenticated = vi.fn();
-        boundary.request.mockImplementationOnce((_url, init) => new Promise((resolve, reject) => {
+        vi.stubGlobal('location', { origin: 'https://edge.example.test' });
+        boundary.request.mockImplementation(async (input, init) => {
+            const url = String(input);
+            if (url.endsWith('/v1/features')) {
+                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home_team' } } });
+            }
+            if (url.endsWith('/health')) return Response.json({});
+            return await new Promise((resolve, reject) => {
             const reply = setTimeout(() => resolve(Response.json({ token: 'certificate-token' })), 16_000);
             init?.signal?.addEventListener('abort', () => {
                 clearTimeout(reply);
                 reject(init.signal?.reason);
             }, { once: true });
-        }));
+            });
+        });
         try {
             const signingIn = executeHomeAuthentication({
                 request, loginWithCredentials, returnTo: '/', signal: caller.signal, onAuthenticated,
@@ -117,13 +240,79 @@ describe('executeHomeAuthentication native mTLS', () => {
             expect(await signingIn).toEqual({ kind: 'handled' });
             expect(loginWithCredentials).toHaveBeenCalledOnce();
             expect(onAuthenticated).toHaveBeenCalledWith({
-                homeServerIdentityId: 'home-team', credentials: { token: 'certificate-token' },
+                homeServerIdentityId: 'srv_home_team', credentials: { token: 'certificate-token' },
             });
         } finally {
             caller.abort();
             vi.useRealTimers();
+            vi.unstubAllGlobals();
             Platform.OS = originalOs;
         }
+    });
+
+    it('keeps a native gateway certificate expiry distinct from an Account refusal', async () => {
+        boundary.approvedCertificateOrigin.current = 'https://edge.example.test';
+        boundary.certificatePreparationFailure.current = 'client_certificate_expired';
+        const loginWithCredentials = vi.fn();
+        await expect(executeHomeAuthentication({
+            request,
+            loginWithCredentials,
+            returnTo: '/setup/wizard',
+        })).resolves.toEqual({ kind: 'certificate_failed', reason: 'transport_failed', code: 'client_certificate_expired' });
+        expect(boundary.request).not.toHaveBeenCalled();
+        expect(boundary.openUrl).not.toHaveBeenCalled();
+        expect(loginWithCredentials).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { entry: 'Home', teamAdmission: undefined },
+        { entry: 'Team', teamAdmission: { teamId: 'team-one', origin: 'home' as const } },
+    ])('uses the approved native HTTPS gateway for $entry sign-in when sync uses Iroh', async ({ teamAdmission }) => {
+        const gateway = 'https://certificate-gateway.example.test:8443/happier';
+        const certificateLoopback = 'http://127.0.0.1:49151/happier';
+        boundary.approvedCertificateOrigin.current = new URL(gateway).origin;
+        const homeId = 'srv_native_certificate_home';
+        const nativeTarget = {
+            ...target,
+            descriptor: {
+                ...target.descriptor,
+                homeServerIdentityId: homeId,
+                endpoints: [{ kind: 'https' as const, url: gateway }],
+            },
+        };
+        boundary.request.mockImplementation(async (input, init) => {
+            const url = String(input);
+            expect(url.startsWith(`${certificateLoopback}/`)).toBe(true);
+            const headers = new Headers(init?.headers);
+            expect(headers.get('authorization')).toBeNull();
+            expect(headers.get('x-happier-home-client-certificate-admission')).toBe('local-certificate-admission');
+            if (url === `${certificateLoopback}/v1/features`) {
+                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+            }
+            if (url === `${certificateLoopback}/health`) return Response.json({});
+            expect(url).toBe(`${certificateLoopback}/v1/auth/mtls`);
+            expect(init?.method).toBe('POST');
+            expect(JSON.parse(String(init?.body))).toEqual(teamAdmission ? { teamId: teamAdmission.teamId } : {});
+            return Response.json({ error: 'restore-required' }, { status: 409 });
+        });
+        const loginWithCredentials = vi.fn();
+        const result = await executeHomeAuthentication({
+            request: {
+                ...request,
+                authority: { purpose: 'home', target: nativeTarget },
+                intendedHome: nativeTarget,
+            },
+            transport: { runtimeOrigin: 'http://127.0.0.1:49152' },
+            loginWithCredentials,
+            teamAdmission,
+            returnTo: '/setup/wizard',
+        });
+
+        expect(result).toEqual({ kind: 'certificate_failed', reason: 'restore_required' });
+        expect(boundary.startEndpoint).toHaveBeenCalledWith(new URL(gateway).origin, 'approved');
+        expect(boundary.request).toHaveBeenCalledWith(`${certificateLoopback}/v1/auth/mtls`, expect.anything(), expect.any(Function));
+        expect(boundary.openUrl).not.toHaveBeenCalled();
+        expect(loginWithCredentials).not.toHaveBeenCalled();
     });
 
     it('prepares Team mTLS, stores only opaque Team custody, and opens the safe server URL', async () => {
@@ -133,7 +322,7 @@ describe('executeHomeAuthentication native mTLS', () => {
         await executeHomeAuthentication({
             request,
             loginWithCredentials: vi.fn(),
-            returnTo: '/teams/team-1/sign-in?target=home-team',
+            returnTo: '/teams/team-1/sign-in?target=srv_home_team',
             teamAdmission: { teamId: 'team-1', invitationToken: 'invitation-secret', origin: 'home' },
             onAuthenticated,
             onExternalAuthStarted,
@@ -141,12 +330,15 @@ describe('executeHomeAuthentication native mTLS', () => {
 
         expect(boundary.request).toHaveBeenCalledWith('https://edge.example.test/v1/auth/mtls/start', expect.objectContaining({
             method: 'POST',
-            body: JSON.stringify({
-                returnTo: 'happier:///mtls',
-                teamId: 'team-1',
-                admission: { kind: 'team_invitation', token: 'invitation-secret' },
-            }),
+            body: expect.any(String),
         }), expect.any(Function));
+        const teamStart = JSON.parse(String(boundary.request.mock.calls[0]?.[1]?.body));
+        expect(teamStart).toEqual({
+            returnTo: 'happier:///mtls',
+            proofHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+            teamId: 'team-1',
+            admission: { kind: 'team_invitation', token: 'invitation-secret' },
+        });
         for (const [, init] of boundary.request.mock.calls) {
             expect(new Headers(init?.headers).has('authorization')).toBe(false);
         }
@@ -156,19 +348,22 @@ describe('executeHomeAuthentication native mTLS', () => {
         expect(pending).toEqual({
             value: {
                 provider: 'mtls',
+                proof: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
                 ...credentialTarget,
                 teamContinuation: {
                     v: 1,
                     purpose: 'team_admission',
                     admissionReference: 'mtls-admission-1',
                     teamId: 'team-1',
-                    homeServerIdentityId: 'home-team',
+                    homeServerIdentityId: 'srv_home_team',
                     destination: { kind: 'team_sign_in', teamId: 'team-1' },
                 },
             },
             serverMismatch: false,
         });
         expect(JSON.stringify(pending)).not.toContain('invitation-secret');
+        expect(teamStart.proofHash).toBe(encodeHex(await digest('SHA-256', new TextEncoder().encode(pending.value!.proof!))).toLowerCase());
+        expect(String(boundary.openUrl.mock.calls[0]?.[0])).not.toContain(pending.value!.proof!);
         expect(boundary.openUrl).toHaveBeenCalledWith('https://edge.example.test/v1/auth/mtls/start/browser?reference=opaque');
         expect(onExternalAuthStarted).toHaveBeenCalledTimes(1);
         expect(onAuthenticated).not.toHaveBeenCalled();
@@ -177,7 +372,7 @@ describe('executeHomeAuthentication native mTLS', () => {
     it.each([
         { label: 'default', scheme: undefined, callbackUrl: 'happier:///mtls' },
         { label: 'configured', scheme: 'happier-dev', callbackUrl: 'happier-dev:///mtls' },
-    ])('keeps ordinary Home mTLS on the released GET start contract with the $label app scheme', async ({ scheme, callbackUrl }) => {
+    ])('binds the ordinary Home GET handoff to its private initiator proof with the $label app scheme', async ({ scheme, callbackUrl }) => {
         boundary.environment.scheme = scheme;
         const onExternalAuthStarted = vi.fn();
         const onAuthenticated = vi.fn();
@@ -191,15 +386,19 @@ describe('executeHomeAuthentication native mTLS', () => {
         });
 
         expect(boundary.request).not.toHaveBeenCalled();
-        expect(await TokenStorage.readPendingExternalAuthStateForServerUrl(
+        const pending = await TokenStorage.readPendingExternalAuthStateForServerUrl(
             credentialTarget.serverUrl, { serverId: credentialTarget.serverId },
-        )).toEqual({
-            value: { provider: 'mtls', ...credentialTarget, returnTo: '/setup/wizard' },
+        );
+        expect(pending).toEqual({
+            value: { provider: 'mtls', ...credentialTarget, returnTo: '/setup/wizard', proof: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) },
             serverMismatch: false,
         });
-        expect(boundary.openUrl).toHaveBeenCalledWith(
-            `https://edge.example.test/v1/auth/mtls/start?returnTo=${encodeURIComponent(callbackUrl)}`,
-        );
+        const start = new URL(String(boundary.openUrl.mock.calls[0]?.[0]));
+        expect(start.origin + start.pathname).toBe('https://edge.example.test/v1/auth/mtls/start');
+        expect(start.searchParams.get('returnTo')).toBe(callbackUrl);
+        expect(start.searchParams.get('proofHash'))
+            .toBe(encodeHex(await digest('SHA-256', new TextEncoder().encode(pending.value!.proof!))).toLowerCase());
+        expect(start.href).not.toContain(pending.value!.proof!);
         expect(onExternalAuthStarted).toHaveBeenCalledOnce();
         expect(onAuthenticated).not.toHaveBeenCalled();
     });
@@ -227,15 +426,72 @@ describe('executeHomeAuthentication native mTLS', () => {
                 credentialTarget.serverUrl, { serverId: credentialTarget.serverId },
             );
             expect(pending).toEqual({
-                value: { provider: 'mtls', ...credentialTarget, returnTo: '/setup/wizard', desktopAttemptId: expect.any(String) },
+                value: { provider: 'mtls', ...credentialTarget, returnTo: '/setup/wizard', desktopAttemptId: expect.any(String), proof: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) },
                 serverMismatch: false,
             });
             const openCall = invoke.mock.calls.find(([command]) => command === 'plugin:opener|open_url');
             const start = new URL(String(openCall?.[1]?.url));
             expect(start.origin + start.pathname).toBe('https://edge.example.test/v1/auth/mtls/start');
+            expect(start.searchParams.get('proofHash'))
+                .toBe(encodeHex(await digest('SHA-256', new TextEncoder().encode(pending.value!.proof!))).toLowerCase());
             const callback = new URL(start.searchParams.get('returnTo') ?? '');
             expect(callback.protocol + callback.pathname).toBe('happier:/mtls');
             expect(callback.searchParams.get('desktopAttemptId')).toBe(pending.value?.desktopAttemptId);
+            expect(onExternalAuthStarted).toHaveBeenCalledOnce();
+            expect(onBrowserHandoff).toHaveBeenCalledOnce();
+            await onBrowserHandoff.mock.calls[0][0].cancel();
+            expect((await TokenStorage.readPendingExternalAuthStateForServerUrl(
+                credentialTarget.serverUrl, { serverId: credentialTarget.serverId },
+            )).value).toBeNull();
+        } finally {
+            locks.restore();
+            storage.restore();
+            if (os) Object.defineProperty(Platform, 'OS', os);
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('hands a Team certificate invitation to the system browser in the installed Tauri app', async () => {
+        const os = Object.getOwnPropertyDescriptor(Platform, 'OS');
+        const invoke = vi.fn(createDesktopSecureStorageBoundary().invoke);
+        const onExternalAuthStarted = vi.fn();
+        const onBrowserHandoff = vi.fn<(handoff: { cancel: () => Promise<void> }) => void>();
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+        const storage = installLocalStorageMock();
+        const locks = installWebLockManagerMock();
+        try {
+            await executeHomeAuthentication({
+                request,
+                loginWithCredentials: vi.fn(),
+                returnTo: '/setup/wizard',
+                onExternalAuthStarted,
+                onBrowserHandoff,
+                teamAdmission: { teamId: 'team-1', invitationToken: 'invitation-secret', origin: 'home' },
+            });
+
+            const prepare = boundary.request.mock.calls.find(([url]) => String(url).endsWith('/v1/auth/mtls/start'));
+            expect(prepare).toBeDefined();
+            const body = JSON.parse(String(prepare?.[1]?.body));
+            expect(body).toMatchObject({ teamId: 'team-1', admission: { kind: 'team_invitation', token: 'invitation-secret' } });
+            expect(new Headers(prepare?.[1]?.headers).has('Authorization')).toBe(false);
+            const pending = await TokenStorage.readPendingExternalAuthStateForServerUrl(
+                credentialTarget.serverUrl, { serverId: credentialTarget.serverId },
+            );
+            expect(pending.value).toMatchObject({
+                provider: 'mtls',
+                ...credentialTarget,
+                desktopAttemptId: expect.any(String),
+                proof: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+                teamContinuation: { purpose: 'team_admission', teamId: 'team-1', admissionReference: 'mtls-admission-1' },
+            });
+            const openCall = invoke.mock.calls.find(([command]) => command === 'plugin:opener|open_url');
+            expect(openCall?.[1]?.url).toBe('https://edge.example.test/v1/auth/mtls/start/browser?reference=opaque');
+            const callback = new URL(body.returnTo);
+            expect(callback.protocol + callback.pathname).toBe('happier:/mtls');
+            expect(callback.searchParams.get('desktopAttemptId')).toBe(pending.value?.desktopAttemptId);
+            expect(body.proofHash)
+                .toBe(encodeHex(await digest('SHA-256', new TextEncoder().encode(pending.value!.proof!))).toLowerCase());
             expect(onExternalAuthStarted).toHaveBeenCalledOnce();
             expect(onBrowserHandoff).toHaveBeenCalledOnce();
             await onBrowserHandoff.mock.calls[0][0].cancel();
