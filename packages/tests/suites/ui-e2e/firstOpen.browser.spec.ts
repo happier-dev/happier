@@ -1,19 +1,44 @@
 import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
+import {
+    AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema,
+    HomeMonitorPlacementSetInputV1Schema, HomeMonitorPlacementSetResultV1Schema,
+} from '@happier-dev/protocol/automations/automationApiV3';
+import { HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import {
+    admitAccountWritePolicy, AutomationStoredWorkflowDefinitionV2Schema, DeploymentEnvironmentCreateResultV1Schema,
+    DeploymentEnvironmentCreateStorageInputV1Schema, deriveAccountMachineKeyFromRecoverySecret,
+    sealAccountScopedBlobCiphertext, sealEncryptedDataKeyEnvelopeV1,
+} from '@happier-dev/protocol';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { ProjectSourcesCreateInputV1Schema, ProjectSourcesCreateOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentBindingsSetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { createEncryptedArtifactViaApi, type ArtifactRecord } from '../../src/testkit/artifactApi';
+import { createMachineInstallationIdentityFixture, registerMachineIdentity } from '../../src/testkit/machineIdentity';
+import { encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
+import tweetnacl from 'tweetnacl';
 import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, SessionTurnMutationV1Schema } from '@happier-dev/protocol';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema, AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
 import { createTestAuth } from '../../src/testkit/auth';
 import { buildAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot';
-import { installAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
 import { resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
 import { sessionListOccurrenceId } from '../../src/testkit/uiE2e/sessionListRowTestId';
 import { setUiFeatureToggle } from '../../src/testkit/uiE2e/setUiFeatureToggle';
 import { writeUsageEvent } from '../../src/testkit/usageAnalytics';
+import { captureAuthBootstrapStorageSnapshot, installAuthBootstrapStorageSnapshot } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
+import { createUsageWidgetPresets, flattenWidgetLayoutWidgetsV1, WidgetAreaPresetV1Schema } from '@happier-dev/protocol/widgets';
 import { expect, test, type Page, type Request, type Response, type WebSocket } from '@playwright/test';
 import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createHomeQrReverseInviteV2, encodeHomeQrInviteV2Payload, parseHomeQrInviteV2Payload, parseHomeQrPairingStatusV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
@@ -1528,6 +1553,382 @@ async function openAccountScannerFromSettings(page: Page) {
     await page.getByTestId('settings-account-link-new-device').click();
     await expect(page.getByTestId('scan-account-wizard')).toBeVisible();
 }
+
+async function saveFirstOpenCheckAndEnvironment(page: Page, baseUrl: string, token: string): Promise<string> {
+    async function request(path: string, data?: unknown): Promise<unknown> {
+        const url = new URL(path, baseUrl).href;
+        const headers = { Authorization: `Bearer ${token}` };
+        const response = data === undefined ? await page.request.get(url, { headers })
+            : await page.request.post(url, { headers, data });
+        if (!response.ok()) throw new Error(`Home fixture ${path} returned HTTP ${response.status()}`);
+        return await response.json();
+    }
+    const serverId = await resolveCanonicalServerIdForUi(baseUrl);
+    const currentness = AccountEncryptionCurrentnessResponseSchema.parse(await request(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1));
+    const recovery = currentness.mode === 'e2ee' ? parseRecoveryKey(await revealRecoveryKey(page)) : null;
+    if (recovery?.ok === false) throw new Error('Invalid recovery key for the encrypted Home fixture');
+    const material = recovery?.ok ? { type: 'dataKey' as const,
+        machineKey: deriveAccountMachineKeyFromRecoverySecret(recovery.bytes), contentRoot: deriveAccountContentRootV2(recovery.bytes) } : null;
+    const metadata = { host: 'release-site', displayName: 'Release site', platform: 'linux',
+        homeDir: '/home/qa', happyHomeDir: '/home/qa/.happier', happyCliVersion: '0.0.0-qa' };
+    const publicKey = material ? tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey : null;
+    const dataKey = randomBytes(32);
+    const machine = await registerMachineIdentity({
+        baseUrl, token, installation: createMachineInstallationIdentityFixture(),
+        metadata: publicKey ? encryptDataKeyBase64(metadata, dataKey) : encodePlainMachineStoredContent(metadata),
+        dataEncryptionKey: publicKey ? Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+            dataKey, recipientPublicKey: publicKey, randomBytes })).toString('base64') : MACHINE_PLAIN_DATA_KEY_MARKER,
+    });
+    if (machine.status !== 200 || !machine.machine) throw new Error(`Home fixture Machine registration returned HTTP ${machine.status}`);
+    const source = ProjectSourcesCreateOutputV1Schema.parse(await request('/v1/projects/sources', ProjectSourcesCreateInputV1Schema.parse({
+        serverId, requestKey: randomUUID(), name: 'Release site',
+    })));
+    if (!source.ok) throw new Error(`Home fixture Source refused (${source.error})`);
+    const kind = DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1;
+    const artifactId = randomUUID();
+    const header = { kind, title: 'Production' };
+    const body = { body: JSON.stringify(DeploymentEnvironmentContentV1Schema.parse({
+        name: 'Production', retainPreviousDeployments: 1, bindings: [],
+        definition: { kind: 'repository', ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: [] } },
+    })) };
+    const kindTag = encodeArtifactKindV1({ kind: 'other', kindHint: kind });
+    const artifact = material && publicKey ? await createEncryptedArtifactViaApi({
+        baseUrl, token, artifactId, kind: kindTag, headerJson: header, bodyJson: body,
+        cliAccessKey: { token, encryption: { publicKey: Buffer.from(publicKey).toString('base64'),
+            machineKey: Buffer.from(material.machineKey).toString('base64'), contentRoot: Buffer.from(material.contentRoot).toString('base64') } },
+        ...(currentness.mode === 'e2ee' && currentness.signedXWingRecipient ? { homeId: serverId } : {}),
+    }) : await request('/v1/artifacts', {
+        id: artifactId, kind: kindTag, header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent(body),
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+    }) as ArtifactRecord;
+    const environment = DeploymentEnvironmentCreateResultV1Schema.parse(await request('/v1/deployments/environments',
+        DeploymentEnvironmentCreateStorageInputV1Schema.parse({
+            serverId, projectSourceId: source.source.id, requestKey: randomUUID(), protection: 'nonProduction',
+            purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.machineId,
+            contentArtifactId: artifact.id, contentHeaderVersion: artifact.headerVersion, contentBodyVersion: artifact.bodyVersion,
+        })));
+    if (!environment.ok) throw new Error(`Home fixture Environment refused (${environment.error})`);
+    // The collector is registered and deliberately offline. The saved assignment qualifies the Environment
+    // for the Telemetry picker and lets the mounted widget report the unavailable collector.
+    const telemetry = DeploymentActionOutputSchemasV1['deployments.bindings.set'].parse(
+        await request(`/v1/deployments/environments/${environment.environmentId}/bindings`, DeploymentBindingsSetStorageInputV1Schema.parse({
+            serverId, environmentId: environment.environmentId, expectedRevision: environment.revision,
+            contentArtifactId: artifact.id, contentHeaderVersion: artifact.headerVersion, contentBodyVersion: artifact.bodyVersion,
+            referencedSavedSecretRevisions: [], grants: [], telemetryMachineId: machine.machineId,
+        })),
+    );
+    if (!telemetry.ok) throw new Error(`Home fixture Telemetry assignment refused (${telemetry.error})`);
+
+    const automationId = randomUUID();
+    const workflow = AutomationStoredWorkflowDefinitionV2Schema.parse({ workspace: { directory: '/home/qa' },
+        executionTarget: { kind: 'session' }, inlineDefinition: { version: 1, inputs: [], defaults: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        }, blocks: [{ kind: 'step', id: 'release', document: { text: 'Review the release.', references: [], attachments: [] },
+            input: [], result: { kind: 'text' } }] } });
+    // The disabled definition keeps the saved Check out of the worker without seeding a result.
+    await request('/v3/automations', AutomationDefinitionCreateRequestSchema.parse({
+        automationId, name: 'Release site', enabled: false, triggers: [], assignments: [], executionRecipe: {
+            v: 2, templateVersion: 1, triggerEvidence: null, workflow: material ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+                kind: 'automation_template_payload', payload: workflow, material, randomBytes,
+                writePolicy: admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null }),
+            }) } : { t: 'plain', v: workflow },
+        },
+    }));
+    HomeMonitorPlacementSetResultV1Schema.parse(await request(homeDomainActionTransportV1(HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1).path,
+        HomeMonitorPlacementSetInputV1Schema.parse({
+            placement: 'server', automationId, triggerId: randomUUID(), expectedRevision: null,
+            definition: { kind: 'http', target: { endpoint: 'https://release.example/health', expectStatus: 200 },
+                intervalSeconds: 300, timeoutMs: 1000, consecutiveFailuresBeforeAlerting: 1 },
+        })));
+    const saved = AutomationDefinitionDetailSchema.parse(await request(`/v3/automations/${automationId}`));
+    expect(saved).toMatchObject({ enabled: false, lastRunAt: null, triggers: [expect.objectContaining({ kind: 'pluginEvent' })] });
+    return environment.environmentId;
+}
+
+async function publishCompletedHomeTurns(page: Page, baseUrl: string, token: string, dayStart: number, count: number) {
+    const headers = { authorization: `Bearer ${token}` };
+    const modeResponse = await page.request.get(new URL('/v1/account/encryption', baseUrl).href, { headers });
+    expect(modeResponse.ok()).toBe(true);
+    const { mode } = AccountEncryptionModeResponseSchema.parse(await modeResponse.json());
+    const recovery = mode === 'e2ee' ? parseRecoveryKey(await revealRecoveryKey(page)) : null;
+    if (recovery?.ok === false) throw new Error('Invalid recovery key for the encrypted Home Usage fixture');
+
+    for (let index = 0; index < count; index += 1) {
+        const name = `Home Usage run ${index + 1}`;
+        const metadata = { name, path: '/work/home', homeDir: '/work', flavor: 'claude' };
+        let sessionId: string;
+        if (recovery?.ok) {
+            ({ sessionId } = await createSessionWithCiphertexts({ baseUrl, token,
+                metadataCiphertextBase64: encryptLegacyBase64(metadata, recovery.bytes),
+            }));
+        } else {
+            const owner = createSessionOwnerMetadataV1({ metadata });
+            if (!owner.ok) throw new Error('The plain Home Usage fixture did not produce owner metadata');
+            const session = await page.request.post(new URL('/v1/sessions', baseUrl).href, { headers, data: {
+                tag: randomUUID(), encryptionMode: 'plain', metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+                sharedMetadata: { ciphertext: JSON.stringify(projectSessionSharedMetadataV1({ metadata, agentState: null })) },
+                ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
+                agentState: null, dataEncryptionKey: null,
+            } });
+            expect(session.status()).toBe(200);
+            sessionId = (await session.json()).session.id;
+        }
+        const turnId = randomUUID();
+        const start = dayStart + (8 * 60 + index * 6) * 60_000;
+        const finish = start + 3 * 60_000;
+        for (const [action, observedAt] of [['begin', start], ['complete', finish]] as const) {
+            const written = await page.request.post(new URL(`/v1/sessions/${sessionId}/turns/mutations`, baseUrl).href, {
+                headers,
+                data: SessionTurnMutationV1Schema.parse({ v: 1, sessionId, agentId: 'claude', turnId, action,
+                    observedAt, mutationId: randomUUID() }),
+            });
+            expect(written.status()).toBe(200);
+            expect(await written.json()).toMatchObject({ applied: true });
+        }
+        await writeUsageEvent({ baseUrl, token, request: {
+            sessionId, turnId, observedAt: finish, agentId: 'claude', source: 'claude_sdk', scope: 'turn_delta',
+            externalKey: turnId, isCumulative: false,
+            tokens: { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 15 },
+            cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD', costSource: 'none' },
+        } });
+    }
+}
+
+let homeJourneyAccount: { baseUrl: string; token: string } | undefined;
+test.afterEach(async ({ request }) => {
+    const account = homeJourneyAccount;
+    if (!account) return;
+    homeJourneyAccount = undefined;
+    const headers = { authorization: `Bearer ${account.token}` };
+    const deleted = await request.post(new URL('/v1/auth/account/delete', account.baseUrl).href, {
+        headers, data: { confirmation: 'DELETE' },
+    });
+    expect(deleted.status(), 'Disposable Home Account deletion').toBe(200);
+    const profile = await request.get(new URL('/v1/account/profile', account.baseUrl).href, { headers });
+    expect(profile.status(), 'Deleted Home Account bearer').toBe(401);
+});
+
+test('firstOpen.07 ship journey | default Home, Usage, saved inputs and compact reachability', async ({ page, browser }) => {
+    test.skip(liveStack, 'Uses the lane-owned disposable Home fixture');
+    if (!server) throw new Error('Missing first-open Home fixture');
+    const baseUrl = server.baseUrl;
+    const queries = countRequests(page, '/v3/automations', 'GET');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openApp(page);
+    await waitForWelcomeMethods(page);
+    const [signup] = await Promise.all([
+        page.waitForResponse(response => response.url() === new URL('/v1/auth', baseUrl).href
+            && response.request().method() === 'POST' && response.ok()),
+        page.getByTestId('welcome-primary-start').click(),
+    ]);
+    const { token } = await signup.json();
+    if (typeof token !== 'string') throw new Error('First-open fixture did not receive an Account token');
+    homeJourneyAccount = { baseUrl, token };
+    await expectHome(page);
+
+    const widget = (id: string) => page.getByTestId(`home-hub.section.default:builtin:${id}.frame`);
+    const catalogueEntry = (id: string) => page.getByTestId(`home-hub.add.entry.${id}`);
+    const submitWidget = page.getByTestId(/^home-hub\.add\..*\.submit$/).filter({ visible: true });
+    const addWidget = async (id: string, configure?: () => Promise<void>) => {
+        await catalogueEntry(id).click();
+        await configure?.();
+        await submitWidget.click();
+        await expect(page.getByTestId(`home-hub.add.entry.${id}.added`)).toBeVisible();
+    };
+    const machines = 'plugin-builtin:machine_fleet';
+    await test.step('firstOpen.07.F1 | the real Home opens without a saved layout', async () => {
+        await expect(widget('usage_parallel')).toBeVisible();
+        await expect(widget('usage_capacity')).toBeVisible();
+        await expect(widget('your_home')).toBeVisible();
+        await expect(widget('local_services_app')).toBeVisible();
+        await expect(widget('usage_daily')).toBeVisible();
+        await expect(widget('machine_fleet')).toHaveCount(0);
+        await expect(widget('usage_resets')).toHaveCount(0);
+        await expect(page.getByTestId('home-hub.section.default:happier.triage/latest.frame')).toBeVisible();
+    });
+    await test.step('firstOpen.07.F2 | Today recovers folded Sessions and matches the Usage timeline', async () => {
+        // Keep all writes and both browser reads on the same UTC day, away from midnight.
+        const today = new Date();
+        const dayStart = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() - 1);
+        const runCount = 16;
+        await publishCompletedHomeTurns(page, baseUrl, token, dayStart, runCount);
+        const auth = await captureAuthBootstrapStorageSnapshot(page);
+        const context = await browser.newContext({ timezoneId: 'UTC', viewport: { width: 1440, height: 900 } });
+        try {
+            const usage = await context.newPage();
+            await installAuthBootstrapStorageSnapshot(usage, auth);
+            await usage.clock.setFixedTime(new Date(dayStart + 12 * 60 * 60_000));
+            await openApp(usage);
+            await expectHome(usage);
+            const todayCard = usage.getByTestId('home-hub.section.default:builtin:usage_parallel.frame');
+            const summary = todayCard.getByTestId(/\.summary$/);
+            await expect(summary).toContainText('48 min');
+            const lanes = todayCard.getByTestId(/\.lanes-lane-label-\d+$/);
+            const overflow = todayCard.getByTestId(/(?<!\.laterToday)\.overflow\.toggle$/);
+            await expect(overflow).toHaveAttribute('aria-expanded', 'false');
+            const foldedCount = await lanes.count();
+            expect(foldedCount).toBeGreaterThan(0);
+            expect(foldedCount).toBeLessThan(runCount);
+            await expect(lanes.filter({ hasText: /^Home Usage run 1$/ })).toHaveCount(0);
+            await overflow.press('Enter');
+            await expect(overflow).toHaveAttribute('aria-expanded', 'true');
+            await expect(lanes).toHaveCount(runCount);
+            await expect(lanes.filter({ hasText: /^Home Usage run 1$/ })).toBeVisible();
+            await overflow.press('Enter');
+            await expect(overflow).toHaveAttribute('aria-expanded', 'false');
+            await expect(lanes).toHaveCount(foldedCount);
+
+            await todayCard.hover();
+            await usage.getByTestId('home-hub.default:builtin:usage_parallel.menuTrigger').click();
+            await expect(usage.getByRole('menuitem', { name: /Edit inputs/ })).toBeVisible();
+            await usage.keyboard.press('Escape');
+            await expect(usage.getByRole('menuitem', { name: /Edit inputs/ })).toBeHidden();
+
+            const preset = WidgetAreaPresetV1Schema.parse(createUsageWidgetPresets().find(view => view.id === 'how-you-work'));
+            const placement = flattenWidgetLayoutWidgetsV1(preset.items).find(({ instance }) =>
+                instance.definition.kind === 'builtin' && instance.definition.id === 'usage_parallel');
+            if (!placement) throw new Error('How you work does not include the Usage timeline');
+            await openApp(usage, '/settings/usage?layoutId=how-you-work');
+            const timeline = `usage-area.widget.${placement.instance.id}`;
+            await usage.getByTestId(`${timeline}.frame`).hover();
+            await usage.getByTestId(`${timeline}.menuTrigger`).click();
+            await usage.getByRole('menuitem', { name: /Edit inputs/ }).click();
+            const style = `${timeline}.editInputs.field.style`;
+            await usage.getByTestId(`${style}.control.trigger`).click();
+            await usage.getByText('Machine timeline', { exact: true }).click();
+            await usage.getByTestId(`${timeline}.editInputs.submit`).click();
+            await expect(usage.getByTestId(`${timeline}.body.summary`)).toContainText('48 min');
+        } finally {
+            await context.close();
+        }
+    });
+    await openApp(page);
+    await expectHome(page);
+
+    await test.step('firstOpen.07.F3 | both Triage edits reach another client on reload', async () => {
+        const section = 'default:happier.triage/latest';
+        const frame = page.getByTestId(`home-hub.section.${section}.frame`);
+        const headerId = `home-hub.section.${section}.headerInput`;
+        const header = page.getByTestId(headerId);
+        await expect(header).toContainText('Needs you');
+        await header.press('Enter');
+        const needsYou = page.getByRole('menuitemradio', { name: 'Needs you' });
+        const byRepository = page.getByRole('menuitemradio', { name: 'By repository' });
+        await expect(needsYou).toHaveAttribute('aria-checked', 'true');
+        await expect(byRepository).toHaveAttribute('aria-checked', 'false');
+        await byRepository.press('Enter');
+        await expect(header).toContainText('By repository');
+
+        const auth = await captureAuthBootstrapStorageSnapshot(page);
+        const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+        try {
+            const second = await context.newPage();
+            await installAuthBootstrapStorageSnapshot(second, auth);
+            await openApp(second);
+            await expectHome(second);
+            const secondHeader = second.getByTestId(headerId);
+            await expect(secondHeader).toContainText('By repository');
+            await context.setOffline(true);
+
+            await frame.hover();
+            await page.getByTestId(`home-hub.${section}.menuTrigger`).click();
+            await page.getByRole('menuitem', { name: /Edit inputs/ }).click();
+            const wizard = `home-hub.section.${section}.editInputs`;
+            const view = `${wizard}.field.view`;
+            await expect(page.getByTestId(`${view}.option.1`)).toHaveAttribute('aria-checked', 'true');
+            await page.getByTestId(`${view}.option.0`).click();
+            await page.getByTestId(`${wizard}.submit`).click();
+            await expect(header).toContainText('Needs you');
+
+            await context.setOffline(false);
+            await second.reload({ waitUntil: 'commit' });
+            await expectHome(second);
+            await expect(secondHeader).toContainText('Needs you');
+        } finally {
+            await context.close();
+        }
+    });
+    try {
+        const customize = page.getByTestId('home-hub.customize');
+        await customize.click();
+        const editing = page.getByTestId('home-hub.customizing');
+        await expect(editing).toBeVisible({ timeout: 60_000 });
+        await expect(customize).toHaveCount(0);
+        await editing.getByTestId('home-hub.customizing.add').click();
+        const search = page.getByTestId('home-hub.add.search');
+        await test.step('firstOpen.07.F5 | the empty saved-Check catalogue holds back Status', async () => {
+            await search.fill('Status');
+            await expect.poll(queries.value).toBeGreaterThan(0);
+            await expect(page.getByTestId('home-hub.add.entry.plugin-builtin:deployment_status')).toHaveCount(0);
+        });
+        await test.step('firstOpen.07.F4 | Checks can be added without a selected Check', async () => {
+            await search.fill('Check');
+            await page.getByTestId('home-hub.add.entry.plugin-builtin:service_check').click();
+            await expect(page.getByTestId(/^home-hub\.add\.setupPreview\.builtin:service_check\.empty$/)).toBeVisible();
+            const add = page.getByTestId(/^home-hub\.add\..*\.submit$/).filter({ visible: true });
+            await expect(add).toBeEnabled();
+            await add.click();
+            await expect(page.getByTestId('home-hub.add.entry.plugin-builtin:service_check.added')).toBeVisible();
+        });
+        await test.step('firstOpen.07.F5 | place both Machines sizes and Messages', async () => {
+            await search.clear();
+            for (const size of ['small', 'wide'] as const) {
+                await addWidget(machines, () => page.getByTestId(`home-hub.add.detail.size.${size}`).click());
+            }
+            await addWidget('plugin-happier.channels/conversations-widget');
+        });
+    } finally {
+        queries.stop();
+    }
+    await page.keyboard.press('Escape');
+    await page.getByTestId('home-hub.customizing.done').click();
+    await test.step('firstOpen.07.F4/F5 | a never-run Check reveals Status and Home renders an Environment row', async () => {
+        const environmentId = await saveFirstOpenCheckAndEnvironment(page, baseUrl, token);
+        await openApp(page);
+        await expectHome(page);
+        await page.getByTestId('home-hub.customize').click();
+        await page.getByTestId('home-hub.customizing.add').click();
+        const chooseInput = async (input: 'check' | 'environment') => {
+            const field = `home-hub.add.detail.field.${input}`;
+            await page.getByTestId(`${field}.control.trigger`).click();
+            await page.getByTestId(`${field}.option.0`).click();
+        };
+        await addWidget('plugin-builtin:service_check', () => chooseInput('check'));
+        await addWidget('plugin-happier.telemetry/app-vitals', async () => {
+            await expect(submitWidget).toBeDisabled();
+            await chooseInput('environment');
+            await expect(submitWidget).toBeEnabled();
+        });
+        await addWidget('plugin-happier.telemetry/slowest-routes', () => chooseInput('environment'));
+        await addWidget('plugin-builtin:deployment_status');
+        await page.keyboard.press('Escape');
+        await page.getByTestId('home-hub.customizing.done').click();
+
+        const frame = page.getByTestId(/^home-hub\.section\..*\.frame$/)
+            .filter({ has: page.getByText('Status', { exact: true }) });
+        await frame.scrollIntoViewIfNeeded();
+        const environmentRow = frame.getByTestId(new RegExp(`\\.environment\\.${environmentId}$`));
+        await expect(environmentRow).toBeVisible();
+        await expect(environmentRow).toContainText('Production');
+        const appVitals = page.getByTestId(/^home-hub\.section\..*\.frame$/)
+            .filter({ has: page.getByText('App vitals', { exact: true }) });
+        await appVitals.scrollIntoViewIfNeeded();
+        await expect(appVitals.getByTestId('telemetry.app-vitals.unavailable')).toBeVisible();
+    });
+    await test.step('firstOpen.07.F6 | the saved cards are reachable on the phone', async () => {
+        const frames = page.getByTestId(/^home-hub\.section\..*\.frame$/);
+        const savedIds = await frames.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-testid')!));
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.reload({ waitUntil: 'commit' });
+        await expectHome(page);
+        for (const id of savedIds) await expect(page.getByTestId(id)).toBeVisible();
+        await widget('local_services_app').scrollIntoViewIfNeeded();
+        await expect(widget('local_services_app')).toBeInViewport();
+        await page.getByTestId('home-hub.customize').click();
+        await page.getByTestId('home-hub.customizing.add').click();
+        await expect(page.getByTestId('home-hub.add.search')).toBeVisible();
+    });
+});
 
 test('J2 pairing | firstOpen.F2.approve | firstOpen.03.F2 confirms the new device before approving it and lands it on the same Account', async ({ page, browser, request }, testInfo) => {
     // Includes Home's real pairing expiry and the signed CLI readback.
