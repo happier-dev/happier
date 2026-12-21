@@ -286,8 +286,9 @@ describe('GitHub preview-status registered Action', () => {
     const stub = previewStatusTransport({ operation: 'deploy', pullRequestState: 'open', domainState: 'active', pullRequestId: '987654321' });
     const testkit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: stub.context.services });
     try {
+      const request = { ...stateInput(), serverId: 'srv_preview', environmentIds: ['preview-child'] };
       const before = GithubPreviewResultV1Schema.parse(
-        await testkit.invokeAction('github/pull-request/preview', { ...stateInput(), serverId: 'srv_preview' }),
+        await testkit.invokeAction('github/pull-request/preview', request),
       );
       expect(before).toMatchObject({ kind: 'preview', previews: [{ state: 'ready', publication: {
         kind: 'unpublished', input: { environmentId: 'preview-child', deploymentId: 'preview-teardown',
@@ -299,7 +300,7 @@ describe('GitHub preview-status registered Action', () => {
       }
       expect(await testkit.invokeAction('github/pull-request/preview-status', preview.publication.input))
         .toMatchObject({ kind: 'applied' });
-      expect(await testkit.invokeAction('github/pull-request/preview', { ...stateInput(), serverId: 'srv_preview' }))
+      expect(await testkit.invokeAction('github/pull-request/preview', request))
         .toMatchObject({ kind: 'preview', previews: [{ state: 'ready', publication: { kind: 'current' } }] });
       expect(stub.requests.filter(request => request.method === 'POST')).toHaveLength(1);
     } finally { await testkit.dispose(); }

@@ -56,7 +56,8 @@ export async function readGithubPreview(input: unknown, context: GithubTriageInv
         const status = stalePublication ? null : readGithubPreviewPublicationStatus(preview);
         let publication;
         if (status !== null) {
-          const publicationInput = GithubPullRequestPreviewStatusInputV1Schema.safeParse({ ...request,
+          const publicationInput = GithubPullRequestPreviewStatusInputV1Schema.safeParse({
+            v: request.v, instance: request.instance, localRef: admitted.localRef, routingToken: request.routingToken, serverId: request.serverId,
             environmentId, templateEnvironmentId: preview.provenance.templateEnvironmentId,
             targetLinkId: preview.deployment.targetLinkId, deploymentId: preview.deployment.id,
             expectedHeadSha: headSha, status, targetUrl });
