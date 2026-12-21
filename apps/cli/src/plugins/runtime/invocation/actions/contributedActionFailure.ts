@@ -5,6 +5,7 @@ import { projectPluginFailureText } from '@happier-dev/protocol/plugins/failureP
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { ApiTokenGrantDenialReasonV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions';
 import { PluginError, readPluginErrorRequestIdV1 } from '@happier-dev/cli-common/plugins/errors';
@@ -31,11 +32,14 @@ export function projectContributedActionFailure(result: Readonly<{
     && ApiTokenGrantDenialReasonV1Schema.safeParse(cause.reason).success && typeof cause.actionId === 'string'
     && (ActionIdSchema.safeParse(cause.actionId).success || parseQualifiedPluginActionId(cause.actionId) !== null)
     ? { reason: cause.reason, actionId: cause.actionId } : undefined;
+  // A nested Action's typed start refusal (its reason) is the record's details, as for a direct call.
+  const startRefusal = result.errorCode === 'target_unavailable'
+    ? WorkflowTargetUnavailableDetailsV1Schema.safeParse(cause).data : undefined;
   return { ok: false, errorCode: result.errorCode, error: result.error,
     ...(requestId ? { requestId } : {}),
     ...(effectAttempted === undefined ? {} : { effectAttempted }),
     ...(error.data.failureCause ? { failureCause: error.data.failureCause } : {}),
-    details: result.details === undefined ? scopeRefusal ?? error.data : result.details };
+    details: result.details === undefined ? scopeRefusal ?? startRefusal ?? error.data : result.details };
 }
 
 /** One public refusal projection for immediate RPCs and retained finite results. */

@@ -4,7 +4,7 @@ import type { CliActionDepsParams, ResolvedSessionTransport } from './cliActionD
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import type { logger } from '@/ui/logger';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { readRequesterAccountEncryptionMaterialSnapshot } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readRequesterAccountEncryptionMaterialSnapshot, readSignedRequesterContentRefusal } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { WorkflowRunStartRequestV1Schema, workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -919,6 +919,9 @@ export function createCliWorkflowFamily(
             || (target?.kind === 'session' && target.sessionId !== originSessionId)) {
             return actionStartTargetUnavailableV1(context, 'workflow_owner', 'target_binding_mismatch');
           }
+          // A root admitted without content custody says so; the Start must read the encrypted origin Session.
+          const contentRefusal = authorization ? readSignedRequesterContentRefusal(authorization) : undefined;
+          if (contentRefusal) return contentRefusal;
           const requester = readRequesterAccountActionTransportContext(authorization);
           const credentials = requester?.credentials ?? params.credentials;
           const unavailable = () => actionStartTargetUnavailableV1(context, 'workflow_owner', 'caller_workspace_unavailable');

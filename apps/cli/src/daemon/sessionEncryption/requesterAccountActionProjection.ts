@@ -244,12 +244,16 @@ function readApiTokenContentRefusal(authorization: ExternalActionExecutionAuthor
     ? apiTokenEncryptionAccessRequired() : undefined;
 }
 
+/** Why an admitted call may not open its Account's encrypted content, decided once at admission. */
+export function readSignedRequesterContentRefusal(authorization: ExternalActionExecutionAuthorizationV1) {
+  return readRemoteAssistantContentRefusal(authorization) ?? readApiTokenContentRefusal(authorization);
+}
+
 /** The installed sign-in as one admitted call may use it. A refused call keeps the
  * Account's identity without its keys, so readers written later refuse as well. */
 export function projectInstalledCredentialsForCall(credentials: StoredCredentials,
   authorization?: ExternalActionExecutionAuthorizationV1): StoredCredentials {
-  const encryptionUnavailable = authorization
-    && (readRemoteAssistantContentRefusal(authorization) ?? readApiTokenContentRefusal(authorization));
+  const encryptionUnavailable = authorization && readSignedRequesterContentRefusal(authorization);
   if (!encryptionUnavailable) return credentials;
   const withCustody: StoredCredentials & Pick<Credentials, 'accountE2eeCustody'> = credentials;
   const { accountE2eeCustody: _custody, ...signIn } = withCustody;

@@ -1219,6 +1219,18 @@ describe('createCliActionDeps workflow boundary', () => {
     } };
     await expect.soft(startHosted(deniedRunId, unverifiedPlacement))
       .rejects.toMatchObject({ code: 'target_unavailable', data: { details: { reason: 'workspace_unavailable' } } });
+    // An approved API-token root on an encrypted Account admitted metadata only: its nested
+    // Start says the token needs encryption access instead of an unavailable workspace.
+    const tokenRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'hosted-panel-token-root', binding: {
+      accountId: 'account-1', custodianAccountId: 'account-1', principalId: 'account-1',
+      credentialId: '00000000-0000-4000-8000-000000000034', grant: API_TOKEN_FULL_GRANT_V1,
+      serverIdentityId: 'srv_panel_home', machineId: 'machine-1', installationId: identity.installationId,
+      actionId: 'action.invoke', requestId: 'hosted-panel-token', requestEnvelopeDigest: 'a'.repeat(43), accountEncryptionMode: 'e2ee', target,
+    } });
+    expect.soft(await startHosted(deniedRunId, { ...hostedContext(), externalActionTarget: target,
+      externalActionExecutionAuthorization: tokenRoot, actionRequestId: tokenRoot.binding.requestId,
+      mountedHostedUiEffect: true }).catch((error: unknown) => error))
+      .toMatchObject({ code: 'client_required', data: { details: { requiredFact: 'api_token_encryption_access' } } });
     expect(http.post.mock.calls.some(([, body]) => body.operation === 'admit' && body.runId === deniedRunId)).toBe(false);
     // The person's Require for plugin Starts still applies to an originless plugin Start before admission.
     const unwaivedRunId = '77777777-7777-4777-8777-777777777781';

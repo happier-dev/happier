@@ -24,3 +24,22 @@ it('retains authored cause and correlation through immediate and retained daemon
   const retained = contributedActionFailureResult.read(projected);
   expect(retained).toMatchObject({ errorCode: failure.errorCode, data: failure.data });
 });
+
+it.each<Readonly<Record<string, string>>>([
+  { code: 'target_unavailable', reason: 'caller_workspace_unavailable' },
+  // Platform refusals also name the Agent and platform fact; the reason stays.
+  { code: 'target_unavailable', reason: 'platform_unsupported', agentId: 'codex', platformReason: 'os' },
+])('carries a nested Start refusal reason to the approval record (%o)', async (refusal) => {
+  const { projectApprovalExecutionFailureV2 } = await import('@happier-dev/protocol/approvals/approvalExecutionFailure');
+  // The nested workflow.run.start refusal, as the plugin services rethrow it to the handler.
+  const failure = projectContributedActionFailure({ errorCode: 'target_unavailable', error: 'target_unavailable',
+    data: { details: refusal } });
+  expect(failure.details).toEqual(refusal);
+  const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+  const actionId = 'teams.credentials.create';
+  const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+    createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId, actionArgs: {}, summary: 'Start',
+    executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
+      serverId: 'home', accountId: 'owner', machineId: 'machine', actionId, requestId: 'panel-start' } });
+  expect(projectApprovalExecutionFailureV2({ request, failure, executedAtMs: 2 }).details).toEqual(refusal);
+});

@@ -1487,6 +1487,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             ...(fact.causeCode ? { causeCode: fact.causeCode } : {}),
                             ...(fact.projectionCollapsed ? { projectionCollapsed: true } : {}),
                             ...(fact.failureCause ? { failureCause: fact.failureCause } : {}),
+                            ...(fact.refusalReason ? { refusalReason: fact.refusalReason } : {}),
                         });
                     }
                 },

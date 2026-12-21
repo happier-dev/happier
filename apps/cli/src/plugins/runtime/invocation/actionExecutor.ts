@@ -5,6 +5,8 @@ import { createPluginActionPresentUserGate, pluginActionRequiresPresentUserInten
 import { createApprovalAutomaticChecksV1 } from '@happier-dev/protocol/actions/executor/automaticApprovalContinuation';
 import { isApprovalPersonReviewedV1, type ApprovalAutomaticChecksV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
 import { readCurrentIntentMismatchFieldV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
+import { WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
 import { ActionFailureCauseV1Schema, ActionOperationCredentialUseV1Schema, projectApprovalExecutionOutcomeUnknownV1, type ActionFailureCauseV1, type ActionOperationCredentialUseV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ApprovalExecutionV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -232,6 +234,15 @@ function unavailable(code: string, data?: JsonValue): TargetActionExecutionResul
   });
 }
 
+/** A rethrown start refusal's closed reason, so the failure log says which start check refused. */
+function readDiagnosticStartRefusal(result: TargetActionExecutionResult): Readonly<{ refusalReason: WorkflowTargetUnavailableReasonV1 }> | Record<string, never> {
+  if (result.status !== 'failed' || result.code !== 'target_unavailable') return {};
+  const data = 'data' in result ? result.data : undefined;
+  const details = data && typeof data === 'object' && !Array.isArray(data) ? (data as Readonly<Record<string, unknown>>).details : undefined;
+  const parsed = WorkflowTargetUnavailableDetailsV1Schema.safeParse(details);
+  return parsed.success ? { refusalReason: parsed.data.reason } : {};
+}
+
 /** The wrapped handler's Protocol-projected cause; only its closed schema fields reach a diagnostic. */
 function readDiagnosticFailureCause(result: TargetActionExecutionResult): Readonly<{ failureCause: ActionFailureCauseV1 }> | Record<string, never> {
   if (result.status !== 'failed' && result.status !== 'unavailable') return {};
@@ -338,7 +349,9 @@ export function createTargetActionExecutor(deps: Readonly<{
     /** Redaction replaced the handler's code with the stable generic code. */
     projectionCollapsed?: true;
     /** The handler wrapper's closed cause (phase, class, code), already projected by the Protocol owner. */
-    failureCause?: ActionFailureCauseV1 }>) => void | Promise<void>;
+    failureCause?: ActionFailureCauseV1;
+    /** Which closed start check refused a nested Start the handler rethrew. */
+    refusalReason?: WorkflowTargetUnavailableReasonV1 }>) => void | Promise<void>;
 }>) {
   type ExecuteArgs = Readonly<{
     pluginId: string;
@@ -403,6 +416,7 @@ export function createTargetActionExecutor(deps: Readonly<{
             ...untypedFailureCauses.get(result),
             ...readTargetActionProjectionCollapseCause(publicResult),
             ...readDiagnosticFailureCause(publicResult),
+            ...readDiagnosticStartRefusal(publicResult),
             ...(readTargetActionProjectionCollapseCause(publicResult) || ('code' in result && 'code' in publicResult
               && result.code !== publicResult.code && publicResult.code === 'plugin_action_execution_failed')
               ? { projectionCollapsed: true as const } : {}),
