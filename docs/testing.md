@@ -3252,6 +3252,18 @@ evidence and have the owner restart only that Metro; do not clear app data or
 introduce another artifact generator. Restore borrowed device Home selections,
 remove only the reverse mapping added above, and stop the owned Metro afterward.
 
+### Replay hosted Widgets and Discussion Storage on iOS
+
+Use Argent on the Mac with a phone-sized iOS development client and a disposable QA Home. Record the loaded App source and the selected Home's identity. Use fresh encrypted QA Accounts and keep their recovery material out of captures and logs.
+
+**Granted Widget Viewer and reopen.** On the Home, use one disposable owner and a separate recipient. Create a private Board with an authored HTML Widget. In the guest bundle, initialize `createPluginUiHostApiClient` from the Plugin SDK and enable a **Read sessions** button when the client resolves. Have the button call `executeAction('session.list', { limit: 1 })` and display either success or the returned error code. Grant the recipient Viewer access to both the Board and the Widget Artifact through normal sharing. Restore the recipient in the iPhone app and open the Board from the Boards list. The Widget should render and the button should settle with `action_disabled`, the foreign-HTML Action audience decision. Return to the Boards list, reopen the same Board, and check the same outcome. Restore the owner and check that the same button succeeds. For the Board-only case, use a separate recipient with just the Board grant and verify that the Widget reports its private definition is unavailable.
+
+**Discussion Storage page two and reopen.** Create a Discussion with 12 distinctly named attachments using the real composer or a signed streaming Discussion upload. Confirm the create succeeded and an attachment can be read back. Open that Discussion in the iPhone app on the same Home. Use the tab menu to open **Details**, then open **Storage**. Record the first 10 names, tap **Show more**, and verify the original 10 and exactly two more distinct names are present and **Show more** disappears. Go back to Details, reopen Storage for the same Discussion, and repeat the 10-to-12 check. Compare the names on the two completed pages. Capture the first page, completed page, and reopened completed page.
+
+**Widget frame resize.** In a real `WidgetFrame`, mount an authored guest with a button counter and a body initially 232 points high. Increment the counter once, then resize the Widget viewport to 160 points. Inspect the bounds of the iOS WebView and confirm its height changed from 232 to 160 points and the counter still reads `1`. The browser case in `WebIframeEngine.browser.real.integration.test.ts` checks guest `innerHeight` and retained document identity for the same transition.
+
+After collecting evidence, sign out, remove the disposable fixture, and stop the Argent server and any Metro or Home processes started for the replay.
+
 ## UI native Markdown regression
 
 The Android Markdown contract runs against the installed enriched-markdown Gradle project with Robolectric native graphics. It checks paragraph span ordering, selection and buffer ownership, nested checkbox drawing and reflow, table measurement, and that bold, italic and code keep the fonts the app loaded in paragraphs, lists and headings. Its dense-text probe reports render, view adoption, layout construction, width scanning, and measurement-store timings; timing values have no uncalibrated pass/fail threshold.
