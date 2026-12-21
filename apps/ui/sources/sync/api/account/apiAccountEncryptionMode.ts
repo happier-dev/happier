@@ -191,6 +191,7 @@ type SocketBootWitnessController = Readonly<{
 const socketBootWitnessControllers = new WeakMap<AccountEncryptionObservationBinding, SocketBootWitnessController>();
 const canonicalRequestServerIds = new WeakMap<object, string>();
 const preSocketBootWitnesses = new Map<string, Readonly<{ scope: string; witness: AccountEncryptionCurrentnessResponse }>>();
+const connectingSocketBootControllers = new Map<string, SocketBootWitnessController>();
 
 function resolveSocketBootWitnessController(
     binding: AccountEncryptionObservationBinding,
@@ -226,10 +227,20 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
     let bootEligible = true;
     let bootWitness: AccountEncryptionCurrentnessResponse | null = null;
     let initialConnectBootWitness: AccountEncryptionCurrentnessResponse | null = null;
+    let connectingBootKey: string | null = null;
+    const detachConnectingBoot = () => {
+        if (connectingBootKey !== null) {
+            if (connectingSocketBootControllers.get(connectingBootKey) === bootController) {
+                connectingSocketBootControllers.delete(connectingBootKey);
+            }
+            connectingBootKey = null;
+        }
+    };
     const clearBootWitness = () => {
         bootEligible = false;
         bootWitness = null;
         initialConnectBootWitness = null;
+        detachConnectingBoot();
     };
     const unavailable = (step: 'socket_observation' | 'socket_binding_before_read' | 'socket_binding_after_read' = 'socket_observation') => {
         recordAccountEncryptionCurrentnessObservation({ event: 'observation_refused', ...observation.getDiagnosticState() });
@@ -312,7 +323,7 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
         },
         peek: () => options.isCurrent() ? observation.peek() : null,
     };
-    socketBootWitnessControllers.set(binding, {
+    const bootController: SocketBootWitnessController = {
         isBootPhase: () => bootEligible && options.isCurrent(),
         peekBootWitness: () => (bootEligible && options.isCurrent() ? bootWitness : null),
         recordBootWitness: witness => {
@@ -320,7 +331,18 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
             admitReportedAccountMode({ reported: witness.mode, custody: readAccountE2eeCustody(options.credentials) });
             bootWitness = witness;
         },
-    });
+    };
+    socketBootWitnessControllers.set(binding, bootController);
+    if (canonicalServerId) {
+        const obsHome = readAccountEncryptionHomeBinding(canonicalServerId);
+        const obsProfile = getServerProfileById(canonicalServerId);
+        const obsEndpoint = obsProfile ? canonicalizeServerUrl(obsProfile.canonicalServerUrl ?? obsProfile.serverUrl) : '';
+        const obsScopeId = obsHome?.portableIdentity ?? obsHome?.profileId ?? canonicalServerId;
+        if (obsEndpoint) {
+            connectingBootKey = JSON.stringify(['home-identity-v1', obsScopeId, obsEndpoint, resolveAuthCredentialsScopeKey(options.credentials)]);
+            connectingSocketBootControllers.set(connectingBootKey, bootController);
+        }
+    }
     return {
         binding,
         publish: () => {
@@ -333,6 +355,7 @@ export function createSocketAccountEncryptionObservation(options: Readonly<{
                 const seeded = bootEligible ? bootWitness : null;
                 bootEligible = false;
                 bootWitness = null;
+                detachConnectingBoot();
                 initialConnectBootWitness = seeded;
                 observation.connected({ refresh: false });
                 notify('transport-withdrawal');
@@ -517,6 +540,12 @@ async function readPendingAccountEncryptionCurrentness(
         ? JSON.stringify(['home-identity-v1', homeScopeId, canonicalEndpoint, credScopeKey])
         : null;
     if (sharesCanonicalHomeRead && effectiveServerId && !canonicalServerId) {
+        const connectingCtrl = preSocketKey ? connectingSocketBootControllers.get(preSocketKey) : undefined;
+        const connectingWitness = connectingCtrl?.peekBootWitness();
+        if (connectingWitness) {
+            admitReportedAccountMode({ reported: connectingWitness.mode, custody: readAccountE2eeCustody(credentials) });
+            return connectingWitness;
+        }
         const existingBinding = sync?.getAccountEncryptionObservationBinding(credentials, effectiveServerId) ?? null;
         if (
             existingBinding
@@ -545,8 +574,11 @@ async function readPendingAccountEncryptionCurrentness(
         && effectiveServerId
         && getAccountEncryptionModeCacheRevision(effectiveServerId) === revision
     ) {
+        const connectingCtrl = connectingSocketBootControllers.get(preSocketKey);
         const existingBinding = sync?.getAccountEncryptionObservationBinding(credentials, effectiveServerId) ?? null;
-        if (existingBinding) {
+        if (connectingCtrl) {
+            connectingCtrl.recordBootWitness(result);
+        } else if (existingBinding) {
             resolveSocketBootWitnessController(existingBinding, credentials)?.recordBootWitness(result);
         } else {
             preSocketBootWitnesses.set(preSocketKey, { scope: homeScopeId, witness: result });
