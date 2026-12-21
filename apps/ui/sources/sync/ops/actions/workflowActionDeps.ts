@@ -302,7 +302,8 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const installationId = machine.installationId;
         const installationPublicKey = readMachineInstallationPublicKey(machine.installationPublicKey);
         if (!installationId || !installationPublicKey) targetUnavailable();
-        const requesterBootstrap = await prepareRequesterSessionForSpawn({ accountContext: account });
+        const requesterBootstrap = await prepareRequesterSessionForSpawn({ accountContext: account,
+            destinationOwnerAccountId: machine.access?.custodian.accountId });
         const payload = sealSessionRequesterBootstrapRpcRequestV1({ request: {
             kind: 'requester_session_bootstrap_v1', scope: 'workflow_trigger',
             input: { executionTarget: { serverId: account.serverId, machineId: input.machineId },

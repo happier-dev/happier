@@ -23,7 +23,7 @@ import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/
 import { isPrivateSessionSpawnRpcMethodV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/governanceV1';
 import { isDeploymentActionIdV1, isStoredDeploymentExecutionActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { getActionSpec, SignedRootActionIdSchema, PluginPublicationActionOutputSchemas } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema, RuntimeActionIdV1Schema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isScopedSessionStartActionIdV1, RuntimeActionIdV1Schema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isBrowserRuntimeActionId } from '@happier-dev/protocol/actions/executor/browser';
 import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions';
@@ -1236,7 +1236,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
                 || actionId === SESSION_HANDOFF_ACTION_ID_V1 || actionId === SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1
                 || actionId === WORKFLOW_RUN_START_ACTION_ID_V1))
         || custodyMethod !== undefined && isRequesterCustodyMachineRpcMethodV1(custodyMethod);
-    const scopedSessionStart = input.scopedSessionStart === true && (input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || input.actionId === 'review.start') && custodyMethod === undefined;
+    const scopedSessionStart = input.scopedSessionStart === true && isScopedSessionStartActionIdV1(input.actionId) && custodyMethod === undefined;
     if (!access.owned && requesterCustody && !scopedSessionStart) {
         const account = await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
         const denied = readSessionMachineEncryptionRefusal({ actorAccountId: input.actorAccountId,

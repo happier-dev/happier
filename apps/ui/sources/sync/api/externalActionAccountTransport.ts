@@ -1079,7 +1079,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if (!deploymentReadCarrierInstallationPublicKey) return failure('admission_unavailable');
             account.assertCurrent();
             params.signal?.throwIfAborted();
-            const credentials = serializeRequesterAccountCredentials(params.deploymentReadCarrier!.accountMode, account.credentials);
+            const credentials = serializeRequesterAccountCredentials(params.deploymentReadCarrier!.accountMode, account.credentials,
+                { requesterAccountId: account.accountId, destinationOwnerAccountId: root.custodianAccountId });
             try {
                 executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                     credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
@@ -1128,7 +1129,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         } else if (!foreignSessionSpawn && custody && (foreignGuest || wake || params.invocation)) {
             account.assertCurrent();
             params.signal?.throwIfAborted();
-            const credentials = serializeRequesterAccountCredentials(custody.accountMode, account.credentials);
+            const credentials = serializeRequesterAccountCredentials(custody.accountMode, account.credentials,
+                { requesterAccountId: account.accountId, destinationOwnerAccountId: custody.custodian.accountId });
             if ((foreignGuest || params.invocation) && !custody.installationPublicKey) return failure('content_unavailable');
             try {
                 // The installation sealer refuses a Home-delivered key that this Account's opened Machine content does not pin.

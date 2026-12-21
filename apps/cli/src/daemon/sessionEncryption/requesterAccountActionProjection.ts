@@ -520,6 +520,8 @@ export type RequesterAccountActionAuthorizationInput = Readonly<{
   /** Existing port name; an admitted private bootstrap or qualified ordinary
    * owner supplies the same Account ports without fabricating Session birth. */
   bootstrap: RequesterAccountActionCustody;
+  /** Admission's D1 decision: another person's installation holds no Account key, so private Account ports stay closed. */
+  accountMaterialWithheld?: true;
   signal?: AbortSignal;
 }>;
 
@@ -635,11 +637,15 @@ async function projectAdmittedAccountCustody(
     const rotatedContent = currentness.mode === 'e2ee' && currentness.rotatedContentKeyFingerprint
       ? await admitRotatedAccountContent(currentness, bootstrap.credentials, 'read', input.signal) : null;
     const material = currentness.rotatedContentKeyFingerprint ? rotatedContent?.material ?? null : materialSnapshot?.material ?? null;
-    if (currentness.mode === 'e2ee' && !material) return refused('requester_projection_material');
+    if (currentness.mode === 'e2ee' && !material && !input.accountMaterialWithheld) return refused('requester_projection_material');
     if (!await isPreparationCurrent()) return refused('requester_projection_custody');
     if (input.signal?.aborted) return refused('requester_projection_cancelled');
     phase = 'requester_projection_cipher';
-    const cipher = createProjectAccountRowCipherV1({ mode: currentness.mode,
+    // Withheld custody keeps the requester's Project rows closed: a read names the missing input.
+    const cipher = currentness.mode === 'e2ee' && !material ? { open: (): never => {
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'requester_account_material_unavailable',
+        error: 'requester_account_material_unavailable', effectAttempted: false });
+    } } : createProjectAccountRowCipherV1({ mode: currentness.mode,
       material,
       writePolicy: admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null }),
       randomBytes: length => new Uint8Array(randomBytes(length)) });
@@ -1134,6 +1140,9 @@ async function admitRequesterAccountActionContextForAccount(
     }
     const foreignInvocation = foreignRequester && (selectedProviderConnection !== undefined
       || parsed.data.invocationTransportKey !== undefined && expectedMode === 'e2ee');
+    // D1: a rotated requester's foreign invocation carries its bearer, policy and one-request transport only.
+    const accountMaterialWithheld = foreignInvocation && parsed.data.invocationTransportKey !== undefined
+      && expectedMode === 'e2ee' && credentials.encryption === null;
     const childRootEnvelope = input.deploymentChildExecution?.originalActionEnvelope;
     // The verified Deploy child carries the source's admission. The receiver
     // has neither the source invocation key nor authority to read its Settings.
@@ -1192,7 +1201,8 @@ async function admitRequesterAccountActionContextForAccount(
     const currentness = currentnessOutcome.value;
     phase = 'requester_account_mode';
     if (parsed.data.binding.accountEncryptionMode !== currentness.mode) return refused('mode', currentness.mode);
-    if (currentness.mode === 'plain' ? credentials.encryption !== null : credentials.encryption === null) return refused('mode_material', currentness.mode);
+    if (currentness.mode === 'plain' ? credentials.encryption !== null
+      : credentials.encryption === null && !accountMaterialWithheld) return refused('mode_material', currentness.mode);
     if (!await isCurrent()) return refused('custody', currentness.mode);
     phase = 'requester_content_key';
     if (currentness.mode === 'e2ee' && currentness.rotatedContentKeyFingerprint && credentials.encryption) {
@@ -1270,6 +1280,7 @@ async function admitRequesterAccountActionContextForAccount(
     phase = 'requester_account_projection';
     const authorization = await trace('requester.account_projection', () => projectAdmittedAccountCustody({ authorization: wire,
       ...(input.invocation ? { invocation: input.invocation } : {}),
+      ...(accountMaterialWithheld ? { accountMaterialWithheld: true as const } : {}),
       serverIdentityId: input.serverIdentityId, bootstrap: {
       credentials, serverHttpBaseUrl: input.serverHttpBaseUrl, isCurrent: isProjectionCurrent,
       attribution: { serverId: input.serverId, accountId, machineId: wire.binding.machineId,

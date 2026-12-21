@@ -155,8 +155,9 @@ describe('requester Session private credential custody', () => {
       contentRoot: tweetnacl.randomBytes(32), recoveryLocator: tweetnacl.randomBytes(32),
     } };
     const foreign = { requesterAccountId: 'requester', targetOwnerAccountId: 'custodian' };
-    expect(() => encodeRequesterCredentials(credentials, foreign)).toThrow(expect.objectContaining({ code: 're_link_required' }));
-    expect(() => encodeRequesterCredentials(credentials)).toThrow(expect.objectContaining({ code: 're_link_required' }));
+    expect(() => encodeRequesterCredentials(credentials, foreign)).not.toThrow();
+    expect(encodeRequesterCredentials(credentials, foreign)).toEqual({ token: 'requester-fixture' });
+    expect(encodeRequesterCredentials(credentials)).toEqual({ token: 'requester-fixture' });
   });
 
   it('round-trips the rotated key on a verified same-Account Machine', () => {

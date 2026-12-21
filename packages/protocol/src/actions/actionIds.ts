@@ -266,6 +266,10 @@ export const SESSION_SPAWN_NEW_ACTION_ID_V1 = 'session.spawn_new' as const;
 export function isSessionSpawnNewActionIdV1(actionId: string): actionId is typeof SESSION_SPAWN_NEW_ACTION_ID_V1 {
   return actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
 }
+/** A person's own new Session or Review start, which can travel sealed to a shared installation as a scoped start. */
+export function isScopedSessionStartActionIdV1(actionId: string | undefined): boolean {
+  return actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || actionId === REVIEW_START_ACTION_ID_V1;
+}
 export const SESSION_OPEN_ACTION_ID_V1 = 'session.open' as const;
 export const SESSION_MODEL_SET_ACTION_ID_V1 = 'session.model.set' as const;
 export const SESSION_ROLLBACK_ACTION_ID_V1 = 'session.rollback' as const;

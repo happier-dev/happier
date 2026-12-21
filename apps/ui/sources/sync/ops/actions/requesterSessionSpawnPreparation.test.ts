@@ -47,6 +47,18 @@ describe('requester Session spawn credential disposition', () => {
         expect(scoped.credentials).toEqual({ token: 'bob-token', encryption });
     });
 
+    it.each([
+        { destinationOwnerAccountId: 'alice', carriesRoot: false },
+        { destinationOwnerAccountId: undefined, carriesRoot: false },
+        { destinationOwnerAccountId: 'bob', carriesRoot: true },
+    ])('carries the rotated content root only to Bob\'s own installation (owner: $destinationOwnerAccountId)', ({ destinationOwnerAccountId, carriesRoot }) => {
+        const rotatedContent = { contentRoot: encodeBase64(new Uint8Array(32).fill(5), 'base64'),
+            recoveryLocator: encodeBase64(new Uint8Array(32).fill(4), 'base64') };
+        const sent = buildRequesterSessionCreationContext('e2ee', { token: 'bob-token', rotatedContent },
+            { requesterAccountId: 'bob', destinationOwnerAccountId }).credentials;
+        expect(sent).toEqual(carriesRoot ? { token: 'bob-token', rotatedContent } : { token: 'bob-token' });
+    });
+
     it('uses ready published custody for an owned Machine without reopening the grant list', async () => {
         await expect(readRequesterSessionSpawnDisposition({
             accountId: 'alice', machineId: 'machine',

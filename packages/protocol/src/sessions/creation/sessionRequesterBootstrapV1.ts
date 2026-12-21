@@ -22,7 +22,6 @@ import { isSessionProjectFilesSourceOpenChildRecipientOperandV1, projectManagedW
   readManagedWorkflowProjectFilesPlacementV1 } from './sessionProjectFilesOpenV1.js';
 import { ed25519 } from '@noble/curves/ed25519';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
-import { PairingContentRelinkRequiredError } from '../../crypto/pairingProvisioning.js';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { sealBoxBundle, openBoxBundleWithSecretKey } from '../../crypto/boxBundle.js';
 import { isValidEd25519PublicKey, ED25519_SECRET_KEY_BYTES } from '../../crypto/ed25519.js';
@@ -79,7 +78,8 @@ import { readHostReviewedParentV1, readHostReviewedChildPresentUserApprovalV1 } 
 import { ManagedSessionDefaultsContextV1Schema } from '../../teams/managedDefaults.js';
 import { SessionPlacementSelectionV1Schema } from './sessionPlacementSelectionV1.js';
 import { ManagedControllerAccessV1Schema } from '../../machines/managed/managedMachineV1.js';
-export { SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRequesterBootstrapSchemasV1.js';
+import { projectRequesterCredentialsForDestinationV1 } from './sessionRequesterBootstrapSchemasV1.js';
+export { SessionRequesterInstallationSealedBootstrapV1Schema, projectRequesterCredentialsForDestinationV1 } from './sessionRequesterBootstrapSchemasV1.js';
 
 /** Predecessor content keys are portable. Rotated credentials require same-Account custody. */
 export const SessionRequesterBootstrapCredentialsV1Schema = lazyZodSchema(() => z.strictObject({
@@ -1024,17 +1024,18 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
     || wake.installationPublicKey !== encodeBase64(input.installationPublicKey, 'base64url'))) {
     throw new Error('requester_account_controller_mismatch');
   }
+  const destinationOwnerAccountId = readRequesterAccountContextTargetOwnerAccountIdV1(authorization, input.purpose);
   const plaintext = RequesterAccountContextPlaintextV1Schema.parse({ v: 1,
     authorization: { v: authorization.v, token: authorization.token, binding: authorization.binding },
-    purpose: projectRequesterAccountContextPurpose(input.purpose, authorization.binding.machineId), credentials: input.credentials,
+    purpose: projectRequesterAccountContextPurpose(input.purpose, authorization.binding.machineId),
+    credentials: projectRequesterCredentialsForDestinationV1(input.credentials,
+      { requesterAccountId: authorization.binding.accountId, destinationOwnerAccountId }),
     ...(input.invocation ? { invocation: input.invocation } : {}) });
-  if (plaintext.credentials.rotatedContent
-    && readRequesterAccountContextTargetOwnerAccountIdV1(authorization, input.purpose) !== authorization.binding.accountId) {
-    throw new PairingContentRelinkRequiredError();
-  }
   const mode = authorization.binding.accountEncryptionMode;
+  // Another person's installation does the work through the one-request invocation transport.
+  const scopedForeignInvocation = destinationOwnerAccountId !== authorization.binding.accountId && input.transportMaterial !== undefined;
   const hasAccountMaterial = Boolean(plaintext.credentials.encryption || plaintext.credentials.rotatedContent);
-  if (mode === 'e2ee' && !hasAccountMaterial) {
+  if (mode === 'e2ee' && !hasAccountMaterial && !scopedForeignInvocation) {
     throw createActionExecuteFailureError({
       ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable', effectAttempted: false,
     });

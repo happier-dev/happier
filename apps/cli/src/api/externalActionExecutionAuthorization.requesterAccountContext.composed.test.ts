@@ -452,7 +452,7 @@ it('uses the foreign installation transport after the requester Account switches
   expect(JSON.stringify(replay)).not.toContain('contentRoot');
 });
 
-it.each(['app', 'cli', 'app-list', 'cli-list', 'invalid-list', 'absent-list'] as const)('projects only the switched guest’s selected Provider connection on a shared Machine (%s)', async (surface) => {
+it.each(['app', 'cli', 'cli-rotated', 'app-list', 'cli-list', 'invalid-list', 'absent-list'] as const)('projects only the switched guest’s selected Provider connection on a shared Machine (%s)', async (surface) => {
   await withConfiguredDaemonTestHome({ prefix: 'foreign-provider-projection-' }, async () => {
     const list = surface.endsWith('-list');
     const fixture = await createManagedRunLaunchFixture({ externalProvider: true,
@@ -465,6 +465,11 @@ it.each(['app', 'cli', 'app-list', 'cli-list', 'invalid-list', 'absent-list'] as
     const currentness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
     if (!currentness.contentKeyFingerprint) throw new Error('Expected switched guest credentials');
     const accountCrypto = { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) };
+    const rotated = surface === 'cli-rotated' ? await (async () => {
+      const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
+      const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+      return computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(accountCrypto.contentRoot));
+    })() : undefined;
     const installed: StoredCredentials = { token: token('account', 'alice'), encryption: null, credentialProvenance: 'stored_session' };
     const serverId = configuration.activeServerId;
     const actionId = list ? 'providers.models.list' : 'providers.models.projection';
@@ -512,6 +517,7 @@ it.each(['app', 'cli', 'app-list', 'cli-list', 'invalid-list', 'absent-list'] as
     let withdrawn = false;
     const target = await home('e2ee', deliveries, { originalOwnAction: actionId, publishedMachineContent: true,
       switchedRequesterFingerprint: currentness.contentKeyFingerprint,
+      ...(rotated ? { rotatedRequesterFingerprint: rotated } : {}),
       requesterProviderCatalog: guestCatalog,
       onRequestPath: path => { if (path) paths.push(path); },
       accessWithdrawn: () => withdrawn,
@@ -592,9 +598,10 @@ it.each(['app', 'cli', 'app-list', 'cli-list', 'invalid-list', 'absent-list'] as
       } : { status: 'success',
         groups: [{ connectionId, rows: [expect.objectContaining({ descriptor: expect.objectContaining({ id: 'model-a' }) })] }],
       };
-      if (surface === 'cli' || surface === 'cli-list') {
+      if (surface === 'cli' || surface === 'cli-rotated' || surface === 'cli-list') {
         const signedIn: StoredCredentials = { token: credentials.token, credentialProvenance: 'stored_session',
-          encryption: { type: 'legacy', secret } };
+          encryption: rotated ? { type: 'rotatedContent', contentRoot: accountCrypto.contentRoot,
+            recoveryLocator: new Uint8Array(32).fill(24) } : { type: 'legacy', secret } };
         const invoke = async (requestId: string) => {
           const output = captureConsoleJsonOutput();
           const previousExitCode = process.exitCode;
@@ -617,7 +624,8 @@ it.each(['app', 'cli', 'app-list', 'cli-list', 'invalid-list', 'absent-list'] as
           }
         };
         const result = await invoke('request-1');
-        expect(result).toMatchObject({ ok: true, data: expected });
+        expect(result, JSON.stringify({ result, phases: phaseDiagnostics.mock.calls.filter(([label]) => label === '[external-action-phase]') }))
+          .toMatchObject({ ok: true, data: expected });
         const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
         const opener = { authorization: delivered.executionAuthorization, includeInvocation: true,
           purpose: { kind: 'external_action' as const }, machineId: machineTarget.machineId, installationId,
@@ -629,7 +637,9 @@ it.each(['app', 'cli', 'app-list', 'cli-list', 'invalid-list', 'absent-list'] as
             machineGrants: [expect.objectContaining({ machineId: machineTarget.machineId })],
           },
         });
-        expect(opened?.credentials.encryption).not.toHaveProperty('contentRoot');
+        // Another person's installation never receives the content root.
+        if (rotated) expect(opened?.credentials).toEqual({ token: credentials.token });
+        else expect(opened?.credentials.encryption).not.toHaveProperty('contentRoot');
         expect(opened?.credentials).not.toHaveProperty('rotatedContent');
         expect(openExternalActionRequesterAccountContextV1({ ...opener, machineId: 'other-requester-machine' })).toBeNull();
         withdrawn = true;
@@ -705,6 +715,8 @@ it.each([
   { name: 'Probe', actionId: 'providers.probe', row: 'unread',
     input: { machineId: 'alice-machine', connectionId: 'pc_saved' }, result: { status: 'not_supported' } },
   { name: 'unrelated read', actionId: 'agents.models.list', row: 'unread', input: ownMachineInput, result: ownMachineResult },
+  { name: 'unrelated read from a rotated-only Account', actionId: 'agents.models.list', row: 'rotated-unread',
+    input: ownMachineInput, result: ownMachineResult },
 ] as const)('reads just the requester Provider row for foreign $name', async ({ actionId, input, result, row }) => {
   const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
   const { default: nacl } = await import('tweetnacl');
@@ -717,7 +729,8 @@ it.each([
   const accountScopedWriteV2At = predecessorOnly ? null : 1;
   const accountMaterial = { type: 'dataKey' as const, machineKey: predecessorKey };
   const contentRoot = deriveAccountContentRootV2(secret);
-  const rotated = row === 'rotated' ? await (async () => {
+  const unread = row === 'unread' || row === 'rotated-unread';
+  const rotated = row === 'rotated' || row === 'rotated-unread' ? await (async () => {
     const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
     return computeAccountEncryptionMigrateKeyFingerprintV1(await deriveAccountXWingDraft11PublicKey(contentRoot));
   })() : undefined;
@@ -760,7 +773,7 @@ it.each([
     expect(target.readReceived()).toBeUndefined();
     return;
   }
-  expect(providerRequests).toEqual(row === 'unread' || row === 'supplied' ? [] : [{ method: 'GET', requester: true }]);
+  expect(providerRequests).toEqual(unread || row === 'supplied' ? [] : [{ method: 'GET', requester: true }]);
   if (row === 'saved' || row === 'absent' || row === 'rotated' || row === 'predecessor') expect(events.slice(0, 2)).toEqual(['home-authorized', 'provider-read']);
   if (row === 'absent') {
     expect(dispatched).toMatchObject({ ok: false, errorCode: 'provider_catalog_unavailable', effectAttempted: false,
@@ -774,7 +787,9 @@ it.each([
     installationId: 'alice-installation', installationPrivateKey: target.privateKey, serverIdentityId: homeIdentityId };
   const accountContext = openExternalActionRequesterAccountContextV1({ ...recipient, includeInvocation: true,
     purpose: { kind: 'external_action' } });
-  if (row === 'unread') {
+  if (unread) {
+    // Another person's installation gets the bearer and the one-request transport, never the content root.
+    if (row === 'rotated-unread') expect(accountContext?.credentials).toEqual({ token: token() });
     expect(accountContext?.invocation?.requesterPolicy).toMatchObject({ actionId, requestId: 'request-1' });
     expect(accountContext?.invocation?.requesterPolicy).not.toHaveProperty('providerDescribe');
     expect(delivered.executionAuthorization.invocationTransportKey).toBeDefined();

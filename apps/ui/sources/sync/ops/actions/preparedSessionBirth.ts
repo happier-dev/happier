@@ -299,7 +299,8 @@ export async function createUiPreparedSessionBirthV1(
                     requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, machine });
                     return sealSessionRequesterBootstrapRpcRequestV1({ request: {
                         kind: 'requester_session_bootstrap_v1', input: { ...input, teamCredentialBindings },
-                        requesterBootstrap: { ...buildRequesterSessionCreationContext(accountMode, account.credentials),
+                        requesterBootstrap: { ...buildRequesterSessionCreationContext(accountMode, account.credentials,
+                            { requesterAccountId: account.accountId, destinationOwnerAccountId: machine?.access?.custodian.accountId }),
                             sessionId: birth.sessionId, sessionCreationDisposition: birth.disposition },
                     }, installationId, installationPublicKey, randomBytes }).requesterBootstrap;
                 })();

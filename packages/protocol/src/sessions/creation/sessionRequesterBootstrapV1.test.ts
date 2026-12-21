@@ -129,8 +129,37 @@ describe('requester bootstrap installation confidentiality', () => {
     } }).success).toBe(false);
   });
 
+  it.each([true, false])(
+    'never seals the rotated content root to another person\'s installation (invocation transport: %s)', transport => {
+      const installation = tweetnacl.sign.keyPair();
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-root', binding: {
+        accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
+        serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+        accountEncryptionMode: 'e2ee', actionId: 'agents.models.list', requestId: 'list',
+        requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+      } });
+      const contentRoot = encodeBase64(tweetnacl.randomBytes(32), 'base64');
+      const recoveryLocator = encodeBase64(tweetnacl.randomBytes(32), 'base64');
+      const transportMaterial = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
+      const purpose = { kind: 'external_action' } as const;
+      const seal = () => bootstrap.sealExternalActionRequesterAccountContextV1({ authorization, purpose,
+        credentials: { token: 'fixture-bearer', rotatedContent: { contentRoot, recoveryLocator } },
+        ...(transport ? { transportMaterial } : {}),
+        installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      if (!transport) {
+        expect(seal).toThrow(expect.objectContaining({ code: 'requester_account_material_unavailable', effectAttempted: false }));
+        return;
+      }
+      expect(seal).not.toThrow();
+      const sealed = seal();
+      const recipient = { authorization: sealed, purpose, machineId: 'machine', installationId: 'installation',
+        serverIdentityId: 'home', installationPrivateKey: installation.secretKey };
+      expect(bootstrap.openExternalActionRequesterAccountContextV1(recipient)).toEqual({ token: 'fixture-bearer' });
+      expect(bootstrap.openExternalActionInvocationTransportKeyV1(recipient)).toEqual(transportMaterial);
+    },
+  );
+
   it.each([
-    { custodianAccountId: 'foreign', pin: 'matching', refusal: 're_link_required' },
     { custodianAccountId: 'requester', pin: 'missing', refusal: 'installation_key_unbound' },
     { custodianAccountId: 'requester', pin: 'mismatched', refusal: 'installation_key_mismatch' },
     { custodianAccountId: 'requester', pin: 'matching', refusal: null },

@@ -4,7 +4,7 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/account/encryptionMode';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { projectRequesterCredentialsForDestinationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapSchemasV1';
 /**
  * Minimal persistence functions for Happier CLI
  * 
@@ -880,8 +880,8 @@ export function encodeStoredCredentials(credentials: StoredCredentials): z.infer
 }
 
 /**
- * Projects the requester bearer and predecessor content key pair. Only a
- * verified same-Account destination can receive the rotated credential.
+ * Projects the requester bearer and predecessor content key pair. The Protocol
+ * destination-owner rule decides whether the rotated credential may travel.
  */
 export function encodeRequesterCredentials(credentials: StoredCredentials, destination?: Readonly<{
   requesterAccountId: string;
@@ -894,11 +894,9 @@ export function encodeRequesterCredentials(credentials: StoredCredentials, desti
   if (readAccountE2eeCustody(credentials) !== 'active') return { token: credentials.token };
   let contentKey = credentials.encryption;
   if (contentKey?.type === 'rotatedContent') {
-    if (!destination?.requesterAccountId || destination.requesterAccountId !== destination.targetOwnerAccountId) {
-      throw new PairingContentRelinkRequiredError();
-    }
     const { token, rotatedContent } = encodeStoredCredentials(credentials);
-    return { token, rotatedContent };
+    return projectRequesterCredentialsForDestinationV1({ token, rotatedContent }, destination
+      && { requesterAccountId: destination.requesterAccountId, destinationOwnerAccountId: destination.targetOwnerAccountId });
   }
   if (contentKey?.type === 'legacy') {
     const machineKey = resolveAccountContentSecretKey(contentKey);

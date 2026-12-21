@@ -5,7 +5,7 @@ import { MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/mac
 import { MACHINE_AGENT_ISOLATION_PREVIEW_ACTION_ID_V1, MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1, isManagedEnrollmentRecoveryChildV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isScopedSessionStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readExternalActionRequestPrincipal } from './requestPrincipal';
 import { admitHeadlessAction } from './headlessActionAdmission';
 import { executeAdmittedHomeDomainAction, executeAdmittedWorkflowRunCancelAction } from './executeAdmittedHomeDomainAction';
@@ -1115,11 +1115,11 @@ export function registerExternalActionRoutes(
                     projectExternalActionMachineReachDeniedV1(denied.details, body.data.envelope.requestId));
             }
             // Review starts, including Session requests, carry only their Review key to the installation.
-            const isScopedStartAction = actionId.data === 'session.spawn_new' || actionId.data === 'review.start';
+            const isScopedStartAction = isScopedSessionStartActionIdV1(actionId.data);
             const freshPersonStart = isScopedStartAction
                 && target.kind === 'machine' && target.machineId === receivingMachineId
                 && 'authentication' in principal && principal.authentication.kind === 'account'
-                && (actionId.data === 'review.start' || !body.data.sessionActionOrigin)
+                && (actionId.data === REVIEW_START_ACTION_ID_V1 || !body.data.sessionActionOrigin)
                 && !body.data.workflowActionOrigin && !continuation && !handoffAdmission
                 && !handoffContinuation && !handoffPreflight && !nativeCredentialSpawnChild;
             const directSessionStart = freshPersonStart && body.data.envelope.v === 2;
@@ -1184,7 +1184,7 @@ export function registerExternalActionRoutes(
             if (!installationPublicKey) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
             try {
                 const scopedPersonStart = directSessionStart && !admission.sessionPresetAcquisition;
-                const restrictedReviewStartCodec = actionId.data === 'review.start' && scopedPersonStart
+                const restrictedReviewStartCodec = actionId.data === REVIEW_START_ACTION_ID_V1 && scopedPersonStart
                     && requesterMode?.mode === 'e2ee' && principal.accountId !== admission.custodianAccountId;
                 const scopedStartCodec = restrictedReviewStartCodec || isScopedStartAction && requesterMode?.mode === 'e2ee'
                     && readSessionStartOnMachine({ requesterAccountId: principal.accountId, custodianAccountId: admission.custodianAccountId,

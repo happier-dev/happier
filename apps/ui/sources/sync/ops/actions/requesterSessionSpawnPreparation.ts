@@ -1,4 +1,4 @@
-import { SessionRequesterBootstrapCredentialsV1Schema, SessionRequesterCreationContextV1Schema, projectRequesterSessionCredentialDisclosure, type SessionRequesterCreationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { SessionRequesterBootstrapCredentialsV1Schema, SessionRequesterCreationContextV1Schema, projectRequesterCredentialsForDestinationV1, projectRequesterSessionCredentialDisclosure, type SessionRequesterCreationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MachineAccessGrantsListResultV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -56,39 +56,45 @@ export function resolveRequesterSessionSpawnDisposition(params: Readonly<{
     ...(access.access.sessionStart ? { sessionStart: access.access.sessionStart } : {}) };
 }
 
+export type RequesterCredentialDestination = Parameters<typeof projectRequesterCredentialsForDestinationV1>[1];
+
 /**
  * The private credential codec follows Account mode, not stale local key presence.
- * The Machine receives the predecessor content key pair. The Account content
- * root and recovery secret stay with the Account credential.
+ * The Machine receives the predecessor content key pair. The recovery secret never
+ * leaves; the destination-owner rule keeps the content root on Bob's own installations.
  */
-export function serializeRequesterAccountCredentials(accountMode: 'plain' | 'e2ee', credentials: AuthCredentials) {
+export function serializeRequesterAccountCredentials(accountMode: 'plain' | 'e2ee', credentials: AuthCredentials,
+    destination: RequesterCredentialDestination) {
     const material = accountMode === 'e2ee' && 'encryption' in credentials ? credentials.encryption : undefined;
-    return SessionRequesterBootstrapCredentialsV1Schema.parse({
+    return SessionRequesterBootstrapCredentialsV1Schema.parse(projectRequesterCredentialsForDestinationV1({
         token: credentials.token,
         ...(accountMode === 'e2ee' && 'secret' in credentials ? { encryption: deriveRecoveryContentKey(credentials.secret) } : {}),
         ...(material ? { encryption: { publicKey: material.publicKey, machineKey: material.machineKey } } : {}),
         ...(accountMode === 'e2ee' && isRotatedContentAuthCredentials(credentials) ? { rotatedContent: credentials.rotatedContent } : {}),
-    });
+    }, destination));
 }
 
 /** The private spawn wire shape follows the shared requester Account credential codec. */
 export function buildRequesterSessionCreationContext(
     accountMode: 'plain' | 'e2ee',
     credentials: AuthCredentials,
+    destination: RequesterCredentialDestination,
 ): SessionRequesterCreationContextV1 {
     return SessionRequesterCreationContextV1Schema.parse({
         v: 1, disposition: 'ordinary_requester',
-        credentials: serializeRequesterAccountCredentials(accountMode, credentials),
+        credentials: serializeRequesterAccountCredentials(accountMode, credentials, destination),
     });
 }
 
 /** Original-Home key holder preparation, after Action admission and before private Machine dispatch. */
 export async function prepareRequesterSessionForSpawn(params: Readonly<{
     accountContext: LazyActionAccountContext;
+    destinationOwnerAccountId: string | undefined;
 }>): Promise<SessionRequesterCreationContextV1> {
     const context = params.accountContext;
     context.assertCurrent();
     const { accountMode } = await context.resolveAccountEncryption();
     context.assertCurrent();
-    return buildRequesterSessionCreationContext(accountMode, context.credentials);
+    return buildRequesterSessionCreationContext(accountMode, context.credentials,
+        { requesterAccountId: context.accountId, destinationOwnerAccountId: params.destinationOwnerAccountId });
 }

@@ -52,7 +52,6 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
-import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createHostResourceFollowSocketBoundary } from '@/dev/testkit/harness/hostResourceFollowSocketBoundary';
 import { keepHyphenatedNameTogether } from '@/utils/sessions/machineDisplayNames';
@@ -1070,6 +1069,7 @@ describe('captured Account Action response decoding', () => {
         let receivedAuthorization: unknown;
         let openedInput: unknown;
         let requesterPolicy: unknown;
+        const openedRequests: Array<Readonly<{ input: unknown; requesterPolicy: unknown }>> = [];
         let effects = 0;
         const receiver = mountedAsk ? createActionExecutor(createActionExecutorBoundaryFixture({
             providerActionExecute: createProviderActionExecuteV1({ assertCurrent() {},
@@ -1097,6 +1097,7 @@ describe('captured Account Action response decoding', () => {
             if (!material) throw new Error('Expected installed recipient transport');
             openedInput = openExternalActionRequestV2({ envelope: request, binding: encryptionBinding, material,
                 projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })?.input;
+            openedRequests.push({ input: openedInput, requesterPolicy });
             const invocation = opened?.invocation;
             if (receiver && !invocation?.requesterPolicy) throw new Error('Expected the requester\'s sealed Describe policy');
             const execution = receiver && invocation ? await receiver.execute(root.actionId, openedInput, {
@@ -1123,15 +1124,19 @@ describe('captured Account Action response decoding', () => {
                 const [collection, first, second] = await Promise.allSettled([rail, firstDetail, secondDetail]);
                 expect(first).toEqual({ status: 'fulfilled', value: result });
                 expect(second).toEqual(first);
-                expect(collection).toMatchObject({ status: 'rejected', reason: {
-                    failureCause: { errorCode: PAIRING_CONTENT_RELINK_REQUIRED },
-                } });
+                // D1: the rotated Account's ordinary read goes through the one-request transport, never a re-link.
+                expect(collection).toMatchObject({ status: 'fulfilled' });
                 expect(mints).toBe(2);
-                expect(homes.requestsFor(path)).toHaveLength(1);
-                expect(openedInput).toEqual(input);
-                expect(requesterPolicy).toMatchObject({ providerDescribe: {
+                // One collection read and one shared detail Describe; only the Describe carries the requester's saved row.
+                expect(homes.requestsFor(path)).toHaveLength(2);
+                const details = openedRequests.filter(request => JSON.stringify(request.input) === JSON.stringify(input));
+                expect(details).toHaveLength(1);
+                expect(details[0]?.requesterPolicy).toMatchObject({ providerDescribe: {
                     connectionId: input.connectionId, connection: { displayName: 'Requester connection' },
                 } });
+                const collectionRead = openedRequests.find(request => request !== details[0]);
+                expect(collectionRead).toBeDefined();
+                expect(JSON.stringify(collectionRead?.requesterPolicy ?? {})).not.toContain('providerDescribe');
             } finally {
                 releaseCollectionMint.resolve();
             }
