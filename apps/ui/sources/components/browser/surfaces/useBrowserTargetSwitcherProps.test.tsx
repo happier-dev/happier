@@ -104,7 +104,7 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
     });
     expect(executeAction).toHaveBeenCalledWith(
       'browser.bridge.status',
-      { machineId: 'machine-1' },
+      { machineId: 'machine-1', browserSessionId: 'sess-1' },
       expect.objectContaining({ surface: 'ui', authority: 'present_user', serverId: 'server-1' }),
     );
     expect(screen.getTextContent()).toContain('Managed browser');

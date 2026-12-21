@@ -113,12 +113,21 @@ export function createExtensionBridgeActionHandler(
     };
   }
 
+  function readSessionPolicy(scope: BrowserCommandScope, sessionId?: string) {
+    const admitted = scope.sessionBrowserPolicy;
+    if (admitted && sessionId && admitted.sessionId !== sessionId) {
+      throw new ExtensionBridgeTransportError('permission_denied', 'Browser policy is admitted for a different Session.');
+    }
+    if (admitted || !sessionId) return admitted;
+    return options.readSessionBrowserPolicy?.(sessionId, scope.signal);
+  }
+
   return {
     async execute(actionId, rawInput, context) {
       const { scope, decision } = checkCustody(context);
 
       if (actionId === 'browser.bridge.status') {
-        BrowserBridgeStatusInputV1Schema.parse(rawInput ?? {});
+        const input = BrowserBridgeStatusInputV1Schema.parse(rawInput ?? {});
         if (!decision.allowed) {
           return {
             ok: false,
@@ -126,15 +135,24 @@ export function createExtensionBridgeActionHandler(
             error: decision.message,
           };
         }
+        let policy: AdmittedSessionBrowserPolicyV1['userBrowserExtension'];
+        try {
+          policy = (await readSessionPolicy(scope, input.browserSessionId))?.userBrowserExtension;
+        } catch (error) {
+          if (error instanceof ExtensionBridgeTransportError && error.code === 'permission_denied') {
+            return { ok: false, errorCode: error.code, error: error.message };
+          }
+          throw error;
+        }
         const connected = options.bridge.isConnected();
-        const policy = scope.sessionBrowserPolicy?.userBrowserExtension;
         const status = policy === 'deny' ? 'policy_disabled' : connected ? 'connected'
           : hasNativeHostManifest({ platform: options.platform, homeDir: options.homeDir }) ? 'disconnected' : 'not_installed';
         const browserName = status === 'connected' ? options.bridge.readBrowserName() : undefined;
         const groups = status === 'connected' ? options.bridge.readTabGroups() : [];
         return BrowserBridgeStatusResultV1Schema.parse({
           status,
-          supportsCdpAutomation: options.bridge.supportsCdpAutomation(),
+          supportsCdpAutomation: options.bridge.supportsCdpAutomation()
+            && evaluateUserBrowserExtensionPolicyV1(policy, 'attach').allowed,
           ...(browserName ? { browserName } : {}),
           attachedTabCount: options.bridge.readAttachedTabCount(),
           ...(groups.length ? { groups } : {}),
@@ -200,12 +218,8 @@ export function createExtensionBridgeActionHandler(
             message: decision.message,
           };
         }
-        if (scope.sessionBrowserPolicy && scope.sessionBrowserPolicy.sessionId !== input.browserSessionId) {
-          return { status: 'failed', errorCode: 'permission_denied', message: 'Browser policy is admitted for a different Session.' };
-        }
         try {
-          const policy = scope.sessionBrowserPolicy
-            ?? await options.readSessionBrowserPolicy?.(input.browserSessionId, scope.signal);
+          const policy = await readSessionPolicy(scope, input.browserSessionId);
           const policyDecision = evaluateUserBrowserExtensionPolicyV1(policy?.userBrowserExtension, 'attach');
           if (!policyDecision.allowed) {
             return { status: 'failed', errorCode: 'permission_denied', message: policyDecision.message };

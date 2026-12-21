@@ -1901,7 +1901,10 @@ describe("external Action execution authorization", () => {
         } finally { restoreEnv(envBefore); await app.close(); }
     });
 
-    it('binds signed Browser Actions to the exact admitted Team Session policy', async () => {
+    it.each([
+        'browser.bridge.captureToTarget',
+        'browser.bridge.status',
+    ] as const)('binds signed %s to the exact admitted Team Session policy', async actionId => {
         const fixture = await createFixture({ qualifiedPat: false });
         await db.team.update({ where: { id: fixture.team.id }, data: {
             authenticationPolicy: { v: 1, mode: 'inherit' }, managedDefaults: { userBrowserExtension: 'capture_only' },
@@ -1919,9 +1922,11 @@ describe("external Action execution authorization", () => {
         const { app } = await createApp(fixture.team.id, false, async () => fixture.machine.id);
         try {
             for (const session of [teamSession, personalSession]) {
-                const authorization = await mint(app, fixture, 'browser.bridge.captureToTarget', {
+                const authorization = await mint(app, fixture, actionId, {
                     ...fixture.envelope, requestId: crypto.randomUUID(),
-                    input: { sessionId: session.id, destination: 'active_session', mode: 'tab', payload: {} },
+                    input: actionId === 'browser.bridge.status'
+                        ? { machineId: fixture.machine.id, browserSessionId: session.id }
+                        : { sessionId: session.id, destination: 'active_session', mode: 'tab', payload: {} },
                 }, token);
                 expect(authorization.binding.browserSessionPolicy).toEqual(session.id === teamSession.id
                     ? { sessionId: session.id, userBrowserExtension: 'capture_only' }

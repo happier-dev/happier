@@ -89,7 +89,10 @@ export function useBrowserBridgeStatus(input: Readonly<{
             owner.reading = true;
             do {
                 owner.again = false;
-                const result = await runAction('browser.bridge.status', { machineId }, actionContext).catch(() => null);
+                const result = await runAction('browser.bridge.status', {
+                    machineId,
+                    ...(sessionId ? { browserSessionId: sessionId } : {}),
+                }, actionContext).catch(() => null);
                 if (owner.closed) return;
                 const bridge = unwrapBridgeStatus(result);
                 const connected = bridge?.status === 'connected'
@@ -107,7 +110,7 @@ export function useBrowserBridgeStatus(input: Readonly<{
         reader.current = read;
         void read();
         return () => { owner.closed = true; reader.current = null; };
-    }, [actionContext, active, machineId, runAction]);
+    }, [actionContext, active, machineId, runAction, sessionId]);
 
     const refresh = React.useCallback(() => { void reader.current?.(); }, []);
     const installHost = React.useCallback(() => {

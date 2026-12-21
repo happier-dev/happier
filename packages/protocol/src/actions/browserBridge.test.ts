@@ -9,7 +9,8 @@ import {
 import { ActionSpecSchema, getActionSpec } from './actionSpecs.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { ApprovalProfileV1Schema } from './approvalProfiles.js';
-import { evaluateBrowserBridgeAttachTabCustody } from './browserBridgeActions.js';
+import { BrowserBridgeStatusInputV1Schema, evaluateBrowserBridgeAttachTabCustody } from './browserBridgeActions.js';
+import { projectExternalActionBrowserSessionIdV1 } from './executor/browser.js';
 import { getActionRequiredServerFeatureId } from './actionRequiredServerFeature.js';
 import { BrowserSemanticAdapterKindV1Schema } from '../browser/adapters/kinds.js';
 import { BrowserDaemonViewV1Schema, BrowserOpenViewCommandV1Schema } from '../browser/control/v1.js';
@@ -20,6 +21,13 @@ import {
 } from '../browser/policy/v1.js';
 
 describe('browser.bridge.* Action specs and 6-surface parity', () => {
+  it('projects Session status through the existing Browser routing operand and preserves Machine-only status', () => {
+    const scoped = BrowserBridgeStatusInputV1Schema.parse({ machineId: 'machine-1', browserSessionId: 'session-1' });
+    expect(projectExternalActionBrowserSessionIdV1('browser.bridge.status', scoped)).toBe('session-1');
+    const machine = BrowserBridgeStatusInputV1Schema.parse({ machineId: 'machine-1' });
+    expect(projectExternalActionBrowserSessionIdV1('browser.bridge.status', machine)).toBeUndefined();
+  });
+
   it('registers userBrowserExtension adapter kind and userBrowser engineOverride additively', () => {
     expect(BrowserSemanticAdapterKindV1Schema.safeParse('userBrowserExtension').success).toBe(true);
     expect(BrowserSemanticAdapterKindV1Schema.safeParse('chromiumSidecar').success).toBe(true);

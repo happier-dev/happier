@@ -328,6 +328,17 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         body: JSON.stringify({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] }),
       })).status).toBe(200);
 
+      const captureOnlyContext = createBrowserRuntimeActionContext({
+        actorAccountId: custodianAccountId,
+        custodianAccountId,
+        sessionId: 'sess-team-browser',
+        userBrowserExtension: 'capture_only',
+      });
+      await expect(execute({ actionId: 'browser.bridge.status', input: {}, context: captureOnlyContext }))
+        .resolves.toMatchObject({ status: 'connected', browserName: 'Chromium', supportsCdpAutomation: false });
+      await expect(execute({ actionId: 'browser.bridge.status', input: {}, context: custodianContext }))
+        .resolves.toMatchObject({ status: 'connected', browserName: 'Chromium', supportsCdpAutomation: true });
+
       // 3. browser.bridge.attachTab — refuses guest, succeeds for custodian and updates status
       const guestAttach = await execute({
         actionId: 'browser.bridge.attachTab',
@@ -840,6 +851,39 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       await boundServer.stop();
       home.close();
       await once(home, 'close');
+    }
+  });
+
+  it('reports the Session policy for authenticated local Status while preserving the bridge capability', async () => {
+    const accountId = 'account-local-browser-status';
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId: accountId });
+    const detachWriter = bridge.attachBridgeWriter(() => undefined);
+    const handler = createExtensionBridgeActionHandler({
+      bridge,
+      custodianAccountId: accountId,
+      // The signed Home Session projection is the external boundary of the daemon owner.
+      readSessionBrowserPolicy: async sessionId => sessionId === 'team-session'
+        ? { sessionId, userBrowserExtension: 'capture_only' }
+        : { sessionId },
+    });
+    const context = {
+      authenticatedLocalRootCustody: {
+        serverIdentityId: 'home-local-browser', accountId,
+        machineId: 'machine-local-browser', installationId: 'install-local-browser',
+      },
+    };
+    try {
+      bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true } });
+      await expect(handler.execute('browser.bridge.status', { browserSessionId: 'team-session' }, context))
+        .resolves.toMatchObject({ status: 'connected', browserName: 'Chromium', supportsCdpAutomation: false });
+      await expect(handler.execute('browser.bridge.status', { browserSessionId: 'personal-session' }, context))
+        .resolves.toMatchObject({ status: 'connected', browserName: 'Chromium', supportsCdpAutomation: true });
+      await expect(handler.execute('browser.bridge.status', {}, context))
+        .resolves.toMatchObject({ status: 'connected', browserName: 'Chromium', supportsCdpAutomation: true });
+    } finally {
+      detachWriter();
+      handler.dispose();
+      bridge.dispose();
     }
   });
 

@@ -4170,6 +4170,15 @@ from the current stream. Replacing a stream retires its daemon view bindings.
 Retained tab groups keep their Browser grouping identity. When a group has no
 admitted Happier Session ID, capture uses the daemon’s existing Session resolver.
 
+Session Browser status sends the existing Browser routing operand,
+`browserSessionId`, through the Action input. Home binds the Session policy to
+the existing admission. The daemon reports `supportsCdpAutomation` for that
+scope using the same policy decision as Attach. A local request without a
+carried policy uses the same signed Home Session read as Attach. Machine-only
+status can omit the Session operand and continues to report its connected
+browser capability.
+Use matching 0.3 App and daemon readers for Session status.
+
 **New group from this tab** requires matching extension, Native Messaging host,
 daemon, and App support. The authenticated stream supplies its connection ID.
 The App retains that ID with the originating Machine and Chrome tab in the New
