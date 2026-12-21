@@ -421,9 +421,10 @@ function LocalModelItem(props: Readonly<{
     const testID = `local-model-${row.packId}`;
     const size = sizeBytes !== null ? formatSize(sizeBytes) : null;
     const downloading = row.state === 'downloading' || props.actionInFlight;
-    const installLabel = isUnfinishedInstall(row.state) ? t('common.retry')
-        : props.compact || size === null ? t('localModels.download')
-            : t('settingsVoice.local.models.downloadSize', { size });
+    const retrying = isUnfinishedInstall(row.state);
+    const installLabel = retrying ? t('common.retry') : t('localModels.download');
+    const accessibleInstallLabel = retrying || size === null
+        ? installLabel : t('settingsVoice.local.models.downloadSize', { size });
     const use = [taskLabel(task), licenseLabel].filter(Boolean).join(' · ');
     const subtitle = [props.compact && size && !downloading ? `${use} · ${size}` : use,
         row.state === 'error' ? row.lastError
@@ -463,7 +464,7 @@ function LocalModelItem(props: Readonly<{
             size="small"
             display="secondary"
             title={installLabel}
-            accessibilityLabel={`${installLabel}: ${row.displayName}`}
+            accessibilityLabel={`${accessibleInstallLabel}: ${row.displayName}`}
             disabled={props.actionsDisabled}
             onPress={() => fireAndForget(props.onInstall(props.model), { tag: 'LocalModelItem.install' })}
         />

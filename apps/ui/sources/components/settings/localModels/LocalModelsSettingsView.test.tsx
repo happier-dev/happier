@@ -313,8 +313,8 @@ describe('LocalModelsSettingsView', () => {
         expect(screen.getTextContent()).toContain(storageTotal);
     });
 
-    it('shows the download size once beside a compact model row', async () => {
-        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 2, fontScale: 1 });
+    it.each([390, 1440])('shows the download size once at %i px after choosing a Machine', async width => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 2, fontScale: 1 });
         const { serverId } = await restore();
         await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
         reply([status(BIREFNET_GENERAL_MODEL_PACK_ID)]);
@@ -398,9 +398,8 @@ describe('LocalModelsSettingsView', () => {
         const { Modal } = await import('@/modal');
         const confirm = vi.spyOn(Modal, 'confirm');
         try {
-            expect(download.props.title).toBe(t('settingsVoice.local.models.downloadSize', {
-                size: formatHappierDataBytes(pack.sizeBytes!, { kind: 'storage' }),
-            }));
+            expect(download.props.title).toBe(t('localModels.download'));
+            expect(download.props.accessibilityLabel).toContain(formatHappierDataBytes(pack.sizeBytes!, { kind: 'storage' }));
             await act(async () => {
                 download.props.onPress();
                 await vi.waitFor(() => expect(installSignals).toHaveLength(1));
