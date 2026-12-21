@@ -9,6 +9,7 @@ import { homeAdministrationReachPath } from '@/components/settings/home/governan
 import { resolveHomeGovernanceViewState } from '@/components/settings/home/governance/homeGovernanceViewState';
 
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import { ShareSheetButton } from '@/components/sharing/sharePresentationHost';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
@@ -430,10 +431,10 @@ export function SessionPublicLinkCard(props: Readonly<{
                 busy={revoking}
                 onPress={() => { void turnOff(); }}
             />}
-            createControl={setupBlocked ? null : <ToolbarButton
+            createControl={setupBlocked ? null : <ShareSheetButton
                 testID="session-public-link-create"
                 label={t('session.sharing.createPublicLink')}
-                tone="primary"
+                emphasis="primary"
                 disabled={mutationsDisabled}
                 onPress={configure}
             />}
@@ -475,19 +476,20 @@ export function SessionPublicLinkCard(props: Readonly<{
                 onValueChange={setConsent}
                 disabled={busy}
             />}
-            cancelControl={inlineSetup ? null : <ToolbarButton
+            cancelControl={inlineSetup ? null : <ShareSheetButton
+                emphasis="secondary"
                 testID="session-public-link-options-cancel"
                 label={t('common.cancel')}
                 disabled={busy}
                 onPress={() => setConfiguring(false)}
             />}
-            submitControl={<ToolbarButton
+            submitControl={<ShareSheetButton
                 testID="session-public-link-options-create"
                 label={on ? t('session.sharing.regeneratePublicLink') : t('session.sharing.createPublicLink')}
                 // The step's one action that commits the link is its primary, inline in a sheet or not.
-                tone="primary"
+                emphasis="primary"
                 disabled={creationDisabled}
-                busy={creating}
+                loading={creating}
                 onPress={() => { void create(); }}
             />}
         />

@@ -29,7 +29,6 @@ export const sessionAccessTranslationsEnglish = { "en": {
         account: "Person",
         group: "Group",
         team: "Team",
-        view: "Can view",
         edit: "Can steer",
         admin: "Admin",
         owner: "Owner",

@@ -208,7 +208,6 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         // A sheet with people to manage opens on the People composition (and a guest link's tab); grants apply as made.
         ...(canManagePublicLink || signedInRow ? {
             composition: 'people' as const,
-            footnote: t('shareSheet.documents.footnote'),
             summary: [
                 { icon: props.description ? 'info' as const : 'live' as const, text: props.description ?? t('shareSheet.documents.summary.live') },
                 ...(props.sealed ? [{ icon: 'lock' as const, text: t('shareSheet.documents.summary.sealed') }] : []),

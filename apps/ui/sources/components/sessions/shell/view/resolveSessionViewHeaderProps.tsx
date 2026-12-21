@@ -143,7 +143,7 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
     /** The Work projection's closed summary (ORC R-09): the in-row strip reads nothing else. */
     workSummary?: WorkSummary;
     navigateWithBlurOnWeb: (action: () => void) => void;
-    handleHeaderExtraItemSelect: (actionId: string) => boolean;
+    handleHeaderExtraItemSelect: NonNullable<React.ComponentProps<typeof SessionHeaderActionMenu>['onSelectExtraItem']>;
     headerMenuExtraItems?: ReadonlyArray<DropdownMenuItem>;
     collaborationHeader?: Readonly<{
         target: SessionAddress;

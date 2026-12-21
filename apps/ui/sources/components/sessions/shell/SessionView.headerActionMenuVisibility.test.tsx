@@ -69,6 +69,7 @@ const navigateWithBlurOnWebSpy = vi.hoisted(() => vi.fn((action: () => void) => 
 const keyboardDismissSpy = vi.hoisted(() => vi.fn());
 let ensureSidechainMessagesLoadedSpy: MockInstance<typeof import('@/sync/sync')['sync']['ensureSidechainMessagesLoaded']>;
 const modalConfirmSpy = vi.hoisted(() => vi.fn(async () => false));
+const modalShowSpy = vi.hoisted(() => vi.fn((_config: unknown) => 'session-share-test-modal'));
 const paneOpenRightSpy = vi.hoisted(() => vi.fn());
 const paneSetRightTabSpy = vi.hoisted(() => vi.fn());
 const paneOpenDetailsTabSpy = vi.hoisted(() => vi.fn());
@@ -528,6 +529,7 @@ installSessionShellCommonModuleMocks({
       spies: {
         alert: vi.fn(),
         confirm: modalConfirmSpy,
+        show: modalShowSpy,
         prompt: vi.fn(),
       },
     }).module;
@@ -849,6 +851,45 @@ describe('SessionView header action menu visibility', () => {
     }
   });
 
+  it.each(['phone', 'tablet'] as const)('opens the addressed Session Share sheet from its real header menu without switching People (%s)', async deviceType => {
+    realHeaderMenuState.enabled = true;
+    responsiveState.deviceType = deviceType;
+    windowDimensionsState.width = deviceType === 'phone' ? 390 : 1440;
+    const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const features = createRootLayoutFeaturesResponse();
+    expect(tryWriteServerEnabledBitInPlace(features, 'sharing.session', true)).toBe(true);
+    primeServerFeaturesSnapshot({ serverId: account.home.id, snapshot: { status: 'ready', features } });
+    sessionState.session = createSessionFixture({ ...sessionState.session, serverId: account.home.id });
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const screen = await renderSessionView(account.home.id);
+    const trigger = screen.root.findAll(node => typeof node.type === 'string'
+      && (node.props.testID === 'session-header-action-menu-trigger' || node.props['data-testid'] === 'session-header-action-menu-trigger'))[0];
+    expect(trigger).toBeDefined();
+    const { withPopoverWebGlobals } = await import('@/dev/testkit');
+    await withPopoverWebGlobals(async () => {
+      await act(async () => { (trigger!.props.onPress ?? trigger!.props.onClick)({ stopPropagation() {} }); });
+      const findMenu = () => screen.root.findAllByType(DropdownMenu).find(menu =>
+        menu.props.items.some((item: Readonly<{ id: string }>) => item.id === 'header.share'));
+      await vi.waitFor(() => expect(findMenu()).toBeDefined());
+      const anchor = { kind: 'rect' as const, rect: { left: 321, top: 45, width: 28, height: 28 } };
+      paneOpenRightSpy.mockClear();
+      paneSetRightTabSpy.mockClear();
+      routerPushSpy.mockClear();
+      await act(async () => { findMenu()!.props.onSelect('header.share', { anchor }); });
+      const readSheet = () => modalShowSpy.mock.calls.map(([config]) => config as {
+        props: { target: { serverId: string; sessionId: string } };
+        chrome?: { testID?: string; anchor?: unknown; phonePresentation?: string };
+      }).find(config => config.chrome?.testID === 'session-share-modal');
+      expect(readSheet()).toBeDefined();
+      expect(readSheet()?.props.target).toEqual({ serverId: account.home.id, sessionId: 's1' });
+      expect(readSheet()?.chrome).toMatchObject({ anchor, phonePresentation: 'sheet' });
+      expect(paneOpenRightSpy).not.toHaveBeenCalled();
+      expect(paneSetRightTabSpy).not.toHaveBeenCalled();
+      expect(routerPushSpy).not.toHaveBeenCalled();
+    });
+  });
+
   it.each(['phone', 'tablet'] as const)('offers Browser in the header and presents its right pane (%s)', async deviceType => {
     realHeaderMenuState.enabled = true;
     responsiveState.deviceType = deviceType;
@@ -1045,8 +1086,13 @@ describe('SessionView header action menu visibility', () => {
       expect(consumeSessionCollaborationIntent(target)).toBeNull();
       expect(pane.scopeState?.right.activeTabId).not.toBe('collaboration');
       await act(async () => { pressAccess(); });
-      expect(pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'collaboration' });
-      expect(consumeSessionCollaborationIntent(target)).toMatchObject({ focusTarget: 'access' });
+      expect(pane.scopeState?.right.activeTabId).not.toBe('collaboration');
+      expect(consumeSessionCollaborationIntent(target)).toBeNull();
+      expect(modalShowSpy).toHaveBeenCalledOnce();
+      expect(modalShowSpy).toHaveBeenCalledWith(expect.objectContaining({
+        props: expect.objectContaining({ target }),
+        chrome: expect.objectContaining({ testID: 'session-share-modal' }),
+      }));
       await screen.unmount();
     } finally {
       mountedComposer.enabled = false;

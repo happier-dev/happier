@@ -16139,7 +16139,6 @@ const sessionAccessTranslations = { "fr": {
         account: "Personne",
         group: "Groupe",
         team: "Équipe",
-        view: "Peut voir",
         edit: "Peut diriger",
         admin: "Administration",
         owner: "Propriétaire",
@@ -18635,6 +18634,8 @@ const Domain_shareSheetTranslations = (() => {
 type ShareSheetTranslations = Shared_shareSheetTranslations.ShareSheetTranslations;
 
 const shareSheetTranslations = { fr: {
+        footnote: 'Les modifications s’appliquent aussitôt.',
+        levels: { canView: "Peut voir" },
         publicLink: { whatGuestsSee: "Ce que voient les invités", connectCloud: "Connecter Happier Cloud pour y héberger des liens", nothingSharedYet: "Rien n’est encore partagé.", frozenAt: ({ version, when }: Readonly<{ version: number; when: string }>) => `Figé à la version ${version}${when ? ` · ${when}` : ""}`, frozenWhen: ({ when }: Readonly<{ when: string }>) => `Figé ${when}`, newerVersions: ({ count }: Readonly<{ count: number }>) => count === 1 ? "1 version plus récente reste privée. La mise à jour garde le même lien, la même clé et les commentaires." : `${count} versions plus récentes restent privées. La mise à jour garde le même lien, la même clé et les commentaires.`, servedBy: ({ name }: Readonly<{ name: string }>) => `Servi par ${name}`, workflowOlderLink: "Cet ancien lien peut encore afficher les modifications du workflow.", workflowFixedValues: ({ steps }: Readonly<{ steps: string }>) => `La copie publique omet les valeurs locales de ${steps}.`, workflowEnvironment: ({ names }: Readonly<{ names: string }>) => `La copie publique omet ces valeurs d’environnement (${names}).`, comments: { title: "Commentaires", off: "Désactivés", viewOnly: "Lecture seule", open: "Ouverts", offDescription: "Les invités ne voient que le contenu. Les commentaires restent avec toi.", viewOnlyDescription: "Les invités lisent les commentaires que tu affiches. Ils ne peuvent pas en publier.", openDescription: "Les invités commentent sous un nom, sans compte.", guestsSee: "Les invités voient", ownAndReplies: "Les leurs + réponses", everyone: "Tous", ownAndRepliesDescription: "Chaque invité voit ses commentaires et tes réponses.", everyoneDescription: "Chaque invité voit tous les commentaires affichés.", newLinkNeeded: "Ce lien a été créé avant les commentaires d’invités. Crée un nouveau lien pour les activer.", changeFailed: "Impossible de modifier les commentaires" }, unsplashNetwork: ({ host }: Readonly<{ host: string }>) => `Les photos liées peuvent contacter ${host}.`, unsplashGuestSummary: "Ce que voient les invités · Charge des images depuis Unsplash", workflowDescription: "Toute personne disposant du lien peut lire une copie de ce flux de travail. Utilisez Mettre à jour pour publier les modifications enregistrées.", workflowGrants: "Workflow en lecture seule.", description: "Toute personne disposant du lien peut lire ce document sans compte.", grants: "Document en lecture seule.", linkLabel: "Lien vers ce document", gone: "Ce lien a déjà été désactivé ou remplacé.", audit: "Journal des accès", auditEmpty: "Aucune visite enregistrée.", ownerUpdateRequired: "Le propriétaire met à jour ce lien", ownerUpdateRequiredDescription: "Demande au propriétaire d’ouvrir Happier, puis réessaie ce lien." },
         suggestions: ({ kind }: Readonly<{ kind: string }>) => `Suggestions : ${kind}`,
         profileAgentsMore: ({ count }: Readonly<{ count: number }>) => `+${count} de plus`,
@@ -18674,7 +18675,7 @@ const shareSheetTranslations = { fr: {
         tasks: {
             shareTitle: ({ name }) => `Partager ${name}`,
             title: "Partage de la tâche",
-            levels: { canView: "Peut voir", canEdit: "Peut modifier" },
+            levels: { canEdit: "Peut modifier" },
             help: { view: "lire la tâche, ses notes et ses liens", edit: "la modifier pour tous ceux avec qui elle est partagée" },
             notes: { linkedAccess: "Les sessions et tâches liées gardent leur propre accès.", encrypted: "Vos tâches sont chiffrées de bout en bout : les personnes qui utilisent le stockage géré par le Home ne peuvent pas les ouvrir." },
             disclosure: {
@@ -18720,8 +18721,7 @@ const shareSheetTranslations = { fr: {
         folders: {
             title: "Partage du dossier",
             description: "Tout ce qui est dans ce dossier, maintenant et plus tard. Ce qui est ajouté ensuite est partagé de la même façon.",
-            footnote: "Les changements s’appliquent dès que tu les fais.",
-            levels: { canView: "Peut voir", canComment: "Peut commenter", canEdit: "Peut modifier", admin: "Admin" },
+            levels: { canComment: "Peut commenter", canEdit: "Peut modifier", admin: "Admin" },
             help: { view: "ouvrir tout ce qu’il contient", comment: "ouvrir tout ce qu’il contient et ajouter des commentaires", edit: "modifier tout ce qu’il contient", admin: "modifier tout ce qu’il contient et gérer le partage" },
             notes: { higherWins: "Chaque élément donne aux personnes le rôle indiqué ici. Partagé plus largement sur un élément, le rôle le plus élevé l’emporte.", sealed: "Scellé avec la clé de chaque personne par cet appareil, en arrière-plan." },
             via: ({ name }) => `Via ${name}`,
@@ -18743,14 +18743,13 @@ const shareSheetTranslations = { fr: {
         documents: {
             title: 'Partage',
             shareTitle: ({ name }) => `Partager « ${name} »`,
-            footnote: 'Les modifications s’appliquent aussitôt.',
             publishDescription: 'Une copie publique que chacun peut trouver, utiliser et remixer',
             signedInLink: { title: 'Toute personne connectée avec le lien', off: 'Désactivé. Seules les personnes ci-dessus peuvent l’ouvrir.', on: 'Activé. Toute personne connectée à ce Home avec le lien peut l’ouvrir.' },
             summary: { live: 'La copie en direct. Les modifications se synchronisent pour toutes les personnes ayant accès.', sealed: 'Scellé avec la clé de chaque personne. Ton Home ne voit jamais le contenu.' },
             guestPreview: { emptyTitle: 'Pas encore de lien public', emptyBody: 'Toute personne disposant du lien peut ouvrir un aperçu figé de ce travail, sans compte.', publish: 'Publier un aperçu figé' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'personne' : 'personnes'}`; const tl = `${teams} ${teams === 1 ? 'équipe' : 'équipes'}`; if (teams === 0 && people <= 1) return 'Vous seul pouvez l’ouvrir.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl} et ${tl} peuvent l’ouvrir.` : `${only} peuvent l’ouvrir.`; },
             shareMenu: "Partager…",
-            levels: { canUse: 'Peut utiliser', canRead: 'Peut lire', canComment: 'Peut commenter', canEdit: 'Peut modifier', admin: 'Administration' },
+            levels: { canUse: 'Peut utiliser', canComment: 'Peut commenter', canEdit: 'Peut modifier', admin: 'Administration' },
             help: {
                 workflowUse: 'le voir et le lancer',
                 roleUse: "appliquer le rôle dans ses sessions ; ses changements personnels restent dans ses Réglages",

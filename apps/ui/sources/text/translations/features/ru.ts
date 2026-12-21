@@ -16141,7 +16141,6 @@ const sessionAccessTranslations = { "ru": {
         account: "Человек",
         group: "Группа",
         team: "Команда",
-        view: "Может просматривать",
         edit: "Может направлять",
         admin: "Управление",
         owner: "Владелец",
@@ -18598,6 +18597,8 @@ const Domain_shareSheetTranslations = (() => {
 type ShareSheetTranslations = Shared_shareSheetTranslations.ShareSheetTranslations;
 
 const shareSheetTranslations = { ru: {
+        footnote: 'Изменения применяются сразу.',
+        levels: { canView: "Может просматривать" },
         publicLink: { whatGuestsSee: "Что видят гости", connectCloud: "Подключите Happier Cloud, чтобы размещать там ссылки", nothingSharedYet: "Пока ничего не опубликовано.", frozenAt: ({ version, when }: Readonly<{ version: number; when: string }>) => `Зафиксировано на версии ${version}${when ? ` · ${when}` : ""}`, frozenWhen: ({ when }: Readonly<{ when: string }>) => `Зафиксировано ${when}`, newerVersions: ({ count }: Readonly<{ count: number }>) => count === 1 ? "1 более новая версия остаётся закрытой. Обновление сохраняет ссылку, ключ и комментарии." : `Более новых версий: ${count}, они остаются закрытыми. Обновление сохраняет ссылку, ключ и комментарии.`, servedBy: ({ name }: Readonly<{ name: string }>) => `Раздаёт ${name}`, workflowOlderLink: "Эта старая ссылка по-прежнему может показывать изменения в рабочем процессе.", workflowFixedValues: ({ steps }: Readonly<{ steps: string }>) => `Локальные значения из шагов ${steps} пропускаются в общедоступной копии.`, workflowEnvironment: ({ names }: Readonly<{ names: string }>) => `Эти значения переменных среды пропускаются в общедоступной копии (${names}).`, comments: { title: "Комментарии", off: "Выкл.", viewOnly: "Только чтение", open: "Открыты", offDescription: "Гости видят только содержимое. Комментарии остаются у вас.", viewOnlyDescription: "Гости читают комментарии, которые вы показываете. Писать они не могут.", openDescription: "Гости комментируют под именем, без аккаунта.", guestsSee: "Гости видят", ownAndReplies: "Свои + ответы", everyone: "Все", ownAndRepliesDescription: "Каждый гость видит свои комментарии и ваши ответы.", everyoneDescription: "Каждый гость видит все показанные комментарии.", newLinkNeeded: "Эта ссылка создана до появления гостевых комментариев. Создайте новую ссылку, чтобы включить их.", changeFailed: "Не удалось изменить комментарии" }, unsplashNetwork: ({ host }: Readonly<{ host: string }>) => `Связанные фотографии могут обращаться к ${host}.`, unsplashGuestSummary: "Что видят гости · Загружает изображения с Unsplash", workflowDescription: "Любой, у кого есть ссылка, может прочесть копию этого процесса. Чтобы опубликовать сохранённые изменения, выберите «Обновить».", workflowGrants: "Рабочий процесс только для чтения.", description: "Любой, у кого есть ссылка, может читать этот документ без аккаунта.", grants: "Документ только для чтения.", linkLabel: "Ссылка на этот документ", gone: "Эта ссылка уже отключена или заменена.", audit: "Журнал доступа", auditEmpty: "Посещений пока нет.", ownerUpdateRequired: "Владелец обновляет эту ссылку", ownerUpdateRequiredDescription: "Попросите владельца открыть Happier, затем попробуйте эту ссылку снова." },
         suggestions: ({ kind }: Readonly<{ kind: string }>) => `Предложения: ${kind}`,
         profileAgentsMore: ({ count }: Readonly<{ count: number }>) => `ещё ${count}`,
@@ -18637,7 +18638,7 @@ const shareSheetTranslations = { ru: {
         tasks: {
             shareTitle: ({ name }) => `Поделиться: ${name}`,
             title: "Доступ к задаче",
-            levels: { canView: "Может смотреть", canEdit: "Может редактировать" },
+            levels: { canEdit: "Может редактировать" },
             help: { view: "читать задачу, её заметки и ссылки", edit: "менять её для всех, с кем она общая" },
             notes: { linkedAccess: "Связанные сессии и задачи сохраняют свой доступ.", encrypted: "Ваши задачи зашифрованы сквозным шифрованием, поэтому люди с хранилищем под управлением Home не смогут их открыть." },
             disclosure: {
@@ -18683,8 +18684,7 @@ const shareSheetTranslations = { ru: {
         folders: {
             title: "Доступ к папке",
             description: "Всё в этой папке, сейчас и позже. То, что добавят позже, открывается так же.",
-            footnote: "Изменения применяются сразу.",
-            levels: { canView: "Может просматривать", canComment: "Может комментировать", canEdit: "Может редактировать", admin: "Админ" },
+            levels: { canComment: "Может комментировать", canEdit: "Может редактировать", admin: "Админ" },
             help: { view: "открывать всё в ней", comment: "открывать всё в ней и добавлять комментарии", edit: "изменять всё в ней", admin: "изменять всё в ней и управлять доступом" },
             notes: { higherWins: "Каждый элемент даёт людям роль, указанную здесь. Если элемент открыт шире, действует более высокая роль.", sealed: "Запечатано ключом каждого человека на этом устройстве, в фоне." },
             via: ({ name }) => `Через ${name}`,
@@ -18706,14 +18706,13 @@ const shareSheetTranslations = { ru: {
         documents: {
             title: 'Общий доступ',
             shareTitle: ({ name }) => `Поделиться: «${name}»`,
-            footnote: 'Изменения применяются сразу.',
             publishDescription: 'Публичная копия, которую любой может найти, использовать и переработать',
             signedInLink: { title: 'Все, кто вошёл по ссылке', off: 'Выкл. Открыть могут только люди выше.', on: 'Вкл. Открыть может любой, кто войдёт в этот Home по ссылке.' },
             summary: { live: 'Живая копия. Изменения синхронизируются для всех, у кого есть доступ.', sealed: 'Запечатано ключом каждого человека. Ваш Home никогда не видит содержимое.' },
             guestPreview: { emptyTitle: 'Публичной ссылки пока нет', emptyBody: 'Любой, у кого есть ссылка, может открыть замороженный предпросмотр этой работы без аккаунта.', publish: 'Опубликовать замороженный предпросмотр' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'человек' : 'человек'}`; const tl = `${teams} ${teams === 1 ? 'команда' : 'команды'}`; if (teams === 0 && people <= 1) return 'Открыть можете только вы.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `Открыть могут: ${pl} и ${tl}.` : `Открыть могут: ${only}.`; },
             shareMenu: "Поделиться…",
-            levels: { canUse: 'Может использовать', canRead: 'Может читать', canComment: 'Может комментировать', canEdit: 'Может редактировать', admin: 'Управление' },
+            levels: { canUse: 'Может использовать', canComment: 'Может комментировать', canEdit: 'Может редактировать', admin: 'Управление' },
             help: {
                 workflowUse: 'просматривать и запускать',
                 roleUse: "применять роль в своих сессиях; личные изменения остаются в своих Настройках",

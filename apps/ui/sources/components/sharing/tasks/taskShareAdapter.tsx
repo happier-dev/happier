@@ -168,7 +168,7 @@ export function createTaskShareAdapter(
     title: t('shareSheet.tasks.title'),
     levels: {
       view: {
-        label: t('shareSheet.tasks.levels.canView'),
+        label: t('shareSheet.levels.canView'),
         help: t('shareSheet.tasks.help.view'),
       },
       edit: {

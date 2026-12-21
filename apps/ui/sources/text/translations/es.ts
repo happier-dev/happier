@@ -10732,8 +10732,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
 
       publicLink: "Enlace público",
       publicLinkActive: "El enlace público está activo",
-      publicLinkDescription:
-        "Cualquiera con este enlace puede ver la sesión de forma anónima. Elimínalo o regénéralo para revocar el acceso de todos.",
+      publicLinkDescription: "Cualquiera que tenga el enlace puede ver esta sesión sin una cuenta.",
       createPublicLink: "Crear enlace público",
       regeneratePublicLink: "Regenerar enlace público",
       deletePublicLink: "Eliminar enlace público",

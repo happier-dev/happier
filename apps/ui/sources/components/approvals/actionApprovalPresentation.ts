@@ -20,6 +20,7 @@ import { describeApprovalActionFields, readSettledSessionTeamApproval, readTeamM
     type ApprovalActionReference, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { resolveActionConfirmVerb, resolveActionSummary, resolveActionTitle, resolveBotDraftActionTitle } from '@/text/actionTitles';
 import { t } from '@/text';
+import { projectSessionAccessLevelLabel } from '@/components/sessions/access/projectSessionAccessLevelLabel';
 import { getPreferredLanguage } from '@/text/i18n';
 import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { RoleActionInputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
@@ -75,7 +76,7 @@ function formatSettledSessionTeamApproval(approval: SettledSessionTeamApproval, 
     const summary = approval.kind === 'teamCleared' ? t('session.access.contextCleared')
         : t('session.access.contextSet', { team: approval.teamGrantName ?? teamName ?? t('common.unavailable') });
     const access = approval.grants.length === 0 ? t('session.access.noDirectTeamGrants')
-        : approval.grants.map(grant => `${grant.name} — ${t(`session.access.${grant.accessLevel}`)}`).join('\n');
+        : approval.grants.map(grant => `${grant.name} — ${projectSessionAccessLevelLabel(grant.accessLevel)}`).join('\n');
     return `${summary}\n${access}`;
 }
 

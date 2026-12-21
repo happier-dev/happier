@@ -217,6 +217,8 @@ export type SessionAccessEditorController = Readonly<{
 }>;
 export type SessionAccessEditorPresentation = 'compact' | 'full';
 export type SessionAccessEditorProps = Readonly<{
+    /** The shared modal chrome owns Copy link and the access details menu. */
+    publishHeaderActions?: (actions: import('react').ReactNode) => void;
     /** The controller's typed search; absent for a fixed presentation, which shows an empty field. */
     query?: SessionAccessQuery;
     model: SessionAccessEditorModel;
@@ -237,6 +239,7 @@ export type SessionAccessEditorProps = Readonly<{
     publicLink?: ShareSheetAdapter['publicLink'];
     /** A consumed host intent to open a row in the sheet's own expansion owner. */
     openRowRequest?: Readonly<{ key: string }>;
+    openDirectoryRequest?: 'team';
     /** The Session's responsible Account, tagged where its access is listed (Share panel). */
     responsibleAccountId?: string | null;
     /** Existing Bot snapshot; the template entry owner decides whether the person can draft/reopen. */

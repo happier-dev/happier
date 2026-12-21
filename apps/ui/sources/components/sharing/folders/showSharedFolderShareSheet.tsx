@@ -37,10 +37,9 @@ function createSharedFolderShareAdapter(): ShareSheetAdapter {
     namespace: 'shared-folder-share',
     title: t('shareSheet.folders.title'),
     description: t('shareSheet.folders.description'),
-    footnote: t('shareSheet.folders.footnote'),
     levels: {
       view: {
-        label: t('shareSheet.folders.levels.canView'),
+        label: t('shareSheet.levels.canView'),
         help: t('shareSheet.folders.help.view'),
       },
       comment: {

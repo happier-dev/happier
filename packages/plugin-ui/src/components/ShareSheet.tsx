@@ -234,10 +234,10 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
     const paneShown = presentation === 'full' ? PANE_FILL : PANE_FIT;
     return <HappierShareSheet testID={testID} presentation={presentation} phone={phone} host={presentationHost} Button={host.Button}
         handoffs={peopleComposition ? handoffs.filter(action => action.testID !== `${idPrefix}${adapter.namespace}-publish-to-store`) : handoffs}
-        note={presentation === 'full' ? adapter.footnote : undefined}
-        // A tabbed sheet applies each change as it is made, so finishing is its one primary.
-        primary={props.primaryAction ?? (peopleComposition ? done : undefined)}
-        done={peopleComposition && !props.primaryAction ? undefined : done}>
+        note={presentation === 'full' ? adapter.footnote ?? (peopleComposition ? host.text('shareSheet.footnote') : undefined) : undefined}
+        // The Link pane owns its create action; finishing stays quiet beside it.
+        primary={props.primaryAction ?? (peopleComposition && tab === 'people' ? done : undefined)}
+        done={done}>
         {linkTab ? <host.Tabs accessibilityLabel={adapter.title} value={tab}
             tabs={[{ key: 'people', label: host.text('shareSheet.tabs.people'), testID: `${idPrefix}${adapter.namespace}-tab:people` },
                 // The Link tab keeps the link row's id, so every entry that opened the link still opens it.

@@ -31,7 +31,7 @@ export type DocumentSharedFolderSectionProps = Readonly<{
 
 function accessLevelLabel(access: ResourceContributedAccessLevelV1): string {
   switch (access) {
-    case 'view': return t('shareSheet.folders.levels.canView');
+    case 'view': return t('shareSheet.levels.canView');
     case 'comment': return t('shareSheet.folders.levels.canComment');
     case 'edit': return t('shareSheet.folders.levels.canEdit');
     case 'admin': return t('shareSheet.folders.levels.admin');

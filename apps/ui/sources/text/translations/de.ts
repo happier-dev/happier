@@ -10766,7 +10766,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
 
             publicLink: 'Öffentlicher Link',
             publicLinkActive: 'Der öffentliche Link ist aktiv',
-            publicLinkDescription: 'Alle mit diesem Link können anonym mitlesen. Lösch ihn oder erzeuge ihn neu, um allen den Zugriff zu entziehen.',
+            publicLinkDescription: "Alle mit dem Link können diese Sitzung ohne Konto ansehen.",
             createPublicLink: 'Öffentlichen Link erstellen',
             regeneratePublicLink: 'Öffentlichen Link neu erzeugen',
             deletePublicLink: 'Öffentlichen Link löschen',

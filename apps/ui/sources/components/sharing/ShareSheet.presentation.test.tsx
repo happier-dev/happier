@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ReactTestRendererJSON } from 'react-test-renderer';
 import type { LayoutChangeEvent, ViewStyle } from 'react-native';
-import type { CustomModalChromeConfig } from '@/modal/types';
+import type { CustomModalChromeConfig, CustomModalInjectedProps } from '@/modal/types';
 import { act } from 'react-test-renderer';
 import type { ShareSheetModel, ShareSheetActions } from './shareSheetTypes';
 import type { SavedSecretCatalogEntryV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -16,7 +16,8 @@ import { installMessageViewCommonModuleMocks } from '@/components/sessions/trans
 
 const capture = vi.hoisted(() => ({ dark: process.env.DV3_SHARE_CAPTURE_THEME === 'dark',
     width: Number(process.env.DV3_SHARE_CAPTURE_WIDTH ?? 390), pathname: '/settings/profiles/new',
-    header: {} as Record<string, unknown>, chrome: null as CustomModalChromeConfig | null, nextLayout: 0,
+    header: {} as Record<string, unknown>, chrome: null as CustomModalChromeConfig | null,
+    sessionShare: null as { component: React.ComponentType<CustomModalInjectedProps>; props?: Record<string, unknown> } | null, nextLayout: 0,
     layouts: new Map<number, (event: Pick<LayoutChangeEvent, 'nativeEvent'>) => void>() }));
 // Hardware facts are fixed per process, just as the real browser pointer owner caches them.
 const installBrowserFacts = () => vi.stubGlobal('navigator', { maxTouchPoints: capture.width < 600 ? 1 : 0, userAgent: capture.width < 600 ? 'Mobile' : 'Desktop',
@@ -73,7 +74,9 @@ installMessageViewCommonModuleMocks({
     storage: importOriginal => importOriginal(),
     modal: async () => {
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock({ spies: { show: config => { capture.chrome = config.chrome ?? null; return 'capture-modal'; } } }).module;
+        return createModalModuleMock({ spies: { show: config => { capture.chrome = config.chrome ?? null;
+            if (config.chrome?.testID === 'session-share-modal') capture.sessionShare = config;
+            return 'capture-modal'; } } }).module;
     },
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -142,6 +145,7 @@ vi.mock('@legendapp/list/react-native', async importOriginal => {
 const { SHARE_SHEET_HOST } = await import('./shareSheetHost');
 const { storage } = await import('@/sync/domains/state/storage');
 const { renderScreen, standardCleanup } = await import('@/dev/testkit');
+const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
 const { applyProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } = await import('@/sync/store/settings/profileCatalogSnapshot');
 const { applyPromptLibraryCatalogSnapshot, resetPromptLibraryCatalogSnapshotsForTests } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
 const { ProfileDetailScreen } = await import('@/components/settings/profiles/ProfileDetailScreen');
@@ -151,6 +155,7 @@ const { lightTheme, darkTheme } = await import('@/theme');
 const { ShareSheet } = await import('@happier-dev/plugin-ui/components');
 const { createDocumentShareAdapter } = await import('./documents/documentShareAdapter');
 const { ModalCardFrame } = await import('@/modal/components/card/ModalCardFrame');
+const { ModalChromeHost } = await import('@/dev/testkit/harness/modalChromeHost');
 const { resolveGlassPresentationVariables } = await import('@/components/ui/glass/glassDocumentPresentation');
 const { Switch } = await import('@/components/ui/forms/Switch');
 const { RoleDetailScreen } = await import('@/components/settings/roles/RoleDetailScreen');
@@ -271,6 +276,7 @@ function sourceText(node: ReactTestRendererJSON | ReactTestRendererJSON[] | stri
 
 it('keeps the launch profile Save action visible in phone navigation before opening overflow', async () => {
     capture.width = 390;
+    await loadSyncSingletonForTests();
     seed();
     await renderScreen(<NavigationTitleChromeProvider showsTitle>
         <ProfileDetailScreen target={{ kind: 'draft', cloneFrom: null }} />
@@ -618,15 +624,20 @@ it.each(variants)('captures SHARE source owners ($dark / $width)', async variant
         await emit({ id: 'session-collaboration', body: hostTree(collaboration.tree.toJSON()) });
         const card = collaboration.findByTestId('session-collaboration-access-card');
         await act(async () => { card!.props.onClick(new MouseEvent('click', { bubbles: true })); });
-        await vi.waitFor(() => expect(collaboration.findByTestId('session-collaboration-share-panel')).not.toBeNull());
-        await vi.waitFor(() => expect(collaboration.findByTestId('session-access-editor:collaboration:session-access-candidate-account:collaborator')).not.toBeNull());
-        await settle(collaboration);
-        await emit({ id: 'session-collaboration-share', body: hostTree(collaboration.tree.toJSON()) });
-        const publicRow = collaboration.findByTestId('session-access-editor:collaboration:session-access-public-link');
+        expect(capture.sessionShare).not.toBeNull();
+        const { component: SessionShare, props: shareProps } = capture.sessionShare!;
+        const share = await renderScreen(<InjectedAuthProvider credentials={credentials}><AppPaneProvider>
+            <ModalChromeHost>{setChrome => <SessionShare {...shareProps} onClose={noop} setChrome={setChrome} />}</ModalChromeHost>
+        </AppPaneProvider></InjectedAuthProvider>);
+        await vi.waitFor(() => expect(share.findByTestId('session-access-editor:collaboration:session-access-candidate-account:collaborator')).not.toBeNull());
+        await settle(share);
+        await emit({ id: 'session-collaboration-share', body: hostTree(share.tree.toJSON()) });
+        const publicRow = share.findByTestId('session-access-editor:collaboration:session-access-public-link');
         await act(async () => { publicRow!.props.onClick(new MouseEvent('click', { bubbles: true })); });
-        await vi.waitFor(() => expect(collaboration.findByTestId('session-public-link-options-create')).not.toBeNull());
-        await settle(collaboration);
-        await emit({ id: 'session-collaboration-public-link', body: hostTree(collaboration.tree.toJSON()) });
+        await vi.waitFor(() => expect(share.findByTestId('session-public-link-options-create')).not.toBeNull());
+        await settle(share);
+        await emit({ id: 'session-collaboration-public-link', body: hostTree(share.tree.toJSON()) });
+        await share.unmount();
         console.info(`DV3 Collaboration HTTP: ${JSON.stringify(collaborationBoundary.requests.map(row => ({ path: row.path, method: row.method, body: row.body })))}`);
         await collaboration.unmount();
     }

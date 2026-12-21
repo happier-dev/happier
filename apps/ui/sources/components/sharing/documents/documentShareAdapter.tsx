@@ -89,12 +89,12 @@ function documentLevel(artifactId: string, kind: DocumentShareKind, access: Arti
 /** Document and saved widget definition grants give read access. */
 function documentViewLabel(artifactId: string, kind: DocumentShareKind): string {
     if (kind === 'bot_template.v1') return t('botTemplates.canCopy');
-    if (kind === 'widget-area-layout.v1' || kind === WIDGET_DEFINITION_ARTIFACT_KIND_V1) return t('shareSheet.documents.levels.canRead');
+    if (kind === 'widget-area-layout.v1' || kind === WIDGET_DEFINITION_ARTIFACT_KIND_V1) return t('shareSheet.levels.canView');
     // A Review's View role reads it and joins its conversation (FINALISE B9).
     if (kind === REVIEW_ARTIFACT_KIND_V1) return t('shareSheet.documents.levels.canComment');
     const browserKind = classifyArtifactBrowserKind({ id: artifactId, header: kind === null ? null : { title: null, kind } });
     return browserKind === 'document' || browserKind === 'memory' || browserKind === 'board'
-        ? t('shareSheet.documents.levels.canRead')
+        ? t('shareSheet.levels.canView')
         : t('shareSheet.documents.levels.canUse');
 }
 
@@ -139,7 +139,7 @@ function renderDocumentShareFailureDetails(issue: DocumentShareIssue, testID: st
 
 /**
  * The documents meaning of the one share sheet, over the Artifact grants of every ordinary kind:
- * "Can read" (documents, boards) or "Can use" (everything that runs) / "Can edit" / "Admin", the
+ * "Can view" (documents, boards) or "Can use" (everything that runs) / "Can edit" / "Admin", the
  * kind's own help and rules, Copy link and Send a copy instead when the host supplies them.
  */
 export function createDocumentShareAdapter(input: Readonly<{

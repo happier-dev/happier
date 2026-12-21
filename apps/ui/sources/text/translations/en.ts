@@ -11678,8 +11678,7 @@ const enSession = {
 
     publicLink: 'Public link',
     publicLinkActive: 'Public link is active',
-    publicLinkDescription:
-      'Anyone with this link can view anonymously. Delete or regenerate it to revoke access for everyone.',
+    publicLinkDescription: "Anyone with the link can view this Session, without an account.",
     createPublicLink: 'Create public link',
     regeneratePublicLink: 'Regenerate public link',
     deletePublicLink: 'Delete public link',

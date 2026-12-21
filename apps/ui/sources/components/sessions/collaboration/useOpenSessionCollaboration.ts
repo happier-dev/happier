@@ -43,18 +43,17 @@ export function buildSessionCollaborationRouteHref(input: Readonly<{
 }
 
 /**
- * Consumes the route half of that one-shot intent once the destination applied it.
- *
- * `setParams` rewrites this single key on the current route entry, so unrelated
- * query state and the history stack are untouched — a replace would push the same
- * Session through navigation again purely to drop a consumed flag. Without this
- * the key survives in the URL, and every remount, Back, or later revisit of the
- * Session would force Access again over the mode the user actually chose.
+ * Clears one-shot Share focus and any Team directory on the same route entry.
+ * The detached Share modal receives the request from this destination and
+ * does not need to read or rewrite the destination's route.
  */
-export function useConsumeSessionCollaborationRouteFocus(): () => void {
+export function useConsumeSessionCollaborationRouteFocus(): (directory?: 'team') => void {
     const router = useRouter();
-    return React.useCallback(() => {
-        router.setParams({ collaborationFocus: undefined });
+    return React.useCallback((directory?: 'team') => {
+        router.setParams({
+            collaborationFocus: undefined,
+            ...(directory ? { shareDirectory: undefined } : {}),
+        });
     }, [router]);
 }
 

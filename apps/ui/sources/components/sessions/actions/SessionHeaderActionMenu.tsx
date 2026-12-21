@@ -223,7 +223,7 @@ type SessionHeaderActionMenuProps = Readonly<{
    * This is primarily used to bridge extra items that need access to parent-owned state (e.g.
    * opening a pane tab) without adding new cross-cutting dependencies here.
    */
-  onSelectExtraItem?: (actionId: string) => boolean;
+  onSelectExtraItem?: (actionId: string, anchor?: PopoverAnchor) => boolean;
   pluginUiProjection?: PluginUiProjectionModel | null;
   /** Exact Session-scope authority; never reconstruct it from header state. */
   pluginUiScopedLaunchFacts?: PluginSurfaceScopedLaunchFacts | null;
@@ -1147,7 +1147,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
       applyCompanionHeaderIntent();
       return;
     }
-    if (props.onSelectExtraItem?.(actionId) === true) return;
+    if (props.onSelectExtraItem?.(actionId, selection?.anchor) === true) return;
     if (actionId === 'header.reportIssue') {
       fireAndForget((async () => {
         const serverId = sessionServerId ?? '';

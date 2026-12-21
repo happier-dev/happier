@@ -10402,7 +10402,7 @@ export const zhHans: TranslationStructure = {
 
       publicLink: "公开链接",
       publicLinkActive: "公开链接已启用",
-      publicLinkDescription: "任何拥有此链接的人都可以匿名查看会话。删除或重新生成链接可撤销所有人的访问权限。",
+      publicLinkDescription: "任何持有链接的人都可以查看此会话，无需账户。",
       createPublicLink: "创建公开链接",
       regeneratePublicLink: "重新生成公开链接",
       deletePublicLink: "删除公开链接",

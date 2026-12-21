@@ -125,7 +125,7 @@ export function ProjectOverviewDocument(props: Readonly<{
         ? <ProjectDashboardIdentityLine title={dashboardFacts.name}
             owner={ownDashboard ? { accountId: dashboardFacts.ownerAccountId, displayName: t('projects.dashboard.you'), imageUrl: dashboardOwner?.imageUrl ?? null }
                 : dashboardOwner ?? { accountId: dashboardFacts.ownerAccountId }}
-            detail={ownDashboard ? t('projects.dashboard.sharedLine') : t(dashboardFacts.access === 'view' ? 'shareSheet.documents.levels.canRead'
+            detail={ownDashboard ? t('projects.dashboard.sharedLine') : t(dashboardFacts.access === 'view' ? 'shareSheet.levels.canView'
                 : dashboardFacts.access === 'admin' ? 'shareSheet.documents.levels.admin' : 'shareSheet.documents.levels.canEdit')} />
         // An edited preset says so once, with Reset to preset (lab wgsaved R).
         : preset?.isEdited && presetSurface ? <WidgetAreaPresetLine preset={preset} surface={presetSurface} testID="project-overview.preset" /> : null;

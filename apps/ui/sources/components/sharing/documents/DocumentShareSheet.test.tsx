@@ -3152,7 +3152,7 @@ describe('DocumentShareSheet', () => {
         await screen.pressByTestIdAsync('document-share-level:team:studio');
         const view = screen.findByTestId('document-share-level:team:studio:view');
         expect(view).not.toBeNull();
-        expect(screen.getTextContent()).toContain(t('shareSheet.documents.levels.canRead'));
+        expect(screen.getTextContent()).toContain(t('shareSheet.levels.canView'));
         await screen.pressByTestIdAsync('document-share-help');
         expect(screen.getTextContent()).toContain('Only its owner can open this widget.');
         expect(host.requests.filter(request => request.method !== 'GET')).toEqual([]);

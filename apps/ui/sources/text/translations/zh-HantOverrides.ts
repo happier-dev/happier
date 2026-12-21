@@ -7887,6 +7887,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
       session: {
         sharing: {
             shareNotFound: "此連結已失效",
+            publicLinkDescription: "任何持有連結的人都可以檢視此工作階段，無需帳戶。",
             shareNotFoundBody: "它已過期，或擁有者已停止分享。請擁有者重新分享。",
             shareNotCheckedBody: ({ home }: { home: string }) => `此連結尚未檢查。${home} 恢復後請再試一次。`,
         },

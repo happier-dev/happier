@@ -18,6 +18,7 @@ const styles = StyleSheet.create(theme => ({
     selected: { color: theme.colors.text.link },
     strong: { color: theme.colors.text.primary, fontWeight: '600' },
     destructive: { color: theme.colors.state.danger.textForeground },
+    buttonSecondary: { backgroundColor: theme.colors.button.secondary.background },
 }));
 
 function ShareText({ tone = 'primary', variant, ...props }: HappierShareTextProps) {
@@ -49,7 +50,7 @@ export function useSharePresentationHost(): HappierShareHost {
 
 export function ShareSheetButton({ label, emphasis, leading, style, ...props }: HappierShareSheetButtonProps & Readonly<{ loading?: boolean }>) {
     return <RoundButton {...props} title={label} size="small" display={emphasis === 'secondary' ? 'secondary' : undefined}
-        leading={leading} style={style} titleNumberOfLines="complete" />;
+        leading={leading} style={emphasis === 'secondary' ? [styles.buttonSecondary, style] : style} titleNumberOfLines="complete" />;
 }
 
 export function useShareGrantRowPresentation(): ShareGrantRowPresentation {

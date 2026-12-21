@@ -16049,7 +16049,6 @@ const sessionAccessTranslations = { "ja": {
         account: "人",
         group: "グループ",
         team: "チーム",
-        view: "閲覧可",
         edit: "指示可",
         admin: "管理",
         owner: "所有者",
@@ -18495,6 +18494,8 @@ const Domain_shareSheetTranslations = (() => {
 type ShareSheetTranslations = Shared_shareSheetTranslations.ShareSheetTranslations;
 
 const shareSheetTranslations = { ja: {
+        footnote: '変更はすぐに反映されます。',
+        levels: { canView: "閲覧可" },
         publicLink: { whatGuestsSee: "ゲストに表示される内容", connectCloud: "Happier Cloud を接続してリンクをホスト", nothingSharedYet: "まだ何も共有されていません。", frozenAt: ({ version, when }: Readonly<{ version: number; when: string }>) => `バージョン ${version} で固定${when ? ` · ${when}` : ""}`, frozenWhen: ({ when }: Readonly<{ when: string }>) => `固定: ${when}`, newerVersions: ({ count }: Readonly<{ count: number }>) => count === 1 ? "新しいバージョン 1 件は非公開のままです。更新してもリンク、キー、コメントは変わりません。" : `新しいバージョン ${count} 件は非公開のままです。更新してもリンク、キー、コメントは変わりません。`, servedBy: ({ name }: Readonly<{ name: string }>) => `${name} が配信`, workflowOlderLink: "この古いリンクには、ワークフローの変更が引き続き表示されることがあります。", workflowFixedValues: ({ steps }: Readonly<{ steps: string }>) => `公開コピーには、${steps} のローカルな値は含まれません。`, workflowEnvironment: ({ names }: Readonly<{ names: string }>) => `公開コピーには、次の環境変数の値は含まれません (${names})。`, comments: { title: "コメント", off: "オフ", viewOnly: "閲覧のみ", open: "オープン", offDescription: "ゲストにはコンテンツのみが表示されます。コメントはあなたの手元に残ります。", viewOnlyDescription: "ゲストはあなたが表示するコメントを読めます。投稿はできません。", openDescription: "ゲストはアカウントなしで、名前を付けてコメントできます。", guestsSee: "ゲストに表示", ownAndReplies: "自分の分 + 返信", everyone: "全員の分", ownAndRepliesDescription: "各ゲストには自分のコメントとあなたの返信が表示されます。", everyoneDescription: "各ゲストには表示中のすべてのコメントが表示されます。", newLinkNeeded: "このリンクはゲストコメント導入前に作成されました。有効にするには新しいリンクを作成してください。", changeFailed: "コメント設定を変更できませんでした" }, unsplashNetwork: ({ host }: Readonly<{ host: string }>) => `リンクされた写真は ${host} に接続することがあります。`, unsplashGuestSummary: "ゲストに表示される内容 · Unsplash から画像を読み込みます", workflowDescription: "リンクを知っている人は、このワークフローのコピーを読めます。保存した変更を公開するには「更新」を選びます。", workflowGrants: "閲覧専用のワークフロー。", description: "リンクを持つ人は、アカウントなしでこの文書を閲覧できます。", grants: "閲覧専用の文書。", linkLabel: "このドキュメントへのリンク", gone: "このリンクはすでにオフにされたか、置き換えられています。", audit: "アクセス履歴", auditEmpty: "アクセスはまだ記録されていません。", ownerUpdateRequired: "所有者がこのリンクを更新しています", ownerUpdateRequiredDescription: "所有者にHappierを開くよう依頼してから、このリンクをもう一度お試しください。" },
         suggestions: ({ kind }: Readonly<{ kind: string }>) => `候補: ${kind}`,
         profileAgentsMore: ({ count }: Readonly<{ count: number }>) => `ほか${count}件`,
@@ -18534,7 +18535,7 @@ const shareSheetTranslations = { ja: {
         tasks: {
             shareTitle: ({ name }) => `${name} を共有`,
             title: "タスクの共有",
-            levels: { canView: "閲覧可", canEdit: "編集可" },
+            levels: { canEdit: "編集可" },
             help: { view: "タスクとメモ、リンクを読めます", edit: "共有先の全員に対して変更できます" },
             notes: { linkedAccess: "リンクされたセッションとタスクのアクセス権はそれぞれのままです。", encrypted: "タスクはエンドツーエンドで暗号化されているため、Home 管理ストレージを使う人は開けません。" },
             disclosure: {
@@ -18580,8 +18581,7 @@ const shareSheetTranslations = { ja: {
         folders: {
             title: "フォルダーの共有",
             description: "このフォルダー内のすべて（今後追加されるものも含む）。後から追加したものも同じように共有されます。",
-            footnote: "変更はすぐに反映されます。",
-            levels: { canView: "閲覧可", canComment: "コメント可", canEdit: "編集可", admin: "管理者" },
+            levels: { canComment: "コメント可", canEdit: "編集可", admin: "管理者" },
             help: { view: "中のすべてを開く", comment: "中のすべてを開き、コメントを追加する", edit: "中のすべてを変更する", admin: "中のすべてを変更し、共有を管理する" },
             notes: { higherWins: "各項目には、ここで指定したロールが付与されます。項目ごとにより広く共有されている場合は、上位のロールが優先されます。", sealed: "このデバイスがバックグラウンドで各ユーザーの鍵に封印します。" },
             via: ({ name }) => `${name} 経由`,
@@ -18603,14 +18603,13 @@ const shareSheetTranslations = { ja: {
         documents: {
             title: '共有',
             shareTitle: ({ name }) => `「${name}」 を共有`,
-            footnote: '変更はすぐに反映されます。',
             publishDescription: '誰でも見つけて使い、リミックスできる公開コピー',
             signedInLink: { title: 'リンクを持つログイン済みの全員', off: 'オフ。上のユーザーだけが開けます。', on: 'オン。リンクでこのHomeにログインした人は誰でも開けます。' },
             summary: { live: 'ライブのコピーです。変更はアクセス権を持つ全員に同期されます。', sealed: '各ユーザーの鍵で封印されています。Homeが内容を見ることはありません。' },
             guestPreview: { emptyTitle: '公開リンクはまだありません', emptyBody: 'リンクを持つ人は誰でも、アカウントなしでこの作品の固定プレビューを開けます。', publish: '固定プレビューを公開' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? '人' : '人'}`; const tl = `${teams} ${teams === 1 ? 'チーム' : 'チーム'}`; if (teams === 0 && people <= 1) return 'あなただけが開けます。'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl}と${tl}が開けます。` : `${only}が開けます。`; },
             shareMenu: "共有…",
-            levels: { canUse: '使用可', canRead: '閲覧可', canComment: 'コメント可', canEdit: '編集可', admin: '管理' },
+            levels: { canUse: '使用可', canComment: 'コメント可', canEdit: '編集可', admin: '管理' },
             help: {
                 workflowUse: '表示と実行',
                 roleUse: "自分のセッションにロールを適用できます。個人の変更は自分の設定に残ります",

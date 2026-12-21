@@ -1,0 +1,135 @@
+import * as React from 'react';
+import { View } from 'react-native';
+
+import { presentShareSheet, type ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
+import { SessionAccessEditor } from '@/components/sessions/access/SessionAccessEditor';
+import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
+import { useLiveSessionAccessEditorController } from '@/components/sessions/access/useLiveSessionAccessEditorController';
+import { useExternalSessionSharingAvailability } from '@/components/sessions/external/sharing/useExternalSessionSharingAvailability';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useSessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { restoreFocusToBestTarget } from '@/keyboard/focusReturn';
+import type { CustomModalInjectedProps } from '@/modal/types';
+import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
+import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { useSessionListRowSelector } from '@/sync/store/hooks';
+import { t } from '@/text';
+import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { useHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+
+import { SessionExternalSharingAvailabilitySection } from './SessionExternalSharingAvailabilitySection';
+import { SessionPublicLinkSection, useSessionCollaborationPublicLink } from './SessionPublicLinkSection';
+import { useExactSessionSnapshot } from './useExactSessionSnapshot';
+
+type SessionShareRequest = Readonly<{
+    target: SessionAddress;
+    query?: string;
+    focusTarget?: 'access' | 'publicLink';
+    openDirectoryRequest?: 'team';
+}>;
+
+/** Every full Session Share entry uses the same responsive modal and exact-Home body. */
+export function showSessionShareSheet(request: SessionShareRequest & Readonly<{ anchor?: ShareSheetAnchor }>): string {
+    const { anchor, ...props } = request;
+    return presentShareSheet({
+        component: SessionShareModal,
+        props,
+        title: t('shareSheet.documents.shareTitle', { name: t('session.untitled') }),
+        subtitle: `${t('session.sharing.session')} · ${request.target.sessionId}`,
+        testID: 'session-share-modal',
+        ...(anchor ? { anchor } : {}),
+    });
+}
+
+function SessionShareModal(props: CustomModalInjectedProps & SessionShareRequest): React.ReactElement {
+    const resolution = useServerCredentialAccountScopeResolution(props.target.serverId);
+    return resolution.kind === 'bound'
+        ? <SessionShareAccountContent key={`${serverAccountScopeKeySuffix(resolution.scope)}:${props.target.sessionId}`}
+            {...props} scope={resolution.scope} />
+        : <UnboundSessionHomeScopeCard resolution={resolution} serverId={props.target.serverId} testIDPrefix="session-collaboration" />;
+}
+
+function SessionShareAccountContent(props: CustomModalInjectedProps & SessionShareRequest & Readonly<{ scope: ServerAccountScope }>) {
+    const availability = useSessionCollaborationAvailabilityState(props.scope.serverId);
+    const homeName = useHomeDisplayName(getServerProfileById(props.scope.serverId)) ?? t('common.home');
+    const snapshot = useExactSessionSnapshot(props.scope, props.target.sessionId);
+    const externalAvailability = useExternalSessionSharingAvailability({
+        serverId: props.scope.serverId,
+        sessionId: props.target.sessionId,
+        session: snapshot.session,
+        accountScopeKey: serverAccountScopeKeySuffix(props.scope),
+    });
+    const link = useSessionCollaborationPublicLink({
+        scope: props.scope,
+        sessionId: props.target.sessionId,
+        session: snapshot.session,
+        availability: externalAvailability,
+        authorityCurrent: snapshot.kind === 'ready',
+    });
+    const { setChrome } = props;
+    const title = t('shareSheet.documents.shareTitle', {
+        name: snapshot.session ? getSessionName(snapshot.session, props.scope.serverId, { snapshotOnly: true }) : t('session.untitled'),
+    });
+    React.useEffect(() => { setChrome?.({ kind: 'card', title }); }, [setChrome, title]);
+    const publishHeaderActions = React.useCallback((actions: React.ReactNode) => {
+        setChrome?.({ kind: 'card', actions, actionsFit: 'icons' });
+    }, [setChrome]);
+    const publicLinkAnchor = React.useCallback((node: React.ElementRef<typeof View> | null) => {
+        if (node && props.focusTarget === 'publicLink') restoreFocusToBestTarget({ current: node });
+    }, [props.focusTarget]);
+    const [openRowRequest] = React.useState(() => props.focusTarget === 'publicLink' ? { key: 'public-link' } : undefined);
+    const publicLink = link.enabled && (link.canManage ? externalAvailability.sharingPresentation.shareable : snapshot.session !== null) ? {
+        stateLabel: !link.canManage ? t('common.unavailable') : link.publicShare !== null ? t('common.on')
+            : link.hasLoaded ? t('common.off') : t('common.loading'),
+        renderContent: () => <View ref={publicLinkAnchor} tabIndex={-1} testID="session-collaboration-public-link-anchor">
+            <SessionPublicLinkSection link={link} hasSession={snapshot.session !== null}
+                shareable={externalAvailability.sharingPresentation.shareable} presentation="inline" />
+        </View>,
+    } : undefined;
+    return <>
+        <SessionExternalSharingAvailabilitySection snapshot={snapshot} availability={snapshot.kind === 'ready' ? externalAvailability : null} />
+        {availability === 'loading' ? <SurfaceStateCard testID="session-collaboration-admission-loading" kind="loading" title={t('common.loading')} />
+            : availability === 'available' ? <SessionShareAccessContent scope={props.scope} sessionId={props.target.sessionId}
+                snapshot={snapshot} query={props.query} publicLink={publicLink} openRowRequest={openRowRequest}
+                openDirectoryRequest={props.openDirectoryRequest} onRequestClose={props.onClose}
+                publishHeaderActions={setChrome ? publishHeaderActions : undefined} />
+                : <>
+                    <SurfaceStateCard testID="session-collaboration-sharing-off" kind="unavailable" iconName="users"
+                        title={t('session.collaboration.pane.sharingOffTitle', { home: homeName })}
+                        reason={t(link.enabled && link.canManage ? 'session.collaboration.pane.sharingOffBody' : 'session.collaboration.pane.sharingOffPrivateBody')} />
+                    <SessionPublicLinkSection link={link} hasSession={snapshot.session !== null} shareable={externalAvailability.sharingPresentation.shareable} />
+                </>}
+    </>;
+}
+
+function SessionShareAccessContent(props: Readonly<{
+    scope: ServerAccountScope;
+    sessionId: string;
+    snapshot: ReturnType<typeof useExactSessionSnapshot>;
+    query?: string;
+    publicLink?: React.ComponentProps<typeof SessionAccessEditor>['publicLink'];
+    openRowRequest?: Readonly<{ key: string }>;
+    openDirectoryRequest?: SessionShareRequest['openDirectoryRequest'];
+    onRequestClose: () => void;
+    publishHeaderActions?: (actions: React.ReactNode) => void;
+}>) {
+    const { snapshot } = props;
+    const access = useLiveSessionAccessEditorController({
+        scope: props.scope,
+        sessionId: props.sessionId,
+        metadataLayoutVersion: snapshot.session ? readSessionMetadataLayoutVersion(snapshot.session.metadataLayoutVersion) : null,
+    });
+    const responsibleAccountId = useSessionListRowSelector(props.scope.serverId, props.sessionId, (row) => row?.responsibleAccountId);
+    const setQuery = access.actions.setQuery;
+    React.useEffect(() => { if (props.query !== undefined) setQuery(props.query); }, [props.query, setQuery]);
+    return <SessionAccessEditor {...access} presentation="full" responsibleAccountId={responsibleAccountId ?? null}
+        templateSource={snapshot.session ? { session: snapshot.session, serverId: props.scope.serverId } : undefined}
+        publicLink={props.publicLink} openRowRequest={props.openRowRequest}
+        openDirectoryRequest={props.openDirectoryRequest} onRequestClose={props.onRequestClose}
+        publishHeaderActions={props.publishHeaderActions} linkPath={buildScopedSessionRouteHref({ sessionId: props.sessionId, serverId: props.scope.serverId })}
+        testID="session-access-editor:collaboration" />;
+}

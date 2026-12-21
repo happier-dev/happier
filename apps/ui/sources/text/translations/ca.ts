@@ -10087,7 +10087,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
 
             publicLink: 'Enllaç públic',
             publicLinkActive: "L'enllaç públic està actiu",
-            publicLinkDescription: 'Qualsevol persona amb aquest enllaç pot veure la sessió anònimament. Elimina’l o regenera’l per revocar l’accés de tothom.',
+            publicLinkDescription: "Qualsevol persona amb l’enllaç pot veure aquesta sessió sense un compte.",
             createPublicLink: 'Crea un enllaç públic',
             regeneratePublicLink: "Regenera l'enllaç públic",
             deletePublicLink: "Suprimeix l'enllaç públic",

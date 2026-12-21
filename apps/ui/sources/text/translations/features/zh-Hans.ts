@@ -15989,7 +15989,6 @@ const sessionAccessTranslations = { "zh-Hans": {
         account: "人员",
         group: "群组",
         team: "团队",
-        view: "可查看",
         edit: "可指挥",
         admin: "管理",
         owner: "所有者",
@@ -18435,6 +18434,8 @@ const Domain_shareSheetTranslations = (() => {
 type ShareSheetTranslations = Shared_shareSheetTranslations.ShareSheetTranslations;
 
 const shareSheetTranslations = { 'zh-Hans': {
+        footnote: '更改即时生效。',
+        levels: { canView: "可查看" },
         publicLink: { whatGuestsSee: "访客看到的内容", connectCloud: "连接 Happier Cloud 以托管链接", nothingSharedYet: "尚未分享任何内容。", frozenAt: ({ version, when }: Readonly<{ version: number; when: string }>) => `冻结于版本 ${version}${when ? ` · ${when}` : ""}`, frozenWhen: ({ when }: Readonly<{ when: string }>) => `冻结于 ${when}`, newerVersions: ({ count }: Readonly<{ count: number }>) => count === 1 ? "1 个更新的版本仍保持私密。更新后链接、密钥和评论保持不变。" : `${count} 个更新的版本仍保持私密。更新后链接、密钥和评论保持不变。`, servedBy: ({ name }: Readonly<{ name: string }>) => `由 ${name} 提供`, workflowOlderLink: "此旧链接仍可能显示工作流程的更改。", workflowFixedValues: ({ steps }: Readonly<{ steps: string }>) => `公开副本会省略 ${steps} 中的本地值。`, workflowEnvironment: ({ names }: Readonly<{ names: string }>) => `公开副本会省略这些环境变量的值（${names}）。`, comments: { title: "评论", off: "关闭", viewOnly: "仅查看", open: "开放", offDescription: "访客只能看到内容。评论只留给你。", viewOnlyDescription: "访客可以阅读你显示的评论，但不能发表。", openDescription: "访客无需账户，以名字发表评论。", guestsSee: "访客可见", ownAndReplies: "自己的 + 回复", everyone: "所有人的", ownAndRepliesDescription: "每位访客看到自己的评论和你的回复。", everyoneDescription: "每位访客看到所有显示的评论。", newLinkNeeded: "此链接创建于访客评论推出之前。请创建新链接以开启评论。", changeFailed: "无法更改评论设置" }, unsplashNetwork: ({ host }: Readonly<{ host: string }>) => `链接的照片可能会连接到 ${host}。`, unsplashGuestSummary: "访客可见内容 · 从 Unsplash 加载图片", workflowDescription: "知道链接的人可以阅读此工作流的副本。选择“更新”即可发布已保存的更改。", workflowGrants: "只读工作流。", description: "任何持有链接的人都可以阅读此文档，无需账户。", grants: "只读文档。", linkLabel: "此文档的链接", gone: "此链接已被关闭或替换。", audit: "访问记录", auditEmpty: "尚无访问记录。", ownerUpdateRequired: "所有者正在更新此链接", ownerUpdateRequiredDescription: "请让所有者打开 Happier，然后重试此链接。" },
         suggestions: ({ kind }: Readonly<{ kind: string }>) => `建议：${kind}`,
         profileAgentsMore: ({ count }: Readonly<{ count: number }>) => `另有 ${count} 个`,
@@ -18474,7 +18475,7 @@ const shareSheetTranslations = { 'zh-Hans': {
         tasks: {
             shareTitle: ({ name }) => `共享 ${name}`,
             title: "任务共享",
-            levels: { canView: "可查看", canEdit: "可编辑" },
+            levels: { canEdit: "可编辑" },
             help: { view: "阅读任务及其备注和链接", edit: "为所有共享对象修改它" },
             notes: { linkedAccess: "关联的会话和任务保留各自的访问权限。", encrypted: "你的任务经过端到端加密，使用 Home 托管存储的人无法打开。" },
             disclosure: {
@@ -18520,8 +18521,7 @@ const shareSheetTranslations = { 'zh-Hans': {
         folders: {
             title: "文件夹共享",
             description: "此文件夹中的所有内容，包括以后添加的。以后添加的内容也会以同样方式共享。",
-            footnote: "更改会立即生效。",
-            levels: { canView: "可查看", canComment: "可评论", canEdit: "可编辑", admin: "管理员" },
+            levels: { canComment: "可评论", canEdit: "可编辑", admin: "管理员" },
             help: { view: "打开其中所有内容", comment: "打开其中所有内容并添加评论", edit: "更改其中所有内容", admin: "更改其中所有内容并管理共享" },
             notes: { higherWins: "每个项目都会授予这里指定的角色。如果某个项目共享得更广，则以更高的角色为准。", sealed: "由此设备在后台用每个人的密钥封存。" },
             via: ({ name }) => `通过 ${name}`,
@@ -18543,14 +18543,13 @@ const shareSheetTranslations = { 'zh-Hans': {
         documents: {
             title: '共享',
             shareTitle: ({ name }) => `共享 “${name}”`,
-            footnote: '更改即时生效。',
             publishDescription: '任何人都能找到、使用和改编的公开副本',
             signedInLink: { title: '持有链接的已登录用户', off: '关闭。只有上方的人员可以打开。', on: '开启。任何通过链接登录此 Home 的人都可以打开。' },
             summary: { live: '实时副本。更改会为所有有权访问的人同步。', sealed: '以每个人的密钥封存。你的 Home 永远看不到内容。' },
             guestPreview: { emptyTitle: '还没有公开链接', emptyBody: '任何拥有链接的人都可以在没有帐户的情况下打开此作品的冻结预览。', publish: '发布冻结预览' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? '人' : '人'}`; const tl = `${teams} ${teams === 1 ? '个团队' : '个团队'}`; if (teams === 0 && people <= 1) return '只有你能打开。'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl}和${tl}可以打开。` : `${only}可以打开。`; },
             shareMenu: "共享…",
-            levels: { canUse: '可使用', canRead: '可查看', canComment: '可评论', canEdit: '可编辑', admin: '管理' },
+            levels: { canUse: '可使用', canComment: '可评论', canEdit: '可编辑', admin: '管理' },
             help: {
                 workflowUse: '查看并运行',
                 roleUse: "在自己的会话中应用此角色；个人更改保留在自己的设置中",

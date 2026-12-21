@@ -9,6 +9,9 @@ import { isEmbedWindowContext } from "@/embed/isEmbedWindowContext";
 import { useAppPaneActionRailVisible } from "@/components/appShell/panes/hooks/useAppPaneActionRailVisible";
 import { useReadSessionCockpitChromeRegistration, useSessionCockpitTerminalTabAvailable } from "@/components/workspaceCockpit/session/SessionCockpitChromeRegistry";
 import { useOpenSessionCollaboration } from "@/components/sessions/collaboration/useOpenSessionCollaboration";
+import { showSessionShareSheet } from "@/components/sessions/collaboration/showSessionShareSheet";
+import type { SessionCollaborationHandoff } from "@/components/sessions/collaboration/sessionCollaborationIntent";
+import type { ShareSheetAnchor } from "@/components/sharing/presentShareSheet";
 import { useSessionCollaborationDestinationEntryAdmitted } from "@/hooks/session/useSessionCollaborationAvailability";
 import { normalizeSessionAddress, sessionAddressKey, type SessionAddress } from "@/sync/domains/session/sessionAddress";
 import type { AttachmentDraft } from "@/components/sessions/attachments/attachmentDraftModel";
@@ -1487,14 +1490,17 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     );
     const collaborationAdmitted = useSessionCollaborationDestinationEntryAdmitted(currentSessionRouteServerId ?? '');
     const collaborationAvailable = session !== null && sessionRouteAddress !== null && collaborationAdmitted;
-    // The composer's access chip hands off to Collaboration on a narrow window (no pointer geometry to anchor
+    // The composer's access chip hands off to the full Share sheet on a narrow window (no pointer geometry to anchor
     // its editor). That is a window fact, kept as it was; the header's own fold is measured (SessionPaneHeader).
     const foldCollaborationHeaderEntry = !usePresentationWindowWidthAtLeast(520);
     const collaborationHeader = React.useMemo(() => collaborationAvailable && sessionRouteAddress
         ? { target: sessionRouteAddress }
         : undefined, [collaborationAvailable, sessionRouteAddress]);
     const openSessionCollaboration = useOpenSessionCollaboration({ target: sessionRouteAddress, pane });
-    const openSessionAccess = useOpenSessionCollaboration({ target: sessionRouteAddress, pane, focusTarget: 'access' });
+    const openSessionAccess = React.useCallback((handoff?: SessionCollaborationHandoff, anchor?: ShareSheetAnchor) => {
+        if (!sessionRouteAddress) return;
+        showSessionShareSheet({ target: sessionRouteAddress, query: handoff?.query, anchor });
+    }, [sessionRouteAddress]);
     const mountedBoardForHeader = useMountedSessionBoardController(sessionRouteAddress);
     const boardIsOpen = isSessionBoardVisibleInDetails(pane.scopeState?.details);
     const boardHasContent = mountedBoardForHeader?.binding.status === 'ready'
@@ -1507,7 +1513,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     // destination, the Companion surfaces and the mobile Cockpit apply.
     const boardDestinationAvailable = useSessionBoardFeatureEnabled(currentSessionRouteServerId);
     const repeatableWorkflow = useWorkflowMakeRepeatable({ sessionId, serverId: currentSessionRouteServerId });
-    const handleHeaderExtraItemSelect = React.useCallback((actionId: string) => {
+    const handleHeaderExtraItemSelect = React.useCallback((actionId: string, anchor?: ShareSheetAnchor) => {
         if (actionId === 'header.openRunningPrograms' && programsAvailable) {
             setProgramsPanel({ key: programsKey, fromOverflow: true });
             return true;
@@ -1520,9 +1526,9 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
             openSessionCollaboration();
             return true;
         }
-        // Share opens People at Access through the mounted Session's own opener, which switches a phone cockpit.
+        // Share keeps the Session in place and hangs from the source header menu.
         if (actionId === 'header.share') {
-            openSessionAccess();
+            openSessionAccess(undefined, anchor);
             return true;
         }
         if (actionId === 'header.openAttachedSessionTerminal') {

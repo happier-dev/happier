@@ -10573,7 +10573,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
 
       publicLink: "Link publiczny",
       publicLinkActive: "Link publiczny jest aktywny",
-      publicLinkDescription: "Każdy, kto ma ten link, może anonimowo wyświetlić sesję. Usuń lub wygeneruj link ponownie, aby odebrać dostęp wszystkim.",
+      publicLinkDescription: "Każdy, kto ma link, może wyświetlać tę sesję bez konta.",
       createPublicLink: "Utwórz link publiczny",
       regeneratePublicLink: "Wygeneruj nowy link publiczny",
       deletePublicLink: "Usuń link publiczny",

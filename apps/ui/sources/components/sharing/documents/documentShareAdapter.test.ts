@@ -11,7 +11,7 @@ const base = { artifactId: 'document', grants: [], loading: false, readOnly: fal
 describe('createDocumentShareAdapter', () => {
     it('shares a dashboard as read/edit/admin without offering a refused link', () => {
         const dashboard = createDocumentShareAdapter({ ...base, kind: 'widget-area-layout.v1', linkPath: '/artifacts/dashboard' });
-        expect(dashboard.levels.view.label).toBe(t('shareSheet.documents.levels.canRead'));
+        expect(dashboard.levels.view.label).toBe(t('shareSheet.levels.canView'));
         expect(dashboard.levels.edit.label).toBe(t('shareSheet.documents.levels.canEdit'));
         expect(dashboard.levels.admin.label).toBe(t('shareSheet.documents.levels.admin'));
         expect(dashboard.levels.view.help).not.toBe(createDocumentShareAdapter({ ...base, kind: null }).levels.view.help);

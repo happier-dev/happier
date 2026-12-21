@@ -16101,7 +16101,6 @@ const sessionAccessTranslations = { "ca": {
         account: "Persona",
         group: "Grup",
         team: "Equip",
-        view: "Pot veure",
         edit: "Pot dirigir",
         admin: "Administrar",
         owner: "Propietari",
@@ -18573,6 +18572,8 @@ const Domain_shareSheetTranslations = (() => {
 type ShareSheetTranslations = Shared_shareSheetTranslations.ShareSheetTranslations;
 
 const shareSheetTranslations = { ca: {
+        footnote: 'Els canvis s’apliquen a mesura que els fas.',
+        levels: { canView: "Pot veure" },
         publicLink: { whatGuestsSee: "Què veuen els convidats", connectCloud: "Connecta Happier Cloud per allotjar-hi enllaços", nothingSharedYet: "Encara no s’ha compartit res.", frozenAt: ({ version, when }: Readonly<{ version: number; when: string }>) => `Congelat a la versió ${version}${when ? ` · ${when}` : ""}`, frozenWhen: ({ when }: Readonly<{ when: string }>) => `Congelat ${when}`, newerVersions: ({ count }: Readonly<{ count: number }>) => count === 1 ? "1 versió més nova continua privada. Actualitzar manté el mateix enllaç, clau i comentaris." : `${count} versions més noves continuen privades. Actualitzar manté el mateix enllaç, clau i comentaris.`, servedBy: ({ name }: Readonly<{ name: string }>) => `Servit per ${name}`, workflowOlderLink: "Aquest enllaç antic encara pot mostrar els canvis del flux de treball.", workflowFixedValues: ({ steps }: Readonly<{ steps: string }>) => `La còpia pública omet els valors locals de ${steps}.`, workflowEnvironment: ({ names }: Readonly<{ names: string }>) => `La còpia pública omet aquests valors d’entorn (${names}).`, comments: { title: "Comentaris", off: "Desactivats", viewOnly: "Només lectura", open: "Oberts", offDescription: "Els convidats només veuen el contingut. Els comentaris es queden amb tu.", viewOnlyDescription: "Els convidats llegeixen els comentaris que mostres. No poden publicar.", openDescription: "Els convidats comenten amb un nom, sense compte.", guestsSee: "Els convidats veuen", ownAndReplies: "Els seus + respostes", everyone: "Tots", ownAndRepliesDescription: "Cada convidat veu els seus comentaris i les teves respostes.", everyoneDescription: "Cada convidat veu tots els comentaris mostrats.", newLinkNeeded: "Aquest enllaç es va crear abans dels comentaris de convidats. Crea un enllaç nou per activar-los.", changeFailed: "No s’han pogut canviar els comentaris" }, unsplashNetwork: ({ host }: Readonly<{ host: string }>) => `Les fotos enllaçades poden contactar amb ${host}.`, unsplashGuestSummary: "Què veuen els convidats · Carrega imatges d’Unsplash", workflowDescription: "Qualsevol persona amb l’enllaç pot llegir una còpia del flux de treball. Fes servir Actualitza per publicar els canvis desats.", workflowGrants: "Flux de treball només de lectura.", description: "Qualsevol persona amb l’enllaç pot llegir aquest document sense un compte.", grants: "Document només de lectura.", linkLabel: "Enllaç a aquest document", gone: "Aquest enllaç ja s’havia desactivat o substituït.", audit: "Registre d’accés", auditEmpty: "Encara no hi ha visites registrades.", ownerUpdateRequired: "El propietari està actualitzant aquest enllaç", ownerUpdateRequiredDescription: "Demana al propietari que obri Happier i torna a provar aquest enllaç." },
         suggestions: ({ kind }: Readonly<{ kind: string }>) => `Suggeriments: ${kind}`,
         profileAgentsMore: ({ count }: Readonly<{ count: number }>) => `+${count} més`,
@@ -18612,7 +18613,7 @@ const shareSheetTranslations = { ca: {
         tasks: {
             shareTitle: ({ name }) => `Comparteix ${name}`,
             title: "Compartir la tasca",
-            levels: { canView: "Pot veure", canEdit: "Pot editar" },
+            levels: { canEdit: "Pot editar" },
             help: { view: "llegir la tasca, les notes i els enllaços", edit: "canviar-la per a tothom amb qui es comparteix" },
             notes: { linkedAccess: "Les sessions i tasques vinculades mantenen el seu propi accés.", encrypted: "Les teves tasques estan xifrades d’extrem a extrem, així que qui fa servir emmagatzematge gestionat pel Home no les pot obrir." },
             disclosure: {
@@ -18658,8 +18659,7 @@ const shareSheetTranslations = { ca: {
         folders: {
             title: "Compartició de la carpeta",
             description: "Tot el que hi ha en aquesta carpeta, ara i més endavant. El que s’hi afegeixi després es comparteix igual.",
-            footnote: "Els canvis s’apliquen en fer-los.",
-            levels: { canView: "Pot veure", canComment: "Pot comentar", canEdit: "Pot editar", admin: "Admin" },
+            levels: { canComment: "Pot comentar", canEdit: "Pot editar", admin: "Admin" },
             help: { view: "obrir tot el que conté", comment: "obrir tot el que conté i afegir comentaris", edit: "canviar tot el que conté", admin: "canviar tot el que conté i gestionar la compartició" },
             notes: { higherWins: "Cada element dona a les persones el rol indicat aquí. Si un element es comparteix més, guanya el rol més alt.", sealed: "Segellat amb la clau de cada persona per aquest dispositiu, en segon pla." },
             via: ({ name }) => `Via ${name}`,
@@ -18681,14 +18681,13 @@ const shareSheetTranslations = { ca: {
         documents: {
             title: 'Compartició',
             shareTitle: ({ name }) => `Comparteix «${name}»`,
-            footnote: 'Els canvis s’apliquen a mesura que els fas.',
             publishDescription: 'Una còpia pública que tothom pot trobar, fer servir i remesclar',
             signedInLink: { title: 'Qualsevol amb la sessió iniciada i l’enllaç', off: 'Desactivat. Només les persones de dalt el poden obrir.', on: 'Activat. Qualsevol que iniciï sessió en aquesta llar amb l’enllaç el pot obrir.' },
             summary: { live: 'La còpia en directe. Els canvis se sincronitzen per a tothom amb accés.', sealed: 'Segellat amb la clau de cada persona. La teva llar mai no en veu el contingut.' },
             guestPreview: { emptyTitle: 'Encara no hi ha cap enllaç públic', emptyBody: 'Qualsevol amb l’enllaç pot obrir una previsualització congelada d’aquest treball, sense compte.', publish: 'Publica una previsualització congelada' },
             audience: ({ people, teams }) => { const pl = `${people} ${people === 1 ? 'persona' : 'persones'}`; const tl = `${teams} ${teams === 1 ? 'equip' : 'equips'}`; if (teams === 0 && people <= 1) return 'Només tu ho pots obrir.'; const only = teams === 0 ? pl : tl; return people > 0 && teams > 0 ? `${pl} i ${tl} ho poden obrir.` : `${only} ho poden obrir.`; },
             shareMenu: "Comparteix…",
-            levels: { canUse: 'Pot fer servir', canRead: 'Pot llegir', canComment: 'Pot comentar', canEdit: 'Pot editar', admin: 'Administrar' },
+            levels: { canUse: 'Pot fer servir', canComment: 'Pot comentar', canEdit: 'Pot editar', admin: 'Administrar' },
             help: {
                 workflowUse: 'veure’l i executar-lo',
                 roleUse: "aplicar el rol a les seves sessions; els canvis personals queden a la seva Configuració",

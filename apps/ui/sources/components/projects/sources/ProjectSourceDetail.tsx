@@ -141,7 +141,7 @@ const DashboardAttachmentRow = React.memo(function DashboardAttachmentRow(
     document?.access === 'edit'
       ? t('shareSheet.documents.levels.canEdit')
       : document?.access === 'view'
-        ? t('shareSheet.documents.levels.canRead')
+        ? t('shareSheet.levels.canView')
         : null;
   const grantSummary = grants?.map(grant => {
     const principal = presentSharePrincipal({ ref: grant.principal, name: grant.display.name,

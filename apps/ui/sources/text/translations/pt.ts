@@ -10838,8 +10838,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
 
       publicLink: "Link público",
       publicLinkActive: "Link público ativo",
-      publicLinkDescription:
-        "Qualquer pessoa com este link pode ver a sessão anonimamente. Exclua ou gere o link novamente para revogar o acesso de todos.",
+      publicLinkDescription: "Qualquer pessoa com o link pode ver esta sessão sem uma conta.",
       createPublicLink: "Criar link público",
       regeneratePublicLink: "Regenerar link público",
       deletePublicLink: "Excluir link público",

@@ -11034,8 +11034,7 @@ localTailscale: {
 
       publicLink: "公開リンク",
       publicLinkActive: "公開リンクが有効です",
-      publicLinkDescription:
-        "このリンクを知っている人は匿名でセッションを閲覧できます。全員のアクセスを取り消すには、リンクを削除または再生成してください。",
+      publicLinkDescription: "リンクを持つ人は、アカウントなしでこのセッションを閲覧できます。",
       createPublicLink: "公開リンクを作成",
       regeneratePublicLink: "公開リンクを再生成",
       deletePublicLink: "公開リンクを削除",

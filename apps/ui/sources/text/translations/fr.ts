@@ -10572,8 +10572,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
 
       publicLink: "Lien public",
       publicLinkActive: "Le lien public est actif",
-      publicLinkDescription:
-        "Toute personne disposant de ce lien peut consulter la session anonymement. Supprime-le ou régénère-le pour révoquer l’accès de tout le monde.",
+      publicLinkDescription: "Toute personne disposant du lien peut voir cette session sans compte.",
       createPublicLink: "Créer un lien public",
       regeneratePublicLink: "Régénérer le lien public",
       deletePublicLink: "Supprimer le lien public",
