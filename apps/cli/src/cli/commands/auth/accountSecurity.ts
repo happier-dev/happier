@@ -465,7 +465,7 @@ export async function handleAuthPasswordCommand(args: string[], signal?: AbortSi
   }
 }
 
-async function readPasswordEnrollmentCredentials(): Promise<StoredCredentials> {
+async function readAccountSecurityMutationCredentials(): Promise<StoredCredentials> {
   const credentials = await readStoredCredentials();
   if (!credentials) throw new AccountSecurityCommandError('not_authenticated');
   if (!hasStoredSessionCredentialProvenance(credentials)) {
@@ -475,7 +475,7 @@ async function readPasswordEnrollmentCredentials(): Promise<StoredCredentials> {
   const provenance = readAuthTokenProvenance(decodeJwtPayload(credentials.token), { allowLegacyHome: true });
   if (provenance?.provenance.kind === 'terminal') {
     throw new AccountSecurityCommandError('present_user_required',
-      'Open Account Security in the Happier app for the selected Home to finish password enrollment.');
+      'Open Account Security in the Happier app for the selected Home to change your password or sign-in email.');
   }
   return credentials;
 }
@@ -493,7 +493,7 @@ async function handleAuthPasswordEnrollEmailRequest(args: string[], signal?: Abo
       valueFlags: ['--email'],
       maxPositionals: 0,
     });
-    const credentials = await readPasswordEnrollmentCredentials();
+    const credentials = await readAccountSecurityMutationCredentials();
     const request = AccountPasswordEnrollEmailRequestV1Schema.parse({
       v: 1,
       email: readFlagValue(args, '--email') ?? '',
@@ -543,11 +543,7 @@ async function handleAuthPasswordChange(args: string[], signal?: AbortSignal): P
       valueFlags: ['--current-password', '--new-password', '--revision', '--recovery-key'],
       maxPositionals: 0,
     });
-    const credentials = await readStoredCredentials();
-    if (!credentials) throw new AccountSecurityCommandError('not_authenticated');
-    if (!hasStoredSessionCredentialProvenance(credentials)) {
-      throw new AccountSecurityCommandError('present_user_required');
-    }
+    const credentials = await readAccountSecurityMutationCredentials();
     const newPassword = await readSecretFlagOrPrompt(args, '--new-password', 'New password: ');
     const revisionRaw = readFlagValue(args, '--revision');
     const expectedCredentialRevision = revisionRaw ? Number.parseInt(revisionRaw, 10) : null;
@@ -636,11 +632,7 @@ async function handleAuthPasswordRemove(args: string[], signal?: AbortSignal): P
       valueFlags: ['--current-password', '--revision', '--recovery-key'],
       maxPositionals: 0,
     });
-    const credentials = await readStoredCredentials();
-    if (!credentials) throw new AccountSecurityCommandError('not_authenticated');
-    if (!hasStoredSessionCredentialProvenance(credentials)) {
-      throw new AccountSecurityCommandError('present_user_required');
-    }
+    const credentials = await readAccountSecurityMutationCredentials();
     const revisionRaw = readFlagValue(args, '--revision');
     await confirmDangerousAction(
       'Remove email/password sign-in? The Account keeps another viable sign-in route or this fails.',
@@ -719,7 +711,7 @@ async function handleAuthPasswordEnroll(args: string[], signal?: AbortSignal): P
       valueFlags: ['--email', '--password', '--verification-token', '--recovery-key'],
       maxPositionals: 0,
     });
-    const credentials = await readPasswordEnrollmentCredentials();
+    const credentials = await readAccountSecurityMutationCredentials();
     const email = readFlagValue(args, '--email');
     const verificationToken = readFlagValue(args, '--verification-token');
     const password = await readSecretFlagOrPrompt(args, '--password', 'New password: ');
@@ -848,11 +840,7 @@ async function handleAuthEmailChangeRequest(args: string[], signal?: AbortSignal
       valueFlags: ['--email'],
       maxPositionals: 0,
     });
-    const credentials = await readStoredCredentials();
-    if (!credentials) throw new AccountSecurityCommandError('not_authenticated');
-    if (!hasStoredSessionCredentialProvenance(credentials)) {
-      throw new AccountSecurityCommandError('present_user_required');
-    }
+    const credentials = await readAccountSecurityMutationCredentials();
     const email = readFlagValue(args, '--email');
     const parsed = AccountEmailChangeRequestV1Schema.safeParse({ v: 1, email: email ?? '' });
     if (!parsed.success) throw new AccountSecurityCommandError('invalid_arguments', ACCOUNT_SECURITY_USAGE);

@@ -5,16 +5,13 @@ import { readFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls';
 import {
-  AccountSettingsSchema,
   createPasswordCredentialMutationDigestV1,
   createPasswordCredentialTargetDigestV1,
   type E2eeAccountPasswordCredentialV1,
   type PlainAccountPasswordCredentialV1,
 } from '@happier-dev/protocol';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 import { reloadConfiguration } from '@/configuration';
-import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -27,9 +24,7 @@ import { readStoredCredentials, writeCredentialsDataKey, writeCredentialsTokenOn
 import { handleAuthSecurityGet } from './auth/accountSecurity';
 import { handleAuthCommand } from './auth';
 import { expandAuthSecretsFromStdin } from './auth/stdinSecrets';
-import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
-import * as settingsSnapshot from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { addServerProfile } from '@/server/serverProfiles';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
@@ -424,6 +419,34 @@ describe('trusted interactive CLI Account Security vertical', () => {
         error: { code: 'present_user_required', message: expect.stringMatching(/happier app/i) },
       });
       expect(enrollmentRequests).toBe(0);
+    } finally {
+      output.restore();
+      restore();
+      await app.close();
+    }
+  });
+
+  it.each([
+    ['password', 'change', '--current-password', 'fixture current password', '--new-password', 'fixture replacement password'],
+    ['password', 'remove', '--current-password', 'fixture current password'],
+    ['email', 'change-request', '--email', 'replacement@example.test'],
+  ].map(args => ({ args })))('hands terminal Account security changes to the App ($args)', async ({ args }) => {
+    const app = fastify();
+    const homeRequests: string[] = [];
+    app.addHook('onRequest', async request => { homeRequests.push(request.url); });
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const output = captureConsoleText();
+    try {
+      await writeCredentialsTokenOnly({ token: storedSignInFixture({
+        v: 2, kind: 'terminal', authority: 'account_automation',
+        evidence: [{ kind: 'home_method', methodId: 'email_password' }],
+      }) });
+      await handleAuthCommand([...args, '--yes', '--json']);
+      expect(JSON.parse(output.text())).toMatchObject({
+        ok: false,
+        error: { code: 'present_user_required', message: expect.stringMatching(/happier app/i) },
+      });
+      expect(homeRequests).toEqual([]);
     } finally {
       output.restore();
       restore();
@@ -844,74 +867,6 @@ describe('trusted interactive CLI Account Security vertical', () => {
       output.restore();
       restore();
       await app.close();
-    }
-  });
-
-  it('does not let direct CLI confirmation waive an explicitly required Action approval', async () => {
-    const app = fastify();
-    const sockets = await createRequesterCurrentnessSocketHarness();
-    const accountId = 'account-password-approval';
-    const terminalSignIn = `fixture.${Buffer.from(JSON.stringify({
-      sub: accountId, sid: 'terminal-password-approval', tokenEpoch: 1,
-      provenance: {
-        v: 2, kind: 'terminal', authority: 'account_automation',
-        evidence: [{ kind: 'home_method', methodId: 'email_password' }],
-      },
-    })).toString('base64url')}.signature`;
-    let approvalRegistrationAttempted = false;
-    sockets.server.on('connection', socket => {
-      if (socket.handshake.auth.token !== terminalSignIn) return;
-      socket.once(SOCKET_RPC_EVENTS.REGISTER, () => {
-        approvalRegistrationAttempted = true;
-        socket.disconnect(true);
-      });
-    });
-    let mutations = 0;
-    app.get('/v1/account/security', async () => ({
-      v: 1,
-      encryptionMode: 'plain',
-      nativeEmail: 'person@example.test',
-      password: { status: 'enrolled', revision: 1 },
-    }));
-    app.post('/v1/account/password/change', async () => {
-      mutations += 1;
-      return { v: 1, status: 'updated' };
-    });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
-    const restoreIdentity = publishServerHttpRuntimeOrigin('http://account.test', 'https', undefined, undefined, 'srv_password_approval');
-    const output = captureConsoleText();
-    try {
-      settingsSnapshot.setActiveAccountSettingsSnapshot({
-        source: 'network',
-        settings: AccountSettingsSchema.parse({
-          actionsSettingsV1: {
-            v: 1,
-            actions: { 'account.password.change': { approvalRequiredSurfaces: ['cli'] } },
-          },
-        }),
-        settingsVersion: 1,
-        loadedAtMs: Date.now(),
-        settingsSecretsReadKeys: [],
-        scopeKey: resolveAccountSettingsScopeKeyForToken(terminalSignIn),
-      });
-      await writeCredentialsTokenOnly({ token: terminalSignIn });
-      await handleAuthCommand([
-        'password', 'change', '--current-password', 'current password long',
-        '--new-password', 'replacement password long', '--yes', '--json',
-      ], new AbortController().signal);
-      const refusal = JSON.parse(output.text());
-      expect(refusal).toMatchObject({ ok: false, error: { code: 'approval_origin_unavailable' } });
-      // The person gets a way to recover, not the code again.
-      expect(refusal.error.message).not.toBe(refusal.error.code);
-      expect(approvalRegistrationAttempted).toBe(true);
-      expect(mutations).toBe(0);
-    } finally {
-      settingsSnapshot.resetActiveAccountSettingsSnapshotForTests();
-      output.restore();
-      restoreIdentity();
-      restore();
-      await app.close();
-      await sockets.close();
     }
   });
 
