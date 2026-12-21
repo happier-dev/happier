@@ -2,7 +2,7 @@ import { withActionFailureDiagnostic, readActionOutputDiagnostic } from '@happie
 import { admitGithubEntryInvocation } from './admission.js';
 import { GithubPreviewInputV1Schema, type GithubPreviewResultV1 } from './detail/contracts.js';
 import { readGithubPreviewEnvironments } from './previewEnvironments.js';
-import { applyDeploymentPreviewHeadV1 } from '@happier-dev/plugin-sdk/protocol';
+import { applyDeploymentPreviewHeadV1, deploymentPreviewHeadNeedsRedeployV1 } from '@happier-dev/plugin-sdk/protocol';
 import { readGithubPullRequest } from './get.js';
 import { createGithubRepositoryReader } from './repositories.js';
 import { classifyGithubPreviewReadFailure, readGithubPreviewDeployment, readGithubPreviewPublicationStatus } from './mutations/previewStatusAdmission.js';
@@ -49,8 +49,11 @@ export async function readGithubPreview(input: unknown, context: GithubTriageInv
             { phase: 'deployment.github.preview.read', causeKind: 'native_failure', error: preview },
             recordDiagnostic) : result;
         }
-        const { state, targetUrl } = applyDeploymentPreviewHeadV1(preview, headSha);
-        const status = state === 'outdated' ? null : readGithubPreviewPublicationStatus(preview);
+        const { operation } = preview.deployment;
+        const { state, targetUrl } = applyDeploymentPreviewHeadV1({ ...preview, operation }, headSha);
+        const stalePublication = state === 'outdated'
+          || (operation === 'teardown' && deploymentPreviewHeadNeedsRedeployV1(preview.servingSha, headSha));
+        const status = stalePublication ? null : readGithubPreviewPublicationStatus(preview);
         let publication;
         if (status !== null) {
           const publicationInput = GithubPullRequestPreviewStatusInputV1Schema.safeParse({ ...request,
@@ -64,7 +67,7 @@ export async function readGithubPreview(input: unknown, context: GithubTriageInv
             publication = observed.kind === 'current' ? observed : { ...observed, input: publicationInput.data };
           }
         }
-        return { kind: 'preview' as const, operation: preview.deployment.operation, state, environmentId, deploymentId: preview.deployment.id,
+        return { kind: 'preview' as const, operation, state, environmentId, deploymentId: preview.deployment.id,
           ...(preview.controller ? { controller: preview.controller } : {}),
           servingSha: preview.servingSha, targetUrl,
           ...(preview.machineId ? { machineId: preview.machineId } : {}),

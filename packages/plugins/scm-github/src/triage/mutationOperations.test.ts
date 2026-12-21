@@ -135,6 +135,20 @@ describe('GitHub preview-status registered Action', () => {
     } finally { await testkit.dispose(); }
   });
 
+  it.each([
+    ['running', 'deploying'], ['failed', 'failed'], [undefined, 'removed'],
+  ] as const)('shows %s cleanup for the old receipt after the PR head advances', async (receiptState, state) => {
+    const stub = previewStatusTransport({ operation: 'teardown', receiptState, headSha: ADVANCED_HEAD });
+    const testkit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: stub.context.services });
+    try {
+      expect(await testkit.invokeAction('github/pull-request/preview', { ...stateInput(), serverId: 'srv_preview' }))
+        .toMatchObject({ kind: 'preview', headSha: ADVANCED_HEAD, previews: [{
+          kind: 'preview', operation: 'teardown', state, servingSha: OBSERVED_HEAD, targetUrl: null,
+        }] });
+      expect(stub.requests.filter(request => new URL(request.url).pathname.endsWith('/statuses'))).toHaveLength(0);
+    } finally { await testkit.dispose(); }
+  });
+
   it.each([false, true])('preserves two preview templates and their URLs with first child unavailable=%s', async unavailableFirstPreview => {
     const stub = previewStatusTransport({ operation: 'deploy', pullRequestState: 'open', domainState: 'active',
       multiplePreviews: true, unavailableFirstPreview });
