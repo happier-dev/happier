@@ -33,7 +33,8 @@ it('treats a project file import as an effect while exact Artifact attachment re
     }, sha256: photo.sha256, mimeType: 'image/png', size: 3 })).toBe(true);
 });
 
-function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { id: '1' } }), status = () => 201) {
+function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { id: '1' } }),
+    status: (request: HttpRequest) => number = () => 201) {
     const { collection: store } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id });
     const put = vi.fn(store.put);
     let exists = true;
@@ -182,7 +183,7 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
         http: { async request(request: HttpRequest) {
             calls.push(request);
             const body = Buffer.from(JSON.stringify(await respond(request)));
-            return { status: status(), finalUrl: request.url, headers: {}, body };
+            return { status: status(request), finalUrl: request.url, headers: {}, body };
         } },
     };
     function context(at: number, automated = false, triggerRevision: number = scheduledCause.triggerRevision,
@@ -1663,10 +1664,10 @@ describe('Social scheduled publication', () => {
 
     it('settles both accounts from one compose Action when the second provider request is refused', async () => {
         const secondAccount = { ...account, accountId: 'bob' };
-        let requests = 0;
+        const requestPost = (request: HttpRequest): { text: string } => JSON.parse(Buffer.from(request.body!).toString());
         const fixture = harness(
-            () => ++requests === 1 ? { data: { id: 'published-1' } } : { title: 'Bad Request' },
-            () => requests === 1 ? 201 : 400,
+            request => requestPost(request).text === 'First account' ? { data: { id: 'published-1' } } : { title: 'Bad Request' },
+            request => requestPost(request).text === 'First account' ? 201 : 400,
         );
         const host = await fixture.actionHost();
         try {
@@ -1681,7 +1682,7 @@ describe('Social scheduled publication', () => {
                 items: [{ account, outcome: { status: 'published', posts: [{ id: 'published-1' }] } }],
             });
         } finally { await host.dispose(); }
-        expect(fixture.calls.map(request => JSON.parse(Buffer.from(request.body!).toString()))).toEqual([
+        expect(fixture.calls.map(requestPost).sort((a, b) => a.text.localeCompare(b.text))).toEqual([
             { text: 'First account' }, { text: 'Second account' },
         ]);
     });
