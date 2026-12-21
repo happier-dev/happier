@@ -21,11 +21,13 @@ import {
 import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
 import { withDatabaseWorkbenchStatisticsEnvironment } from './databaseWorkbenchStatisticsEnvironment.ts';
 
-const config = databaseWorkbenchConfiguration();
+const config = databaseWorkbenchConfiguration({ journey: { type: 'string' } });
+const journey = config.values.journey ?? 'statistics-access';
+assert(['statistics-access', 'statistics-preload'].includes(journey), 'Unsupported Statistics journey');
 assert.match(config.values['home-id'] ?? '', /^srv_[A-Za-z0-9_-]+$/u);
 
 const report = (stage, evidence = {}) =>
-    console.log(JSON.stringify({ journey: 'statistics-access', stage, ...evidence }));
+    console.log(JSON.stringify({ journey, stage, ...evidence }));
 
 async function assertDistinctRequesterRefused(fixture, { target, assertUnchanged }) {
     const { home, env, app, spec } = fixture;
@@ -97,7 +99,7 @@ async function replay(resources) {
     await withDatabaseWorkbenchStatisticsEnvironment({
         serverId, machineId: signed.machineId, accountId, installationId, reviewed, mounted, report,
         retireEnvironment: target => retireDatabaseWorkbenchEnvironment(resources, target),
-    }, {
+    }, journey === 'statistics-preload' ? { kind: 'retained-preload' } : {
         kind: 'access',
         beforeEnable: context => assertDistinctRequesterRefused(resources, context),
     });

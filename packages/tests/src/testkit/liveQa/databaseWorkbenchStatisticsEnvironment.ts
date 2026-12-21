@@ -38,12 +38,16 @@ type StatisticsJourney = {
 } | {
     kind: 'access';
     beforeEnable: BeforeEnable;
+} | {
+    kind: 'retained-preload';
 };
 
 export async function withDatabaseWorkbenchStatisticsEnvironment(fixture: StatisticsFixture, journey: StatisticsJourney) {
     const { serverId, machineId, accountId, installationId, reviewed, report } = fixture;
-    const preloadReview = journey.kind === 'preload-review';
-    const lane = preloadReview ? 'f3' : 'f4';
+    const warmPreload = journey.kind === 'retained-preload';
+    const requiresAgentRead = journey.kind === 'preload-review';
+    const preloadReview = requiresAgentRead || warmPreload;
+    const lane = warmPreload ? 'statistics-preload' : requiresAgentRead ? 'f3' : 'f4';
     await run('docker', ['compose', 'version']);
     const name = `DBW ${lane.toUpperCase()} disposable ${randomUUID()}`;
     const source = ProjectSourcesCreateActionOutputV1Schema.parse(await reviewed('projects.sources.create', {
@@ -84,13 +88,13 @@ export async function withDatabaseWorkbenchStatisticsEnvironment(fixture: Statis
         assert(targetLinkId);
         if (ownedTargetLinkId) assert.equal(targetLinkId, ownedTargetLinkId);
         ownedTargetLinkId = targetLinkId;
-        if (environment.dataEditorMode !== 'off' || (preloadReview && environment.dataAgentAccess !== 'read')) {
+        if (environment.dataEditorMode !== 'off' || (requiresAgentRead && environment.dataAgentAccess !== 'read')) {
             await reviewed('deployments.environments.update', { ...address, expectedRevision: environment.revision,
                 contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
                 contentBodyVersion: environment.contentBodyVersion,
-                patch: { dataEditorMode: 'off', dataEditors: [], ...(preloadReview ? { dataAgentAccess: 'read' } : {}) },
+                patch: { dataEditorMode: 'off', dataEditors: [], ...(requiresAgentRead ? { dataAgentAccess: 'read' } : {}) },
             }, preloadReview);
-            if (preloadReview) report('f3-fixture-grant', { scope: 'disposable Environment', dataAgentAccess: 'read', editing: 'off' });
+            if (requiresAgentRead) report('f3-fixture-grant', { scope: 'disposable Environment', dataAgentAccess: 'read', editing: 'off' });
         }
         if (!preloadReview) assert.equal((await read()).environment.dataEditorMode, 'off');
         const deployed = DeploymentReceiptResultV1Schema.parse(await reviewed('deployments.deploy', {
@@ -127,7 +131,11 @@ export async function withDatabaseWorkbenchStatisticsEnvironment(fixture: Statis
         const preload = async () => (await native('show shared_preload_libraries')).split(',')
             .some(library => library.trim() === 'pg_stat_statements');
         const extension = () => native("select count(*) from pg_extension where extname='pg_stat_statements'");
-        const active = async () => (await read()).targetLinks.find(row => row.id === targetLinkId)?.activeDeploymentId;
+        const active = async (afterRevision?: number) => {
+            const current = await read();
+            if (afterRevision !== undefined && current.environment.revision <= afterRevision) return undefined;
+            return current.targetLinks.find(row => row.id === targetLinkId)?.activeDeploymentId;
+        };
         if (!preloadReview && !await preload()) {
             await native("alter system set shared_preload_libraries = 'pg_stat_statements'");
             await run('docker', ['restart', container]);
@@ -136,8 +144,9 @@ export async function withDatabaseWorkbenchStatisticsEnvironment(fixture: Statis
         async function assertUnchanged() {
             assert.equal(await active(), deploymentId);
             assert.equal(await preload(), !preloadReview);
-            assert.equal(await extension(), '0');
+            assert.equal(await extension(), warmPreload ? '1' : '0');
         }
+        if (warmPreload) await native('create extension pg_stat_statements');
         await assertUnchanged();
         if (journey.kind === 'preload-review') await journey.beforeMount();
 
@@ -177,31 +186,44 @@ export async function withDatabaseWorkbenchStatisticsEnvironment(fixture: Statis
             const editor = page.locator('.monaco-editor,.cm-editor').filter({ visible: true }).last();
             await setup.or(editor).first().waitFor();
             if (await setup.isVisible()) { await setup.click(); await settle(editor); }
-            await journey.beforeEnable({ target, assertUnchanged, clean });
+            if (journey.kind !== 'retained-preload') await journey.beforeEnable({ target, assertUnchanged, clean });
             await insights.click();
             const enable = button('Enable statistics');
             if (preloadReview) {
                 await page.getByRole('tab', { name: 'Statements', exact: true }).filter({ visible: true }).last().click();
                 const reviewGroup = page.getByTestId('project-deployments.environment.proposedServiceEdit');
                 const revision = (await read()).environment.revision;
-                await enable.click();
+                const reviewPreload = page.getByTestId('database-insights.review-statistics-preload').filter({ visible: true });
+                await (warmPreload ? reviewPreload : enable).click();
                 await settle(page.getByTestId('project-deployments.environment.proposedServiceEdit.diff'));
                 const summary = (await reviewGroup.textContent())?.toLowerCase() ?? '';
                 for (const expected of ['pg_stat_statements', target.serviceId, 'redeploy']) assert(summary.includes(expected));
                 assert.equal((await read()).environment.revision, revision);
                 await assertUnchanged();
-                report('f3-review-open', { revision, service: target.serviceId, nativeStateUnchanged: true });
+                report(`${lane}-review-open`, { revision, service: target.serviceId, nativeStateUnchanged: true });
                 await page.getByTestId('project-deployments.environment.proposedServiceEdit.confirm').click();
+                let successorId: string | undefined;
                 await waitFor(async () => {
                     await (await nextApproval())?.click();
-                    const release = await active();
+                    const release = await active(warmPreload ? revision : undefined);
                     if (!release || release === deploymentId) return false;
                     const successor = await containerFor(release);
                     if (!successor) return false;
                     container = successor;
-                    return preload();
+                    if (!(await preload())) return false;
+                    successorId = release;
+                    return true;
                 }, { context: 'approved Statistics Review replaces the selected PostgreSQL release with preload enabled',
                     timeoutMs: 120_000, failFast: true });
+                if (warmPreload) {
+                    assert(successorId);
+                    assert.equal(await extension(), '1', 'The existing extension survives the successor deployment');
+                    const marker = `dbw_preload_verification_${randomUUID().replaceAll('-', '')}`;
+                    assert.equal(await native(`select 42 as ${marker}`), '42');
+                    assert.equal(await native(`select coalesce(sum(calls), 0) from pg_stat_statements where query like '%as ${marker}'`), '1');
+                    report('statistics-preload-native-read', { initialDeploymentId: deploymentId, successorId, targetLinkId, nativeCalls: 1 });
+                    return;
+                }
                 assert.equal(await extension(), '0');
                 await openDatabase();
                 await insights.click();
@@ -228,7 +250,7 @@ export async function withDatabaseWorkbenchStatisticsEnvironment(fixture: Statis
         assert.equal((await read()).environment.dataEditorMode, 'off');
         assert.equal(await preload(), true);
         assert.equal(await extension(), '1');
-        if (preloadReview) report('f3-replay-complete', { editingOff: true, preload: true, extensionCount: 1 });
+        if (preloadReview) report(`${lane}-replay-complete`, { editingOff: true, preload: true, extensionCount: 1 });
         else report('manager approved', { editingOff: true, extensionCount: 1, enableRetired: true });
     } catch (error) {
         failed = true;
