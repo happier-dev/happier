@@ -98,6 +98,8 @@ Use direct implementation for tightly coupled work and `.agents/skills/decompose
 
 Delegate complete responsibilities rather than tiny edits. A lane owns its discovery, implementation, focused RED/GREEN proof, relevant validation, compact self-review, and concise result. Briefs name the goal, intent, corridor, evidence, dependencies, collision surfaces, completion and negative criteria, validation, permissions, and stop conditions. Do not reserve files or duplicate generic doctrine in every brief. Fix briefs include the root `AGENTS.md` single-owner split-brain check, and changes to shared schemas, Protocol producers, formats, or dependencies follow the root `AGENTS.md` private-patch producer-closure rule.
 
+Land each independently usable change as soon as it passes; do not let a feature accumulate in a private chain. If another lane is waiting on your unlanded work, land the shared piece together with its first real consumer before anything built on top of it. If a candidate has not landed within 24 hours, or was refused twice as stale, split it at the first independently usable boundary. If it cannot be split, post the blocker to the owner who can remove it. Inseparable parts stay together, such as a stored-format change and its readers.
+
 Quote product prompts and execution recipes verbatim in briefs, including instructions to send a seeded prompt unchanged; do not paraphrase away inputs or steps that determine the outcome.
 
 Use the fastest reliable mechanism for the work:
