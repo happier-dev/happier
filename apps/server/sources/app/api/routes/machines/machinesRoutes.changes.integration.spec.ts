@@ -7,6 +7,7 @@ import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machi
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "@/storage/db";
+import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { eventRouter } from "@/app/events/eventRouter";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -288,5 +289,56 @@ describe("machinesRoutes (AccountChange integration)", () => {
         expect(updates.map(update => update.body.t)).toEqual(["new-machine", "update-machine"]);
         expect(updates.map(update => update.seq)).toEqual([changes[0].cursor, changes[0].cursor]);
         expect(new Set(updates.map(update => update.id)).size).toBe(2);
+    });
+
+    it("derives X-Happier-Machine-Access-Class from the opening role graph without an extra Machine/Grant query wave", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const foreignOwner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const dataEncryptionKey = Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64");
+        const metadata = encodePlainMachineStoredContent({ value: "meta" });
+        await db.machine.createMany({ data: [
+            { id: "owned-m1", accountId: owner.id, active: true, metadata, dataEncryptionKey },
+            { id: "shared-m2", accountId: foreignOwner.id, active: true, metadata, dataEncryptionKey },
+        ] });
+        await db.machineGrant.create({ data: {
+            machineId: "shared-m2",
+            principalKind: "account",
+            accountId: owner.id,
+            accessLevel: "view",
+            accessClass: "restricted",
+            createdByAccountId: foreignOwner.id,
+        } });
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const baseHeaders = { "x-test-user-id": owner.id, "x-happier-account-stored-content-protocol": "4" };
+            const classHeaders = { ...baseHeaders, [MACHINE_ACCESS_CLASS_HTTP_HEADER_V1]: "1" };
+            const measure = async (url: string, headers: Record<string, string>) => {
+                let queryCount = 0;
+                const stop = observePrismaRequests(db, { before: ({ model, action }) => {
+                    if (action === "findMany" && (model === "Machine" || model === "MachineGrant")) queryCount += 1;
+                } });
+                try {
+                    const result = await app.inject({ method: "GET", url, headers });
+                    return { result, queryCount };
+                } finally {
+                    stop();
+                }
+            };
+
+            const baselineList = await measure("/v1/machines", baseHeaders);
+            const withClassList = await measure("/v1/machines", classHeaders);
+            expect(baselineList.result.statusCode).toBe(200);
+            expect(withClassList.result.statusCode).toBe(200);
+            const rows = withClassList.result.json() as Array<{ id: string; accessClass?: string }>;
+            expect(rows.find(row => row.id === "owned-m1")?.accessClass).toBe("full");
+            expect(rows.find(row => row.id === "shared-m2")?.accessClass).toBe("restricted");
+            expect(withClassList.queryCount).toBe(baselineList.queryCount);
+
+            const baselineExact = await measure("/v1/machines/shared-m2", baseHeaders);
+            const withClassExact = await measure("/v1/machines/shared-m2", classHeaders);
+            expect(baselineExact.result.statusCode).toBe(200);
+            expect(withClassExact.result.statusCode).toBe(200);
+            expect(withClassExact.result.json().machine.accessClass).toBe("restricted");
+            expect(withClassExact.queryCount).toBe(baselineExact.queryCount);
+        });
     });
 });

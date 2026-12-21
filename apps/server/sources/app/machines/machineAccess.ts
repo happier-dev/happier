@@ -715,6 +715,7 @@ interface AccessibleMachineOpening<TMachine = MachineOpeningBaseRow> {
     access: AccessibleMachineAccessV1;
     owned: boolean;
     callerDataEncryptionKey: Uint8Array<ArrayBuffer> | null;
+    accessClass?: MachineAccessClassV1;
     recipientWorkPending?: boolean;
     recipientWorkCursor?: number;
 }
@@ -747,6 +748,7 @@ type ReadAccessibleMachineOpeningsCommonInput = Readonly<{
     includeInstallationRecipient?: true;
     includeInstallationKeySelfBinding?: true;
     includePresenceTransitions?: boolean;
+    includeAccessClass?: boolean;
     compactRevoked?: boolean;
     daemonStateScope?: 'active';
     discovery?: Readonly<{ includeRevoked: boolean; persistentOnly: boolean }>;
@@ -849,7 +851,14 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAcces
     const foreignEncryptedIds = rows.filter(row => row.accountId !== input.actorAccountId && resourceMode(row) === 'e2ee').map(row => row.id);
     const material = foreignEncryptedIds.length > 0
         ? await readRecipientAccessMaterialInTx(tx, input.actorAccountId, foreignEncryptedIds) : undefined;
-    const roles = input.admission ? undefined : await machineRolesInTx(tx, rows, [input.actorAccountId]);
+    const graph = input.admission ? undefined : await readMachineRoleGraphInTx(tx, rows, [input.actorAccountId]);
+    const sources = graph && input.includeAccessClass
+        ? new Map([...graph].map(([id, row]) => [id, contributions(row)]))
+        : undefined;
+    const roles = graph ? projectMachineRoles(graph, [input.actorAccountId], sources) : undefined;
+    const accessClasses = graph && roles && sources
+        ? projectEffectiveMachineAccessClasses(graph, roles, sources)
+        : undefined;
     for (const row of rows) {
         const admission = input.admission;
         if (admission && (admission.actorAccountId !== input.actorAccountId || admission.machineId !== row.id
@@ -859,6 +868,7 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAcces
             admission?.role ?? roles?.get(row.id)?.get(input.actorAccountId) ?? null);
         if (!facts) continue;
         const key = callerDataEncryptionKeyFromFacts(row, facts, material);
+        const accessClass = accessClasses?.get(row.id)?.get(input.actorAccountId);
         result.set(row.id, {
             machine: row,
             access: { custodian: { accountId: row.accountId, displayName: resolveAccountDisplayLabelV1(row.account) ?? '' },
@@ -866,6 +876,7 @@ export async function readAccessibleMachineOpeningsInTx(tx: Tx, input: ReadAcces
                 ...(facts.accessState !== 'ready' && facts.reason ? { reason: facts.reason } : {}) },
             owned: facts.owned,
             callerDataEncryptionKey: key,
+            ...(accessClass ? { accessClass } : {}),
         });
     }
     if (input.includeManagedWakeAvailability !== false) {

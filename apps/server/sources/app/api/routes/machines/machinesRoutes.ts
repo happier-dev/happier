@@ -171,24 +171,29 @@ async function readAccessibleMachineProjectionsInTx(
             contentProjection: 'hostFacts',
             ...(input.admission ? { admission: input.admission } : {}),
         });
-        return input.machineIds.flatMap(machineId => {
+        const recipientProtocolVersion = readAccountStoredContentCompatibilityForHttpRequest(input.request).declaration?.protocolVersion;
+    return input.machineIds.flatMap(machineId => {
             const opening = openings.get(machineId);
             if (!opening) return [];
             return [{ ...opening, projection: serializeMachineHostFacts(opening.machine, opening.access) }];
         });
     }
+    const wantAccessClass = input.request.headers[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] === '1';
     const openings = await readAccessibleMachineOpeningsInTx(tx, { actorAccountId: input.actorAccountId, machineIds: input.machineIds,
         discovery: input.discovery,
         contentProjection: input.projection === 'actionBootstrap' ? 'actionBootstrap' : 'full',
         includePresenceTransitions: includePresenceHistory,
+        ...(wantAccessClass && !input.admission ? { includeAccessClass: true } : {}),
         ...(input.compactRevoked ? { compactRevoked: true } : {}),
         ...(input.daemonStateScope ? { daemonStateScope: input.daemonStateScope } : {}),
         ...(preparedBirth ? { includeInstallationRecipient: true as const } : {}),
         ...(input.includeOwnInstallationKeySelfBinding ? { includeInstallationKeySelfBinding: true as const } : {}),
         ...(input.admission ? { admission: input.admission } : {}),
         ...(schedulesRecipientRepair ? { includeRecipientWork: schedulesTerminalRepair ? 'owned' : true } : {}) });
-    const accessClasses = input.request.headers[MACHINE_ACCESS_CLASS_HTTP_HEADER_V1] === '1'
-        ? await resolveEffectiveMachineAccessClassesInTx(tx, [...openings.keys()], input.actorAccountId)
+    const accessClasses = wantAccessClass
+        ? input.admission
+            ? await resolveEffectiveMachineAccessClassesInTx(tx, [...openings.keys()], input.actorAccountId)
+            : new Map([...openings].flatMap(([id, opening]) => opening.accessClass ? [[id, opening.accessClass] as const] : []))
         : undefined;
     // One requester read serves every foreign Machine whose class alone does not decide the start.
     const postQuantumRequester = accessClasses !== undefined && [...openings].some(([id, opening]) => !opening.owned
@@ -206,6 +211,7 @@ async function readAccessibleMachineProjectionsInTx(
         })),
         reader: { accountId: input.request.userId, authentication: readTeamOperationAuthenticationFromRequest(input.request) },
     }) : null;
+    const recipientProtocolVersion = readAccountStoredContentCompatibilityForHttpRequest(input.request).declaration?.protocolVersion;
     return input.machineIds.flatMap(machineId => {
         const opening = openings.get(machineId);
         if (!opening) return [];
@@ -221,8 +227,7 @@ async function readAccessibleMachineProjectionsInTx(
                 devcontainerChild: children?.get(machine.id) ?? null,
                 deploymentApp: apps?.get(machine.id) ?? null,
                 omitBodies: input.projection === 'actionBootstrap',
-                recipientAccountStoredContentProtocolVersion:
-                    readAccountStoredContentCompatibilityForHttpRequest(input.request).declaration?.protocolVersion,
+                recipientAccountStoredContentProtocolVersion: recipientProtocolVersion,
             }),
             ...(accessClass ? { accessClass } : {}),
             ...(preparedBirth && opening.access.accessState === 'ready' && machine.installationId
