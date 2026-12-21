@@ -156,7 +156,9 @@ function slotResidentKiB(slot, residentByRoot) {
 function slotMemoryChargeKiB(slot) {
   if (slot.floorKiB === 0) return 0;
   const { workingSetKiB, peakWorkingSetKiB, floorKiB } = slot;
-  if (workingSetKiB === undefined) return Math.max(floorKiB, peakWorkingSetKiB ?? 0);
+  // Full comparisons grow together as their projects load. On nl2, charging only
+  // startup RSS let two compilers consume the jobs slice's remaining headroom.
+  if (workingSetKiB === undefined || isFullCoherence(slot)) return Math.max(floorKiB, peakWorkingSetKiB ?? 0);
   // Focused tests and browser-owned Expo can grow together after setup. Use the same
   // working-set estimate as admission, before rounding the grant. A scope
   // that reaches its measured peak can release memory on the next dip.

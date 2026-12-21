@@ -3389,6 +3389,27 @@ test('commit coherence compiles share one memory-budgeted slot across checkouts 
   await ordinary.release();
 });
 
+test('a full coherence compiler keeps its growth room in the jobs slice during startup', linux, async t => {
+  const gib = 1024 * 1024;
+  const clock = captureRecoveryClock(t);
+  const { root } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 65 * gib, totalMemoryKiB: 80 * gib,
+      hostAvailableMemoryKiB: 114 * gib, hostTotalMemoryKiB: 251 * gib }),
+    readSlotWorkingSetKiB: pid => pid === 23000 ? 2 * gib : null,
+  });
+  const request = { className: 'compilation', resourceClass: 'gate-type-coherence',
+    durationClass: 'compilation', p99DurationMs: 1000, autoHostMemoryFloorKiB: 62 * gib };
+  const holder = await (await acquire(root, 36 * gib, t, { ...request, pid: 23000 })).admit();
+  await clock.tick();
+  const second = await acquire(root, 36 * gib, t, { ...request, noWait: true });
+  assert.equal((await second.next()).reason, 'HSTACK_MEMORY_BUSY');
+  const small = await (await acquire(root, gib, t, { noWait: true })).admit();
+  await small.release();
+  await holder.release();
+  const next = await (await acquire(root, 36 * gib, t, request)).admit();
+  await next.release();
+});
+
 test('a running coherence comparison keeps its observed peak as its working set falls', linux, async t => {
   const gib = 1024 * 1024;
   const floorKiB = 36 * gib;
