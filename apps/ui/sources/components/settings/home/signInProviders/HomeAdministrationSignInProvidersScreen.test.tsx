@@ -671,4 +671,34 @@ describe('Certificate on Sign-in platforms', () => {
         expect(leave).toHaveBeenCalledOnce();
         expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
     });
+
+    it('tests the saved setup on this connection and says what it found, one answer per result', async () => {
+        // Test reads the certificate on the HTTPS connection itself, so the Home is one whose identity this device has
+        // verified: without it the request never leaves the device and the answer is "not through your gateway".
+        const serverId = await harness.addHome({
+            name: 'Harbor', serverUrl: 'https://harbor-certificate-test.example', accountId: 'owner-1', serverIdentityId: 'srv_harbor-certificate-test',
+        });
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture({ revision: 3, entries: certificateEntries({
+            [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: true, source: 'home' },
+            HAPPIER_SERVER_TRUST_PROXY: { value: '10.20.0.4', source: 'home', applied: { value: '10.20.0.4', pending: false } },
+        }) }) });
+        harness.answer(serverId, '/v1/home/mtls/test', { body: { status: 'recognized', identity: { displayName: 'Maya Chen' }, eligibility: 'would_provision' } });
+
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        // Testing is a read the person starts: nothing is checked until they ask.
+        expect(harness.requestsFor('/v1/home/mtls/test')).toHaveLength(0);
+        await screen.pressByTestIdAsync(`${ROW}.test`);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.certificate.testRecognisedTitle'));
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.testNewAccount');
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.testScope');
+        expect(harness.requestsFor('/v1/home/mtls/test')).toHaveLength(1);
+
+        harness.answer(serverId, '/v1/home/mtls/test', { body: { status: 'unavailable', reason: 'not_eligible' } });
+        await screen.pressByTestIdAsync(`${ROW}.test`);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('homeGovernance.certificate.testNotEligibleTitle'));
+        expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.testRecognisedTitle');
+    });
 });

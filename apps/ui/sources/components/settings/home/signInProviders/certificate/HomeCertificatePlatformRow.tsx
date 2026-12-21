@@ -34,6 +34,7 @@ import {
 } from './homeCertificatePresentation';
 import { HOME_CERTIFICATE_SECTIONS, type HomeCertificateSectionId, type HomeCertificateState } from './homeCertificateSettings';
 import { HomeCertificateLink, HomeCertificateSectionBody } from './HomeCertificateSections';
+import { HomeCertificateTest } from './HomeCertificateTest';
 import { HOME_CERTIFICATE_SETUP_CHROME, HomeCertificateSetupSheet, homeCertificateSetupDismissGuard } from './HomeCertificateSetupSheet';
 import { useHomeCertificateEditor, type HomeCertificateEditor } from './useHomeCertificateEditor';
 
@@ -136,6 +137,11 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
         onRequestClose: () => setSetupOpen(false),
         onDismissRequest: () => homeCertificateSetupDismissGuard(editorRef.current),
     });
+    // A Test answer's link opens the setting it points to: in place on a wide window, as its own page on a phone.
+    const openSection = React.useCallback((section: HomeCertificateSectionId) => {
+        if (phone) router.push(homeAdministrationCertificateSectionPath(context.scope.serverId, section) as never);
+        else if (open !== section) homeCertificateDraftActions.toggleOpen(editor.store, section);
+    }, [context.scope.serverId, editor.store, open, phone, router]);
     const { entries, state } = editor;
     if (!entries || !state) return null;
     const notSetUp = state.kind === 'not_set_up';
@@ -265,6 +271,16 @@ export const HomeCertificatePlatformRow = React.memo(function HomeCertificatePla
                                     })}
                                 </ItemGroup>
                             </View>
+                            {owner && !editor.dirty ? (
+                                // Test my certificate (HC6): a read of the saved setup, unavailable while a change is unsaved.
+                                <HomeCertificateTest
+                                    context={context}
+                                    entries={entries}
+                                    restartPending={state.kind === 'restart_needed'}
+                                    onOpenSection={openSection}
+                                    testID={TESTID}
+                                />
+                            ) : null}
                             <SectionContentRow showDivider={false}>
                                 <HomeCertificateSaveBar editor={editor} testID={TESTID} />
                             </SectionContentRow>

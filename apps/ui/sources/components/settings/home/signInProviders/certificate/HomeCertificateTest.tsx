@@ -1,0 +1,134 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { HomeMtlsTestResultV1 } from '@happier-dev/protocol/home/governance';
+
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { Icon } from '@/components/ui/icons/Icon';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ITEM_SUBTITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMetrics';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+import { testHomeMtls } from '@/sync/ops/home/homeGovernanceOperations';
+import { t } from '@/text';
+
+import type { HomeAdministrationContext } from '../../governance/homeAdministrationContext';
+import { homeGovernanceFailureNotice } from '../../governance/homeGovernanceLabels';
+import { homeCertificateSectionTitle, homeCertificateTestAnswer } from './homeCertificatePresentation';
+import { homeCertificateSetupKey, type HomeCertificateEntries, type HomeCertificateSectionId } from './homeCertificateSettings';
+
+type TestState =
+    | Readonly<{ kind: 'idle' }>
+    | Readonly<{ kind: 'testing' }>
+    | Readonly<{ kind: 'answered'; setup: string; result: HomeMtlsTestResultV1 }>
+    | Readonly<{ kind: 'failed'; setup: string; title: string; body: string }>;
+
+/**
+ * Test my certificate (Plan 2 HC6, lab hc6): the Home checks the certificate on this connection against its saved setup
+ * (`home.mtls.test`, a read). One answer per result, a link to the setting it points to, and what the test covered.
+ * Unavailable while the card has unsaved changes or a restart is pending; an answer belongs to the setup it checked.
+ */
+export function HomeCertificateTest(props: Readonly<{
+    context: HomeAdministrationContext;
+    entries: HomeCertificateEntries;
+    restartPending: boolean;
+    onOpenSection: (section: HomeCertificateSectionId) => void;
+    testID: string;
+}>) {
+    const { theme } = useUnistyles();
+    const { context, entries, onOpenSection, testID } = props;
+    const setup = React.useMemo(() => homeCertificateSetupKey(entries), [entries]);
+    const [state, setState] = React.useState<TestState>({ kind: 'idle' });
+    const attempt = React.useRef<AbortController | null>(null);
+    React.useEffect(() => () => attempt.current?.abort(), []);
+
+    const run = React.useCallback(async () => {
+        attempt.current?.abort();
+        const controller = new AbortController();
+        attempt.current = controller;
+        setState({ kind: 'testing' });
+        const outcome = await testHomeMtls({ scope: context.scope, signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setState(outcome.kind === 'succeeded'
+            ? { kind: 'answered', setup, result: outcome.value }
+            : { kind: 'failed', setup, ...homeGovernanceFailureNotice(outcome.failure, { effect: 'read' }) });
+    }, [context.scope, setup]);
+
+    // An answer about another setup says nothing about this one.
+    const current = (state.kind === 'answered' || state.kind === 'failed') && state.setup === setup ? state : null;
+    const answer = current?.kind === 'answered' ? homeCertificateTestAnswer(current.result, context.homeName) : null;
+    const testing = state.kind === 'testing';
+    const footnote = props.restartPending
+        ? t('homeGovernance.certificate.testRestartFirst')
+        : testing ? t('homeGovernance.certificate.testing')
+            : current ? t('homeGovernance.certificate.testScope') : t('homeGovernance.certificate.testOptional');
+
+    return (
+        <>
+            {answer || current?.kind === 'failed' ? (
+                <View style={styles.inner}>
+                    <ItemGroup header="none" accessibilityLabel={t('homeGovernance.certificate.testAction')}>
+                        <Item
+                            testID={`${testID}.answer`}
+                            icon={<Icon
+                                name={answer?.tone === 'success' ? 'check-circle' : 'warning-circle'}
+                                color={answer?.tone === 'success' ? theme.colors.state.success.foreground : theme.colors.state.warning.foreground}
+                            />}
+                            title={answer?.title ?? (current?.kind === 'failed' ? current.title : '')}
+                            subtitle={answer?.body ?? (current?.kind === 'failed' ? current.body : undefined)}
+                            subtitleLines={0}
+                            showChevron={false}
+                            accessibilityLiveRegion="polite"
+                            bottomElement={answer?.section ? (
+                                <TextLinkButton
+                                    testID={`${testID}.answer.open`}
+                                    label={homeCertificateSectionTitle(answer.section)}
+                                    size="meta"
+                                    onPress={() => { if (answer.section) onOpenSection(answer.section); }}
+                                />
+                            ) : undefined}
+                            bottomElementInset="text"
+                        />
+                    </ItemGroup>
+                </View>
+            ) : null}
+            <SectionContentRow showDivider={false}>
+                <SectionButtonRow
+                    trailing={(
+                        <RoundButton
+                            testID={`${testID}.test`}
+                            size="small"
+                            display="inverted"
+                            title={t(current ? 'homeGovernance.certificate.testAgain' : 'homeGovernance.certificate.testAction')}
+                            loading={testing}
+                            disabled={props.restartPending || testing}
+                            onPress={() => { void run(); }}
+                        />
+                    )}
+                >
+                    <Text style={styles.footnote}>{footnote}</Text>
+                </SectionButtonRow>
+            </SectionContentRow>
+        </>
+    );
+}
+
+const styles = StyleSheet.create((theme) => ({
+    // The answer stands on the row's text edge, under the settings card it tested.
+    inner: {
+        marginTop: theme.space.s12,
+        marginLeft: PAGE_LIST_METRICS.rowPaddingHorizontalPx + PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx,
+        marginRight: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
+    },
+    footnote: {
+        flexShrink: 1,
+        ...Typography.default('regular'),
+        ...ITEM_SUBTITLE_TEXT_METRICS.comfortable,
+        color: theme.colors.text.secondary,
+    },
+}));

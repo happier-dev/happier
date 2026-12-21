@@ -85,6 +85,14 @@ export function selectHomeCertificateEntries(settings: HomeSettingsProjectionV1)
   });
 }
 
+/**
+ * The saved setup a Test checks, as one comparable value: an answer belongs to the setup it tested and stops showing
+ * when this changes (a save, a restart applying, another person's change).
+ */
+export function homeCertificateSetupKey(entries: HomeCertificateEntries): string {
+  return JSON.stringify(Object.values(entries).flat().map((entry) => entry ? [entry.key, entry.value, entry.applied?.pending ?? false] : null));
+}
+
 /** A key's value as the draft has it, else as saved. */
 export function draftedValue(entry: HomeSettingEntryV1 | undefined, draft: HomeSettingDraft): unknown {
   if (!entry) return undefined;

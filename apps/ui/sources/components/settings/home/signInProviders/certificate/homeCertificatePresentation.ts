@@ -1,4 +1,4 @@
-import type { HomeGovernanceProjectionV1, HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeGovernanceProjectionV1, HomeMtlsTestResultV1, HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
 
 import { t } from '@/text';
 
@@ -196,4 +196,57 @@ export function homeCertificateHeaderTemplate(entries: HomeCertificateEntries): 
     return entries.headers
         .map((entry) => `${String(entry.value ?? entry.declaration?.default ?? '')}: <${HOME_CERTIFICATE_HEADER_FIELDS.get(entry.key) ?? 'value'}>`)
         .join('\n');
+}
+
+export type HomeCertificateTestAnswer = Readonly<{
+    tone: 'success' | 'warning';
+    title: string;
+    body: string;
+    /** The setting the answer points to, opened from a link under it. */
+    section: HomeCertificateSectionId | null;
+}>;
+
+/**
+ * What a Test found (Plan 2 HC6, lab hc6): one answer per result the Home can give. The Home names only a safe reason,
+ * so the words never claim a cause it did not report.
+ */
+export function homeCertificateTestAnswer(result: HomeMtlsTestResultV1, home: string): HomeCertificateTestAnswer {
+    if (result.status === 'recognized') {
+        const name = result.identity.displayName?.trim() || null;
+        switch (result.eligibility) {
+            case 'existing':
+                return {
+                    tone: 'success',
+                    title: t('homeGovernance.certificate.testRecognisedTitle', { home }),
+                    body: name ? t('homeGovernance.certificate.testExistingAccount', { name }) : t('homeGovernance.certificate.testExistingAccountUnnamed'),
+                    section: null,
+                };
+            case 'would_provision':
+                return {
+                    tone: 'success',
+                    title: t('homeGovernance.certificate.testRecognisedTitle', { home }),
+                    body: name ? t('homeGovernance.certificate.testNewAccount', { name }) : t('homeGovernance.certificate.testNewAccountUnnamed'),
+                    section: 'newAccounts',
+                };
+            case 'invitation_required':
+                return {
+                    tone: 'warning',
+                    title: t('homeGovernance.certificate.testInvitationTitle'),
+                    body: t('homeGovernance.certificate.testInvitationBody'),
+                    section: 'newAccounts',
+                };
+        }
+    }
+    switch (result.reason) {
+        case 'setup_required':
+            return { tone: 'warning', title: t('homeGovernance.certificate.testSetupTitle'), body: t('homeGovernance.certificate.testSetupBody'), section: 'gateway' };
+        case 'restart_required':
+            return { tone: 'warning', title: t('homeGovernance.certificate.testRestartTitle'), body: t('homeGovernance.certificate.testRestartBody'), section: null };
+        case 'connection_required':
+            return { tone: 'warning', title: t('homeGovernance.certificate.testConnectionTitle'), body: t('homeGovernance.certificate.testConnectionBody', { home }), section: 'gateway' };
+        case 'certificate_required':
+            return { tone: 'warning', title: t('homeGovernance.certificate.testNoCertificateTitle'), body: t('homeGovernance.certificate.testNoCertificateBody'), section: 'gateway' };
+        case 'not_eligible':
+            return { tone: 'warning', title: t('homeGovernance.certificate.testNotEligibleTitle'), body: t('homeGovernance.certificate.testNotEligibleBody'), section: 'recognise' };
+    }
 }
