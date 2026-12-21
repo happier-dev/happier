@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { readFile, rm } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
@@ -226,6 +227,7 @@ async function withHeldNativePermission(input, exercise) {
   const status = () => signedAction('session.status.get', { sessionId, live: true });
   let sending;
   let finished = false;
+  let effectFile;
   try {
     const binding = await signedAction('providers.binding.status', { sessionId, machineId });
     assert.equal(binding.data.status, 'current');
@@ -236,9 +238,17 @@ async function withHeldNativePermission(input, exercise) {
     record('protected-native-permission-outsider', { surface, sessionId, cause: refused.failure, requestId: refused.requestId });
 
     const marker = `QAPROTECTED${randomUUID().replaceAll('-', '').slice(0, 12).toUpperCase()}`;
+    let message = `Use your shell tool to run exactly printf '${marker}'. Wait for an approval if requested and then report the outcome. Use no other tool.`;
+    if (input.permissionEffectDirectory) {
+      const file = resolve(input.permissionEffectDirectory, marker);
+      assert.match(file, /^\/[A-Za-z0-9/._-]+$/u, 'Use a shell-safe disposable effect directory on the selected Machine');
+      await assert.rejects(readFile(file), { code: 'ENOENT' });
+      effectFile = file;
+      message = `Use your shell tool to run exactly printf '${marker}' >> ${file}. Wait for an approval if requested and then reply with only ${marker} after the command succeeds. Use no other tool.`;
+    }
     sending = signedAction('session.message.send', {
       sessionId, localId: randomUUID(), reply: 'wait', timeoutSeconds: 90,
-      message: `Use your shell tool to run exactly printf '${marker}'. Wait for an approval if requested and then report the outcome. Use no other tool.`,
+      message,
     });
     const ended = sending.then(() => { finished = true; }, () => { finished = true; });
     let held;
@@ -252,12 +262,16 @@ async function withHeldNativePermission(input, exercise) {
     assert.ok(held && !finished, 'The original Send must be held on the exact native permission');
     const { turnId, requestId: permissionId } = held.request;
     record('protected-native-permission-held', { surface, sessionId, turnId, permissionId, statusRequest: held.statusRequest });
-    await exercise({ marker, turnId, permissionId, sending, status });
+    await exercise({ marker, turnId, permissionId, sending, status, effectFile });
   } finally {
     if (sending && !finished) {
       const [cleanup] = await Promise.allSettled([signedAction('session.stop', { sessionId })]);
       if (cleanup.status === 'rejected') record('protected-native-permission-cleanup-failed', { surface, sessionId });
       await Promise.allSettled([sending]);
+    }
+    if (effectFile) {
+      const [cleanup] = await Promise.allSettled([rm(effectFile, { force: true })]);
+      if (cleanup.status === 'rejected') record('protected-native-permission-file-cleanup-failed', { surface, sessionId });
     }
   }
 }
@@ -289,7 +303,7 @@ export async function runProtectedPlainPermission(input) {
   const control = createProtectedActionTransport({ ...input, token: controlToken });
   const actionId = 'session.permission.respond';
   try {
-    await withHeldNativePermission(input, async ({ marker, turnId, permissionId, sending, status }) => {
+    await withHeldNativePermission(input, async ({ marker, turnId, permissionId, sending, status, effectFile }) => {
       const payload = { sessionId, turnId, requestId: permissionId, decision: 'approved' };
       const isHeld = current => current.data.pendingRequests?.some(item => item.requestId === permissionId);
       async function effects() {
@@ -307,10 +321,12 @@ export async function runProtectedPlainPermission(input) {
       assert.equal(outsider.ok, false);
       assert.equal(outsider.failure, 'session_not_found');
       assert.ok(isHeld(await status()));
-      assert.equal((await effects()).count, 0);
+      if (effectFile) await assert.rejects(readFile(effectFile), { code: 'ENOENT' });
+      else assert.equal((await effects()).count, 0);
       const refused = await control.refuse(actionId, payload, 'credential_scope_denied');
       assert.ok(isHeld(await status()));
-      assert.equal((await effects()).count, 0);
+      if (effectFile) await assert.rejects(readFile(effectFile), { code: 'ENOENT' });
+      else assert.equal((await effects()).count, 0);
       record('protected-permission-refusals', { surface, sessionId, permissionId, outsiderRequest: outsider.requestId,
         controlRequest: refused.requestId });
 
@@ -319,19 +335,40 @@ export async function runProtectedPlainPermission(input) {
       const artifactId = proposed.data.artifactId;
       assert.ok(artifactId);
       assert.ok(isHeld(await status()));
+      if (effectFile) await assert.rejects(readFile(effectFile), { code: 'ENOENT' });
       const decision = await signedAction('approval.request.decide', { artifactId, decision: 'approve', serverIdentityId: serverId });
       const stored = await signedAction('approval.request.get', { artifactId });
       assert.equal(stored.data.request?.execution?.ok, true);
-      const original = await sending;
-      assert.equal(original.data.outcome?.kind, 'answer');
-      const current = await status();
-      assert.equal(current.data.session.machineId, machineId);
-      assert.ok(!isHeld(current));
-      const effect = await effects();
-      assert.equal(effect.count, 1);
+      async function readback() {
+        const current = await status();
+        assert.equal(current.data.session.machineId, machineId);
+        assert.ok(!isHeld(current));
+        if (effectFile) {
+          assert.equal(await readFile(effectFile, 'utf8'), marker, 'The permission must run the exact append once');
+          record('protected-permission-file-effect', { surface, sessionId, turnId, permissionId, statusRequest: current.requestId });
+          return { statusRequest: current.requestId };
+        }
+        const effect = await effects();
+        assert.equal(effect.count, 1);
+        return { statusRequest: current.requestId, eventRequest: effect.requestId };
+      }
+      let original;
+      let permissionEffect;
+      if (effectFile) {
+        const [sendResult, readbackResult] = await Promise.allSettled([sending, sending.catch(() => undefined).then(readback)]);
+        if (sendResult.status === 'rejected') throw sendResult.reason;
+        original = sendResult.value;
+        assert.equal(original.data.outcome?.kind, 'answer');
+        if (readbackResult.status === 'rejected') throw readbackResult.reason;
+        permissionEffect = readbackResult.value;
+      } else {
+        original = await sending;
+        assert.equal(original.data.outcome?.kind, 'answer');
+        permissionEffect = await readback();
+      }
       record('protected-permission-effect', { surface, sessionId, turnId, permissionId, artifactId,
         proposalRequest: proposed.requestId, decisionRequest: decision.requestId, storedRequest: stored.requestId,
-        sendRequest: original.requestId, statusRequest: current.requestId, eventRequest: effect.requestId });
+        sendRequest: original.requestId, ...permissionEffect });
     });
   } finally {
     await Promise.all([approved.close(), control.close()]);
@@ -391,6 +428,8 @@ export async function runProtectedPlainAgentMcp(input) {
 
 // From the repository root, pass the limited disposable PAT on stdin. For the
 // permission journey, pass {token, controlToken} and both token IDs for revocation.
+// For a native executor that does not publish matching tool events, pass a
+// disposable directory shared by the test and the selected local Machine.
 // The two Sessions must be freshly opened on the signed requester's Machine.
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const { values } = parseArgs({ options: {
@@ -398,7 +437,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     'outsider-cli-home': { type: 'string' }, machine: { type: 'string' },
     'sdk-session': { type: 'string' }, 'pat-session': { type: 'string' }, 'token-id': { type: 'string' },
     'check-config': { type: 'boolean' }, journey: { type: 'string', default: 'lifecycle' }, model: { type: 'string' },
-    'control-token-id': { type: 'string' },
+    'control-token-id': { type: 'string' }, 'permission-effect-directory': { type: 'string' },
   } });
   if (values['check-config']) console.log('providers-protected-plain-lifecycle');
   else await runFromCli(values);
@@ -414,6 +453,8 @@ async function runFromCli(values) {
     ['agent-mcp', runProtectedPlainAgentMcp],
   ]).get(values.journey);
   assert.ok(runJourney, 'Choose a supported protected journey');
+  const permissionEffectDirectory = values['permission-effect-directory'];
+  if (permissionEffectDirectory) assert.ok(values.journey === 'permission' && isAbsolute(permissionEffectDirectory));
   if (values.journey === 'effort' || values.journey === 'agent-mcp') {
     assert.ok(values.model, 'Provide the exact managed model');
   }
@@ -472,6 +513,7 @@ async function runFromCli(values) {
   for (const [surface, sessionId] of [['SDK', values['sdk-session']], ['HTTP/PAT', values['pat-session']]]) {
     try {
       await runJourney({ endpoint: endpoint.origin, token, controlToken, surface, sessionId, machineId, serverId, modelId: values.model,
+        permissionEffectDirectory,
         signedAction: (id, input) => signed(values['cli-home'], id, input),
         outsiderAction: (id, input) => signed(values['outsider-cli-home'], id, input, true),
         retainChildForCleanup: child => owned.add(child), connectSdk: connect,
