@@ -52,6 +52,13 @@ function snapshot(occurrenceId: string) {
     };
 }
 
+function composerAttachment(localId: string, occurrenceId: string) {
+    return {
+        id: `acme.triage/${localId}`, pluginId: 'acme.triage', identity: { pluginId: 'acme.triage', localId }, occurrenceId,
+        definition: { id: localId, title: 'Selection', icon: 'preview', cardinality: 'one', valueSchema: { type: 'object' } },
+    };
+}
+
 function mount(occurrenceId: string) {
     return DaemonPluginUiTargetedSurfaceMountV1Schema.parse({
         kind: 'targetedSurface',
@@ -80,6 +87,8 @@ function mount(occurrenceId: string) {
 
 // Load the mounted source graph outside an individual hook-case deadline.
 const mountedTargetOwner = await import('./mountedTargetedContributions');
+const { createComposerPresentationTransactionApplier, registerSessionComposerPresentationTarget } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+const { createEphemeralComposerDocumentOwner } = await import('@/components/sessions/composer/composerDocumentOwner');
 const { createPluginActionInputSelector } = await import('./pluginActionInputSelectionHostApi');
 const { readPluginUiAccountExecutableOrigin: readAccountCardOrigin } = await import('@/sync/domains/plugins/ui/projectionOrigins');
 const { PluginAccountAvailabilityIntentReadResponseV1Schema: CardIntentResponse, PluginPortableReleaseManifestV1Schema: CardManifest }
@@ -143,7 +152,13 @@ describe('useMountedTargetedContributions', () => {
         const action = readPluginAccountAvailability(lifetime.scope).readAccountUiProjection()?.actionsById['acme.triage/aggregate'];
         const accountExecutionOrigin = action && readPluginUiAccountExecutableOrigin(action);
         if (!accountExecutionOrigin) throw new Error('Expected admitted Account target');
-        const projectionA = PluginProjectionV2Schema.parse({ v: 2, generation: 71 });
+        const selection = composerAttachment('mix-selection', 'occurrence-a');
+        const staleSelection = composerAttachment('old-selection', 'retired-occurrence');
+        const projectionA = PluginProjectionV2Schema.parse({ v: 2, generation: 71, familiesById: {
+            composerAttachments: { family: 'composerAttachments', entriesById: {
+                [selection.id]: selection, [staleSelection.id]: staleSelection,
+            } },
+        } });
         const projectionB = PluginProjectionV2Schema.parse({ v: 2, generation: 72 });
         const machineB = createDeferred<{ supported: true; projection: typeof projectionB }>();
         onTestFinished(() => machineB.resolve({ supported: true, projection: projectionB }));
@@ -167,6 +182,35 @@ describe('useMountedTargetedContributions', () => {
         for (const state of observations.slice(fromA)) {
             expect(state.pluginUiProjection).not.toBeNull();
             expect(state.pluginUiProjection?.translationsByPluginId[manifest.id]?.bundles.en).toEqual({ 'continuity.title': 'Continuity Work' });
+        }
+        if (selectB) {
+            const ref = { kind: 'session', sessionId: 'work-linked-session' } as const;
+            const capabilities = { text: true, references: true, attachments: true, submit: true } as const;
+            const document = createEphemeralComposerDocumentOwner({ ref, capabilities });
+            onTestFinished(registerSessionComposerPresentationTarget({ serverId: lifetime.scope.serverId, sessionId: ref.sessionId }, {
+                readScope: () => lifetime.scope,
+                readRevision: () => document.read().revision,
+                replace: () => document.read().revision,
+                createAttachmentInstanceId: () => 'selection-instance',
+                readSnapshot: () => ({ ref, revision: document.read().revision, text: document.read().document.text,
+                    references: [], attachments: [], capabilities, layout: 'wrap',
+                    state: { focused: false, editable: true, submittable: true, submitting: false, running: false } }),
+                commitDocument: ({ expectedRevision, mutation }) => document.apply(expectedRevision, mutation),
+            }));
+            const applier = createComposerPresentationTransactionApplier({
+                scope: lifetime.scope, sessionAddress: { serverId: lifetime.scope.serverId, sessionId: ref.sessionId },
+                composerAttachmentsById: rendered.getCurrent().composerAttachmentsById ?? {},
+            });
+            const apply = (attachmentLocalId: string) => applier.applyWithAttachmentCustody({ ref,
+                admittedContributor: { identity: { pluginId: manifest.id, localId: 'panel' }, occurrenceId: accountExecutionOrigin.custodyId },
+                transaction: { expectedRevision: document.read().revision, operations: [{ kind: 'attachment.add', attachmentLocalId,
+                    value: { key: 'work-linked-selection', value: { workId: 'kept-work' }, presentation: { label: 'Explore' } } }] },
+            });
+            expect(await apply('old-selection')).toMatchObject({ status: 'invalidOperation', reason: 'attachment_authority_mismatch' });
+            expect(await apply('mix-selection')).toMatchObject({ status: 'applied' });
+            expect(document.read().document.composerAttachments).toMatchObject([{ key: 'work-linked-selection', value: { workId: 'kept-work' } }]);
+            expect(rendered.getCurrent().projectionInputs?.pluginUiProjection.composerAttachmentsById[selection.id]?.occurrenceId)
+                .toBe('occurrence-a');
         }
         const fromRemoval = observations.length;
         machineId = null;
@@ -530,7 +574,10 @@ describe('useMountedTargetedContributions', () => {
 
     it('publishes selected ready facts with the target and refreshes them on projection invalidation', async () => {
         const actionKey = 'acme.triage/inspect';
-        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 41, actionsById: { [actionKey]: {
+        const selection = composerAttachment('mix-selection', 'occurrence-a');
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 41, familiesById: {
+            composerAttachments: { family: 'composerAttachments', entriesById: { [selection.id]: selection } },
+        }, actionsById: { [actionKey]: {
             id: 'inspect', pluginId: 'acme.triage', occurrenceId: 'occurrence-a', title: 'Inspect', scopes: ['global'],
             surfaces: ['ui'], placementBindings: [], dangerLevel: 'safe', execution: { target: 'daemon' }, available: true,
         } } });
@@ -544,6 +591,7 @@ describe('useMountedTargetedContributions', () => {
         }));
         await flushHookEffects({ cycles: 2, turns: 2 });
         expect(rendered.getCurrent().projectionInputs?.pluginProjectionV2).toBe(projection);
+        expect(rendered.getCurrent().composerAttachmentsById?.[selection.id]?.occurrenceId).toBe('occurrence-a');
         expect(rendered.getCurrent().pluginUiProjection?.actionsById[actionKey]?.available).toBe(true);
         const next = PluginProjectionV2Schema.parse({ ...projection, generation: 42,
             actionsById: { [actionKey]: { ...projection.actionsById[actionKey], available: false } } });

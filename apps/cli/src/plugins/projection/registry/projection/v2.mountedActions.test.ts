@@ -10,7 +10,7 @@ import { projectLoadedPluginContributes } from '../fullProjection';
 import { buildPluginMountedActionsProjectionV2 } from './v2';
 
 describe('mounted caller Action projection', () => {
-    it('includes cold caller daemon/client Actions and only explicit cross-plugin callees', () => {
+    it('includes cold caller Actions and Composer attachments, with only explicit Actions from other plugins', () => {
         const callerId = 'acme.triage';
         const calleeId = 'acme.source';
         const pluginIds = [callerId, calleeId, ...Array.from({ length: 65 }, (_, index) => `acme.unrelated${index}`)];
@@ -38,7 +38,8 @@ describe('mounted caller Action projection', () => {
                     { id: 'select-view', title: 'Select view', scopes: ['global'], surfaces: ['ui'], placementBindings: [],
                         dangerLevel: 'safe', execution: { target: 'client', platforms: ['web'],
                             client: { artifactId: 'view', exportName: 'activate' } } },
-                ], resources: [{ id: 'finding', source: 'dynamic', kind: 'config', scope: 'global',
+                ], composerAttachments: [{ id: 'mix-selection', title: 'Selection', icon: 'preview', cardinality: 'one',
+                    valueSchema: { type: 'object' } }], resources: [{ id: 'finding', source: 'dynamic', kind: 'config', scope: 'global',
                     contentType: 'application/json' }], ui: { renderers: [{ id: 'unrelated-renderer', kind: 'reactNative', artifact: 'view' }] } } }),
         }));
         const resolved = projectLoadedPluginContributes({ provenance: 'external', loadResult: { loadedPlugins, diagnosticsByPluginId: {} } });
@@ -58,6 +59,13 @@ describe('mounted caller Action projection', () => {
         expect(cold.resourcesById).toEqual({ [`${callerId}/finding`]: expect.objectContaining({
             scope: 'global', occurrenceId: cold.actionsById[`${callerId}/inspect`]?.occurrenceId,
         }) });
+        expect(cold.familiesById.composerAttachments?.entriesById).toEqual({
+            [`${callerId}/mix-selection`]: expect.objectContaining({
+                identity: { pluginId: callerId, localId: 'mix-selection' },
+                occurrenceId: cold.actionsById[`${callerId}/inspect`]?.occurrenceId,
+                definition: expect.objectContaining({ valueSchema: { type: 'object' } }),
+            }),
+        });
         expect(Object.keys(cold.actionsById)).toEqual([`${callerId}/inspect`, `${callerId}/select-view`]);
         expect(cold.actionsById[`${callerId}/inspect`]).toMatchObject({ execution: { target: 'daemon' }, available: true });
         expect(cold.actionsById[`${callerId}/select-view`]).toMatchObject({ execution: { target: 'client' }, available: true });
@@ -79,8 +87,10 @@ describe('mounted caller Action projection', () => {
         expect(Object.keys(selected.actionsById).filter(key => key.startsWith('acme.unrelated'))).toEqual([]);
         expect(Object.keys(selected.familiesById.pluginUi?.entriesById ?? {})).toEqual([`reactNativeBundle:${callerId}:select-view`]);
         expect(Object.keys(selected.resourcesById)).toEqual([`${callerId}/finding`]);
+        expect(Object.keys(selected.familiesById.composerAttachments?.entriesById ?? {})).toEqual([`${callerId}/mix-selection`]);
         const crossPlugin = read([{ pluginId: calleeId, localId: 'select-view' }], []);
         expect(crossPlugin.resourcesById).toEqual({});
+        expect(crossPlugin.familiesById.composerAttachments).toBeUndefined();
         expect(Object.keys(crossPlugin.actionsById)).toEqual([`${calleeId}/select-view`]);
         expect(Object.keys(crossPlugin.familiesById.pluginUi?.entriesById ?? {})).toEqual([`reactNativeBundle:${calleeId}:select-view`]);
         expect(crossPlugin.familiesById.pluginUi?.entriesById[`reactNativeBundle:${calleeId}:select-view`]).toMatchObject({

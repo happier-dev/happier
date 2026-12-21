@@ -966,10 +966,10 @@ export function buildPluginMountedActionsProjectionV2(params: Pick<
     const uiTranslationsV2 = params.registry.uiTranslationsV2?.filter(contribution => pluginIds.has(contribution.pluginId));
     const translationResourceKeys = new Set(uiTranslationsV2?.flatMap(contribution => 'resourceId' in contribution.definition
         ? [qualifiedProjectionKey(contribution.pluginId, contribution.definition.resourceId)] : []));
-    // Carry admitted declarations. The canonical UI family sees only selected
-    // Actions and translations, so unrelated UI and executable owners stay cold.
+    // Carry only the declarations used by these admitted callers and selected Actions.
     const registry: ResolvedContributionRegistry = {
         actions, agents: [], voiceProviders: [], backupDestinations: [], uiTranslationsV2,
+        composerAttachments: params.registry.composerAttachments?.filter(attachment => callerPluginIds.has(attachment.pluginId)),
         // Mounted Resources need their declared scope even when the
         // full Resource namespace was not requested.
         resources: params.registry.resources.filter(resource => resource.pluginId !== undefined && (
@@ -990,9 +990,13 @@ export function buildPluginMountedActionsProjectionV2(params: Pick<
         requestedLocale: params.requestedLocale,
         pluginUiHostRuntime: params.pluginUiHostRuntime,
         pluginExecutionOriginsByPluginId: params.pluginExecutionOriginsByPluginId }, pluginUiProjectionFamily);
+    const composerAttachments = buildPluginProjectionFamilyV2({ registry, generation: params.generation }, composerAttachmentsProjectionFamily);
     return {
         ...createEmptyPluginProjectionV2(params.generation),
-        ...(Object.keys(pluginUi.entriesById).length > 0 ? { familiesById: { pluginUi } } : {}),
+        familiesById: {
+            ...(Object.keys(pluginUi.entriesById).length > 0 ? { pluginUi } : {}),
+            ...(Object.keys(composerAttachments.entriesById).length > 0 ? { composerAttachments } : {}),
+        },
         resourcesById: buildResourcesById(registry, purposeScopes, params.pluginExecutionOriginsByPluginId, {
             validatedExecutionOrigins,
             purposeScopesByKey,

@@ -150,6 +150,8 @@ export type MountedTargetedContributionsState = Readonly<{
     preparedTargetedSurfaceMounts: readonly PreparedDaemonPluginUiTargetedSurfaceMountV1[] | null;
     /** Exact ready Machine inputs paired atomically with this source publication. */
     projectionInputs: DaemonMergedProjectionInputs | null;
+    /** Attachments for the current mounted sender, from the exact selected Machine read. */
+    composerAttachmentsById: PluginUiProjectionModel['composerAttachmentsById'] | undefined;
     /** Already normalized/composed before the mounted host reads it. */
     pluginUiProjection: PluginUiProjectionModel | null;
     /** Missing plugin keys are unknown, not a declaration withdrawal. */
@@ -165,6 +167,7 @@ const IDLE_STATE: MountedTargetedContributionsState = Object.freeze({
     targetedContributions: null,
     preparedTargetedSurfaceMounts: null,
     projectionInputs: null,
+    composerAttachmentsById: undefined,
     pluginUiProjection: null,
     resourceDeclarationsByPluginId: null,
     actionInputSelectionFactsKey: readPluginActionInputSelectionPresenceSnapshot({ hasPluginProjection: false, hasTargetedContributions: false }),
@@ -239,6 +242,7 @@ function sameReadyState(previous: MountedTargetedContributionsState, next: Mount
         && previous.targetedContributions === next.targetedContributions
         && previous.preparedTargetedSurfaceMounts === next.preparedTargetedSurfaceMounts
         && previous.projectionInputs === next.projectionInputs
+        && previous.composerAttachmentsById === next.composerAttachmentsById
         && previous.pluginUiProjection === next.pluginUiProjection
         && previous.resourceDeclarationsByPluginId === next.resourceDeclarationsByPluginId
         && previous.actionInputSelectionFactsKey === next.actionInputSelectionFactsKey
@@ -406,10 +410,12 @@ export function useMountedTargetedContributions(params: Readonly<{
     const targetPublication = React.useMemo<{
         current: PluginUiTargetedContributionsV1 | null;
         projectionInputs: DaemonMergedProjectionInputs | null;
+        composerAttachmentsById: MountedTargetedContributionsState['composerAttachmentsById'];
         resourceDeclarationsByPluginId: DaemonPluginUiResourceDeclarationsByPluginIdV1 | null;
         preparedWireMounts: readonly PreparedWireMount[];
     }>(
         () => ({ current: settled?.current ?? null, projectionInputs: settled?.projectionInputs ?? null,
+            composerAttachmentsById: settled?.state.composerAttachmentsById,
             resourceDeclarationsByPluginId: settled?.resourceDeclarationsByPluginId ?? null,
             preparedWireMounts: settled?.preparedWireMounts ?? [] }), [accountLifetime, targetKey],
     );
@@ -421,8 +427,8 @@ export function useMountedTargetedContributions(params: Readonly<{
         entries: settled.childMounts.map(mount => ({ mount, selection: createPluginActionInputSelectionFactsPublication() })),
         snapshot: settled.state.preparedTargetedSurfaceMounts,
     } : { entries: [], snapshot: null }, [accountLifetime, targetKey]);
-    const readCurrentSources = React.useCallback((): Pick<MountedTargetedContributionsState, 'projectionInputs' | 'pluginUiProjection' | 'resourceDeclarationsByPluginId' | 'actionInputSelectionFactsKey' | 'preparedTargetedSurfaceMounts'> => {
-        if (!accountLifetime?.isCurrent()) return { projectionInputs: null, pluginUiProjection: null, actionInputSelectionFactsKey: IDLE_STATE.actionInputSelectionFactsKey,
+    const readCurrentSources = React.useCallback((): Pick<MountedTargetedContributionsState, 'projectionInputs' | 'composerAttachmentsById' | 'pluginUiProjection' | 'resourceDeclarationsByPluginId' | 'actionInputSelectionFactsKey' | 'preparedTargetedSurfaceMounts'> => {
+        if (!accountLifetime?.isCurrent()) return { projectionInputs: null, composerAttachmentsById: undefined, pluginUiProjection: null, actionInputSelectionFactsKey: IDLE_STATE.actionInputSelectionFactsKey,
             preparedTargetedSurfaceMounts: null, resourceDeclarationsByPluginId: null };
         const projectionInputs = targetPublication.projectionInputs;
         // Copy and locale Resource declarations belong to the selected source,
@@ -443,6 +449,7 @@ export function useMountedTargetedContributions(params: Readonly<{
         if (childrenChanged) childPublications.snapshot = Object.freeze(childPublications.entries.map(child => child.mount));
         return {
             projectionInputs,
+            composerAttachmentsById: targetPublication.composerAttachmentsById,
             pluginUiProjection,
             resourceDeclarationsByPluginId: targetPublication.resourceDeclarationsByPluginId,
             preparedTargetedSurfaceMounts: childPublications.snapshot,
@@ -460,6 +467,7 @@ export function useMountedTargetedContributions(params: Readonly<{
             const next = readCurrentSources();
             setLoaded(previous => previous.requestKey !== targetKey || previous.accountLifetime !== accountLifetime
                 || (previous.state.projectionInputs === next.projectionInputs && previous.state.pluginUiProjection === next.pluginUiProjection
+                    && previous.state.composerAttachmentsById === next.composerAttachmentsById
                     && previous.state.resourceDeclarationsByPluginId === next.resourceDeclarationsByPluginId
                     && previous.state.actionInputSelectionFactsKey === next.actionInputSelectionFactsKey
                     && previous.state.preparedTargetedSurfaceMounts === next.preparedTargetedSurfaceMounts)
@@ -505,6 +513,7 @@ export function useMountedTargetedContributions(params: Readonly<{
                         ? previous.state.preparedTargetedSurfaceMounts
                         : null,
                     projectionInputs: sameTarget ? previous.state.projectionInputs : null,
+                    composerAttachmentsById: sameTarget ? previous.state.composerAttachmentsById : undefined,
                     pluginUiProjection: sameTarget ? previous.state.pluginUiProjection : accountState?.pluginUiProjection ?? null,
                     resourceDeclarationsByPluginId: sameTarget ? previous.state.resourceDeclarationsByPluginId : null,
                     actionInputSelectionFactsKey: sameTarget ? previous.state.actionInputSelectionFactsKey : IDLE_STATE.actionInputSelectionFactsKey,
@@ -592,7 +601,23 @@ export function useMountedTargetedContributions(params: Readonly<{
                             ?? (accountOrigin && exact?.kind === 'error' ? readMachineDeclarationReadFailure(machineId, exact.reason) : null) } });
                     return;
                 }
-                targetPublication.projectionInputs = exact.inputs;
+                if (targetPublication.projectionInputs !== exact.inputs) {
+                    const attachments = exact.inputs.pluginUiProjection.composerAttachmentsById;
+                    const target = result.targetedContributions.target;
+                    let mountedAttachments: Record<string, (typeof attachments)[string]> | undefined;
+                    if (accountOrigin && machineTarget && callers.includes(machineTarget)
+                        && target.pluginId === machineTarget.pluginId && target.occurrenceId === accountOrigin.custodyId) {
+                        // The selected Machine supplies the declaration. The admitted Account mount owns its presentation occurrence.
+                        for (const [id, entry] of Object.entries(attachments)) {
+                            if (entry.pluginId === target.pluginId && entry.occurrenceId === machineTarget.occurrenceId) {
+                                mountedAttachments ??= { ...attachments };
+                                mountedAttachments[id] = Object.freeze({ ...entry, occurrenceId: target.occurrenceId });
+                            }
+                        }
+                    }
+                    targetPublication.projectionInputs = exact.inputs;
+                    targetPublication.composerAttachmentsById = mountedAttachments ? Object.freeze(mountedAttachments) : attachments;
+                }
             }
             // Recorded for the next fresh process: an offline mount may show
             // the last confirmed admission read-only.

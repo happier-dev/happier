@@ -3003,7 +3003,8 @@ function PluginSurfaceHostMount(props: Readonly<(
         ? targetedMount?.runtimeComposerAttachmentsById ?? EMPTY_PLUGIN_UI_PROJECTION.composerAttachmentsById
         : ephemeralBinding
             ? ephemeralMount?.pluginUiProjection.composerAttachmentsById ?? EMPTY_PLUGIN_UI_PROJECTION.composerAttachmentsById
-        : mountedMachineInputs?.pluginUiProjection.composerAttachmentsById ?? EMPTY_PLUGIN_UI_PROJECTION.composerAttachmentsById;
+        : (mountedTargetedContributions !== null ? currentMountedTargetRead?.composerAttachmentsById : undefined)
+            ?? EMPTY_PLUGIN_UI_PROJECTION.composerAttachmentsById;
     const mountedComposerAttachmentsById = Object.keys(projectedMountedComposerAttachmentsById).length > 0
         ? projectedMountedComposerAttachmentsById
         : EMPTY_PLUGIN_UI_PROJECTION.composerAttachmentsById;
@@ -3704,7 +3705,9 @@ function PluginSurfaceHostMount(props: Readonly<(
                     pluginProjectionV2: currentMountedTargetRead?.projectionInputs?.pluginProjectionV2,
                     pluginUiProjection: currentMountedTargetRead?.pluginUiProjection ?? null,
                     actionInputSelectionFactsKey: request.mount.mount.actionInputSelectionFactsKey!,
-                    runtimeComposerAttachmentsById: currentMountedTargetRead?.projectionInputs?.pluginUiProjection.composerAttachmentsById,
+                    runtimeComposerAttachmentsById: request.mount.mount.accountExecutionOrigin
+                        ? currentMountedTargetRead?.composerAttachmentsById
+                        : currentMountedTargetRead?.projectionInputs?.pluginUiProjection.composerAttachmentsById,
                     ...(needsMachineExecution && request.mount.mount.accountExecutionOrigin
                         ? { isExecutionOriginCurrent: pluginExecution.isExecutionOriginCurrent } : {}),
                 }}
