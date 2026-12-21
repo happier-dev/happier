@@ -1,0 +1,222 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { promisify } from 'node:util';
+import {
+    ExternalActionRequestEnvelopeSchema,
+    bindExternalActionExecutionAuthorizationHttpPathV1,
+    projectExternalActionDeploymentReadEnvelopeAdmissionV1,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import {
+    DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1,
+    databaseActionLocalIdV1,
+} from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { waitFor } from '../timing.ts';
+import { databaseWorkbenchConfiguration, retireDatabaseWorkbenchEnvironment, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
+
+const exec = promisify(execFile);
+const config = databaseWorkbenchConfiguration();
+const unwrap = response => response?.liveExecution?.result ?? response?.execution?.result ?? response?.value ?? response?.result ?? response;
+const report = step => console.log(JSON.stringify({ step }));
+
+async function replay(resources) {
+    const { accountId, home, homeId: serverId, signed, installationId, reviewed, browserStep, cli } = resources;
+    const { machineId } = signed;
+    const action = (id, input, { onMachine = true, wait = false } = {}) => reviewed(id,
+        resources.action(id, input, { onMachine, change: true, wait }).then(unwrap), args =>
+            Object.entries(input).every(([key, value]) => value === null || typeof value === 'object' || args?.[key] === value));
+    const signedEnvironment = () => action('deployments.environments.get', address, { onMachine: false });
+    const setEditorMode = async mode => {
+        const { environment } = await signedEnvironment();
+        await action('deployments.environments.update', { ...address, expectedRevision: environment.revision,
+            contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
+            contentBodyVersion: environment.contentBodyVersion, patch: { dataEditorMode: mode } }, { onMachine: false });
+        const { environment: saved } = await signedEnvironment();
+        assert.equal(saved.dataEditorMode, mode);
+        return saved;
+    };
+    const { item } = await action('registries.items.read', { kind: 'app', sourceId: 'happier.deployment.templates/data-services', itemId: 'postgresql' });
+    assert.equal(item.payload.state, 'ready');
+    const name = 'DBW Review policy ' + randomUUID();
+    const created = await action('deployments.environments.create', {
+        serverId, name, requestKey: randomUUID(), newProject: { name, requestKey: randomUUID(), owner: { kind: 'account', accountId: accountId } },
+        definition: { from: 'catalogApp', templateRef: { sourceId: 'happier.deployment.templates/data-services', itemId: 'postgresql', version: item.summary.version, ref: item.payload.ref } },
+        protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machineId,
+        buildMachineId: machineId, retainPreviousDeployments: 1,
+        firstTargetLink: { machines: [{ machineId: machineId, installationId: installationId }] },
+    }, { wait: true });
+    const { environmentId, projectSourceId, runtimeTargetLinkId: targetLinkId } = created;
+    assert(environmentId && projectSourceId && targetLinkId);
+    const address = { serverId, environmentId };
+    let phaseFailed = true;
+    const releaseApply = Promise.withResolvers();
+    const allowFreshGrant = Promise.withResolvers();
+    try {
+        const { deploymentId } = await action('deployments.deploy', { ...address, targetLinkId, requestKey: randomUUID() }, { wait: true });
+        const { targets } = await action('happier.database/actions/targets/list', { scope: { kind: 'environment', environment: { ...address, projectSourceId } } });
+        const selected = targets.find(item => item.target.kind === 'deployment_service' && item.target.serviceId === 'database');
+        assert.equal(selected?.target.deploymentId, deploymentId);
+        assert.equal(selected.target.targetLinkId, targetLinkId);
+        assert.equal(selected.placement.installationId, installationId);
+        const { stdout } = await exec('docker', ['ps', '--filter', 'label=com.docker.compose.service=database', '--format', '{{.ID}} {{.Label "com.docker.compose.project.working_dir"}}']);
+        const matches = stdout.split('\n').filter(line => line.endsWith('--' + environmentId + '/releases/' + deploymentId));
+        assert.equal(matches.length, 1);
+        const container = matches[0].split(' ')[0];
+        const sql = async statement => (await exec('docker', ['exec', '--user', 'postgres', container, 'sh', '-ec',
+            'exec psql -qAXt -v ON_ERROR_STOP=1 --username="$POSTGRES_USER" --dbname="$1" -c "$2"',
+            'psql', selected.target.database, statement])).stdout.trim();
+        await sql("CREATE TABLE dbw_review_policy (id integer primary key, note text); INSERT INTO dbw_review_policy VALUES (1, 'before-authorization');");
+        const readerName = name + ' reader';
+        const writerName = name + ' writer';
+        for (const title of [readerName, writerName]) {
+            await reviewed('secrets.create', cli('create private fixture login', ['actions', 'invoke', 'secrets.create',
+                '--server-id', serverId, '--name', title, '--kind', 'password', '--yes'], randomUUID()).then(unwrap),
+            input => input?.name === title);
+        }
+        const { secrets } = await action('secrets.list', {}, { onMachine: false });
+        const secretSource = title => {
+            const matches = secrets.filter(secret => secret.name === title);
+            assert.equal(matches.length, 1);
+            const { secretRef, resourceRevision, updatedAt } = matches[0];
+            assert(secretRef && (resourceRevision ?? updatedAt));
+            return { kind: 'secret', ref: secretRef, resourceRevision: resourceRevision ?? updatedAt };
+        };
+        const reader = secretSource(readerName);
+        const writer = secretSource(writerName);
+        assert.notEqual(reader.ref, writer.ref);
+        const { environment: unbound } = await signedEnvironment();
+        const bound = await action('deployments.bindings.set', { ...address, expectedRevision: unbound.revision,
+            set: [
+                { purpose: 'dataRole', service: selected.target.serviceId, role: 'readOnlyPassword', source: reader },
+                { purpose: 'dataRole', service: selected.target.serviceId, role: 'write', source: writer },
+            ], remove: [] });
+        assert.equal(bound.ok, true);
+        const initial = await setEditorMode('managers');
+        assert.equal(initial.capabilities.editData, true);
+        const initialRead = await action('happier.database/actions/statement/run', {
+            operation: 'statement.run', target: selected.target, mode: 'read',
+            statement: { sql: 'SELECT note FROM dbw_review_policy WHERE id = 1', parameters: [] },
+        });
+        assert.equal(initialRead.ok, true);
+        assert(JSON.stringify(initialRead.results).includes('before-authorization'));
+
+        await browserStep(async (page, open) => {
+            const id = name => page.getByTestId(name).filter({ visible: true }).last();
+            const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).last();
+            const [profile] = await Promise.all([
+                page.waitForResponse(response => response.ok() && new URL(response.url()).origin === home
+                    && new URL(response.url()).pathname === '/v1/account/profile'),
+                open('/deployments/' + encodeURIComponent(projectSourceId), {
+                    deploymentEnvironment: environmentId, deploymentService: selected.target.serviceId,
+                }),
+            ]);
+            assert.equal((await profile.json()).id, accountId);
+            report('signed browser Profile confirmed on exact Home');
+            await id('project-deployments.database.query').click();
+            await button('Overview').click();
+            const table = page.getByRole('grid', { name: 'Tables', exact: true }).getByLabel('dbw_review_policy', { exact: true });
+            const confirm = id('actions.confirmation-review.decision-approve');
+            await table.click();
+            const nativeReadback = () => sql('SELECT note FROM dbw_review_policy WHERE id = 1');
+            const stage = async () => {
+                await id('database-data').getByText('before-authorization', { exact: true }).click();
+                const note = page.getByRole('textbox', { name: 'note', exact: true }).filter({ visible: true }).last();
+                await note.fill('after-fresh-grant');
+                await note.press('Enter');
+                await button('Review').click();
+            };
+            await stage();
+            const apply = button('Apply 1 change');
+            assert.equal(await apply.isEnabled(), true);
+            let pauseApply = true;
+            let pauseGrant = false;
+            const accessLocalId = databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1);
+            const applyLocalId = databaseActionLocalIdV1(DATABASE_EDITS_APPLY_ACTION_ID_V1);
+            const authorization = home + bindExternalActionExecutionAuthorizationHttpPathV1('action.invoke');
+            const admissionOf = request => {
+                if (request.method() !== 'POST' || request.url() !== authorization) return;
+                const envelope = ExternalActionRequestEnvelopeSchema.safeParse(request.postDataJSON()?.envelope);
+                return envelope.success ? projectExternalActionDeploymentReadEnvelopeAdmissionV1({ actionId: 'action.invoke', envelope: envelope.data }) : undefined;
+            };
+            const exactAdmission = admission => admission?.action?.pluginId === DATABASE_PLUGIN_ID_V1
+                && admission.environmentId === environmentId && admission.targetLinkId === targetLinkId
+                && admission.databaseTarget?.deploymentId === deploymentId;
+            const observeAdmission = async requestRoute => {
+                const admission = admissionOf(requestRoute.request());
+                if (exactAdmission(admission)) {
+                    if (admission.action.localId === applyLocalId && pauseApply) await releaseApply.promise;
+                    if (admission.action.localId === accessLocalId && pauseGrant) await allowFreshGrant.promise;
+                }
+                await requestRoute.continue();
+            };
+            await page.route(authorization, observeAdmission);
+            let reviewFailure;
+            try {
+                const firstApply = page.waitForRequest(request => {
+                    const admission = admissionOf(request);
+                    return exactAdmission(admission) && admission.action.localId === applyLocalId;
+                });
+                await apply.click();
+                // The signed request has left Review. Delay only the trip to Home.
+                await Promise.race([firstApply, confirm.waitFor()]);
+                if (await confirm.isVisible()) await confirm.click();
+                await firstApply;
+                const disabled = await setEditorMode('off');
+                assert.equal(disabled.capabilities.editData, false);
+                pauseApply = false;
+                releaseApply.resolve();
+                const refusal = page.getByText('Database editing is off for this Environment.', { exact: true }).filter({ visible: true }).last();
+                await refusal.waitFor();
+                assert.equal(await apply.isDisabled(), true);
+                assert.equal(await nativeReadback(), 'before-authorization');
+                await page.getByText('after-fresh-grant', { exact: true }).filter({ visible: true }).last().waitFor();
+                report('R4 selected target refusal keeps the same draft');
+
+                pauseGrant = true;
+                const freshGrant = page.waitForRequest(request => {
+                    const admission = admissionOf(request);
+                    return exactAdmission(admission) && admission.action.localId === accessLocalId;
+                });
+                const editable = await setEditorMode('managers');
+                assert.equal(editable.capabilities.editData, true);
+                const summary = page.getByText('Project managers', { exact: true }).filter({ visible: true }).last();
+                await Promise.all([summary.waitFor(), freshGrant]);
+                assert.equal(await apply.isDisabled(), true);
+                assert.equal(await refusal.isVisible(), true);
+                report('R4 editable Environment summary leaves selected refusal in place');
+
+                pauseGrant = false;
+                allowFreshGrant.resolve();
+                await waitFor(() => apply.isEnabled(), { timeoutMs: 45000, context: 'fresh selected policy response' });
+                await apply.click();
+                await waitFor(async () => {
+                    if (await confirm.isVisible()) await confirm.click();
+                    return await nativeReadback() === 'after-fresh-grant';
+                }, { timeoutMs: 45000, context: 'same draft committed to native PostgreSQL' });
+                report('R4 fresh exact selected grant commits the retained draft');
+            } catch (error) {
+                reviewFailure = error;
+                throw error;
+            } finally {
+                releaseApply.resolve();
+                allowFreshGrant.resolve();
+                await page.unroute(authorization, observeAdmission).catch(error => {
+                    console.error('Could not release the owned Review request observer');
+                    if (!reviewFailure) throw error;
+                });
+            }
+        });
+        phaseFailed = false;
+    } finally {
+        releaseApply.resolve();
+        allowFreshGrant.resolve();
+        await retireDatabaseWorkbenchEnvironment(resources, { environmentId, sourceId: projectSourceId, linkId: targetLinkId })
+            .catch(error => {
+                console.error('Owned Database Workbench Environment retirement failed for %s', environmentId);
+                if (!phaseFailed) throw error;
+            });
+    }
+}
+
+if (config.values['check-config']) report('config parsed');
+else await withDatabaseWorkbenchAccount(config, replay);
