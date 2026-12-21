@@ -226,15 +226,16 @@ export function listWorkflowFlowNotTakenNodeIds(
   projection: WorkflowFlowProjection,
   runStates: ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]> | undefined,
   /** The Run succeeded: a failure-only block it never ran was a path it did not take. */
-  options: Readonly<{ runSucceeded?: boolean }> = {},
+  options: Readonly<{ runSucceeded?: boolean; reusedNodes?: ReadonlySet<string> }> = {},
 ): ReadonlySet<string> {
   const notTaken = new Set<string>();
-  if (runStates === undefined || runStates.size === 0) return notTaken;
+  if (!runStates?.size && !options.reusedNodes?.size) return notTaken;
   const ranCache = new Map<string, boolean>();
   const ran = (nodeId: string): boolean => {
     const cached = ranCache.get(nodeId);
     if (cached !== undefined) return cached;
-    const direct = runStates.get(nodeId)?.some((state) => state.lifecycle !== 'skipped') === true;
+    const direct = options.reusedNodes?.has(nodeId) === true
+      || runStates?.get(nodeId)?.some((state) => state.lifecycle !== 'skipped') === true;
     const result = direct || projection.nodesById.get(nodeId)?.childNodeIds.some(ran) === true;
     ranCache.set(nodeId, result);
     return result;
@@ -256,7 +257,7 @@ export function listWorkflowFlowNotTakenNodeIds(
     }
     if (taken.length > 0) {
       for (const branch of untaken) markAll(branch);
-    } else if (runStates.get(node.nodeId)?.some((state) => state.lifecycle === 'skipped') === true) {
+    } else if (runStates?.get(node.nodeId)?.some((state) => state.lifecycle === 'skipped') === true) {
       for (const branch of untaken) markAll(branch);
     }
   }

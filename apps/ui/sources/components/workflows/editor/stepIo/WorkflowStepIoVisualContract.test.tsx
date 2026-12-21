@@ -35,7 +35,7 @@ vi.mock('../useWorkflowTestRunPresentation', async (importOriginal) => {
         failure: input.history.failure,
         retry: input.history.retry,
       }),
-    useWorkflowInputProducerOutputs: () => new Map(),
+    useWorkflowInputProducerProgress: () => new Map(),
     useWorkflowStepOccurrences: () => [],
   };
 });
@@ -116,7 +116,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
       id: 'inv-1',
       contentRevision: 1,
       status: 'succeeded',
-      attemptNumber: 1,
+      attempt: '0',
       createdAt: '2026-12-09T10:00:00.000Z',
       updatedAt: '2026-12-09T10:00:05.000Z',
       opened: {
@@ -127,6 +127,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     const draftStore = createWorkflowEditorReadable({ name: 'Weekly triage', ...twoStepDefinition });
     const screen = await renderScreen(
       <WorkflowStepIoOutputPane
+        format="preview" onSelectFormat={vi.fn()}
         draftStore={draftStore}
         blockId="step-2"
         onChange={vi.fn()}

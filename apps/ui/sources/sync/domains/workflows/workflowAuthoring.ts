@@ -11,7 +11,10 @@ import {
   type WorkflowValidationResult,
   workflowChildLists,
   workflowDefinitionInvocationBlocksV1,
+  workflowGroupInvocationBlocksV1,
   workflowInputToFieldHint,
+  workflowProducerMayNotHaveRunV1,
+  workflowRootHandlerStartV1,
 } from '@happier-dev/protocol/workflows/workflowV1';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionHeldByExternalRestrictedV1 } from '@happier-dev/protocol/actions/externalRestrictedActions';
@@ -30,7 +33,7 @@ import {
   createWorkflowEditorDraft,
   type WorkflowEditorDraft,
 } from './workflowEditorDraft';
-import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { getWorkflowBlockList, getWorkflowDraftBlockIndex, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
 /**
  * The canonical definition ↔ editor projection.
@@ -269,6 +272,7 @@ export type WorkflowProducerOption = Readonly<{
   scope: WorkflowReferenceScope;
   /** True when the producer is a parallel branch rather than an ordinary block. */
   isBranch: boolean;
+  mayNotHaveRun?: true;
   unavailableReason?: 'runs_later' | 'another_lane' | 'another_scope';
 }>;
 
@@ -281,16 +285,11 @@ export type WorkflowProducerOption = Readonly<{
 type ConsumerScopeLevel = Readonly<{
   blocks: readonly WorkflowBlock[];
   position: number;
+  handlerStart?: number;
   /** The loop whose body this level is, with whether it iterates an item list. */
   loop: Readonly<{ blockId: string; hasItems: boolean }> | null;
 }>;
 
-/**
- * The enclosing block lists of a consumer, outermost first, ending with the
- * list that contains it. A loop's own entry-time references (count, items)
- * resolve in the enclosing scope, so the loop's body level is not part of its
- * own chain; an evaluator resolves after the whole body, inside it.
- */
 /**
  * Which part of a block is consuming. A loop's continuation (`stopWhen`, the
  * evaluator) runs after each round, so it resolves inside the body with every
@@ -300,60 +299,48 @@ export type WorkflowReferenceConsumer = Readonly<{ continuation?: boolean }>;
 /** A definition observation reads a root producer after it completes, outside any nested invocation. */
 export type WorkflowReferenceConsumerTarget = string | Readonly<{ kind: 'workflow_observation' }>;
 
+function workflowLoopBodyScope(loop: Extract<WorkflowBlock, { kind: 'loop' }>, position: number): ConsumerScopeLevel {
+  return { blocks: loop.body, position, loop: { blockId: loop.id, hasItems: loop.repetition.kind === 'items' } };
+}
+
+/** Enclosing invocation lists ordered from the root to the consumer's own list. */
 function locateWorkflowConsumerLevels(
   draft: WorkflowEditorDraft,
   consumerBlockId: WorkflowReferenceConsumerTarget,
   consumer: WorkflowReferenceConsumer = {},
 ): readonly ConsumerScopeLevel[] | null {
   if (typeof consumerBlockId !== 'string') return [{ blocks: draft.blocks, position: draft.blocks.length, loop: null }];
-  const locate = (
-    blocks: readonly WorkflowBlock[],
-    loop: ConsumerScopeLevel['loop'],
-    ancestors: readonly ConsumerScopeLevel[],
-  ): readonly ConsumerScopeLevel[] | null => {
-    for (let position = 0; position < blocks.length; position += 1) {
-      const block = blocks[position]!;
-      const level = { blocks, position, loop } as const;
-      if (block.id === consumerBlockId) {
-        if (consumer.continuation === true && block.kind === 'loop') {
-          return [
-            ...ancestors,
-            level,
-            {
-              blocks: block.body,
-              position: block.body.length,
-              loop: { blockId: block.id, hasItems: block.repetition.kind === 'items' },
-            },
-          ];
-        }
-        return [...ancestors, level];
-      }
-      if (block.kind === 'parallel') {
-        for (const branch of block.branches) {
-          const found = locate(branch.blocks, null, [...ancestors, level]);
-          if (found !== null) return found;
-        }
-      } else if (block.kind === 'loop') {
-        const bodyLoop = { blockId: block.id, hasItems: block.repetition.kind === 'items' } as const;
-        if (block.repetition.kind === 'evaluate' && block.repetition.evaluator.id === consumerBlockId) {
-          return [
-            ...ancestors,
-            level,
-            { blocks: block.body, position: block.body.length, loop: bodyLoop },
-          ];
-        }
-        const found = locate(block.body, bodyLoop, [...ancestors, level]);
-        if (found !== null) return found;
-      } else if (block.kind === 'if') {
-        const thenFound = locate(block.then, null, [...ancestors, level]);
-        if (thenFound !== null) return thenFound;
-        const otherwiseFound = locate(block.otherwise, null, [...ancestors, level]);
-        if (otherwiseFound !== null) return otherwiseFound;
-      }
+  const index = getWorkflowDraftBlockIndex(draft);
+  const block = index.blocksById.get(consumerBlockId);
+  if (!block) return null;
+  const levels: ConsumerScopeLevel[] = [];
+  if (consumer.continuation === true && block.kind === 'loop') {
+    levels.push(workflowLoopBodyScope(block, block.body.length));
+  }
+  for (let id: string | undefined = consumerBlockId; id !== undefined; id = index.parentBlockIdByBlockId.get(id)) {
+    const parentId = index.parentBlockIdByBlockId.get(id);
+    const parent = parentId === undefined ? undefined : index.blocksById.get(parentId);
+    const place = index.placeByBlockId.get(id);
+    if (place === undefined) {
+      if (parent?.kind !== 'loop') return null;
+      levels.push(workflowLoopBodyScope(parent, parent.body.length));
+    } else if (place.list.kind === 'onRunFailure' || place.list.kind === 'alwaysAtEnd') {
+      const handlerStart = workflowRootHandlerStartV1(draft, place.list.kind);
+      levels.push({ blocks: workflowDefinitionInvocationBlocksV1(draft),
+        position: handlerStart + place.index, handlerStart, loop: null });
+    } else if (place.list.kind === 'groupAlways' && parent?.kind === 'group') {
+      const handlerStart = parent.body.length;
+      levels.push({ blocks: workflowGroupInvocationBlocksV1(parent),
+        position: handlerStart + place.index, handlerStart, loop: null });
+    } else if (place.list.kind === 'loopBody' && parent?.kind === 'loop') {
+      levels.push(workflowLoopBodyScope(parent, place.index));
+    } else {
+      const blocks = getWorkflowBlockList(draft, place.list, ownerId => index.blocksById.get(ownerId));
+      if (blocks === null) return null;
+      levels.push({ blocks, position: place.index, loop: null });
     }
-    return null;
-  };
-  return locate(draft.blocks, null, []);
+  }
+  return levels.reverse();
 }
 
 export type WorkflowReferenceScopeFacts = Readonly<{
@@ -400,11 +387,14 @@ export function listWorkflowProducerOptions(
 
   const options: WorkflowProducerOption[] = [];
   const appendCandidates = (level: Level, scope: WorkflowReferenceScope, limit: number): void => {
-    for (const block of level.blocks.slice(0, limit)) {
-      options.push({ blockId: block.id, label: workflowBlockReferenceLabel(block), scope, isBranch: false });
+    for (let position = 0; position < limit; position += 1) {
+      const block = level.blocks[position]!;
+      const availability = workflowProducerMayNotHaveRunV1(position, level.handlerStart)
+        ? { mayNotHaveRun: true } as const : {};
+      options.push({ blockId: block.id, label: workflowBlockReferenceLabel(block), scope, isBranch: false, ...availability });
       if (block.kind === 'parallel' && typeof consumerBlockId === 'string') {
         for (const branch of block.branches) {
-          options.push({ blockId: branch.id, label: branch.id, scope, isBranch: true });
+          options.push({ blockId: branch.id, label: branch.id, scope, isBranch: true, ...availability });
         }
       }
     }
@@ -442,7 +432,7 @@ export function listWorkflowProducerOptions(
           ? [] : walkWorkflowBlocks(branch.blocks).map(candidate => candidate.id))
         : [];
     }));
-    for (const block of walkWorkflowBlocks(draft.blocks)) {
+    for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft))) {
       if (represented.has(block.id) || enclosing.has(block.id) || block.id === consumerBlockId) continue;
       options.push({
         blockId: block.id, label: workflowBlockReferenceLabel(block),

@@ -2210,6 +2210,13 @@ export async function startDaemon(
           message: 'Requester-bound checkout access is unavailable' });
         return await apiMachineForSessions.openPluginWorktreeCheckout(input);
       },
+      worktreeReadTransfers: {
+        read: (context, input) => {
+          if (!apiMachineForSessions) throw new PluginError({ code: 'source_unavailable' });
+          return apiMachineForSessions.worktreeReadTransfers.read(context, input);
+        },
+        close: (context, input) => apiMachineForSessions?.worktreeReadTransfers.close(context, input) ?? Promise.resolve(),
+      },
       externalActionHomeBinding: {
         serverId: configuration.activeServerId,
         ...(managedPolicyHomeId ? { serverIdentityId: managedPolicyHomeId } : {}),

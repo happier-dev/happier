@@ -379,7 +379,7 @@ export class TransferSessionStore {
   refreshUploadExpiry(uploadId: string): void {
     const session = this.uploads.get(uploadId);
     if (session) {
-      session.expiresAt = 'nativeOwner' in session ? session.nativeOwner.readExpiry?.() ?? session.expiresAt : Date.now() + this.ttlMs;
+      session.expiresAt = ('nativeOwner' in session ? session.nativeOwner.readExpiry?.() : undefined) ?? Date.now() + this.ttlMs;
     }
   }
 
@@ -518,7 +518,7 @@ export class TransferSessionStore {
   refreshDownloadExpiry(downloadId: string): void {
     const session = this.downloads.get(downloadId);
     if (session) {
-      session.expiresAt = 'nativeOwner' in session ? session.nativeOwner.readExpiry?.() ?? session.expiresAt : Date.now() + this.ttlMs;
+      session.expiresAt = ('nativeOwner' in session ? session.nativeOwner.readExpiry?.() : undefined) ?? Date.now() + this.ttlMs;
     }
   }
 

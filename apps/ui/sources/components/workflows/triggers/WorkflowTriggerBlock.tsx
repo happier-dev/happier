@@ -66,7 +66,6 @@ import {
   formatTriggerSummary,
   readActionTriggerSummaryFacts,
   readNextScheduledRunRefreshAtMs,
-  weekdayName,
 } from './formatTriggerSummary';
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
 import {
@@ -83,11 +82,11 @@ import {
   readOnceDateTimeBound,
   resolveOnceSchedule,
   type SpentOnceSchedulePresentation,
-    SIMPLE_SCHEDULE_WEEKDAYS,
 } from './triggerSchedule';
 import { useProposedScheduleOccurrence } from './useProposedScheduleOccurrence';
 import { useTriggerScheduleCommands } from './useTriggerScheduleCommands';
 import { EventSourceApprovalProfile } from '@/components/automations/editor/EventSourceApprovalProfile';
+import { ScheduleTimeZoneField } from './ScheduleTimeZoneField';
 import {
   isDeployFinishedTrigger,
   readWorkflowTriggerStartId,
@@ -186,6 +185,7 @@ export function WorkflowTriggerBlock(
     /** Absent while the trigger is not set up: there is nothing to turn on or off yet. */
     onToggleEnabled?: () => void;
     onToggleHistory?: () => void;
+    onOpenInspector?: (anchorRef: React.RefObject<View | null>) => void;
     history?: React.ReactNode;
     /** A saved, unedited schedule's next occurrence, as its owner computed it. */
     savedNextRunAt?: number | null;
@@ -220,7 +220,8 @@ export function WorkflowTriggerBlock(
   }>,
 ): React.ReactElement {
   const { theme } = useUnistyles();
-  const { when } = props;
+  const { when, onOpenInspector } = props;
+  const blockRef = React.useRef<View | null>(null);
   // The Event's setup is its own step and replaces this block: in a popover that offers it (the sentence's chip), the
   // popover holds the step; otherwise (the Steps card) the block holds it and the setup stands in flow.
   const hostedStep = React.useContext(TriggerEventStepContext);
@@ -237,6 +238,7 @@ export function WorkflowTriggerBlock(
     selected?.glyph ??
     (when?.kind === 'prComment' ? 'git-pull-request' : 'lightning');
   const actions: WorkflowBlockAction[] = [
+    ...(onOpenInspector && !hostedStep ? [{ id: 'open' as const, label: t('common.open'), onSelect: () => onOpenInspector(blockRef) }] : []),
     ...(props.onToggleHistory
       ? [
           {
@@ -330,7 +332,7 @@ export function WorkflowTriggerBlock(
     return hostedStep ? eventRows : <View testID={props.testID} style={styles.block}>{eventRows}</View>;
   }
   return (
-    <View testID={props.testID} style={styles.block}>
+    <View ref={blockRef} testID={props.testID} style={styles.block}>
       {/* The Step I/O surface already names the trigger in its head: its switch and actions are one more row there. */}
       {hostedStep ? null : (
         <View style={styles.header}>
@@ -820,11 +822,6 @@ function ScheduleTrackRows(
       : proposed?.status === 'invalid_schedule'
         ? t('workflows.triggers.popover.invalidSchedule')
         : null;
-  const note = [when.timezone, next]
-    .filter(
-      (part): part is string => typeof part === 'string' && part.length > 0,
-    )
-    .join(' · ');
   return (
     <>
       <TrackRow
@@ -853,7 +850,7 @@ function ScheduleTrackRows(
           />
         )}
       </TrackRow>
-      {schedule?.repeat === 'weekly' ? (
+      {commands.weekday !== null ? (
         <TrackRow
           label={t('workflows.triggers.popover.day')}
           trackKey={`${props.testID}-day`}
@@ -862,17 +859,9 @@ function ScheduleTrackRows(
             <ValueFieldSelect
               testID={`${props.testID}-day`}
               label={t('workflows.triggers.popover.day')}
-              items={SIMPLE_SCHEDULE_WEEKDAYS.map((day) => ({
-                id: String(day),
-                title: weekdayName(day),
-              }))}
-              selectedId={String(schedule.day)}
-              onSelect={(id) =>
-                props.onChange({
-                  ...when,
-                  schedule: { ...schedule, day: Number(id) },
-                })
-              }
+              items={commands.weekday.options}
+              selectedId={commands.weekday.value}
+              onSelect={commands.weekday.change}
             />
           </View>
         </TrackRow>
@@ -974,10 +963,24 @@ function ScheduleTrackRows(
               clock
               onCommit={commands.commitTime}
             />
-            {note.length > 0 ? <Text style={styles.note}>{note}</Text> : null}
+            {next !== null ? <Text style={styles.note}>{next}</Text> : null}
           </View>
         </TrackRow>
       )}
+      {commands.canChangeTimezone ? (
+        <TrackRow
+          label={t('workflows.triggers.popover.timezone')}
+          trackKey={`${props.testID}-timezone`}
+        >
+          <View style={styles.selectBox}>
+            <ScheduleTimeZoneField
+              testID={`${props.testID}-timezone`}
+              value={commands.timezone}
+              onChange={commands.changeTimezone}
+            />
+          </View>
+        </TrackRow>
+      ) : null}
     </>
   );
 }

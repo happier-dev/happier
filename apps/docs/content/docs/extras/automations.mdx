@@ -106,9 +106,15 @@ Open a step in the Workflow editor to see its **Step I/O**. In **Input**, use
 **Schema** to see how values are defined. Use **Values** to inspect data from
 an earlier step in the Run you selected. In **Output**, use **Result** to
 configure the step's reply. For an Agent step, the reply summary in **Step**
-and **Settings** opens the same editor. **Last run** shows the recorded output
-for the selected occurrence. If the step ran in a loop, select the item you
-want to inspect.
+and **Settings** opens the same editor. For a JSON reply, choose **Edit as
+JSON Schema**. Apply writes the valid schema into your draft. **Last run**
+shows the recorded output for the selected occurrence. If the step ran in a
+loop, select the item you want to inspect.
+
+In **Input → Values**, Event fields show values captured for the selected Run.
+
+In **Input**, search matches field and step names. In **Values**, it also
+matches the displayed contents of a value.
 
 For a saved Workflow, use **Pin output** to reuse a recorded result on this
 device. A pin is marked **Pinned mock**. When you choose **Test step**, pins
@@ -116,8 +122,8 @@ supply earlier values for the test. The step under test can still run
 Actions. Choose **Unpin** to return to the recorded result. Normal Runs use
 their own results.
 
-Choose **Use as workflow report…** in **Output**, then select the result or
-field to report. After a successful Run, open its **Report** to see the chosen
+Choose **Use as workflow report…** in **Output**. If Output has a **Result**
+tab, open it first. Then select the result or field to report. After a successful Run, open its **Report** to see the chosen
 value. A structured report offers **Fields** and **Raw JSON**, and you can
 copy the report from the Run.
 
@@ -302,6 +308,9 @@ when calling another Workflow.
 In 0.3 development, use a connection’s **+** on the Canvas to add a **Group**.
 Add your work inside it, then use **+** on the Group’s **Always** branch for
 cleanup that should run when the Group finishes.
+In **Input**, results from the Group body can say **Might not have run**.
+When you use one, **Settings** warns that the handler can run before the
+result exists.
 
 In 0.3 development builds, add **Check first** from the Workflow step menu.
 It inserts a **Code** step and a condition that either finishes quietly or
@@ -528,6 +537,11 @@ Run title and authored step number are available, the chip reads
 replacing its visible messages; an unavailable number is not guessed from event order.
 Public snapshot transcripts do not consult private Account Run content.
 
+In a text-returning Agent step’s **Settings**, choose **Notify me** to insert a
+notification directly after that step. It uses the Agent’s text as the message
+and starts with **Only if the agent reported something**. You can edit or remove
+the inserted step in the workflow.
+
 **Only if the agent reported something** is part of a **Notify me** step's
 **Only run when** in its **Step options**, not a separate setting. It reads the
 step's condition: it is on whenever that condition requires an earlier Agent step
@@ -685,9 +699,9 @@ grant.
 A schedule can run once at a date and time, repeat at an interval, or use a
 cron expression. For an interval, choose **Every…** and enter a number of
 minutes, hours, or days. Cron has presets for the common cases
-(**Every hour**, **Daily midnight**). Cron
-schedules run against a timezone you set, so a "daily at midnight" workflow
-means midnight where you are rather than wherever the machine thinks it is.
+(**Every hour**, **Daily midnight**). Use **Time zone** to set the clock for a
+cron schedule. A daily midnight workflow then follows that clock, even when
+its machine is in a different time zone.
 
 In unreleased 0.3 development source, a one-time schedule saves one absolute
 instant. Choose a date and time, or enter a relative delay such as **in 20 min**;
@@ -1178,11 +1192,16 @@ choose **Debug in editor**. This works for private and Team Runs. The editor
 opens Step I/O for that step and shows the Run on the canvas. For a repeated
 step, choose the loop item you want to inspect. Output, its pin, **Test step**, and
 **Re-run from here** use the selected item when you are debugging that step.
+Output shows the selected attempt's number and its recorded failure reason.
+If the current prompt or Code step has changed, Step I/O shows **Edited since
+the run**.
 
 Fix the step and choose **Re-run from here**. The new Run uses your current
 draft, including unsaved edits, or the newer saved revision of the same
 Workflow. It starts at the selected occurrence with the source Run's inputs
-and workspace. Reused prerequisites carry their original results forward.
+and workspace. The new Run says **Replayed**; choose it to open the source Run.
+The Map marks visible completed prerequisites as **Reused**. It does not show
+reused loop items until the new Run has an item row to select.
 The selected step and subsequent work can have real effects. The editor
 shows access or revision refusals. A change to a prerequisite can stop the
 new Run. The source Run stays in history.
@@ -1608,11 +1627,15 @@ run the imported definition.
 
 Both YAML and JSON use the same strict document wrapper with
 `kind: "happier.workflow"` and `version: 1`; the nested definition has its own
-`version: 1`. For example, this portable definition contains one Wait-for-you step:
+`version: 1`. The wrapper carries the Workflow's title and description when
+present. You can also import older files that omit them. This portable
+definition contains one Wait-for-you step:
 
 ```yaml
 kind: happier.workflow
 version: 1
+title: Review before continuing
+description: Pause here for a person to check the work.
 definition:
   version: 1
   defaults: {}
@@ -1679,3 +1702,11 @@ through the normal Run lifecycle.
 - [Feature flags](/extras/feature-flags) — the `workflows` gate and its released compatibility alias.
 - [Webhook ingress](/plugins/guides/webhooks) — declaring the events a workflow can bind to.
 - [CLI](/apps/cli)
+
+
+An `exists` condition is false when its referenced step was skipped or never ran.
+This applies to all Workflows, including cleanup in **Always at end**. The
+**Work a labelled queue** starter first checks whether it acquired the Task
+claim, then checks whether it opened a pull request. After a work failure or
+Cancel following the claim, it releases that exact claim; without a claim,
+it makes no settlement request.

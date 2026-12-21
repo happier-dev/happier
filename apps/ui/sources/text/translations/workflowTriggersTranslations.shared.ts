@@ -523,6 +523,7 @@ export const en = {
         turnOn: 'Turn on',
         deleteTrigger: 'Delete trigger',
         repeat: 'Repeats',
+        timezone: 'Time zone',
         interval: {
             mode: 'Every…',
             period: 'Every',

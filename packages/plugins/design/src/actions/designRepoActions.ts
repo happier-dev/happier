@@ -39,7 +39,7 @@ const repoWorkInput = { ref: DesignRepoRefSchema, work: DesignWorkV1Schema, medi
 const readInput = z.strictObject({ ref: DesignRepoRefSchema, includeAssets: DesignRepoAssetDemandSchema.optional(),
     includeAssetMimes: z.literal(true).optional(),
     repoSaveBasis: DesignRepoSaveBasisSchema.optional(), verifyAllObserved: z.boolean().optional(),
-    assetChunk: DesignRepoAssetChunkRequestSchema.optional() });
+    assetChunk: DesignRepoAssetChunkRequestSchema.optional(), assetTransferClose: z.string().min(1).optional() });
 const repoSaveFields = { ...repoWorkInput, before: DesignWorkV1Schema, title: z.string().optional(), repoSaveBasis: DesignRepoSaveBasisSchema,
     confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional() };
 const saveInput = z.union([
@@ -58,17 +58,32 @@ function decodeMedia(input: z.infer<typeof DesignRepoActionMediaSchema>) {
 
 export const designRepoActions = {
     [DESIGN_ACTION_IDS.repoRead]: { ...daemonAction('Read Design from checkout', 'read', readInput,
-        z.union([DesignRepoReadResultSchema, DesignRepoAssetChunkResultSchema]),
-        async ({ ref, assetChunk, ...options }, context) => {
-            const checkout = await admitDesignRepoCheckout(context, ref, 'read');
-            if (assetChunk) {
-                return readDesignRepoAssetChunk(checkout, ref, assetChunk);
+        z.union([DesignRepoReadResultSchema, DesignRepoAssetChunkResultSchema, z.strictObject({ closed: z.literal(true) })]),
+        async ({ ref, assetChunk, assetTransferClose, ...options }, context): Promise<JsonValue> => {
+            if (assetTransferClose) {
+                await context.services.worktreeEnvironment?.closeTransfer?.({ id: assetTransferClose });
+                return { closed: true };
             }
-            const { media, designSystemRef, ...opened } = await openDesignRepoWork(checkout, ref, options);
+            if (assetChunk) {
+                return readDesignRepoAssetChunk(context, assetChunk);
+            }
+            const checkout = await admitDesignRepoCheckout(context, ref, 'read');
+            const { media, designSystemRef, mediaTransferPaths, ...opened } = await openDesignRepoWork(checkout, ref, options);
             const base = { ...opened, ...(designSystemRef ? { designSystemRef } : {}) };
+            let transfer: { id: string; paths: Record<string, string> } | undefined;
+            if (media?.assets.size) {
+                if (!checkout.openReadTransfer || !context.services.worktreeEnvironment?.readTransfer || !context.services.worktreeEnvironment.closeTransfer) {
+                    throw new PluginError({ code: 'source_unavailable', message: 'This Machine does not support finite repository media transfers.' });
+                }
+                const issued = await checkout.openReadTransfer({ paths: Object.values(mediaTransferPaths) });
+                transfer = { id: issued.id, paths: mediaTransferPaths };
+            }
+            const encoded = media && encodeDesignRepoActionMediaForEnvelope(base, {
+                assets: media.assets.values(), fontFaces: media.fontFaces, ...(transfer ? { transfer } : {}),
+            });
             return {
                 ...base,
-                ...(media ? { media: encodeDesignRepoActionMediaForEnvelope(base, { assets: media.assets.values(), fontFaces: media.fontFaces }) } : {}),
+                ...(encoded ? { media: encoded } : {}),
             };
         }), returnsContent: 'files' },
     [DESIGN_ACTION_IDS.repoSave]: daemonAction('Save Design to checkout', 'write', saveInput, DesignRepoSaveResultSchema,

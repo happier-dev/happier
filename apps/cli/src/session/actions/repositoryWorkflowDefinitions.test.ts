@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
+import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { WorkflowRepositoryDefinitionGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRepositoryDefinitionUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { executeConfiguredFilesystemEffect } from '@/rpc/handlers/fileSystem/filesystemEffectOperation';
 import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
 import { createRepositoryWorkflowDefinitions } from './repositoryWorkflowDefinitions';
@@ -43,7 +45,16 @@ async function fixture() {
     context, project, rootPath, executeFilesystem,
     trust: createProjectSetupTrustClient({ credentials: { token, encryption: null }, serverHttpBaseUrl: 'https://home.example' }),
   });
-  return { open, rootPath, rows };
+  const action = (token: string, context: ActionExecutorContext) => {
+    const unexpected = (): never => { throw new Error('unexpected_artifact_operation'); };
+    const definitions = createWorkflowDefinitionActions({ artifactStore: {
+      read: unexpected, list: unexpected, create: unexpected, update: unexpected, delete: unexpected,
+    }, encodeListCursor: unexpected, assertDefinitionWriteAllowed: unexpected });
+    const repository = open(token, context);
+    return createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions,
+      repositoryDefinitions: repository, runs: { execute: unexpected } });
+  };
+  return { open, action, rootPath, rows };
 }
 
 afterEach(async () => {
@@ -53,6 +64,61 @@ afterEach(async () => {
 
 describe('repository Workflow save', () => {
   const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+
+  it('preserves invalid YAML diagnostics through the real Workflow Action executor on open and save', async () => {
+    const { action, rootPath } = await fixture();
+    const execute = action('author', person);
+    const yaml = 'kind: happier.workflow\nversion: 1\nversion: 1\n';
+    await writeFile(join(rootPath, path), yaml);
+    await expect(execute({ actionId: 'workflow.definition.get', input: { workflow }, context: person }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'invalid_input', details: {
+        code: 'workflow_document_invalid_yaml', yaml, yamlLocation: { line: 3, column: 1 },
+      } });
+    await expect(execute({ actionId: 'workflow.definition.update', input: { workflow, expectedHash: digest(yaml), yaml }, context: person }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'invalid_input', details: {
+        code: 'workflow_document_invalid_yaml', yamlLocation: { line: 3, column: 1 },
+      } });
+    expect(await readFile(join(rootPath, path), 'utf8')).toBe(yaml);
+  });
+
+  it('keeps authored details when repairing a semantically invalid repository definition', async () => {
+    const { action, rootPath } = await fixture();
+    const execute = action('author', person);
+    const opened = WorkflowRepositoryDefinitionGetResultV1Schema.parse(await execute({
+      actionId: 'workflow.definition.get', input: { workflow }, context: person,
+    }));
+    const invalid = JSON.stringify({ ...opened.document, title: 'Repair title', description: 'Repair description',
+      definition: { ...opened.document.definition, blocks: [opened.document.definition.blocks[0], opened.document.definition.blocks[0]] } });
+    await writeFile(join(rootPath, path), invalid);
+    await expect(execute({ actionId: 'workflow.definition.update', input: {
+      workflow, expectedHash: digest(invalid), definition: opened.document.definition,
+    }, context: person })).resolves.toMatchObject({ workflow });
+    expect(await execute({ actionId: 'workflow.definition.get', input: { workflow }, context: person }))
+      .toMatchObject({ document: { title: 'Repair title', description: 'Repair description', definition: opened.document.definition } });
+  });
+
+  it('keeps current authored details when later definition updates omit either field and reopens them', async () => {
+    const { action } = await fixture();
+    const execute = action('author', person);
+    const read = async () => WorkflowRepositoryDefinitionGetResultV1Schema.parse(await execute({
+      actionId: 'workflow.definition.get', input: { workflow }, context: person,
+    }));
+    let opened = await read();
+    const save = async (details: { title?: string; description?: string }) => {
+      await execute({ actionId: 'workflow.definition.update', input: {
+        workflow, expectedHash: opened.digest, definition: opened.document.definition, ...details,
+      }, context: person });
+      opened = await read();
+    };
+    await save({ title: 'First title', description: 'First description' });
+    await save({ title: 'Second title', description: 'Second description' });
+    await save({});
+    expect(opened.document).toMatchObject({ title: 'Second title', description: 'Second description' });
+    await save({ title: 'Third title' });
+    expect(opened.document).toMatchObject({ title: 'Third title', description: 'Second description' });
+    await save({ description: 'Third description' });
+    expect(opened.document).toMatchObject({ title: 'Third title', description: 'Third description' });
+  });
 
   it('opens a legacy cleanup read-only and upgrades its position only on explicit save', async () => {
     const { open, rootPath } = await fixture();
@@ -89,11 +155,18 @@ describe('repository Workflow save', () => {
   });
 
   it('trusts the guarded write receipt for its author and leaves the peer requiring review', async () => {
-    const { open, rows } = await fixture();
-    await expect(open('author', person).update({ workflow, expectedHash: digest(initial), yaml: changed }))
-      .resolves.toMatchObject({ consent: 'trusted', digest: digest(changed) });
-    expect(rows.get('Bearer author')).toEqual({ t: 'plain', v: { project, digestsByPath: { [path]: digest(changed) } } });
-    await expect(open('author', person).get(workflow)).resolves.toMatchObject({ consent: 'trusted' });
+    const { open, rootPath, rows } = await fixture();
+    const owner = open('author', person);
+    const opened = await owner.get(workflow);
+    const details = { title: 'Repository review', description: 'Read this first.\nThen continue.' };
+    const saved = await owner.update(WorkflowRepositoryDefinitionUpdateRequestV1Schema.parse({
+      workflow, expectedHash: opened.digest, definition: opened.document.definition, ...details,
+    }));
+    expect(saved).toMatchObject({ consent: 'trusted', digest: digest(await readFile(join(rootPath, path), 'utf8')) });
+    expect(rows.get('Bearer author')).toEqual({ t: 'plain', v: { project, digestsByPath: { [path]: saved.digest } } });
+    await expect(open('author', person).get(workflow)).resolves.toMatchObject({
+      consent: 'trusted', document: { ...details, definition: opened.document.definition },
+    });
     await expect(open('peer', person).get(workflow)).resolves.toMatchObject({ consent: 'review_required' });
   });
 
@@ -179,10 +252,11 @@ describe('repository Workflow save', () => {
     const valid = await open('author', person).get(workflow);
     expect(WorkflowRepositoryDefinitionGetResultV1Schema.parse(valid)).toEqual(valid);
 
-    await writeFile(join(rootPath, path), 'not: [valid: yaml');
+    const invalidYaml = 'kind: happier.workflow\nversion: 1\nversion: 1\n';
+    await writeFile(join(rootPath, path), invalidYaml);
     await expect(open('author', person).get(workflow)).rejects.toMatchObject({
       code: 'invalid_input',
-      details: { code: 'workflow_document_invalid_yaml', yaml: 'not: [valid: yaml' },
+      details: { code: 'workflow_document_invalid_yaml', yaml: invalidYaml, yamlLocation: { line: 3, column: 1 } },
     });
 
     await writeFile(join(rootPath, path), Buffer.from([0xff, 0xfe]));

@@ -338,21 +338,44 @@ function WorkflowSentenceRowsChip(
     renderOutput?: () => React.ReactNode;
   }>,
 ) {
-  const { open, onOpenChange } = props;
-  // Event setup replaces the Settings rows and retains the trigger owner's draft.
-  const [stepping, setStepping] = React.useState(false);
   const anchorRef = React.useRef<View | null>(null);
-  const close = React.useCallback(() => {
-    onOpenChange(false);
-    setStepping(false);
-  }, [onOpenChange]);
+  return (
+    <>
+      <WorkflowSentenceChip
+        anchorRef={anchorRef}
+        kind={props.placeholder ? 'placeholder' : 'option'}
+        label={props.label}
+        title={props.title}
+        struck={props.struck}
+        open={props.open}
+        hasPopup="dialog"
+        onPress={() => props.onOpenChange(!props.open)}
+        testID={props.testID}
+      />
+      {!props.open ? null : props.folderSetup
+        ? <FolderWatchDraftPopover {...props} anchorRef={anchorRef} onClose={() => props.onOpenChange(false)} />
+        : <WorkflowTriggerInspector {...props} anchorRef={anchorRef} onClose={() => props.onOpenChange(false)} />}
+    </>
+  );
+}
+
+/** Canvas, Sentence and List show the same trigger editor and Input/Output owners. */
+export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine, 'renderRows' | 'readInputSchema' | 'renderOutput' | 'payloadless'> & Readonly<{
+  testID: string;
+  title: string;
+  glyph: IconName;
+  compact: boolean;
+  anchorRef: React.RefObject<View | null>;
+  onClose: () => void;
+}>) {
+  const [stepping, setStepping] = React.useState(false);
   const portalId = React.useId();
   const layerPortal = useLayerOverlayPortal();
   const nearestPortal = useOverlayPortal();
   const portal = nearestPortal ?? layerPortal;
   // A trigger that declares no fields (a schedule, or one not set up yet) has no Input column to show.
-  const fields = open && !props.payloadless ? listWorkflowEventPayloadFields(props.readInputSchema?.() ?? null) : [];
-  const overlay = open && !props.folderSetup ? (
+  const fields = !props.payloadless ? listWorkflowEventPayloadFields(props.readInputSchema?.() ?? null) : [];
+  const overlay = (
     <WorkflowStepIoFrame
       testID={`${props.testID}-step-io`}
       label={stepping ? t('workflows.triggers.popover.configureEvent') : props.sentence ?? props.title}
@@ -360,8 +383,8 @@ function WorkflowSentenceRowsChip(
       kindLine={t('workflows.destination.columns.trigger')}
       initialTab="settings"
       compact={props.compact}
-      anchorRef={anchorRef}
-      onClose={close}
+      anchorRef={props.anchorRef}
+      onClose={props.onClose}
       inputPane={fields.length === 0 ? null : <WorkflowTriggerInputPane fields={fields} />}
       outputPane={props.renderOutput?.()
         ?? <WorkflowStepIoPaneNote title={t('workflows.run.stepIo.output')} note={t('workflows.run.stepIo.noRunValue')} />}
@@ -382,31 +405,9 @@ function WorkflowSentenceRowsChip(
         )}
       </ScrollView>}
     />
-  ) : null;
-  useNativeOverlayPortalNode({ overlayPortal: portal, portalId, enabled: open && !props.folderSetup, content: overlay });
-  return (
-    <>
-      <WorkflowSentenceChip
-        anchorRef={anchorRef}
-        kind={props.placeholder ? 'placeholder' : 'option'}
-        label={props.label}
-        title={props.title}
-        struck={props.struck}
-        open={open}
-        hasPopup="dialog"
-        onPress={() => {
-          if (open) close();
-          else {
-            setStepping(false);
-            onOpenChange(true);
-          }
-        }}
-        testID={props.testID}
-      />
-      {open && props.folderSetup ? <FolderWatchDraftPopover {...props} anchorRef={anchorRef} onClose={close} />
-        : portal === null ? overlay : null}
-    </>
   );
+  useNativeOverlayPortalNode({ overlayPortal: portal, portalId, enabled: true, content: overlay });
+  return portal === null ? overlay : null;
 }
 
 function FolderWatchDraftPopover(props: Pick<WorkflowTriggerSentenceLine, 'renderRows'> & Readonly<{

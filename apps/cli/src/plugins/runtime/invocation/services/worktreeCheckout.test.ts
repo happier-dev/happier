@@ -13,6 +13,10 @@ import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '@/rpc/handlers/fileSystem/acce
 import { createPluginInvocationHostPolicyResolver } from '../../hostAccess/resolve';
 import { bindWorktreeCheckoutAdmission } from './worktreeCheckout';
 import { openLocalWorktreeCheckout } from '@/rpc/handlers/fileSystem/worktreeCheckout';
+import { createWorktreeReadTransferHost } from '@/transfers/worktreeReadTransfer';
+import { TransferSessionStore } from '@happier-dev/transfers/node';
+import { configuration } from '@/configuration';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
 
 async function guestCheckoutFixture() {
     const root = await mkdtemp(join(tmpdir(), 'happier-worktree-checkout-'));
@@ -57,27 +61,33 @@ async function guestCheckoutFixture() {
         isCurrent: async () => true, createRequestHeaders: async () => ({ Authorization: 'Bearer guest' }) } };
     const signal = new AbortController().signal;
     const opened: string[] = [];
+    const store = new TransferSessionStore({ ttlMs: configuration.filesTransferSessionTtlMs });
+    onTestFinished(() => store.dispose());
+    const transfers = createWorktreeReadTransferHost(store);
+    const checkoutContext: ActionExecutorContext = { surface: 'agent', authority: 'account_automation',
+        runtimeAccountId: 'owner', externalActionTarget: target, externalActionExecutionAuthorization: authorization };
     const select = (access: ('read' | 'write')[]) => createPluginInvocationHostPolicyResolver()({ pluginId: 'test.worktree',
         qualifiedId: 'test.worktree/write', occurrenceId: 'occurrence' }, { surface: 'agent', hostAccessRequests: [{ required: true,
             request: { id: 'checkout', reason: 'Edit the work', capability: 'filesystem', scope: { access, locations: [{ root: 'workspace' }] } },
         }] }).serviceBinding;
     const bind = (access: ('read' | 'write')[], workspaceWrites?: 'deny') => bindWorktreeCheckoutAdmission({ machineId,
-        seed: { signal, approvalContext: { surface: 'agent', authority: 'account_automation', workspaceWrites,
-            externalActionTarget: target, externalActionExecutionAuthorization: authorization } },
+        seed: { signal, approvalContext: { ...checkoutContext, workspaceWrites },
+            retainCleanup: cleanup => onTestFinished(() => cleanup.dispose()) },
         binding: select(access), readAccount: async () => ({ account: { authorization, effectActionId: actionId }, serverId,
             homeServerId: serverId, serverHttpBaseUrl: 'https://worktree.test' }),
-        openFilesystem: async ({ rootPath, context }) => {
+        openFilesystem: async ({ rootPath, context, signal: checkoutSignal, retainCleanup }) => {
             opened.push(rootPath);
             expect(context.externalActionExecutionAuthorization).toBe(authorization);
-            return openLocalWorktreeCheckout({ rootPath, signal, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+            return transfers.open({ context, signal: checkoutSignal, retainCleanup: retainCleanup!,
+                open: transferSignal => openLocalWorktreeCheckout({ rootPath, signal: transferSignal, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY }) });
         },
     });
 
-    return { root, machineId, workspaceId, checkout, alternate, custodian, post, bind, opened };
+    return { root, machineId, workspaceId, checkout, alternate, custodian, post, bind, opened, transfers, checkoutContext };
 }
 
 it('admits a guest Agent’s exact checkout once and enforces the declared access', async () => {
-    const { machineId, workspaceId, alternate, custodian, post, bind } = await guestCheckoutFixture();
+    const { machineId, workspaceId, alternate, custodian, post, bind, transfers, checkoutContext } = await guestCheckoutFixture();
     await expect(bind(['read'])({ workspaceId, machineId, access: 'write' })).rejects.toMatchObject({ code: 'access_denied' });
     await expect(bind(['read', 'write'], 'deny')({ workspaceId, machineId, access: 'write' })).rejects.toMatchObject({ code: 'access_denied' });
     await expect(bind(['read'])({ workspaceId, machineId: 'offline', access: 'read' })).resolves.toBeUndefined();
@@ -94,6 +104,12 @@ it('admits a guest Agent’s exact checkout once and enforces the declared acces
         .resolves.toMatchObject({ success: true });
     expect(await readFile(join(alternate, 'work.json'), 'utf8')).toBe('other work');
     expect(await readFile(join(custodian, 'work.json'), 'utf8')).toBe('private work');
+    const transfer = await port!.openReadTransfer!({ paths: ['work.json'] });
+    expect(await transfers.read(checkoutContext, { id: transfer.id, path: 'work.json', offset: 0, length: 3 }))
+        .toEqual({ bytes: Buffer.from('upd'), sizeBytes: 7 });
+    expect(await transfers.read(checkoutContext, { id: transfer.id, path: 'work.json', offset: 3, length: 4 }))
+        .toEqual({ bytes: Buffer.from('ated'), sizeBytes: 7 });
+    await transfers.close(checkoutContext, transfer);
     expect(post).toHaveBeenCalledTimes(1);
     await expect(bind(['read'])({ workspaceId: 'custodian-only', machineId, access: 'read' })).resolves.toBeUndefined();
 });

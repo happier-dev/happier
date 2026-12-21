@@ -1521,11 +1521,14 @@ describe('managed workflow Run presentation', () => {
         })).toBe(formatWorkflowRunOutcomeSentence({ run: done, coverage }));
     });
 
-    it('shows that Cancel skipped cleanup on the assigned Machine even after it reconnects', () => {
+    it('explains why any cleanup would have been skipped even after the assigned Machine reconnects', () => {
         const run = createWorkflowRunSummaryFixture({ state: 'cancelled', errorCode: WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1 });
         const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false });
         const machine = { name: 'Mac Studio', reachable: true };
-        expect(formatWorkflowRunOutcomeSentence({ run, coverage, machine })).toMatch(/cleanup.*Mac Studio.*offline/i);
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage, machine }))
+            .toBe('Cancelled · Mac Studio was offline, so any cleanup steps didn’t run');
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage }))
+            .toBe('Cancelled · the Machine was offline, so any cleanup steps didn’t run');
         expect(formatWorkflowRunOutcomeSentence({ run: { ...run, errorCode: null }, coverage, machine })).not.toMatch(/cleanup/i);
     });
 

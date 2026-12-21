@@ -60,7 +60,7 @@ import { resolveWorkflowDefinitionRefV1, type WorkflowResolvedRepositoryDefiniti
 import { WorkflowRunAdmissionPreparationResultV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema, type WorkflowRunRecipientCensusResponseV1, type WorkflowRunExecutionAdmissionV1 } from '../../workflows/workflowRunKeyV1.js';
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunEncryptionV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
 import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
-  resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '../../workflows/workflowInvocationStructureV1.js';
+  resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '../../workflows/workflowInvocationStructureV1.js';
 import { decodeExecutionRunResultObservation, validateExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '../../execution/runs/resultContract.js';
 import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
@@ -2152,6 +2152,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         throw createActionExecuteFailureError({ ok: false, effectAttempted: false,
           errorCode: materialized.error.code, error: materialized.error.code, details: materialized.error });
       }
+      if (executionSeed?.kind === 'test_step') {
+        const locate = createWorkflowAuthoredOccurrenceLocatorV1(materialized.snapshot.authoredDefinition, materialized.snapshot.frozenChildren);
+        if (!resolveWorkflowExecutionSeedTargetV1(locate, executionSeed.fromOccurrencePath, executionSeed.kind)) {
+          throw workflowError('invalid_input');
+        }
+      }
       const reviewedFiles = await Promise.all(repositoryFiles.values());
       const repositoryDigests = reviewedFiles.length > 0
         ? Object.fromEntries(reviewedFiles.map(file => [file.workflow, file.digest])) : replaySnapshot?.repositoryDigests;
@@ -2350,6 +2356,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       parentRecordId?: string | null;
       memberOrdinal?: string;
       lifecycles?: readonly WorkflowInvocationLifecycleV1[];
+      invocationIds?: readonly string[];
       indexOnly?: boolean;
     }>,
   ) => {
@@ -2359,6 +2366,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(filter && Object.hasOwn(filter, 'parentRecordId') ? { parentRecordId: filter.parentRecordId } : {}),
         ...(filter?.memberOrdinal !== undefined ? { memberOrdinal: filter.memberOrdinal } : {}),
         ...(filter?.lifecycles !== undefined ? { lifecycles: filter.lifecycles } : {}),
+        ...(filter?.invocationIds !== undefined ? { invocationIds: filter.invocationIds } : {}),
         ...(cursor ? { cursor } : {}),
         pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
       }, signal ? { signal } : {}));
@@ -2411,13 +2419,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     signal?: AbortSignal,
   ): Promise<InvocationGraph> => {
     const indexById = new Map<string, WorkflowRunInvocationIndexV1>();
+    const indexPages: WorkflowRunInvocationIndexV1[][] = [];
     const children = new Map<string | null, WorkflowRunInvocationIndexV1[]>();
     let cursor: string | undefined;
     do {
       const page = await readRunInvocationProgressPage(runId, cursor, signal, { indexOnly: true });
       if (!Array.isArray(page.invocations)) throw workflowError('content_unavailable');
-      for (const raw of page.invocations) {
-        const index = WorkflowRunInvocationIndexV1Schema.parse(raw);
+      const pageIndexes = page.invocations.map(raw => WorkflowRunInvocationIndexV1Schema.parse(raw));
+      indexPages.push(pageIndexes);
+      for (const index of pageIndexes) {
         if (index.runId !== runId) throw workflowError('content_unavailable');
         indexById.set(index.id, index);
         const members = children.get(index.parentRecordId) ?? [];
@@ -2460,17 +2470,35 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
     }
 
-    const applicableEntries = [...indexById].filter(([id]) => applicable.has(id));
-    const loadedRows = await Promise.all(applicableEntries.map(async ([id, expected]) => {
-      const row = await readPriorProgress(runId, id, encryption, signal);
-      if (row.index.id !== id || row.index.runId !== runId || row.index.parentRecordId !== expected.parentRecordId
-        || row.index.memberOrdinal !== expected.memberOrdinal || row.index.attempt !== expected.attempt
-        || row.index.lifecycle !== expected.lifecycle || row.index.contentRevision !== expected.contentRevision) {
-        throw workflowError('currentness_conflict');
-      }
-      return [id, row] as const;
-    }));
-    const graph = new Map<string, PriorInvocationRow>(loadedRows);
+    const graph = new Map<string, PriorInvocationRow>();
+    // Select only the cut's physical rows. The source index pages bound each ID
+    // request, and the same storage pager bounds the private response bytes.
+    for (const indexPage of indexPages) {
+      const invocationIds = indexPage.filter(index => applicable.has(index.id)).map(index => index.id);
+      if (invocationIds.length === 0) continue;
+      const remaining = new Set(invocationIds);
+      let progressCursor: string | undefined;
+      do {
+        const page = await readRunInvocationProgressPage(runId, progressCursor, signal, { invocationIds });
+        if (!Array.isArray(page.invocations)) throw workflowError('content_unavailable');
+        const envelopes = record(page.progressEnvelopesByInvocationId);
+        const parentRevision = readProgressParentRevision(page.parentRevision);
+        for (const raw of page.invocations) {
+          const index = WorkflowRunInvocationIndexV1Schema.parse(raw);
+          const expected = indexById.get(index.id);
+          if (!expected || !remaining.delete(index.id) || index.runId !== runId
+            || index.sequence !== expected.sequence || index.parentRecordId !== expected.parentRecordId
+            || index.memberOrdinal !== expected.memberOrdinal || index.attempt !== expected.attempt
+            || index.lifecycle !== expected.lifecycle || index.contentRevision !== expected.contentRevision) {
+            throw workflowError('currentness_conflict');
+          }
+          graph.set(index.id, { ...encryption, index, parentRevision,
+            progress: openProgress(runId, index, envelopes[index.id], encryption) });
+        }
+        progressCursor = typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
+      } while (progressCursor);
+      if (remaining.size !== 0) throw workflowError('currentness_conflict');
+    }
     return resolveCurrentInvocationGraph(graph);
   };
 
@@ -4033,13 +4061,34 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const { stepProgress, stepProgressCurrentness, startWaitReason } = openRootProgress(args.input.runId, snapshot.rootProgress, enc, accountId);
       const heldStep = snapshot.heldProgress === undefined ? undefined
         : projectHeldStep(snapshot.heldProgress, args.input.runId, accountId, enc, path => authoredStepContext(accepted, path));
+      const replaySeed = 'executionSeed' in accepted && accepted.executionSeed?.kind === 'replay'
+        ? accepted.executionSeed : undefined;
+      const replaySource = replaySeed?.source;
+      const locateReplay = replaySource && createWorkflowAuthoredOccurrenceLocatorV1(replaySource.definition, replaySource.frozenChildren);
+      const replayCut = replaySeed && locateReplay?.(replaySeed.fromOccurrencePath);
+      const completedBranches = new Set(replaySource?.facts.filter(fact => fact.index.lifecycle === 'completed'
+        && fact.progress.frame?.source.kind === 'branch').map(fact => JSON.stringify(fact.progress.invocationPath)));
+      const reused = replaySource?.facts.filter(fact => {
+        if (fact.index.lifecycle !== 'completed') return false;
+        const path = fact.progress.invocationPath;
+        const occurrence = locateReplay?.(path);
+        return occurrence !== undefined && replayCut !== undefined && compareWorkflowReplayOccurrenceV1({
+          path, order: occurrence.order, cut: replaySeed!.fromOccurrencePath, cutOrder: replayCut.order,
+          wasBranchCompleted: frame => completedBranches.has(JSON.stringify(frame)),
+        }) === 'before';
+      }).map(fact => fact.progress.invocationPath);
       return WorkflowActionOutputSchemasV1[args.actionId].parse({
+        ...(replaySeed === undefined ? {} : { replay: {
+          sourceRunId: replaySeed.source.seededFromRunId, reused,
+        } }),
         run: { ...snapshot.run, origin: projectAcceptedOrigin('origin' in accepted ? accepted.origin : undefined, snapshot.run.origin), stepProgress, stepProgressCurrentness, startWaitReason,
           ...(heldStep === undefined ? {} : { heldStep }) },
         callerAccess: projectRunCallerAccess(snapshot.keyCensus),
         definition: accepted.definition,
         authoredDefinition: accepted.authoredDefinition,
         acceptedContext: projectAcceptedContext(accepted),
+        ...(args.input.includeTriggerEventValues && accepted.triggerEventValues?.length
+          ? { triggerEventValues: accepted.triggerEventValues } : {}),
         checkpoint,
         ...(result === undefined ? {} : { result }),
         ...(finalProducer?.kind === 'same_run' ? { finalOutputInvocationId: finalProducer.recordId } : {}),

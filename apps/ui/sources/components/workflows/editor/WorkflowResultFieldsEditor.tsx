@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { preparePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 
 import {
   findWorkflowBlock,
@@ -11,6 +13,7 @@ import {
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import {
   buildWorkflowResultFieldsContract,
+  findInvalidWorkflowResultFieldName,
   isWorkflowResultFieldNameValid,
   projectWorkflowResultFields,
   WORKFLOW_RESULT_FIELD_TYPES,
@@ -27,6 +30,8 @@ import {
 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
@@ -42,13 +47,17 @@ import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { Modal } from '@/modal';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { Modal, type CustomModalInjectedProps } from '@/modal';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 
 import { WorkflowFieldSelect } from './WorkflowStepDataEditor';
 import { WorkflowNumberField } from './WorkflowNumberField';
+import { useWorkflowCardModal } from '../run/useWorkflowCardModal';
 import {
   formatWorkflowResultFieldType,
   WORKFLOW_RESULT_FIELD_TYPE_LABEL_KEY,
@@ -58,7 +67,7 @@ import {
 /**
  * Result → Named fields (04 §6.1, lab `editor-S5`): authors a step's or Wait's
  * result schema through the protocol's named-field projection. Text stays the
- * default; a schema outside the projection stays intact and is only described.
+ * default. An advanced Agent schema stays intact and opens in the raw editor.
  * Renaming or removing a field that later steps read asks first and repairs
  * through the shared draft operations (`rename_result_field`).
  */
@@ -543,20 +552,35 @@ function WorkflowStandardResultFieldsEditor(
   const { draft, block, onChange, testIDPrefix } = props;
   const editable = props.editable !== false;
   const readDraft = props.readDraft ?? (() => draft);
-  const projection = projectWorkflowResultFields(block.kind === 'code' ? block.output : block.result);
-  const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(
-    () => new Set(),
+  const result = block.kind === 'code' ? block.output : block.result;
+  const projection = projectWorkflowResultFields(result);
+  const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(() => new Set());
+  const [schemaOpen, setSchemaOpen] = React.useState(false);
+  const closeSchema = useEventCallback(() => setSchemaOpen(false));
+  const setResult = useEventCallback((next: WorkflowResultContract) => {
+    onChange(updateWorkflowBlock(readDraft(), block.id, (current) => {
+      if (current.kind === 'code') return { ...current, output: next };
+      if (current.kind === 'step' || current.kind === 'wait') return { ...current, result: next };
+      return current;
+    }));
+  });
+  const applySchema = useEventCallback((schema: PluginJsonSchemaV2) => {
+    setResult({ kind: 'json', schema });
+    closeSchema();
+  });
+  const schema = editable && block.kind === 'step' && result?.kind === 'json' ? result.schema : null;
+  const schemaTitle = t('workflows.run.stepIo.editJsonSchema');
+  const sheetProps = React.useMemo(() => schema === null ? null : { schema, testIDPrefix, onApply: applySchema },
+    [applySchema, schema, testIDPrefix]);
+  useWorkflowCardModal({
+    open: schemaOpen, component: WorkflowResultSchemaSheet, props: sheetProps, identity: block.id,
+    title: schemaTitle, testID: `${testIDPrefix}-schema-sheet`, phonePresentation: 'sheet', onRequestClose: closeSchema,
+  });
+  const editSchema = schema === null ? null : (
+    <SectionContentRow>
+      <TextLinkButton label={schemaTitle} tone="quiet" testID={`${testIDPrefix}-edit-schema`} onPress={() => setSchemaOpen(true)} />
+    </SectionContentRow>
   );
-  const setResult = (result: WorkflowResultContract) =>
-    onChange(
-      updateWorkflowBlock(readDraft(), block.id, (current) =>
-        current.kind === 'code'
-          ? { ...current, output: result }
-          : current.kind === 'step' || current.kind === 'wait'
-            ? { ...current, result }
-            : current,
-      ),
-    );
   const fields = projection.kind === 'fields' ? projection.fields : [];
   const closed = projection.kind === 'fields' ? projection.closed : true;
   const writeFields = (next: readonly WorkflowResultField[]) =>
@@ -572,7 +596,7 @@ function WorkflowStandardResultFieldsEditor(
     });
 
   if (projection.kind === 'decision' || projection.kind === 'advanced') {
-    // A loop's decision contract and an imported advanced schema are read here, never rewritten.
+    // The named-field editor leaves advanced contracts intact. The raw editor can open their exact schema.
     return (
       <ItemGroup>
         <SectionContentRow testID={`${testIDPrefix}-result-${projection.kind}`}>
@@ -582,6 +606,7 @@ function WorkflowStandardResultFieldsEditor(
               : t('workflows.page.inspector.returnsDecision')}
           </Text>
         </SectionContentRow>
+        {editSchema}
       </ItemGroup>
     );
   }
@@ -715,6 +740,44 @@ function WorkflowStandardResultFieldsEditor(
           showDivider={false}
         />
       ) : null}
+      {editSchema}
     </ItemGroup>
+  );
+}
+
+function WorkflowResultSchemaSheet({ schema, onApply, onClose, setChrome, testIDPrefix }: CustomModalInjectedProps & Readonly<{
+  schema: PluginJsonSchemaV2;
+  onApply: (schema: PluginJsonSchemaV2) => void;
+  testIDPrefix: string;
+}>): React.ReactElement {
+  const [source, setSource] = React.useState(() => JSON.stringify(schema, null, 2));
+  const [error, setError] = React.useState<'invalid_schema' | null>(null);
+  const title = t('workflows.run.stepIo.editJsonSchema');
+  const apply = useEventCallback(() => {
+    let next: PluginJsonSchemaV2;
+    try {
+      const document: unknown = JSON.parse(source);
+      if (typeof document !== 'object' || document === null || Array.isArray(document)
+        || findInvalidWorkflowResultFieldName({ kind: 'json', schema: document }) !== null) {
+        setError('invalid_schema');
+        return;
+      }
+      next = preparePluginJsonSchema(document).jsonSchema;
+    } catch {
+      setError('invalid_schema');
+      return;
+    }
+    onApply(next);
+  });
+  useModalCardChrome(setChrome, React.useMemo(() => ({
+    kind: 'card', title, phonePresentation: 'sheet', testID: `${testIDPrefix}-schema-sheet`,
+    footer: <ModalCardFooterActions cancel={{ onPress: onClose, testID: `${testIDPrefix}-schema-cancel` }}>
+      <RoundButton title={t('common.apply')} testID={`${testIDPrefix}-schema-apply`} onPress={apply} />
+    </ModalCardFooterActions>,
+  }), [apply, onClose, testIDPrefix, title]));
+  return (
+    <FieldTextInput value={source} onChangeText={value => { setSource(value); setError(null); }} multiline monospace minLines={8}
+      accessibilityLabel={title} autoCapitalize="none" autoCorrect={false} testID={`${testIDPrefix}-schema-source`}
+      error={error === null ? null : t('workflows.run.stepIo.invalidJsonSchema')} />
   );
 }

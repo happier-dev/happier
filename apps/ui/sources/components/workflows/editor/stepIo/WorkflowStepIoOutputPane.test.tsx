@@ -36,6 +36,11 @@ vi.mock('../useWorkflowTestRunPresentation', async (importOriginal) => {
 
 const { WorkflowStepIoOutputPane } = await import('./WorkflowStepIoOutputPane');
 
+function StatefulOutputPane(props: Omit<React.ComponentProps<typeof WorkflowStepIoOutputPane>, 'format' | 'onSelectFormat'>) {
+  const [format, onSelectFormat] = React.useState<React.ComponentProps<typeof WorkflowStepIoOutputPane>['format']>('preview');
+  return <WorkflowStepIoOutputPane {...props} format={format} onSelectFormat={onSelectFormat} />;
+}
+
 const sampleDefinition: WorkflowDefinitionV1 = {
   version: 1,
   defaults: {},
@@ -84,7 +89,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
       id: 'inv-1',
       contentRevision: 1,
       status: 'succeeded',
-      attemptNumber: 2,
+      attempt: '1',
       createdAt: '2026-12-09T10:00:00.000Z',
       updatedAt: '2026-12-09T10:00:12.500Z',
       opened: {
@@ -101,7 +106,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
 
     const draftStore = createWorkflowEditorReadable({ name: 'Test', ...sampleDefinition });
     const screen = await renderScreen(
-      <WorkflowStepIoOutputPane
+      <StatefulOutputPane
         draftStore={draftStore}
         blockId="analyze"
         onChange={vi.fn()}
@@ -123,7 +128,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     expect(metrics).not.toBeNull();
     const text = screen.getTextContent();
     expect(text).toContain('12.5');
-    expect(text).toContain('2');
+    expect(text).toContain('workflows.run.attempt:{"attempt":"2"}');
 
     // Format selector switches cleanly across Preview, Table, JSON, and Schema
     expect(screen.findByTestId('test-output-format:preview')).not.toBeNull();
@@ -161,7 +166,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     vi.stubGlobal('navigator', { ...globalThis.navigator, clipboard: { writeText } });
     try {
       const screen = await renderScreen(
-        <WorkflowStepIoOutputPane
+        <StatefulOutputPane
           draftStore={createWorkflowEditorReadable({ name: 'Test', ...sampleDefinition })}
           blockId="analyze" onChange={vi.fn()} editable={false}
           runId="run-1" runDefinition={sampleDefinition} runHistory={emptyHistory} runLifetime={null}
@@ -181,7 +186,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
       id: 'inv-fail',
       contentRevision: 2,
       lifecycle: 'failed',
-      attemptNumber: 3,
+      attempt: '2',
       createdAt: '2026-12-09T10:00:00.000Z',
       updatedAt: '2026-12-09T10:00:04.000Z',
       opened: {
@@ -198,7 +203,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
 
     const draftStore = createWorkflowEditorReadable({ name: 'Test', ...sampleDefinition });
     const screen = await renderScreen(
-      <WorkflowStepIoOutputPane
+      <StatefulOutputPane
         draftStore={draftStore}
         blockId="analyze"
         onChange={vi.fn()}
@@ -228,7 +233,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
       id: 'inv-fail',
       contentRevision: 2,
       lifecycle: 'failed',
-      attemptNumber: 3,
+      attempt: '2',
       createdAt: '2026-12-09T10:00:00.000Z',
       updatedAt: '2026-12-09T10:00:04.000Z',
       opened: {
@@ -245,7 +250,7 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
 
     const draftStore = createWorkflowEditorReadable({ name: 'Test', ...sampleDefinition });
     const screen = await renderScreen(
-      <WorkflowStepIoOutputPane
+      <StatefulOutputPane
         draftStore={draftStore}
         blockId="analyze"
         onChange={vi.fn()}
@@ -269,8 +274,8 @@ describe('WorkflowStepIoOutputPane (D-C2)', () => {
     expect(text).toContain('Action requires explicit approval');
     expect(screen.findByTestId('test-output-metrics')).not.toBeNull();
   });
-  const renderPane = (extra: Partial<React.ComponentProps<typeof WorkflowStepIoOutputPane>> = {}) => renderScreen(
-    <WorkflowStepIoOutputPane
+  const renderPane = (extra: Partial<React.ComponentProps<typeof StatefulOutputPane>> = {}) => renderScreen(
+    <StatefulOutputPane
       draftStore={createWorkflowEditorReadable({ name: 'Test', ...sampleDefinition })}
       blockId="analyze"
       onChange={vi.fn()}

@@ -15,7 +15,7 @@ import { WorkflowDefinitionCreateRequestV1Schema, WorkflowDefinitionUpdateReques
 import { WorkflowDefinitionImportRequestV1Schema, WorkflowDefinitionImportResultV1Schema,
   WorkflowDefinitionExportRequestV1Schema } from '../../workflows/actionsV1.js';
 import { parseWorkflowDocumentJsonIngressV1, parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentJsonV1,
-  serializeWorkflowDocumentYamlV1 } from '../../workflows/workflowDocumentV1.js';
+  readWorkflowDocumentAuthoredDetailsV1, serializeWorkflowDocumentYamlV1 } from '../../workflows/workflowDocumentV1.js';
 import { applyWorkflowDefinitionEditsV1, countWorkflowStepsV1, type WorkflowDefinitionEditRequestV1 } from '../../workflows/workflowDefinitionEditV1.js';
 import { workflowDefinitionPreviewAgentsV1, workflowDefinitionPreviewReviewScopesV1, workflowDefinitionPreviewStepsV1 } from '../../workflows/workflowStepLabel.js';
 import type { createWorkflowTriggerActions } from './workflowTriggerActions.js';
@@ -306,7 +306,9 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       const definition = 'draft' in input ? normalize(input.draft, context) : saved?.definition
         ?? (source?.kind === 'catalog' ? source.definition : undefined);
       if (!definition) throw contentUnavailable('not_found');
-      const document = { kind: 'happier.workflow' as const, version: 1 as const, definition };
+      const details = 'draft' in input ? input : saved?.metadata ?? (source?.kind === 'catalog' ? source.metadata : undefined);
+      const document = { kind: 'happier.workflow' as const, version: 1 as const,
+        ...readWorkflowDocumentAuthoredDetailsV1(details), definition };
       const portable = { document, json: serializeWorkflowDocumentJsonV1(document),
         ...(input.format === 'yaml' ? { yaml: await serializeWorkflowDocumentYamlV1(document) } : {}) };
       return saved === null ? portable

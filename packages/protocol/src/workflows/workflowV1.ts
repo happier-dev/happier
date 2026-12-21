@@ -975,6 +975,18 @@ export function workflowGroupInvocationBlocksV1(group: Extract<WorkflowBlock, { 
   return group.always?.length ? [...group.body, ...group.always] : group.body;
 }
 
+export function workflowRootHandlerStartV1(
+  definition: Pick<WorkflowDefinitionV1, 'blocks' | 'onRunFailure'>,
+  handler: 'onRunFailure' | 'alwaysAtEnd',
+): number {
+  return definition.blocks.length + (handler === 'alwaysAtEnd' ? definition.onRunFailure?.length ?? 0 : 0);
+}
+
+/** An end handler can start before earlier invocation slots have run. */
+export function workflowProducerMayNotHaveRunV1(position: number | undefined, handlerStart: number | undefined): boolean {
+  return position !== undefined && handlerStart !== undefined && position < handlerStart;
+}
+
 /**
  * Structural parse only. Semantic validation (ids, references, scopes, provable
  * bounds and effective Agent resolution) is the walker in

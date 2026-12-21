@@ -1,3 +1,4 @@
+import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import * as React from 'react';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { canActivateCurrentUiContextMount, type CurrentUiContextMountedEnrichment, type CurrentUiContextMountedCommand, type CurrentUiContextHostCommand } from './currentUiContextModel';
@@ -356,6 +357,7 @@ type LocalCommandInvocationState = Readonly<{
     definitions: ReturnType<typeof useCurrentUiContextLocalCommandDefinitions>;
     commandsRef: React.RefObject<readonly CurrentUiContextLocalCommand[]>;
     unbound: 'local' | undefined;
+    presentFailure: boolean;
 }>;
 
 // Native event handlers can outlive their source. Capture only a cleared-on-retire
@@ -381,7 +383,11 @@ function createLocalCommandInvoker(binding: { current: LocalCommandInvocationSta
         const execute: CurrentUiContextMountedCommandExecution['execute'] = (actionId, actionInput) => origin
             ? origin.execute(execution, actionId, actionInput)
             : execution.execute(actionId, actionInput);
-        return (await executeMountedCurrentUiContextCommand({ reader, command, execute, input })).ok;
+        const result = await executeMountedCurrentUiContextCommand({ reader, command, execute, input });
+        if (state.presentFailure && !callerContext && !invocation && composition.isCurrent()) {
+            presentActionExecutionResult(result);
+        }
+        return result.ok;
     };
 }
 
@@ -394,6 +400,8 @@ export function useCurrentUiContextLocalCommands(commands: readonly CurrentUiCon
      * declaration only when composition is absent. Effects must still delegate their canonical Action
      * admission with the caller context; this grants no authority. Retired/inactive providers never fall back. */
     unbound?: 'local';
+    /** Native controls may present the existing dispatcher's typed refusal. Caller-owned executions retain their own presenter. */
+    presentFailure?: boolean;
 }>): Readonly<{
     invoke(key: string, input?: PluginUiJsonValueV1, callerContext?: ActionExecutorContext,
         invocation?: CurrentUiContextCommandInvocation): Promise<boolean>;
@@ -423,8 +431,8 @@ export function useCurrentUiContextLocalCommands(commands: readonly CurrentUiCon
     const binding = React.useMemo<{ current: LocalCommandInvocationState | null }>(() => ({ current: null }),
         [composition, isCurrent, options?.contextKey, options?.unbound, reader]);
     React.useLayoutEffect(() => followSignal(eligible, (on) => {
-        binding.current = on ? { composition, reader, definitions, commandsRef: latestCommands, unbound: options?.unbound } : null;
+        binding.current = on ? { composition, reader, definitions, commandsRef: latestCommands, unbound: options?.unbound, presentFailure: options?.presentFailure === true } : null;
         return () => { binding.current = null; };
-    }), [binding, composition, reader, definitions, options?.unbound, eligible]);
+    }), [binding, composition, reader, definitions, options?.unbound, options?.presentFailure, eligible]);
     return React.useMemo(() => ({ invoke: createLocalCommandInvoker(binding) }), [binding]);
 }

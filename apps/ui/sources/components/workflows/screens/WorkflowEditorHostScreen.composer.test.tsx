@@ -870,6 +870,8 @@ describe('editor workflow composer', () => {
         const project = { machineId: 'repository-machine', directory: '/repository' };
         const openingDigest = 'a'.repeat(64);
         const diskDigest = 'b'.repeat(64);
+        const details = { title: 'Repository review', description: 'Review all tracked changes.' };
+        const changedDescription = 'Review the current checkout first.';
         const definition = savedAgentDefinition();
         const writes: unknown[] = [];
         let reads = 0;
@@ -879,7 +881,8 @@ describe('editor workflow composer', () => {
                 reads += 1;
                 const onDisk = writes.length === 0 ? definition : { ...definition, blocks: [{ ...definition.blocks[0]!, id: 'disk-step' }] };
                 return { workflow, path, digest: writes.length === 0 ? openingDigest : diskDigest, consent: 'review_required',
-                    document: { kind: 'happier.workflow', version: 1, definition: onDisk }, yaml: 'version: 1\n' };
+                    document: { kind: 'happier.workflow', version: 1, ...details, definition: onDisk,
+                        description: writes.length === 0 ? details.description : changedDescription }, yaml: 'version: 1\n' };
             },
         });
         const writeBoundary = await answerExternalActionAccountForHome(home, appliedHome.serverId, {
@@ -906,9 +909,9 @@ describe('editor workflow composer', () => {
             await waitForHomeGovernance(() => expect({ writes: writes.length,
                 refusal: screen.root.findAllByType(SurfaceStateCard).filter(card => card.props.kind === 'error').map(card => card.props.reason),
             }).toMatchObject({ writes: 1 }));
-            expect(writes[0]).toMatchObject({ workflow, expectedHash: openingDigest, definition: { blocks: [{ id: 'local-step' }] } });
+            expect(writes[0]).toMatchObject({ workflow, expectedHash: openingDigest, ...details, definition: { blocks: [{ id: 'local-step' }] } });
             await waitForHomeGovernance(() => expect(screen.root.findAll(node =>
-                node.props.testID === 'workflow-repository-editor-comparison-sheet').length).toBeGreaterThan(0));
+                node.props.testID === 'workflow-repository-editor-comparison-sheet-description-saved').length).toBeGreaterThan(0));
             expect(reads).toBe(2);
             expect(body().props.draftStore.get()).toEqual(localDraft);
             expect(body().props.saveStatus).toMatchObject({ kind: 'unsaved' });
@@ -931,7 +934,8 @@ describe('editor workflow composer', () => {
         const path = '.happier/workflows/switch.yaml';
         const workflow = `repo:${path}`;
         const project = { machineId: 'repository-machine', directory: '/repository' };
-        const document = { kind: 'happier.workflow', version: 1, definition: savedAgentDefinition() } as const;
+        const document = { kind: 'happier.workflow', version: 1, title: 'Checkout review',
+            description: 'Review the worktree.', definition: savedAgentDefinition() } as const;
         const yaml = await serializeWorkflowDocumentYamlV1(document);
         let reads = 0;
         runBoundaries.set(new URL(appliedHome.serverUrl).origin, await answerExternalActionAccountForHome(home, appliedHome.serverId, {
@@ -954,6 +958,8 @@ describe('editor workflow composer', () => {
             expect(yamlAction()).toMatchObject({ disabled: false });
             await act(async () => yamlAction().onSelect());
             await waitForHomeGovernance(() => expect(editor().props.value).toContain('id: visual-edit'));
+            expect(editor().props.value).toContain('title: Checkout review');
+            expect(editor().props.value).toContain('description: Review the worktree.');
             const editedYaml = '# Uncommitted note\n' + editor().props.value.replace('id: visual-edit', 'id: yaml-edit');
             const emit = (type: 'ready' | 'docChanged', payload: Record<string, unknown>) => {
                 screen.root.findByType(WebView).props.onMessage({ nativeEvent: { data: JSON.stringify({ v: 1, type, payload }) } });

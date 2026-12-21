@@ -53,7 +53,7 @@ import {
   WorkflowWaitMetadataV1Schema,
   type WorkflowStepExecutionSelection,
 } from './workflowV1.js';
-import { WorkflowProjectTargetV1Schema, WorkflowWorkspaceProgressV1Schema } from './workflowWorkspaceV1.js';
+import { WorkflowProjectTargetV1Schema, WorkflowWorkspaceProgressV1Schema, type WorkflowWorkspaceDescriptorV1 } from './workflowWorkspaceV1.js';
 import { WorkflowDefinitionContentUnavailableReasonV1Schema } from './workflowDefinitionRefV1.js';
 import { ArtifactSavedByV1Schema } from '../artifacts/artifactBinaryV1.js';
 import { WorkflowDestinationsV1Schema } from './workflowDestinationsV1.js';
@@ -787,6 +787,16 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
 })));
 export type WorkflowProgressEnvelopeV1 = z.infer<typeof WorkflowProgressEnvelopeV1Schema>;
 
+/** Workspace exposed by an authored reference to an exact producer invocation. */
+export function readWorkflowWorkspaceReferenceDescriptorV1(
+  producer: Readonly<Partial<Pick<WorkflowProgressEnvelopeV1, 'blockKind' | 'container' | 'workspace'>>> | undefined,
+): WorkflowWorkspaceDescriptorV1 | undefined {
+  if (producer?.blockKind === 'workflow' && producer.container?.kind === 'body') {
+    return producer.container.frameProjectWorkspace?.descriptor;
+  }
+  return producer?.workspace?.descriptor;
+}
+
 /** One Run's aggregate across opened progress pages, preserving completeness per metric. */
 export function createWorkflowRunUsageAccumulatorV1() {
   let applicableExecutions = 0;
@@ -1305,6 +1315,8 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   z.extend(envelope, {
     errorCode: z.literal('invalid_input'),
     details: z.optional(z.strictObject({
+      yamlLocation: WorkflowDocumentParseFailureV1Schema.shape.yamlLocation,
+      yaml: z.optional(z.string()),
       code: z.optional(z.union([WorkflowDocumentParseFailureV1Schema.shape.code, z.enum(['invalid_input', 'invalid_trigger_target',
         'session_trigger_scope_required', 'session_trigger_kind_unsupported', 'session_trigger_source_mismatch', 'session_trigger_project_mismatch', 'session_trigger_current_turn_requires_session',
         'trigger_definition_envelope_not_allowed', 'legacy_conversion_review_invalid',

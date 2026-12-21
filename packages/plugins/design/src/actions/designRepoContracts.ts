@@ -63,11 +63,15 @@ const DesignRepoDeferredAssetSchema = z.strictObject({
 export const DesignRepoActionMediaSchema = z.strictObject({
     assets: z.array(z.union([DesignRepoInlineAssetSchema, DesignRepoDeferredAssetSchema])),
     fontFaces: DesignPackageFontFacesV1Schema.optional(),
+    transfer: z.strictObject({ id: z.string(), paths: z.record(designId, z.string()) }).optional(),
 });
 export type DesignRepoActionMedia = z.infer<typeof DesignRepoActionMediaSchema>;
 
 export const DesignRepoAssetChunkRequestSchema = z.strictObject({
     assetId: designId,
+    transferId: z.string(),
+    path: z.string(),
+    mime: z.string(),
     offset: z.number().int().nonnegative(),
     length: z.number().int().positive(),
     expectedHash: sha256,
@@ -103,7 +107,8 @@ export function encodeDesignRepoActionMedia(media: Readonly<{
  */
 export function encodeDesignRepoActionMediaForEnvelope(
     envelopeWithoutMedia: Readonly<Record<string, JsonValue>>,
-    media: Readonly<{ assets: Iterable<DesignPackageAssetV1 & { sha256?: string }>; fontFaces?: readonly DesignPackageFontFaceV1[] }>,
+    media: Readonly<{ assets: Iterable<DesignPackageAssetV1 & { sha256?: string }>; fontFaces?: readonly DesignPackageFontFaceV1[];
+        transfer?: DesignRepoActionMedia['transfer'] }>,
     deferred: readonly z.infer<typeof DesignRepoDeferredAssetSchema>[] = [],
 ): DesignRepoActionMedia {
     const assets: DesignRepoActionMedia['assets'] = [...deferred];
@@ -120,6 +125,7 @@ export function encodeDesignRepoActionMediaForEnvelope(
                 media: {
                     assets: candidateAssets,
                     ...(fontFaces === undefined ? {} : { fontFaces }),
+                    ...(media.transfer ? { transfer: media.transfer } : {}),
                 },
             };
             if (isExternalActionResultWithinResponseEnvelopeLimitV1(candidateEnvelope)) {
@@ -138,7 +144,7 @@ export function encodeDesignRepoActionMediaForEnvelope(
             },
         });
     }
-    return { assets, ...(fontFaces === undefined ? {} : { fontFaces }) };
+    return { assets, ...(fontFaces === undefined ? {} : { fontFaces }), ...(media.transfer ? { transfer: media.transfer } : {}) };
 }
 
 export function fitDesignRepoActionMediaForEnvelope(envelope: Readonly<Record<string, JsonValue>>, media: DesignRepoActionMedia) {
@@ -147,6 +153,7 @@ export function fitDesignRepoActionMediaForEnvelope(envelope: Readonly<Record<st
         assets: media.assets.flatMap(entry => 'base64' in entry
             ? [{ assetId: entry.assetId, mime: entry.mime, bytes: decodeBase64(entry.base64) }] : []),
         fontFaces: media.fontFaces,
+        transfer: media.transfer,
     }, media.assets.filter(entry => 'transfer' in entry));
 }
 
@@ -168,40 +175,52 @@ export function decodeDesignRepoActionMedia(media: DesignRepoActionMedia) {
 export async function resolveDesignRepoActionMedia(
     media: DesignRepoActionMedia,
     readChunk: (request: DesignRepoAssetChunkRequest) => Promise<DesignRepoAssetChunkResult>,
+    closeTransfer: (id: string) => Promise<void>,
 ): Promise<{ assets: Map<string, DesignPackageAssetV1>; fontFaces: DesignPackageFontFaceV1[] }> {
     const assets = new Map<string, DesignPackageAssetV1>();
-    for (const entry of media.assets) {
-        if ('base64' in entry) {
-            assets.set(entry.assetId, { assetId: entry.assetId, mime: entry.mime, bytes: decodeBase64(entry.base64) });
-            continue;
-        }
-        const { sizeBytes, sha256: expectedHash, chunkBytes } = entry.transfer;
-        let assembled: Uint8Array | undefined;
-        let offset = 0;
-        while (offset < sizeBytes) {
-            const length = Math.min(chunkBytes, DESIGN_REPO_MEDIA_CHUNK_BYTES, sizeBytes - offset);
-            const chunk = await readChunk({ assetId: entry.assetId, offset, length, expectedHash });
-            const decoded = decodeBase64(chunk.base64);
-            if (chunk.assetId !== entry.assetId || chunk.mime !== entry.mime || chunk.offset !== offset
-                || chunk.sizeBytes !== sizeBytes || chunk.sha256 !== expectedHash || decoded.length !== length) {
+    try {
+        for (const entry of media.assets) {
+            if ('base64' in entry) {
+                assets.set(entry.assetId, { assetId: entry.assetId, mime: entry.mime, bytes: decodeBase64(entry.base64) });
+                continue;
+            }
+            const { sizeBytes, sha256: expectedHash, chunkBytes } = entry.transfer;
+            const transferId = media.transfer?.id;
+            const path = media.transfer?.paths[entry.assetId];
+            if (!transferId || !path) throw new PluginError({ code: 'source_unavailable', message: 'Reopen this Design with a matching Machine build.' });
+            let assembled: Uint8Array | undefined;
+            let offset = 0;
+            while (offset < sizeBytes) {
+                const length = Math.min(chunkBytes, DESIGN_REPO_MEDIA_CHUNK_BYTES, sizeBytes - offset);
+                const chunk = await readChunk({ assetId: entry.assetId, transferId, path, mime: entry.mime, offset, length, expectedHash });
+                const decoded = decodeBase64(chunk.base64);
+                if (chunk.assetId !== entry.assetId || chunk.mime !== entry.mime || chunk.offset !== offset
+                    || chunk.sizeBytes !== sizeBytes || chunk.sha256 !== expectedHash || decoded.length !== length) {
+                    throw new PluginError({
+                        code: 'design_content_unavailable',
+                        message: 'The repository media transfer returned an unexpected chunk.',
+                    });
+                }
+                (assembled ??= new Uint8Array(sizeBytes)).set(decoded, offset);
+                offset += decoded.length;
+            }
+            const bytes = assembled ?? new Uint8Array(0);
+            if (computeSha256HexDigest(bytes) !== expectedHash) {
                 throw new PluginError({
-                    code: 'design_content_unavailable',
-                    message: 'The repository media transfer returned an unexpected chunk.',
+                    code: 'version_mismatch',
+                    message: 'The repository media asset changed during transfer. Refresh to open the current version.',
                 });
             }
-            (assembled ??= new Uint8Array(sizeBytes)).set(decoded, offset);
-            offset += decoded.length;
+            assets.set(entry.assetId, { assetId: entry.assetId, mime: entry.mime, bytes });
         }
-        const bytes = assembled ?? new Uint8Array(0);
-        if (computeSha256HexDigest(bytes) !== expectedHash) {
-            throw new PluginError({
-                code: 'version_mismatch',
-                message: 'The repository media asset changed during transfer. Refresh to open the current version.',
-            });
+        return { assets, fontFaces: media.fontFaces ?? [] };
+    } finally {
+        // A failed release cannot hide the transfer's typed failure or completed media.
+        if (media.transfer) {
+            try { await closeTransfer(media.transfer.id); }
+            catch { console.warn('Repository media transfer cleanup failed'); }
         }
-        assets.set(entry.assetId, { assetId: entry.assetId, mime: entry.mime, bytes });
     }
-    return { assets, fontFaces: media.fontFaces ?? [] };
 }
 
 const repoWorkSummary = { ref: DesignRepoRefSchema, title: z.string() };

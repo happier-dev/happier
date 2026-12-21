@@ -74,11 +74,16 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
     });
     it('opens only the selected Run and its 500-block frozen definition with one detail and one invocation-page read', async () => {
         const run = createWorkflowRunSummaryFixture({ id: 'run-1', ownerAccountId: 'detail-owner', origin: { kind: 'direct' } });
+        const event = { pluginId: 'example.events', localId: 'ready' };
         // Match the daemon's existing practical 500-item Run scale; this is evidence, not a product cap.
         const definition = createWorkflowDefinitionFixture({ blocks: Array.from({ length: 500 }, (_, index) => ({
             kind: 'wait', id: `wait-${index}`, document: { text: `Continue ${index}`, references: [], attachments: [] },
+            ...(index === 0 ? { onlyWhen: { kind: 'exists' as const,
+                value: { kind: 'trigger_event' as const, event, path: ['readiness'] } } } : {}),
         })) });
-        const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
+        const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
+            admission: { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('unexpected_leaf_admission'); },
+                eventOccurrence: { event, payload: { readiness: 'accepted-ready', privateNotes: 'unreferenced' } } },
             effects: { resolveTargetAvailability: async () => true }, context: { source: { kind: 'inline' }, inputs: {}, machineId: run.machineId,
                 executionTarget: { kind: 'session' }, workspaceTarget: { project: { machineId: run.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
                 origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } } });
@@ -100,7 +105,8 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
         expect(result.run).toMatchObject(run);
         expect(result.definition).toEqual(accepted.snapshot.definition);
         expect(result.authoredDefinition).toEqual(definition);
-        expect(result.acceptedContext).toMatchObject({ source: { kind: 'inline' }, machineId: run.machineId, executionTarget: { kind: 'session' }, startedBy: 'user' });
+        expect(result.acceptedContext).toMatchObject({ source: { kind: 'inline' }, machineId: run.machineId, executionTarget: { kind: 'session' }, startedBy: 'trigger' });
+        expect(result.triggerEventValues).toEqual([{ event, path: ['readiness'], value: 'accepted-ready' }]);
         expect(result.callerAccess).toEqual({ canEdit: true });
         expect(result.definition.blocks).toHaveLength(500);
         // Omitted usageSummary falls back cleanly to client invocation-page usage aggregation.
@@ -143,6 +149,7 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
         const withoutUsage = await actions.getRun(run.id, undefined, { includeUsage: false });
         expect(withoutUsage.run).toMatchObject(run);
         expect(withoutUsage.usage).toBeUndefined();
+        expect(withoutUsage.triggerEventValues).toEqual(result.triggerEventValues);
         expect(home.requestsFor(route).slice(summaryStart + 2).map(request => request.input)).toEqual([
             { operation: 'get', runId: run.id },
         ]);

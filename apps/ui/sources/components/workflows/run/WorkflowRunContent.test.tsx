@@ -7,6 +7,7 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 
 import {
   flushHookEffects,
+  invokeTestInstanceHandler,
   renderScreen,
   standardCleanup,
   withPopoverWebGlobals,
@@ -6401,6 +6402,28 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
 });
 
 describe('WorkflowRunContent Debug in editor (Plan D UD4)', () => {
+  it('marks a replayed Run and the prior result it reused without offering a nonexistent destination invocation', async () => {
+    const onSelectInvocation = vi.fn();
+    const onOpenSourceRun = vi.fn();
+    const screen = await renderContent({
+      view: 'flow', onSelectInvocation, onOpenSourceRun,
+      replay: { sourceRunId: 'original-run', reused: [{ blockId: 'analyze', scope: [] }] },
+    });
+    expect(screen.findByTestId('workflow-run-replayed')).not.toBeNull();
+    const sourceLink = screen.findByTestId('workflow-run-replayed')?.findAll(node =>
+        node.props.accessibilityRole === 'link' && typeof node.props.onPress === 'function').at(0);
+    expect(sourceLink).toBeDefined();
+    await act(async () => { invokeTestInstanceHandler(sourceLink, 'onPress'); });
+    expect(onOpenSourceRun).toHaveBeenCalledWith('original-run');
+    expect(screen.findByTestId('workflow-run-flow-node-analyze-reused')).not.toBeNull();
+    expect(screen.findByTestId('workflow-run-flow-node-analyze-not-started')).toBeNull();
+    const reusedNode = screen.findByTestId('workflow-run-flow-node-analyze');
+    expect(reusedNode?.props.accessibilityState).toMatchObject({ disabled: true });
+    reusedNode?.props.onPress?.();
+    expect(onSelectInvocation).not.toHaveBeenCalled();
+    await screen.unmount();
+  });
+
   const failedStep = () => {
     const invocation = createWorkflowInvocationIndexFixture({ id: 'inv-1', lifecycle: 'failed' });
     const progress = {

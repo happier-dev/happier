@@ -608,6 +608,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         /** Existing daemon-local transfer carrier for host-authored media bytes. */
         resolveComposerMediaStageTransferRpcHandler?: () => RpcHandlerInvoker | null;
         openWorktreeCheckout?: OpenWorktreeCheckout;
+        worktreeReadTransfers?: import('@/transfers/worktreeReadTransfer').WorktreeReadTransfers;
         /** Fresh server/machine identity; never a retained feature snapshot. */
         resolveCurrentMachineExecutionOriginContext?: (
             signal?: AbortSignal,
@@ -5373,6 +5374,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
         };
         return {
             ...(admitCheckout ? { admitCheckout } : {}),
+            ...(params?.worktreeReadTransfers && seed.approvalContext ? {
+                readTransfer: (input: Parameters<NonNullable<import('@happier-dev/plugin-sdk').WorktreeEnvironmentServiceV1['readTransfer']>>[0]) => {
+                    seed.signal.throwIfAborted();
+                    return params.worktreeReadTransfers!.read(seed.approvalContext!, input);
+                },
+                closeTransfer: (input: Readonly<{ id: string }>) => params.worktreeReadTransfers!.close(seed.approvalContext!, input),
+            } : {}),
             async readDotenv(input) {
                 const selected = await readDeclaredDotenv(input, input.variable);
                 if (!selected?.refusal && selected?.sources.some(source => source.name === input.variable && source.file === input.path)) {

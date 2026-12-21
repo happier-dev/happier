@@ -29,6 +29,8 @@ import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEdito
 import { t } from '@/text';
 
 import {
+    findWorkflowBlockListRef,
+    getWorkflowBlockList,
     setWorkflowBlockOnlyWhen,
     setWorkflowLeafPauseForReview,
     setWorkflowStepExecutionField,
@@ -41,7 +43,7 @@ import type {
     WorkflowLeafExecutionTargetV1,
     WorkflowStep,
 } from '@happier-dev/protocol/workflows/workflowV1';
-import { WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS } from '@happier-dev/protocol/workflows/workflowV1';
+import { resolveWorkflowStepResultContractV1, WORKFLOW_SESSION_AUTHORING_SELECTION_FIELD_IDS } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import {
     WORKFLOW_SKIPPED_REASONS_V1,
@@ -77,10 +79,11 @@ import { WorkflowStepWorkspaceField } from './WorkflowProjectTargetControl';
 import { useInheritedWorkflowStepApproval } from './useInheritedWorkflowStepApproval';
 import { buildWorkflowStepWorkspace } from './workflowStepWorkspace';
 import { hasWorkflowStepFailureOptions, WorkflowStepFailureOptions } from './WorkflowStepFailureOptions';
+import { formatWorkflowIssueText } from './workflowIssueText';
 import {
+    insertWorkflowNotifyAfterAgent,
     readWorkflowNotifyReportOffer,
     setWorkflowNotifyReportOffer,
-    WORKFLOW_NOTIFY_ME_ACTION_ID,
 } from './workflowNotifyReportCondition';
 import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 
@@ -290,6 +293,8 @@ export function WorkflowBlockOptions(props: WorkflowInspectorProps & Readonly<{ 
     const { block, draft, onChange, testIDPrefix } = props;
     const [page, setPage] = React.useState<OptionsPage>('main');
     const subPage = subPageTitle(page);
+    const unrunReference = props.validation?.issues.find(issue => issue.code === 'referenced_step_did_not_run'
+        && resolveWorkflowIssueBlockId(draft, issue) === block.id);
 
     return (
         <WorkflowSettingsFrame
@@ -305,6 +310,13 @@ export function WorkflowBlockOptions(props: WorkflowInspectorProps & Readonly<{ 
             pageKey={page}
             testIDPrefix={testIDPrefix}
         >
+            {page === 'main' && unrunReference !== undefined ? (
+                <SectionContentRow>
+                    <Text style={workflowEditorStyles.actionFieldNote} testID={`${testIDPrefix}-unrun-reference-warning`}>
+                        {formatWorkflowIssueText(unrunReference, draft)}
+                    </Text>
+                </SectionContentRow>
+            ) : null}
             {page === 'condition' ? (
                 <ItemGroup>
                     <SectionContentRow testID={`${testIDPrefix}-condition-row`}>
@@ -410,7 +422,7 @@ function WhenItRunsGroup(props: Readonly<{
                 </BareSectionContent>
             ) : null}
             <OnlyRunWhenRow draft={draft} block={block} onOpen={props.onOpenCondition} testIDPrefix={testIDPrefix} />
-            {block.kind === 'action' && block.actionId === WORKFLOW_NOTIFY_ME_ACTION_ID
+            {block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
                 ? <NotifyReportRow draft={draft} block={block} onChange={onChange} testIDPrefix={testIDPrefix} /> : null}
         </ItemGroup>
     );
@@ -709,6 +721,12 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
     // In the Step I/O overlay (`pane`) who runs the step is the Step tab's and Result is Output › Result's; this page
     // is the Settings tab: Where, then When & failure (Plan D OD-D3/OD-D5).
     const settingsTab = props.presentation === 'pane';
+    const notifyList = resolveWorkflowStepResultContractV1(step).kind === 'text'
+        ? findWorkflowBlockListRef(draft, step.id)
+        : null;
+    const notifySiblings = notifyList === null ? [] : getWorkflowBlockList(draft, notifyList) ?? [];
+    const nextBlock = notifySiblings[notifySiblings.findIndex(block => block.id === step.id) + 1];
+    const hasFollowingNotify = nextBlock?.kind === 'action' && nextBlock.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID;
     const whereSet = ownTarget !== undefined || step.execution?.conversation !== undefined || step.execution?.workspace !== undefined;
     const whereRows = (
                 <BareSectionContent>
@@ -852,6 +870,20 @@ function StepMainPage(props: WorkflowInspectorProps & Readonly<{
                     </View>
                 </BareSectionContent>
             </ItemGroup>
+            {notifyList !== null && !hasFollowingNotify ? (
+                <ItemGroup>
+                    <Item
+                        testID={`${testIDPrefix}-insert-notify`}
+                        title={t('workflows.triggers.then.notifyMe')}
+                        subtitle={t('sessionWork.scheduled.notifyOnlyReported')}
+                        showChevron={false}
+                        onPress={() => {
+                            const next = insertWorkflowNotifyAfterAgent(draft, { list: notifyList, afterBlockId: step.id });
+                            if (next !== draft) onChange(next);
+                        }}
+                    />
+                </ItemGroup>
+            ) : null}
             {settingsTab ? (
                 <ItemGroup>
                     <BareSectionContent>

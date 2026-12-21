@@ -1,6 +1,8 @@
 import * as React from 'react';
+import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { View } from 'react-native';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -16,6 +18,7 @@ import { formatHappierWorkMapNodeName, resolveHappierWorkMapNodePosition, type H
 import { useWorkflowFlowLoopScope } from './useWorkflowFlowLoopScope';
 import { useWorkflowFlowNodeSlots, workflowFlowStyles as styles } from './useWorkflowFlowNodeSlots';
 import { WorkMapView } from '@/components/work/map/WorkMapView';
+import { resolveWorkflowFlowNodeIdForInvocation } from '../run/workflowInvocationStructure';
 
 import {
     foldWorkflowFlowNotTaken,
@@ -105,6 +108,7 @@ export function WorkflowFlowView(props: Readonly<{
      */
     onEditStep?: (target: WorkflowFlowEditTarget) => void;
     runStates?: ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]>;
+    reusedInvocations?: readonly WorkflowInvocationPathV1[];
     selectedInvocationId?: string | null;
     /** The press event travels so the caller can return focus to this node later. */
     onSelectOccurrence?: (invocationId: string, event?: Parameters<React.ComponentProps<typeof HappierPressable>['onPress']>[0]) => void;
@@ -156,11 +160,30 @@ export function WorkflowFlowView(props: Readonly<{
         onSelectOccurrence: props.onSelectOccurrence,
     });
     const runStates = loopScope.runStates;
+    const reusedNodes = React.useMemo(() => {
+        if (props.reusedInvocations === undefined) return EMPTY_NODE_IDS;
+        const nodes = new Set<string>();
+        for (const path of props.reusedInvocations) {
+            const inSelectedItems = path.scope.every((marker, index) => {
+                if (marker.kind !== 'iteration') return true;
+                const loopId = resolveWorkflowFlowNodeIdForInvocation({ blockId: marker.blockId, scope: path.scope.slice(0, index), isFrame: false });
+                const item = loopId === null ? undefined : loopScope.loops.get(loopId);
+                return item === undefined
+                    ? props.reusedInvocations?.some(candidate => candidate.blockId === marker.blockId
+                        && pluginJsonValuesEqual(candidate.scope, path.scope.slice(0, index))) === true
+                    : item.selectedIndex === marker.index;
+            });
+            if (!inSelectedItems) continue;
+            const nodeId = resolveWorkflowFlowNodeIdForInvocation({ ...path, isFrame: true });
+            if (nodeId !== null) nodes.add(nodeId);
+        }
+        return nodes;
+    }, [loopScope.loops, props.reusedInvocations]);
     // Authoring edits the definition, so an editable Canvas draws every defined path whatever the inspected Run took.
     const foldsRunPath = canvasEdit === undefined;
     const notTaken = React.useMemo(() => foldsRunPath
-        ? listWorkflowFlowNotTakenNodeIds(props.projection, runStates, { runSucceeded: props.runSucceeded === true })
-        : EMPTY_NODE_IDS, [foldsRunPath, props.projection, runStates, props.runSucceeded]);
+        ? listWorkflowFlowNotTakenNodeIds(props.projection, runStates, { runSucceeded: props.runSucceeded === true, reusedNodes })
+        : EMPTY_NODE_IDS, [foldsRunPath, props.projection, runStates, props.runSucceeded, reusedNodes]);
     // A Run's map keeps the "Not taken" caption on the path it did not take and folds its steps (DESIGN-REVIEW-DEPLOY-2).
     const projection = React.useMemo(() => foldWorkflowFlowNotTaken(props.projection, notTaken), [props.projection, notTaken]);
     // Structural a11y strings depend only on the folded projection and locale — never on selection or live status ticks.
@@ -190,6 +213,7 @@ export function WorkflowFlowView(props: Readonly<{
                 ? props.selectedInvocationId ?? null : null,
             invocationStatusContext: props.invocationStatusContext,
             hasRunStates: runStates !== undefined,
+            reused: reusedNodes.has(node.nodeId),
             selectsOccurrence,
             onSelectOccurrence: occurrences.length > 1 ? props.onSelectOccurrence : undefined,
             agentMarkForNode: props.agentMarkForNode,
@@ -216,6 +240,7 @@ export function WorkflowFlowView(props: Readonly<{
         projection,
         structureByNodeId,
         runStates,
+        reusedNodes,
         props.selectedInvocationId,
         props.invocationStatusContext,
         selectsOccurrence,

@@ -246,7 +246,7 @@ export const WorkflowFrozenChildrenV1Schema = lazyZodSchema(() => z.record(Workf
 /** Private relation frozen by admission, inside the existing Run envelope. */
 const WorkflowAcceptedTargetSessionIdsV1Schema = lazyZodSchema(() => z.optional(z.array(preservedBoundedNfcString(191, 'Session ids'))));
 
-const WorkflowTriggerEventValuesV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+export const WorkflowTriggerEventValuesV1Schema = lazyZodSchema(() => z.array(z.strictObject({
   event: WorkflowTriggerEventReferenceV1Schema.shape.event, path: WorkflowTriggerEventReferenceV1Schema.shape.path, value: StrictJsonValueSchema,
 })));
 

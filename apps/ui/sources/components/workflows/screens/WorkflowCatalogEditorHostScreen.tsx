@@ -199,7 +199,9 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     const exportSource = async () => {
         if (!isCurrent()) return;
         try {
-            const result = await exportWorkflowDocumentViaAction({ definition: plugin.definition, accountLifetime: lifetime });
+            const result = await exportWorkflowDocumentViaAction({
+                definition: plugin.definition, title: plugin.title, description: plugin.description, accountLifetime: lifetime,
+            });
             if (isCurrent()) await confirmWorkflowDocumentExport({ name: plugin.title, json: result.json, isCurrent });
         } catch {
             if (isCurrent()) Modal.alert(t('workflows.destination.exportFailedTitle'), t('workflows.loadFailedBody'));

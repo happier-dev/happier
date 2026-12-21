@@ -40,6 +40,17 @@ describe('Workflow document Action draft projection', () => {
     expect(home.artifacts(serverId).list()).toEqual([]);
   });
 
+  it('projects authored details into a semantically invalid document repair draft', async () => {
+    const currentDraft = createWorkflowEditorDraft({ draftId: 'current', name: 'Previous title', blocks: [] });
+    const block = { kind: 'wait', id: 'same', document: { text: 'Continue', references: [], attachments: [] } };
+    const result = await importWorkflowDocumentViaAction({ source: JSON.stringify({ kind: 'happier.workflow', version: 1,
+      title: 'Repair title', description: 'Repair description', definition: { version: 1, blocks: [block, block] } }),
+      currentDraft, draftId: 'repair' });
+    expect(result).toMatchObject({ ok: false, code: 'invalid_definition', description: 'Repair description',
+      repairDraft: { name: 'Repair title' } });
+    expect(result.draft).toBe(currentDraft);
+  });
+
   it('names each envelope failure with its own copy and keeps current work by identity', async () => {
     const currentDraft = createWorkflowEditorDraft({ draftId: 'current', name: 'Open work', blocks: [] });
     const definition = { version: 1, inputs: [], defaults: {}, blocks: [] };
@@ -90,8 +101,9 @@ describe('Workflow document Action draft projection', () => {
     expect(fromJson).toMatchObject({ ok: true, definition });
     expect(fromYaml.ok && fromJson.ok && fromYaml.definition).toEqual(fromJson.ok ? fromJson.definition : null);
 
-    const broken = await importWorkflowDocumentViaAction({ source: 'kind: happier.workflow\n  version: : 1', currentDraft, draftId: 'broken' });
-    expect(broken).toMatchObject({ ok: false, code: 'invalid_yaml', messageKey: 'workflows.interchange.importFailedInvalidYaml' });
+    const broken = await importWorkflowDocumentViaAction({ source: 'kind: happier.workflow\nversion: 1\nversion: 1\n', currentDraft, draftId: 'broken' });
+    expect(broken).toMatchObject({ ok: false, code: 'invalid_yaml', messageKey: 'workflows.interchange.importFailedInvalidYaml',
+      yamlLocation: { line: 3, column: 1 } });
     expect(broken.draft).toBe(currentDraft);
   });
 });

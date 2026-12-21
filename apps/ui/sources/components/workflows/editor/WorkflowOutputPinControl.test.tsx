@@ -1,3 +1,4 @@
+import { Modal } from '@/modal';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -191,13 +192,18 @@ describe('WorkflowOutputPinControl (Plan D OD-D1)', () => {
       expect(screen.findByTestId('test-output-pinned')).not.toBeNull();
 
       await command(t('workflows.run.pinnedOutput.unpin'));
+      const refusal = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
       await setUiPolicy(false);
       await screen.pressByTestIdAsync('test-output-unpin');
+      // A refused press shows the typed refusal instead of failing silently.
+      await vi.waitFor(() => expect(refusal).toHaveBeenCalledTimes(1));
       expect(readWorkflowPinnedOutputs(lifetime.scope, workflowId)).toHaveLength(1);
       await setUiPolicy(true);
       await screen.pressByTestIdAsync('test-output-unpin');
       await vi.waitFor(() => expect(readWorkflowPinnedOutputs(lifetime.scope, workflowId)).toEqual([]));
       expect(screen.findByTestId('test-output-pin')).not.toBeNull();
+      expect(refusal).toHaveBeenCalledTimes(1);
+      refusal.mockRestore();
     } finally {
       await mounted?.unmount();
       if (lifetime) {

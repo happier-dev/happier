@@ -1840,6 +1840,16 @@ Matching development Protocol, Home, CLI and UI readers must reload together;
 older strict readers reject these optional fields when present. No migration,
 new grant, proof format or route is introduced. Composed validation is pending.
 
+## Workflow YAML diagnostics (unreleased 0.3)
+
+The Workflow document parser includes the first YAML diagnostic's line and
+column when the parser knows the location. Portable import and repository
+Workflow reads keep the same refusal codes and carry the location in the
+typed result. Reload matching development Protocol, CLI and UI readers
+together. An older strict reader rejects a result with the added field.
+Former failures without a location still parse. No saved document or
+released wire format changes.
+
 ## Workflow command JSON input (unreleased 0.3)
 
 The closed `machines.command.run` input accepts optional strict JSON `stdin`.
@@ -1852,6 +1862,16 @@ must reload together because an older strict reader rejects the new field.
 This is an unpublished 0.3 direct cut without a migration, epoch or adapter.
 The inspected `../0.2` frontier at
 `87aaa83f6b81c92a4ceee5816df2e566ed429bc7` has no Workflow command schema.
+
+## Workflow trigger values in Run detail (unreleased 0.3)
+
+The existing `workflow.run.get` Action accepts optional
+`includeTriggerEventValues`. A successful authorized read can return
+`triggerEventValues` from the sealed Run snapshot. Earlier snapshots already
+store this field when admission captures a referenced Event value. Reads
+without the option keep their existing response. Development peers with the
+older strict Action schema require a matching update before using the option.
+Accepting the option adds no storage read, permission, or migration.
 
 ## Prepared image freshness (unreleased 0.3)
 
@@ -1931,6 +1951,14 @@ when the current member cannot use the Team's sign-in policy. Outsiders and
 suspended members retain the opaque empty result. Lists across scopes retain
 their existing behavior. Matching 0.3 Action readers and servers deploy
 together. The released 0.2 tree has no managed Preset endpoint.
+
+## Workflow replay provenance (unreleased 0.3)
+
+`workflow.run.get` optionally projects `replay` from the immutable accepted
+execution seed: its source Run and completed reused occurrence paths. The UI
+links Replayed to that source Run. No replay list is stored or repeatedly
+uploaded in mutable invocation progress. Matching 0.3 Action readers reload
+together; ordinary Runs omit the optional projection.
 
 ## Workflow trigger Event references (unreleased 0.3)
 
@@ -6581,6 +6609,14 @@ Workflow readers interpret the additional closed code. Earlier strict Workflow
 readers can still read existing codes and use the shared Action envelope for
 the admission refusal. Transport diagnostics keep their HTTP owner's public
 shape. The Workflow operation code list and the Run record keep their formats.
+
+Portable Workflow documents and their draft export and repository Save Actions
+accept optional authored `title` and `description`. The definition and document
+versions stay at 1. Readers accept existing files without these fields and still
+reject unknown wrapper keys. An earlier unpublished 0.3 reader rejects files
+with the new fields, so reload matching Protocol, host and generated SDK readers
+together. The 0.2 source at `f0ead7ccca8` has no portable Workflow import Action.
+Existing Workflow Artifacts and repository files need no migration.
 
 Saved Workflow headers carry optional `previewReviewScopes`, using the existing
 Review scopes `changes` and `repository`. Saves and generic Artifact writes or
@@ -13471,6 +13507,17 @@ omission and continues to offer Setup and a fresh readiness check. Older strict
 Action readers need the matching Protocol and SDK for responses with this field.
 Machine inventory, retained records and the Action wire epoch keep their shapes.
 
+In unreleased 0.3, the Worktree Environment SDK can issue a finite read transfer
+from an admitted checkout. Later ranges and Close use its opaque ID and the
+original requester custody, without another Project-row admission. The daemon's
+existing download store owns expiry and native cleanup. Design's repository
+media carrier carries one descriptor for all demanded files, including inline
+media that the Account response may defer to fit its envelope. Matching SDK,
+daemon, Account Action and editor builds are required; repository files retain
+their format. Inline nonempty media adds one retention and one Close Action;
+absent or empty media creates neither. A closed or expired transfer is reopened
+by reading the Work again.
+
 In unreleased 0.3, rows of the `teams.credentials.sourceResources.list` Action
 carry a nullable `team` (id and name) while the source owner can still view the
 Team the offer went to. The new reader treats a missing field as null, so an
@@ -19684,3 +19731,12 @@ arm; they must not substitute a checkout. The existing Session-placement result 
 new wire epoch, capability gate or compatibility adapter is added. The inspected
 0.2 frontier at `16995e6819f3abbfd60df0f54188b2c6b30e3a00` has neither corresponding
 Plugin UI request schema nor SDK host interface at their current paths.
+
+## Workflow exists guards and Task cleanup (unreleased 0.3)
+
+Workflow `exists` conditions evaluate to false for an absent result, including
+when its producer was skipped or never ran. Other reads keep their typed
+`referenced_step_did_not_run` failure. This condition behavior applies to all
+Workflows. The Task starters use it in `alwaysAtEnd` to settle an acquired claim
+after failure or Cancel without attempting to read an unrun producer. Matching
+CLI executors must reload together; no persisted definition version changes.

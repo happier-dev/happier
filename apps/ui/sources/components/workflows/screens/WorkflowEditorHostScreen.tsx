@@ -1871,11 +1871,13 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const openImportedWorkflowSource = React.useCallback(async (source: string, draft: WorkflowEditorDraft,
         sourceIsCurrent: () => boolean, options?: Readonly<{ confirmReplacement: boolean; pasted?: boolean }>) => {
         const failedTitle = t(options?.pasted ? 'workflows.interchange.importFailedPastedTitle' : 'workflows.interchange.importFailedTitle');
-        const openReviewDraft = (review: WorkflowEditorDraft) => {
+        const openReviewDraft = (review: WorkflowEditorDraft, importedDescription?: string) => {
             if (!sourceIsCurrent()) return;
             if (sourceKind === 'saved') {
                 if (!accountLifetime?.isCurrent()) return;
-                const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: review.name, draft: review }, accountLifetime);
+                const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({
+                    name: review.name, draft: review, description: importedDescription ?? '',
+                }, accountLifetime);
                 router.pushRetainingCurrent({ pathname: '/workflows/new', params: {
                     definitionDraftSeedId, serverId: accountLifetime.scope.serverId,
                 } } as never);
@@ -1885,7 +1887,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             savedDraftRef.current = null;
             setSaved(null);
             setSelection(EMPTY_WORKFLOW_EDITOR_VIEW_STATE);
-            if (snapshotRef.current !== null) persistSnapshot({ ...snapshotRef.current, draft: review });
+            setDescription(importedDescription ?? '');
+            const current = snapshotRef.current;
+            if (current !== null) persistSnapshot({ ...current, draft: review, description: importedDescription ?? '' });
             setDraft(review);
         };
         let imported: WorkflowImportResult;
@@ -1902,7 +1906,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             if (imported.messageKey !== null || imported.issues.length === 0) {
                 await Modal.alert(
                     failedTitle,
-                    t(imported.messageKey ?? 'workflows.interchange.importFailedInvalidDocument'),
+                    imported.yamlLocation === undefined
+                        ? t(imported.messageKey ?? 'workflows.interchange.importFailedInvalidDocument')
+                        : t('workflows.interchange.importFailedInvalidYamlAt', imported.yamlLocation),
                 );
                 return;
             }
@@ -1911,7 +1917,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 props: {
                     issues: imported.issues,
                     ...(imported.repairDraft === undefined ? {} : { repairDraft: imported.repairDraft }),
-                    onOpenRepair: openReviewDraft,
+                    onOpenRepair: (review: WorkflowEditorDraft) => openReviewDraft(review, imported.description),
                 },
                 closeOnBackdrop: true,
                 chrome: {
@@ -1931,7 +1937,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             });
             if (!replace) return;
         }
-        openReviewDraft(imported.draft);
+        openReviewDraft(imported.draft, imported.description);
     }, [accountLifetime, draftStore, persistSnapshot, router, sourceKind]);
 
     const handleImportJson = React.useCallback(() => {
@@ -1977,7 +1983,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const sourceIsCurrent = captureSourceGeneration();
         void (async () => {
             try {
-                const exported = await exportWorkflowDocumentViaAction({ draft, ...(format === 'yaml' ? { format } : {}) });
+                const exported = await exportWorkflowDocumentViaAction({
+                    draft, description: snapshotRef.current?.description, ...(format === 'yaml' ? { format } : {}),
+                });
                 if (sourceIsCurrent()) await writeClipboard(format === 'yaml' ? exported.yaml ?? exported.json : exported.json);
             } catch (error) {
                 if (sourceIsCurrent()) await Modal.alert(t('common.error'), formatWorkflowProblemMessage(error));
@@ -1991,7 +1999,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const sourceIsCurrent = captureSourceGeneration();
         void (async () => {
             try {
-                const exported = await exportWorkflowDocumentViaAction({ draft });
+                const exported = await exportWorkflowDocumentViaAction({ draft, description: snapshotRef.current?.description });
                 if (sourceIsCurrent()) await confirmWorkflowDocumentExport({ name: draft.name, json: exported.json });
             } catch (error) {
                 if (sourceIsCurrent()) await Modal.alert(t('common.error'), formatWorkflowProblemMessage(error));

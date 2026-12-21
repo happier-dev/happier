@@ -54,6 +54,7 @@ import {
   WorkflowAcceptedDirectSourceV1Schema,
   WorkflowAcceptedSnapshotV1Schema,
   WorkflowRunMockOutputsV1Schema,
+  WorkflowTriggerEventValuesV1Schema,
 } from './workflowDefinitionV1.js';
 import { WorkflowAcceptedWorkspaceTargetV1Schema, WorkflowProjectTargetV1Schema } from './workflowWorkspaceV1.js';
 import {
@@ -96,7 +97,7 @@ import { WorkflowDefinitionEditRequestV1Schema, WorkflowDefinitionEditResultV1Sc
 import { WorkflowDefinitionCaptureRequestV1Schema, WorkflowDefinitionCaptureResultV1Schema } from './workflowDiscussionCaptureV1.js';
 export { WorkflowDefinitionCaptureRequestV1Schema, WorkflowDefinitionCaptureResultV1Schema } from './workflowDiscussionCaptureV1.js';
 export type { WorkflowDefinitionCaptureRequestV1, WorkflowDefinitionCaptureResultV1 } from './workflowDiscussionCaptureV1.js';
-import { WorkflowDocumentV1Schema, WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
+import { WorkflowDocumentAuthoredDetailsV1Schema, WorkflowDocumentV1Schema, WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
 import { WorkflowDefinitionRefV1StringSchema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema, WorkflowRepositoryRefV1Schema, parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import { WorkflowPluginSourceV1Schema } from './workflowPluginSourceContractV1.js';
 import { ProjectWorkflowTrustValueV1Schema } from '../workspaces/projectSetup/projectTrustRowV1.js';
@@ -494,6 +495,8 @@ export const WorkflowRunGetRequestV1Schema = lazyZodSchema(() => z.strictObject(
   runId: WorkflowRunIdV1Schema,
   /** Scope readers need the accepted frame, without opening usage history. */
   includeUsage: z.optional(z.boolean()),
+  /** Details that inspect run inputs can opt into the values sealed at admission. */
+  includeTriggerEventValues: z.optional(z.boolean()),
 }));
 export const WorkflowRunReadStateSetRequestV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowRunIdV1Schema,
@@ -656,11 +659,19 @@ export const WorkflowRunAcceptedContextV1Schema: z.ZodMiniUnion<readonly [
   }
 })));
 export type WorkflowRunAcceptedContextV1 = z.infer<typeof WorkflowRunAcceptedContextV1Schema>;
+/** Read-only provenance from the Run's immutable accepted execution seed. */
+export const WorkflowRunReplayV1Schema = lazyZodSchema(() => z.strictObject({
+  sourceRunId: WorkflowRunIdV1Schema,
+  reused: z.array(WorkflowInvocationPathV1Schema),
+}));
+export type WorkflowRunReplayV1 = z.infer<typeof WorkflowRunReplayV1Schema>;
 export const WorkflowRunGetResultV1Schema: z.ZodMiniObject<{
     run: typeof WorkflowRunSummaryV1Schema;
+    replay: zMini.ZodMiniOptional<typeof WorkflowRunReplayV1Schema>;
     callerAccess: typeof WorkflowRunCallerAccessV1Schema;
     definition: typeof WorkflowDefinitionV1Schema;
     acceptedContext: typeof WorkflowRunAcceptedContextV1Schema;
+    triggerEventValues: zMini.ZodMiniOptional<typeof WorkflowTriggerEventValuesV1Schema>;
     authoredDefinition: typeof WorkflowDefinitionV1Schema;
     checkpoint: zMini.ZodMiniNullable<typeof WorkflowCheckpointEnvelopeV1Schema>;
     result: zMini.ZodMiniOptional<typeof StrictJsonValueSchema>;
@@ -672,10 +683,13 @@ export const WorkflowRunGetResultV1Schema: z.ZodMiniObject<{
     }, z.core.$strict>>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   run: WorkflowRunSummaryV1Schema,
+  replay: z.optional(WorkflowRunReplayV1Schema),
   /** Effective caller capabilities from the server's live Run access owner. */
   callerAccess: WorkflowRunCallerAccessV1Schema,
   definition: WorkflowDefinitionV1Schema,
   acceptedContext: WorkflowRunAcceptedContextV1Schema,
+  /** Exact qualified values selected by the accepted definition. */
+  triggerEventValues: z.optional(WorkflowTriggerEventValuesV1Schema),
   /** Authenticated authored source before role/selection materialization; used for semantic rejoin. */
   authoredDefinition: WorkflowDefinitionV1Schema,
   checkpoint: zMini.nullable(WorkflowCheckpointEnvelopeV1Schema),
@@ -918,7 +932,7 @@ export const WorkflowStoreApplyResultV1Schema = lazyZodSchema(() => z.union([
 
 const workflowRepositoryWriteIdentity = () => ({ workflow: WorkflowRepositoryRefV1Schema, expectedHash: WorkflowRepositoryDigestV1Schema });
 export const WorkflowRepositoryDefinitionUpdateRequestV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ...workflowRepositoryWriteIdentity(), definition: WorkflowIngressCarrierV1Schema }),
+  z.strictObject({ ...workflowRepositoryWriteIdentity(), ...WorkflowDocumentAuthoredDetailsV1Schema.shape, definition: WorkflowIngressCarrierV1Schema }),
   z.strictObject({ ...workflowRepositoryWriteIdentity(), yaml: z.string() }),
 ]));
 export const WorkflowRepositoryDefinitionUpdateResultV1Schema = lazyZodSchema(() => z.strictObject(workflowRepositoryReceiptFields()));
@@ -962,7 +976,7 @@ export const WorkflowDefinitionImportResultV1Schema = lazyZodSchema(() => z.disc
 export const WorkflowDefinitionExportRequestV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...WorkflowDefinitionGetRequestV1Schema.shape, format: z.optional(z.literal('yaml')) }),
   z.strictObject({ workflow: WorkflowCatalogRefV1Schema, format: z.optional(z.literal('yaml')) }),
-  z.strictObject({ draft: WorkflowIngressCarrierV1Schema, format: z.optional(z.literal('yaml')) }),
+  z.strictObject({ draft: WorkflowIngressCarrierV1Schema, ...WorkflowDocumentAuthoredDetailsV1Schema.shape, format: z.optional(z.literal('yaml')) }),
 ]));
 export const WorkflowDefinitionExportResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({

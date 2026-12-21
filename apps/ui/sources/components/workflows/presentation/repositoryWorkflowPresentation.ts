@@ -19,9 +19,13 @@ export function resolveRepositoryWorkflowProblem(error: unknown) {
     const problem = resolveWorkflowProblemPresentation(error);
     const details = error instanceof WorkflowActionError ? error.rawDetails : undefined;
     const failure = WorkflowDocumentParseFailureV1Schema.safeParse(details && typeof details === 'object'
-        && 'code' in details && 'issues' in details ? { ok: false, code: details.code, issues: details.issues } : details);
+        && 'code' in details && 'issues' in details ? {
+            ok: false, code: details.code, issues: details.issues,
+            ...('yamlLocation' in details ? { yamlLocation: details.yamlLocation } : {}),
+        } : details);
     if (!failure.success) return problem;
     const issue = failure.data.issues.find(issue => issue.severity === 'error');
     return { ...problem, title: t('workflows.destination.repository.invalid'),
-        message: issue ? formatWorkflowIssueText(issue) : problem.message };
+        message: issue ? formatWorkflowIssueText(issue) : failure.data.yamlLocation !== undefined
+            ? t('workflows.interchange.importFailedInvalidYamlAt', failure.data.yamlLocation) : problem.message };
 }

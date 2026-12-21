@@ -3,9 +3,10 @@ import { t } from '@/text';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { AutomationIntervalDurationMsV1Schema } from '@happier-dev/protocol/automations/automationColumnBoundsV1';
+import { weekdayName } from './formatTriggerSummary';
 import { readDeviceTimeZone, type TriggerWhenValue } from './sessionTriggerForm';
-import { buildSimpleScheduleCron, formatScheduleTimeInput, parseScheduleTime, readTriggerIntervalUnit,
-    SIMPLE_SCHEDULE_REPEATS, TRIGGER_INTERVAL_UNIT_MS, type TriggerIntervalUnit } from './triggerSchedule';
+import { buildSimpleScheduleCron, formatScheduleTimeInput, parseScheduleTime, parseSimpleSchedule, readTriggerIntervalUnit,
+    SIMPLE_SCHEDULE_REPEATS, SIMPLE_SCHEDULE_WEEKDAYS, TRIGGER_INTERVAL_UNIT_MS, type SimpleSchedule, type TriggerIntervalUnit } from './triggerSchedule';
 
 const REPEAT_LABEL_KEYS = { daily: 'everyDay', weekdays: 'weekdays', weekly: 'weekly' } as const;
 const INTERVAL_UNITS = Object.keys(TRIGGER_INTERVAL_UNIT_MS) as TriggerIntervalUnit[];
@@ -16,13 +17,27 @@ function readIntervalDuration(value: string, unit: TriggerIntervalUnit): number 
     return parsed.success ? parsed.data : null;
 }
 
+function readScheduleTimezone(value: string): string | null {
+    const timezone = value.trim();
+    try {
+        new Intl.DateTimeFormat(undefined, { timeZone: timezone });
+        return timezone;
+    } catch (error) {
+        if (error instanceof RangeError) return null;
+        throw error;
+    }
+}
+
 /** The controlled schedule draft is shared by its visible fields and mounted commands. */
 export function useTriggerScheduleCommands(props: Readonly<{
     currentUiContextCommandScope?: string;
+    recurringTimezoneFixed?: boolean;
     when: Extract<TriggerWhenValue, { kind: 'schedule' }>;
     onChange: (next: TriggerWhenValue) => void;
 }>) {
     const { when, currentUiContextCommandScope: scope } = props;
+    const timezone = when.timezone ?? 'UTC';
+    const canChangeTimezone = when.once === undefined && when.everyMs === undefined && props.recurringTimezoneFixed !== true;
     const repeatValue = when.once ? 'once' : when.schedule?.repeat ?? (when.everyMs === undefined ? 'custom' : 'interval');
     const intervalUnit = when.everyMs === undefined ? null : when.intervalUnit ?? readTriggerIntervalUnit(when.everyMs);
     const interval = intervalUnit === null || when.everyMs === undefined ? null : {
@@ -58,17 +73,28 @@ export function useTriggerScheduleCommands(props: Readonly<{
         }
         const selected = SIMPLE_SCHEDULE_REPEATS.find(candidate => candidate === repeat);
         if (selected === undefined) return false;
-        const schedule = { ...(when.schedule ?? { hour: 9, minute: 0, day: 1 }), repeat: selected };
+        const schedule = { ...(when.schedule ?? parseSimpleSchedule(when.expression) ?? { hour: 9, minute: 0, day: 1 }), repeat: selected };
         props.onChange({ kind: 'schedule', schedule, expression: buildSimpleScheduleCron(schedule), timezone: when.timezone });
         return true;
+    };
+    const editSimpleSchedule = (schedule: SimpleSchedule) => {
+        props.onChange({ ...when, schedule, expression: buildSimpleScheduleCron(schedule) });
     };
     const changeTime = (value: string) => {
         if (when.schedule === null) return false;
         const time = parseScheduleTime(when.schedule, value);
         if (time === null) return false;
-        const schedule = { ...when.schedule, ...time };
-        props.onChange({ ...when, schedule, expression: buildSimpleScheduleCron(schedule) });
+        editSimpleSchedule({ ...when.schedule, ...time });
         return true;
+    };
+    const weeklySchedule = when.schedule?.repeat === 'weekly' ? when.schedule : null;
+    const weekday = weeklySchedule === null ? null : {
+        value: String(weeklySchedule.day),
+        options: SIMPLE_SCHEDULE_WEEKDAYS.map(day => ({ id: String(day), title: weekdayName(day) })),
+        change: (id: string) => {
+            const day = SIMPLE_SCHEDULE_WEEKDAYS.find(candidate => String(candidate) === id);
+            if (day !== undefined) editSimpleSchedule({ ...weeklySchedule, day });
+        },
     };
     const changeExpression = (expression: string) => {
         if (when.once !== undefined || when.schedule !== null || when.everyMs !== undefined) return false;
@@ -115,6 +141,15 @@ export function useTriggerScheduleCommands(props: Readonly<{
         ...(when.once === undefined && when.schedule === null && when.everyMs === undefined ? [{ key: 'expression', title: t('workflows.triggers.popover.expression'),
             description: JSON.stringify({ control: `${scope}.schedule.expression`, value: when.expression, input: { value: 'cron expression' } }),
             invoke: (input?: PluginUiJsonValueV1) => { const value = readValue(input); return value !== null && changeExpression(value); } }] : []),
+        ...(canChangeTimezone ? [{ key: 'timezone', title: t('workflows.triggers.popover.timezone'),
+            description: JSON.stringify({ control: `${scope}.schedule.timezone`, value: timezone, input: { value: 'IANA time zone' } }),
+            invoke: (input?: PluginUiJsonValueV1) => {
+                const value = readValue(input);
+                const next = value === null ? null : readScheduleTimezone(value);
+                if (next === null) return false;
+                props.onChange({ ...when, timezone: next });
+                return true;
+            } }] : []),
         ...(interval === null ? [] : [
             { key: 'period', title: t('workflows.triggers.popover.interval.period'),
                 description: JSON.stringify({ control: `${scope}.schedule.period`, value: interval.amount, input: { value: 'positive whole number' } }),
@@ -133,7 +168,18 @@ export function useTriggerScheduleCommands(props: Readonly<{
         repeatValue,
         repeatOptions,
         useRepeatSelect: retainedRepeat !== null,
+        weekday,
         interval,
+        timezone,
+        canChangeTimezone,
+        changeTimezone: (value: string) => {
+            if (!canChangeTimezone || value === timezone) return;
+            const next = readScheduleTimezone(value);
+            if (next === null) return timezone;
+            if (scope === undefined) props.onChange({ ...when, timezone: next });
+            else void commands.invoke('timezone', { value: next });
+            return next;
+        },
         changeIntervalUnit: (value: string) => {
             if (interval === null) return;
             if (scope !== undefined) { void commands.invoke('unit', { value }); return; }

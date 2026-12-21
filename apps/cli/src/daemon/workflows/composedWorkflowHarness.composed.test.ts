@@ -4521,6 +4521,14 @@ describe.each(['plain', 'e2ee'] as const)('composed occurrence-seeded workflow (
       expect(result).toMatchObject({ result: 'sealed source result', finalOutputSource: { runId: sourceRunId,
         recordId: rowFor(source.storage, 'first', source.runCrypto)!.id } });
       expect(result).not.toHaveProperty('finalOutputInvocationId');
+      expect(result).toMatchObject({ replay: { sourceRunId,
+        reused: [{ blockId: 'first', scope: [] }, { blockId: 'second', scope: [] }] } });
+      const history = await actions({ actionId: 'workflow.run.invocations.list',
+        input: { runId: destinationRunId, includeContent: true },
+        context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo' } });
+      for (const detail of history.invocationDetails ?? []) expect(detail.progress).not.toHaveProperty('replay');
+      const sourceRoot = source.storage.rows().find(({ index }) => index.parentRecordId === null)!;
+      expect(openRowProgress(source.storage, sourceRoot.index, source.runCrypto)).not.toHaveProperty('replay');
     }
   });
 });

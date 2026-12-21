@@ -1,8 +1,8 @@
-import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, projectWorkflowLoopItemDisplayLabelV1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { prepareWorkflowExecutionSeed, WorkflowExecutionSeedError } from './executionSeed';
-import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
+import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, workflowRootHandlerStartV1, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
 import { listWorkflowActionFieldReferencesV1, readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { freezeWorkflowLoopLimitsV1, projectWorkflowFiniteActionInputV1, readWorkflowAcceptedActionStartDepthV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -706,8 +706,7 @@ function createResolutionRuntime(
     resolveResultPath: async (producer, path) => await readInvocationResultPath(await readResultProducer(producer), path, store, frame, sessionContext),
     resolveWorkspace: async (producer) => {
       const record = await binding.resolve(producer);
-      const workspace = record?.blockKind === 'workflow' && record.container?.kind === 'body'
-        ? record.container.frameProjectWorkspace?.descriptor : record?.workspace?.descriptor;
+      const workspace = readWorkflowWorkspaceReferenceDescriptorV1(record);
       if (record && frame.resultContext.seed?.isSeeded(record.recordId)) throw new WorkflowExecutionSeedError('workflow_seed_custody_unavailable');
       if (!workspace) throw new WorkflowInputResolutionError('missing_reference');
       return workspace;
@@ -1169,7 +1168,9 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           }
         }
         await reserveOwnedNativeInputs(context);
-        const initialRoot = await trackedStore.read(rootOwnerKey);
+        const initialRoot = deps.rootInvocationRecordId === undefined
+          ? await trackedStore.read(rootOwnerKey)
+          : await trackedStore.readByLogicalInvocation(deps.rootInvocationRecordId);
         const runContext = initialRoot?.lifecycle === 'cancel_requested'
           ? (() => {
             const initialCancel = new AbortController();
@@ -1839,13 +1840,13 @@ async function executeWorkflowHandlerBlocks(
 
 async function executeWorkflowBody(frame: Frame, context: ExecutionContext, body: () => Promise<void>) {
   const { definition } = context;
-  const failureEnd = definition.blocks.length + (definition.onRunFailure?.length ?? 0);
+  const alwaysStart = workflowRootHandlerStartV1(definition, 'alwaysAtEnd');
   await executeWorkflowHandlers({
     body, context,
     ...(definition.onRunFailure?.length ? { onFailure: () =>
-      executeWorkflowHandlerBlocks(frame.blocks, definition.blocks.length, failureEnd, frame, context, frame.structuralKey) } : {}),
+      executeWorkflowHandlerBlocks(frame.blocks, workflowRootHandlerStartV1(definition, 'onRunFailure'), alwaysStart, frame, context, frame.structuralKey) } : {}),
     ...(definition.alwaysAtEnd?.length ? { always: (handlerContext) =>
-      executeWorkflowHandlerBlocks(frame.blocks, failureEnd, frame.blocks.length, frame, handlerContext, frame.structuralKey) } : {}),
+      executeWorkflowHandlerBlocks(frame.blocks, alwaysStart, frame.blocks.length, frame, handlerContext, frame.structuralKey) } : {}),
   });
 }
 

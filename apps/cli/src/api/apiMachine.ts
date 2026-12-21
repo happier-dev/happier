@@ -261,6 +261,8 @@ import { registerScmHandlers } from '@/rpc/handlers/scm';
 import { registerFileSystemHandlers } from '@/rpc/handlers/fileSystem';
 import { prepareNativeFilesystemEffect } from '@/rpc/handlers/fileSystem/prepareNativeFilesystemEffect';
 import { randomUUID } from 'node:crypto';
+import { createWorktreeReadTransferHost } from '@/transfers/worktreeReadTransfer';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { createFilesystemEffectRpcOwner, createFilesystemEffectTransferAdapter,
     openFilesystemEffectWorktreeCheckout } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
 import type { OpenWorktreeCheckout } from '@/plugins/runtime/invocation/services/worktreeCheckout';
@@ -3203,6 +3205,20 @@ export class ApiMachineClient {
     }
 
     async openPluginWorktreeCheckout({ rootPath, context, signal, retainCleanup }: Parameters<OpenWorktreeCheckout>[0]) {
+        if (!retainCleanup) return this.openPluginWorktreeCheckoutFilesystem({ rootPath, context, signal });
+        return createWorktreeReadTransferHost(this.fileSystemTransferSessionStore).open({ context, signal, retainCleanup,
+            open: (transferSignal, transferCleanup) => this.openPluginWorktreeCheckoutFilesystem({ rootPath, context,
+                signal: transferSignal, retainCleanup: transferCleanup }) });
+    }
+
+    readonly worktreeReadTransfers = {
+        read: (context: ActionExecutorContext, input: Parameters<NonNullable<import('@happier-dev/plugin-sdk').WorktreeEnvironmentServiceV1['readTransfer']>>[0]) =>
+            createWorktreeReadTransferHost(this.fileSystemTransferSessionStore).read(context, input),
+        close: (context: ActionExecutorContext, input: Readonly<{ id: string }>) =>
+            createWorktreeReadTransferHost(this.fileSystemTransferSessionStore).close(context, input),
+    };
+
+    private async openPluginWorktreeCheckoutFilesystem({ rootPath, context, signal, retainCleanup }: Parameters<OpenWorktreeCheckout>[0]) {
         const placement = await this.filesystemEffectAdmission.resolveActionEffectPlacement?.({ ...context, signal });
         if (placement?.kind === 'daemon') {
             return await openLocalWorktreeCheckout({ rootPath, accessPolicy: this.filesystemAccessPolicy, signal });

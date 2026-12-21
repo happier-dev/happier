@@ -388,6 +388,55 @@ describe('Run a workflow trigger inputs', () => {
             kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: expression, timezone: 'Europe/Zurich' },
         });
     });
+    it.each(['account', 'attached'] as const)('keeps the edited weekday and time when the %s trigger switches to Cron and back', async surface => {
+        const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
+        const { buildTriggerDefinition, readScheduleWhen } = await import('./sessionTriggerForm');
+        const initial = readScheduleWhen({ kind: 'cron', scheduleExpr: '15 14 * * 1', everyMs: null, timezone: 'Europe/Zurich' });
+        const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+        let attached = buildTriggerDefinition({ when: initial, enabled: true, sessionId: null });
+        function AttachedSchedule() {
+            const [when, setWhen] = React.useState<Parameters<typeof buildTriggerDefinition>[0]['when']>(initial);
+            return <WorkflowTriggerBlock testID="weekly-cron" title="Schedule" when={when} enabled incomplete={false}
+                startOptions={[]} onSelectStart={() => {}} onRemove={() => {}} machineId={null} serverId={null}
+                onChangeWhen={(next) => {
+                    setWhen(next);
+                    attached = buildTriggerDefinition({ when: next, enabled: true, sessionId: null });
+                }} />;
+        }
+        const screen = await renderScreen(surface === 'attached' ? <AttachedSchedule />
+            : <TriggerPopover testID="weekly-cron" anchorRef={React.createRef()} onRequestClose={() => {}}
+                whenKinds={['schedule']} sessionId={null} showThen={false}
+                initial={{ enabled: true, when: initial, then: { kind: 'runWorkflow', ref: null, inputs: {} } }}
+                workflowOptions={[]} onSubmit={submit} />);
+        const dayMenu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'weekly-cron-day');
+        expect(dayMenu()?.props.selectedId).toBe('1');
+        await act(async () => { dayMenu()!.props.onOpenChange(true); });
+        expect(dayMenu()?.props.items.some((item: { id: string }) => item.id === '4')).toBe(true);
+        await act(async () => { dayMenu()!.props.onSelect('4'); });
+        expect(dayMenu()?.props.selectedId).toBe('4');
+
+        await screen.pressByTestIdAsync('weekly-cron-repeat:custom');
+        await screen.pressByTestIdAsync('weekly-cron-repeat:weekly');
+        expect(dayMenu()?.props.selectedId).toBe('4');
+        if (surface === 'account') await screen.pressByTestIdAsync('weekly-cron-submit');
+        expect(surface === 'attached' ? attached : submit.mock.calls[0]?.[1].trigger).toMatchObject({
+            kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '15 14 * * 4', timezone: 'Europe/Zurich' },
+        });
+    });
+    it.each(['account', 'attached'] as const)('hides the irrelevant interval time zone in the %s editor', async surface => {
+        const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
+        const when = { kind: 'schedule' as const, schedule: null, expression: '', timezone: 'Europe/Paris', everyMs: 3600000 };
+        const screen = await renderScreen(surface === 'attached'
+            ? <WorkflowTriggerBlock testID="interval-zone" title="Schedule" when={when} enabled incomplete={false}
+                startOptions={[]} onSelectStart={() => {}} onRemove={() => {}} machineId={null} serverId={null} onChangeWhen={() => {}} />
+            : <TriggerPopover testID="interval-zone" anchorRef={React.createRef()} onRequestClose={() => {}}
+                whenKinds={['schedule']} sessionId={null} showThen={false}
+                initial={{ enabled: true, when, then: { kind: 'runWorkflow', ref: null, inputs: {} } }}
+                workflowOptions={[]} onSubmit={vi.fn<ExistingTriggerSubmit>(async () => {})} />);
+        expect(screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'interval-zone-timezone')).toBeUndefined();
+        expect(screen.getTextContent()).not.toContain('workflows.triggers.popover.timezone');
+    });
+
     it('sets an interval in minutes, hours or days and rejects a value above the stored schedule limit', async () => {
         const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
         const { createDefaultWhen } = await import('./sessionTriggerForm');
@@ -631,6 +680,41 @@ describe('Run a workflow trigger inputs', () => {
         await act(async () => screen.findByProps({ accessibilityLabel: 'workflows.triggers.popover.at', value: ':15' }).props.onBlur());
         await screen.pressByTestIdAsync('hourly-submit');
         expect(onSubmit.mock.calls[0]?.[1].trigger).toMatchObject({ schedule: { kind: 'cron', scheduleExpr: '15 * * * *' } });
+    });
+    it.each(['account', 'attached', 'hosted'] as const)('handles the time zone of a recurring schedule in the %s editor', async surface => {
+        const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
+        const { buildTriggerDefinition, readScheduleWhen } = await import('./sessionTriggerForm');
+        const initial = readScheduleWhen({ kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'America/Toronto' });
+        const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+        let attached = buildTriggerDefinition({ when: initial, enabled: true, sessionId: null });
+        function AttachedSchedule() {
+            const [when, setWhen] = React.useState<Parameters<typeof buildTriggerDefinition>[0]['when']>(initial);
+            return <WorkflowTriggerBlock testID="schedule-zone" title="Schedule" when={when} enabled incomplete={false}
+                startOptions={[]} onSelectStart={() => {}} onRemove={() => {}} machineId={null} serverId={null}
+                onChangeWhen={(next) => {
+                    setWhen(next);
+                    attached = buildTriggerDefinition({ when: next, enabled: true, sessionId: null });
+                }} />;
+        }
+        const screen = await renderScreen(surface === 'attached' ? <AttachedSchedule />
+            : <TriggerPopover testID="schedule-zone" anchorRef={React.createRef()} onRequestClose={() => {}}
+                whenKinds={['schedule']} sessionId={null} showThen={false}
+                recurringScheduleTimezone={surface === 'hosted' ? 'UTC' : undefined}
+                initial={{ enabled: true, when: initial, then: { kind: 'runWorkflow', ref: null, inputs: {} } }}
+                workflowOptions={[]} onSubmit={submit} />);
+        const zoneMenu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'schedule-zone-timezone');
+        if (surface === 'hosted') {
+            expect(zoneMenu()).toBeUndefined();
+        } else {
+            expect(zoneMenu()?.props.selectedId).toBe('America/Toronto');
+            await act(async () => { zoneMenu()!.props.onOpenChange(true); });
+            expect(zoneMenu()?.props.items.some((item: { id: string }) => item.id === 'Europe/Paris')).toBe(true);
+            await act(async () => { zoneMenu()!.props.onSelect('Europe/Paris'); });
+        }
+        if (surface !== 'attached') await screen.pressByTestIdAsync('schedule-zone-submit');
+        expect(surface === 'attached' ? attached : submit.mock.calls[0]?.[1].trigger).toMatchObject({
+            kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', timezone: surface === 'hosted' ? 'UTC' : 'Europe/Paris' },
+        });
     });
 
     it('stops promising the saved occurrence when the schedule draft changes', async () => {

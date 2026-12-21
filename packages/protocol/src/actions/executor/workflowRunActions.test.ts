@@ -21,7 +21,7 @@ import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1 } from '../../
 
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { materializeWorkflowAcceptedSnapshotV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
-import { WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunWaitRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunSummariesRequestV1Schema } from '../../workflows/actionsV1.js';
+import { WorkflowRunGetRequestV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunWaitRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunSummariesRequestV1Schema } from '../../workflows/actionsV1.js';
 import { projectWorkflowRunDisplaySummaryV1, sealWorkflowRunDisplaySummaryStoredEnvelopeV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowProgressEnvelopeV1Schema, type WorkflowRunInvocationIndexV1 } from '../../workflows/workflowProgressV1.js';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
@@ -403,6 +403,50 @@ function storedRootInvocation(snapshot: ReturnType<typeof runSnapshot>, workspac
 }
 
 describe('shared Account workflow run owner', () => {
+  it.each(['plain', 'e2ee'] as const)('opens only the demanded trigger values on an opted-in %s Run detail read', async mode => {
+    const snapshot = runSnapshot();
+    const { encryption, census } = await currentRunAccountFixture(mode);
+    const key = await prepareWorkflowRunDataKeyV1({ accountId: census.ownerAccountId, encryption, census, randomBytes });
+    const encryptedDataKey = key.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+    snapshot.keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({
+      ...census, dataEncryptionKey: encryptedDataKey, callerDataEncryptionKey: encryptedDataKey,
+    });
+    const event = { pluginId: 'example.events', localId: 'check' };
+    const authored = { version: 1, defaults: {}, blocks: [
+      { kind: 'wait', id: 'release', document: { text: 'Wait', references: [], attachments: [] },
+        onlyWhen: { kind: 'exists', value: { kind: 'trigger_event', event, path: ['status'] } } },
+    ] };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+      definition: authored, effects: { resolveTargetAvailability: async () => true },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a', executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('unexpected_leaf_admission'); },
+        eventOccurrence: { event, payload: { status: 'passed-on-selected-run', unreferenced: 'do-not-project' } } },
+    });
+    if (!accepted.ok) throw new Error(`trigger_fixture_failed:${accepted.error.code}`);
+    snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId },
+      acceptedSnapshot: accepted.snapshot,
+    }));
+    const storage = vi.fn<WorkflowAccountRunActionDeps['storage']['execute']>(async operation => {
+      if (operation.operation !== 'get') throw new Error(`unexpected_storage_operation:${operation.operation}`);
+      return snapshot;
+    });
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: storage }), resolveEncryption: async () => encryption, randomBytes,
+    });
+    const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user' };
+    const input = { runId, includeUsage: false };
+    const ordinary = WorkflowRunGetResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.get', input, context }));
+    expect(ordinary).not.toHaveProperty('triggerEventValues');
+    const inspection = WorkflowRunGetRequestV1Schema.parse({ ...input, includeTriggerEventValues: true });
+    const opened = WorkflowRunGetResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.get', input: inspection, context }));
+    expect(opened.triggerEventValues).toEqual([{ event, path: ['status'], value: 'passed-on-selected-run' }]);
+    expect(JSON.stringify(opened)).not.toContain('do-not-project');
+    expect(storage).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     { workflow: 'builtin:review-and-converge', inputs: {}, missing: 'reviewers' },
     { workflow: 'builtin:review-pull-request', inputs: { quickReview: { reviewers: [{ kind: 'engine', engineId: 'engine-a' }], instructions: 'Review this PR' } }, missing: 'pullRequest' },
@@ -4353,6 +4397,36 @@ describe('shared Account workflow run owner', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('refuses a Test step container or failure handler before admitting a Run', async () => {
+    if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+    const { workspaceTarget } = acceptedSnapshotResult.snapshot;
+    const leaf = (id: string) => ({ kind: 'step', id, document: { text: id, references: [], attachments: [] },
+      input: [], result: { kind: 'text' } });
+    const draft = { ...definition, blocks: [{ kind: 'group', id: 'group', body: [leaf('work')] }],
+      onRunFailure: [{ kind: 'group', id: 'failure', body: [leaf('notify')] }] };
+    const admitted: string[] = [];
+    const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+      if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+      if (operation.operation === 'admit') {
+        admitted.push(operation.runId);
+        return { kind: 'created', run: { ...runSnapshot().run, id: operation.runId } };
+      }
+      throw new Error('unexpected_storage_operation');
+    } }), prepareWorkspace: async () => ({ ok: true, workspaceTarget }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    });
+    const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+      externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } };
+    const testStep = (blockId: string) => owner.execute({ actionId: 'workflow.run.start', context,
+      input: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: draft,
+        testStep: { fromOccurrencePath: { blockId, scope: [] } } } }),
+    });
+    await expect(testStep('work')).resolves.toMatchObject({ admission: 'created' });
+    await expect(testStep('group')).rejects.toMatchObject({ code: 'invalid_input' });
+    await expect(testStep('notify')).rejects.toMatchObject({ code: 'invalid_input' });
+    expect(admitted).toEqual([runId]);
+  });
+
   it.each(['inline', 'saved', 'catalog', 'plugin', 'automation'] as const)('repeats through inline start from the authenticated snapshot and retains %s lineage', async kind => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     const discussion = { discussion: { serverId: 'home', discussionId: 'discussion-1' }, messageId: 'question-1', throughSeq: 7 };
@@ -6204,16 +6278,28 @@ describe('shared Account workflow run owner', () => {
     });
     const destinationRunId = '77777777-7777-4777-8777-777777777777';
     const openedIds: string[] = [];
+    let indexPages = 0;
+    let progressPages = 0;
+    let pointReads = 0;
     let written: Readonly<Record<string, unknown>> | undefined;
     const owner = createWorkflowAccountRunActionOwner({
       ...ownerDeps({ execute: async operation => {
         if (operation.operation === 'get' && operation.runId === runId) return source;
         if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
         if (operation.operation === 'invocations.list') {
-          expect(operation.progressEnvelopes).toBeFalsy();
-          return { invocations: [...rows.values()].map(row => row.index), parentRevision: 0 };
+          if (!operation.progressEnvelopes) {
+            indexPages += 1;
+            return { invocations: [...rows.values()].map(row => row.index), parentRevision: 0 };
+          }
+          progressPages += 1;
+          const ids = new Set(Array.isArray(operation.invocationIds) ? operation.invocationIds : []);
+          const selected = [...rows.values()].filter(row => ids.has(row.index.id));
+          openedIds.push(...selected.map(row => row.index.id));
+          return { invocations: selected.map(row => row.index), parentRevision: 0,
+            progressEnvelopesByInvocationId: Object.fromEntries(selected.map(row => [row.index.id, row.contentEnvelope])) };
         }
         if (operation.operation === 'invocations.get') {
+          pointReads += 1;
           openedIds.push(operation.invocationId);
           const row = rows.get(operation.invocationId);
           if (!row) throw new Error('unknown_fixture_invocation');
@@ -6248,6 +6334,7 @@ describe('shared Account workflow run owner', () => {
     expect(facts.find(fact => fact.index.id === 'ci')).toMatchObject({ index: { lifecycle: 'completed' } });
     expect(facts.find(fact => fact.index.id === 'ci-attempt')).toMatchObject({ progress: { result: 'CI passed' } });
     expect(openedIds).not.toContain('publish-attempt');
+    expect({ indexPages, progressPages, pointReads }).toEqual({ indexPages: 1, progressPages: 1, pointReads: 0 });
   });
 
   it.each(['inline', 'saved_changed', 'saved_unchanged', 'saved_stale_revision'] as const)(
@@ -6356,9 +6443,13 @@ describe('shared Account workflow run owner', () => {
             throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
           }
           if (operation.operation === 'invocations.list') {
+            const ids = Array.isArray(operation.invocationIds) ? new Set(operation.invocationIds) : null;
+            const selected = replayBRows.filter(row => ids === null || ids.has(row.index.id));
             return {
-              invocations: replayBRows.map(row => row.index),
-              ...(operation.progressEnvelopes ? { progressEnvelopesByInvocationId } : {}),
+              invocations: selected.map(row => row.index),
+              ...(operation.progressEnvelopes ? { progressEnvelopesByInvocationId: Object.fromEntries(
+                selected.map(row => [row.index.id, progressEnvelopesByInvocationId[row.index.id]]),
+              ) } : {}),
               parentRevision: 0,
             };
           }

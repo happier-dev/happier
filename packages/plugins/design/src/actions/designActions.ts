@@ -120,9 +120,14 @@ function readRepoAssetChunk(context: PluginAccountActionContext, ref: DesignRepo
     return executeRepoAction(context, ids.repoRead, ref.machineId, { ref, assetChunk }).then(DesignRepoAssetChunkResultSchema.parse);
 }
 
+async function closeRepoAssetTransfer(context: PluginAccountActionContext, ref: DesignRepoRef, assetTransferClose: string) {
+    await executeRepoAction(context, ids.repoRead, ref.machineId, { ref, assetTransferClose });
+}
+
 async function openRepoWork(context: PluginAccountActionContext, target: DesignRepoRef, options?: WorkReadOptions) {
     const { media, ...repo } = await openRepoWorkEnvelope(context, target, options);
-    return { ...repo, media: media && await resolveDesignRepoActionMedia(media, chunk => readRepoAssetChunk(context, target, chunk)) };
+    return { ...repo, media: media && await resolveDesignRepoActionMedia(media, chunk => readRepoAssetChunk(context, target, chunk),
+        id => closeRepoAssetTransfer(context, target, id)) };
 }
 
 export async function openRepoWorkOnDaemon(context: PluginInvocationContext, target: DesignRepoRef, repoSaveBasis: DesignRepoSaveBasis) {
@@ -590,7 +595,8 @@ export const designActions = {
         if (!serverId) fail('design_content_unavailable', 'Open Happier Home to save a Design copy.');
         let contents: Parameters<typeof createDesignWork>[1];
         if ('draft' in input) {
-            const media = input.media && await resolveDesignRepoActionMedia(input.media, chunk => readRepoAssetChunk(context, input.ref, chunk));
+            const media = input.media && await resolveDesignRepoActionMedia(input.media, chunk => readRepoAssetChunk(context, input.ref, chunk),
+                id => closeRepoAssetTransfer(context, input.ref, id));
             contents = prepareDesignRepoDraftCopy({ ...input, media });
         } else {
             const { header, work, media, repoTokenModes } = await openWork(context, input.ref);
@@ -603,7 +609,13 @@ export const designActions = {
         ...action(ids.read, 'Read Design work', z.strictObject({
             ref, revision: revision.optional(), includeAssets: DesignRepoAssetDemandSchema.optional(),
             assetChunk: DesignRepoAssetChunkRequestSchema.optional(),
+            assetTransferClose: z.string().optional(),
         }), false, async (input, context): Promise<JsonValue> => {
+            if (input.assetTransferClose) {
+                if (input.ref.kind !== 'repo') fail('design_invalid_edit', 'Asset transfer is only supported for repository Works.');
+                await closeRepoAssetTransfer(context, input.ref, input.assetTransferClose);
+                return { closed: true };
+            }
             if (input.assetChunk) {
                 if (input.ref.kind !== 'repo') fail('design_invalid_edit', 'Asset chunk transfer is only supported for repository Works.');
                 return readRepoAssetChunk(context, input.ref, input.assetChunk);

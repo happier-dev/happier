@@ -55,10 +55,10 @@ function claimResult(sentryIssueId?: WorkflowValueReference): WorkflowActionLeaf
   }, input: [scopedPr(settlementScope), sentryIssueId, input('environmentId'), input('projectSourceId')] };
 }
 
-function taskWork(address: TaskAddress, steps: WorkflowBlock[], sentryIssueId?: WorkflowValueReference): WorkflowBlock[] {
+function taskWork(address: TaskAddress, steps: WorkflowBlock[], sentryIssueId?: WorkflowValueReference): Pick<WorkflowDefinitionV1, 'blocks' | 'alwaysAtEnd'> {
   const expectedVersion = result('take-task', ['todo', 'version'], settlementScope);
   const claimConversation = { kind: 'from_step', producer: { ...acquiredWorkSession, scope: settlementScope } } as const;
-  return [
+  const blocks: WorkflowBlock[] = [
     { kind: 'action', id: 'read-task', name: 'Read the Task', actionId: 'tasks.internal.read', input: address },
     { ...agent(acquiredWorkSession.blockId, 'Start a work Session', 'builder', ''), inputMode: 'none', onlyWhen: taskWasRead,
       execution: { roleId: 'builder', conversation: { kind: 'fresh' }, workspace: { kind: 'new_worktree', source: { kind: 'original' } } } },
@@ -66,8 +66,13 @@ function taskWork(address: TaskAddress, steps: WorkflowBlock[], sentryIssueId?: 
       execution: { conversation: { kind: 'from_step', producer: acquiredWorkSession } },
       input: { ...address, expectedVersion: readVersion, state: literal('started'), claim: literal({ kind: 'take' }) } },
     { kind: 'if', id: 'work', name: 'Work the claimed Task', when: { kind: 'exists', value: takeVersion }, then: steps, otherwise: [] },
-    { kind: 'if', id: 'settle-task', name: 'Settle the Task claim', runWhen: 'always',
-      when: { kind: 'exists', value: takeVersion },
+  ];
+  return { blocks, alwaysAtEnd: [
+    { kind: 'if', id: 'settle-task', name: 'Settle the Task claim',
+      when: { kind: 'all', conditions: [
+        { kind: 'exists', value: takeVersion },
+        { kind: 'exists', value: result(acquiredWorkSession.blockId) },
+      ] },
       then: [{ kind: 'if', id: 'check-pr', name: 'Check whether the Run opened a pull request',
         when: { kind: 'exists', value: scopedPr(workScope) },
         then: [{ kind: 'action', id: 'finish-task', name: 'Leave the Task for review', actionId: 'tasks.internal.transition',
@@ -77,7 +82,7 @@ function taskWork(address: TaskAddress, steps: WorkflowBlock[], sentryIssueId?: 
           execution: { conversation: claimConversation },
           input: { ...address, expectedVersion, state: literal('unstarted'), claim: literal({ kind: 'release' }) } }],
       }], otherwise: [] },
-  ];
+  ] };
 }
 
 const reviewInputs: WorkflowDefinitionV1['inputs'] = [
@@ -197,7 +202,7 @@ const queueReview = review(literal('Review the committed fix for correctness, te
 
 export const WORK_A_LABELLED_QUEUE_EXAMPLE_V1: WorkflowDefinitionV1 = {
   version: 1, defaults: { conversation: { kind: 'fresh' } }, inputs: reviewInputs,
-  blocks: taskWork({ taskId: matchedTask('taskId'), ownerAccountId: matchedTask('ownerAccountId') }, [
+  ...taskWork({ taskId: matchedTask('taskId'), ownerAccountId: matchedTask('ownerAccountId') }, [
     { ...fix, input: [task] },
     { ...queueReview,
       onlyWhen: readyToPublish, execution: { workspace: { kind: 'from_step', producer: fixedWorkspace } },
@@ -223,7 +228,7 @@ export const FIX_AN_INCIDENT_EXAMPLE_V1: WorkflowDefinitionV1 = {
       description: 'The CI watch deadline in Unix milliseconds.' },
     ...reviewInputs,
   ],
-  blocks: taskWork({ taskId: input('taskId'), ownerAccountId: input('ownerAccountId') }, [
+  ...taskWork({ taskId: input('taskId'), ownerAccountId: input('ownerAccountId') }, [
     { ...agent('investigate', 'Investigate', 'scout',
       'Read the Task and investigate the linked incident. Report the observed impact, likely cause, way to reproduce it, and what evidence a fix must establish.',
       [task], true) },

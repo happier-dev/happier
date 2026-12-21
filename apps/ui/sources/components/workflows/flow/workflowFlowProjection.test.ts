@@ -8,6 +8,7 @@ import { formatWorkflowStepSessionTitle } from '@happier-dev/protocol/workflows/
 
 import {
   indexWorkflowFlowRunStates,
+  listWorkflowFlowNotTakenNodeIds,
   projectObservedWorkflowFlow,
   projectWorkflowFlow,
   resolveWorkflowFlowEditTarget,
@@ -220,6 +221,16 @@ describe('definition flow projection', () => {
     ]));
     expect(projection.nodesById.get('a')?.label).toBe(t('workflows.editor.addStep'));
     expect(projection.nodesById.get('b')?.label).toBe(t('workflows.editor.addStep'));
+  });
+
+  it('keeps the reused side of a condition visible without destination invocations', () => {
+    const projection = projectWorkflowFlow(definition([{
+      kind: 'if', id: 'check', when: { kind: 'exists', value: { kind: 'literal', value: true } },
+      then: [step('readiness')], otherwise: [step('notify')],
+    }]));
+    const notTaken = listWorkflowFlowNotTakenNodeIds(projection, undefined, { reusedNodes: new Set(['readiness']) });
+    expect(notTaken.has('readiness')).toBe(false);
+    expect(notTaken.has('notify')).toBe(true);
   });
 
   it('uses the document vocabulary for conditional and repeating containers', () => {

@@ -401,6 +401,11 @@ export type WorktreeEnvironmentServiceV1 = Readonly<{
     /** A private local filesystem path for the admitted existing file in this exact checkout. */
     resolveExistingFile?(input: Pick<DatabaseWorktreeTargetV1, 'workspace' | 'projectKey'> &
         Readonly<{ path: string }>): Promise<string | undefined>;
+    /** Read a range from an active finite transfer issued by an admitted checkout. No new checkout admission. */
+    readTransfer?(input: Readonly<{ id: string; path: string; offset: number; length: number }>): Promise<
+        Readonly<{ bytes: Uint8Array; sizeBytes: number }> | undefined>;
+    /** Release the finite transfer, including its native checkout descriptor. Safe to repeat. */
+    closeTransfer?(input: Readonly<{ id: string }>): Promise<void>;
     /** Admit the exact requester-owned checkout on this daemon for this invocation. */
     admitCheckout?(input: Readonly<{ workspaceId: string; machineId: string; access: 'read' | 'write' }>): Promise<Readonly<{
         /** Batch of checkout-relative files; missing files retain their input position. */
@@ -408,6 +413,8 @@ export type WorktreeEnvironmentServiceV1 = Readonly<{
         /** Read a bounded byte range inside the same admitted checkout. */
         readFileRange?(input: Readonly<{ path: string; offset: number; length: number }>): Promise<
             Readonly<{ bytes: Uint8Array; sizeBytes: number }> | undefined>;
+        /** Retain this admitted checkout for one finite read of the selected relative files. The caller closes it. */
+        openReadTransfer?(input: Readonly<{ paths: readonly string[] }>): Promise<Readonly<{ id: string }>>;
         /** Metadata for the immediate entries of one checkout-relative directory. Use `.` for the root. */
         listDirectory(path: string): Promise<readonly Readonly<{ name: string; kind: 'file' | 'directory' }>[] | undefined>;
         /** Only available for write admission. Related hashes are checked at the same publication boundary. */

@@ -173,31 +173,29 @@ async function openDesignRepoManifest(checkout: DesignRepoCheckout, ref: DesignR
         fontFaces: manifest.fontFaces,
     } : undefined;
     return { ref, title: manifest.title, work, diagnostics, media, designSystemRef: manifest.designSystemRef,
+        mediaTransferPaths: Object.fromEntries(mediaAssets.map(([id, entry]) => [id, folder + entry.file])),
         ...(includeAssetMimes ? { assetMimes: Object.fromEntries(assets.map(([id, { mime }]) => [id, mime])) } : {}),
         ...(repoTokenModes ? { repoTokenModes } : {}),
         repoSaveBasis: { manifestHash, files: Object.fromEntries(hashes), ...(systemFiles ? { systemFiles } : {}) } };
 }
 
 export async function readDesignRepoAssetChunk(
-    checkout: DesignRepoCheckout,
-    ref: DesignRepoRef,
+    context: Pick<PluginInvocationContext, 'services'>,
     request: DesignRepoAssetChunkRequest,
 ): Promise<DesignRepoAssetChunkResult> {
-    const { value: manifest } = await readManifest(checkout, ref);
-    const entry = Object.hasOwn(manifest.assets, request.assetId) ? manifest.assets[request.assetId] : undefined;
-    if (!entry) return missing(`assets/${request.assetId}`);
-    if (!checkout.readFileRange) return fail('source_unavailable', 'This Machine does not support repository media transfer.');
+    const read = context.services.worktreeEnvironment?.readTransfer;
+    if (!read) return fail('source_unavailable', 'This Machine does not support repository media transfer.');
     if (request.length > DESIGN_REPO_MEDIA_CHUNK_BYTES) {
         return fail('result_too_large', 'Requested repository media range exceeds the Action response limit.');
     }
-    const range = await checkout.readFileRange({ path: folderPath(ref) + entry.file, offset: request.offset, length: request.length });
-    if (!range) return missing(entry.file);
+    const range = await read({ id: request.transferId, path: request.path, offset: request.offset, length: request.length });
+    if (!range) return missing(request.path);
     if (request.offset > range.sizeBytes) {
         return fail('design_invalid_edit', 'Requested media offset exceeds the asset size.');
     }
     return {
         assetId: request.assetId,
-        mime: entry.mime,
+        mime: request.mime,
         offset: request.offset,
         sizeBytes: range.sizeBytes,
         // The transfer receiver verifies the advertised digest against the complete bytes.

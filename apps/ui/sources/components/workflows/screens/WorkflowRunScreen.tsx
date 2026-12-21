@@ -1241,6 +1241,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     const visibleProgressByInvocationId = contentBelongsToActiveScope
         ? progressByInvocationId
         : EMPTY_PROGRESS_BY_INVOCATION_ID;
+    const visibleReplay = contentBelongsToActiveScope ? detail?.replay : undefined;
     const visibleResultLabel = React.useMemo(() => {
         // A null output is a settled result with nothing to read; it never prints as "null".
         if (visibleResult === undefined || visibleResult === null) return null;
@@ -2520,6 +2521,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                         source={{ kind: 'workflow_run', runId: summary.id }}
                         serverId={activeAccountScope.serverId} /> : undefined}
                 run={summary}
+                replay={visibleReplay}
+                onOpenSourceRun={(sourceRunId) => router.push(createWorkflowRunRoute(sourceRunId, activeAccountScope?.serverId) as never)}
                 machineName={runMachineName}
                 sessionPlacement={visibleAcceptedContext?.workspaceTarget?.sessionPlacement}
                 machineNamePending={summary.machineId !== null && runMachineName === undefined}

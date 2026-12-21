@@ -6324,13 +6324,18 @@ describe('WorkflowEditorHostScreen composition', () => {
             await screen.unmount();
         });
 
-        it('pastes into a separate unsaved review without replacing the open saved Workflow', async () => {
+        it('round-trips portable Workflow title and description in a separate unsaved review', async () => {
             const boundary = await serveMountedDraftActionHome();
             const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
             await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
             const original = readBodyProps()!.draftStore.get();
             const { setStringAsync } = await import('expo-clipboard');
-            await setStringAsync(JSON.stringify({ kind: 'happier.workflow', version: 1,
+            const { installBrowserClipboardBoundary } = await import('@/dev/testkit/harness/browserClipboardBoundary');
+            const writes: string[] = [];
+            installBrowserClipboardBoundary(async value => { writes.push(value); });
+            const { parseWorkflowDocumentJsonIngressV1, parseWorkflowDocumentYamlIngressV1 } = await import('@happier-dev/protocol/workflows/workflowDocumentV1');
+            const details = { title: 'Portable review', description: 'Read this before continuing.\nKeep this second line.' };
+            await setStringAsync(JSON.stringify({ kind: 'happier.workflow', version: 1, ...details,
                 definition: createWorkflowDefinitionFixture({ blocks: [{
                     kind: 'wait', id: 'pasted', document: { text: 'Portable review', references: [], attachments: [] },
                 }] }) }));
@@ -6346,11 +6351,77 @@ describe('WorkflowEditorHostScreen composition', () => {
                 expect(readBodyProps()?.saveStatus?.kind).toBe('saved');
                 const [route] = routerSpy.push.mock.calls.at(-1)! as [{ params: { definitionDraftSeedId: string } }];
                 await screen.update(<WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId: route.params.definitionDraftSeedId }} />);
-                expect(readBodyProps()?.draftStore.get()).toMatchObject({ blocks: [expect.objectContaining({ id: 'pasted' })] });
+                expect(readBodyProps()?.draftStore.get()).toMatchObject({
+                    name: details.title, blocks: [expect.objectContaining({ id: 'pasted' })],
+                });
+                expect(readBodyProps()?.mountedDraftActions?.getSnapshot()?.settings.description).toBe(details.description);
+                for (const [actionId, parse] of [['copyJson', parseWorkflowDocumentJsonIngressV1],
+                    ['copyYaml', parseWorkflowDocumentYamlIngressV1]] as const) {
+                    const writeCount = writes.length;
+                    const copy = readBodyProps()?.menuActions?.find(action => action.id === actionId);
+                    expect(copy).toBeDefined();
+                    await act(async () => copy?.onSelect());
+                    await waitForHomeGovernance(() => expect(writes).toHaveLength(writeCount + 1));
+                    expect(await parse(writes[writeCount]!)).toMatchObject({ ok: true, document: details });
+                }
                 expect(readBodyProps()?.currentWorkflowRef).toBeNull();
                 expect(readBodyProps()?.saveStatus?.kind).toBe('unsaved');
                 expect(boundary.creates).toHaveLength(0);
                 expect(boundary.updates).toHaveLength(0);
+            } finally {
+                await screen.unmount();
+            }
+        });
+
+        it('retains imported repair title and description when reopening the repair draft', async () => {
+            await serveMountedDraftActionHome();
+            const definition = createWorkflowDefinitionFixture({ blocks: [{
+                kind: 'wait', id: 'same', document: { text: 'Before', references: [], attachments: [] },
+            }] });
+            const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+            await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+            const previousName = readBodyProps()?.draftStore.get()?.name;
+            expect(previousName).not.toBe('Repair title');
+            const { setStringAsync } = await import('expo-clipboard');
+            await setStringAsync(JSON.stringify({ kind: 'happier.workflow', version: 1,
+                title: 'Repair title', description: 'Repair description',
+                definition: { ...definition, blocks: [definition.blocks[0], definition.blocks[0]] } }));
+            try {
+                await act(async () => readBodyProps()!.menuActions?.find(action => action.id === 'paste')?.onSelect());
+                await waitForHomeGovernance(() => expect(readCustomModal('workflow-import-review-modal')).toBeDefined());
+                await screen.pressByTestIdAsync('workflow-import-open-repair');
+                await waitForHomeGovernance(() => expect(routerSpy.push).toHaveBeenCalledWith({
+                    pathname: '/workflows/new',
+                    params: { definitionDraftSeedId: expect.any(String), serverId: expect.any(String) },
+                }));
+                expect(readBodyProps()?.draftStore.get()?.name).toBe(previousName);
+                const [route] = routerSpy.push.mock.calls.at(-1)! as [{ params: { definitionDraftSeedId: string } }];
+                await screen.update(<WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId: route.params.definitionDraftSeedId }} />);
+                expect(readBodyProps()?.draftStore.get()?.name).toBe('Repair title');
+                expect(readBodyProps()?.mountedDraftActions?.getSnapshot()?.settings.description).toBe('Repair description');
+            } finally {
+                await screen.unmount();
+            }
+        });
+
+        it('clears a previous description when an imported document omits it', async () => {
+            await serveMountedDraftActionHome();
+            const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
+            const { storeWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+            const definition = createWorkflowDefinitionFixture({ blocks: [{
+                kind: 'wait', id: 'before', document: { text: 'Before', references: [], attachments: [] },
+            }] });
+            const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: 'Before', description: 'Old description',
+                draft: buildWorkflowEditorDraftFromDefinition({ draftId: 'old-description', name: 'Before', definition }) });
+            const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId }} />);
+            expect(readBodyProps()?.mountedDraftActions?.getSnapshot()?.settings.description).toBe('Old description');
+            const { setStringAsync } = await import('expo-clipboard');
+            await setStringAsync(JSON.stringify({ kind: 'happier.workflow', version: 1, definition }));
+            try {
+                await act(async () => readBodyProps()!.menuActions?.find(action => action.id === 'paste')?.onSelect());
+                await waitForHomeGovernance(() => expect(readConfirmation()?.type).toBe('confirm'));
+                await pressConfirmation(true);
+                await waitForHomeGovernance(() => expect(readBodyProps()?.mountedDraftActions?.getSnapshot()?.settings.description).toBe(''));
             } finally {
                 await screen.unmount();
             }
@@ -6408,6 +6479,21 @@ describe('WorkflowEditorHostScreen composition', () => {
             } finally {
                 await screen.unmount();
             }
+        });
+
+        it('shows the invalid YAML location and keeps the open draft after a picked import', async () => {
+            const boundary = await serveMountedDraftActionHome();
+            const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
+            await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'Keep my work' }, 'Rename'));
+            const edited = readBodyProps()!.draftStore.get();
+            workflowDocumentPicker.pick.mockResolvedValueOnce('kind: happier.workflow\nversion: 1\nversion: 1\n');
+            await act(async () => readBodyProps()!.onImportJson?.());
+            expect(readAlert()?.message).toBe(t('workflows.interchange.importFailedInvalidYamlAt', { line: 3, column: 1 }));
+            expect(readBodyProps()!.draftStore.get()).toBe(edited);
+            expect(readBodyProps()!.history?.undoLabel).toBe('Rename');
+            expect(boundary.creates).toHaveLength(0);
+            expect(boundary.updates).toHaveLength(0);
+            await screen.unmount();
         });
 
         it('starts fresh history when import opens a different review document', async () => {

@@ -14,7 +14,7 @@ import { formatWorkflowOccurrenceLabel, projectWorkflowInvocationStructure } fro
 import { resolveWorkflowFlowScopedNodeId } from '@/components/workflows/flow/workflowFlowProjection';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowResultContractSchema, type WorkflowDefinitionV1, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
-import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowInvocationPathV1, WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { findWorkflowBlockListRef } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -33,7 +33,7 @@ import type { WorkflowDocumentPresentation } from './workflowDocumentPresentatio
 
 // One projection per changed fact map, shared by all step subscriptions. A leaf
 // subscribes to its own retained fact reference, not to the whole run or editor.
-type StepOccurrence = Readonly<{ fact: WorkflowRunInvocationFact; path: WorkflowInvocationPathV1; label: string | undefined }>;
+type StepOccurrence = Readonly<{ fact: WorkflowRunInvocationFact; path: WorkflowInvocationPathV1; pathKey: string; label: string | undefined }>;
 type BlockOccurrenceProjection = Readonly<{ occurrences: readonly StepOccurrence[]; byPathKey: ReadonlyMap<string, StepOccurrence> }>;
 const EMPTY_OCCURRENCES: readonly StepOccurrence[] = [];
 const projections = new WeakMap<WorkflowRunInvocations['factsById'], WeakMap<WorkflowDefinitionV1, ReadonlyMap<string, BlockOccurrenceProjection>>>();
@@ -75,7 +75,8 @@ function selectWorkflowTestStepProjection(invocations: WorkflowRunInvocations | 
             // and never guesses an ambiguous unopened conditional row.
             if (!id || id === '$root' || entry.isFrame || !entry.invocationPath || entry.nodeId !== resolveWorkflowFlowScopedNodeId(id, [])) continue;
             const occurrences = rawByBlock.get(id) ?? [];
-            occurrences.push({ fact, path: entry.invocationPath, label: formatWorkflowOccurrenceLabel(entry.occurrence, null, 'repetition') });
+            occurrences.push({ fact, path: entry.invocationPath, pathKey: JSON.stringify(entry.invocationPath),
+                label: formatWorkflowOccurrenceLabel(entry.occurrence, null, 'repetition') });
             rawByBlock.set(id, occurrences);
         }
         const byBlock = new Map<string, BlockOccurrenceProjection>();
@@ -87,9 +88,8 @@ function selectWorkflowTestStepProjection(invocations: WorkflowRunInvocations | 
             const byPathKey = new Map<string, StepOccurrence>();
             const deduped: StepOccurrence[] = [];
             for (const occurrence of occurrences) {
-                const key = JSON.stringify(occurrence.path);
-                if (byPathKey.has(key)) continue;
-                byPathKey.set(key, occurrence);
+                if (byPathKey.has(occurrence.pathKey)) continue;
+                byPathKey.set(occurrence.pathKey, occurrence);
                 deduped.push(occurrence);
             }
             byBlock.set(entryBlockId, { occurrences: deduped, byPathKey });
@@ -241,8 +241,8 @@ export type WorkflowRunStepOutput = Readonly<{
     usage?: NonNullable<WorkflowRunInvocationFact['opened']>['progress']['usage'];
     /** Recorded wall-clock seconds between invocation creation and last update. */
     durationSeconds?: number;
-    /** Recorded 1-based attempt number for this occurrence. */
-    attemptNumber?: number;
+    /** The recorded zero-based attempt from the exact selected invocation. */
+    attempt?: string;
     failure?: unknown;
     retry: () => void;
 }>;
@@ -272,9 +272,7 @@ export function projectWorkflowRunStepOutput(input: Readonly<{
         const durationSeconds = Number.isFinite(createdMs) && Number.isFinite(updatedMs)
             ? Math.max(0, (updatedMs - createdMs) / 1000)
             : undefined;
-        const attemptNumber = typeof fact?.attemptNumber === 'number' && Number.isFinite(fact.attemptNumber)
-            ? fact.attemptNumber
-            : undefined;
+        const attempt = fact?.attempt;
         return {
             state: 'ready',
             ...(progress.result === undefined ? {} : { output: progress.result }),
@@ -284,7 +282,7 @@ export function projectWorkflowRunStepOutput(input: Readonly<{
             ...(progress.reason !== undefined ? { reason: progress.reason } : {}),
             ...(progress.usage !== undefined ? { usage: progress.usage } : {}),
             ...(durationSeconds !== undefined ? { durationSeconds } : {}),
-            ...(attemptNumber !== undefined ? { attemptNumber } : {}),
+            ...(attempt !== undefined ? { attempt } : {}),
             retry,
         };
     }
@@ -308,21 +306,20 @@ export function useWorkflowRunStepOutput(input: Readonly<{
     );
 }
 
-const EMPTY_PRODUCER_OUTPUTS: ReadonlyMap<string, JsonValue> = new Map();
+const EMPTY_PRODUCER_PROGRESS: ReadonlyMap<string, WorkflowProgressEnvelopeV1> = new Map();
 
 /**
- * Lazily open upstream producer invocation bodies for Input Values mode through the exact same
- * on-demand invocation body reader used by Output. When disabled (Schema mode or bodyless canvas),
- * zero invocation bodies are read.
+ * Read the exact upstream invocation bodies for Input Values through the reader shared with Output.
+ * Schema mode and the bodyless canvas never open these bodies.
  */
-export function useWorkflowInputProducerOutputs(input: Readonly<{
+export function useWorkflowInputProducerProgress(input: Readonly<{
     enabled: boolean;
     runId: string | null;
     definition: WorkflowDefinitionV1 | null;
     history?: WorkflowRunInvocationHistoryRead | undefined;
     lifetime?: ServerAccountScopeLifetime | null | undefined;
     producerPaths: readonly WorkflowInvocationPathV1[];
-}>): ReadonlyMap<string, JsonValue> {
+}>): ReadonlyMap<string, WorkflowProgressEnvelopeV1> {
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const lifetime = input.lifetime === undefined ? activeLifetime : input.lifetime;
     const visible = useDestinationVisibility();
@@ -344,9 +341,9 @@ export function useWorkflowInputProducerOutputs(input: Readonly<{
     );
     const matched = React.useMemo(() => {
         if (!enabled || definition === null || invocations === undefined || pathKeys.length === 0) {
-            return { outputs: EMPTY_PRODUCER_OUTPUTS, toOpen: [] as readonly Readonly<{ id: string; contentRevision: string }>[] };
+            return { progress: EMPTY_PRODUCER_PROGRESS, toOpen: [] as readonly Readonly<{ id: string; contentRevision: string }>[] };
         }
-        const outputs = new Map<string, JsonValue>();
+        const progress = new Map<string, WorkflowProgressEnvelopeV1>();
         const toOpen: Array<Readonly<{ id: string; contentRevision: string }>> = [];
         const seenOpen = new Set<string>();
         for (const entry of pathKeys) {
@@ -355,15 +352,13 @@ export function useWorkflowInputProducerOutputs(input: Readonly<{
             if (!found) continue;
             const fact = found.fact;
             if (fact.opened && fact.opened.index.contentRevision === fact.contentRevision) {
-                if (fact.opened.progress.result !== undefined) {
-                    outputs.set(entry.key, fact.opened.progress.result);
-                }
+                progress.set(entry.key, fact.opened.progress);
             } else if (!seenOpen.has(fact.id)) {
                 seenOpen.add(fact.id);
                 toOpen.push({ id: fact.id, contentRevision: fact.contentRevision });
             }
         }
-        return { outputs, toOpen };
+        return { progress, toOpen };
     }, [definition, enabled, invocations, pathKeys]);
 
     const openSignature = matched.toOpen.map((item) => `${item.id}:${item.contentRevision}`).join('|');
@@ -380,7 +375,7 @@ export function useWorkflowInputProducerOutputs(input: Readonly<{
         return () => { controller.abort(); retirement.dispose(); };
     }, [enabled, lifetime, onReadFailure, openSignature, readAttempt, runId, visible]);
 
-    return matched.outputs;
+    return matched.progress;
 }
 
 /** In-place results consume the same paged Action, fact store and Home wake as Run detail. */

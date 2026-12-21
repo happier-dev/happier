@@ -2,14 +2,17 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, type JsonValue } from '@happier-dev/plugin-sdk';
-import { isExternalActionResultWithinResponseEnvelopeLimitV1, type ActionExecutionOptions, type ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, isExternalActionResultWithinResponseEnvelopeLimitV1, type ActionExecutionOptions, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
+import { createWorktreeReadTransferHost } from '../../../../../apps/cli/src/transfers/worktreeReadTransfer';
+import { TransferSessionStore } from '../../../../transfers/src/node/transferSessionStore.js';
+import { configuration } from '../../../../../apps/cli/src/configuration';
 import { isExternalActionRequestWithinLimit } from '../../../../protocol/src/actions/externalActionApi';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { projectDesignTokensCss } from '../artifacts/designSystemV1.js';
@@ -76,7 +79,30 @@ async function checkout(rootPath = root, signal?: AbortSignal) {
             return admitted.listDirectory(path);
         },
     };
-    return { port, reads, ranges, writes, listings, beforeWrite(effect: typeof beforeWrite) { beforeWrite = effect; } };
+    const store = new TransferSessionStore({ ttlMs: configuration.filesTransferSessionTtlMs });
+    const transfers = createWorktreeReadTransferHost(store);
+    const context = { surface: 'agent', authority: 'account_automation', runtimeAccountId: 'installed-owner', serverId: 'home',
+        machineAdmission: { actorAccountId: 'designer', custodianAccountId: 'installed-owner', machineId: 'laptop', installationId: 'installation', role: 'use', encryptionMode: 'plain' } } as const;
+    const transferCounts = { opened: 0, closed: 0 };
+    const transferClosures: Promise<void>[] = [];
+    const admit = async () => {
+        const admitted = await transfers.open({ context, signal: signal ?? new AbortController().signal,
+            retainCleanup: cleanup => onTestFinished(() => cleanup.dispose()), open: async () => port });
+        return { ...admitted!, openReadTransfer: async (input: { paths: readonly string[] }) => {
+            const issued = await admitted!.openReadTransfer!(input);
+            transferCounts.opened += 1;
+            return issued;
+        } };
+    };
+    onTestFinished(() => store.dispose());
+    return { port, admit, transferCounts, transferClosures, reads, ranges, writes, listings,
+        transfers: { readTransfer: (input: Parameters<typeof transfers.read>[1]) => transfers.read(context, input),
+            closeTransfer: (input: Parameters<typeof transfers.close>[1]) => {
+                const closing = transfers.close(context, input).then(() => { transferCounts.closed += 1; });
+                transferClosures.push(closing);
+                return closing;
+            } },
+        beforeWrite(effect: typeof beforeWrite) { beforeWrite = effect; } };
 }
 
 async function seed(port: DesignRepoCheckout) {
@@ -164,7 +190,7 @@ it('opens hand-authored HTML without node IDs, saves an edit, and reopens withou
 });
 
 it('reads one demanded batch for Studio-authored files and one exact follow-up batch for an external asset reference', async () => {
-    const { port, reads, listings, writes } = await checkout();
+    const { port, admit, transfers, reads, listings, writes } = await checkout();
     const externallyReferenced = createDesignPackageAssetV1('image/png', new Uint8Array([1]));
     const unused = createDesignPackageAssetV1('image/png', new Uint8Array([2]));
     await copyDesignWorkToRepo(port, { ref, title: 'Launch',
@@ -183,7 +209,7 @@ it('reads one demanded batch for Studio-authored files and one exact follow-up b
     expect(source).toContain(`${binding}="${image.assetId}"`);
 
     const kit = await createPluginTestkit({ manifest: design.manifest, module: design,
-        services: { worktreeEnvironment: { admitCheckout: async () => port,
+        services: { worktreeEnvironment: { ...transfers, admitCheckout: () => admit(),
             readDotenv: async () => undefined, listDotenv: async () => undefined } } });
     try {
         const open = async () => DesignRepoReadResultSchema.parse(await kit.invokeAction(
@@ -457,7 +483,7 @@ it('fetches scene media through the Studio read without opening unrelated asset 
     const manifest = decodeDesignRepoManifest(await readFile(join(root, ref.path))).value;
     const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
         worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined,
-            admitCheckout: async () => io.port },
+            ...io.transfers, admitCheckout: async () => io.admit() },
     } });
     const accountScope = { accountId: 'requester', serverId: 'home' };
     const actions = { async execute(target: string | { localId: string }, input: JsonValue) {
@@ -472,6 +498,10 @@ it('fetches scene media through the Studio read without opening unrelated asset 
         io.reads.length = 0;
         io.listings.length = 0;
         const opened = await openStudio();
+        // Inline bytes still finish the same finite descriptor, without a range Action.
+        await Promise.all(io.transferClosures);
+        expect(io.transferCounts).toEqual({ opened: 1, closed: 1 });
+        expect(io.ranges).toEqual([]);
         expect(io.reads).toHaveLength(2);
         expect(io.listings).toEqual([]);
         expect(Array.from(opened.media?.assets.keys() ?? [])).toEqual([image.assetId]);
@@ -579,6 +609,7 @@ it('opens the exact admitted checkout through the daemon Action and preserves ty
         const opened = DesignRepoReadResultSchema.parse(await kit.invokeAction(DESIGN_ACTION_IDS.repoRead,
             { ref, includeAssets: false }, context));
         expect(opened.title).toBe('Requester edition');
+        expect(chosen.transferCounts).toEqual({ opened: 0, closed: 0 });
         const address = { workspaceId: ref.workspaceId, machineId: ref.machineId };
         expect(DesignRepoListResultSchema.parse(await kit.invokeAction(DESIGN_ACTION_IDS.repoList, address, context))).toEqual({
             works: [{ ref, title: 'Requester edition' }],
@@ -604,10 +635,11 @@ it('FC4: opens an available checkout and a Home Work while the selected checkout
     await copyDesignWorkToRepo(io.port, { ref: online, title: 'Other checkout', work, media: { assets: [image] } });
     const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
         worktreeEnvironment: {
+            ...io.transfers,
             readDotenv: async () => undefined,
             listDotenv: async () => undefined,
             admitCheckout: async ({ machineId, workspaceId, access }) =>
-                machineId === online.machineId && workspaceId === online.workspaceId && access === 'read' ? io.port : undefined,
+                machineId === online.machineId && workspaceId === online.workspaceId && access === 'read' ? io.admit() : undefined,
         },
     } });
     const accountScope = { serverId: 'home', accountId: 'requester' };
@@ -645,7 +677,10 @@ it('FC4: opens an available checkout and a Home Work while the selected checkout
         });
         await expect(invoke(DESIGN_ACTION_IDS.read, { ref: { serverId: accountScope.serverId, artifactId: 'home-work' },
             includeAssets: false })).resolves.toMatchObject({ header: { title: 'Home Work' } });
-        expect(machineReads).toEqual([online.machineId, ref.machineId]);
+        // The online read releases its finite inline-media transfer independently of the unavailable read.
+        expect(machineReads).toEqual([online.machineId, online.machineId, ref.machineId]);
+        await Promise.all(io.transferClosures);
+        expect(io.transferCounts).toEqual({ opened: 1, closed: 1 });
         expect(io.reads).toEqual([]);
     } finally { await account.dispose(); await daemon.dispose(); }
 });
@@ -654,7 +689,7 @@ it('returns a checkout acknowledgement for the file that published a Work, with 
     const io = await checkout();
     const kit = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
         worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined,
-            admitCheckout: async () => io.port },
+            ...io.transfers, admitCheckout: async () => io.admit() },
     } });
     const context = { surface: 'plugin', requesterAccount: { accountId: 'requester' } } as const;
     try {
@@ -672,6 +707,7 @@ it('returns a checkout acknowledgement for the file that published a Work, with 
         expect(await kit.invokeAction(DESIGN_ACTION_IDS.repoSave, { ...input, repoSaveBasis: after.repoSaveBasis }, context))
             .not.toHaveProperty('workspaceFileWrite');
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.repoSave, input, context)).rejects.toMatchObject({ code: 'version_mismatch' });
+        expect(io.transferCounts).toEqual({ opened: 0, closed: 0 });
     } finally { await kit.dispose(); }
 });
 
@@ -730,7 +766,7 @@ it('routes public listRepo through the real repoList daemon handler for empty an
             worktreeEnvironment: {
                 readDotenv: async () => undefined,
                 listDotenv: async () => undefined,
-                admitCheckout: async () => io.port,
+                ...io.transfers, admitCheckout: async () => io.admit(),
             },
             actions: {
                 execute: async (actionId, input) => {
@@ -758,9 +794,15 @@ it('routes public listRepo through the real repoList daemon handler for empty an
     }
 });
 
-it('transfers a 20 MiB repo media asset through the chunked carrier within the public Action envelope limit without reading undemanded assets', async () => {
+it.each([
+    { label: '20 MiB', size: 20 * 1024 * 1024, title: 'Large media' },
+    // The daemon can inline this asset; the Account adds a second title in its header.
+    { label: 'newly deferred inline', size: 512 * 1024,
+        title: 'x'.repeat(Math.floor(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES / 2) - 250_000) },
+])('transfers a $label repo media asset through the chunked carrier within the public Action envelope limit without reading undemanded assets', async ({ size, title }) => {
     const io = await checkout();
-    const largeBytes = new Uint8Array(20 * 1024 * 1024);
+    let checkoutAdmissions = 0;
+    const largeBytes = new Uint8Array(size);
     for (let i = 0; i < largeBytes.length; i += 4096) largeBytes[i] = (i >>> 12) & 0xff;
     const largeImage = createDesignPackageAssetV1('image/png', largeBytes);
     const unused = createDesignPackageAssetV1('image/png', new Uint8Array(64 * 1024).fill(9));
@@ -778,13 +820,14 @@ it('transfers a 20 MiB repo media asset through the chunked carrier within the p
             },
         }])),
     });
-    await copyDesignWorkToRepo(io.port, { ref, title: 'Large media', work: largeWork, media: { assets: [largeImage, unused] } });
+    await copyDesignWorkToRepo(io.port, { ref, title, work: largeWork, media: { assets: [largeImage, unused] } });
     const manifest = decodeDesignRepoManifest(await readFile(join(root, ref.path))).value;
 
     const daemon = await createPluginTestkit({
         manifest: design.manifest,
         module: design,
-        services: { worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined, admitCheckout: async () => io.port } },
+        services: { worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined,
+            admitCheckout: async () => { checkoutAdmissions += 1; return io.admit(); }, ...io.transfers } },
     });
     const publicResponses: JsonValue[] = [];
     const accountScope = { serverId: 'home', accountId: 'designer' };
@@ -805,6 +848,22 @@ it('transfers a 20 MiB repo media asset through the chunked carrier within the p
         const opened = await readRepoDesignEditor(async (id, inputs) => {
             const res = await account.invokeAction(id, inputs, { surface: 'ui', accountScope });
             expect(isExternalActionResultWithinResponseEnvelopeLimitV1(res)).toBe(true);
+            if (publicResponses.length === 0) {
+                const media = DesignRepoWorkReadResultSchema.parse(res).media;
+                const deferred = media?.assets.find(entry => entry.assetId === largeImage.assetId);
+                const transferId = media?.transfer?.id;
+                const path = media?.transfer?.paths[largeImage.assetId];
+                if (!deferred || !('transfer' in deferred) || !transferId || !path) {
+                    throw new Error('Expected admitted repository media transfer.');
+                }
+                const rangesBeforeRefusal = io.ranges.length;
+                await expect(account.invokeAction(DESIGN_ACTION_IDS.read, { ref, assetChunk: {
+                    assetId: deferred.assetId, transferId, path, mime: deferred.mime,
+                    offset: deferred.transfer.sizeBytes - 1, length: deferred.transfer.chunkBytes + 1,
+                    expectedHash: deferred.transfer.sha256,
+                } }, { surface: 'ui', accountScope })).rejects.toMatchObject({ code: 'result_too_large' });
+                expect(io.ranges).toHaveLength(rangesBeforeRefusal);
+            }
             publicResponses.push(res);
             return res;
         }, ref, new AbortController().signal);
@@ -818,18 +877,15 @@ it('transfers a 20 MiB repo media asset through the chunked carrier within the p
         expect(io.ranges.filter(range => range.path === largePath).reduce((sum, range) => sum + range.size, 0)).toBe(largeBytes.length);
         // Undemanded asset was never read from disk.
         expect(io.reads.flat()).not.toContain(folder + manifest.assets[unused.assetId]!.file);
-
-        const deferred = DesignRepoWorkReadResultSchema.parse(publicResponses[0]).media?.assets
-            .find(entry => entry.assetId === largeImage.assetId);
-        if (!deferred || !('transfer' in deferred)) throw new Error('Expected deferred repository media.');
-        expect(io.ranges[0]).toEqual({ path: largePath, size: deferred.transfer.chunkBytes });
-        io.ranges.length = 0;
-        const refusal = await account.invokeAction(DESIGN_ACTION_IDS.read, { ref, assetChunk: {
-            assetId: deferred.assetId, offset: deferred.transfer.sizeBytes - 1, length: deferred.transfer.chunkBytes + 1,
-            expectedHash: deferred.transfer.sha256,
-        } }, { surface: 'ui', accountScope }).then(() => null, (error: unknown) => error);
-        expect(refusal).toMatchObject({ code: 'result_too_large' });
-        expect(io.ranges).toEqual([]);
+        // Chunk delivery consumes the originally admitted checkout and asset mapping.
+        // Only byte-range reads scale with the number of chunks.
+        expect({ checkoutAdmissions, manifestReads: io.reads.flat().filter(path => path === ref.path).length,
+            assetRangeReads: io.ranges.filter(range => range.path === largePath).length }).toEqual({
+            checkoutAdmissions: 1, manifestReads: 1,
+            assetRangeReads: Math.ceil(largeBytes.length / DESIGN_REPO_MEDIA_CHUNK_BYTES),
+        });
+        await Promise.all(io.transferClosures);
+        expect(io.transferCounts).toEqual({ opened: 1, closed: 1 });
     } finally {
         await account.dispose();
         await daemon.dispose();
@@ -853,7 +909,7 @@ it('fills a repository template with an existing large image while its bytes sta
     const largePath = folder + manifest.assets[largeImage.assetId]!.file;
     const { repoSaveBasis } = await openDesignRepoWork(io.port, ref);
     const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
-        services: { worktreeEnvironment: { admitCheckout: async () => io.port, readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+        services: { worktreeEnvironment: { ...io.transfers, admitCheckout: async () => io.admit(), readDotenv: async () => undefined, listDotenv: async () => undefined } } });
     const accountScope = { serverId: 'home', accountId: 'designer' };
     const overBudget: string[] = [];
     const actions: ActionsService = {
@@ -898,7 +954,7 @@ it('fills a repository template with an existing large image while its bytes sta
 });
 
 it('saves a large recovered draft through the public Action and Artifact binary upload', async () => {
-    const { port } = await checkout();
+    const { port, admit, transfers } = await checkout();
     const bytes = new Uint8Array(26 * 1024 * 1024).fill(41);
     const asset = createDesignPackageAssetV1('image/png', bytes);
     const draft = {
@@ -912,7 +968,7 @@ it('saves a large recovered draft through the public Action and Artifact binary 
     const draftWork = DesignWorkV1Schema.parse(draft);
     await copyDesignWorkToRepo(port, { ref, title: 'Source', work: draftWork, media: { assets: [asset] } });
     const daemon = await createPluginTestkit({ manifest: design.manifest, module: design,
-        services: { worktreeEnvironment: { admitCheckout: async () => port, readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+        services: { worktreeEnvironment: { admitCheckout: () => admit(), ...transfers, readDotenv: async () => undefined, listDotenv: async () => undefined } } });
     let uploaded: Uint8Array | undefined;
     const actions = {
         async execute(id: string | { localId: string }, input: JsonValue, options?: ActionExecutionOptions) {
@@ -930,9 +986,12 @@ it('saves a large recovered draft through the public Action and Artifact binary 
     const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions } });
     try {
         const digest = computeSha256HexDigest(bytes);
+        const manifest = decodeDesignRepoManifest(await readFile(join(root, ref.path))).value;
+        const path = folder + manifest.assets[asset.assetId]!.file;
+        const transfer = await (await admit()).openReadTransfer({ paths: [path] });
         const input = { ref, title: 'Recovered', draft: draftWork, media: { assets: [{ assetId: asset.assetId, mime: asset.mime,
             transfer: { kind: 'repo_asset_chunks', sizeBytes: bytes.length, sha256: digest, chunkBytes: DESIGN_REPO_MEDIA_CHUNK_BYTES },
-        }] } } as const;
+        }], transfer: { id: transfer.id, paths: { [asset.assetId]: path } } } } as const;
         expect(isExternalActionRequestWithinLimit({ v: 1, requestId: 'draft-copy', target: { kind: 'account' }, input })).toBe(true);
         await expect(account.invokeAction(DESIGN_ACTION_IDS.copyToAccount, input, { surface: 'ui',
             accountScope: { serverId: 'home', accountId: 'designer' } })).resolves.toMatchObject({ ref: { serverId: 'home' } });
@@ -1007,7 +1066,7 @@ it('unifies linked repo CSS Light/Dark theme modes across tokens/read, resolveDe
     const daemon = await createPluginTestkit({
         manifest: design.manifest,
         module: design,
-        services: { worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined, admitCheckout: async () => io.port } },
+        services: { worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined, ...io.transfers, admitCheckout: async () => io.admit() } },
     });
     const accountScope = { serverId: 'home', accountId: 'designer' };
     const actions: ActionsService = {
@@ -1057,4 +1116,71 @@ it('unifies linked repo CSS Light/Dark theme modes across tokens/read, resolveDe
         await account.dispose();
         await daemon.dispose();
     }
+});
+
+
+it.each(['Studio success', 'Studio failure', 'Account export'] as const)('settles %s at its media close boundary', async mode => {
+    const io = await checkout();
+    await seed(io.port);
+    const closeStarted = Promise.withResolvers<void>();
+    const releaseClose = Promise.withResolvers<void>();
+    const closeFinished = Promise.withResolvers<void>();
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+        worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined,
+            ...io.transfers, admitCheckout: async () => io.admit() },
+    } });
+    const accountScope = { accountId: 'requester', serverId: 'home' };
+    // Hold the Action transport's close response, preserving the real Action and transfer owners.
+    const actions = { async execute(target: string | { localId: string }, input: JsonValue) {
+        if (typeof target === 'string') throw new Error('Unexpected Action');
+        const closing = input !== null && typeof input === 'object' && !Array.isArray(input)
+            && typeof input.assetTransferClose === 'string';
+        if (closing) { closeStarted.resolve(); await releaseClose.promise; }
+        try {
+            if (closing && mode === 'Studio failure') throw new Error('Transport close failed');
+            return await daemon.invokeAction(target.localId, input,
+                { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } });
+        } finally { if (closing) closeFinished.resolve(); }
+    } } as ActionsService;
+    const storage = { account: { kv: { async get() { return null; } } } } as import('@happier-dev/plugin-sdk/storage').StorageService;
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+    let completed = false;
+    const result = mode === 'Account export'
+        ? account.invokeAction(DESIGN_ACTION_IDS.exportCode, { ref, frameId: 'Frame', format: 'html-css' }, { surface: 'cli', accountScope })
+        : readRepoDesignEditor((id, inputs) => account.invokeAction(id, inputs,
+            { surface: 'ui', accountScope }), ref, new AbortController().signal);
+    const completedResult = result.then(value => { completed = true; return value; });
+    try {
+        await closeStarted.promise;
+        // Observe the next event-loop turn with the network response still held, without a time budget.
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(completed).toBe(mode !== 'Account export');
+    } finally {
+        releaseClose.resolve();
+        await closeFinished.promise;
+        const opened = await completedResult;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        if (mode === 'Studio failure') expect(warning).toHaveBeenCalledWith('Repository media transfer cleanup failed');
+        if (mode !== 'Account export') expect(opened).toMatchObject({ title: 'Launch' });
+        warning.mockRestore();
+        await account.dispose();
+        await daemon.dispose();
+    }
+});
+
+it('refuses an empty asset transfer close without reading the repository', async () => {
+    const io = await checkout();
+    await seed(io.port);
+    io.reads.length = 0;
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+        worktreeEnvironment: { readDotenv: async () => undefined, listDotenv: async () => undefined,
+            ...io.transfers, admitCheckout: async () => io.admit() },
+    } });
+    try {
+        await expect(daemon.invokeAction(DESIGN_ACTION_IDS.repoRead, { ref, assetTransferClose: '' },
+            { surface: 'plugin', requesterAccount: { accountId: 'requester' } })).rejects.toBeInstanceOf(PluginError);
+        expect(io.reads).toEqual([]);
+        expect(io.transferCounts).toEqual({ opened: 0, closed: 0 });
+    } finally { await daemon.dispose(); }
 });

@@ -60,7 +60,7 @@ const LazyWorkflowRunInputs = retryableLazy(async () => ({
 
 import { SessionLifecycleFilterFields } from './SessionLifecycleFilterFields';
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
-import { formatNextScheduledRunTime, readNextScheduledRunRefreshAtMs, formatTriggerSummary, weekdayName } from './formatTriggerSummary';
+import { formatNextScheduledRunTime, readNextScheduledRunRefreshAtMs, formatTriggerSummary } from './formatTriggerSummary';
 import {
     NOTIFY_ME_ACTION_ID,
     TRIGGER_THEN_KINDS,
@@ -84,10 +84,11 @@ import {
     type TriggerWhenValue,
 } from './sessionTriggerForm';
 import { createWorkflowTriggerStartWhen, readWorkflowTriggerStartId } from './workflowTriggerStarts';
-import { buildSimpleScheduleCron, formatScheduleTimeInput, readOnceDateTimeBound, resolveOnceSchedule, SIMPLE_SCHEDULE_WEEKDAYS } from './triggerSchedule';
+import { formatScheduleTimeInput, readOnceDateTimeBound, resolveOnceSchedule } from './triggerSchedule';
 import { LocalDateTimeEditor } from '@/components/ui/dateTime/LocalDateTimeEditor';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useTriggerScheduleCommands } from './useTriggerScheduleCommands';
+import { ScheduleTimeZoneField } from './ScheduleTimeZoneField';
 import { useProposedScheduleOccurrence } from './useProposedScheduleOccurrence';
 import { useNotifyMeChannelOptions, useTriggerWorkflowDefinition, type SendToOption } from './useTriggerThenOptions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -755,6 +756,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                 detail={t('workflows.triggers.card.howOftenKind.thisTurn')} showChevron={false} /> : null}
                             {!props.manual && displayedWhen.kind === 'schedule' ? <ScheduleRows testID={props.testID}
                                 currentUiContextCommandScope={commandScope} when={displayedWhen}
+                                recurringTimezoneFixed={props.recurringScheduleTimezone !== undefined}
                                 onChange={next => setWhen(next.kind === 'schedule' && next.once === undefined && when.kind === 'schedule'
                                     && props.recurringScheduleTimezone ? { ...next, timezone: when.timezone } : next)} /> : null}
                             {!props.manual && isSessionLifecycleWhen(when) ? <Item
@@ -904,6 +906,7 @@ function TriggerSheetPushedPage(props: Readonly<{
 /** Repeat · Day · At, or the expression a schedule was written with when it is not a simple one. */
 export function ScheduleRows(props: Readonly<{
     currentUiContextCommandScope?: string;
+    recurringTimezoneFixed?: boolean;
     testID: string;
     when: Extract<TriggerWhenValue, Readonly<{ kind: 'schedule' }>>;
     onChange: (next: TriggerWhenValue) => void;
@@ -943,6 +946,12 @@ export function ScheduleRows(props: Readonly<{
                 error={when.once.relative.trim() && resolveOnceSchedule(when.once) === null ? t('workflows.triggers.once.relativeInvalid') : null} />
         </>;
     }
+    const timezoneRow = when.everyMs !== undefined ? null : <Item title={t('workflows.triggers.popover.timezone')} showChevron={false}
+        accessoryLayout={accessoryLayout}
+        {...(props.recurringTimezoneFixed ? { detail: commands.timezone } : {
+            rightElement: <ScheduleTimeZoneField testID={`${props.testID}-timezone`}
+                value={commands.timezone} onChange={commands.changeTimezone} />,
+        })} />;
     if (commands.interval !== null) {
         return <>{repeatRow}
             <FieldValueItem accessoryLayout={accessoryLayout} testID={`${props.testID}-period`}
@@ -950,39 +959,39 @@ export function ScheduleRows(props: Readonly<{
                 value={commands.interval.amount} onCommit={commands.commitIntervalAmount} />
             <FieldSelect testID={`${props.testID}-unit`} title={t('workflows.triggers.popover.interval.unit')} stackField={stackField}
                 selectedId={commands.interval.unit} items={commands.interval.units} onSelect={commands.changeIntervalUnit} />
+            {timezoneRow}
         </>;
     }
     if (schedule === null) {
         return <>{repeatRow}<FieldValueItem
             accessoryLayout={accessoryLayout} testID={`${props.testID}-expression`}
-            title={t('workflows.triggers.popover.expression')} subtitle={when.timezone ?? undefined}
-            value={when.expression} monospace autoCapitalize="none" onCommit={commands.commitExpression} /></>;
+            title={t('workflows.triggers.popover.expression')}
+            value={when.expression} monospace autoCapitalize="none" onCommit={commands.commitExpression} />{timezoneRow}</>;
     }
-    const setSchedule = (next: typeof schedule) => props.onChange({ ...when, schedule: next, expression: buildSimpleScheduleCron(next) });
     return (
         <>
             {repeatRow}
-            {schedule.repeat === 'weekly' ? (
+            {commands.weekday !== null ? (
                 <FieldSelect
                     currentUiContextCommandScope={props.currentUiContextCommandScope === undefined ? undefined : `${props.currentUiContextCommandScope}-day`}
                     testID={`${props.testID}-day`}
                     title={t('workflows.triggers.popover.day')}
                     stackField={stackField}
-                    items={SIMPLE_SCHEDULE_WEEKDAYS.map((day) => ({ id: String(day), title: weekdayName(day) }))}
-                    selectedId={String(schedule.day)}
-                    onSelect={(id) => setSchedule({ ...schedule, day: Number(id) })}
+                    items={commands.weekday.options}
+                    selectedId={commands.weekday.value}
+                    onSelect={commands.weekday.change}
                 />
             ) : null}
             <FieldValueItem
-                // A clock is a short value: beside its label and timezone (lab T1), beneath it only on a phone.
+                // A clock is a short value: beside its label, beneath it only on a phone.
                 accessoryLayout={accessoryLayout === 'stacked' ? 'stacked' : 'inline'}
                 testID={`${props.testID}-at`}
                 fieldStyle={stackField ? undefined : CLOCK_FIELD_STYLE}
                 title={t('workflows.triggers.popover.at')}
-                {...(when.timezone ? { subtitle: when.timezone } : {})}
                 value={formatScheduleTimeInput(schedule)}
                 onCommit={commands.commitTime}
             />
+            {timezoneRow}
         </>
     );
 }

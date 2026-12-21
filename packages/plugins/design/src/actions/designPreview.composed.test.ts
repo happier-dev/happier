@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import { definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, type ActionsService, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
@@ -13,6 +13,9 @@ import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
 import { createActionExecuteFailureError } from '../../../../protocol/src/actions/actionExecutionResult.js';
+import { createWorktreeReadTransferHost } from '../../../../../apps/cli/src/transfers/worktreeReadTransfer';
+import { TransferSessionStore } from '../../../../transfers/src/node/transferSessionStore.js';
+import { configuration } from '../../../../../apps/cli/src/configuration';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { decodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
@@ -394,14 +397,13 @@ it('materializes linked repoTokenModes into frozen previews, Home copies, and of
 
 it('round-trips an independent Account Work with its media and saves an agent edit from its own checkout read', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-design-copy-'));
+    const store = new TransferSessionStore({ ttlMs: configuration.filesTransferSessionTtlMs });
+    const transfers = createWorktreeReadTransferHost(store);
+    const admissionContext = { surface: 'agent', authority: 'account_automation', serverId: accountScope.serverId,
+        machineAdmission: { actorAccountId: accountScope.accountId, custodianAccountId: 'installed-owner', machineId: repoRef.machineId,
+            installationId: 'installation', role: 'use', encryptionMode: 'plain' } } as const;
+    const readPaths: string[] = [];
     try {
-        const disk = await openLocalWorktreeCheckout({ rootPath: root, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
-        if (!disk) throw new Error('Temporary checkout unavailable');
-        const readPaths: string[] = [];
-        const checkout = { ...disk, readFiles(paths: readonly string[]) {
-            readPaths.push(...paths);
-            return disk.readFiles(paths);
-        } };
         let daemon: Awaited<ReturnType<typeof createPluginTestkit>> | undefined;
         const { kit, actions, created, snapshot } = await setup({ packaged: true, repo: true,
             repoTransport: (id, value) => daemon!.invokeAction(id, value, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } }),
@@ -411,8 +413,26 @@ it('round-trips an independent Account Work with its media and saves an agent ed
                 actions,
                 worktreeEnvironment: {
                     readDotenv: async () => undefined, listDotenv: async () => undefined,
+                    readTransfer: input => transfers.read(admissionContext, input),
+                    closeTransfer: input => transfers.close(admissionContext, input),
                     async admitCheckout({ workspaceId, machineId }) {
-                        if (workspaceId === repoRef.workspaceId && machineId === repoRef.machineId) return checkout;
+                        if (workspaceId === repoRef.workspaceId && machineId === repoRef.machineId) {
+                            return transfers.open({ context: admissionContext, signal: new AbortController().signal,
+                                retainCleanup: cleanup => onTestFinished(() => cleanup.dispose()),
+                                async open(signal) {
+                                    const disk = await openLocalWorktreeCheckout({
+                                        rootPath: root, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY, signal,
+                                    });
+                                    return disk && {
+                                        ...disk,
+                                        readFiles(paths: readonly string[]) {
+                                            readPaths.push(...paths);
+                                            return disk.readFiles(paths);
+                                        },
+                                    };
+                                },
+                            });
+                        }
                         throw new Error('Copy request targeted another checkout');
                     },
                 },
@@ -489,7 +509,7 @@ it('round-trips an independent Account Work with its media and saves an agent ed
         } finally {
             try { await daemon?.dispose(); } finally { await kit.dispose(); }
         }
-    } finally { await rm(root, { force: true, recursive: true }); }
+    } finally { await store.dispose(); await rm(root, { force: true, recursive: true }); }
 });
 
 it.each([false, true])('publishes the selected Work as a distinct Preview with packaged media %s', async packaged => {

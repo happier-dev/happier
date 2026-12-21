@@ -164,10 +164,10 @@ it('keeps a configured Event draft off until the person confirms turning it on',
 });
 
 
-it('shows only this trigger’s declared input fields when its details open', async () => {
+it.each(['sentence', 'list'] as const)('opens the same trigger inspector with its declared Input from %s', async (entry) => {
   const screen = await renderScreen(
     <WorkflowTriggerSection
-      testIDPrefix="event" presentation="sentence" set={null}
+      testIDPrefix="event" presentation={entry === 'sentence' ? 'sentence' : undefined} set={null}
       draft={{ adds: [{ clientId: 'repository-update', trigger: {
         kind: 'pluginEvent', enabled: true, eventRef: { pluginId: 'test.forge', localId: 'updated' },
         sourceInstanceId: 'repository', sourceContractVersion: 1, sourceConfig: {},
@@ -184,7 +184,19 @@ it('shows only this trigger’s declared input fields when its details open', as
     />,
   );
   try {
-    await screen.pressByTestIdAsync('event-sentence-trigger:new:repository-update-detail');
+    if (entry === 'sentence') {
+      await screen.pressByTestIdAsync('event-sentence-trigger:new:repository-update-detail');
+    } else {
+      const row = 'event-trigger:new:repository-update';
+      expect(screen.findByTestId(`${row}-starts.trigger`)).not.toBeNull();
+      expect(screen.findHostByTestId(`${row}-more`)).not.toBeNull();
+      const menu = screen.findAllByType(DropdownMenu)
+        .find(node => node.props.items.some(item => item.testID === `${row}-more-open`));
+      expect(menu).toBeDefined();
+      await act(async () => { menu!.props.onOpenChange(true); });
+      await act(async () => { menu!.props.onSelect('open'); });
+      expect(screen.findHostByTestId(`${row}-inspector-step-io`)).not.toBeNull();
+    }
     expect(screen.getTextContent()).toContain('Declared branch');
     expect(screen.getTextContent()).not.toContain('Undeclared scalar');
   } finally { await screen.unmount(); }

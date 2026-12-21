@@ -291,7 +291,7 @@ describe('built-in workflow catalog', () => {
       const example = catalog.getWorkflowStarterExamplesV1().find(entry => entry.key === key);
       if (!example) throw new Error('missing_task_workflow');
       const { definition } = example;
-      const leaves = listBlocks(definition.blocks);
+      const leaves = listBlocks([...definition.blocks, ...(definition.alwaysAtEnd ?? [])]);
       const producer = { blockId: 'acquire-work-session', scope: { kind: 'current' } };
       const conversation = { kind: 'from_step', producer };
       const workingConversation = { kind: 'from_step', producer: { ...producer, scope: { kind: 'outer', levels: 1 } } };
@@ -306,7 +306,11 @@ describe('built-in workflow catalog', () => {
         input: { expectedVersion: resultReference('read-task', ['todo', 'version']), claim: { kind: 'literal', value: { kind: 'take' } } },
       });
       expect(leaves.indexOf(take!)).toBeLessThan(leaves.findIndex(block => block.id === 'fix'));
-      expect(definition.blocks.at(-1)).toMatchObject({ kind: 'if', runWhen: 'always', then: [{
+      expect(definition.alwaysAtEnd).toMatchObject([{ kind: 'if', id: 'settle-task',
+        when: { kind: 'all', conditions: [
+          { kind: 'exists', value: resultReference('take-task', ['todo', 'version']) },
+          { kind: 'exists', value: resultReference('acquire-work-session') },
+        ] }, then: [{
         kind: 'if', when: { kind: 'exists', value: resultReference('work', ['open-pr', 'pullRequest', 'url'], { kind: 'outer', levels: 1 }) },
         then: [{ id: 'finish-task', execution: { conversation: {
           kind: 'from_step', producer: { ...producer, scope: { kind: 'outer', levels: 2 } },
@@ -319,7 +323,7 @@ describe('built-in workflow catalog', () => {
           claim: { kind: 'literal', value: { kind: 'release' } },
           taskId: expect.any(Object), ownerAccountId: expect.any(Object), state: { kind: 'literal', value: 'unstarted' },
         } }],
-      }] });
+      }] }]);
       const finish = leaves.find(block => block.id === 'finish-task');
       if (finish?.kind !== 'action' || finish.input.claim?.kind !== 'text') throw new Error('missing_task_finish_claim');
       const schema = zodSchemaToJsonSchemaObject(InternalTaskTransitionInputSchema, { target: 'draft-7', reused: 'ref' });

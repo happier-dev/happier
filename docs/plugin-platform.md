@@ -12417,6 +12417,26 @@ platform execution policy, without an inert latency-demotion state.
 
 ### SCM filesystem authority (0.3 development)
 
+`worktreeEnvironment.admitCheckout` is an optional daemon service for Actions
+placed on a specific Machine. It resolves the exact checkout from the
+requester's Account and returns admitted batched `readFiles` and, for write
+access, `replaceFile`. The replacement accepts the destination's `expectedHash`
+and optional `expectedOperandHashes` for other checkout files. The filesystem
+owner checks those hashes before the final replacement for inline and
+transfer-backed writes. Repo Design uses this guard to publish `work.json`
+after staging each changed file. A host without checkout admission leaves
+repo Design unavailable.
+
+An admitted checkout can issue `openReadTransfer({ paths })` for a finite set of
+relative files. The Worktree Environment's `readTransfer` and `closeTransfer`
+consume that opaque handle. The Machine's existing download store retains the
+checkout and native cleanup, with its existing expiry and shutdown lifecycle.
+Each continuation compares the original admitted requester, Home, Machine and
+installation; it does not re-read Project rows or re-authorize the checkout.
+Design carries one descriptor for demanded media and closes it after resolving
+inline or chunked bytes. This also lets its Account response defer an inline
+asset when the complete response exceeds the public Action envelope.
+
 The host command result marks failed executable resolution with the optional
 `executableMissing: true` field. Git and Sapling repository detectors translate
 that fact to `BACKEND_NOT_INSTALLED`; the host selection registry treats that

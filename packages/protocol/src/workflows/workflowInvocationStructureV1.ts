@@ -5,7 +5,7 @@ import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1 } from '.
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { readWorkflowValuePathV1 } from './workflowReferenceV1.js';
-import type { WorkflowResolvedInputsV1 } from './workflowDefinitionV1.js';
+import type { WorkflowResolvedInputsV1, WorkflowRunExecutionSeedV1 } from './workflowDefinitionV1.js';
 
 /** Reconstructed interpreter context; never persisted as a second scope stack. */
 export type WorkflowScopeFrameV1 = {
@@ -238,6 +238,28 @@ export function compareWorkflowReplayOccurrenceV1(input: Readonly<{
     break;
   }
   return compareWorkflowAuthoredOccurrenceOrderV1(order, cutOrder);
+}
+
+/** Failure handlers run only after a new destination failure. They cannot be selected as the cut. */
+export function resolveWorkflowExecutionSeedTargetV1(
+  locate: (path: Address) => WorkflowAuthoredOccurrenceV1 | undefined,
+  path: Address,
+  kind: WorkflowRunExecutionSeedV1['kind'],
+): WorkflowAuthoredOccurrenceV1 | undefined {
+  const target = locate(path);
+  if (!target || kind === 'test_step' && (
+    target.block.kind === 'parallel' || target.block.kind === 'loop'
+    || target.block.kind === 'if' || target.block.kind === 'group'
+  )) return undefined;
+  for (let occurrence = target, currentPath = path; ;) {
+    if (occurrence.definition.onRunFailure?.some(block => block.id === occurrence.block.id)) return undefined;
+    const parent = locate(occurrence.parent);
+    if (!parent) return target;
+    if (currentPath.scope.length === occurrence.parent.scope.length && 'onFailure' in parent.block
+      && parent.block.onFailure?.steps?.some(block => block.id === occurrence.block.id)) return undefined;
+    currentPath = occurrence.parent;
+    occurrence = parent;
+  }
 }
 
 const rootPath: Address = { blockId: '$root', scope: [] };

@@ -1,19 +1,25 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import axios, { AxiosError } from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { AccountSettingsSchema } from '@happier-dev/protocol';
+import { AccountSettingsSchema, ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema,
   type ExternalActionRequestEnvelope, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readHostReviewedParentV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { createHostReviewedChildPortV1, readHostReviewedParentV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
@@ -27,20 +33,23 @@ import { createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFro
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import type { AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { WorkflowRunRecipientKeyEnvelopesV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
-import { sealExternalActionRequesterAccountContextV1, openManagedCreationActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1, openManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createWorkflowRunStorageTestkit } from '@/daemon/workflows/workflowRunStorage.testkit';
+import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createWorkflowDefinitionActions } from '@/session/actions/workflowDefinitions';
 import { createWorkflowRunActionOwner } from '@/session/actions/workflowRunActions';
 import { createWorkflowActionExecutor, normalizeWorkflowActionThrownError } from '@/session/actions/workflowActionExecutor';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
 import { dispatchManagedWorkflowStart, verifyExternalActionExecutionAuthorizationCurrent } from './externalActionExecutionAuthorization';
-import { encodeRequesterCredentials, updateSettings } from '@/persistence';
+import { encodeRequesterCredentials, updateSettings, type StoredCredentials } from '@/persistence';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { configuration } from '@/configuration';
@@ -50,6 +59,7 @@ import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machin
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
+import { sealHistoricalPresetFixture } from '../../../../packages/protocol/src/machines/managed/managedMachinePresetContentV1.testkit';
 import { fixture as nativeFixture } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 
 const runId = '82111111-1111-4111-8111-111111111111';
@@ -79,20 +89,35 @@ describe('guest Workflow Run through public external Action ingress', () => {
     ...(['plain', 'e2ee'] as const).flatMap(mode => (['managed-project-files', 'managed-project-files-override'] as const)
       .map(transport => [mode, transport] as const)),
     ['e2ee', 'managed-without-project-files'] as const,
+    ['plain', 'signed-saved-shared-machine'] as const,
     ['plain', 'managed-typed-refusal'] as const,
     ['plain', 'managed-relay-disconnected'] as const,
   ])('returns the actual guest admission or workspace failure (%s/%s)', async (mode, selectedTransport) => {
+    const signedSaved = selectedTransport === 'signed-saved-shared-machine';
+    // Saved Artifact HTTP responses contain the save owner's canonical dialect,
+    // not the ingress string blocks accepted by inline Start.
+    const savedDefinition = (() => {
+      if (!signedSaved) return null;
+      const validation = validateWorkflowDefinition(definition);
+      if (!validation.valid || !validation.normalizedDefinition) throw new Error('Invalid saved Workflow fixture');
+      return validation.normalizedDefinition;
+    })();
     const projectFilesCase = selectedTransport === 'managed-project-files' || selectedTransport === 'managed-project-files-override';
     const withoutProjectFiles = selectedTransport === 'managed-without-project-files';
-    const transport = projectFilesCase || withoutProjectFiles ? 'managed' : selectedTransport;
+    const transport = signedSaved ? 'direct' : projectFilesCase || withoutProjectFiles ? 'managed' : selectedTransport;
     const currentness = await createRequesterCurrentnessSocketHarness();
     onTestFinished(() => currentness.close());
     const secret = new Uint8Array(32).fill(63);
     const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`,
       encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret } };
+    const installedCredentials = signedSaved
+      ? { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'machine-owner' })).toString('base64url')}.signature`, encryption: null }
+      : credentials;
     const machineMaterial = mode === 'plain' ? null
       : { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
-    const crypto = mode === 'plain' ? null : createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } });
+    const crypto = mode === 'plain' ? null : createAccountScopedCryptoMaterialSnapshotV1({
+      accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) },
+    });
     const encryption: AvailableAutomationAccountEncryptionV1 = crypto
       ? { kind: 'available', material: crypto, witness: { mode: 'e2ee', version: 1,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(crypto.contentPublicKeyFingerprint) } }
@@ -114,8 +139,17 @@ describe('guest Workflow Run through public external Action ingress', () => {
       ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
       failureCause: { phase: 'workflow.workspace', errorClass: 'Error', errorCode: 'workspace_conflict', httpStatus: null },
     } satisfies ActionExecuteFailure;
+    const ownerWriteRecipient = await (async () => {
+      if (mode === 'plain') return undefined;
+      const { binding } = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        homeId: 'srv_home', accountId: 'account', recoverySecret: secret, randomBytes,
+      });
+      const recipient = projectVerifiedOtherResourceRecipientV1(binding);
+      return { kind: 'other' as const, publicKey: encodeBase64(recipient.publicKey), bindingFingerprint: recipient.bindingFingerprint };
+    })();
     const keyCensus = { runId, ownerAccountId: 'account', ownerAccountCurrentness: encryption.witness, encryptionMode: mode,
-      access: 'owner' as const, visibleTeamId: null, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] };
+      access: 'owner' as const, visibleTeamId: null, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
+      ...(ownerWriteRecipient ? { ownerWriteRecipient } : {}) };
     const storage = createWorkflowRunStorageTestkit({ runId, machineId: 'guest', accountId: 'account', origin: { kind: 'direct' }, keyCensus });
     const materialize = createWorkflowMaterializationHostV1({ credentials, serverId: 'home-profile', serverIdentityId: 'srv_home',
       serverHttpBaseUrl: 'https://home.example',
@@ -142,7 +176,9 @@ describe('guest Workflow Run through public external Action ingress', () => {
       },
     });
     const owner = createWorkflowRunActionOwner({ storage, resolveAccountId: async () => 'account',
-      definitions: { get: async () => { throw new Error('Inline fixture has no saved source'); } },
+      definitions: signedSaved ? createWorkflowDefinitionActions({ artifactStore: createAccountArtifactStore({
+        credentials, serverIdentityId: 'srv_home', getAccountEncryptionMode: async () => 'plain',
+      }) }) : { get: async () => { throw new Error('Inline fixture has no saved source'); } },
       resolveEncryption: async () => encryption,
       // Workspace preparation is an OS boundary. Admission, materialization,
       // stored encryption and replay comparison remain the production owners.
@@ -163,7 +199,9 @@ describe('guest Workflow Run through public external Action ingress', () => {
       },
       resolveMaterializationContext: (_args, project) => materialize(project),
     });
-    const makeExecutor = (runs: typeof owner, overrides: Partial<ActionExecutorDeps> = {}) => createCliActionExecutorHarness({ token: credentials.token, credentials, mode, ctx: null,
+    const makeExecutor = (runs: typeof owner, overrides: Partial<ActionExecutorDeps> = {},
+      executionCredentials: StoredCredentials = installedCredentials) => createCliActionExecutorHarness({
+      token: executionCredentials.token, credentials: executionCredentials, mode, ctx: null,
       sessionId: '', serverId: 'home-profile', serverIdentityId: 'srv_home', serverHttpBaseUrl: 'https://home.example',
       actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
         accountSettings: AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {},
@@ -200,16 +238,16 @@ describe('guest Workflow Run through public external Action ingress', () => {
     const launch = { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} };
     const accountKey = deriveAccountMachineKeyFromRecoverySecret(secret);
     const contentPublicKey = nacl.box.keyPair.fromSecretKey(accountKey).publicKey;
-    const authored = sealManagedMachinePresetContentV1({ presetId: 'preset', mode,
-      content: { v: 1, name: 'Workflow preset', launch,
-        ...(withoutProjectFiles ? {} : { projectFiles: { kind: 'copy_once' } }),
-      },
-      ...(mode === 'e2ee' ? { recipientCensus: [{
-        account: { kind: 'account' as const, accountId: 'account', firstName: 'Account', lastName: null, username: 'account', avatarUrl: null },
-        readiness: { status: 'available' as const, contentPublicKey: Buffer.from(contentPublicKey).toString('base64'),
-          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublicKey) }, envelopeStatus: 'missing' as const,
-      }], randomBytes } : {}),
-    });
+    const presetContentDraft = { v: 1 as const, name: 'Workflow preset', launch,
+      ...(withoutProjectFiles ? {} : { projectFiles: { kind: 'copy_once' as const } }),
+    };
+    const authored = mode === 'e2ee' ? await sealHistoricalPresetFixture({
+      presetId: 'preset', mode, content: presetContentDraft, recipientCensus: [{
+        account: { kind: 'account', accountId: 'account', firstName: 'Account', lastName: null, username: 'account', avatarUrl: null },
+        readiness: { status: 'available', contentPublicKey: Buffer.from(contentPublicKey).toString('base64'),
+          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublicKey) }, envelopeStatus: 'missing',
+      }], randomBytes,
+    }) : sealManagedMachinePresetContentV1({ presetId: 'preset', mode, content: presetContentDraft });
     const openPreset = { presetId: 'preset', mode, ...(mode === 'e2ee' ? { accountId: 'account', accountKey } : {}) };
     const snapshot = replaceManagedMachinePresetLaunchNameV1({ ...openPreset, content: authored.content, recipients: authored.recipients,
       launchName: launch.name, reviewedFacts: ManagedConfigurationFactsV1Schema.parse({ launch, optionStatus: 'current', prerequisites: [],
@@ -265,7 +303,8 @@ describe('guest Workflow Run through public external Action ingress', () => {
           authorization: context.externalActionExecutionAuthorization,
           continuation: { managedId: machine.id, creationRequestId: runId, expectedIntentRevision: machine.intentRevision },
           installationId: managedCreation.controller.installationId, privateKey: controllerKeys.secretKey,
-          serverHttpBaseUrl: 'https://home.example', ...(machineMaterial ? { material: machineMaterial } : {}),
+          serverHttpBaseUrl: 'https://home.example',
+          ...(machineMaterial ? { encryption: { serverIdentityId: 'srv_home', material: machineMaterial }, credentials } : {}),
         };
         if (!checkedNegativeContinuations && selectedTransport === 'managed') {
           checkedNegativeContinuations = true;
@@ -338,6 +377,14 @@ describe('guest Workflow Run through public external Action ingress', () => {
       } } };
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'account' } };
       if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: null, version: 0 } };
+      if (signedSaved && new URL(url).pathname === '/v1/artifacts/saved-workflow') return { status: 200, data: {
+        id: 'saved-workflow', ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain',
+        header: encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1', definitionId: 'saved-workflow',
+          revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Saved shared-Machine Workflow' } }),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'workflow-definition.v1', definition: savedDefinition }) }),
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
+        seq: 1, createdAt: 1, updatedAt: 1,
+      } };
       if (new URL(url).pathname.startsWith('/v1/artifacts/')) return { status: 404, data: { error: 'Artifact not found' } };
       expect(url).toBe('https://home.example/v1/account/encryption/currentness');
       return { status: 200, data: { mode, version: 1, settingsVersion: 0,
@@ -349,7 +396,9 @@ describe('guest Workflow Run through public external Action ingress', () => {
       return Response.json({ capabilities: { guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } } });
     });
     const execute = async (birth = managedCreation) => {
-      const start = WorkflowRunStartRequestV1Schema.parse({ runId, managedCreation: birth, source: { kind: 'inline', definition } });
+      const start = WorkflowRunStartRequestV1Schema.parse(signedSaved
+        ? { runId, source: { kind: 'saved', definitionId: 'saved-workflow', revision: { headerVersion: 1, bodyVersion: 1 } } }
+        : { runId, managedCreation: birth, source: { kind: 'inline', definition } });
       const binding = { serverIdentityId: 'srv_home', accountId: 'account', authentication: { kind: 'account' as const, tokenEpoch: 2 },
         actionId: 'workflow.run.start' as const, requestId: 'workflow-guest-request', target };
       const envelope = machineMaterial === null
@@ -357,12 +406,29 @@ describe('guest Workflow Run through public external Action ingress', () => {
         : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
           binding, input: start, material: machineMaterial, randomBytes });
       const rootAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-workflow-admission', binding: {
-        ...binding, machineId: 'guest', custodianAccountId: 'account', installationId: 'guest-installation',
+        ...binding, machineId: 'guest', custodianAccountId: signedSaved ? 'machine-owner' : 'account', installationId: 'guest-installation',
+        ...(signedSaved ? { workflowRequesterConfirmation: { runId,
+          inputDigest: computeActionInputApprovalDigestV1(binding.actionId, start),
+          requesterDisclosure: { custodianAccountId: 'machine-owner', effectiveAccessClass: 'full' } } } : {}),
         accountEncryptionMode: mode, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       } });
+      let invocation: ExternalActionRequesterInvocationV1 = { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user', callerPermissionMode: 'default' };
+      if (signedSaved) {
+        const sourceContext: ActionExecutorContext = { actionCaller: { kind: 'host' }, surface: 'cli', authority: 'present_user',
+          callerPermissionMode: 'default', runtimeAccountId: 'account', serverIdentityId: 'srv_home' };
+        sourceContext.hostReviewedChild = createHostReviewedChildPortV1({
+          actionId: binding.actionId, input: start, context: sourceContext, reviewAdmitted: true,
+        });
+        // Project and seal the source host's review. Only the real requester
+        // opener can supply the receiving ingress's reviewed parent.
+        const projected = projectExternalActionRequesterInvocationV1({ actionId: binding.actionId, context: sourceContext,
+          account: { accountId: 'account', serverId: 'home-profile', serverIdentityId: 'srv_home' }, target });
+        if (!projected) throw new Error('Missing source requester invocation');
+        invocation = projected;
+      }
       const authorization = sealExternalActionRequesterAccountContextV1({ authorization: rootAuthorization,
         purpose: { kind: 'external_action' }, credentials: encodeRequesterCredentials(credentials),
-        invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user', callerPermissionMode: 'default' },
+        invocation,
         installationPublicKey: keys.publicKey, randomBytes });
       const receive = async (envelope: ExternalActionRequestEnvelope, authorization: ExternalActionExecutionAuthorizationV1,
         machine: 'guest' | 'controller' = 'guest') => {
@@ -371,18 +437,27 @@ describe('guest Workflow Run through public external Action ingress', () => {
       const signingKeys = machine === 'guest' ? keys : controllerKeys;
       const result = await executeExternalAction({ actionId: binding.actionId, envelope, executionAuthorization: authorization,
         principal: { accountId: 'account', authority: 'present_user', authentication: binding.authentication },
-        currentMachineId: machine, currentAccountId: 'account', currentServerId: 'home-profile',
+        currentMachineId: machine, currentAccountId: signedSaved ? 'machine-owner' : 'account', currentServerId: 'home-profile',
         currentServerHttpBaseUrl: 'https://home.example', currentInstallationId: installationId,
         externalActionMachineRequestPrivateKey: signingKeys.secretKey,
         verifyExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({ ...request,
           installationId, privateKey: signingKeys.secretKey, serverHttpBaseUrl: 'https://home.example' }),
         resolveEncryption: async () => machineMaterial ? { serverIdentityId: 'srv_home', material: machineMaterial } : null,
-        resolveTarget: createDaemonExternalActionTargetResolver({ credentials }), executor: currentExecutor,
-        prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ authorization: request.authorization,
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: installedCredentials }), executor: currentExecutor,
+        prepareRequesterAccountContext: async request => {
+          const prepared = await prepareRequesterAccountActionContext({ authorization: request.authorization,
           purpose: { kind: 'external_action' }, machineId: machine, installationId,
           installationPrivateKey: signingKeys.secretKey, serverId: 'home-profile', serverIdentityId: 'srv_home',
-          serverHttpBaseUrl: 'https://home.example', ownCredentials: credentials, isCurrent: async () => true,
-          createExecutor: () => currentExecutor }),
+          serverHttpBaseUrl: 'https://home.example', ownCredentials: installedCredentials, isCurrent: async () => true,
+          createExecutor: requester => {
+            if (!signedSaved) return currentExecutor;
+            expect(requester.credentials.token).toBe(credentials.token);
+            expect(requester.credentials.token).not.toBe(installedCredentials.token);
+            return makeExecutor(owner, {}, requester.credentials);
+          } });
+          if (signedSaved) expect(prepared?.invocation?.reviewedParent).toEqual({ actionId: binding.actionId, input: start });
+          return prepared;
+        },
       });
       if (result.kind !== 'response') return result;
       return result.response;
@@ -503,7 +578,18 @@ describe('guest Workflow Run through public external Action ingress', () => {
       return;
     }
     expect(created, JSON.stringify({ created, boundaryTrace, storageCalls: storage.calls })).toMatchObject({ ok: true, result: { admission: 'created' } });
-    expect(storage.calls.find(operation => operation.operation === 'admit')).toMatchObject({ machineId: 'guest', managedCreation });
+    expect(storage.calls.find(operation => operation.operation === 'admit')).toMatchObject({ machineId: 'guest',
+      ...(signedSaved ? { sourceArtifactId: 'saved-workflow' } : { managedCreation }) });
+    if (signedSaved) {
+      expect(storage.run()).toMatchObject({ id: runId, ownerAccountId: 'account', machineId: 'guest' });
+      const stored = storage.acceptedEnvelope();
+      if (!stored) throw new Error('Missing accepted saved Workflow');
+      const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account', runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(stored) });
+      expect(opened).toMatchObject({ kind: 'available', content: { source: { kind: 'saved', definitionId: 'saved-workflow',
+        revision: { headerVersion: 1, bodyVersion: 1 } } } });
+    }
     if (transport === 'managed') {
       const admitted = storage.calls.find(operation => operation.operation === 'admit');
       if (!admitted || admitted.operation !== 'admit') throw new Error('Missing accepted Workflow');
@@ -529,10 +615,12 @@ describe('guest Workflow Run through public external Action ingress', () => {
       expect(existing, JSON.stringify(existing)).toEqual(created);
       expect(workspaceEntries).toBe(preparedWorkspaces);
       expect(guestRequests).toBe(dispatchedGuests);
+    } else if (signedSaved) {
+      expect(existing, JSON.stringify(existing)).toMatchObject({ ok: false, errorCode: 'approval_stale' });
     } else {
       expect(existing, JSON.stringify(existing)).toMatchObject({ ok: true, result: { admission: 'existing' } });
     }
-    if (transport === 'direct') expect(await execute({ ...managedCreation, managedId: 'different-managed-creation' })).toMatchObject({
+    if (transport === 'direct' && !signedSaved) expect(await execute({ ...managedCreation, managedId: 'different-managed-creation' })).toMatchObject({
       ok: false, errorCode: 'currentness_conflict',
     });
     expect(storage.calls.filter(operation => operation.operation === 'admit')).toHaveLength(1);

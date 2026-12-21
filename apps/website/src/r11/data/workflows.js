@@ -934,7 +934,7 @@ export default {
         { id: 'history', label: 'Every Run of a Workflow', icon: 'clock', title: 'Every Run of a Workflow, filtered by state.', text: 'Each Workflow keeps its own Runs: who or what started each one, when, how long it took, and where it is now. Filter to Working, Waiting, Finished or Flawed. <a class="ed-inline-link" href="#run-used">See what a Run used ↑</a>',
           points: ['Started by a label, a schedule, a person or CI', 'Step 2 of 3 tells you where a Run is without opening it', 'Keep history forever, or clear it'],
           pic: { ...RUNS_LIST, crop: [760, 830, 1990, 660], alt: 'Work the agent-ok queue, All runs filtered to the last 7 days: Working runs started by Issue labelled and Task ready, at Step 2 of 3 making the change and Step 3 of 3 watching CI.' } },
-        { id: 'run', label: 'One Run, step by step', icon: 'workflow', title: 'Open any Run to see each step and its agent.', text: 'A Run shows its steps in Map, Steps or Activity, with the agent behind each one and its own conversation. A Run keeps the version it started with; your edits apply to the next one.',
+        { id: 'run', label: 'One Run, step by step', icon: 'workflow', title: 'Open any Run to see each step and its agent.', text: 'A Run shows its steps in Map, Steps or Activity, with the agent behind each one and its own conversation. When you replay from a failed step, the Map marks visible completed prerequisites as Reused. A Run keeps the version it started with.',
           points: ['Open any step’s conversation to steer it', 'Retry one step, or run it again with another agent', 'The same Run on desktop, web and phone'],
           pic: { real: 'workflow-run.hero', crop: [700, 300, 1520, 1260], alt: 'Ship the checkout update, Running on MacBook Pro: Prepare changes with Claude completed, Review changes with Codex completed, and Deploy preview with Claude running, each with Open conversation.' } },
       ],
@@ -1026,7 +1026,7 @@ export default {
       items: [
         { id: 'repo-file', label: 'Version in Git', icon: 'file', title: 'Version Workflows alongside your code.', text: 'Keep portable Workflow definitions in your Project checkout and review changes in pull requests.',
           points: [
-            'Export a saved Workflow to a .yaml or .yml file under .happier/workflows/',
+            'Export a saved Workflow with its title and description to a .yaml or .yml file under .happier/workflows/',
             'Browse .happier/workflows in the Library and edit definitions as steps or YAML',
             'Approve new or changed file content once per Project; each Run freezes its accepted definition',
           ],
@@ -1051,7 +1051,7 @@ export default {
             'In 0.3 development, pass the failed step’s error code or typed cause into its recovery steps',
             'Retry just the failed step, run again, or hand it to a different coding agent',
             'Open the failed run in the editor, fix the step, and re-run from it while earlier steps keep their results',
-            'In 0.3 development, inspect the selected Run in Step I/O and pin an earlier output for Test step',
+            'In 0.3 development, inspect a selected Run’s captured Event fields and step outputs, then pin an output for Test step',
             'Choose a step result for the Run Report and copy the recorded value',
             'Distinguish clearly between interrupted runs and uncertain outcomes after a restart',
           ],

@@ -3206,10 +3206,10 @@ describe('workflow editor body', () => {
     /**
      * 04 §5.2 (block subject): each Step options row writes the step's own
      * property and its "Workflow default" or off state deletes it, so the step
-     * inherits again. Result and Only run when push their editors into the same
-     * popover, and the document's Step options chip reads what differs.
+     * inherits again. Only run when opens its editor in the same popover,
+     * and the document's Step options chip reads what differs.
      */
-    it('authors Runs in, Review before continuing, Result and Only run when as own step properties', async () => {
+    it('authors Runs in, Review before continuing and Only run when as own step properties', async () => {
         const harness = await loadHarness();
         let draft: WorkflowEditorDraft = buildDraft(harness);
         function Controlled(): React.ReactElement {
@@ -3225,7 +3225,8 @@ describe('workflow editor body', () => {
                 onCustomizeBlock: () => {},
                 view: 'steps',
                 onChangeView: () => {},
-                executionTarget: 'session', inspectorGroupDisclosure: OPEN_SETTINGS_GROUPS,
+                executionTarget: 'session',
+                inspectorGroupDisclosure: new Map([...OPEN_SETTINGS_GROUPS, ['block:analyze:where', true]]),
             } as never);
         }
         const screen = await renderScreen(React.createElement(Controlled));
@@ -3257,6 +3258,50 @@ describe('workflow editor body', () => {
         expect(screen.findByTestId('workflow-editor-step-analyze-only-when')).not.toBeNull();
         await screen.pressByTestIdAsync('workflow-editor-inspector-condition-remove');
         expect(draft.blocks[0]).not.toHaveProperty('onlyWhen');
+    });
+
+    it('edits the exact Agent Result schema through the Settings Reply page', async () => {
+        const harness = await loadHarness();
+        let draft: WorkflowEditorDraft = buildDraft(harness);
+        function Controlled(): React.ReactElement {
+            const [current, setCurrent] = React.useState(draft);
+            draft = current;
+            return React.createElement(harness.WorkflowEditorBody, {
+                draft: current,
+                onChange: setCurrent,
+                machineName: 'Mac Studio',
+                composerScope: MACHINE_COMPOSER_SCOPE,
+                selectedBlockId: 'analyze',
+                onSelectBlock: () => {},
+                onCustomizeBlock: () => {},
+                view: 'steps',
+                onChangeView: () => {},
+                executionTarget: 'session', inspectorGroupDisclosure: OPEN_SETTINGS_GROUPS,
+            } as never);
+        }
+        const screen = await renderScreen(React.createElement(Controlled));
+        await screen.pressByTestIdAsync('workflow-editor-step-analyze-customize');
+
+        // An agent step's one Reply editor is its Settings page; Output has no second Result view for it.
+        const output = 'workflow-editor-inspector';
+        expect(screen.findByTestId('workflow-editor-step-io-output-format:result')).toBeNull();
+        await screen.pressByTestIdAsync(`${output}-replies`);
+        await screen.pressByTestIdAsync(`${output}-result-kind:fields`);
+        const initialSchema = { type: 'object', properties: { field: { type: 'string' } },
+            required: ['field'], additionalProperties: false };
+        expect(draft.blocks[0]).toMatchObject({ result: { kind: 'json', schema: initialSchema } });
+        await screen.pressByTestIdAsync(`${output}-edit-schema`);
+        expect(JSON.parse(screen.findByTestId(`${output}-schema-source`)!.props.value)).toEqual(initialSchema);
+        await act(async () => screen.changeTextByTestId(`${output}-schema-source`, '{"type":"broken"}'));
+        await screen.pressByTestIdAsync(`${output}-schema-apply`);
+        expect(screen.findByTestId(`${output}-schema-source.error`)).not.toBeNull();
+        expect(draft.blocks[0]).toMatchObject({ result: { kind: 'json', schema: initialSchema } });
+        const nextSchema = { ...initialSchema, properties: { field: { type: 'number' } } };
+        await act(async () => screen.changeTextByTestId(`${output}-schema-source`, JSON.stringify(nextSchema)));
+        await screen.pressByTestIdAsync(`${output}-schema-apply`);
+        expect(draft.blocks[0]).toMatchObject({ result: { kind: 'json', schema: nextSchema } });
+        expect(screen.visibleModals()).toHaveLength(0);
+        expect(harness.validateWorkflowEditorDraft(draft).normalizedDefinition?.blocks[0]).toMatchObject({ result: { kind: 'json', schema: nextSchema } });
     });
 
     it('reads each Step options row as label and control on one line, its helper under the control (wc Round 7d)', async () => {
@@ -5295,7 +5340,23 @@ describe('Step I/O overlay (Plan D UD4)', () => {
         const { useWorkflowRunInvocationHistory } = await import('../run/useWorkflowRunInvocationHistory');
         const { useWorkflowPinnedOutputs } = await import('../editor/WorkflowOutputPinControl');
         const { pinWorkflowOutput, unpinWorkflowOutput } = await import('@/sync/domains/workflows/workflowPinnedOutputs');
-        const scope = { serverId: 'server-a', accountId: 'account-pins' };
+        const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } =
+            await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+        const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { readWorkflowPinnedOutputs } = await import('@/sync/domains/workflows/workflowPinnedOutputs');
+        const home = await createPlainArtifactHomeFixture('https://workflow-body-pins.test');
+        bindingBoundaries.push(() => home.dispose());
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the mounted Account');
+        const scope = lifetime.scope;
+        function Publication() {
+            const commands = useCurrentUiContextComposedCommands();
+            usePublishCurrentUiContext(React.useMemo(() => ({ commands }), [commands]));
+            return null;
+        }
         const occurrencePath = { blockId: 'analyze', scope: [] };
         const draft = buildDraft(harness);
         function Host(): React.ReactElement {
@@ -5303,20 +5364,26 @@ describe('Step I/O overlay (Plan D UD4)', () => {
             const pins = useWorkflowPinnedOutputs(scope, 'workflow-pins');
             const history = useWorkflowRunInvocationHistory(null);
             return <WorkflowStepIoOutputPane draftStore={store} blockId="analyze" onChange={() => {}} editable runId={null}
+                format="preview" onSelectFormat={() => {}}
                 runDefinition={null} runHistory={history} runLifetime={null} occurrencePath={occurrencePath}
                 pinScope={{ scope, workflowId: 'workflow-pins' }} pins={pins}
                 testIDPrefix="workflow-editor-step-io" />;
         }
         pinWorkflowOutput(scope, 'workflow-pins', { occurrencePath, output: 'Pinned answer' });
         try {
-            const screen = await renderScreen(<Host />);
+            const screen = await renderMountedCurrentUiContext(<CurrentUiContextCommandsProvider authority={lifetime}>
+                <Publication /><Host />
+            </CurrentUiContextCommandsProvider>);
             expect(screen.findByTestId('workflow-editor-step-io-output-pinned')).not.toBeNull();
             expect(screen.getTextContent()).toContain('Pinned answer');
-            expect(screen.findByTestId('workflow-editor-step-io-output-unpin')).not.toBeNull();
-            await act(async () => { unpinWorkflowOutput(scope, 'workflow-pins', occurrencePath); });
-            expect(screen.findByTestId('workflow-editor-step-io-output-pinned')).toBeNull();
+            await screen.pressByTestIdAsync('workflow-editor-step-io-output-unpin');
+            await vi.waitFor(() => {
+                expect(readWorkflowPinnedOutputs(scope, 'workflow-pins')).toEqual([]);
+                expect(screen.findByTestId('workflow-editor-step-io-output-pinned')).toBeNull();
+            });
             expect(screen.getTextContent()).not.toContain('Pinned answer');
             expect(screen.findByTestId('workflow-editor-step-io-output-empty')).not.toBeNull();
+            await screen.unmount();
         } finally {
             unpinWorkflowOutput(scope, 'workflow-pins', occurrencePath);
         }

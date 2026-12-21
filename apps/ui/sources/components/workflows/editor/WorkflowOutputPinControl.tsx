@@ -69,14 +69,14 @@ export function WorkflowOutputPinControl(
   };
   const commands = useCurrentUiContextLocalCommands(
     available ? [{ key, title: label, invoke: updatePin }] : [],
-    { contextKey: JSON.stringify([props.scope.serverId, props.scope.accountId, props.workflowId, props.occurrencePath, props.runId, props.invocationId]) },
+    { presentFailure: true, contextKey: JSON.stringify([props.scope.serverId, props.scope.accountId, props.workflowId, props.occurrencePath, props.runId, props.invocationId]) },
   );
   if (!available) return null;
   const button = (
     <ToolbarButton
       testID={`${props.testIDPrefix}-${pinned ? 'unpin' : 'pin'}`}
       label={label}
-      onPress={() => commands.invoke(key)}
+      onPress={() => { void commands.invoke(key); }}
     />
   );
   if (!pinned) return button;

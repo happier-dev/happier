@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import {
+  canTestWorkflowStepOccurrence,
   filterWorkflowTestStepMockOutputs,
   resolveWorkflowProducerOccurrencePath,
   resolveWorkflowStepOccurrencePath,
@@ -62,6 +63,19 @@ describe('resolveWorkflowStepOccurrencePath (D-R2)', () => {
       blockId: 'nested-cleanup',
       scope: [{ kind: 'iteration', blockId: 'repeat', index: 0 }],
     });
+  });
+
+  it('addresses the evaluator of an edited Repeat inside its first iteration', () => {
+    const { draft } = makeDraft([{
+      kind: 'loop', id: 'repeat', body: [step('work')],
+      repetition: { kind: 'evaluate', maxIterations: 3, history: 'latest', evaluator: {
+        kind: 'step', id: 'judge', document: { text: 'Keep going?', references: [], attachments: [] },
+        input: [], result: { kind: 'decision', decisions: ['continue', 'stop'] },
+      } },
+    }]);
+    const occurrence = resolveWorkflowStepOccurrencePath(draft, 'judge');
+    expect(occurrence).toEqual({ blockId: 'judge', scope: [{ kind: 'iteration', blockId: 'repeat', index: 0 }] });
+    expect(canTestWorkflowStepOccurrence(draft, occurrence)).toBe(true);
   });
 
   it('retains outer Parallel branch scope across a Group and nested If', () => {

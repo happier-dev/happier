@@ -239,6 +239,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
   /** Existing daemon-local transfer carrier for host-authored Composer media. */
   resolveComposerMediaStageTransferRpcHandler?: () => RpcHandlerInvoker | null;
   openWorktreeCheckout?: import('../invocation/services/worktreeCheckout').OpenWorktreeCheckout;
+  worktreeReadTransfers?: import('@/transfers/worktreeReadTransfer').WorktreeReadTransfers;
   /** Fresh server/machine identity; never a retained feature snapshot. */
   resolveCurrentMachineExecutionOriginContext?: (
     signal?: AbortSignal,
@@ -527,6 +528,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
               }
             : {}),
           ...(params.openWorktreeCheckout ? { openWorktreeCheckout: params.openWorktreeCheckout } : {}),
+          ...(params.worktreeReadTransfers ? { worktreeReadTransfers: params.worktreeReadTransfers } : {}),
           ...(params.resolveCurrentMachineExecutionOriginContext
             ? {
                 resolveCurrentMachineExecutionOriginContext:

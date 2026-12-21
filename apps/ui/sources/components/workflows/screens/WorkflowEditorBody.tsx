@@ -476,8 +476,8 @@ export type WorkflowEditorBodyProps = Readonly<{
     onImportJson?: () => void;
     onExportJson?: () => void;
     /**
-     * The workflow's description: Artifact metadata the host owns beside the
-     * name, outside the portable definition. Absent change handler: read-only.
+     * Authored description beside the Workflow name. The host owns the
+     * value. Without a change handler, the description is read-only.
      */
     description?: string;
     onChangeDescription?: (next: string) => void;
@@ -765,7 +765,10 @@ type WorkflowEditorInspectorProps = Omit<React.ComponentProps<typeof WorkflowIns
 function WorkflowEditorInspector(props: WorkflowEditorInspectorProps) {
     const { draftStore, readValidation, revealValidation, ...inspector } = props;
     const draft = useWorkflowEditorSelector(draftStore, readWholeDraft);
-    return <WorkflowInspector {...inspector} draft={draft} readDraft={draftStore.get} {...(revealValidation ? { validation: readValidation(draft) } : {})} />;
+    const validation = readValidation(draft);
+    return <WorkflowInspector {...inspector} draft={draft} readDraft={draftStore.get} validation={revealValidation
+        ? validation
+        : { ...validation, issues: validation.issues.filter(issue => issue.severity === 'warning') }} />;
 }
 
 /** The page's identity: the editable name and the header around it. Only it reads the name. */

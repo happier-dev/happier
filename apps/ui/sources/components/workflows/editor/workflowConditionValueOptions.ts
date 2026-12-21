@@ -1,16 +1,12 @@
 import { WORKFLOW_STEP_FAILURE_FIELDS, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import { findWorkflowBlock, findWorkflowStepFailureOwnerId } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { findWorkflowBlock, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import {
   projectWorkflowBlockResultFields,
   type WorkflowResultField,
 } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
-import {
-  walkWorkflowBlocks,
-  workflowDefinitionInvocationBlocksV1,
-  type WorkflowBlock,
-} from '@happier-dev/protocol/workflows/workflowV1';
-import type { WorkflowTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { collectWorkflowTriggerEventReferencesV1, readWorkflowTriggerEventValueV1, type WorkflowTriggerEventValueV1, type WorkflowTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { resolveAutomationEventFilterScalarLeafV1 } from '@happier-dev/protocol/automations/automationEventV1';
@@ -35,6 +31,7 @@ export type WorkflowConditionValueOption = Readonly<{
   facts: WorkflowConditionValueFacts;
   /** Choosing it opens the path field beside the picker, for a value nothing declares. */
   opensPath?: boolean;
+  mayNotHaveRun?: true;
   unavailableReason?: WorkflowProducerOption['unavailableReason'];
 }>;
 
@@ -242,7 +239,10 @@ export function listWorkflowConditionValueOptions(
   draft: WorkflowEditorDraft,
   consumerBlockId: WorkflowReferenceConsumerTarget,
   consumer?: WorkflowReferenceConsumer,
-  presentation?: Readonly<{ includeUnavailable?: boolean }> & WorkflowValueContext,
+  presentation?: Readonly<{
+    includeUnavailable?: boolean;
+    recordedTriggerEvents?: Readonly<{ definition: WorkflowDefinitionV1; values: readonly WorkflowTriggerEventValueV1[] }>;
+  }> & WorkflowValueContext,
 ): readonly WorkflowConditionValueOption[] {
   // One list, one order (WF-REDESIGN-1116 g): inputs, earlier results, this item and round,
   // workspace, then what this block cannot read yet.
@@ -253,10 +253,7 @@ export function listWorkflowConditionValueOptions(
   const loop: WorkflowConditionValueOption[] = [];
   const workspace: WorkflowConditionValueOption[] = [];
   const unavailable: WorkflowConditionValueOption[] = [];
-  const blocksById = new Map<string, WorkflowBlock>();
-  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft))) {
-    blocksById.set(block.id, block);
-  }
+  const { blocksById } = getWorkflowDraftBlockIndex(draft);
   const pushWithFacts = (
     into: WorkflowConditionValueOption[],
     group: string,
@@ -265,6 +262,7 @@ export function listWorkflowConditionValueOptions(
     reference: WorkflowValueReference,
     facts: WorkflowConditionValueFacts,
     typeLabelOverride?: string,
+    mayNotHaveRun?: true,
   ): void => {
     into.push({
       id: JSON.stringify(reference),
@@ -274,6 +272,7 @@ export function listWorkflowConditionValueOptions(
       reference,
       facts,
       typeLabel: typeLabelOverride ?? typeLabelFor(facts),
+      ...(mayNotHaveRun === true ? { mayNotHaveRun } : {}),
     });
   };
   const push = (
@@ -296,15 +295,26 @@ export function listWorkflowConditionValueOptions(
   };
   const stepResults = t('workflows.input.stepResults');
   const eventIds = new Set<string>();
-  for (const declaration of presentation?.triggerEvents ?? []) {
-    for (const field of listWorkflowEventPayloadFields(declaration.payloadSchema)) {
-      const reference: WorkflowValueReference = { kind: 'trigger_event', event: declaration.event, path: field.path };
-      const id = JSON.stringify(reference);
-      if (eventIds.has(id)) continue;
-      eventIds.add(id);
-      events.push({ id, title: field.title,
-        category: formatWorkflowTriggerEventLabel(declaration.event), group: t('workflows.tabs.events'),
-        reference, facts: field.facts, typeLabel: field.typeLabel });
+  const pushEvent = (reference: Extract<WorkflowValueReference, { kind: 'trigger_event' }>, title: string,
+    facts: WorkflowConditionValueFacts, typeLabel: string | null): void => {
+    const id = JSON.stringify(reference);
+    if (eventIds.has(id)) return;
+    eventIds.add(id);
+    events.push({ id, title, category: formatWorkflowTriggerEventLabel(reference.event),
+      group: t('workflows.tabs.events'), reference, facts, typeLabel });
+  };
+  const recordedEvents = presentation?.recordedTriggerEvents;
+  if (recordedEvents !== undefined) {
+    // Accepted values retain exact qualified references, not the current trigger's payload schema.
+    for (const reference of collectWorkflowTriggerEventReferencesV1(recordedEvents.definition)) {
+      if (readWorkflowTriggerEventValueV1(recordedEvents.values, reference) === undefined) continue;
+      pushEvent(reference, reference.path.map(part => formatWorkflowFieldLabel(String(part))).join(' · '), UNKNOWN, null);
+    }
+  } else {
+    for (const declaration of presentation?.triggerEvents ?? []) {
+      for (const field of listWorkflowEventPayloadFields(declaration.payloadSchema)) {
+        pushEvent({ kind: 'trigger_event', event: declaration.event, path: field.path }, field.title, field.facts, field.typeLabel);
+      }
     }
   }
   const producers = listWorkflowProducerOptions(
@@ -314,7 +324,7 @@ export function listWorkflowConditionValueOptions(
     presentation,
   );
   // Two blocks can share a label ("Agent step"): the number the document shows them under tells them apart.
-  const ordinals = listWorkflowBlockOrdinalsV1(draft.blocks);
+  const ordinals = listWorkflowBlockOrdinalsV1(workflowDefinitionInvocationBlocksV1(draft));
   const blocksByLabel = new Map<string, Set<string>>();
   for (const producer of producers) {
     blocksByLabel.set(producer.label, (blocksByLabel.get(producer.label) ?? new Set()).add(producer.blockId));
@@ -354,6 +364,7 @@ export function listWorkflowConditionValueOptions(
           { kind: 'result', producer: source, path: [field.name] },
           factsForField(field),
           formatWorkflowResultFieldType(field),
+          producer.mayNotHaveRun,
         );
       }
     }
@@ -361,10 +372,12 @@ export function listWorkflowConditionValueOptions(
     const wholeFacts = factsForWholeResult(projection, block?.kind);
     // A result of named fields cannot be compared as one value, but it still says what it is.
     pushWithFacts(results, stepResults, category, t('workflows.condition.wholeResult'), whole, wholeFacts,
-      projection?.kind === 'fields' ? workflowResultFieldText('named') : undefined);
+      projection?.kind === 'fields' ? workflowResultFieldText('named') : undefined, producer.mayNotHaveRun);
     // A step's text has no inside; anything structured or untyped can be read into.
     if (projection?.kind !== 'text' && projection?.kind !== 'decision') {
-      results.push({ id: `${JSON.stringify(whole)}#path`, title: workflowResultFieldText('otherPath'), category, group: stepResults, reference: whole, facts: wholeFacts, typeLabel: null, opensPath: true });
+      results.push({ id: `${JSON.stringify(whole)}#path`, title: workflowResultFieldText('otherPath'), category, group: stepResults,
+        reference: whole, facts: wholeFacts, typeLabel: null, opensPath: true,
+        ...(producer.mayNotHaveRun === true ? { mayNotHaveRun: true } : {}) });
     }
   }
   const inputsGroup = t('workflows.inputs.title');
@@ -426,19 +439,21 @@ export function listWorkflowConditionValueOptions(
     if (producer.unavailableReason !== undefined || producer.isBranch || producer.scope.kind === 'previous_iteration')
       continue;
     const source = { blockId: producer.blockId, scope: producer.scope };
-    push(
+    pushWithFacts(
       workspace,
       t('workflows.workspace.title'),
       t('workflows.condition.whereItWorks'),
       `${distinctLabel(producer)} · ${formatWorkflowWorkspaceFieldLabel('directory')}`,
       { kind: 'workspace', producer: source, field: 'directory' },
+      UNKNOWN, undefined, producer.mayNotHaveRun,
     );
-    push(
+    pushWithFacts(
       workspace,
       t('workflows.workspace.title'),
       t('workflows.condition.whereItWorks'),
       `${distinctLabel(producer)} · ${formatWorkflowWorkspaceFieldLabel('checkoutRootPath')}`,
       { kind: 'workspace', producer: source, field: 'checkoutRootPath' },
+      UNKNOWN, undefined, producer.mayNotHaveRun,
     );
   }
   return [...inputs, ...events, ...results, ...failure, ...loop, ...workspace, ...unavailable];

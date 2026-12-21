@@ -73,7 +73,7 @@ import {
     type WorkflowTriggerRowModel,
     type WorkflowTriggerSetContextDraft,
 } from './workflowTriggerDraft';
-import { WorkflowTriggerSentenceLines, type WorkflowTriggerSentenceLine } from './WorkflowTriggerSentenceLines';
+import { WorkflowTriggerInspector, WorkflowTriggerSentenceLines, type WorkflowTriggerSentenceLine } from './WorkflowTriggerSentenceLines';
 import {
     buildWorkflowTriggerStartOptions,
     EMPTY_WORKFLOW_TRIGGER_INCOMPLETE,
@@ -264,6 +264,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const triggerSet = props.set?.context;
     const approvalHost = React.useMemo(() => ({ definition: props.definition, definitionSource: props.definitionSource, triggerSet }),
         [props.definition, props.definitionSource, triggerSet]);
+    const [inspector, setInspector] = React.useState<Readonly<{ key: string; anchorRef: React.RefObject<View | null> }> | null>(null);
     const toggleHistory = (key: string) => setHistoryKey(current => current === key ? null : key);
     const [localScheduleModes, setLocalScheduleModes] = React.useState<WorkflowTriggerScheduleModes['state']>({});
     const scheduleModes = props.scheduleModes?.state ?? localScheduleModes;
@@ -525,6 +526,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                             if (confirmed) toggleEnabled(row);
                         });
                     } })}
+                    onOpenInspector={props.presentation === 'sentence' ? undefined : anchorRef => setInspector({ key: row.key, anchorRef })}
                     {...(props.presentation !== 'sentence' && row.kind === 'saved' && props.set ? {
                         onToggleHistory: () => toggleHistory(row.key),
                         history: historyKey === row.key ? renderHistory(row) : undefined,
@@ -543,6 +545,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 onSelectStart={(id) => selectStart(item.when, id, (next) => editPending(item.clientId, next))}
                 {...placement} workspaceRefId={runsOn?.workspaceRefId} accountLifetime={props.accountLifetime} sessionId={lifetimeSessionId} sessionContext={sessionContext}
                 onChangeWhen={(when) => editPending(item.clientId, when)}
+                onOpenInspector={props.presentation === 'sentence' ? undefined : anchorRef => setInspector({ key: `new:${item.clientId}`, anchorRef })}
                 onRemove={() => removePending(item.clientId, title)} />
         )),
         // Around each block: a phone's inspector hosts them outside this tree, where context from above would be lost.
@@ -613,9 +616,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const sharedReadFailure = shared.status === 'failed' ? <SurfaceFreshnessLine tone="warning"
         reason={t('workflows.triggers.section.loadFailed')}
         action={{ label: t('workflows.triggers.popover.tryAgain'), onPress: shared.retry }} /> : null;
-    if (props.presentation === 'sentence') {
-        // The same rows, handlers and pickers as the card: each line's detail chip opens that trigger's own block.
-        const lines: WorkflowTriggerSentenceLine[] = [
+    // Both presentations open the same rows, handlers and pickers. List only projects the inspector while open.
+    const lines: WorkflowTriggerSentenceLine[] = props.presentation === 'sentence' || inspector !== null ? [
             ...rows.map((row, index): WorkflowTriggerSentenceLine => {
                 const edited = edits[row.key];
                 const when = rowWhens[index] ?? null;
@@ -658,7 +660,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 payloadless: hasNoBrowsableEventPayload(item.when), folderSetup,
                 readInputSchema: () => readTriggerInputSchema(item.when),
                 renderRows: () => blocks[rows.length + index] })),
-        ];
+    ] : [];
+    if (props.presentation === 'sentence') {
         return (
             <View ref={scheduleAnchor} collapsable={false}>
                 <WorkflowTriggerSentenceLines testIDPrefix={props.testIDPrefix} lines={lines} startOptions={startOptions}
@@ -677,6 +680,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         );
     }
     const after = sharedTriggers.length > 0 || shared.status === 'failed' || rows.length > 0;
+    const inspected = inspector === null ? undefined : lines.find(line => line.key === inspector.key);
     return (
         // Rows only: the editor's "When it runs" card owns the title and the one-sentence summary. The
         // triggers and Add a trigger sit on the card's text edge and label track; list rows keep their group.
@@ -687,6 +691,10 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 <Text testID={`${props.testIDPrefix}-triggers-empty`} style={styles.empty}>{t('workflows.triggers.card.empty')}</Text>
             ) : null}
             {blocks.map((block, index) => index === 0 ? block : <View key={`rule:${index}`} style={styles.rule}>{block}</View>)}
+            {inspector === null || inspected === undefined ? null : <WorkflowTriggerInspector key={inspected.key}
+                {...inspected} testID={`${props.testIDPrefix}-trigger:${inspected.key}-inspector`} title={inspected.startTitle}
+                glyph={startOptions.find(option => option.id === inspected.startId)?.glyph ?? 'lightning'} compact={compact}
+                anchorRef={inspector.anchorRef} onClose={() => setInspector(null)} /> }
             {controllerField ?? (rows.length > 0 && runsOnDiffers ? (
                 <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
                     runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}

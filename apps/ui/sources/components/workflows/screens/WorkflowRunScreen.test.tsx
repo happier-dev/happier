@@ -10,7 +10,7 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { WorkflowRunStartRequestV1Schema, type WorkflowRunStartResultV1} from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowMaterializedLeafV1Schema,
-    WorkflowAcceptedSnapshotV1Schema} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+    WorkflowAcceptedSnapshotV1Schema, type WorkflowRunExecutionSeedV1} from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowProgressEnvelopeV1Schema, WorkflowInvocationDetailV1Schema, WorkflowFinalResultV1Schema, type WorkflowProgressEnvelopeV1} from '@happier-dev/protocol/workflows/workflowProgressV1';
 import {
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
@@ -44,6 +44,7 @@ import { Modal, ModalProvider } from '@/modal';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { workflowRunListWindowStoreKey, workflowRunRowFromSummary, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
@@ -225,6 +226,8 @@ let supplementalRecoveryLookupEffect: (() => void | Promise<unknown>) | undefine
 const supplementalRecoveryLookupFailures: number[] = [];
 let accountConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 const storedRunDetails = new Map<string, Record<string, unknown>>();
+// The persistent storage boundary seals the same seed admission already produced.
+const storedRunExecutionSeeds = new Map<string, WorkflowRunExecutionSeedV1>();
 const keyedInvocationProgress = new Map<string, WorkflowProgressEnvelopeV1>();
 const disclosedProgressIds: string[] = [];
 const approvalArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
@@ -471,6 +474,7 @@ async function renderRunScreen(overrides: Readonly<{
     result?: unknown;
     usage?: Readonly<{ inputTokens?: number; outputTokens?: number; costUsd?: number }>;
     finalOutputInvocationId?: string;
+    executionSeed?: WorkflowRunExecutionSeedV1;
     historyNextCursor?: string;
     historyContinuation?: () => Promise<ReturnType<typeof invocationPage> & Readonly<{ invocationDetails: readonly WorkflowInvocationGetResultV1['invocation'][] }>>;
     attentionInvocations?: readonly unknown[];
@@ -519,6 +523,7 @@ async function renderRunScreen(overrides: Readonly<{
     };
     // Home has the Run and its progress before any of the independent reads.
     storedRunDetails.set(run.id, detail);
+    if (overrides.executionSeed) storedRunExecutionSeeds.set(run.id, overrides.executionSeed);
     detailActions.getRun.mockResolvedValue(detail);
     if (overrides.getRunFailure !== undefined) detailActions.getRun.mockRejectedValue(overrides.getRunFailure);
     if (overrides.invocationListFailure === undefined) {
@@ -859,7 +864,10 @@ async function acceptedStorage(value: unknown) {
         context: { ...context, authorization: { principal: { kind: 'host' } } },
     });
     if (!materialized.ok) throw new Error(`Run fixture materialization failed: ${JSON.stringify(materialized.error)}`);
-    const snapshot = WorkflowAcceptedSnapshotV1Schema.parse(materialized.snapshot);
+    const executionSeed = storedRunExecutionSeeds.get(run.id);
+    const snapshot = WorkflowAcceptedSnapshotV1Schema.parse({ ...materialized.snapshot,
+        ...(executionSeed === undefined ? {} : { executionSeed }),
+    });
     return { run, acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
         binding: { v: 1, purpose: 'accepted_snapshot', accountId: run.ownerAccountId, runId: run.id }, acceptedSnapshot: snapshot })),
         checkpointEnvelope: null, resultEnvelope: detail.result === undefined ? null : serializeWorkflowStoredContentEnvelopeV1(
@@ -980,6 +988,7 @@ beforeEach(async (context) => {
     machineRpcSpy.mockResolvedValue({ ok: true });
     socketCancellations.splice(0);
     storedRunDetails.clear();
+    storedRunExecutionSeeds.clear();
     keyedInvocationProgress.clear();
     runStorageHomes.length = 0;
     sourceHeaderReads.length = 0;
@@ -5007,6 +5016,42 @@ describe('WorkflowRunScreen', () => {
                 expect(readContentProps()?.finalOutputInvocationId).toBe(invocationId);
             }
         });
+    });
+
+    it('shows replay provenance from accepted Run detail and opens its source Run', async () => {
+        const runId = routeState.runId;
+        const runHomeScopeId = resolveServerProfileScopeId(requireDefined(accountConnection?.home, 'Missing restored Run Home'));
+        const sourceRunId = '66666666-6666-4666-8666-666666666666';
+        const definition = createWorkflowDefinitionFixture({ blocks: [DEFINITION.blocks[0]!, { ...DEFINITION.blocks[0]!, id: 'finish' }] });
+        const root = createWorkflowInvocationIndexFixture({
+            id: '77777777-7777-4777-8777-777777777777', runId, parentRecordId: null,
+            sequence: '0', contentRevision: '1', lifecycle: 'running',
+        });
+        const sourceRoot = createWorkflowInvocationIndexFixture({ id: '88888888-8888-4888-8888-888888888888',
+            runId: sourceRunId, parentRecordId: null, sequence: '0', lifecycle: 'failed' });
+        const reused = createWorkflowInvocationIndexFixture({ id: '99999999-9999-4999-8999-999999999999',
+            runId: sourceRunId, parentRecordId: sourceRoot.id, memberOrdinal: '0', sequence: '1', lifecycle: 'completed' });
+        const cut = createWorkflowInvocationIndexFixture({ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            runId: sourceRunId, parentRecordId: sourceRoot.id, memberOrdinal: '1', sequence: '2', lifecycle: 'failed' });
+        const run = createWorkflowRunSummaryFixture({ id: runId, state: 'running', revision: 1 });
+        const executionSeed: WorkflowRunExecutionSeedV1 = { kind: 'replay', fromOccurrencePath: { blockId: 'finish', scope: [] }, source: {
+            seededFromRunId: sourceRunId, sourceAttemptId: cut.id, definition, frozenChildren: {}, inputs: {},
+            facts: [
+                { index: sourceRoot, progress: { blockKind: 'root', invocationPath: { blockId: '$root', scope: [] }, attempt: sourceRoot.attempt } },
+                { index: reused, progress: { blockKind: 'step', invocationPath: { blockId: 'analyze', scope: [] }, attempt: reused.attempt, result: 'Reused output' } },
+                { index: cut, progress: { blockKind: 'step', invocationPath: { blockId: 'finish', scope: [] }, attempt: cut.attempt } },
+            ],
+        } };
+        const screen = await renderRunScreen({ run, definition, invocations: [root], executionSeed });
+        await vi.waitFor(() => expect(readContentProps()?.replay).toEqual({ sourceRunId, reused: [{ blockId: 'analyze', scope: [] }] }));
+        routerSpy.push.mockClear();
+        const sourceLink = screen.findByTestId('workflow-run-replayed')?.findAll(node =>
+            node.props.accessibilityRole === 'link' && typeof node.props.onPress === 'function').at(0);
+        expect(sourceLink).toBeDefined();
+        await act(async () => { invokeTestInstanceHandler(sourceLink, 'onPress'); });
+        expect(getStorage().getState().profileScope).toEqual({ serverId: runHomeScopeId, accountId: 'account-a' });
+        expect(routerSpy.push).toHaveBeenCalledWith(createWorkflowRunRoute(sourceRunId, runHomeScopeId));
+        await screen.unmount();
     });
 
     it('reconciles a failed Run list observation with an already mounted Wait peek', async () => {

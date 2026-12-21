@@ -11,7 +11,7 @@ import type { FilesystemAccessPolicy } from './accessPolicy/filesystemAccessPoli
 import { commitGuardedFileReplace, type GuardedFileReplaceInput, type GuardedFileReplaceResult } from './commitGuardedFileReplace';
 import { readFileRange } from './readFileRange';
 
-export type WorktreeCheckout = NonNullable<Awaited<ReturnType<NonNullable<NonNullable<PluginServices['worktreeEnvironment']>['admitCheckout']>>>>;
+export type WorktreeCheckout = Omit<NonNullable<Awaited<ReturnType<NonNullable<NonNullable<PluginServices['worktreeEnvironment']>['admitCheckout']>>>>, 'openReadTransfer'>;
 export type WorktreeCheckoutReplaceInput = Parameters<NonNullable<WorktreeCheckout['replaceFile']>>[0];
 type WorktreeCheckoutFile = Omit<WorktreeCheckoutReplaceInput, 'bytes'> & Readonly<{
     source: Extract<GuardedFileReplaceInput['source'], { kind: 'staged' | 'bytes' }>;

@@ -333,14 +333,17 @@ export function describeWorkflowRunState(
  * "Attempt 2" everywhere. The counter is 64-bit on the server, so it is
  * incremented as a BigInt and never passed through a JS number.
  */
-export function describeWorkflowInvocationAttempt(attempt: string): Readonly<{
+export function describeWorkflowInvocationAttempt(attempt: string, lastAttempt?: string): Readonly<{
     label: string;
     /** True for every attempt after the first, which is the only one worth calling out. */
     retried: boolean;
 }> {
-    const ordinal = /^\d+$/.test(attempt) ? (BigInt(attempt) + 1n).toString() : attempt;
+    const ordinal = /^\d+$/.test(attempt) ? BigInt(attempt) + 1n : null;
+    const total = lastAttempt !== undefined && /^\d+$/.test(lastAttempt) ? BigInt(lastAttempt) + 1n : null;
     return {
-        label: t('workflows.run.attempt', { attempt: ordinal }),
+        label: ordinal !== null && total !== null && total >= ordinal
+            ? t('workflows.run.attemptOfTotal', { attempt: ordinal.toString(), total: total.toString() })
+            : t('workflows.run.attempt', { attempt: ordinal?.toString() ?? attempt }),
         retried: attempt !== '0',
     };
 }

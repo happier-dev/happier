@@ -1,3 +1,4 @@
+import type { WorkflowRunReplayV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import * as React from 'react';
 import { useRetainedPlacement } from '@/modal/components/RetainedModalFrame';
 import { useWorkflowNavigation, selectWorkflowNavigationItem } from '../navigation/workflowNavigation';
@@ -186,6 +187,8 @@ export type WorkflowRunContentProps = Readonly<{
     invocationPage?: boolean;
     renderReviewCard?: (onDiscuss?: () => void, placement?: Readonly<{ compact: boolean; title: string; subtitle: string | null; belowResult?: React.ReactNode }>) => React.ReactNode;
     run: WorkflowRunSummaryV1;
+    replay?: WorkflowRunReplayV1;
+    onOpenSourceRun?: (runId: string) => void;
     /** Frozen Account-private title; null means explicitly unavailable. */
     title?: string | null;
     /** The Run's name is still being read: the title holds its loading bar, never a fallback word. */
@@ -1211,6 +1214,11 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // Only the server's own terminal-transition instant ends the range; `updatedAt` also moves for
     // later custody and delivery bookkeeping, so it never stands in for a finish.
     const finishedAtMs = props.run.finishedAt == null ? Number.NaN : Date.parse(props.run.finishedAt);
+    const replay = props.replay;
+    const isReplay = replay !== undefined;
+    const onOpenSourceRun = props.onOpenSourceRun;
+    const openReplaySource = React.useMemo(() => replay === undefined || onOpenSourceRun === undefined
+        ? undefined : () => onOpenSourceRun(replay.sourceRunId), [replay, onOpenSourceRun]);
     const originLabel = formatWorkflowRunOriginLabel(props.run.origin);
     const sourceSessionId = props.run.origin.kind === 'direct'
         ? props.run.origin.originSessionId ?? null
@@ -1220,6 +1228,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const openOrigin = React.useMemo(() => sourceSessionId === null || onOpenSession === undefined ? undefined
         : () => onOpenSession(sourceSessionId), [onOpenSession, sourceSessionId]);
     const headerMeta = React.useMemo((): PageHeaderMetaFact[] => [
+        ...(isReplay ? [{ key: 'replay', text: t('workflows.map.replayed'), testID: `${testIDPrefix}-replayed`,
+            ...(openReplaySource === undefined ? {} : { onPress: openReplaySource }) }] : []),
         // A Run you started yourself is the default and says nothing; a schedule or a session is
         // the distinguishing fact. "Started directly · … · Started 12:00" said "started" twice.
         ...(props.run.origin.kind === 'direct' && !props.run.origin.originSessionId ? []
@@ -1233,7 +1243,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             ? [{ key: 'time', text: t('workflows.run.timeRange', { start: formatAsOfTime(startedAtMs), end: formatAsOfTime(finishedAtMs, startedAtMs) }) }]
             : [{ key: 'time', text: t('workflows.run.startedAt', { time: formatAsOfTime(startedAtMs) }) }]),
         ...(props.rolesChangedForRun ? [{ key: 'roles', text: t('workflows.run.rolesChangedForRun') }] : []),
-    ], [finishedAtMs, openOrigin, originLabel, props.machineName, props.machineNamePending, props.rolesChangedForRun, startedAtMs, testIDPrefix]);
+    ], [finishedAtMs, isReplay, openReplaySource, openOrigin, originLabel, props.machineName, props.machineNamePending, props.rolesChangedForRun, startedAtMs, testIDPrefix]);
     const embeddedHeaderMeta = React.useMemo(
         () => headerMeta.filter(fact => !fact.pending).map((fact) => ({ key: fact.key, text: fact.text, ...(fact.testID === undefined ? {} : { testID: fact.testID }) })),
         [headerMeta],
@@ -2311,6 +2321,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     agentMarkForNode={agentMarkForNode}
                     {...(notStartedLabel === undefined ? {} : { notStartedLabel })}
                     {...(flowRunStates === undefined ? {} : { runStates: flowRunStates })}
+                    {...(replay === undefined ? {} : { reusedInvocations: replay.reused })}
                     runSucceeded={props.run.state === 'succeeded' && props.invocationHistoryComplete === true}
                 /></View>
             </> : <WorkflowInvocationLoading testID={`${testIDPrefix}-invocations-loading`} rowInsetStyle={invocationRowInset} />}

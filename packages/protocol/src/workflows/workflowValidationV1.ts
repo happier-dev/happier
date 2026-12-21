@@ -16,6 +16,8 @@ import {
   workflowChildLists,
   workflowDefinitionInvocationBlocksV1,
   workflowGroupInvocationBlocksV1,
+  workflowProducerMayNotHaveRunV1,
+  workflowRootHandlerStartV1,
   type WorkflowActionFieldBindingV1,
   type WorkflowBlock,
   type WorkflowInputDefinition,
@@ -390,6 +392,8 @@ type ScopeLevel = Readonly<{
   blocks: readonly WorkflowBlock[];
   /** Branch ids each parallel member exposes as an addressable producer. */
   branchIdsByIndex: ReadonlyMap<number, readonly string[]>;
+  /** An exists guard has established these producers before entering this branch. */
+  availableProducers?: ReadonlySet<string>;
   /** Authored loop mode used by the canonical lexical selector. */
   loop?: WorkflowLexicalScope['loop'];
 }>;
@@ -479,7 +483,7 @@ function validateValueReference(
   reference: WorkflowValueReference,
   path: string,
   blockId: string | undefined,
-  options?: Readonly<{ allowOptionalResult?: boolean; allowSessionContext?: boolean; conditionOperand?: boolean; allowStructuredTriggerEvent?: boolean; allowMetricSeriesRange?: boolean }>,
+  options?: Readonly<{ allowUnrunProducer?: boolean; allowOptionalResult?: boolean; allowSessionContext?: boolean; conditionOperand?: boolean; allowStructuredTriggerEvent?: boolean; allowMetricSeriesRange?: boolean }>,
 ): void {
   if (reference.kind === 'result' && reference.optional === true && !options?.allowOptionalResult) {
     state.issues.push(issue('invalid_reference_scope', path, 'Optional results are only allowed in step input lists.', blockId));
@@ -605,7 +609,8 @@ function validateValueReference(
       if (reference.kind === 'result') validateClosedResultField(state, reference, path, blockId);
       const sourcePosition = producerPositionsByLevel.get(resolved.level)?.get(reference.producer.blockId);
       const handlerStart = state.handlerStarts.get(resolved.level);
-      if (sourcePosition !== undefined && handlerStart !== undefined && sourcePosition < handlerStart) {
+      if (workflowProducerMayNotHaveRunV1(sourcePosition, handlerStart)
+        && !options?.allowUnrunProducer && !state.levels.some(level => level.availableProducers?.has(reference.producer.blockId))) {
         state.issues.push({ ...issue('referenced_step_did_not_run', path,
           'This handler can run before the referenced step has run.', blockId), severity: 'warning' });
       }
@@ -622,12 +627,16 @@ function validateCondition(
   allowSessionContextFields = false,
   allowDirectNotificationAnomaly = false,
 ): void {
-  for (const reference of collectWorkflowConditionValueReferences(condition)) {
-    validateValueReference(state, reference, path, blockId, { conditionOperand: allowSessionContextFields });
-  }
   const pending: WorkflowCondition[] = [condition];
   while (pending.length > 0) {
     const current = pending.pop()!;
+    if (current.kind !== 'all' && current.kind !== 'any' && current.kind !== 'not') {
+      for (const reference of collectWorkflowConditionValueReferences(current)) {
+        validateValueReference(state, reference, path, blockId, {
+          conditionOperand: allowSessionContextFields, allowUnrunProducer: current.kind === 'exists',
+        });
+      }
+    }
     if (isWorkflowSeriesCondition(current) && (!allowDirectNotificationAnomaly || current !== condition)) {
       state.issues.push(issue('invalid_condition', path,
         'A metric series condition must directly guard a notification Action.', blockId));
@@ -1074,6 +1083,18 @@ function collectDeclaredIds(state: WalkState, blocks: readonly WorkflowBlock[], 
   }
 }
 
+/** Only successful exists operands in an AND prove a producer available in its then branch. */
+function guardedExistsProducers(condition: WorkflowCondition): ReadonlySet<string> {
+  const available = new Set<string>();
+  const pending = [condition];
+  while (pending.length > 0) {
+    const current = pending.pop()!;
+    if (current.kind === 'all') pending.push(...current.conditions);
+    else if (current.kind === 'exists' && 'producer' in current.value) available.add(current.value.producer.blockId);
+  }
+  return available;
+}
+
 type ValidationWalkTask =
   | Readonly<{ kind: 'enter'; level: ScopeLevel; path: string; first?: number; end?: number }>
   | Readonly<{ kind: 'leave'; handlerLevel?: ScopeLevel }>
@@ -1250,7 +1271,8 @@ function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPa
         });
         pending.push({
           kind: 'enter',
-          level: buildScopeLevel(block.then, null),
+          level: { ...buildScopeLevel(block.then, null),
+            availableProducers: guardedExistsProducers(block.when) },
           path: joinPath(blockPath, 'then'),
         });
         break;
@@ -1414,13 +1436,12 @@ function collectSemanticIssues(definition: WorkflowDefinitionV1, triggerEvents?:
   collectDeclaredIds(state, definition.blocks, '/blocks');
   const level = buildScopeLevel(invocationBlocks, null);
   validateBlockList(state, level, '/blocks', { first: 0, end: definition.blocks.length });
-  let first = definition.blocks.length;
   for (const key of ['onRunFailure', 'alwaysAtEnd'] as const) {
     const handler = definition[key];
     if (!handler?.length) continue;
     collectDeclaredIds(state, handler, `/${key}`);
+    const first = workflowRootHandlerStartV1(definition, key);
     validateBlockList(state, level, `/${key}`, { first, end: first + handler.length });
-    first += handler.length;
   }
   validateFinalOutput(state, definition);
   if (definition.observationFingerprint !== undefined) {
