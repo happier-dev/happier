@@ -21,7 +21,7 @@ import {
     selectPluginPagePlacements,
 } from '@/components/plugins/pages/pluginPages';
 import { resolvePluginSurfaceDestinationLabel } from '@/components/plugins/surfaces/pluginSurfaceDestinations';
-import { useResolvedSettingsPageIdentity } from '@/components/settings/catalog/runtime/useResolvedSettingsPageIdentity';
+import { useResolvedSettingsPageNavigation } from '@/components/settings/catalog/runtime/useResolvedSettingsPageIdentity';
 import { useMainAppTabState } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { usePluginSurfaceCurrentUiContextEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
@@ -445,16 +445,64 @@ function selectCurrentUiContextMachineIdentity(record: Machine | null): string |
     return `${record.id}\u0000${readMachineName(record) ?? ''}`;
 }
 
+function CurrentUiContextRouteObserver(props: CurrentUiContextNavigationObserverProps): React.ReactElement {
+    const routeSegments = useCurrentRouteSegments();
+    const route = React.useMemo(() => projectParameterFreeRoute(routeSegments), [routeSegments]);
+    switch (route.segments[0]) {
+        case 'plugins': return <CurrentUiContextPluginPageObserver {...props} route={route} />;
+        case 'settings': return <CurrentUiContextSettingsPageObserver {...props} route={route} />;
+        default: return <CurrentUiContextNavigationObserver {...props} route={route} />;
+    }
+}
+
+type CurrentUiContextProjectedRouteObserverProps = CurrentUiContextNavigationObserverProps & Readonly<{
+    route: ReturnType<typeof projectParameterFreeRoute>;
+}>;
+
+function CurrentUiContextSettingsPageObserver(props: CurrentUiContextProjectedRouteObserverProps): React.ReactElement {
+    const { tree, activePageId } = useResolvedSettingsPageNavigation();
+    const page = React.useMemo(() => readCurrentUiContextSettingsPage({ tree, activePageId }), [tree, activePageId]);
+    return <CurrentUiContextNavigationObserver {...props} settingsTitle={page?.title?.trim() || null}
+        pluginSettingsPage={page?.pluginSettingsPage !== undefined} />;
+}
+
+function CurrentUiContextPluginPageObserver(
+    props: CurrentUiContextProjectedRouteObserverProps,
+): React.ReactElement {
+    const pluginUiProjection = useAppShellPluginUiProjectionModel();
+    const localizePluginText = useProjectedPluginLocalizedTextResolver();
+    const pluginRouteIdentity = useCurrentRouteParamsSelector(readPluginPageRouteIdentity);
+    const pluginPagePlacements = React.useMemo(() => selectPluginPagePlacements(pluginUiProjection,
+        { container: 'appPage', targetKind: 'app' }), [pluginUiProjection]);
+    const pluginPages = usePluginPages({ target: { kind: 'app' }, placements: pluginPagePlacements });
+    const pluginPageLabel = React.useMemo(() => {
+        const page = resolvePluginPageForRoute({
+            pages: pluginPages,
+            pluginId: pluginRouteIdentity.pluginId,
+            localId: pluginRouteIdentity.localId,
+        });
+        return page ? resolvePluginSurfaceDestinationLabel(page.placement, localizePluginText) : null;
+    }, [localizePluginText, pluginPages, pluginRouteIdentity.localId, pluginRouteIdentity.pluginId]);
+
+    return <CurrentUiContextNavigationObserver {...props} pluginPageLabel={pluginPageLabel} pluginRouteIdentity={pluginRouteIdentity} />;
+}
+
 /**
- * Isolated sibling observer leaf: subscribes to route, modal, pane, tab, session, machine, voice,
- * settings, and plugin-projection hooks without re-rendering `CurrentUiContextProviderContent` or
+ * Isolated sibling observer leaf: subscribes to route, modal, pane, tab, Session, Machine,
+ * and voice settings without re-rendering `CurrentUiContextProviderContent` or
  * reconciling its `{children}` subtree. Rendered after `{children}` so its layout publication runs
  * after descendant publishers commit.
  */
 function CurrentUiContextNavigationObserver(
-    props: CurrentUiContextNavigationObserverProps,
+    props: CurrentUiContextProjectedRouteObserverProps & Readonly<{
+        pluginPageLabel?: string | null;
+        pluginRouteIdentity?: ReturnType<typeof readPluginPageRouteIdentity>;
+        settingsTitle?: string | null;
+        pluginSettingsPage?: boolean;
+    }>,
 ): null {
     const {
+        route,
         currentMountRecordRef,
         publishedLocalCommands,
         publishSnapshot,
@@ -463,11 +511,6 @@ function CurrentUiContextNavigationObserver(
         syncLocalCommands,
     } = props;
     const mountLifecycleActive = useCurrentUiContextMountLifecycleActive();
-    const routeSegments = useCurrentRouteSegments();
-    const route = React.useMemo(
-        () => projectParameterFreeRoute(routeSegments),
-        [routeSegments],
-    );
     const visibleModalKind = useVisibleModalKind();
     const visibleModalId = useVisibleModalId();
     // One pane fact: a side tab or a resize in any scope is not a change of the current UI context.
@@ -505,33 +548,7 @@ function CurrentUiContextNavigationObserver(
         () => readVoicePrivacySettings({ voice: voiceSettings }),
         [voiceSettings],
     );
-    const settingsCatalog = useResolvedSettingsPageIdentity();
-    const settingsPage = React.useMemo(
-        () => readCurrentUiContextSettingsPage({
-            tree: settingsCatalog.tree,
-            activePageId: settingsCatalog.activePageId,
-        }),
-        [settingsCatalog.activePageId, settingsCatalog.tree],
-    );
-    const settingsTitle = settingsPage?.title?.trim() || null;
-    const pluginSettingsPage = settingsPage?.pluginSettingsPage !== undefined;
-
-    const pluginUiProjection = useAppShellPluginUiProjectionModel();
-    const localizePluginText = useProjectedPluginLocalizedTextResolver();
-    const pluginRouteIdentity = useCurrentRouteParamsSelector(readPluginPageRouteIdentity);
-    const isPluginPageRoute = route.segments[0] === 'plugins';
-    const pluginPagePlacements = React.useMemo(() => selectPluginPagePlacements(isPluginPageRoute ? pluginUiProjection : null,
-        { container: 'appPage', targetKind: 'app' }), [isPluginPageRoute, pluginUiProjection]);
-    const pluginPages = usePluginPages({ target: isPluginPageRoute ? { kind: 'app' } : null, placements: pluginPagePlacements });
-    const pluginPageLabel = React.useMemo(() => {
-        const page = resolvePluginPageForRoute({
-            pages: pluginPages,
-            pluginId: pluginRouteIdentity.pluginId,
-            localId: pluginRouteIdentity.localId,
-        });
-        return page ? resolvePluginSurfaceDestinationLabel(page.placement, localizePluginText) : null;
-    }, [localizePluginText, pluginPages, pluginRouteIdentity.localId, pluginRouteIdentity.pluginId]);
-
+    const { pluginPageLabel, pluginRouteIdentity, settingsTitle, pluginSettingsPage } = props;
     const routeScreen = route.segments.join('/');
     React.useInsertionEffect(() => () => {
         // A retained screen may publish its next record in a layout effect.
@@ -540,7 +557,7 @@ function CurrentUiContextNavigationObserver(
         replaceMountRecord(null);
         publishedLocalCommands.current = null;
         schedulePublication();
-    }, [currentMountRecordRef, pluginRouteIdentity.localId, pluginRouteIdentity.pluginId, publishedLocalCommands, replaceMountRecord, routeEntityId, routeScreen, schedulePublication]);
+    }, [currentMountRecordRef, pluginRouteIdentity?.localId, pluginRouteIdentity?.pluginId, publishedLocalCommands, replaceMountRecord, routeEntityId, routeScreen, schedulePublication]);
 
     const navigation = React.useMemo(() => composeCurrentUiContextSnapshot({
         route,
@@ -940,7 +957,7 @@ function CurrentUiContextProviderContent(props: Readonly<{
     return (
         <CurrentUiContextBridge publisher={mountPublisher} reader={reader}>
             {props.children}
-            <CurrentUiContextNavigationObserver
+            <CurrentUiContextRouteObserver
                 currentMountRecordRef={currentMountRecordRef}
                 publishedLocalCommands={publishedLocalCommands}
                 publishSnapshot={publishSnapshot}
