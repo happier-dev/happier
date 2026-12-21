@@ -5141,6 +5141,7 @@ describe('shared Account workflow run owner', () => {
     let recoveredIds: string[] = [];
     let recoveredRows: WorkflowRunInvocationIndexV1[] = [];
     const recoveryReadSelections: string[][] = [];
+    let rootReadsBeforeRestore = 0;
     const rows = new Map([[root.index.id, { index: root.index, contentEnvelope: root.contentEnvelope, parentRevision: 2 }],
       ...heldRows.map(row => [row.index.id, row] as const), ...(parallel ? [[boundaryId, boundary] as const] : []),
       ...(inherited ? [[predecessorId, predecessor] as const] : []), ...retainedRows.map(row => [row.index.id, row] as const)]);
@@ -5152,6 +5153,7 @@ describe('shared Account workflow run owner', () => {
       if (operation.operation === 'invocations.get') {
         const id = String(operation.invocationId);
         if (recoveryIssued) recoveryReadSelections.push([id]);
+        else if (id === root.index.id) rootReadsBeforeRestore++;
         return { invocation: rows.get(id) };
       }
       if (operation.operation === 'invocations.list' && Array.isArray(operation.invocationIds)) {
@@ -5231,6 +5233,7 @@ describe('shared Account workflow run owner', () => {
     await expect(owner.execute(args)).resolves.toMatchObject(expected);
     expect(recoveredIds).toEqual(heldRows.map(row => row.index.id));
     if (parallel) {
+      expect(rootReadsBeforeRestore).toBe(1);
       const selected = [...recoveredIds, ...recoveredRows.map(row => row.id)].sort();
       expect(recoveryReadSelections.map(ids => [...ids].sort())).toEqual(inherited ? [selected, selected] : [selected]);
       recoveryReadSelections.length = 0;

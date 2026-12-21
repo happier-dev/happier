@@ -2964,8 +2964,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (structure.definition.defaults.workspace?.kind !== 'new_worktree'
       || (selection.kind !== 'inherit'
         && !(selection.kind === 'new_worktree' && selection.source.kind === 'workflow'))) return [];
-    const owner = await readPriorProgress(prior.index.runId, structure.rootConversationOwnerRecordId, opened, signal);
-    return owner.progress.workspace ? [owner.progress.workspace] : [];
+    const workspace = structure.rootConversationOwnerWorkspace;
+    return workspace ? [workspace] : [];
   };
 
   const recoveryAvailability = async (run: WorkflowRunSummaryV1, prior: Awaited<ReturnType<typeof readPriorProgress>>, signal?: AbortSignal,

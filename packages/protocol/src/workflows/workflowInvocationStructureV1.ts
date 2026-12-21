@@ -75,6 +75,7 @@ type WorkflowInvocationStructureV1<TBlock extends WorkflowBlock> = Readonly<{
   frame: WorkflowScopeFrameV1;
   inheritedConversationOwnerRecordId: string;
   rootConversationOwnerRecordId: string;
+  rootConversationOwnerWorkspace: WorkflowProgressEnvelopeV1['workspace'];
   inputs: WorkflowResolvedInputsV1;
 }>;
 
@@ -107,7 +108,7 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
   let definition = params.definition;
   let sourceKey = '$root';
   let inheritedConversationOwnerRecordId = root.index.id;
-  let rootConversationOwnerRecordId = root.index.id;
+  let rootConversationOwner = root;
   let bodyOwner: Extract<WorkflowBlock, { kind: 'loop' | 'parallel' }> | undefined;
   let bodyOwnerKey: string | undefined;
   let itemValues: readonly JsonValue[] | undefined;
@@ -141,7 +142,8 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
           : source.kind !== 'item' && frame.item ? { item: frame.item } : {}) };
       if (workflowBodyOwnsConversation(bodyOwner)) inheritedConversationOwnerRecordId = index.id;
       if (params.includeStructuralFrames && position === ancestry.length - 1) {
-        return { leaf: bodyOwner, definition, sourceKey, frame, inheritedConversationOwnerRecordId, rootConversationOwnerRecordId, inputs };
+        return { leaf: bodyOwner, definition, sourceKey, frame, inheritedConversationOwnerRecordId,
+          rootConversationOwnerRecordId: rootConversationOwner.index.id, rootConversationOwnerWorkspace: rootConversationOwner.progress.workspace, inputs };
       }
       bodyOwner = undefined;
       bodyOwnerKey = undefined;
@@ -153,7 +155,8 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
     if (!block || block.kind !== progress.blockKind || block.id !== progress.invocationPath.blockId) return undefined;
     if (position === ancestry.length - 1) return params.includeStructuralFrames
       || block.kind === 'step' || block.kind === 'action' || block.kind === 'wait' || block.kind === 'workflow' || block.kind === 'code' || block.kind === 'finish'
-      ? { leaf: block, definition, sourceKey, frame, inheritedConversationOwnerRecordId, rootConversationOwnerRecordId, inputs } : undefined;
+      ? { leaf: block, definition, sourceKey, frame, inheritedConversationOwnerRecordId,
+          rootConversationOwnerRecordId: rootConversationOwner.index.id, rootConversationOwnerWorkspace: rootConversationOwner.progress.workspace, inputs } : undefined;
     const next = ancestry[position + 1]!;
     const handler = 'onFailure' in block ? block.onFailure?.steps : undefined;
     if (handler?.[Number(next.index.memberOrdinal)]?.id === next.progress.invocationPath.blockId
@@ -193,7 +196,7 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
       frame = { structuralKey: params.keyOfInvocation(ancestry[position]!), blocks: workflowDefinitionInvocationBlocksV1(child),
         scope: [...progress.invocationPath.scope, { kind: 'workflow', blockId: block.id }] };
       inheritedConversationOwnerRecordId = index.id;
-      rootConversationOwnerRecordId = index.id;
+      rootConversationOwner = ancestry[position]!;
     } else return undefined;
   }
   return undefined;
