@@ -1561,6 +1561,7 @@
 | `./agents/runtime` | `assertAgentLaunchModelSourceSelection` | value | any |
 | `./agents/runtime` | `assertAgentSessionRealtimeRuntime` | value | any |
 | `./agents/runtime` | `buildAgentAccountUsageRecordId` | value | any |
+| `./agents/runtime` | `buildAgentProviderAuthDiagnostic` | value | any |
 | `./agents/runtime` | `buildAgentProviderLimitDiagnostic` | value | any |
 | `./agents/runtime` | `buildAgentResumeStateMissingDiagnostic` | value | any |
 | `./agents/runtime` | `buildAgentSessionAccountUsageSnapshot` | value | any |
