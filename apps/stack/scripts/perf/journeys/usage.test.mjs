@@ -104,6 +104,35 @@ test('the large Recap budget admits an encrypted Session batch within the retain
   ]);
 });
 
+test('signed Usage opens bound the full App catalog by decoded bytes and count it in the wire total', () => {
+  const route = 'GET /v1/features/authenticated';
+  const catalog = { method: 'GET', url: 'https://home.test/v1/features/authenticated', encodedBytes: 6_045, decodedBytes: 19_252 };
+  const check = (flow, fixture, requests) => checkCensusBudgets({ flows: {
+    [flow]: { status: 'ok', ...summarizeCensusFlow({ flow, requests }) },
+  } }, registeredBudgets(fixture, [flow]));
+
+  for (const [flow, fixture] of [['usageRecap', 'large'], ['usageRecap', 'small'], ['usageWork', 'large']]) {
+    assert.deepEqual(check(flow, fixture, [catalog]).failures, []);
+    assert.deepEqual(check(flow, fixture, [{ ...catalog, decodedBytes: 20_480 }]).failures, []);
+    assert.deepEqual(check(flow, fixture, [{ ...catalog, decodedBytes: 20_481 }]).failures, [
+      { flow, metric: `routeBytes:${route}:decoded`, budget: 20_480, observed: 20_481 },
+    ]);
+    assert.deepEqual(check(flow, fixture, [catalog, { ...catalog, encodedBytes: 1, decodedBytes: 1 }]).failures, [
+      { flow, metric: `routes:${route}`, budget: 1, observed: 2 },
+    ]);
+  }
+
+  const flow = 'usageRecap';
+  const wireTotal = registeredBudgets('large', [flow]).flows[flow].bytes.httpEncoded;
+  assert.deepEqual(check(flow, 'large', [{ ...catalog, encodedBytes: wireTotal + 1 }]).failures, [
+    { flow, metric: 'bytes:httpEncoded', budget: wireTotal, observed: wireTotal + 1 },
+  ]);
+  const ping = { method: 'GET', url: 'https://home.test/v1/auth/ping', encodedBytes: 230, decodedBytes: 11 };
+  assert.deepEqual(check(flow, 'large', [catalog, ping]).failures, [
+    { flow, metric: 'routeBytes:GET /v1/auth/ping:encoded', budget: 229, observed: 230 },
+  ]);
+});
+
 test('large How You Work gates cold transcript reads by exact demand and keeps the retained byte cap', () => {
   const flow = 'usageHowYouWork';
   const route = 'POST /v2/usage/session-evidence';

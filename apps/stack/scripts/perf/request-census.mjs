@@ -358,8 +358,9 @@ function idleApplicationRoutes(observed, idleMs) {
 }
 
 // Budget = the accepted measured count. Any flow total, route or socket key above
-// its budget fails; a key without a budget has budget 0. Decreases are reported
-// so the budget can be lowered deliberately.
+// its budget fails; a key without a budget has budget 0. A null route-byte
+// value leaves that measure to the flow total. Decreases are reported so the
+// budget can be lowered deliberately.
 export function checkCensusBudgets(run, budgets) {
   const failures = [], decreases = [], notRun = [];
   for (const [flow, budget] of Object.entries(budgets.flows ?? {})) {
@@ -413,7 +414,8 @@ export function checkCensusBudgets(run, budgets) {
         ? measuredRoutes.reduce((sum, route) => sum + observed.routeBytes[route][field], 0) : observed.bytes[metric];
       compare(`bytes:${metric}`, actual, budget.bytes[metric]);
       for (const route of new Set([...Object.keys(budget.routeBytes ?? {}), ...measuredRoutes])) {
-        compare(`routeBytes:${route}:${field}`, observed.routeBytes?.[route]?.[field], budget.routeBytes?.[route]?.[field]);
+        const allowed = budget.routeBytes?.[route]?.[field];
+        if (allowed !== null) compare(`routeBytes:${route}:${field}`, observed.routeBytes?.[route]?.[field], allowed);
       }
     }
     if (budget.usageEvidence && !observed.usageEvidence) notRun.push(flow);
