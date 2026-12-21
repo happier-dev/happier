@@ -13,7 +13,7 @@ import { deploymentInProgressStates } from './deploymentAcceptedExecution';
 import { readDeploymentTargetCleanupBlockerInTx } from './deploymentDispositionService';
 import { readDeploymentPendingContent } from './deploymentPendingService';
 import { projectDeploymentTargetHeader } from './deploymentTargetLinkService';
-import { readDeploymentTeardownInstallationsInTx, selectLatestDeploymentTeardownFromRows } from './deploymentTeardownProof';
+import { readDeploymentTeardownInstallationsInTx, selectLatestDeploymentTeardownFromRows, TEARDOWN_ATTEMPT_SELECT } from './deploymentTeardownProof';
 import { clearErasedAccountDeploymentEnvironmentReferencesInTx } from '@/app/automations/automationDeploymentEnvironment';
 
 /** Erasure disclosure opens only the deleting Account's shared Environment headers. */
@@ -121,7 +121,8 @@ export async function purgeRetiredAccountDeploymentGraphInTx(tx: Tx, input: Read
         sources.push(...await tx.projectSource.findMany({ where: { id: { in: [...ids] } }, include: {
             deploymentDefaults: true,
             deploymentEnvironments: { include: { targetLinks: { include: { machines: true } },
-                deployments: true, domains: true, automations: { select: { accountId: true, deletedAt: true } } } },
+                deployments: { select: { ...TEARDOWN_ATTEMPT_SELECT, environmentId: true, requestedAt: true } },
+                domains: true, automations: { select: { accountId: true, deletedAt: true } } } },
         } }));
     }
     // Authorship of defaults can justify retiring those defaults, never another person's graph.

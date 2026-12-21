@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { deleteDeploymentEnvironmentInTx, removeAdmittedDeploymentEnvironmentInTx } from './deploymentDispositionService';
 import { deleteAutomation } from '@/app/automations/automationCrudService';
 import { deleteProjectSourceInTx, sourceFromRow } from '@/app/projects/sources/projectSourceService';
@@ -281,9 +283,22 @@ export function deploymentAccountPurgeCases() {
         const creator = await db.account.create({ data: { encryptionMode: 'plain' } });
         await db.projectSource.update({ where: { id: f.source.id }, data: { createdByAccountId: creator.id } });
 
-        expect(await deleteAccountForErasure({ accountId: f.account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
+        const receiptFieldCounts: number[] = [];
+        const stopObserving = observePrismaRequests(db, { after({ model, action }, result) {
+            if (model !== 'ProjectSource' || action !== 'findMany' || !Array.isArray(result)) return;
+            const source = result.find(row => isRecord(row) && row.id === f.source.id);
+            if (!isRecord(source) || !Array.isArray(source.deploymentEnvironments)) return;
+            const environment = source.deploymentEnvironments.find(row => isRecord(row) && row.id === f.environment.id);
+            if (!isRecord(environment) || !Array.isArray(environment.deployments)) return;
+            const receipt = environment.deployments.find(row => isRecord(row) && row.id === f.receipt.id);
+            if (isRecord(receipt)) receiptFieldCounts.push(Object.keys(receipt).length);
+        } });
+        const erased = await deleteAccountForErasure({ accountId: f.account.id }).finally(stopObserving);
+        expect(erased).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(await db.projectSource.findUnique({ where: { id: f.source.id } })).toBeNull();
         expect(await db.account.findUnique({ where: { id: creator.id } })).not.toBeNull();
+        // Observe what the database actually returned through Prisma for both phases of erasure.
+        expect(receiptFieldCounts).toEqual([13, 13]);
     });
 
     it.each([
