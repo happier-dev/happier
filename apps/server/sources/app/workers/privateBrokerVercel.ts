@@ -88,9 +88,14 @@ export async function runPrivateBrokerDeploymentEffect(input: VercelEffect, io: 
     }
 }
 
-export async function observePrivateBrokerDeploymentEffect(input: VercelEffect, providerDeploymentId: string, io: PlatformEffectIo) {
+async function runPrivateBrokerProviderLifecycle(
+    role: 'observe' | 'cancel',
+    input: VercelEffect,
+    providerDeploymentId: string,
+    io: PlatformEffectIo,
+) {
     try {
-        return projectBrokerResult(input, await runPlatformTargetRole(key, 'observe', {
+        return projectBrokerResult(input, await runPlatformTargetRole(key, role, {
             ...bindBrokerReceipt(input), providerDeploymentId,
             operation: input.operation === 'vercel.rollback' ? 'rollback' : 'deploy',
             providerIdentity: { providerAccountId: input.providerAccountId, providerResourceId: input.providerProjectId,
@@ -99,6 +104,14 @@ export async function observePrivateBrokerDeploymentEffect(input: VercelEffect, 
     } catch (error) {
         return projectBrokerError(error);
     }
+}
+
+export async function observePrivateBrokerDeploymentEffect(input: VercelEffect, providerDeploymentId: string, io: PlatformEffectIo) {
+    return runPrivateBrokerProviderLifecycle('observe', input, providerDeploymentId, io);
+}
+
+export async function cancelPrivateBrokerDeploymentEffect(input: VercelEffect, providerDeploymentId: string, io: PlatformEffectIo) {
+    return runPrivateBrokerProviderLifecycle('cancel', input, providerDeploymentId, io);
 }
 
 function projectBrokerFailureDetails(retryable: boolean, details?: unknown): Record<string, unknown> {

@@ -11,6 +11,7 @@ import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTim
 
 export const DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1 = '/v1/private/deployments/effect';
 export const DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1 = '/v1/private/deployments/observe';
+export const DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1 = '/v1/private/deployments/cancel';
 
 const target = lazyZodSchema(() => z.strictObject({
     environmentId: DeploymentIdentifierV1Schema,

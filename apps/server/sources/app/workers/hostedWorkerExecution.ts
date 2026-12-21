@@ -6,7 +6,7 @@ import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/wo
 import { WorkflowMetricSeriesV1Schema, WorkflowMetricSeriesUnavailableV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { bindPlatformDeploymentReceipt } from '@happier-dev/deployments/platform';
-import { readPlatformDeploymentTarget, runPlatformTargetRole, type PlatformDeploymentTargetKey } from './platformTargetRole';
+import { platformTargetSupportsRole, readPlatformDeploymentTarget, runPlatformTargetRole, type PlatformDeploymentTargetKey } from './platformTargetRole';
 import {
     readHostedDeploymentOperationSecretInTx,
     readHostedWorkerSavedSecretInTx,
@@ -346,8 +346,12 @@ export async function runHostedApiDeployment(job: HostedDeploymentExecution, sig
         operands, { http, signal, now: Date.now }) };
 }
 
-/** Observe a provider-acknowledged Brokerless deployment to its terminal state using the admitted requester secret. */
-export async function observeHostedApiDeployment(job: HostedDeploymentExecution, providerDeploymentId: string, signal: AbortSignal) {
+async function runHostedApiProviderLifecycle(
+    job: HostedDeploymentExecution,
+    providerDeploymentId: string,
+    role: 'observe' | 'cancel',
+    signal: AbortSignal,
+) {
     signal.throwIfAborted();
     const target = readPlatformDeploymentTarget(job.receipt.target);
     const grant = await inTx(tx => readHostedDeploymentOperationSecretInTx(tx, job));
@@ -365,8 +369,19 @@ export async function observeHostedApiDeployment(job: HostedDeploymentExecution,
         operation: job.receipt.operation.role,
         providerDeploymentId,
     };
-    return { ok: true as const, value: await runPlatformTargetRole(job.receipt.target, 'observe',
+    return { ok: true as const, value: await runPlatformTargetRole(job.receipt.target, role,
         operands, { http, signal, now: Date.now }) };
+}
+
+/** Observe a provider-acknowledged Brokerless deployment to its terminal state using the admitted requester secret. */
+export async function observeHostedApiDeployment(job: HostedDeploymentExecution, providerDeploymentId: string, signal: AbortSignal) {
+    return await runHostedApiProviderLifecycle(job, providerDeploymentId, 'observe', signal);
+}
+
+/** Cancel a provider-acknowledged Brokerless deployment once, falling back to observation if the target has no cancel role. */
+export async function cancelHostedApiDeployment(job: HostedDeploymentExecution, providerDeploymentId: string, signal: AbortSignal) {
+    const role = await platformTargetSupportsRole(job.receipt.target, 'cancel') ? 'cancel' : 'observe';
+    return await runHostedApiProviderLifecycle(job, providerDeploymentId, role, signal);
 }
 
 /** Inline target reads share the same admitted provider transport. */

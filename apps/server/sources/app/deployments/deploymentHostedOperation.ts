@@ -43,6 +43,7 @@ const hostedReceipt = z.strictObject({
     pendingAtProvider: z.optional(z.strictObject({
         providerDeploymentId: DeploymentIdentifierV1Schema,
         nextObservationAtMs: DeploymentTimestampV1Schema,
+        cancelDispatched: z.optional(z.literal(true)),
     })),
     outcome: z.optional(z.union([
         z.strictObject({ result: DeploymentTargetRoleResultV1Schema }),

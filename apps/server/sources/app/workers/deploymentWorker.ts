@@ -4,7 +4,8 @@ import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { DeploymentTargetRoleResultV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import {
-    DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1, PrivateBrokerEffectResultV1Schema, isPrivateBrokerEffectPendingV1,
+    DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1,
+    DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1, PrivateBrokerEffectResultV1Schema, isPrivateBrokerEffectPendingV1,
 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { claimHostedDeploymentInTx, isHostedDeploymentExecutionActiveInTx, recoverStaleHostedDeploymentInTx, settleHostedDeploymentInTx,
@@ -187,7 +188,10 @@ async function runClaimedObservation(
 ): Promise<'pending-at-existing-deadline' | void> {
     const observeSignal = AbortSignal.any([signal, AbortSignal.timeout(executionTimeoutMs)]);
     if (claimed.brokerRequest) {
-        const observed = await submitPrivateBrokerRequest(DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1,
+        const path = claimed.cancel
+            ? DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1
+            : DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1;
+        const observed = await submitPrivateBrokerRequest(path,
             { effect: claimed.brokerRequest, providerDeploymentId: claimed.providerDeploymentId },
             PrivateBrokerEffectResultV1Schema,
             observeSignal);
@@ -213,8 +217,10 @@ async function runClaimedObservation(
         return;
     }
     try {
-        const { observeHostedApiDeployment } = await import('./hostedWorkerExecution');
-        const observed = await observeHostedApiDeployment(claimed.execution, claimed.providerDeploymentId, observeSignal);
+        const { cancelHostedApiDeployment, observeHostedApiDeployment } = await import('./hostedWorkerExecution');
+        const observed = claimed.cancel
+            ? await cancelHostedApiDeployment(claimed.execution, claimed.providerDeploymentId, observeSignal)
+            : await observeHostedApiDeployment(claimed.execution, claimed.providerDeploymentId, observeSignal);
         if (signal.aborted) return;
         if (observed.ok) {
             const result = DeploymentTargetRoleResultV1Schema.parse(observed.value);
@@ -502,7 +508,12 @@ export function startDeploymentWorker(options: Readonly<{
         const hint = parseHostedDeploymentWakeHint(rawHint);
         if (hint.kind === 'cancel') {
             const entry = inFlightByDeploymentId.get(hint.deploymentId);
-            if (entry) requestActiveCheck(entry);
+            if (entry) {
+                entry.drainWhenSettled = true;
+                requestActiveCheck(entry);
+                return;
+            }
+            wakeDrain(false);
             return;
         }
         if (hint.kind === 'enqueue') {

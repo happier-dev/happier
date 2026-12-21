@@ -758,6 +758,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
 
     async function withBrokerlessHostedEnvironments(
         verify: (ctx: Readonly<{
+            accountId: string;
             createBrokerlessEnv: (name: string) => Promise<Readonly<{
                 environmentId: string;
                 deploy: () => Promise<string>;
@@ -875,6 +876,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
             }
 
             await verify({
+                accountId: account.id,
                 createBrokerlessEnv,
                 revokeCredential: async () => {
                     await db.savedSecretResource.deleteMany({ where: { id: resourceId, ownerAccountId: account.id } });
@@ -1242,6 +1244,249 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                     state: 'running',
                     settledAt: null,
                 });
+            } finally {
+                await worker.stop();
+            }
+        });
+    });
+
+    it('cancels a brokerless running Vercel deployment at the provider and settles to cancelled or reconciled failed, while late Stop is a no-op', async () => {
+        await withBrokerlessHostedEnvironments(async ({ accountId, createBrokerlessEnv }) => {
+            const envCancelOk = await createBrokerlessEnv('env-running-stop-ok');
+            const envCancelError = await createBrokerlessEnv('env-running-stop-err');
+            const calls: Array<{ method: string; url: string }> = [];
+
+            const providerFetch = vi.fn<typeof fetch>(async (url, init) => {
+                const method = String(init?.method ?? 'GET').toUpperCase();
+                const urlString = String(url);
+                calls.push({ method, url: urlString });
+
+                if (method === 'POST' && urlString.includes('/v13/deployments')) {
+                    const body = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)) as { project: string };
+                    const id = body.project === 'prj_env-running-stop-ok' ? 'dpl_stop_ok' : 'dpl_stop_err';
+                    return Response.json({
+                        id,
+                        projectId: body.project,
+                        name: body.project,
+                        readyState: 'BUILDING',
+                        target: 'production',
+                    });
+                }
+                if (method === 'PATCH' && urlString.includes('/v12/deployments/dpl_stop_ok/cancel')) {
+                    return Response.json({
+                        id: 'dpl_stop_ok',
+                        projectId: 'prj_env-running-stop-ok',
+                        name: 'env-running-stop-ok',
+                        readyState: 'CANCELED',
+                        target: 'production',
+                    });
+                }
+                if (method === 'PATCH' && urlString.includes('/v12/deployments/dpl_stop_err/cancel')) {
+                    // Vercel returns 400 when the deployment already settled ERROR before cancel arrived.
+                    return Response.json(
+                        { error: { code: 'deployment_not_running', message: 'Deployment is already terminal' } },
+                        { status: 400 },
+                    );
+                }
+                if (method === 'GET' && urlString.includes('/v13/deployments/dpl_stop_err')) {
+                    return Response.json({
+                        id: 'dpl_stop_err',
+                        projectId: 'prj_env-running-stop-err',
+                        name: 'env-running-stop-err',
+                        readyState: 'ERROR',
+                        errorCode: 'STATIC_BUILD_NO_OUT_DIR',
+                        errorMessage: 'No Output Directory named "public" found',
+                        target: 'production',
+                    });
+                }
+                throw new Error(`Unexpected provider request: ${method} ${urlString}`);
+            });
+            vi.stubGlobal('fetch', providerFetch);
+
+            const worker = startDeploymentWorker({ concurrency: 2 });
+            try {
+                // Case 1: Accepted running Vercel deployment -> Stop -> PATCH /cancel -> CANCELED -> settled cancelled.
+                const depOk = await envCancelOk.deploy();
+                await vi.waitFor(async () => {
+                    const row = await db.deployment.findUniqueOrThrow({ where: { id: depOk } });
+                    const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
+                    expect(row.state).toBe('running');
+                    expect(receipt?.pendingAtProvider?.providerDeploymentId).toBe('dpl_stop_ok');
+                }, { timeout: 5_000 });
+
+                const runningOk = await db.deployment.findUniqueOrThrow({ where: { id: depOk } });
+                const stopOk = await inTx(tx => requestCancelDeploymentInTx(tx, accountId, {
+                    serverId,
+                    environmentId: envCancelOk.environmentId,
+                    deploymentId: depOk,
+                    expectedReceiptRevision: runningOk.revision,
+                }));
+                expect(stopOk.ok).toBe(true);
+
+                await vi.waitFor(async () => {
+                    const settled = await db.deployment.findUniqueOrThrow({ where: { id: depOk } });
+                    expect(settled.state).toBe('cancelled');
+                    expect(settled.settledAt).not.toBeNull();
+                    expect(readHostedDeploymentReceipt(settled.acceptedHostedOperation)?.pendingAtProvider).toBeUndefined();
+                }, { timeout: 5_000 });
+                expect(calls.some(call => call.method === 'PATCH' && call.url.includes('/v12/deployments/dpl_stop_ok/cancel'))).toBe(true);
+
+                // Late Stop on already-settled cancelled receipt must be a no-op keeping revision unchanged.
+                const settledOk = await db.deployment.findUniqueOrThrow({ where: { id: depOk } });
+                const lateOk = await inTx(tx => requestCancelDeploymentInTx(tx, accountId, {
+                    serverId,
+                    environmentId: envCancelOk.environmentId,
+                    deploymentId: depOk,
+                    expectedReceiptRevision: settledOk.revision,
+                }));
+                expect(lateOk).toMatchObject({ ok: true, state: 'cancelled', deploymentRevision: settledOk.revision });
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: depOk } })).resolves.toMatchObject({
+                    state: 'cancelled',
+                    revision: settledOk.revision,
+                });
+
+                // Case 2: Exact NO-MACHINE-PARITY-1218 case — Vercel settled ERROR / STATIC_BUILD_NO_OUT_DIR before cancel took effect.
+                const depErr = await envCancelError.deploy();
+                await vi.waitFor(async () => {
+                    const row = await db.deployment.findUniqueOrThrow({ where: { id: depErr } });
+                    const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
+                    expect(row.state).toBe('running');
+                    expect(receipt?.pendingAtProvider?.providerDeploymentId).toBe('dpl_stop_err');
+                }, { timeout: 5_000 });
+
+                const runningErr = await db.deployment.findUniqueOrThrow({ where: { id: depErr } });
+                const stopErr = await inTx(tx => requestCancelDeploymentInTx(tx, accountId, {
+                    serverId,
+                    environmentId: envCancelError.environmentId,
+                    deploymentId: depErr,
+                    expectedReceiptRevision: runningErr.revision,
+                }));
+                expect(stopErr.ok).toBe(true);
+
+                await vi.waitFor(async () => {
+                    const settled = await db.deployment.findUniqueOrThrow({ where: { id: depErr } });
+                    expect(settled.state).toBe('failed');
+                    expect(settled.settledAt).not.toBeNull();
+                    expect(readHostedDeploymentReceipt(settled.acceptedHostedOperation)?.pendingAtProvider).toBeUndefined();
+                }, { timeout: 5_000 });
+                expect(calls.some(call => call.method === 'PATCH' && call.url.includes('/v12/deployments/dpl_stop_err/cancel'))).toBe(true);
+                expect(calls.some(call => call.method === 'GET' && call.url.includes('/v13/deployments/dpl_stop_err'))).toBe(true);
+
+                // Late Stop on already-settled failed receipt must leave revision unchanged.
+                const settledErr = await db.deployment.findUniqueOrThrow({ where: { id: depErr } });
+                const lateErr = await inTx(tx => requestCancelDeploymentInTx(tx, accountId, {
+                    serverId,
+                    environmentId: envCancelError.environmentId,
+                    deploymentId: depErr,
+                    expectedReceiptRevision: settledErr.revision,
+                }));
+                expect(lateErr).toMatchObject({ ok: true, state: 'failed', deploymentRevision: settledErr.revision });
+            } finally {
+                await worker.stop();
+            }
+        });
+    });
+
+    it('dispatches private-broker cancel once on running Stop and continues observing until terminal without repeating cancel', async () => {
+        await withHostedEnvironments(async ({ accountId, createHostedEnv }) => {
+            const envBrokerStop = await createHostedEnv('env-broker-running-stop');
+            let cancelCalls = 0;
+            let observeCalls = 0;
+
+            const brokerFetch = vi.fn<typeof fetch>(async (url, init) => {
+                const urlString = String(url);
+                const body = JSON.parse(String(init?.body ?? '{}'));
+                if (urlString.endsWith(DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1)) {
+                    return Response.json({
+                        ok: true,
+                        environmentId: body.request.environmentId,
+                        result: {
+                            v: 1,
+                            state: 'running',
+                            providerDeploymentId: 'dpl_broker_stop',
+                            observedAtMs: Date.now(),
+                        },
+                    });
+                }
+                if (urlString.endsWith('/v1/private/deployments/cancel')) {
+                    cancelCalls += 1;
+                    // Provider accepted cancel asynchronously; deployment is still running.
+                    return Response.json({
+                        ok: true,
+                        environmentId: envBrokerStop.environmentId,
+                        result: {
+                            v: 1,
+                            state: 'running',
+                            providerDeploymentId: 'dpl_broker_stop',
+                            observedAtMs: Date.now(),
+                        },
+                    });
+                }
+                if (urlString.endsWith(DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1)) {
+                    observeCalls += 1;
+                    return Response.json({
+                        ok: true,
+                        environmentId: envBrokerStop.environmentId,
+                        result: {
+                            v: 1,
+                            state: 'cancelled',
+                            providerDeploymentId: 'dpl_broker_stop',
+                            observedAtMs: Date.now(),
+                        },
+                    });
+                }
+                throw new Error(`Unexpected broker request: ${urlString}`);
+            });
+            vi.stubGlobal('fetch', brokerFetch);
+
+            const worker = startDeploymentWorker({ concurrency: 1 });
+            try {
+                const depId = await envBrokerStop.deploy();
+                await vi.waitFor(async () => {
+                    const row = await db.deployment.findUniqueOrThrow({ where: { id: depId } });
+                    const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
+                    expect(row.state).toBe('running');
+                    expect(receipt?.pendingAtProvider?.providerDeploymentId).toBe('dpl_broker_stop');
+                }, { timeout: 5_000 });
+
+                const running = await db.deployment.findUniqueOrThrow({ where: { id: depId } });
+                const cancelled = await inTx(tx => requestCancelDeploymentInTx(tx, accountId, {
+                    serverId,
+                    environmentId: envBrokerStop.environmentId,
+                    deploymentId: depId,
+                    expectedReceiptRevision: running.revision,
+                }));
+                expect(cancelled.ok).toBe(true);
+
+                // First wake dispatches provider cancel once (returns still running).
+                await vi.waitFor(() => {
+                    expect(cancelCalls).toBe(1);
+                }, { timeout: 5_000 });
+
+                // Fast-forward nextObservationAtMs so the follow-up observation tick runs immediately.
+                const afterCancel = await db.deployment.findUniqueOrThrow({ where: { id: depId } });
+                const pendingReceipt = readHostedDeploymentReceipt(afterCancel.acceptedHostedOperation);
+                expect(pendingReceipt?.pendingAtProvider).toBeDefined();
+                if (pendingReceipt?.pendingAtProvider) {
+                    await db.deployment.update({
+                        where: { id: depId },
+                        data: {
+                            acceptedHostedOperation: {
+                                ...pendingReceipt,
+                                pendingAtProvider: { ...pendingReceipt.pendingAtProvider, nextObservationAtMs: Date.now() - 1 },
+                            },
+                        },
+                    });
+                }
+                publishHomeWorkerWake('deployment');
+
+                await vi.waitFor(async () => {
+                    const settled = await db.deployment.findUniqueOrThrow({ where: { id: depId } });
+                    expect(settled.state).toBe('cancelled');
+                    expect(settled.settledAt).not.toBeNull();
+                }, { timeout: 5_000 });
+                expect(cancelCalls).toBe(1);
+                expect(observeCalls).toBeGreaterThanOrEqual(1);
             } finally {
                 await worker.stop();
             }

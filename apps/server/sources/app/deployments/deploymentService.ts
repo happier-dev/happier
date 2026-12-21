@@ -198,9 +198,13 @@ export async function requestCancelDeploymentInTx(tx: Tx, actorAccountId: string
     const state = queuedNative ? 'cancelled' : 'outcome_unknown';
     if (!canTransitionDeploymentV1(previousState, state)) return deploymentFailure('deployment_conflict');
     const now = await readTransactionDatabaseTime(tx);
+    const hostedReceipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
+    const hostedCancelPending = hostedReceipt?.pendingAtProvider
+        ? { ...hostedReceipt, pendingAtProvider: { ...hostedReceipt.pendingAtProvider, nextObservationAtMs: now.getTime() } }
+        : undefined;
     const stopped = { cancelRequestedAt: now, state, ...(nativeDeploy ? { settledAt: queuedNative ? now : null } : {}) };
     const changed = await tx.deployment.updateMany({ where: { id: row.id, revision: row.revision },
-        data: { ...stopped, revision: { increment: 1 } } });
+        data: { ...stopped, ...(hostedCancelPending ? { acceptedHostedOperation: hostedCancelPending } : {}), revision: { increment: 1 } } });
     if (changed.count !== 1) throw new Error('Locked deployment receipt changed during cancellation');
     const current = { ...row, ...stopped, revision: row.revision + 1 };
     const accountIds = await resolveProjectSourceAudienceInTx(tx, [loaded.admission.source], { knownActiveAccountIds: [actorAccountId] });
@@ -753,8 +757,10 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     if (!nextContent) return deploymentFailure('deployment_conflict');
     if (!input.contentUpdate && !hosted && row.state === input.state) return receiptResult(row, loaded.row.revision);
     const observing = executionBinding?.actionId === DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1;
-    const stopping = executionBinding?.actionId === 'deployments.cancel'
-        && executionBinding.deploymentStopReceipt?.deploymentId === row.id && row.cancelRequestedAt !== null;
+    const stopping = (executionBinding?.actionId === 'deployments.cancel'
+        && executionBinding.deploymentStopReceipt?.deploymentId === row.id
+        || Boolean(hosted))
+        && row.cancelRequestedAt !== null;
     // A read-only observer may recover captured provider history, but never
     // reacquires its released effect slot or supersedes a newer target receipt.
     const observedSettlement = (observing || stopping) && link.sourceKind === 'plugin' && row.state === 'outcome_unknown'
@@ -765,7 +771,9 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     // Receipt and Link CAS and the newer-receipt guard still own serving publication.
     const nativeLateSettlement = nativeStop && isController && input.kind === 'settle' && input.contentUpdate !== undefined
         && (input.state === 'succeeded' || input.state === 'running_unverified');
-    const confirmedLateStop = nativeLateSettlement || observedSettlement && row.operation === 'deploy' && input.state === 'succeeded';
+    const confirmedLateStop = nativeLateSettlement
+        || observedSettlement && row.operation === 'deploy'
+            && (input.state === 'succeeded' || Boolean(hosted) && input.state === 'running_unverified');
     if (row.cancelRequestedAt && !confirmedLateStop
         && (input.state === 'queued' || input.state === 'running' || input.state === 'succeeded' || input.state === 'running_unverified')) {
         return deploymentFailure('deployment_conflict');
@@ -978,6 +986,7 @@ export type HostedDeploymentExecution = Readonly<{
     requesterAccountId: string;
     actionOperationId: string;
     revision: number;
+    state: 'running' | 'outcome_unknown';
     receipt: HostedDeploymentReceipt;
 }>;
 
@@ -1000,15 +1009,15 @@ export async function claimHostedDeploymentInTx(tx: Tx, input: Readonly<{ deploy
         expectedRevision: row.revision, actionOperationId: row.actionOperationId,
     }, { acceptedExecution: null, isController: true });
     if (!result.ok) return null;
-    return authorizeHostedExecution({ ...row, requestedByAccountId: row.requestedByAccountId }, result.deploymentRevision, receipt);
+    return authorizeHostedExecution({ ...row, requestedByAccountId: row.requestedByAccountId }, result.deploymentRevision, 'running', receipt);
 }
 
 function authorizeHostedExecution(row: Pick<DeploymentTransitionRow, 'id' | 'environmentId' | 'actionOperationId'>
-    & { requestedByAccountId: string }, revision: number, receipt: HostedDeploymentReceipt): HostedDeploymentExecution {
+    & { requestedByAccountId: string }, revision: number, state: 'running' | 'outcome_unknown', receipt: HostedDeploymentReceipt): HostedDeploymentExecution {
     const execution = Object.freeze({
         [hostedExecutionAdmission]: true, environmentId: row.environmentId, deploymentId: row.id,
         requesterAccountId: row.requestedByAccountId, actionOperationId: row.actionOperationId,
-        revision, receipt,
+        revision, state, receipt,
     } satisfies HostedDeploymentExecution);
     hostedExecutions.add(execution);
     return execution;
@@ -1019,7 +1028,8 @@ export async function isHostedDeploymentExecutionActiveInTx(tx: Tx, execution: H
     return Boolean(await tx.deployment.findFirst({ where: {
         id: execution.deploymentId, environmentId: execution.environmentId,
         requestedByAccountId: execution.requesterAccountId, actionOperationId: execution.actionOperationId,
-        revision: execution.revision, state: 'running', cancelRequestedAt: null,
+        revision: execution.revision, state: execution.state,
+        cancelRequestedAt: execution.state === 'outcome_unknown' ? { not: null } : null,
     }, select: { id: true } }));
 }
 
@@ -1028,9 +1038,19 @@ type PendingAtProvider = NonNullable<HostedDeploymentReceipt['pendingAtProvider'
 export async function acknowledgeHostedProviderInTx(tx: Tx, execution: HostedDeploymentExecution, pendingAtProvider: PendingAtProvider) {
     await lockDeploymentEnvironmentInTx(tx, execution.environmentId);
     const row = await readDeploymentTransitionRowInTx(tx, execution);
-    if (!hostedExecutions.has(execution) || !row || row.state !== 'running'
-        || row.cancelRequestedAt || row.revision !== execution.revision || row.requestedByAccountId !== execution.requesterAccountId
+    if (!hostedExecutions.has(execution) || !row || row.requestedByAccountId !== execution.requesterAccountId
         || row.actionOperationId !== execution.actionOperationId) return;
+    if (row.state === 'outcome_unknown' && row.cancelRequestedAt && row.revision === execution.revision + 1) {
+        const stored = readHostedDeploymentReceipt(row.acceptedHostedOperation);
+        if (!stored || stored.pendingAtProvider || stored.outcome) return;
+        const now = await readTransactionDatabaseTime(tx);
+        await tx.deployment.update({ where: { id: row.id }, data: {
+            acceptedHostedOperation: { ...stored, pendingAtProvider: { ...pendingAtProvider, nextObservationAtMs: now.getTime() } },
+        }, select: { id: true } });
+        afterTx(tx, () => publishHomeWorkerWake('deployment', formatHostedDeploymentWakeHint('cancel', row.environmentId, row.id)));
+        return;
+    }
+    if (row.state !== 'running' || row.cancelRequestedAt || row.revision !== execution.revision) return;
     const committed = await transitionAdmittedDeploymentInTx(tx, execution.requesterAccountId, row, {
         kind: 'stage', state: 'running', deploymentId: row.id, environmentId: row.environmentId,
         serverId: execution.receipt.operation.operands.serverId, expectedRevision: row.revision, actionOperationId: row.actionOperationId,
@@ -1043,6 +1063,10 @@ function hostedReceiptSelection() {
     const receipt = col('acceptedHostedOperation');
     const scope = sql.sql`FROM ${col('Deployment')} WHERE ${col('acceptedControllerMachineId')} IS NULL
         AND ${col('state')} = 'running' AND ${receipt} IS NOT NULL`;
+    const pendingScope = sql.sql`FROM ${col('Deployment')} WHERE ${col('acceptedControllerMachineId')} IS NULL
+        AND ((${col('state')} = 'running' AND ${col('cancelRequestedAt')} IS NULL)
+            OR (${col('state')} = 'outcome_unknown' AND ${col('cancelRequestedAt')} IS NOT NULL))
+        AND ${receipt} IS NOT NULL`;
     const due = dialect === 'postgres'
         ? sql.sql`CAST(${receipt} #>> '{pendingAtProvider,nextObservationAtMs}' AS BIGINT)`
         : dialect === 'mysql'
@@ -1053,22 +1077,22 @@ function hostedReceiptSelection() {
         : dialect === 'mysql'
             ? sql.sql`JSON_UNQUOTE(JSON_EXTRACT(${receipt}, '$.target'))`
             : sql.sql`json_extract(${receipt}, '$.target')`;
-    return { sql, col, dialect, scope, due, target };
+    return { sql, col, dialect, scope, pendingScope, due, target };
 }
 
 export async function readHostedProviderPendingPage(afterId: string, take: number, dueAtOrBefore: number) {
-    const { sql, col, scope, due, target } = hostedReceiptSelection();
+    const { sql, col, pendingScope, due, target } = hostedReceiptSelection();
     return await db.$queryRaw<{ id: string; environmentId: string; startedAt: Date | null; target: string | null }[]>(sql.sql`
-        SELECT ${col('id')}, ${col('environmentId')}, ${col('startedAt')}, ${target} AS ${col('target')} ${scope}
-        AND ${col('cancelRequestedAt')} IS NULL AND ${due} <= ${dueAtOrBefore} AND ${col('id')} > ${afterId}
+        SELECT ${col('id')}, ${col('environmentId')}, ${col('startedAt')}, ${target} AS ${col('target')} ${pendingScope}
+        AND ${due} <= ${dueAtOrBefore} AND ${col('id')} > ${afterId}
         ORDER BY ${col('id')} LIMIT ${take}`);
 }
 
 export async function readNextHostedProviderObservationAt(afterMs: number): Promise<number> {
-    const { sql, col, scope, due } = hostedReceiptSelection();
+    const { sql, col, pendingScope, due } = hostedReceiptSelection();
     const [row] = await db.$queryRaw<{ nextDue: bigint | number | string | null }[]>(sql.sql`
-        SELECT MIN(${due}) AS ${col('nextDue')} ${scope}
-        AND ${col('cancelRequestedAt')} IS NULL AND ${due} > ${afterMs}`);
+        SELECT MIN(${due}) AS ${col('nextDue')} ${pendingScope}
+        AND ${due} > ${afterMs}`);
     return row?.nextDue == null ? Infinity : Number(row.nextDue);
 }
 
@@ -1109,8 +1133,10 @@ export async function claimHostedProviderObservationInTx(tx: Tx, input: Readonly
     dueAtOrBefore: number; nextObservationAtMs: number }>) {
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     const row = await readDeploymentTransitionRowInTx(tx, input);
-    if (!row || row.environmentId !== input.environmentId || !row.requestedByAccountId || row.state !== 'running'
-        || row.cancelRequestedAt || row.acceptedControllerMachineId) return null;
+    const isRunningObservation = row?.state === 'running' && !row.cancelRequestedAt;
+    const isCancelObservation = row?.state === 'outcome_unknown' && row.cancelRequestedAt !== null;
+    if (!row || row.environmentId !== input.environmentId || !row.requestedByAccountId
+        || (!isRunningObservation && !isCancelObservation) || row.acceptedControllerMachineId) return null;
     const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
     if (!receipt?.pendingAtProvider || receipt.pendingAtProvider.nextObservationAtMs > input.dueAtOrBefore) return null;
     const retired = hostedProviderRetirementCause(row);
@@ -1118,14 +1144,21 @@ export async function claimHostedProviderObservationInTx(tx: Tx, input: Readonly
         await settleAdmittedHostedDeploymentInTx(tx, row.requestedByAccountId, row, receipt, { error: retired }, 'failed');
         return null;
     }
-    const pendingAtProvider = { ...receipt.pendingAtProvider, nextObservationAtMs: input.nextObservationAtMs };
+    const cancel = isCancelObservation && !receipt.pendingAtProvider.cancelDispatched;
+    const pendingAtProvider = {
+        ...receipt.pendingAtProvider,
+        nextObservationAtMs: input.nextObservationAtMs,
+        ...(cancel ? { cancelDispatched: true as const } : {}),
+    };
     // Two Home workers defer the same due read before either contacts the Broker.
     // The receipt revision is reserved for the visible P40 transitions.
     await tx.deployment.update({ where: { id: row.id }, data: { acceptedHostedOperation: { ...receipt, pendingAtProvider } },
         select: { id: true } });
-    return { execution: authorizeHostedExecution({ ...row, requestedByAccountId: row.requestedByAccountId }, row.revision, receipt),
+    const state = isCancelObservation ? 'outcome_unknown' : 'running';
+    return { execution: authorizeHostedExecution({ ...row, requestedByAccountId: row.requestedByAccountId }, row.revision, state, receipt),
         brokerRequest: receipt.brokerEffect?.request ?? receipt.brokerGrantEffect,
-        providerDeploymentId: pendingAtProvider.providerDeploymentId };
+        providerDeploymentId: pendingAtProvider.providerDeploymentId,
+        cancel };
 }
 
 /** Extend the current observation's existing deadline only while its claim still owns that deadline. */
@@ -1134,7 +1167,8 @@ export async function deferHostedProviderObservationInTx(tx: Tx, execution: Host
 ) {
     await lockDeploymentEnvironmentInTx(tx, execution.environmentId);
     const row = await readDeploymentTransitionRowInTx(tx, execution);
-    if (!hostedExecutions.has(execution) || !row || row.state !== 'running' || row.cancelRequestedAt
+    if (!hostedExecutions.has(execution) || !row || row.state !== execution.state
+        || Boolean(row.cancelRequestedAt) !== (execution.state === 'outcome_unknown')
         || row.revision !== execution.revision || row.requestedByAccountId !== execution.requesterAccountId
         || row.actionOperationId !== execution.actionOperationId) return;
     const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
@@ -1152,7 +1186,8 @@ export async function settleHostedDeploymentInTx(tx: Tx, execution: HostedDeploy
 ) {
     await lockDeploymentEnvironmentInTx(tx, execution.environmentId);
     const row = await readDeploymentTransitionRowInTx(tx, execution);
-    if (!hostedExecutions.has(execution) || !row || row.state !== 'running' || row.cancelRequestedAt
+    if (!hostedExecutions.has(execution) || !row || row.state !== execution.state
+        || Boolean(row.cancelRequestedAt) !== (execution.state === 'outcome_unknown')
         || row.revision !== execution.revision || row.requestedByAccountId !== execution.requesterAccountId
         || row.actionOperationId !== execution.actionOperationId) return;
     if (execution.receipt.pendingAtProvider) {
@@ -1160,6 +1195,15 @@ export async function settleHostedDeploymentInTx(tx: Tx, execution: HostedDeploy
         if (retired) {
             return await settleAdmittedHostedDeploymentInTx(tx, execution.requesterAccountId, row, execution.receipt,
                 { error: retired }, 'failed');
+        }
+        if (execution.state === 'outcome_unknown' && (state === 'succeeded' || state === 'running_unverified')) {
+            const newer = await tx.deployment.findFirst({ where: { targetLinkId: row.targetLinkId, id: { not: row.id },
+                state: { not: DEPLOYMENT_SKIPPED_STATE_V1 },
+                OR: [{ requestedAt: { gt: row.requestedAt } }, { requestedAt: row.requestedAt, id: { gt: row.id } }] }, select: { id: true } });
+            if (newer) {
+                return await settleAdmittedHostedDeploymentInTx(tx, execution.requesterAccountId, row, execution.receipt,
+                    outcome, 'outcome_unknown');
+            }
         }
         // Keep the provider's serving evidence without activating the newer Link revision.
         if (state === 'succeeded' && row.targetLink.revision !== execution.receipt.operation.operands.expectedTargetLinkRevision) {

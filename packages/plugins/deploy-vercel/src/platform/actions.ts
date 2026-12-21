@@ -60,5 +60,5 @@ export const lifecycleActions = {
   cancel: { ...common, title: 'Cancel the selected Vercel deployment', dangerLevel: 'writesRemote', readOnly: false,
     confirmation: { title: 'Cancel this Vercel deployment?' },
     inputSchema: vercelRoleSchema(inputs.cancel.jsonSchema),
-    run: async (input: JsonValue, ctx: PluginAccountActionContext) => result(await cancelVercelDeployment(input as unknown as DeploymentTargetCancelInputV1, context(ctx))) },
+    run: async (input: JsonValue, ctx: VercelAccountIo) => result(await cancelVercelDeployment(input as unknown as DeploymentTargetCancelInputV1, context(ctx))) },
 } as const;
