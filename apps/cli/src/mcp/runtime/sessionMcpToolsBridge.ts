@@ -96,7 +96,7 @@ export type ManagedSessionMcpToolsBridge = SessionMcpCustomToolsBridge & Readonl
 
 export function createSessionMcpCustomToolsBridge(input: Readonly<{
   pool: ReturnType<typeof createSessionCustomMcpClientPool>;
-  readServers: () => ReadonlyMap<string, SessionCustomMcpServer>;
+  readServers: (signal: AbortSignal) => ReadonlyMap<string, SessionCustomMcpServer> | Promise<ReadonlyMap<string, SessionCustomMcpServer>>;
   authorize: (request: CustomCallInput & Readonly<{ requesterAccountId?: string; selectedTool: SelectedMcpToolPolicyInput }>,
     signal: AbortSignal, client: Pick<Client, 'listTools'>) => Promise<CustomCallAdmission>;
   readPreparedApprovalSettings?: ManagedSessionMcpToolsBridge['readPreparedApprovalSettings'];
@@ -158,8 +158,8 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
     }
     return raceSignal(pending, signal);
   }
-  const findServer = (source: string) => {
-    const servers = input.readServers();
+  const findServer = async (source: string, signal: AbortSignal) => {
+    const servers = await input.readServers(signal);
     return servers.get(source) ?? servers.get(normalizeMcpServerWireKeyV1(source));
   };
   const findAppOrigin = (appRef: string) => {
@@ -229,7 +229,7 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
   }
   async function callModel(request: CustomCallInput, transport: 'shell' | 'native', signal?: AbortSignal): Promise<ManagedCallResult> {
     const active = await input.pool.admit(signal);
-    const server = findServer(request.source);
+    const server = await findServer(request.source, active);
     if (!server) return { ok: false, errorCode: 'server_not_found', error: 'Unknown MCP server source.' };
     // Shell discovery cannot represent the Agent's native tool allowlist. The native
     // launch planner projects that allowlist and the existing permission owner enforces it.
@@ -241,7 +241,7 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
     async list(signal) {
       const active = await input.pool.admit(signal);
       if (input.isConfined()) return { tools: [], warnings: [] };
-      const entries = await mapWithConcurrency([...input.readServers().values()], MCP_DISCOVERY_PROBE_CONCURRENCY, async server => {
+      const entries = await mapWithConcurrency([...(await input.readServers(active)).values()], MCP_DISCOVERY_PROBE_CONCURRENCY, async server => {
         try {
           const snapshot = server.settings?.toolsSnapshot;
           const connection = input.pool.readOpen(server.id);
@@ -265,14 +265,14 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
     },
     async describe(source, name, signal) {
       const active = await input.pool.admit(signal);
-      const server = findServer(source);
+      const server = await findServer(source, active);
       if (!server || input.isConfined() || !isExposedCustomMcpTool(server.settings?.tools, name)) return undefined;
       const found = (await probe(server, open(server), active)).byName.get(name);
       return found && isModelVisible(found) ? found : undefined;
     },
     async listNative(source, signal) {
       const active = await input.pool.admit(signal);
-      const server = findServer(source);
+      const server = await findServer(source, active);
       if (!server || input.hasNoTools?.()) return { tools: [] };
       const { tools } = await probe(server, open(server), active);
       return { tools: tools.filter(tool => isModelVisible(tool) && isExposedCustomMcpTool(server.settings?.tools, tool.name))
@@ -282,7 +282,7 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
     callNative: (request, signal) => callModel(request, 'native', signal),
     async readNativeResources(source, signal, schema, request, project) {
       const active = await input.pool.admit(signal);
-      const server = findServer(source);
+      const server = await findServer(source, active);
       if (!server) throw new McpError(ErrorCode.InvalidParams, 'Unknown MCP server source.');
       const entry = await open(server);
       active.throwIfAborted();

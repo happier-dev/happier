@@ -623,7 +623,8 @@ async function prepareRequesterSessionBootstrapForAccount(
     const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials,
       machineAdmission,
       snapshot: accountSettingsContext, serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, isCurrent,
-      captureLaunchCatalogRead: accountObservation.captureLaunchCatalogRead });
+      captureLaunchCatalogRead: accountObservation.captureLaunchCatalogRead,
+      retainLaunchCatalogObservation: accountObservation.retainLaunchCatalogObservation });
     const readLaunchCatalogRevisions = (): RequesterLaunchCatalogRevisions => {
       if (!live || currentnessSignal().aborted || !accountObservation.isCurrent(currentness)) return {};
       const snapshot = savedSecretOperationContext.readSnapshot();

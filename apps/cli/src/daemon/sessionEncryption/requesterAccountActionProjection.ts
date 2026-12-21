@@ -1340,7 +1340,8 @@ async function admitRequesterAccountActionContextForAccount(
       settingsWithheld: foreignInvocation || foreignCustodySettingsWithheld,
       ...(selectedProviderConnection ? { selectedProviderConnection } : {}),
       isCurrent: authorization.requesterAccountProjection!.isCurrent,
-      captureLaunchCatalogRead: observation.captureLaunchCatalogRead });
+      captureLaunchCatalogRead: observation.captureLaunchCatalogRead,
+      retainLaunchCatalogObservation: observation.retainLaunchCatalogObservation });
     savedSecrets = savedSecretOperationContext;
     if (accountSettingsContext) {
       settingsPublication = createRequesterAccountSettingsPublication({ observation, currentness, operationContext: savedSecretOperationContext });

@@ -2,7 +2,7 @@ import fastify from 'fastify';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol';
 import { WorkflowAcceptedAuthorizationV1Schema, WorkflowAcceptedOriginV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -36,6 +36,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   const result = method === 'initialize' ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'child', version: '1' } }
     : method === 'tools/list' ? { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] }
     : { content: [{ type: 'text', text: 'answered' }] };
+  if (method === 'tools/call') fs.appendFileSync(process.argv[2] + '.calls', 'echo\\n');
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
 });`;
 
@@ -80,11 +81,23 @@ it.each([
     app.get('/v1/features', async () => features);
     const childPath = join(homeDir, 'child.cjs'), receipt = join(homeDir, 'child.json');
     await writeFile(childPath, CHILD);
-    const catalog = McpServerCatalogV1Schema.parse({ v: 1, servers: [{ id: 'child', name: 'child', transport: 'stdio',
+    let revision = 1;
+    let catalogReads = 0;
+    let catalog = McpServerCatalogV1Schema.parse({ v: 1, servers: [{ id: 'child', name: 'child', transport: 'stdio',
       stdio: { command: process.execPath, args: [childPath, receipt] }, env: { COPIED: { t: 'literal', v: `\${${MACHINE_ONLY}}` } },
       tools: { default: 'allow_all', overrides: {} }, createdAt: 1, updatedAt: 1 }],
       bindings: [{ id: 'binding', serverId: 'child', enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }] });
-    app.get(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, async () => ({ status: 'present', revision: 1, content: { t: 'plain', v: catalog } }));
+    app.get<{ Querystring: { after?: string } }>('/v2/changes', async request => {
+      const after = Number(request.query.after ?? 0);
+      const changes = revision > 1 && after < revision
+        ? [{ cursor: revision, kind: 'account', entityId: MCP_SERVER_CATALOG_ACCOUNT_KEY_V1, changedAt: revision }]
+        : [];
+      return { changes, nextCursor: changes.at(-1)?.cursor ?? after };
+    });
+    app.get(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, async () => {
+      catalogReads++;
+      return { status: 'present', revision, content: { t: 'plain', v: catalog } };
+    });
     vi.spyOn(globalThis, 'fetch').mockImplementation(async resource => {
       const url = new URL(resource instanceof Request ? resource.url : String(resource));
       if (url.origin !== endpoint) throw new Error('Unexpected Home');
@@ -139,10 +152,35 @@ it.each([
       }
       const handle = await open({ context, signal: controller.signal });
       cleanups.push(() => handle.close());
-      return await handle.bridge.call({ source: 'child', toolName: 'echo', args: {} }, controller.signal);
+      const request = { source: 'child', toolName: 'echo', args: {} };
+      const firstCall = await handle.bridge.call(request, controller.signal);
+      if (!signed || !cachedMachineRuntime) return firstCall;
+
+      const readsBeforeUnchangedCall = catalogReads;
+      const unchangedCall = await handle.bridge.call(request, controller.signal);
+      const unchangedCallReads = catalogReads - readsBeforeUnchangedCall;
+      const readsBeforeOff = catalogReads;
+      catalog = McpServerCatalogV1Schema.parse({ ...catalog, servers: catalog.servers.map(server => ({
+        ...server, tools: { default: 'allow_all', overrides: { echo: 'off' } }, updatedAt: 2,
+      })) });
+      revision = 2;
+      await channel.hintAccountChange(revision);
+      const afterPolicyChange = await handle.bridge.call(request, controller.signal);
+      return { firstCall, unchangedCall, unchangedCallReads, afterPolicyChange, changedCallReads: catalogReads - readsBeforeOff };
     }).catch((error: unknown) => ({ refused: error }));
     if (!refusal) {
-      expect(outcome).toMatchObject({ ok: true });
+      if (signed && cachedMachineRuntime) {
+        expect(outcome).toMatchObject({
+          firstCall: { ok: true },
+          unchangedCall: { ok: true },
+          afterPolicyChange: { ok: false, errorCode: 'permission_denied' },
+          unchangedCallReads: 0,
+          changedCallReads: 1,
+        });
+        expect(await readFile(receipt + '.calls', 'utf8')).toBe('echo\necho\n');
+      } else {
+        expect(outcome).toMatchObject({ ok: true });
+      }
       expect(JSON.parse(await readFile(receipt, 'utf8'))).toMatchObject({ COPIED: MACHINE_VALUE, [MACHINE_ONLY]: MACHINE_VALUE });
     } else {
       await expect(readFile(receipt)).rejects.toMatchObject({ code: 'ENOENT' });

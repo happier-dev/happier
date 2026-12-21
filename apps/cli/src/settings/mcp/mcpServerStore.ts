@@ -85,6 +85,26 @@ export function createCliMcpServerStoreForOperation(input: Readonly<{
     publishSource: async snapshot => { await context.replaceAccountSettings(snapshot, input.signal); } });
 }
 
+/** Reuse only a revision witnessed by this admitted Account's existing feed. */
+export async function readCurrentMcpServerCatalogForOperation(input: Readonly<{
+  operationContext: SavedSecretOperationContextV1;
+  serverId: string;
+  signal: AbortSignal;
+  observedRevision?: number;
+  observation?: import('@/api/client/accountEncryptionCurrentnessObservation').RetainedLaunchCatalogObservation;
+}>) {
+  const { operationContext, observation, signal } = input;
+  const unavailable = () => ({ status: 'unavailable' as const, reason: 'unreachable' as const });
+  if (observation) await observation.waitForPending(signal);
+  const witness = observation && operationContext.captureLaunchCatalogRead?.('mcp');
+  if (observation && !witness) return unavailable();
+  const cached = operationContext.readSnapshot()?.mcpServerCatalog;
+  const observedRevision = input.observedRevision ?? operationContext.readLaunchCatalogRevisions?.().mcp;
+  if (observedRevision !== undefined && cached?.status === 'ready' && cached.revision === observedRevision) return cached;
+  const catalog = await createCliMcpServerStoreForOperation(input).readCatalogForOperation();
+  return observation && !witness?.() ? unavailable() : catalog;
+}
+
 /** A signed finite effect never publishes to the installed Account's Settings snapshot. */
 export function createCliMcpServerStoreForRequester(input: Readonly<{
   accountId: string; credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; signal?: AbortSignal;

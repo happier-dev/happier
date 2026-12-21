@@ -25,6 +25,7 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import type { SavedSecretCatalogResourceInputV1, SavedSecretCatalogState, SavedSecretLegacyImportResultV1 } from './savedSecretCatalog';
 import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
 
+type RetainLaunchCatalogObservation = () => import('@/api/client/accountEncryptionCurrentnessObservation').RetainedLaunchCatalogObservation;
 type LaunchCatalogRead = () => boolean;
 type PromptLibraryLaunchReads = Readonly<{ skillRules?: LaunchCatalogRead; roleOverrides?: LaunchCatalogRead }>;
 type LaunchCatalogCapture = (key: import('@/api/client/accountEncryptionCurrentnessObservation').RequesterLaunchCatalog) => LaunchCatalogRead | undefined;
@@ -53,6 +54,7 @@ export type SavedSecretOperationContextV1 = Readonly<{
   commitNotificationChannelCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: NotificationChannelCatalogSnapshotV1; signal?: AbortSignal }>): Promise<boolean>;
   commitAcpCatalog(input: Readonly<{ catalog: AcpCatalogSnapshotV1 }>): Promise<AcpCatalogSnapshotV1 | null>;
   captureLaunchCatalogRead?: LaunchCatalogCapture;
+  retainLaunchCatalogObservation?: RetainLaunchCatalogObservation;
   readLaunchCatalogRevisions?(): RequesterLaunchCatalogRevisions;
   isRoleOverridesCurrent?(): boolean;
   commitMcpCatalog(catalog: McpServerCatalogSnapshotV1, launchRead?: LaunchCatalogRead, signal?: AbortSignal): Promise<boolean>;
@@ -101,6 +103,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
   loadSettingsSnapshot?: () => Promise<ActiveAccountSettingsSnapshot>;
   selectedProviderConnection?: SelectedProviderConnectionV1;
   captureLaunchCatalogRead?: LaunchCatalogCapture;
+  retainLaunchCatalogObservation?: RetainLaunchCatalogObservation;
   /** A long-lived Session refreshes source observations without replacing an in-flight reader. */
   readSourceSnapshot?: () => ActiveAccountSettingsSnapshot | null;
   serverHttpBaseUrl: string;
@@ -243,6 +246,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
         : createRequesterSettingsUnavailableError('requester_account_settings',
           input.settingsWithheld ? REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 : undefined);
     },
+    ...(input.retainLaunchCatalogObservation ? { retainLaunchCatalogObservation: input.retainLaunchCatalogObservation } : {}),
     ...(input.captureLaunchCatalogRead ? {
       captureLaunchCatalogRead: input.captureLaunchCatalogRead,
       readLaunchCatalogRevisions,

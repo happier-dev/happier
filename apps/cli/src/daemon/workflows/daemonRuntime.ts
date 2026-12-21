@@ -916,7 +916,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     { readMcpServersSettingsFromAccountSettings },
     { isMcpPluginItemIdV1 },
     { selectRequesterMcpEnvironment },
-    { createCliMcpServerStoreForOperation },
+    { readCurrentMcpServerCatalogForOperation },
     { selectHostRequesterExecutionIdentity },
   ] = await Promise.all([
     import('@/agent/tools/happierTools/customMcp/resolveCustomHappierToolsContext'),
@@ -981,11 +981,6 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   const environment = await selectRequesterMcpEnvironment({ machineEnvironment: process.env,
     requester: machineOwnWork ? null : { accountId: requester?.authorization.binding.accountId ?? params.installedAccountId,
       machineAdmission: operationContext.machineAdmission } });
-  // Load the catalog with the loader the Session path uses (prepareAdmittedSessionMcp.ts), unless already observed.
-  if (!operationContext.readSnapshot()?.mcpServerCatalog) {
-    await createCliMcpServerStoreForOperation({ operationContext, signal: params.signal }).readCatalogForOperation();
-    accountSettingsSnapshot = operationContext.readSnapshot() ?? accountSettingsSnapshot;
-  }
   // A claimed Run executes as the admission its claim prepared, the same one that chose the environment above.
   // A different admission in the step context, or none at all, identifies no one.
   const installation = readInstallationIdentityIfExistsSync();
@@ -1006,17 +1001,31 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
       hostHomeServerIdentityId: params.homeServerIdentityId,
       hostExecutionTarget: { machineId: params.machineId, installationId: installation.installationId } }) };
   } : undefined;
-  const customContext = await resolveCustomHappierToolsContext({
-    credentials: brokerCredentials,
-    accountSettingsSnapshot,
-    operationContext,
-    machineId: params.machineId,
-    directory: params.directory,
-    localWorkflow: machineOwnWork && !requiresRequesterContext,
-    ...(claimedRunSource ? { readExecutionSource: claimedRunSource } : {}),
-    processEnv: environment.env,
-    expansionEnv: environment.expansionEnv,
-    signal: params.signal,
+  const observation = operationContext.retainLaunchCatalogObservation?.();
+  const readCatalog = (signal: AbortSignal) => readCurrentMcpServerCatalogForOperation({
+    operationContext, serverId: params.serverId, signal, observation,
+  });
+  const customContext = await (async () => {
+    // Opening keeps the admitted catalog; FD1-3 places freshness at each later call's admission.
+    if (!operationContext.readSnapshot()?.mcpServerCatalog) {
+      await readCurrentMcpServerCatalogForOperation({ operationContext, serverId: params.serverId, signal: params.signal });
+      accountSettingsSnapshot = operationContext.readSnapshot() ?? accountSettingsSnapshot;
+    }
+    return await resolveCustomHappierToolsContext({
+      credentials: brokerCredentials,
+      accountSettingsSnapshot,
+      operationContext,
+      machineId: params.machineId,
+      directory: params.directory,
+      localWorkflow: machineOwnWork && !requiresRequesterContext,
+      ...(claimedRunSource ? { readExecutionSource: claimedRunSource } : {}),
+      processEnv: environment.env,
+      expansionEnv: environment.expansionEnv,
+      signal: params.signal,
+    });
+  })().catch((error: unknown) => {
+    observation?.release();
+    throw error;
   });
   const isBrokerCurrent = async (signal = params.signal): Promise<boolean> => {
     signal.throwIfAborted();
@@ -1036,10 +1045,16 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
       connection: customContext.sessionConnections?.[source] ?? { kind: 'stdio' as const, config },
       settings: customContext.settingsByName?.[source],
     }]));
-  const readLiveServerSettings = (source: string) => {
+  const readPolicySnapshot = async (signal: AbortSignal) => {
+    if (observation) {
+      const catalog = await readCatalog(signal);
+      if (catalog.status !== 'ready') return null;
+    }
+    return operationContext.readSnapshot();
+  };
+  const readLiveServerSettings = (source: string, currentSnapshot: Awaited<ReturnType<typeof readPolicySnapshot>>) => {
     const baseEntry = baseServers.get(source);
     if (!baseEntry) return null;
-    const currentSnapshot = operationContext.readSnapshot();
     if (!currentSnapshot) return null;
     let currentSettings: ReturnType<typeof readMcpServersSettingsFromAccountSettings>;
     try {
@@ -1059,19 +1074,19 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
       : currentSettings.servers.find((candidate) => candidate.name === source);
     return liveServer ?? null;
   };
-  const readServers = () => {
+  const readServers = async (signal: AbortSignal) => {
     const live = new Map<string, {
       id: string;
       source: string;
       connection: typeof baseServers extends Map<string, infer V> ? V['connection'] : never;
       settings?: ReturnType<typeof readLiveServerSettings> extends infer S ? Exclude<S, null> : never;
     }>();
+    if (baseServers.size === 0) return live;
+    const currentSnapshot = await readPolicySnapshot(signal);
+    if (!currentSnapshot) return live;
     for (const [source, entry] of baseServers) {
-      const liveSettings = readLiveServerSettings(source);
-      live.set(source, {
-        ...entry,
-        ...(liveSettings ? { settings: liveSettings } : {}),
-      });
+      const liveSettings = readLiveServerSettings(source, currentSnapshot);
+      if (liveSettings) live.set(source, { ...entry, settings: liveSettings });
     }
     return live;
   };
@@ -1093,7 +1108,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
           return { ok: false, errorCode: 'requester_authority_unavailable', error: 'Workflow authorization is no longer current.' };
         }
       }
-      const liveSettings = readLiveServerSettings(callInput.source);
+      const liveSettings = readLiveServerSettings(callInput.source, await readPolicySnapshot(callSignal));
       if (!liveSettings) {
         return { ok: false, errorCode: 'permission_denied', error: 'MCP server policy is unavailable.' };
       }
@@ -1130,6 +1145,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
   return {
     bridge,
     close: async () => {
+      observation?.release();
       let poolError: unknown;
       let cleanupError: unknown;
       try {
