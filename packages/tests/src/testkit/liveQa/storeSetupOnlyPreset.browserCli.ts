@@ -25,7 +25,7 @@ const profilePath = '/v1/account/profile';
 function configuration() {
     const { values } = parseArgs({ options: {
         'bed-url': { type: 'string' }, 'home-url': { type: 'string' }, 'home-id': { type: 'string' },
-        'app-sha': { type: 'string' }, 'check-config': { type: 'boolean' }, 'cas-check': { type: 'boolean' },
+        'app-sha': { type: 'string' }, 'check-config': { type: 'boolean' }, 'cas-check': { type: 'boolean' }, 'archived-check': { type: 'boolean' },
     } });
     const origin = (value: string | undefined) => {
         const url = new URL(value ?? '');
@@ -38,7 +38,7 @@ function configuration() {
     assert.match(homeId, /^srv_[A-Za-z0-9_-]+$/);
     assert.match(appSha, /^[a-f0-9]{40}$/i);
     return { app: origin(values['bed-url']), home: origin(values['home-url']), homeId, appSha,
-        checkOnly: values['check-config'] === true, casCheck: values['cas-check'] === true };
+        checkOnly: values['check-config'] === true, casCheck: values['cas-check'] === true, archivedCheck: values['archived-check'] === true };
 }
 
 async function replay(config: ReturnType<typeof configuration>) {
@@ -223,6 +223,80 @@ async function replay(config: ReturnType<typeof configuration>) {
             kind: 'softwareRecipe',
             selection: { ref: { pluginId: 'happier.machine.recipes', recipeId: 'google-chrome', revision: '1' }, inputs: {} },
         }]);
+
+        if (config.archivedCheck) {
+            const app = { type: 'registryItem', kind: 'app', sourceId: 'builtin:compose-catalog', itemId: 'uptime-kuma',
+                version: 'c8fcfc5cb405fae365adeaa89f5955916aa64118' };
+            const listing = '/plugins/listing?' + new URLSearchParams({ selection: JSON.stringify(app) });
+            const native = `/settings/machines/presets/${encodeURIComponent(row.id)}?${new URLSearchParams({ serverId: config.homeId })}`;
+            const picker = visible('store.app.listing.addToPreset');
+            const exactPreset = visible(`store.app.listing.addToPreset.preset.${row.id}`);
+            const header = visible('store.app.listing.header').getByText('Uptime Kuma', { exact: true });
+            const approved = visible('actions.confirmation-review.decision-approve');
+            const archivedBanner = visible('machine-preset.archived');
+            const canRestore = visible('machine-preset.archived.action');
+
+            step = 'confirm the active exact preset appears in the native Store chooser';
+            await open(listing);
+            await header.waitFor();
+            await picker.click();
+            await exactPreset.getByText(name, { exact: true }).waitFor();
+
+            step = 'archive the exact preset in its native detail user flow';
+            await open(native);
+            await visible('machine-preset.detail.archive').click();
+            await approved.or(archivedBanner).first().waitFor();
+            if (await approved.isVisible()) await approved.click();
+            await archivedBanner.waitFor();
+            await canRestore.waitFor();
+            const archived = await readPresets('machines.presets.get', row.id);
+            assert(archived.kind === 'found' && typeof archived.preset.archivedAt === 'number');
+            assert(archived.preset.revision > found.preset.revision);
+
+            step = 'wait for Store to read its collection and retire the archived target';
+            await open(listing);
+            await header.waitFor();
+            const collectionPath = machinePresetActionEndpointPathV1('machines.presets.list');
+            const listResponse = page.waitForResponse(response => {
+                const url = new URL(response.url());
+                return url.origin === config.home && url.pathname === collectionPath && response.status() === 200;
+            });
+            void listResponse.catch(() => {});
+            await picker.click();
+            const result = MachinePresetWireOutputSchemasV1['machines.presets.list'].parse(await (await listResponse).json());
+            assert(result.kind === 'listed');
+            assert(result.presets.every(preset => preset.id !== row.id || typeof preset.archivedAt === 'number'));
+            const newPreset = visible('store.app.listing.addToPreset.new');
+            await newPreset.waitFor();
+            await exactPreset.waitFor({ state: 'hidden' });
+            await newPreset.click();
+            await visible('store.preset.new.cancel').click();
+            await header.waitFor();
+            assert.deepEqual(await readPresets('machines.presets.get', row.id), archived);
+
+            step = 'use native Restore and reopen the same exact Store choice';
+            await open(native);
+            await canRestore.click();
+            await approved.or(visible('machine-preset.detail.archive')).first().waitFor();
+            if (await approved.isVisible()) await approved.click();
+            await visible('machine-preset.detail.archive').waitFor();
+            const restored = await readPresets('machines.presets.get', row.id);
+            assert(restored.kind === 'found');
+            assert.equal(restored.preset.archivedAt, undefined);
+            assert(restored.preset.revision > archived.preset.revision);
+            const restoredContent = restored.opened?.kind === 'opened' ? restored.opened.content
+                : restored.preset.content.t === 'plain' ? restored.preset.content.v : undefined;
+            assert.deepEqual(restoredContent, content);
+            await open(listing);
+            await header.waitFor();
+            await picker.click();
+            await exactPreset.getByText(name, { exact: true }).waitFor();
+            assert.deepEqual(writes, ['preset-create']);
+            console.log(JSON.stringify({ journey: 'store-archived-preset', appSha: config.appSha, presetId: row.id,
+                archivedRevision: archived.preset.revision, restoredRevision: restored.preset.revision,
+                hiddenAfterArchive: true, cancelReturned: true, originalContentRetained: true, returnedAfterRestore: true, result: 'passed' }));
+            return;
+        }
 
         if (config.casCheck) {
             const presetPath = `/settings/machines/presets/${encodeURIComponent(row.id)}?${new URLSearchParams({ serverId: config.homeId })}`;
