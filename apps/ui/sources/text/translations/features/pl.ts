@@ -10415,6 +10415,8 @@ const homeWidgetTranslations = { pl: {
         yourHomeOnline: ({ online, total }) => `${online} z ${total} online`,
         yourHomeSessions: ({ count }) => (count === 1 ? '1 sesja' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} sesje` : `${count} sesji`),
         yourHomeWorking: ({ count }) => `${count} w toku`,
+        yourHomeWorkingOn: ({ machines }) => `w toku na ${machines} ${machines === 1 ? 'maszynie' : 'maszynach'}`,
+        yourHomeOnlineOf: ({ total }) => `z ${total} online`,
         yourHomeOffline: ({ lastSeen }) => `Offline · ostatnio widziana ${lastSeen}`,
         yourHomeEmptyTitle: 'Brak maszyn',
         yourHomeEmptyBody: 'Maszyny krążą wokół Twojego Home, gdy dołączą.',

@@ -10421,6 +10421,8 @@ const homeWidgetTranslations = { fr: {
         yourHomeOnline: ({ online, total }) => `${online} sur ${total} en ligne`,
         yourHomeSessions: ({ count }) => (count === 1 ? '1 session' : `${count} sessions`),
         yourHomeWorking: ({ count }) => `${count} en cours`,
+        yourHomeWorkingOn: ({ machines }) => `en cours sur ${machines} ${machines === 1 ? 'machine' : 'machines'}`,
+        yourHomeOnlineOf: ({ total }) => `sur ${total} en ligne`,
         yourHomeOffline: ({ lastSeen }) => `Hors ligne · vue ${lastSeen}`,
         yourHomeEmptyTitle: 'Pas encore de machines',
         yourHomeEmptyBody: 'Les machines tournent autour de ton Home dès qu’elles la rejoignent.',

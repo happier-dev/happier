@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
 import { createActivitySourceAddressTable } from '@/activity/source/activitySourceSessionAddresses';
@@ -23,10 +22,8 @@ import {
   type SessionMachineTargetState,
 } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
-import { useActiveMachineFacts } from '@/sync/domains/state/storage';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
-import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
-import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { useHomeMachineReachability, type HomeMachineAvailability } from '@/sync/domains/machines/reachability/useHomeMachineReachability';
 
 import {
   buildYourHomeModel,
@@ -265,40 +262,23 @@ function useYourHomeActivity(serverId: string, presented: boolean): YourHomeActi
 }
 
 /** The active Home's machines and their sessions, on the Activity summary's boundary clock. */
-export function useYourHomeModel(): YourHomeModel {
+export function useYourHomeModel(): YourHomeModel & Readonly<{ machineAvailability: HomeMachineAvailability }> {
   const presented = useLayoutPresentationActive();
   const serverId = useActiveServerSnapshot().serverId;
   const { statesByMachine } = useYourHomeActivity(serverId, presented);
-  const allMachines = useActiveMachineFacts();
-  // A replaced identity (the same computer before a reinstall) is not a machine to show or count.
-  const machines = React.useMemo(
-    () => allMachines.filter((machine) => !isMachineReplaced(machine)),
-    [allMachines],
-  );
-  const machineIds = React.useMemo(() => machines.map(machine => machine.id), [machines]);
-  const presence = useMachinePresenceSummaries(serverId, machineIds);
-  const names = React.useMemo(
-    () => resolveMachineDisplayNames(machines),
-    [machines],
-  );
+  const { machines, availability: machineAvailability } = useHomeMachineReachability({ serverId });
   const thisComputerId = useThisComputerMachineId();
-  // A machine heartbeat republishes the facts list; the model keeps its identity while it reads the same.
-  const published = React.useRef<YourHomeModel | undefined>(undefined);
+  const published = React.useRef<ReturnType<typeof useYourHomeModel> | undefined>(undefined);
   return React.useMemo(() => {
-    published.current = retainDeep(published.current, buildYourHomeModel(
-      machines.map((machine, index) => {
-        const reachability = presence[index]?.reachability ?? 'unknown';
-        const online = reachability === 'unknown' ? null : reachability === 'reachable';
-        return {
-          id: machine.id,
-          name: names.get(machine.id) ?? machine.id,
-          online,
-          lastSeenAt: online === false ? (presence[index]?.lastSeenAt ?? null) : null,
-          isThisComputer: machine.id === thisComputerId,
-          sessions: statesByMachine[machine.id] ?? NO_SESSIONS,
-        };
-      }),
-    ));
+    const model = buildYourHomeModel(machines.map(({ id, presence }) => ({
+      id,
+      name: presence.name ?? id,
+      online: presence.reachability === 'unknown' ? null : presence.reachability === 'reachable',
+      lastSeenAt: presence.lastSeenAt ?? null,
+      isThisComputer: id === thisComputerId,
+      sessions: statesByMachine[id] ?? NO_SESSIONS,
+    })));
+    published.current = retainDeep(published.current, { ...model, machineAvailability });
     return published.current;
-  }, [machines, names, statesByMachine, thisComputerId, presence]);
+  }, [machines, machineAvailability, statesByMachine, thisComputerId]);
 }

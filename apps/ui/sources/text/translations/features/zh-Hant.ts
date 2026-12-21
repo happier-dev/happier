@@ -10302,6 +10302,8 @@ const homeWidgetTranslations = { 'zh-Hant': {
         yourHomeOnline: ({ online, total }) => `${online}/${total} 台在線`,
         yourHomeSessions: ({ count }) => `${count} 個工作階段`,
         yourHomeWorking: ({ count }) => `${count} 個進行中`,
+        yourHomeWorkingOn: ({ machines }) => `個進行中，分布在 ${machines} 台機器`,
+        yourHomeOnlineOf: ({ total }) => `台在線（共 ${total} 台）`,
         yourHomeOffline: ({ lastSeen }) => `離線 · 最後上線 ${lastSeen}`,
         yourHomeEmptyTitle: '還沒有機器',
         yourHomeEmptyBody: '機器加入後會環繞你的 Home。',

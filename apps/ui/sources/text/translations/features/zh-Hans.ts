@@ -10282,6 +10282,8 @@ const homeWidgetTranslations = { 'zh-Hans': {
         yourHomeOnline: ({ online, total }) => `${online}/${total} 台在线`,
         yourHomeSessions: ({ count }) => `${count} 个会话`,
         yourHomeWorking: ({ count }) => `${count} 个进行中`,
+        yourHomeWorkingOn: ({ machines }) => `个进行中，分布在 ${machines} 台机器`,
+        yourHomeOnlineOf: ({ total }) => `台在线（共 ${total} 台）`,
         yourHomeOffline: ({ lastSeen }) => `离线 · 最后在线 ${lastSeen}`,
         yourHomeEmptyTitle: '还没有机器',
         yourHomeEmptyBody: '机器加入后会环绕你的 Home。',

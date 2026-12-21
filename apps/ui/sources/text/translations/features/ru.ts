@@ -10424,6 +10424,8 @@ const homeWidgetTranslations = { ru: {
         yourHomeOnline: ({ online, total }) => `${online} из ${total} в сети`,
         yourHomeSessions: ({ count }) => (count % 10 === 1 && count % 100 !== 11 ? `${count} сессия` : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} сессии` : `${count} сессий`),
         yourHomeWorking: ({ count }) => `${count} в работе`,
+        yourHomeWorkingOn: ({ machines }) => `в работе на ${machines} ${machines === 1 ? 'машине' : 'машинах'}`,
+        yourHomeOnlineOf: ({ total }) => `из ${total} в сети`,
         yourHomeOffline: ({ lastSeen }) => `Не в сети · последний раз ${lastSeen}`,
         yourHomeEmptyTitle: 'Пока нет машин',
         yourHomeEmptyBody: 'Машины кружат вокруг Home, когда подключатся.',

@@ -10386,6 +10386,8 @@ const homeWidgetTranslations = { ca: {
         yourHomeOnline: ({ online, total }) => `${online} de ${total} en línia`,
         yourHomeSessions: ({ count }) => (count === 1 ? '1 sessió' : `${count} sessions`),
         yourHomeWorking: ({ count }) => `${count} treballant`,
+        yourHomeWorkingOn: ({ machines }) => `treballant en ${machines} ${machines === 1 ? 'màquina' : 'màquines'}`,
+        yourHomeOnlineOf: ({ total }) => `de ${total} en línia`,
         yourHomeOffline: ({ lastSeen }) => `Fora de línia · vista ${lastSeen}`,
         yourHomeEmptyTitle: 'Encara no hi ha màquines',
         yourHomeEmptyBody: 'Les màquines orbiten la teva Home quan s’hi uneixen.',

@@ -10342,6 +10342,8 @@ const homeWidgetTranslations = { ja: {
         yourHomeOnline: ({ online, total }) => `${total} 台中 ${online} 台オンライン`,
         yourHomeSessions: ({ count }) => `${count} セッション`,
         yourHomeWorking: ({ count }) => `${count} 件作業中`,
+        yourHomeWorkingOn: ({ machines }) => `件作業中（${machines} 台）`,
+        yourHomeOnlineOf: ({ total }) => `台オンライン（全 ${total} 台）`,
         yourHomeOffline: ({ lastSeen }) => `オフライン · 最終確認 ${lastSeen}`,
         yourHomeEmptyTitle: 'マシンはまだありません',
         yourHomeEmptyBody: 'マシンが参加すると Home の周りを回ります。',

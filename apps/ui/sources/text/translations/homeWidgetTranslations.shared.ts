@@ -17,6 +17,8 @@ export type HomeWidgetTranslation = Readonly<{
     yourHomeOnline: (params: Readonly<{ online: number; total: number }>) => string;
     yourHomeSessions: (params: Readonly<{ count: number }>) => string;
     yourHomeWorking: (params: Readonly<{ count: number }>) => string;
+    yourHomeWorkingOn: (params: Readonly<{ machines: number }>) => string;
+    yourHomeOnlineOf: (params: Readonly<{ total: number }>) => string;
     yourHomeOffline: (params: Readonly<{ lastSeen: string }>) => string;
     yourHomeEmptyTitle: string;
     yourHomeEmptyBody: string;
@@ -39,6 +41,8 @@ export const homeWidgetTranslationsEnglish = { en: {
         yourHomeOnline: ({ online, total }) => `${online} of ${total} online`,
         yourHomeSessions: ({ count }) => (count === 1 ? '1 session' : `${count} sessions`),
         yourHomeWorking: ({ count }) => `${count} working`,
+        yourHomeWorkingOn: ({ machines }) => (machines === 1 ? 'working on 1 machine' : `working on ${machines} machines`),
+        yourHomeOnlineOf: ({ total }) => `of ${total} online`,
         yourHomeOffline: ({ lastSeen }) => `Offline · last seen ${lastSeen}`,
         yourHomeEmptyTitle: 'No machines yet',
         yourHomeEmptyBody: 'Machines circle your Home once they join.',

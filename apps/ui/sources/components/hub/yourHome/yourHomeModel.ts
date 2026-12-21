@@ -82,6 +82,30 @@ export function resolveYourHomeHeaderFact(
     : { kind: 'working', count: model.working };
 }
 
+/**
+ * The Small card's summary (Home widgets r5): how many sessions work and on how many machines, or how many
+ * machines are online when nothing works; what needs the person is its one sentence.
+ */
+export type YourHomeSummary = Readonly<{
+  kind: 'working' | 'online';
+  count: number;
+  /** Machines that hold the working sessions (`working`), or that are online (`online`). */
+  machines: number;
+  total: number;
+  needsYou: number;
+}>;
+
+export function resolveYourHomeSummary(model: YourHomeModel): YourHomeSummary | null {
+  const total = model.machines.length;
+  if (total === 0) return null;
+  const base = { total, needsYou: model.needsYou };
+  if (model.working > 0) {
+    const machines = model.machines.filter((machine) => machine.working > 0).length;
+    return { ...base, kind: 'working', count: model.working, machines };
+  }
+  return { ...base, kind: 'online', count: model.online, machines: model.online };
+}
+
 export const LEGEND_ROW_PX = 40;
 export const LEGEND_ROW_COMPACT_PX = 30;
 export const LEGEND_GAP_PX = 2;
