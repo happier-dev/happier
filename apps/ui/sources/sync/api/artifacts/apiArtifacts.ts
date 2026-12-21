@@ -632,17 +632,27 @@ export function createArtifactAccessApi(credentials: AuthCredentials, opts: Pick
                 if (opts.projectSourcePatch) sourceQuery.set('projectSourcePatch', JSON.stringify(opts.projectSourcePatch));
             }
             const base = artifactId === null ? '/v1/artifacts' : `/v1/artifacts/${encodeURIComponent(artifactId)}`;
-            const issue = () => request(`${base}/access/${leaf}${sourceQuery.size ? `?${sourceQuery}` : ''}`, {
+            const path = `${base}/access/${leaf}${sourceQuery.size ? `?${sourceQuery}` : ''}`;
+            const conditional = !method && leaf === 'grants'
+                ? buildArtifactConditionalKey(ARTIFACTS_DETAIL_CACHE_NAMESPACE, credentials, mutationOptions, path)
+                : undefined;
+            const cached = conditional ? readConditionalHttpCache<T>(conditional.cacheKey) : undefined;
+            const issue = () => request(path, {
                 ...(method ? { method } : {}),
-                headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
+                headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json',
+                    ...(cached ? { 'If-None-Match': cached.etag } : {}) },
                 ...(input === undefined ? {} : { body: JSON.stringify(input) }),
                 ...(signal ? { signal } : {}),
             }, { includeAuth: false, retry: 'none' });
             const response = leaf === 'key-envelopes' ? await publishRecipientKeyEnvelopes(issue, signal) : await issue();
             throwIfAborted(signal);
+            if (response.status === 304 && cached) return cached.value;
             const value: unknown = await response.json().catch(() => null);
             throwIfAborted(signal);
             if (!response.ok) {
+                if (conditional && (response.status === 401 || response.status === 403 || response.status === 404)) {
+                    deleteConditionalHttpCacheEntry(conditional.cacheKey);
+                }
                 const known = ArtifactAccessErrorCodeV1Schema.safeParse(value && typeof value === 'object' ? Reflect.get(value, 'error') : undefined);
                 const transient = readTransientAvailabilityFailure(value && typeof value === 'object' ? Reflect.get(value, 'error') : undefined);
                 if (transient) {
@@ -654,7 +664,12 @@ export function createArtifactAccessApi(credentials: AuthCredentials, opts: Pick
                     : response.status === 404 || response.status === 405 ? 'artifact_access_unavailable' : 'artifact_access_failed';
                 throw Object.assign(new Error(code), { code, status: response.status });
             }
-            return schema.parse(value);
+            const parsed = schema.parse(value);
+            if (conditional) {
+                const etag = response.headers?.get?.('etag')?.trim();
+                writeConditionalHttpCache(conditional.scope, conditional.cacheKey, etag ? { etag, value: parsed } : null);
+            }
+            return parsed;
         };
         return method && leaf !== 'accepted-version' ? artifactMutationAttempt(credentials, mutationOptions, run) : run();
     };
