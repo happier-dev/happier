@@ -70,10 +70,10 @@ describe('buildActivityPreviewText', () => {
     });
 
     it('previews Markdown replies as plain text', () => {
-        const reply: Message = { kind: 'agent-text', id: 'md', localId: null, createdAt: 1, text: '1. **Give it bright light.**\n2. Water it `weekly`.' };
+        const reply: Message = { kind: 'agent-text', id: 'md', localId: null, createdAt: 1,
+            text: '1. **Give it bright light.**\n2. Water it `weekly`.\n\n```text\nwater_on = Sunday\n```' };
         const preview = buildActivityPreviewText({ messages: [reply] });
-        expect(preview).toContain('Give it bright light.');
-        expect(preview).not.toMatch(/[*`]/);
+        expect(preview).toBe('Give it bright light. Water it weekly. water_on = Sunday');
         expect(readRecentActivityMessages({ messageIdsOldestFirst: ['md'], messagesById: { md: reply } }, false)).toEqual([{ id: 'md', role: 'agent', text: preview }]);
     });
 

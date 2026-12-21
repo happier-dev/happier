@@ -18,9 +18,10 @@ describe('readDiscussionMessagePreview', () => {
         const content = DiscussionMessageContentV1Schema.parse({ v: 1, parts: [
             { t: 'text', text: '## Release checklist\n\nReview `status` and check [Release notes](https://example.com/) with ' },
             { t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } },
+            { t: 'text', text: '\n\n```text\nrelease_ready = true\n```' },
         ] });
         expect(readDiscussionMessagePreview(content, { session: () => 'Reviewer' }))
-            .toBe('Release checklist Review status and check Release notes with @Reviewer');
+            .toBe('Release checklist Review status and check Release notes with @Reviewer release_ready = true');
     });
 
     it('keeps reference markers literal while formatting authored Markdown around them', () => {

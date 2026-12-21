@@ -42,6 +42,31 @@ describe('stripMarkdown', () => {
       .toBe('Use *literal* and read a|b, then a`b|c and [x](y).');
   });
 
+  it('drops the fence info string while retaining searchable code and surrounding Markdown', () => {
+    const text = [
+      'User: ## Release checklist',
+      '554. Review `status`.',
+      'Assistant: ```text title="Release state"',
+      '`ready` = left|right **literal**',
+      '````',
+      'Review [release notes](https://example.test).',
+    ].join('\r\n');
+
+    expect(stripMarkdown(text, { omitRolePrefixes: true, preserveOrderedListNumbers: true }))
+      .toBe('Release checklist 554. Review status. `ready` = left|right **literal** Review release notes.');
+    expect(stripMarkdown('Keep ```literal|text``` in this sentence.'))
+      .toBe('Keep literal|text in this sentence.');
+  });
+
+  it('preserves structured reference labels, NULs, and literal punctuation in a tilde fence', () => {
+    expect(stripMarkdown(['~~~text\n\u0000', { literal: '@Build*Ops*' }, ' | [name](target)\n~~~']))
+      .toBe('\u0000@Build*Ops* | [name](target)');
+  });
+
+  it('keeps the available code in a streaming preview before its fence closes', () => {
+    expect(stripMarkdown('**Running**\n```sh\nleft || right')).toBe('Running left || right');
+  });
+
   it('keeps supplied literals intact across authored Markdown and control characters', () => {
     expect(stripMarkdown(['\u00000\u0000 **Review ', { literal: '@Build*Ops*' }, '** and `',
       { literal: '[A](B).md' }, '`'])).toBe('\u00000\u0000 Review @Build*Ops* and [A](B).md');
