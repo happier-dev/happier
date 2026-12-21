@@ -2659,7 +2659,9 @@ esac
     HAPPIER_STACK_STORAGE_DIR: fixture.root, HAPPIER_HSTACK_DISPATCH_CONTROL: '1',
     PATH: `${bin}:${dirname(process.execPath)}:${process.env.PATH}`,
     HAPPIER_TEST_LAUNCHER: join(repoRoot, 'apps/stack/bin/hstack-exec') };
+  // This child must select its own target even when the suite runs inside a granted slot.
   for (const name of ['HAPPIER_DEV_TARGET_EXECUTION', 'HAPPIER_HSTACK_EXECUTION',
+    'HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT', 'HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN',
     'HAPPIER_CONTROLLER_COALESCED', 'HSTACK_EXEC_CONTROLLER_LIFELINE', 'control_input_pid', 'CI']) delete environment[name];
   // A cold projection execs a fresh shell and clears its background-job table;
   // the live fleet's warm projection must be exercised without that re-entry.
