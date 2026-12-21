@@ -1,4 +1,4 @@
-import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
+import { projectActionFailureCauseV1, type ActionFailureCauseV1, type ActionExecuteFailure, type ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actions/actionIds.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../actions/executor/types.js';
 import { DaemonProviderModelProjectionResponseV1Schema } from '../rpc/providers.js';
@@ -42,7 +42,7 @@ export async function resolveTeamCredentialModelOptionsV1(params: Readonly<{
   agentTargetKey: string | undefined;
   executeOwnerAction?: (actionId: ActionId, input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
   readFailure: (result: unknown) => ActionExecuteFailure | null;
-}>): Promise<ActionExecuteFailure | Readonly<{ ok: true; result: readonly InputOption[]; catalogIncomplete?: true }>> {
+}>): Promise<ActionExecuteFailure | Readonly<{ ok: true; result: readonly InputOption[]; teamCatalogFailureCause?: ActionFailureCauseV1 }>> {
   const { deps, ctx, machineId, agentTargetKey } = params;
   if (!agentTargetKey) return { ok: false, errorCode: 'missing_option_dependency', error: 'missing_option_dependency',
     details: { requiredDraftPath: 'backendTargetKeys' } };
@@ -146,5 +146,5 @@ export async function resolveTeamCredentialModelOptionsV1(params: Readonly<{
     }));
   ctx.signal?.throwIfAborted();
   if (firstFailure && !options.some(option => !option.disabled)) return firstFailure;
-  return { ok: true, result: options, ...(firstFailure ? { catalogIncomplete: true } : {}) };
+  return { ok: true, result: options, ...(firstFailure ? { teamCatalogFailureCause: projectActionFailureCauseV1(firstFailure) } : {}) };
 }

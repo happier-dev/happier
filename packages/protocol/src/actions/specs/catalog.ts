@@ -6,6 +6,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { AgentModelSearchRankSchema } from '../../models/descriptor.js';
 import { DaemonProviderModelProjectionResponseV1Schema } from '../../rpc/providers.js';
 import { PluginProjectedMachineRecipeEntryV1Schema } from '../../daemon/machineSetupProjection.js';
+import { ActionFailureCauseV1Schema } from '../actionFailureCauseV1.js';
 import { ActionInputOptionSchema } from '../actionInputHints.js';
 import { ActionDiscoveryDefinitionSummaryV1Schema, ActionDiscoveryDefinitionV1Schema } from '../actionDefinitionV1.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
@@ -75,6 +76,7 @@ export const ActionOptionsResolveResultSchema = lazyZodSchema(() => z.strictObje
   fieldPath: z.nullable(z.string().check(z.minLength(1))),
   optionsSourceId: z.nullable(z.string().check(z.minLength(1))),
   options: z.readonly(z.array(ActionInputOptionSchema)),
+  teamCatalogFailureCause: z.optional(ActionFailureCauseV1Schema),
   nextCursor: z.optional(z.string()),
   emptyAction: z.optional(InputOptionsEmptyActionSchema),
   machineRecipeDetails: z.optional(z.readonly(z.array(PluginProjectedMachineRecipeEntryV1Schema))),

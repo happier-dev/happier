@@ -2,6 +2,7 @@ import { areServerProfileIdentifiersEquivalent } from '../features/payload/capab
 import type { ActionHomeEquivalence } from '../actions/executor/coreInvocation.js';
 import type { ActionExecutorDeps, ActionExecutorContext } from '../actions/executor/types.js';
 import { resolveReviewEngineInventoryTarget } from '../actions/executor/reviewEngineInventoryTarget.js';
+import { projectActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { actionInputIssueFailure } from '../actions/executor/actionInputValidation.js';
 import { normalizeActionExecutorThrownError } from '../actions/executor/normalizeActionExecutorThrownError.js';
@@ -405,7 +406,7 @@ export async function resolveInputOptions(params: Readonly<{
   nextCursor?: string;
   emptyAction?: InputOptionsEmptyAction;
   modelCatalog?: NonNullable<PublicActionResultById['action.options.resolve']['modelCatalog']>;
-  teamCatalogUnavailable?: true;
+  teamCatalogFailureCause?: NonNullable<PublicActionResultById['action.options.resolve']['teamCatalogFailureCause']>;
   machineRecipeDetails?: NonNullable<PublicActionResultById['action.options.resolve']['machineRecipeDetails']>;
 }>> {
   const { deps, ctx, actionId, optionsSourceId } = params;
@@ -1009,12 +1010,12 @@ export async function resolveInputOptions(params: Readonly<{
       if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
       if (teamOptions.ok) return {
         ok: true, result: [...ordinaryOptions, ...teamOptions.result],
-        ...(teamOptions.catalogIncomplete ? { teamCatalogUnavailable: true } : {}),
+        ...(teamOptions.teamCatalogFailureCause ? { teamCatalogFailureCause: teamOptions.teamCatalogFailureCause } : {}),
       };
       if (teamOptions.errorCode === 'cancelled' || (providerOptions.length === 0 && !options.some(option => !option.disabled))) {
         return teamOptions;
       }
-      return { ok: true, result: ordinaryOptions, teamCatalogUnavailable: true };
+      return { ok: true, result: ordinaryOptions, teamCatalogFailureCause: projectActionFailureCauseV1(teamOptions) };
     }
     return {
       ok: true,

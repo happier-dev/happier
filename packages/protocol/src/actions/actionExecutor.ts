@@ -727,11 +727,9 @@ export type {
 // Symbol-keyed so the daemon's admission stays local to the replay and its reviewed children.
 const verifiedDaemonReplayHome = Symbol('verifiedDaemonReplayHome');
 const admittedUsageReadChild = Symbol('admittedUsageReadChild');
-const observeVoiceTeamCatalogUnavailable = Symbol('observeVoiceTeamCatalogUnavailable');
-const voiceTeamCatalogUnavailableDetails = { teamCatalogReason: 'unavailable' } as const;
-type VoiceNamedModelLookupContext = ActionExecutorContext & Readonly<{
-  [observeVoiceTeamCatalogUnavailable]?: () => void;
-}>;
+function voiceTeamCatalogFailureDetails(teamCatalogFailureCause: import('./actionExecutionResult.js').ActionFailureCauseV1 | undefined) {
+  return teamCatalogFailureCause ? { teamCatalogReason: 'unavailable', teamCatalogFailureCause } as const : {};
+}
 type UsageReadChildContext = ActionExecutorContext & { [admittedUsageReadChild]?: Readonly<{
   actionId: Parameters<UsageActionReadChild>[0]; input: unknown; target: ActionExecutorContext['externalActionTarget'];
 }> };
@@ -763,11 +761,6 @@ export async function prepareVoiceNamedModelSpawn(
   if (prepared) context = { ...context, sessionCreationDefaults: prepared.defaults };
   const { spokenModelName: _spokenModelName, ...authoring } = input;
   const spawn = prepared?.input ?? authoring;
-  let teamCatalogUnavailable = false;
-  const optionsContext: VoiceNamedModelLookupContext = {
-    ...context,
-    [observeVoiceTeamCatalogUnavailable]: () => { teamCatalogUnavailable = true; },
-  };
   const choice = await resolveOptions({
     actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
     fieldPath: 'modelSelection',
@@ -778,14 +771,14 @@ export async function prepareVoiceNamedModelSpawn(
       profileId: spawn.profileId,
       connectedServices: spawn.connectedServices,
     },
-  }, optionsContext);
+  }, context);
   if (!choice.ok) return choice;
-  const { options: candidates } = ActionOptionsResolveResultSchema.parse(choice.result);
+  const { options: candidates, teamCatalogFailureCause } = ActionOptionsResolveResultSchema.parse(choice.result);
   const matches = matchSpokenSpawnModelOptions(candidates, spokenModelName);
   const [candidate] = matches;
   if (!candidate) {
     return { ok: false, errorCode: 'provider_model_not_found', error: 'The named model could not be resolved.',
-      details: { candidates, ...(teamCatalogUnavailable ? voiceTeamCatalogUnavailableDetails : {}) } };
+      details: { candidates, ...voiceTeamCatalogFailureDetails(teamCatalogFailureCause) } };
   }
   if (matches.length !== 1) {
     return { ok: false, errorCode: 'provider_model_ambiguous', error: 'Choose one model from the matching options.',
@@ -7950,15 +7943,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             };
           }
 
-          const { [observeVoiceTeamCatalogUnavailable]: reportTeamCatalogUnavailable, ...optionsContext } = ctx as VoiceNamedModelLookupContext;
           const dynamic = await resolveInputOptions({
-            sameHome: (left, right) => isSameHome(left, right, optionsContext),
-            executeOwnerAction: (ownerActionId, ownerInput, ownerContext = optionsContext) => executeHostChild(ownerActionId, ownerInput, ownerContext),
+            sameHome: (left, right) => isSameHome(left, right, ctx),
+            executeOwnerAction: (ownerActionId, ownerInput, ownerContext = ctx) => executeHostChild(ownerActionId, ownerInput, ownerContext),
             readFailure: readActionFailureEnvelope,
             resolveSessionId: resolveSessionIdFromInput,
             reviewScope: reviewScopeForInput,
             deps,
-            ctx: optionsContext,
+            ctx,
             actionId: actionIdRaw ? actionIdRaw as ActionId : null,
             optionsSourceId,
             input: dependencyInput,
@@ -7970,7 +7962,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             includeSpawnModelCatalog: actionIdRaw === SESSION_SPAWN_NEW_ACTION_ID_V1 && fieldPath === 'modelSelection',
           });
           if (!dynamic.ok) return dynamic;
-          if (dynamic.teamCatalogUnavailable) reportTeamCatalogUnavailable?.();
           if (optionsSourceId === 'usage.filters.projects' && (data.limit !== undefined || data.cursor !== undefined)) {
             const queryKey = JSON.stringify([optionsSourceId, ctx.serverId, ctx.runtimeAccountId, draftInput, data.query, optionValues]);
             const page = pageResolvedStringActionOptions(dynamic.result, data, queryKey);
@@ -7987,7 +7978,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             return { ok: false, errorCode: 'provider_model_not_found', error: 'provider_model_not_found',
               details: {
                 candidates: filterResolvedActionOptions(modelCandidates, { limit: typeof data.limit === 'number' ? data.limit : null }),
-                ...(dynamic.teamCatalogUnavailable ? voiceTeamCatalogUnavailableDetails : {}),
+                ...voiceTeamCatalogFailureDetails(dynamic.teamCatalogFailureCause),
               } };
           }
 
@@ -8001,6 +7992,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               ...(dynamic.nextCursor === undefined ? {} : { nextCursor: dynamic.nextCursor }),
               ...(dynamic.emptyAction === undefined || optionValues !== undefined ? {} : { emptyAction: dynamic.emptyAction }),
               ...(dynamic.modelCatalog ? { modelCatalog: dynamic.modelCatalog } : {}),
+              ...(dynamic.teamCatalogFailureCause ? { teamCatalogFailureCause: dynamic.teamCatalogFailureCause } : {}),
               ...(dynamic.machineRecipeDetails === undefined ? {} : { machineRecipeDetails: dynamic.machineRecipeDetails }),
             },
           };

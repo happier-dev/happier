@@ -25,7 +25,7 @@ import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settin
 import { SESSION_AWARENESS_OPERATIONAL_PRIMARY_PRECEDENCE_V1, SessionAwarenessProjectionV1Schema, type SessionOperationalReasonV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { SessionActivityCompatibilityResultV1Schema } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginUiHostApiErrorCodeV1Schema } from '@happier-dev/protocol/plugins/ui';
-import { ActionAutomationNoticeV1Schema, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionAutomationNoticeV1Schema, ActionFailureCauseV1Schema, projectActionFailureForAgentV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { VoiceSettings } from '@happier-dev/protocol/voice/settings/voiceSettings';
 import { VoiceAttemptFailureKindSchema, VoiceAttemptRecoveryActionSchema } from '@happier-dev/protocol/voice/attemptPresentation';
 import { ConnectedServiceCredentialHealthStatusV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
@@ -489,6 +489,14 @@ function projectVoiceAttemptForProvider(value: unknown): unknown {
   } } };
 }
 
+function projectVoiceTeamCatalogFailure(value: unknown, prefs: VoiceToolResultRedactionPrefs) {
+  if (prefs?.shareDeviceInventory !== true) return {};
+  const cause = ActionFailureCauseV1Schema.safeParse(value);
+  if (!cause.success) return {};
+  const { phase, errorClass, errorCode, httpStatus } = cause.data;
+  return { teamCatalogFailureCause: { phase, errorClass, errorCode, httpStatus } };
+}
+
 export function redactVoiceToolResultForProvider(
   toolName: string,
   value: unknown,
@@ -536,7 +544,7 @@ export function redactVoiceToolResultForProvider(
       return { ok: false, errorCode, error: errorCode, details: {
         candidates: projectModelChoices(details.candidates, prefs),
         ...(errorCode === 'provider_model_not_found' && prefs?.shareDeviceInventory === true && details.teamCatalogReason === 'unavailable'
-          ? { teamCatalogReason: 'unavailable' } : {}),
+          ? { teamCatalogReason: 'unavailable', ...projectVoiceTeamCatalogFailure(details.teamCatalogFailureCause, prefs) } : {}),
       } };
     }
     if (optionsLookup) {
@@ -553,6 +561,7 @@ export function redactVoiceToolResultForProvider(
           ...(modelSource ? { optionsSourceId } : { actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, fieldPath: 'modelSelection' }),
           options: projectModelChoices(result.options, prefs),
           ...projectModelPaging(result),
+          ...projectVoiceTeamCatalogFailure(result.teamCatalogFailureCause, prefs),
         };
       }
       if (source === CONNECTED_SERVICES_OPTIONS_SOURCE_ID) {

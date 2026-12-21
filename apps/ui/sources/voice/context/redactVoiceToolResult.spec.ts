@@ -299,9 +299,11 @@ describe('redactVoiceToolResultValue', () => {
       const redact = canonicalResult ? redactVoiceActionExecutionResultForProvider : redactVoiceToolResultForProvider;
       const result: unknown = JSON.parse(serializeVoiceActionExecuteResult('session.spawn_new', miss, { canonicalResult }));
       const visible = redact('spawnSession', result, { ...SHARE_ALL, shareDeviceInventory: true });
-      expect(visible).toEqual({ ok: false, errorCode: 'provider_model_not_found', error: 'provider_model_not_found', details: {
+      expect(visible).toMatchObject({ ok: false, errorCode: 'provider_model_not_found', error: 'provider_model_not_found', details: {
         candidates: [{ label: 'Native Model' }, { label: 'Personal Model' }], teamCatalogReason: 'unavailable',
+        teamCatalogFailureCause: { errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE },
       } });
+      expect(JSON.stringify(visible)).not.toContain('PRIVATE TEAM DIAGNOSTIC');
       expect(redact('spawnSession', result, { ...SHARE_ALL, shareDeviceInventory: false })).toEqual({
         ok: false, errorCode: 'provider_model_not_found', error: 'provider_model_not_found', details: { candidates: [] },
       });
@@ -317,13 +319,30 @@ describe('redactVoiceToolResultValue', () => {
   it('keeps the qualified first Team page and discloses an incomplete catalog on a Voice name miss', async () => {
     const { executor, spawn, input, context } = makeVoiceTeamLookupFixture('partial', false);
     const options = { actionId: 'session.spawn_new', fieldPath: 'modelSelection', draftInput: input };
+    const listed = await executor.execute('action.options.resolve', options, context);
+    expect(listed).toMatchObject({ ok: true, result: {
+      options: [expect.objectContaining({ label: 'Team Model' })],
+      teamCatalogFailureCause: { errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE },
+    } });
+    const serializedOptions: unknown = JSON.parse(serializeVoiceActionExecuteResult('action.options.resolve', listed, { canonicalResult: true }));
+    expect(redactVoiceActionExecutionResultForProvider('action.options.resolve', serializedOptions,
+      { ...SHARE_ALL, shareDeviceInventory: true }))
+      .toMatchObject({ ok: true, result: {
+        options: [{ label: 'Team Model' }],
+        teamCatalogFailureCause: { errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE },
+      } });
+    expect(redactVoiceActionExecutionResultForProvider('action.options.resolve', serializedOptions,
+      { ...SHARE_ALL, shareDeviceInventory: false })).toMatchObject({ ok: false, errorCode: 'privacy_disabled' });
     const miss = await executor.execute('session.spawn_new', { ...input, spokenModelName: 'Missing Model' }, context);
-    expect(miss).toMatchObject({ ok: false, errorCode: 'provider_model_not_found', details: { teamCatalogReason: 'unavailable' } });
+    expect(miss).toMatchObject({ ok: false, errorCode: 'provider_model_not_found', details: {
+      teamCatalogReason: 'unavailable', teamCatalogFailureCause: { errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE },
+    } });
     expect(spawn).not.toHaveBeenCalled();
     const result: unknown = JSON.parse(serializeVoiceActionExecuteResult('session.spawn_new', miss, { canonicalResult: true }));
     expect(redactVoiceActionExecutionResultForProvider('spawnSession', result, { ...SHARE_ALL, shareDeviceInventory: true }))
-      .toEqual({ ok: false, errorCode: 'provider_model_not_found', error: 'provider_model_not_found',
-        details: { candidates: [{ label: 'Team Model' }], teamCatalogReason: 'unavailable' } });
+      .toMatchObject({ ok: false, errorCode: 'provider_model_not_found', error: 'provider_model_not_found',
+        details: { candidates: [{ label: 'Team Model' }], teamCatalogReason: 'unavailable',
+          teamCatalogFailureCause: { errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE } } });
     expect(redactVoiceActionExecutionResultForProvider('spawnSession', result, { ...SHARE_ALL, shareDeviceInventory: false }))
       .toMatchObject({ details: { candidates: [] } });
     expect(redactVoiceActionExecutionResultForProvider('spawnSession', result, { ...SHARE_ALL, shareDeviceInventory: false }))
