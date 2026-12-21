@@ -26,7 +26,7 @@ import { activatePluginRuntimeRegistry } from '../manager';
 import { createDatabaseEnginesService } from './databaseEngines';
 
 describe('installed ClickHouse engine through Workbench', () => {
-    it('activates the separately installed ClickHouse engine and pages through Workbench', async () => {
+    it('activates the separately installed ClickHouse engine, pages through Workbench, and preserves one-time Describe and saved Connect refusals', async () => {
         const candidates = import.meta.glob<PluginDaemonModuleNamespace & { manifest: { id: string; version: string } }>(
             '../../../../../../../packages/plugins/database-clickhouse/src/index.ts',
         );
