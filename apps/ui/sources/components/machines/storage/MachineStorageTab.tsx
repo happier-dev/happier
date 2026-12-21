@@ -22,6 +22,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { MachineOfflineNotice } from '@/components/machines/page/MachineOfflineNotice';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -1115,7 +1116,8 @@ function StorageLoading(props: Readonly<{
           <HappierSkeletonBlock color={color} width="45%" height={12} />
         </View>
       </ItemGroup>
-      <ItemGroup title={t('machineStorage.states.loading')}>
+      {/* The section's own title arrives with its sizes; the notice above already says what is happening. */}
+      <ItemGroup title={<SkeletonTitle lineHeight={happierPageTextMetrics('sectionTitle').lineHeight} />}>
         {Array.from({ length: 6 }, (_, index) => (
           <View key={index} style={styles.skeletonRow}>
             <HappierSkeletonBlock color={color} width="36%" height={14} />
