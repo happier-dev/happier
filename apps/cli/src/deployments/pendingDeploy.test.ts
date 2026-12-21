@@ -445,4 +445,234 @@ describe('waitForPlatformDeploymentReceiptForHost unattended observation', () =>
             await settledRejection;
         }
     });
+
+    it('never calls observeReceipt across quiet running ticks when failureObserver is enrolled and settles on terminal invalidation', async () => {
+        const events = createStablePluginEventsBroker();
+        const controller = new AbortController();
+        const header = createDeploymentReceiptHeaderV1({ state: 'running', revision: 1, settledAtMs: undefined });
+        const serverId = 'home';
+        let observeCalls = 0;
+
+        const waitPromise = waitForPlatformDeploymentReceiptForHost({
+            serverId,
+            events,
+            statusIntervalMs: 1000,
+            failureObserver: { status: 'enrolled' },
+            context: {
+                signal: controller.signal,
+                operationAcceptance: { operationId: header.actionOperationId, accept() {} },
+            },
+            initial: {
+                ok: true,
+                environmentId: header.environmentId,
+                deploymentId: header.id,
+                revision: 1,
+                deploymentRevision: 1,
+                state: 'running',
+            },
+        }, {
+            readReceipt: async () => header,
+            readEnvironmentRevision: async () => 9,
+            observeReceipt: async () => {
+                observeCalls += 1;
+                return {
+                    ok: true,
+                    result: {
+                        ok: true,
+                        environmentId: header.environmentId,
+                        revision: 1,
+                        deploymentId: header.id,
+                        deploymentRevision: 1,
+                        state: 'running',
+                    },
+                };
+            },
+        });
+        try {
+            // Long quiet running deploy across 5 statusIntervalMs ticks with no receipt-invalidated events.
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(observeCalls).toBe(0);
+            expect(vi.getTimerCount()).toBe(0);
+
+            const settledChange = buildDeploymentAccountChangeV1({
+                environmentId: header.environmentId,
+                deploymentId: header.id,
+                revision: 2,
+            });
+            const completion = buildDeploymentReceiptCompletionWakeV1(header.environmentId, header.id, {
+                state: 'succeeded',
+                revision: 2,
+                occurredAt: 5100,
+            });
+            for (const event of await projectDeploymentReceiptInvalidationsForHost(
+                { t: 'account-change', entityIds: [settledChange.entityId, completion] },
+                async () => serverId,
+            )) {
+                events.publishHostEventEnvelope(event);
+            }
+
+            await expect(waitPromise).resolves.toMatchObject({
+                ok: true,
+                environmentId: header.environmentId,
+                deploymentId: header.id,
+                deploymentRevision: 2,
+                revision: 9,
+                state: 'succeeded',
+            });
+            expect(observeCalls).toBe(0);
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            controller.abort();
+            await waitPromise.catch(() => undefined);
+        }
+    });
+
+    it('arms autonomous observation and settles cleanly when failureObserver is unavailable', async () => {
+        const events = createStablePluginEventsBroker();
+        const controller = new AbortController();
+        const header = createDeploymentReceiptHeaderV1({ state: 'running', revision: 1, settledAtMs: undefined });
+        const serverId = 'home';
+        let current = header;
+        let observeCalls = 0;
+
+        const waitPromise = waitForPlatformDeploymentReceiptForHost({
+            serverId,
+            events,
+            statusIntervalMs: 1000,
+            failureObserver: { status: 'unavailable' },
+            context: {
+                signal: controller.signal,
+                operationAcceptance: { operationId: header.actionOperationId, accept() {} },
+            },
+            initial: {
+                ok: true,
+                environmentId: header.environmentId,
+                deploymentId: header.id,
+                revision: 1,
+                deploymentRevision: 1,
+                state: 'running',
+            },
+        }, {
+            readReceipt: async () => current,
+            readEnvironmentRevision: async () => 10,
+            observeReceipt: async () => {
+                observeCalls += 1;
+                current = createDeploymentReceiptHeaderV1({ ...header, state: 'succeeded', revision: 2, settledAtMs: 1100 });
+                return {
+                    ok: true,
+                    result: {
+                        ok: true,
+                        environmentId: header.environmentId,
+                        revision: 1,
+                        deploymentId: header.id,
+                        deploymentRevision: 2,
+                        state: 'succeeded',
+                    },
+                };
+            },
+        });
+        try {
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(observeCalls).toBe(1);
+            await expect(waitPromise).resolves.toMatchObject({
+                ok: true,
+                environmentId: header.environmentId,
+                deploymentId: header.id,
+                deploymentRevision: 2,
+                revision: 10,
+                state: 'succeeded',
+            });
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            controller.abort();
+            await waitPromise.catch(() => undefined);
+        }
+    });
+
+    it('disarms autonomous observation once followerActiveSignal indicates an active enrolled follower', async () => {
+        const events = createStablePluginEventsBroker();
+        const controller = new AbortController();
+        const followerActive = new AbortController();
+        const header = createDeploymentReceiptHeaderV1({ state: 'running', revision: 1, settledAtMs: undefined });
+        const serverId = 'home';
+        let observeCalls = 0;
+
+        const waitPromise = waitForPlatformDeploymentReceiptForHost({
+            serverId,
+            events,
+            statusIntervalMs: 1000,
+            followerActiveSignal: followerActive.signal,
+            context: {
+                signal: controller.signal,
+                operationAcceptance: { operationId: header.actionOperationId, accept() {} },
+            },
+            initial: {
+                ok: true,
+                environmentId: header.environmentId,
+                deploymentId: header.id,
+                revision: 1,
+                deploymentRevision: 1,
+                state: 'running',
+            },
+        }, {
+            readReceipt: async () => header,
+            readEnvironmentRevision: async () => 11,
+            observeReceipt: async () => {
+                observeCalls += 1;
+                return {
+                    ok: true,
+                    result: {
+                        ok: true,
+                        environmentId: header.environmentId,
+                        revision: 1,
+                        deploymentId: header.id,
+                        deploymentRevision: 1,
+                        state: 'running',
+                    },
+                };
+            },
+        });
+        try {
+            await vi.advanceTimersByTimeAsync(200);
+            expect(vi.getTimerCount()).toBe(1);
+
+            // Enrolled follower takes over observation without invalidating a quiet running receipt.
+            followerActive.abort();
+            expect(vi.getTimerCount()).toBe(0);
+
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(observeCalls).toBe(0);
+
+            const settledChange = buildDeploymentAccountChangeV1({
+                environmentId: header.environmentId,
+                deploymentId: header.id,
+                revision: 2,
+            });
+            const completion = buildDeploymentReceiptCompletionWakeV1(header.environmentId, header.id, {
+                state: 'succeeded',
+                revision: 2,
+                occurredAt: 5300,
+            });
+            for (const event of await projectDeploymentReceiptInvalidationsForHost(
+                { t: 'account-change', entityIds: [settledChange.entityId, completion] },
+                async () => serverId,
+            )) {
+                events.publishHostEventEnvelope(event);
+            }
+
+            await expect(waitPromise).resolves.toMatchObject({
+                ok: true,
+                environmentId: header.environmentId,
+                deploymentId: header.id,
+                deploymentRevision: 2,
+                revision: 11,
+                state: 'succeeded',
+            });
+            expect(observeCalls).toBe(0);
+            expect(vi.getTimerCount()).toBe(0);
+        } finally {
+            controller.abort();
+            await waitPromise.catch(() => undefined);
+        }
+    });
 });

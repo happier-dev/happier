@@ -315,18 +315,20 @@ function readObservedReceiptState(result: unknown): string | undefined {
     return typeof state === 'string' ? state : undefined;
 }
 
-/** Consume the follower's committed result, or drive retained observation when no follower advances the receipt. */
+/** Consume the follower's committed result, or drive retained observation when no follower is enrolled. */
 export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<{
     serverId: string; initial: Extract<DeploymentReceiptResultV1, { ok: true; deploymentId: string }>;
     context: ActionExecutorContext; events: StablePluginEventsBroker;
     statusIntervalMs?: number;
+    failureObserver?: Readonly<{ status: 'enrolled' | 'unavailable' }>;
+    followerActiveSignal?: AbortSignal;
 }>, host: Readonly<{
     readReceipt(signal: AbortSignal): Promise<DeploymentReceiptHeaderV1>;
     readEnvironmentRevision(): Promise<number>;
     observeReceipt?(signal: AbortSignal): Promise<ActionExecuteResult>;
     now?(): number;
 }>) {
-    const { context, initial, serverId } = request;
+    const { context, initial, serverId, followerActiveSignal } = request;
     const { environmentId, deploymentId } = initial;
     const acceptance = context.operationAcceptance;
     if (!acceptance) return refuse('action_operation_unavailable');
@@ -334,6 +336,11 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
         ? request.statusIntervalMs : undefined;
     const observeReceipt = host.observeReceipt;
     const now = host.now ?? Date.now;
+    const isAutonomousObservationEnabled = () =>
+        request.failureObserver?.status !== 'enrolled'
+        && followerActiveSignal?.aborted !== true
+        && observeReceipt !== undefined
+        && statusIntervalMs !== undefined;
 
     const createDeferred = <T>() => {
         let resolve!: (value: T | PromiseLike<T>) => void;
@@ -375,16 +382,27 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
                 return;
             }
             let done = false;
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const clearPendingTimer = () => {
+                if (timer !== undefined) {
+                    clearTimeout(timer);
+                    timer = undefined;
+                }
+            };
             const finish = (outcome: 'invalidated' | 'timeout' | 'abort') => {
                 if (done) return;
                 done = true;
-                clearTimeout(timer);
+                clearPendingTimer();
                 signal.removeEventListener('abort', onAbort);
+                followerActiveSignal?.removeEventListener('abort', clearPendingTimer);
                 if (outcome === 'abort') reject(signal.reason);
                 else resolve(outcome);
             };
             const onAbort = () => finish('abort');
-            const timer = setTimeout(() => finish('timeout'), Math.max(0, delayMs));
+            if (followerActiveSignal?.aborted !== true) {
+                timer = setTimeout(() => finish('timeout'), Math.max(0, delayMs));
+                followerActiveSignal?.addEventListener('abort', clearPendingTimer, { once: true });
+            }
             signal.addEventListener('abort', onAbort, { once: true });
             void invalidated.promise.then(() => finish('invalidated'));
         });
@@ -393,7 +411,7 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
         acceptance.accept({ ok: true, kind: 'pending', environmentId, revision: initial.revision,
             actionOperationId: acceptance.operationId });
         const reconcile = async () => {
-            let canObserve = observeReceipt !== undefined && statusIntervalMs !== undefined;
+            let canObserve = isAutonomousObservationEnabled();
             let nextDelayMs: number | undefined = canObserve ? statusIntervalMs : undefined;
             let shouldReadReceipt = true;
             for (;;) {
@@ -407,14 +425,17 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
                     }, current.revision, current.startedAtMs ?? current.requestedAtMs);
                     if (completion) return completion;
                 }
+                if (!isAutonomousObservationEnabled()) canObserve = false;
                 const wake = await waitForInvalidationOrTimeout(canObserve ? nextDelayMs : undefined);
                 if (wake === 'invalidated') {
                     invalidated = createDeferred<void>();
+                    canObserve = canObserve && isAutonomousObservationEnabled();
                     nextDelayMs = canObserve ? statusIntervalMs : undefined;
                     shouldReadReceipt = true;
                     continue;
                 }
-                if (!observeReceipt || statusIntervalMs === undefined) {
+                if (!isAutonomousObservationEnabled() || !observeReceipt || statusIntervalMs === undefined) {
+                    canObserve = false;
                     shouldReadReceipt = true;
                     continue;
                 }
