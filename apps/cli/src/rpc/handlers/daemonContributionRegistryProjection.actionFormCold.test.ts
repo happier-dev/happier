@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
@@ -8,12 +9,41 @@ import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/ad
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { readCanonicalPluginManifest } from '@/plugins/manifest/normalize';
 import { buildPluginContributionRegistry } from '@/plugins/projection/registry/normalize/package';
+import { readBundledPluginManifestInput } from '@/plugins/projection/registry/builtIn/manifestFile';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import type { ResolvedActionContribution } from '@/plugins/projection/registry/types';
 import { resolveRegistryConnectedAccountActionFormPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
 import { registerDaemonContributionRegistryProjectionHandler } from './daemonContributionRegistryProjection';
 
+function resolveDeclaredActions(manifest: NonNullable<ReturnType<typeof readCanonicalPluginManifest>>, provenance: ResolvedActionContribution['provenance']) {
+    const normalized = buildPluginContributionRegistry({ loadedPlugins: [{
+        pluginId: manifest.id, manifest, pluginRootPath: `/plugins/${manifest.id}`,
+        manifestPath: `/plugins/${manifest.id}/plugin.json`, daemonEntryPath: `/plugins/${manifest.id}/daemon.js`,
+        devDaemonEntryPath: null,
+        sourceSpec: { kind: 'path', locator: `/plugins/${manifest.id}`, trustPolicy: 'local_trusted', installPolicy: 'link' },
+    }] });
+    return createResolvedContributionRegistry({ actions: normalized.actions.map((action): ResolvedActionContribution => ({
+        ...action, provenance, source: { kind: 'path' },
+    })) });
+}
+
 describe('cold installed plugin Action form admission', () => {
+    it('admits the bundled Azure DevOps Review Prepare form for the configured account service', () => {
+        const manifest = readCanonicalPluginManifest(readBundledPluginManifestInput(
+            { manifestRelativePath: 'assets/bundled-plugin-manifests/scm-azure-devops.json' },
+            fileURLToPath(new URL('../../../', import.meta.url)),
+        ));
+        if (!manifest) throw new Error('Expected the bundled Azure DevOps manifest');
+        const prepareActionId = manifest.contributes.targetedPluginContributions
+            .find(contribution => contribution.target.pluginId === 'happier.triage')?.operations.prepareReviewWorkspace;
+        if (!prepareActionId) throw new Error('Expected the Azure DevOps Review Prepare contribution');
+        expect(resolveRegistryConnectedAccountActionFormPurposeAuthorization({
+            registry: resolveDeclaredActions(manifest, 'first_party'),
+            qualifiedActionId: `${manifest.id}/${prepareActionId}`,
+            fieldPath: 'instance.binding.account',
+        })).toMatchObject({ serviceRefs: [{ pluginId: manifest.id, localId: 'azure-devops-account' }] });
+    });
+
     it.each([['channel-email', 'channel/setup-v1'], ['channel-telegram', 'telegram/prepare-bot']] as const)('admits the authored %s setup credential field through the canonical form-purpose owner', async (packageId, setupId) => {
         const { PLUGIN_MANIFEST }: Readonly<{ PLUGIN_MANIFEST: unknown }> = await import(
             new URL(`../../../../../packages/plugins/${packageId}/src/plugin.ts`, import.meta.url).href
@@ -22,15 +52,7 @@ describe('cold installed plugin Action form admission', () => {
         if (!manifest) throw new Error('Expected authored provider manifest');
         const setup = manifest.contributes.actions.find(action => action.id === setupId);
         if (!setup) throw new Error('Expected declared provider setup Action');
-        const normalized = buildPluginContributionRegistry({ loadedPlugins: [{
-            pluginId: manifest.id, manifest, pluginRootPath: `/plugins/${manifest.id}`,
-            manifestPath: `/plugins/${manifest.id}/plugin.json`, daemonEntryPath: `/plugins/${manifest.id}/daemon.js`,
-            devDaemonEntryPath: null,
-            sourceSpec: { kind: 'path', locator: `/plugins/${manifest.id}`, trustPolicy: 'local_trusted', installPolicy: 'link' },
-        }] });
-        const registry = createResolvedContributionRegistry({ actions: normalized.actions.map((action): ResolvedActionContribution => ({
-            ...action, provenance: 'external', source: { kind: 'path' },
-        })) });
+        const registry = resolveDeclaredActions(manifest, 'external');
         expect(resolveRegistryConnectedAccountActionFormPurposeAuthorization({ registry,
             qualifiedActionId: `${manifest.id}/${setup.id}`, fieldPath: 'credentialRef' })).toMatchObject({
             action: { pluginId: manifest.id, localId: setup.id },

@@ -196,10 +196,10 @@ export const AZURE_DEVOPS_PLUGIN = definePlugin({
     }, {
       id: AZURE_DEVOPS_TRIAGE_PURPOSE,
       capability: 'connectedAccounts',
-      reason: 'Materialize only the exact selected Azure DevOps account for Azure DevOps API requests.',
+      reason: 'Select the configured Azure DevOps account and materialize it for Azure DevOps API requests.',
       scope: {
         serviceRefs: [AZURE_DEVOPS_CONNECTED_ACCOUNT_ID],
-        operations: ['use'],
+        operations: ['select', 'use'],
         materializationKinds: ['httpHeaders'],
       },
     }, {
