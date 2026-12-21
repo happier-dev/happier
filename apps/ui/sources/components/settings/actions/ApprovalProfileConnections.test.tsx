@@ -248,6 +248,28 @@ function gate() {
 }
 
 describe('saving a profile that keys use', () => {
+    it('saves drafted rules without overwriting profile metadata edited in another client', async () => {
+        const first = await openAction();
+        await editOff(first);
+        await first.unmount();
+
+        const { revision } = await readProfile();
+        const metadata = { name: 'Updated assistants', description: 'Updated connection description' };
+        await saveHere({ kind: 'update', id: PROFILE, expectedRevision: revision, profile: { ...content.profile, ...metadata } });
+        expect((await readProfile()).profile).toMatchObject(metadata);
+
+        const reopened = await openAction();
+        await vi.waitFor(() => {
+            expect(reopened.findByTestId(SAVE)).not.toBeNull();
+            expect(reopened.findByTestId(SAVE)?.props.disabled).not.toBe(true);
+        });
+        await reopened.pressByTestIdAsync(SAVE);
+        await vi.waitFor(() => expect(reopened.findByTestId(SAVE)).toBeNull());
+        const { profile } = await readProfile();
+        expect(profile.actions?.[SESSION_MESSAGE_SEND_ACTION_ID_V1]?.disabledSurfaces).toContain('mcp');
+        expect(profile).toMatchObject(metadata);
+    });
+
     it('does zero token collection reads for a Session-attention-only profile draft', async () => {
         const { approvalProfileCredentialRulesEqualV1, toApprovalProfileContentV1 } = await import('@happier-dev/protocol/actions/approvalProfileArtifactV1');
         const actionId = 'session.user_action.answer';

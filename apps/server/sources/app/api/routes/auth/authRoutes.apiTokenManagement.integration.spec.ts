@@ -31,8 +31,9 @@ import {
     readServerEnabledBit,
 } from "@happier-dev/protocol";
 import {
+    ApprovalProfileArtifactChangeV1Schema,
     executeApprovalProfileArtifactChangeV1,
-    type ApprovalProfileArtifactChangeV1,
+    listReadableApprovalProfilesV1,
     type ApprovalProfileArtifactStoreV1,
 } from "@happier-dev/protocol/actions/approvalProfileArtifactV1";
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, decodeArtifactKindV1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
@@ -326,7 +327,7 @@ describe("authRoutes (API-token management) (integration)", () => {
         }
     });
 
-    it("keeps the same root and child usable after an encrypted approval profile rename", async () => {
+    it("keeps the same root and child usable after encrypted profile metadata edits and a no-op", async () => {
         const owner = await createRotatedE2eeAccount();
         const serverIdentityId = await getOrCreateServerIdentityId();
         await initializeServerIdentityCache();
@@ -365,9 +366,12 @@ describe("authRoutes (API-token management) (integration)", () => {
             } }, { serverIdentityId, resolveServerFeaturesSnapshot: () => ({ status: "ready", features }) });
             // The profile owner produces the edit; the real CLI transport seals
             // and sends it to the fixture Home with its actual identity and URL.
-            const save = async (profileChange: ApprovalProfileArtifactChangeV1) => {
+            const save = async (profileChange: unknown) => {
+                const parsed = ApprovalProfileArtifactChangeV1Schema.safeParse(profileChange);
+                expect(parsed.success, "Approval profile edit is accepted by the signed Action schema").toBe(true);
+                if (!parsed.success) throw parsed.error;
                 const result = await runWithServerHttpBaseUrl(serverHttpBaseUrl,
-                    () => executeApprovalProfileArtifactChangeV1(store, profileChange));
+                    () => executeApprovalProfileArtifactChangeV1(store, parsed.data));
                 if (!result.ok) throw new Error(`Profile save failed: ${result.errorCode}`);
                 return result;
             };
@@ -406,16 +410,30 @@ describe("authRoutes (API-token management) (integration)", () => {
                 expect(before.statusCode, before.body).toBe(200);
                 expect(before.json()).toMatchObject({ execution: { ok: true } });
             }
-            const renamed = await save({ kind: "update", id, expectedRevision: revision, profile: {
-                ...profile, name: "Renamed profile",
-            } });
-            expect(renamed.profile).toMatchObject({ id, profile: { name: "Renamed profile" } });
-            expect(renamed.result.profileChange.revision).not.toEqual(revision);
-            for (const [kind, token] of [["root", root.token], ["embed", child.token]] as const) {
-                const after = await readUsage(token);
-                const outcome = `${kind} bearer after the acknowledged rename`;
-                expect.soft(after.statusCode, `${outcome}: ${after.body}`).toBe(200);
-                expect.soft(after.json(), outcome).toMatchObject({ execution: { ok: true } });
+            const renamed = { ...profile, name: "Renamed profile" };
+            const described = { ...renamed, description: "Read-only usage pricing" };
+            let currentRevision = revision;
+            for (const edit of [
+                { label: "rename", content: renamed, changesRevision: true },
+                { label: "description edit", content: described, changesRevision: true },
+                { label: "no-op", content: described, changesRevision: false },
+            ]) {
+                const updated = await save({ kind: "update", id, expectedRevision: currentRevision, profile: edit.content });
+                const nextRevision = updated.result.profileChange.revision;
+                if (edit.changesRevision) expect(nextRevision, edit.label).not.toEqual(currentRevision);
+                else expect(nextRevision, edit.label).toEqual(currentRevision);
+                currentRevision = nextRevision;
+                const reopened = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => store.read(id));
+                if (!reopened) throw new Error(`Missing encrypted profile after the ${edit.label}`);
+                expect(listReadableApprovalProfilesV1([reopened]), edit.label).toEqual([
+                    expect.objectContaining({ id, profile: { id, ...edit.content }, revision: currentRevision }),
+                ]);
+                for (const [kind, token] of [["root", root.token], ["embed", child.token]] as const) {
+                    const after = await readUsage(token);
+                    const outcome = `${kind} bearer after the ${edit.label}`;
+                    expect(after.statusCode, outcome).toBe(200);
+                    expect(after.json(), outcome).toMatchObject({ execution: { ok: true } });
+                }
             }
         } finally {
             owner.retiredContent.secretKey.fill(0);

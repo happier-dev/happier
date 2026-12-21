@@ -19,7 +19,7 @@ import type { ApprovalProfileWriter } from '../approvalProfileWrites';
 import { buildActionSettingsEntry, type ActionSettingsContributedAction } from '../buildActionSettingsEntries';
 import { useActionSettingsAvailability } from '../useActionSettingsAvailability';
 import { resolveApprovalProfileActionChoice } from './approvalProfileActionChoice';
-import { acknowledgeSavedApprovalProfileDraft, discardApprovalProfileDraft, haveSameApprovalProfileRules, listApprovalProfileDraftChanges, useApprovalProfileDraft,
+import { acknowledgeSavedApprovalProfileDraft, discardApprovalProfileDraft, haveSameApprovalProfileRules, listApprovalProfileDraftChanges, pickApprovalProfileDraftRules, useApprovalProfileDraft,
     type ApprovalProfileDraft } from './approvalProfileDrafts';
 
 const NAMED_ACTIONS = 3;
@@ -140,9 +140,9 @@ function DraftNotice(props: Readonly<React.ComponentProps<typeof ApprovalProfile
         }
         setSaving(true);
         try {
-            // A rename saved while the draft was open keeps its name; only the rules come from the draft.
+            // Only the rules come from the draft. Keep metadata saved while it was open.
             const result = await props.write({ profileChange: { kind: 'update', id: profileRow.id, expectedRevision: profileRow.revision,
-                profile: toApprovalProfileContentV1({ ...draft.profile, name }) } });
+                profile: toApprovalProfileContentV1({ ...profileRow.profile, ...pickApprovalProfileDraftRules(draft.profile) }) } });
             if (result.ok) props.acknowledgeSave();
         } finally {
             setSaving(false);

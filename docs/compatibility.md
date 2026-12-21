@@ -13529,6 +13529,13 @@ Homes reject the new selectors. The inspected 0.2 frontier `63d8351d43f`
 has no corresponding API token list or profile-binding owner. Stored data and
 the wire epoch are unchanged.
 
+In unreleased 0.3, the closed Approval Profile V1 mutation and Artifact body
+accept an optional `description`. Updated readers open profiles that omit it.
+Earlier strict development readers cannot open a profile containing it, so
+load matching App and CLI readers before writing a description. The field
+follows the Account mode of the Artifact body and leaves the credential grant
+unchanged. The inspected 0.2 frontier `63d8351d43f` has no Approval Profile V1.
+
 Unreleased 0.3 hosted Studio context can include the optional `postedGifRevision`
 presentation value. A changed value retires the rendered GIF resolution. An
 omitted value leaves the launch context without live GIF invalidation. Use

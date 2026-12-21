@@ -20,9 +20,15 @@ const subscribe = (listener: () => void) => {
     return () => { listeners.delete(listener); };
 };
 
-/** What a profile decides, without its name or id: a rename is saved at once and never part of a draft. */
+/** A draft edits rules. Metadata comes from the current saved profile. */
+export function pickApprovalProfileDraftRules(profile: ApprovalProfileV1) {
+    const { unlistedDefault, actions, approvalWaivedSurfaces } = profile;
+    return { unlistedDefault, actions, approvalWaivedSurfaces };
+}
+
 function rulesOf(profile: ApprovalProfileV1) {
-    return { off: profile.unlistedDefault === 'off', actions: profile.actions ?? {}, waived: profile.approvalWaivedSurfaces ?? {} };
+    const { unlistedDefault, actions, approvalWaivedSurfaces } = pickApprovalProfileDraftRules(profile);
+    return { off: unlistedDefault === 'off', actions: actions ?? {}, waived: approvalWaivedSurfaces ?? {} };
 }
 
 export function haveSameApprovalProfileRules(left: ApprovalProfileV1, right: ApprovalProfileV1): boolean {

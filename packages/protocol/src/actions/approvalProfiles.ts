@@ -223,6 +223,7 @@ export type ApprovalProfileSessionAttentionDecisionV1 =
 export const ApprovalProfileV1Schema = lazyZodSchema(() => z.strictObject({
   id: ApprovalProfileIdV1Schema,
   name: z.string().check(z.trim(), z.minLength(1)),
+  description: z.optional(z.string()),
   unlistedDefault: z.optional(z.enum(['inherit', 'off'])),
   actions: z.optional(z.record(z.string(), ApprovalProfileActionRowV1Schema)),
   approvalWaivedSurfaces: z.optional(z.record(z.string(), ApprovalProfileSurfaceListV1Schema)),
