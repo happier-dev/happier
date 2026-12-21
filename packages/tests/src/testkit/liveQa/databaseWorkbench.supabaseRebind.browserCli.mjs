@@ -12,7 +12,6 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 
-import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 
 import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
@@ -23,6 +22,7 @@ import { replaySupabaseWriterWrite } from './databaseWorkbench.supabaseWriterReb
 import { replaySupabasePairedHistory } from './databaseWorkbench.supabasePairedHistory.mjs';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 import { databaseWorkbenchConnectedAccount } from './databaseWorkbenchConnectedAccount.mjs';
+import { assertDatabaseWorkbenchMarker } from './databaseWorkbenchStatementMarker.ts';
 import { openWorkbenchFromPalette } from './databaseWorkbenchPaletteReplay.mjs';
 import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
 
@@ -30,13 +30,6 @@ const statement = 'SELECT label FROM public.dbw_invoices WHERE id = 1';
 const supabase = { pluginId: 'happier.deploy.supabase', localId: 'supabase' };
 const unwrap = response => response?.liveExecution?.result ?? response?.execution?.result ?? response?.value ?? response?.result ?? response;
 const readInput = target => ({ operation: 'statement.run', target, mode: 'read', statement: { sql: statement, parameters: [] } });
-const assertMarker = (output, marker) => {
-    const result = DatabaseOperationResultV1Schema.parse(output);
-    assert(result.ok && result.operation === 'statement.run', 'Expected the signed database statement to succeed');
-    const [selected] = result.results;
-    assert.deepEqual(selected.columns.map(column => column.name), ['label']);
-    assert.deepEqual(selected.rows.map(row => row.cells), [[{ type: 'text', value: marker }]]);
-};
 
 /** Mount the selected Supabase Link with its retained direct login, bind the
  * supplied Saved Secret via the product, and prove that the same signed target
@@ -89,7 +82,7 @@ async function replaySupabaseReadRebind(resources, fixture) {
         });
 
         step = 'signed readback of the same selected Link after mounted attach';
-        assertMarker(await action(DATABASE_STATEMENT_RUN_ACTION_ID_V1, readInput(target)), marker);
+        assertDatabaseWorkbenchMarker(await action(DATABASE_STATEMENT_RUN_ACTION_ID_V1, readInput(target)), marker, 'label');
     } catch (error) {
         const name = /^[A-Za-z0-9_]{1,60}$/u.test(error?.name ?? '') ? error.name : 'Error';
         throw new Error('R2 ' + step + ' failed (' + name + ')');
@@ -278,7 +271,7 @@ async function replay(resources, fixture, { rebindOnly, lastLook, palette, paire
 
         if (palette) {
             await bind('readOnlyPassword', (await saveSecret('Palette reader', fixture.paletteReader)).source);
-            assertMarker(await action(DATABASE_STATEMENT_RUN_ACTION_ID_V1, readInput(target)), marker);
+            assertDatabaseWorkbenchMarker(await action(DATABASE_STATEMENT_RUN_ACTION_ID_V1, readInput(target)), marker, 'label');
             const catalogue = await action(DATABASE_TARGETS_LIST_ACTION_ID_V1, { scope: { kind: 'catalog' } });
             assert.equal(catalogue.targets.filter(item => item.target.targetLinkId === owned.linkId).length, 1);
             await resources.browserStep(async (page, open) => {
@@ -299,7 +292,7 @@ async function replay(resources, fixture, { rebindOnly, lastLook, palette, paire
         }
         await bind('write', (await saveSecret('writer', writer)).source);
         if (!rebindOnly) {
-            assertMarker(await action(DATABASE_STATEMENT_RUN_ACTION_ID_V1, readInput(target)), marker);
+            assertDatabaseWorkbenchMarker(await action(DATABASE_STATEMENT_RUN_ACTION_ID_V1, readInput(target)), marker, 'label');
             console.log('PASS Supabase selected writer-only read');
         }
         await bind('readOnlyPassword', (await saveSecret('previous direct reader', directReader)).source);
