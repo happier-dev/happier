@@ -5,7 +5,8 @@ import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingActionIdsV1';
-import { normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { preparePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { readIndexedBundledDeclarationManifest } from '../plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import {
   TriageGetResultV1Schema,
   TriageScanResultV1Schema,
@@ -119,9 +120,15 @@ export async function runProductionExceptionsJourney(
   expect(exact.kind).toBe('present');
 
   // D42: native issue visibility follows Environment membership on the collector.
-  const contract = normalizePluginAccountCollectionContractV1({
+  const telemetryManifest = readIndexedBundledDeclarationManifest(
+    new URL('../../assets/bundled-plugin-manifests/telemetry.json', import.meta.url),
+  );
+  const contribution: unknown = telemetryManifest.contributes.accountCollections.find(
+    (collection: { id: string }) => collection.id === TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1.id,
+  );
+  const { normalized: contract } = preparePluginAccountCollectionContractV1({
     pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId,
-    contribution: TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1 as never,
+    contribution,
   });
   const collectionRef = {
     pluginId: contract.pluginId,
