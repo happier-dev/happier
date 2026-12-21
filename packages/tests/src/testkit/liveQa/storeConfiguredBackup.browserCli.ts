@@ -18,6 +18,7 @@ import {
     DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 as historyAction,
     DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1 as inventoryAction,
     DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 as runAction,
+    DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1 as pruneAction,
     DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1 as verifyAction,
     DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 as updateAction,
     DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 as getAction,
@@ -28,7 +29,8 @@ import { DeploymentActionOutputSchemasV1, DeploymentReceiptGetResultV1Schema } f
 import { DeploymentBackupConfigureInputV1Schema, DeploymentBackupConfigureResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
 import {
     deploymentBackupPolicyV1, DeploymentBackupInventoryResultV1Schema, DeploymentBackupRunResultV1Schema,
-    DeploymentBackupVerifyResultV1Schema, type DeploymentBackupPolicyV1,
+    DeploymentBackupVerifyResultV1Schema, DeploymentBackupPruneInputV1Schema,
+    DeploymentBackupPruneResultV1Schema, type DeploymentBackupPolicyV1,
 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DeploymentBackupHistoryResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
 import { createTestAccountRecoveryAuth, createTestAuth, type TestSigningAuth } from '../auth';
@@ -76,7 +78,7 @@ async function replay(config: ReturnType<typeof configuration>) {
     const recoveryPath = join(testDir, 'recovery');
     const cli = (args: string[], stdin?: string) => runCliJson({
         testDir, cliHomeDir, serverUrl: config.home, webappUrl: config.app, env, args, stdin,
-        label: randomUUID(), timeoutMs: null, launchOptions: { preferSourceEntrypoint: true },
+        label: randomUUID(), timeoutMs: null, acceptedExitCodes: [1], launchOptions: { preferSourceEntrypoint: true },
     });
     const record = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
         ? value as Record<string, unknown> : {};
@@ -305,7 +307,7 @@ async function replay(config: ReturnType<typeof configuration>) {
                 expectedRevision: environment.revision, intent: 'initializeAndSave', configuration: {
                     configRevision: 1, destinationRef: { pluginId: 'happier.backup.destinations', localId: 'local' },
                     occurrenceId: 'local', config: { path: repository }, credentialBindings: [binding], sources: [source],
-                    ownership: { environmentId: row.id, prefix: '' }, retention: { kind: 'keepEverything' },
+                    ownership: { environmentId: row.id, prefix: '' }, retention: { kind: 'keep', last: 1 },
                 }, backupBindings: [{ ...binding, source: { kind: 'secret', ref: credential.ref, resourceRevision: credential.revision } }],
             }), [...target, '--yes']));
         note({ configuration: configured.kind, ...(configured.kind === 'tested' ? { test: configured.test.kind } : {}) });
@@ -391,11 +393,11 @@ async function replay(config: ReturnType<typeof configuration>) {
         assert.equal(failed.history.entries.find(item => item.operationId === failure.operationId)?.state, 'failed');
         note({ result: 'typed-verification-failure', operationId: failure.operationId, code: failure.code, failureStep: failure.step });
         const backupPage = new URL(page.url());
-        const noticeRow = (phase: 'failed' | 'recovered') => page.getByTestId(/^inbox\.item\.notice:/)
-            .filter({ visible: true, hasText: `${name}: backup verify ${phase}` }).first();
-        const openNotice = async (phase: 'failed' | 'recovered', operationId: string) => {
+        const noticeRow = (phase: 'failed' | 'recovered', check: 'verify' | 'prune') => page.getByTestId(/^inbox\.item\.notice:/)
+            .filter({ visible: true, hasText: `${name}: backup ${check} ${phase}` }).first();
+        const openNotice = async (phase: 'failed' | 'recovered', operationId: string, check: 'verify' | 'prune' = 'verify') => {
             await open('/inbox?view=updates');
-            const notice = noticeRow(phase);
+            const notice = noticeRow(phase, check);
             await notice.waitFor();
             const key = await notice.getAttribute('data-testid');
             assert(key?.startsWith('inbox.item.notice:'));
@@ -433,6 +435,48 @@ async function replay(config: ReturnType<typeof configuration>) {
         await open(backupPage.pathname + backupPage.search);
         await visible('project-deployments.environment.settings.backups.sources').waitFor();
         await visible(`project-deployments.environment.settings.backups.history.${nextRun.operationId}`).waitFor();
+        step = 'retain a separate signed Prune failure when the owned repository is unavailable';
+        const pruneInput = DeploymentBackupPruneInputV1Schema.parse({
+            ...recorded.backupTarget, retention: recorded.backupPolicy.retention,
+        });
+        const previousOperations = new Set(afterVerify.history.entries.map(item => item.operationId));
+        await rename(repository, offlineRepository);
+        try {
+            await assert.rejects(() => invoke(pruneAction, pruneInput, [...target, '--yes']));
+        } finally {
+            await rename(offlineRepository, repository);
+        }
+        const afterPruneFailure = await readHistory();
+        const pruneFailed = afterPruneFailure.history.entries.find(item =>
+            !previousOperations.has(item.operationId) && item.action === 'prune' && item.state === 'failed');
+        assert(pruneFailed);
+        assert.equal(pruneFailed.code, 'backup_failed');
+        note({ result: 'native-prune-refused', operationId: pruneFailed.operationId, code: pruneFailed.code, failureStep: pruneFailed.step });
+        assert.equal(afterPruneFailure.lastVerification?.operationId, recovered.operationId);
+        assert.equal(afterPruneFailure.lastSuccessfulBackup?.operationId, nextRun.operationId);
+        step = 'read the independent Prune failure in native Inbox';
+        const pruneNoticeKey = await openNotice('failed', pruneFailed.operationId, 'prune');
+        assert.notEqual(pruneNoticeKey, noticeKey);
+        step = 'remove only the old disposable snapshot through signed Prune';
+        const prune = DeploymentBackupPruneResultV1Schema.parse(await invoke(pruneAction, pruneInput, [...target, '--yes']));
+        assert.equal(prune.environmentId, row.id);
+        assert.notEqual(manifest.snapshot.snapshotId, nextManifest.snapshot.snapshotId);
+        assert.deepEqual(prune.forgottenSnapshotIds, [manifest.snapshot.snapshotId]);
+        const afterPrune = await readHistory();
+        const pruneSucceeded = afterPrune.history.entries.find(item =>
+            !previousOperations.has(item.operationId) && item.action === 'prune' && item.state === 'succeeded');
+        assert(pruneSucceeded);
+        assert.notEqual(pruneSucceeded.operationId, pruneFailed.operationId);
+        assert.equal(afterPrune.history.entries.find(item => item.operationId === pruneFailed.operationId)?.state, 'failed');
+        await open(backupPage.pathname + backupPage.search);
+        await visible('project-deployments.environment.settings.backups.sources').waitFor();
+        step = 'reopen the same Prune notice after independent recovery';
+        assert.equal(await openNotice('recovered', pruneSucceeded.operationId, 'prune'), pruneNoticeKey);
+        await open(backupPage.pathname + backupPage.search);
+        await visible('project-deployments.environment.settings.backups.sources').waitFor();
+        await visible(`project-deployments.environment.settings.backups.history.${nextRun.operationId}`).waitFor();
+        note({ result: 'prune-history-retained', pruneFailureId: pruneFailed.operationId,
+            pruneSuccessId: pruneSucceeded.operationId, forgottenSnapshotCount: prune.forgottenSnapshotIds.length });
         note({ result: 'passed', environmentId: row.id, projectSourceId: row.projectSourceId, machineId,
             configRevision: inventory.configRevision, snapshotsBeforeRun: inventory.snapshots.length, installedRepositoryReads: 0,
             backupOperationId: run.operationId, verificationOperationId: verification.operationId,
