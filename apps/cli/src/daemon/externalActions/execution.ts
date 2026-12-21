@@ -82,7 +82,7 @@ import type { SessionSpawnDirectTargetTransport } from "@/session/actions/create
 import type { ExternalSessionPluginAdmissionOwner } from "@/session/actions/externalSessions/pluginExternalSessionAdmissionOwner";
 import type { ActionExecutorDeps, ActionPrepareResult, RuntimeActionExecute } from "@happier-dev/protocol/actions";
 import { createDaemonExternalActionContributedApprovalReplay, createDaemonExternalActionContributedDefinitionLister, createDaemonExternalActionContributedInvoker } from "@/daemon/externalActions/createDaemonExternalActionContributedInvoker";
-import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from "@/daemon/externalActions/daemonExternalActionTargetResolver";
+import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials, type AdmittedWorkflowApprovalRequester } from "@/daemon/externalActions/daemonExternalActionTargetResolver";
 import type { ExternalActionApprovalReplay, ExternalActionIngressOwner } from "@/rpc/handlers/externalAction";
 import type { CurrentMachineExecutionOriginContext } from "@/api/machine/resolveCurrentMachineExecutionOriginContext";
 import { readInstallationIdentityIfExistsSync } from "@/daemon/identity/store";
@@ -100,7 +100,7 @@ import { createProviderRedactionLease } from "@/providers/spawn/redaction";
 import { createManagedProviderOperationAuthority } from "@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority";
 import { createMachineSharedProviderGatewayResolver } from "@/providers/lifecycle/sharedGatewayIdentity";
 import type { QualifiedConnectedAccountV4Support } from "@/daemon/connectedServices/qualifiedConnectedAccountV4Support";
-import { createWorkflowRequesterCustody } from '@/daemon/workflows/requesterCustody';
+import { acquireWorkflowApprovalRequester, createWorkflowRequesterCustody } from '@/daemon/workflows/requesterCustody';
 import { deliverAdmittedExternalActionRoot } from '@/api/externalActionExecutionAuthorization';
 import { isAxiosError } from 'axios';
 
@@ -644,6 +644,9 @@ resolveServerFeaturesSnapshot?: () =>
         context = executionContext;
       }
       const filesystemActionExecute = apiMachineForSessions?.createFilesystemActionExecutor(params.serverId);
+      // A native replay spends the Workflow Run custody its verified origin admitted,
+      // as the live Run transport and the contributed replay do.
+      let workflowReplayRequester: Awaited<ReturnType<typeof acquireWorkflowApprovalRequester>> = null;
       const resolveRequesterIngress = (context?: RpcActionExecutorContext): RpcHandlerContext | undefined => {
         // Replay restores the original private requester ports after constructing
         // this executor. Resolve them at the effect, not from approval.request.decide.
@@ -652,6 +655,11 @@ resolveServerFeaturesSnapshot?: () =>
         // Ordinary credentialed Session RPC already carries Home's verified
         // Machine ingress. Preserve it for the installed requester/runtime
         // owner; only that owner may select Account custody and assess readiness.
+        if (!requester && workflowReplayRequester) {
+          const { requesterSessionBootstrap, machineAdmission, verifyMachineAdmissionCurrent } = workflowReplayRequester.context;
+          return { ...context, signal: context?.signal ?? replay?.signal ?? new AbortController().signal,
+            requesterSessionBootstrap, callerAuthority: 'account_automation', machineAdmission, verifyMachineAdmissionCurrent };
+        }
         if (!requester) {
           // A complete effect-context pair wins. Never combine half of it with
           // a different replay ingress, and never replace the Artifact's root.
@@ -847,6 +855,19 @@ resolveServerFeaturesSnapshot?: () =>
               ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),
           })
         : externalActionApprovalExecutionOriginCurrentness;
+      const replayApprovalCurrentness: typeof invocationApprovalCurrentness = replay && invocationApprovalCurrentness
+        ? async args => {
+            let admitted: AdmittedWorkflowApprovalRequester | undefined;
+            if (!await invocationApprovalCurrentness({ ...args,
+              onWorkflowRequesterAdmitted: requester => { admitted = requester; } })) return false;
+            if (admitted && externalActionInstallationIdentity && !workflowReplayRequester) {
+              workflowReplayRequester = await acquireWorkflowApprovalRequester({ requester: admitted,
+                serverHttpBaseUrl: params.serverBaseUrl, happyHomeDir: configuration.happyHomeDir,
+                installationId: externalActionInstallationIdentity.installationId, ...(args.signal ? { signal: args.signal } : {}) });
+            }
+            return true;
+          }
+        : invocationApprovalCurrentness;
       const prepareRequesterApprovalExecutionAuthorization = createDaemonApprovalExecutionAuthorizationPreparer({
         machineId: params.machineId, serverId: params.serverId, serverBaseUrl: params.serverBaseUrl,
         resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext,
@@ -1678,7 +1699,7 @@ resolveServerFeaturesSnapshot?: () =>
           } : {}) },
         }, credentials, executeAdmittedSessionCollectorRead),
         targetActionApprovalReplay: invocationContributedApprovalReplay!,
-        isApprovalExecutionOriginCurrent: invocationApprovalCurrentness,
+        isApprovalExecutionOriginCurrent: replayApprovalCurrentness,
         prepareApprovalExecutionAuthorization: prepareInvocationApprovalExecutionAuthorization,
         ...(requesterAccountContext && actionId === 'approval.request.decide'
           && (replay?.artifactId || input && typeof input === 'object' && 'artifactId' in input && typeof input.artifactId === 'string')
@@ -1862,6 +1883,7 @@ resolveServerFeaturesSnapshot?: () =>
           }
           await composerAttachmentLease?.release();
           await timeApprovalPhase('approval.daemon.requester_release', () => release?.());
+          await workflowReplayRequester?.release();
         }
       };
       // Native owners, including Project finite execution, attach observation
