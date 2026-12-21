@@ -7,6 +7,18 @@ export type UsageContributionProjection = 'work' | 'evidence';
 export const USAGE_PRICE_CATALOG_VERSION_QUERY = 'priceCatalogVersion';
 export const USAGE_PRICE_CATALOG_RETAINED = 'price-catalog=retained';
 
+export function formatUsageAnalyticsBatchPath(catalogVersion?: string): string {
+  return catalogVersion
+    ? `/v2/usage/query-batch?${USAGE_PRICE_CATALOG_VERSION_QUERY}=${encodeURIComponent(catalogVersion)}`
+    : '/v2/usage/query-batch';
+}
+
+export function isUsagePriceCatalogRetained(contentType: unknown): boolean {
+  // Fastify can quote token values when it adds a charset.
+  return typeof contentType === 'string' && contentType.split(';').slice(1).some(parameter =>
+    parameter.trim().replace(/="([^"]*)"$/, '=$1') === USAGE_PRICE_CATALOG_RETAINED);
+}
+
 // Across the 147k-row sizing runs, this was the largest tested frame whose
 // decode p99 stayed within Usage's 20 ms work slice for all three encodings.
 const USAGE_CONTRIBUTION_STREAM_FRAME_ROWS = 256;

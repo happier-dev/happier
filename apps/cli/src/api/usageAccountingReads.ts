@@ -7,10 +7,12 @@ import { resolveUsageAccountingAsOfMs, type resolveUsagePageAccountingReads,
   type UsageAccountingSourceSnapshot } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 
 import { collectUsageAnalyticsBatchDelivery, createUsageAnalyticsBatchAdmission, formatUsageAnalyticsBatchAccept,
-  UsageAccountingBatchAdmissionError, type UsageAccountingBatchValue } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+  formatUsageAnalyticsBatchPath, isUsagePriceCatalogRetained, UsageAccountingBatchAdmissionError,
+  type UsageAccountingBatchValue } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { admitUsageAnalyticsServerPrices } from '@happier-dev/protocol/usage/usageCostFacts';
 import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { createUsageNdjsonFramer } from '@happier-dev/protocol/usage/usageNdjson';
+import { getUsageModelPriceCatalogVersion } from '@happier-dev/protocol/usage/usagePricingReuse';
 import type { ServerFeaturesSnapshotReadInput } from '../features/serverFeaturesSnapshotStore';
 
 export async function readUsageCompactBatchSupport(input: ServerFeaturesSnapshotReadInput): Promise<boolean> {
@@ -36,7 +38,7 @@ function* readAccountingChunks(data: unknown): Generator<UsageAnalyticsQueryBatc
 
 type SourceFailure = Pick<ActionExecuteFailure, 'errorCode' | 'details' | 'failureCause'>;
 type ReadResponse = ActionExecuteFailure | Readonly<{ sourceFailure: SourceFailure }>
-  | Readonly<{ response: { status: number; data: unknown } }>;
+  | Readonly<{ response: { status: number; data: unknown; headers?: Readonly<Record<string, unknown>> } }>;
 
 /** One accounting acquisition per Action batch, using Home's shared read snapshot. */
 export async function readUsageAccountingSnapshots(input: Readonly<{
@@ -44,6 +46,7 @@ export async function readUsageAccountingSnapshots(input: Readonly<{
   nowMs: number;
   projectScopeKeys?: (projectKey: string) => Iterable<string>;
   authenticationFailure?: ActionExecuteFailure;
+  offerBundledPriceCatalog?: boolean;
   readCompactSupport: () => Promise<boolean>;
   post: (path: string, body: unknown, accept?: string) => Promise<ReadResponse>;
 }>): Promise<Array<UsageAccountingSourceSnapshot | ActionExecuteFailure>> {
@@ -61,8 +64,10 @@ export async function readUsageAccountingSnapshots(input: Readonly<{
   } : undefined;
   const body = projectNativeJsonValueForTransport(!batch ? reads[0]!.request : compactRequest
     ?? { queries: reads.map(read => read.request), includeContributions: true });
-  const result = await input.post(batch ? '/v2/usage/query-batch' : '/v2/usage/query', body,
-    compact ? formatUsageAnalyticsBatchAccept() : undefined);
+  const offeredCatalog = input.offerBundledPriceCatalog && compactRequest?.queries.some(query => query.includePriceCatalog)
+    ? (await import('@happier-dev/protocol/usage/usageModelPriceCatalog')).bundledUsageModelPriceCatalog : undefined;
+  const path = batch ? formatUsageAnalyticsBatchPath(offeredCatalog && getUsageModelPriceCatalogVersion(offeredCatalog)) : '/v2/usage/query';
+  const result = await input.post(path, body, compact ? formatUsageAnalyticsBatchAccept() : undefined);
   if ('ok' in result) return [result];
   const failed = (errorCode: string, status: 'error' | 'unsupported' = 'error'): UsageAccountingSourceSnapshot[] =>
     reads.map(({ query, period }) => ({ query, period, status, errorCode }));
@@ -92,6 +97,7 @@ export async function readUsageAccountingSnapshots(input: Readonly<{
     const chunks = readAccountingChunks(data);
     if (compactRequest) {
       const admission = createUsageAnalyticsBatchAdmission(compactRequest);
+      const retainedCatalog = isUsagePriceCatalogRetained(result.response.headers?.['content-type']) ? offeredCatalog : undefined;
       let priceCatalog: UsageAnalyticsQueryBatchResponse['priceCatalog'];
       const publish: Parameters<typeof admission.accept>[2] = (key, value, phase) => {
         if (phase === 'summary' && !(value instanceof UsageAccountingBatchAdmissionError)) summaries.set(key, value);
@@ -99,7 +105,7 @@ export async function readUsageAccountingSnapshots(input: Readonly<{
       };
       for (const chunk of chunks) {
         priceCatalog ??= chunk.priceCatalog;
-        admission.accept(chunk, priceCatalog, publish);
+        admission.accept(chunk, priceCatalog ?? retainedCatalog, publish);
       }
       admission.finish(publish);
     } else {

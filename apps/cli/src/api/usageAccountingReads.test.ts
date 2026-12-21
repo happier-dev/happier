@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { collectUsageAnalyticsBatchDelivery, encodeUsageAnalyticsBatchDelivery,
-    projectUsageAnalyticsBatchDelivery } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+    projectUsageAnalyticsBatchDelivery, USAGE_PRICE_CATALOG_VERSION_QUERY } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryResponseSchema,
     type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
+import { getUsageModelPriceCatalogVersion } from '@happier-dev/protocol/usage/usagePricingReuse';
 import { resolveUsagePageAccountingReads } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { readUsageAccountingSnapshots } from './usageAccountingReads';
 
@@ -30,7 +32,7 @@ async function read(
     const result = await readUsageAccountingSnapshots({ reads: resolveUsagePageAccountingReads([summary, detail], 200),
         nowMs: 200, readCompactSupport: async () => compact, post });
     expect(post).toHaveBeenCalledTimes(1);
-    expect(post.mock.calls[0]?.[0]).toBe('/v2/usage/query-batch');
+    expect(new URL(post.mock.calls[0]![0], 'https://home.test').pathname).toBe('/v2/usage/query-batch');
     return result;
 }
 
@@ -38,6 +40,46 @@ const ndjson = (chunks: UsageAnalyticsQueryBatchResponse[]) => chunks.map(chunk 
     JSON.stringify(encodeUsageAnalyticsBatchDelivery(chunk, 'dictionary-v2'))).join('\n');
 
 describe('CLI Accounting batch delivery', () => {
+    it('receives no catalogue bytes when Home confirms the bundled generation and preserves the admitted rates', async () => {
+        const catalog = bundledUsageModelPriceCatalog;
+        const version = getUsageModelPriceCatalogVersion(catalog);
+        const catalogueSizes: number[] = [];
+        const post = async (path: string, body: unknown) => {
+            const request = UsageAnalyticsQueryBatchRequestSchema.parse(body);
+            const url = new URL(path, 'https://home.test');
+            const retained = url.searchParams.get(USAGE_PRICE_CATALOG_VERSION_QUERY) === version;
+            const batch: UsageAnalyticsQueryBatchResponse = { v: 1,
+                ...(retained ? {} : { priceCatalog: catalog }),
+                results: request.queries.map(query => ({ query, value })),
+            };
+            catalogueSizes.push(batch.priceCatalog ? Buffer.byteLength(JSON.stringify(batch.priceCatalog)) : 0);
+            return { response: { status: 200, data: ndjson([...projectUsageAnalyticsBatchDelivery(batch, request, true)]), headers: {
+                'content-type': retained ? 'application/x-ndjson; price-catalog="retained"; charset=utf-8' : 'application/x-ndjson',
+            } } };
+        };
+        const result = await readUsageAccountingSnapshots({ reads: resolveUsagePageAccountingReads([summary], 200),
+            nowMs: 200, offerBundledPriceCatalog: true, readCompactSupport: async () => true, post });
+        expect(catalogueSizes).toEqual([0]);
+        expect(result).toMatchObject([{ status: 'available', value: { totals: { tokens }, priceCatalog: catalog } }]);
+    });
+
+    it('uses the delivered catalogue when Home has a newer generation', async () => {
+        const catalog = { ...bundledUsageModelPriceCatalog, provenance: {
+            ...bundledUsageModelPriceCatalog.provenance, asOfMs: bundledUsageModelPriceCatalog.provenance.asOfMs + 1,
+        } };
+        const post = async (_path: string, body: unknown) => {
+            const request = UsageAnalyticsQueryBatchRequestSchema.parse(body);
+            const batch: UsageAnalyticsQueryBatchResponse = { v: 1, priceCatalog: catalog,
+                results: request.queries.map(query => ({ query, value })),
+            };
+            const data = collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(batch, request, false));
+            return { response: { status: 200, data, headers: { 'content-type': 'application/json' } } };
+        };
+        const result = await readUsageAccountingSnapshots({ reads: resolveUsagePageAccountingReads([summary], 200),
+            nowMs: 200, offerBundledPriceCatalog: true, readCompactSupport: async () => true, post });
+        expect(result).toMatchObject([{ status: 'available', value: { totals: { tokens }, priceCatalog: catalog } }]);
+    });
+
     it.each([['compact JSON', collectUsageAnalyticsBatchDelivery], ['compact NDJSON', ndjson]] as const)(
         'returns complete selected details and a summary through %s', async (_format, deliver) => {
             const result = await read(deliver);

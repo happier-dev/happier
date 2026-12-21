@@ -2621,7 +2621,9 @@ describe('CLI and MCP personal usage Account transport', () => {
     expect(disclosed).toBe(false);
     await app.close();
   });
-  it.each([1, 51])('signs the exact query effect and body and preserves an unmarked Home scope denial (%s slices)', async count => {
+  it.each([
+    { count: 1, compact: false }, { count: 51, compact: false }, { count: 1, compact: true },
+  ])('signs the exact query effect and preserves an unmarked Home scope denial ($count slices, compact: $compact)', async ({ count, compact }) => {
     const app = fastify();
     const signer = tweetnacl.sign.keyPair();
     const target = { kind: 'machine' as const, machineId: 'machine' };
@@ -2631,8 +2633,11 @@ describe('CLI and MCP personal usage Account transport', () => {
       grant: API_TOKEN_FULL_GRANT_V1, machineId: 'machine', actionId: 'usage.query', requestId: 'request',
       requestEnvelopeDigest: 'A'.repeat(43), target,
     } });
-    const path = count === 1 ? '/v2/usage/query' : '/v2/usage/query-batch';
+    const batch = compact || count > 1;
+    const path = batch ? '/v2/usage/query-batch' : '/v2/usage/query';
+    const observedPaths: string[] = [];
     app.post(path, async (request, reply) => {
+      observedPaths.push(request.url);
       expect(request.headers.authorization).toBeUndefined();
       const framed = decodeExternalActionHttpBodyV1(request.body);
       expect(framed).not.toBeNull();
@@ -2642,9 +2647,9 @@ describe('CLI and MCP personal usage Account transport', () => {
       const signature = headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
       expect(typeof signature === 'string' && verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token,
         effectActionId: 'usage.query', target, installationId: 'installation', requestId: 'request', method: 'POST',
-        path, body, publicKey: signer.publicKey, signature })).toBe(true);
-      const queries = count === 1 ? [UsageAnalyticsQueryRequestSchema.parse(body)]
-        : UsageAnalyticsQueryBatchRequestSchema.parse(body).queries;
+        path: request.url, body, publicKey: signer.publicKey, signature })).toBe(true);
+      const queries = batch ? UsageAnalyticsQueryBatchRequestSchema.parse(body).queries
+        : [UsageAnalyticsQueryRequestSchema.parse(body)];
       expect(queries).toHaveLength(count);
       expect(queries.every(query => query.filters?.machineIds?.[0] === 'selected')).toBe(true);
       return reply.code(403).send({ error: 'credential_scope_denied' });
@@ -2652,10 +2657,14 @@ describe('CLI and MCP personal usage Account transport', () => {
     cleanup = installAxiosFastifyAdapter({ app, origin: 'http://usage.test' });
     const deps = createAccountServerActionDeps({ token: 'daemon-token-must-not-cross', serverId: 'home',
       serverIdentityId: 'home', serverHttpBaseUrl: 'http://usage.test', externalActionMachineRequestPrivateKey: signer.secretKey,
-      externalActionMachineInstallationId: 'installation' });
+      externalActionMachineInstallationId: 'installation',
+      resolveServerFeaturesSnapshot: () => compact
+        ? { status: 'ready', features: { features: { usage: { compactBatch: { enabled: true } } }, capabilities: {} } }
+        : undefined });
     const query = normalizeUsageQuery({ machines: ['selected'], includeComparison: false });
     const result = UsageQueryBatchResultSchema.parse(await deps.usageActions!.query({ queries: Array.from({ length: count }, (_, index) => normalizeUsageQuery({ ...query, period: { startMs: index, endMs: index + 100 } })) }, { surface: 'api',
       externalActionTarget: target, externalActionExecutionAuthorization: authorization }));
+    expect(observedPaths).toEqual([path]);
     expect(result.results).toHaveLength(count);
     for (const slice of result.results) {
       expect(slice).toMatchObject({

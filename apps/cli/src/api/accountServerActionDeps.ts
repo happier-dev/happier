@@ -955,6 +955,8 @@ export function createAccountServerActionDeps(input: Readonly<{
             }
             return await readUsageAccountingSnapshots({ reads: accountingReads, nowMs: accountingNowMs, projectScopeKeys,
               authenticationFailure: homeAuthenticationRefused(),
+              // Delegated requests sign the exact Accounting route admitted by Home.
+              offerBundledPriceCatalog: !authorization && !callerContext.externalActionCredential,
               readCompactSupport: async () => {
                 const support = await compactSupport;
                 if (support?.ok === false) throw support.error;

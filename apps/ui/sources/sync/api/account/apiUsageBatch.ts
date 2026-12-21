@@ -10,7 +10,7 @@ import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeature
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { UsageContributionProjection } from '@happier-dev/protocol/usage/usageCost';
 import { createUsageNdjsonFramer } from '@happier-dev/protocol/usage/usageNdjson';
-import { formatUsageAnalyticsBatchAccept, USAGE_PRICE_CATALOG_VERSION_QUERY, USAGE_PRICE_CATALOG_RETAINED } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+import { formatUsageAnalyticsBatchAccept, formatUsageAnalyticsBatchPath, isUsagePriceCatalogRetained } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 
 /** Accounting batches retain their caller's Home transport and finite read lifetime. */
 export async function queryUsageAnalyticsBatch(credentials: AuthCredentials,
@@ -26,10 +26,7 @@ export async function queryUsageAnalyticsBatch(credentials: AuthCredentials,
     throwIfAborted(options.signal);
     const compact = features?.status === 'ready'
         && readServerEnabledBit(features.features, 'usage.compactBatch') === true;
-    const catalogVersion = options.priceCatalogVersion;
-    const path = catalogVersion
-        ? `/v2/usage/query-batch?${USAGE_PRICE_CATALOG_VERSION_QUERY}=${catalogVersion}`
-        : '/v2/usage/query-batch';
+    const path = formatUsageAnalyticsBatchPath(options.priceCatalogVersion);
     const { contributionProjection, ...wireInput } = input;
     const init = { method: 'POST', signal: options.signal, headers: {
         Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json',
@@ -53,10 +50,7 @@ export async function queryUsageAnalyticsBatch(credentials: AuthCredentials,
             options.onChunk(admitted.data);
         };
         const contentType = response.headers.get('content-type');
-        // Fastify can quote token values when it adds a charset.
-        if (contentType?.split(';').some(parameter =>
-            parameter.trim().replace(/="([^"]*)"$/, '=$1') === USAGE_PRICE_CATALOG_RETAINED))
-            options.onRetainedPriceCatalog?.();
+        if (isUsagePriceCatalogRetained(contentType)) options.onRetainedPriceCatalog?.();
         if (!contentType?.includes('application/x-ndjson')) {
             admit(await response.json());
             return;
