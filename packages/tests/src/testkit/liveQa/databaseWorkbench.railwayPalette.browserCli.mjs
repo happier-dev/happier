@@ -1,24 +1,48 @@
 /**
- * Signed Railway Link to the exact restricted PostgreSQL Last look.
+ * Exact Railway PostgreSQL and MySQL Last look from a signed disposable Link.
  * Supply the shared harness bed flags and private fixture JSON on stdin.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { isDeepStrictEqual } from 'node:util';
-import { DATABASE_STATS_READ_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { DATABASE_PLUGIN_ID_V1, DATABASE_STATS_READ_ACTION_ID_V1, DATABASE_TARGETS_CONNECT_ACTION_ID_V1,
+    DATABASE_TARGETS_FORGET_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { DatabaseDescriptorV1Schema } from '@happier-dev/plugin-sdk/database';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { encodeWorkbenchPageSubPath } from '../../../../plugins/database-workbench/src/ui/surface/subPath.ts';
+import { WORKBENCH_PAGE_VIEW_ID } from '../../../../plugins/database-workbench/src/ui/surface/views.ts';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
 import { databaseWorkbenchConnectedAccount } from './databaseWorkbenchConnectedAccount.mjs';
 
+import { waitFor } from '../timing.ts';
+import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
+
 const config = databaseWorkbenchConfiguration({ engine: { type: 'string' }, journey: { type: 'string', default: 'postgres-last-look' } });
 const { engine, journey } = config.values;
-assert.equal(engine, 'postgresql');
-assert.equal(journey, 'postgres-last-look');
+const engines = { postgresql: 'postgres', mysql: 'mysql' };
+assert((engine === 'postgresql' && journey === 'postgres-last-look')
+    || (engine === 'mysql' && journey === 'mysql-last-look'), 'Choose the Last look journey for the selected Railway engine');
 const report = (stage, detail = {}) => console.log(JSON.stringify({ engine, stage, ...detail }));
 const unwrap = value => value?.liveExecution?.result ?? value?.execution?.result ?? value?.value ?? value?.result ?? value;
 const pluginId = 'happier.deploy.railway-data';
 const service = { pluginId: 'happier.machine.railway', localId: 'railway-account' };
+const mysqlMarker = 'dbw-railway-1218-mysql';
+
+async function enterConsoleStatement(page, sql) {
+    const monaco = page.locator('.monaco-editor').filter({ visible: true }).last();
+    const codeMirror = page.locator('.cm-editor').filter({ visible: true }).last();
+    const editor = monaco.or(codeMirror).last();
+    await editor.waitFor();
+    if (await monaco.isVisible()) await focusMonacoEditor(page.locator('body'));
+    else await codeMirror.locator('.cm-content').focus();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.insertText(sql);
+    await waitFor(async () => (await editor.locator('.view-line, .cm-line').allTextContents())
+        .map(line => line.replaceAll('\u00a0', ' ')).join('\n') === sql, { context: 'the exact Railway statement appears in Console' });
+}
 
 async function provisionLink(resources, { fixture, token, readerUris }, exercise) {
     const { homeId, accountId, signed } = resources;
@@ -54,7 +78,7 @@ async function provisionLink(resources, { fixture, token, readerUris }, exercise
         const address = { serverId: homeId, environmentId };
         const { environment } = unwrap(await resources.action('deployments.environments.get', address));
         assert.equal(environment.owner.accountId, accountId);
-        const { serviceId } = fixture.services.postgres;
+        const { serviceId } = fixture.services[engines[engine]];
         const localId = engine + '-link';
         const credentialPrincipal = { kind: 'account', accountId, purpose: { consumer: { pluginId, localId }, purpose: 'cloud-api' },
             target: { kind: 'account', account: credentialRef } };
@@ -80,13 +104,15 @@ async function provisionLink(resources, { fixture, token, readerUris }, exercise
             ['actions', 'invoke', 'secrets.create', '--name', readerSecretLabel, '--server-id', serverId, '--yes'],
             readerUris[engine]).then(unwrap), input => input?.name === readerSecretLabel));
         const { secretRef } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(secret);
-        const { secrets } = unwrap(await resources.action('secrets.list', {}, { onMachine: false }));
-        const selected = secrets.find(item => item.secretRef === secretRef);
-        assert(selected?.resourceRevision ?? selected?.updatedAt, 'Expected the signed revision of the exact scoped reader');
-        const current = unwrap(await resources.action('deployments.environments.get', address)).environment;
-        await mutate('deployments.bindings.set', { ...address, expectedRevision: current.revision, remove: [],
-            set: [{ purpose: 'dataRole', targetLinkId, role: 'readOnlyPassword',
-                source: { kind: 'secret', ref: secretRef, resourceRevision: selected.resourceRevision ?? selected.updatedAt } }] });
+        if (journey === 'postgres-last-look') {
+            const { secrets } = unwrap(await resources.action('secrets.list', {}, { onMachine: false }));
+            const selected = secrets.find(item => item.secretRef === secretRef);
+            assert(selected?.resourceRevision ?? selected?.updatedAt, 'Expected the signed revision of the exact scoped reader');
+            const current = unwrap(await resources.action('deployments.environments.get', address)).environment;
+            await mutate('deployments.bindings.set', { ...address, expectedRevision: current.revision, remove: [],
+                set: [{ purpose: 'dataRole', targetLinkId, role: 'readOnlyPassword',
+                    source: { kind: 'secret', ref: secretRef, resourceRevision: selected.resourceRevision ?? selected.updatedAt } }] });
+        }
         const scope = {
             kind: 'environment', environment: { ...address, projectSourceId: source.id },
             selection: { kind: 'managed_link', targetLinkId },
@@ -97,7 +123,7 @@ async function provisionLink(resources, { fixture, token, readerUris }, exercise
         const [descriptor] = matches;
         assert.equal(descriptor.target.kind, 'managed_deployment');
         report('signed-exact-link', { scope: scope.kind });
-        await exercise({ descriptor, environmentId });
+        await exercise({ descriptor, secretRef, environmentId, recordSavedConnection: target => { owned.connection = target; } }, mutate);
     } catch (error) {
         failed = true;
         throw error;
@@ -126,6 +152,13 @@ async function provisionLink(resources, { fixture, token, readerUris }, exercise
             }
         }
         let retirementFailed = false;
+        try {
+            if (owned.connection) {
+                assert.equal(owned.connection.ownerAccountId, accountId);
+                assert.equal((await mutate(DATABASE_TARGETS_FORGET_ACTION_ID_V1, { target: owned.connection })).ok, true);
+                report('saved-connection-retired');
+            }
+        } catch { retirementFailed = true; }
         try { await retirePlacement(); }
         catch { retirementFailed = true; }
         try {
@@ -135,7 +168,7 @@ async function provisionLink(resources, { fixture, token, readerUris }, exercise
             }
         } catch { retirementFailed = true; }
         if (retirementFailed) {
-            console.error('Disposable Railway Link, Environment, Project or provider reference retirement incomplete');
+            console.error('Disposable Railway Connection, Link, Environment, Project or provider reference retirement incomplete');
             if (!failed) throw new Error('Disposable Railway fixture retirement failed');
         }
     }
@@ -170,12 +203,86 @@ async function postgresLastLook(resources, { descriptor, environmentId }) {
     }, { restoreAccount: true });
 }
 
+async function savedConnection(resources, { descriptor, secretRef, recordSavedConnection }, mutate, input) {
+    assert.match(input.mysqlStatementKey ?? '', /^railway:[a-f0-9]{64}$/u);
+    const { homeId, signed, accountId, installationId, testDir } = resources;
+    const project = OpenProjectResultV1Schema.parse(await mutate('projects.open', {
+        serverId: homeId, machineId: signed.machineId, source: { kind: 'folder', path: testDir },
+        materialization: { kind: 'attach' },
+    }));
+    assert(project.kind === 'opened' && project.facts);
+    const saved = DatabaseDescriptorV1Schema.parse(await mutate(DATABASE_TARGETS_CONNECT_ACTION_ID_V1, {
+        label: 'DBW Railway MySQL Saved Connection', savedSecretRef: secretRef, target: descriptor.target,
+        scope: { kind: 'worktree', accountId, installationId, projectKey: project.facts.projectKey,
+            workspace: project.workspace },
+    }));
+    assert.equal(saved.target.kind, 'connection');
+    assert.equal(saved.target.ownerAccountId, accountId);
+    recordSavedConnection(saved.target);
+    assert.equal(saved.endpointTrust, 'encrypted_unverified');
+    const pagePath = '/plugins/' + DATABASE_PLUGIN_ID_V1 + '/' + WORKBENCH_PAGE_VIEW_ID + '/';
+    const savedRoute = pagePath + encodeWorkbenchPageSubPath(saved);
+    const consoleRoute = pagePath + encodeWorkbenchPageSubPath(saved, { mode: 'console' });
+    await mysqlLastLook(resources, { savedRoute, consoleRoute }, input);
+}
+
+async function mysqlLastLook(resources, { savedRoute, consoleRoute }, { readerUris, mysqlStatementKey }) {
+    const mysql = createRequire(new URL('../../../../databases/package.json', import.meta.url))('mysql2/promise');
+    const sql = 'SELECT dbw_findings_1218.marker FROM dbw_shipments AS dbw_findings_1218 WHERE id = 1';
+    const openStatement = async (page, open) => {
+        await open(savedRoute);
+        await page.getByRole('button', { name: 'Insights', exact: true }).filter({ visible: true }).last().click();
+        const statement = page.getByTestId('database-insights-statement:' + mysqlStatementKey).filter({ visible: true }).last();
+        await statement.click();
+        return page.getByTestId('statement-detail-content').filter({ visible: true }).last();
+    };
+    await resources.browserStep(async (page, open) => {
+        await restoreDatabaseWorkbenchBrowserAccount({ fixture: resources, page, open });
+        await (await openStatement(page, open)).waitFor();
+        const reader = await mysql.createConnection({ uri: readerUris.mysql, ssl: { rejectUnauthorized: false } });
+        let before, afterMounted, after;
+        try {
+            const readCalls = async () => {
+                const [rows] = await reader.query(
+                    "SELECT COUNT_STAR AS calls FROM performance_schema.events_statements_summary_by_digest WHERE CONCAT(SCHEMA_NAME, ':', DIGEST) = ?",
+                    [mysqlStatementKey],
+                );
+                assert.equal(rows.length, 1);
+                return Number(rows[0].calls);
+            };
+            await open(consoleRoute);
+            await enterConsoleStatement(page, sql);
+            before = await readCalls();
+            await page.getByRole('button', { name: 'Run', exact: true }).filter({ visible: true }).last().click();
+            await page.getByTestId('database-result').getByText(mysqlMarker, { exact: true }).first().waitFor();
+            afterMounted = await readCalls();
+            report('row-15-mysql-native-count-after-mounted-query', { statementKey: mysqlStatementKey, before, afterMounted });
+            after = afterMounted;
+            if (afterMounted === before) {
+                const [rows] = await reader.query(sql);
+                assert.equal(rows[0]?.marker, mysqlMarker);
+                after = await readCalls();
+                report('row-15-mysql-native-count-after-text-control', { statementKey: mysqlStatementKey, before, after });
+            }
+            assert.equal(after, before + 1);
+        } finally {
+            await reader.end();
+        }
+        const detail = await openStatement(page, open);
+        await detail.getByText('1 since your last look', { exact: true }).waitFor();
+        report('row-15-mysql-last-look', { status: 'PASS', sha: config.values['loaded-sha'], statementKey: mysqlStatementKey,
+            before, afterMounted, after });
+    }, { restoreAccount: true });
+}
+
 if (config.values['check-config']) report('configuration-ok');
 else {
     const chunks = [];
     for await (const chunk of process.stdin) chunks.push(chunk);
     const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    assert(input.fixture?.services?.postgres && input.token && input.readerUris?.postgresql, 'Missing private Railway fixture input');
+    assert(input.fixture?.services?.[engines[engine]] && input.token && input.readerUris?.[engine], 'Missing private Railway fixture input');
     await withDatabaseWorkbenchAccount(config, resources => provisionLink(resources, input,
-        link => postgresLastLook(resources, link)));
+        (link, mutate) => journey === 'postgres-last-look'
+            ? postgresLastLook(resources, link)
+            : savedConnection(resources, link, mutate, input)));
 }
