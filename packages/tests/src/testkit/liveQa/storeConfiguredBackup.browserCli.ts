@@ -46,7 +46,7 @@ function configuration() {
     const { values } = parseArgs({ options: {
         'bed-url': { type: 'string' }, 'home-url': { type: 'string' }, 'home-id': { type: 'string' },
         'app-sha': { type: 'string' }, 'check-config': { type: 'boolean' }, 'check-signed-secret': { type: 'boolean' },
-        'restore-check': { type: 'boolean' },
+        'restore-check': { type: 'boolean' }, 'offline-check': { type: 'boolean' },
     } });
     const origin = (value: string | undefined) => {
         const url = new URL(value ?? '');
@@ -59,7 +59,7 @@ function configuration() {
     assert.match(homeId, /^srv_[A-Za-z0-9_-]+$/);
     assert.match(appSha, /^[a-f0-9]{40}$/i);
     return { app: origin(values['bed-url']), home: origin(values['home-url']), homeId, appSha,
-        restoreCheck: values['restore-check'] === true, checkOnly: values['check-config'] === true, checkSignedSecret: values['check-signed-secret'] === true };
+        restoreCheck: values['restore-check'] === true, offlineCheck: values['offline-check'] === true, checkOnly: values['check-config'] === true, checkSignedSecret: values['check-signed-secret'] === true };
 }
 
 async function replay(config: ReturnType<typeof configuration>) {
@@ -349,6 +349,51 @@ async function replay(config: ReturnType<typeof configuration>) {
         step = 'confirm the selected backup configuration is visible';
         await visible('project-deployments.environment.settings.backups.sources').waitFor();
         await visible('project-deployments.environment.settings.backups.destination').waitFor();
+        if (config.offlineCheck) {
+            const backToBackups = new URL(page.url());
+            const daemonOptions = { testDir, happyHomeDir: cliHomeDir, requireMachineControlReady: true, env };
+            const offline = visible('project-deployments.environment.offline');
+            step = 'stop the exact disposable daemon and observe its native offline state';
+            try {
+                await daemon.stop();
+                daemon = undefined;
+                await offline.waitFor({ timeout: 180_000 });
+                assert(await visible('project-deployments.environment.settings.backups.sources').isVisible());
+                assert(await visible('project-deployments.environment.settings.backups.destination').isVisible());
+                const offlineConfig = await read(deploymentBackupPolicyV1(configured.configuration));
+                assert.equal(offlineConfig.environment.id, row.id);
+                assert.deepEqual(offlineConfig.backupPolicy?.sources, [source]);
+
+                step = 'return to Installed while the exact Machine remains offline';
+                const readsBeforeOfflineInstalled = collected.length;
+                await page.goBack();
+                await page.waitForURL(url => url.pathname === '/plugins' && url.searchParams.get('view') === 'installed');
+                await visible('store.installed.search').waitFor();
+                await backup.waitFor();
+                const offlineInstalledRepositoryReads = collected.length - readsBeforeOfflineInstalled;
+                assert.equal(offlineInstalledRepositoryReads, 0);
+                await backup.click();
+                await page.waitForURL(url => url.pathname === backToBackups.pathname
+                    && url.searchParams.get('deploymentEnvironment') === row.id
+                    && url.searchParams.get('deploymentSection') === 'backups');
+                await offline.waitFor();
+                note({ result: 'offline-configured-backup-retained', environmentId: row.id,
+                    configRevision: recorded.backupTarget.configRevision, offlineInstalledRepositoryReads });
+            } finally {
+                if (!daemon) daemon = await startTestDaemon(daemonOptions);
+            }
+            step = 'verify the same native backup after restarting its own daemon';
+            await open(backToBackups.pathname + backToBackups.search);
+            await visible('project-deployments.environment.settings.backups.destination').waitFor();
+            await offline.waitFor({ state: 'hidden' });
+            const inventory = DeploymentBackupInventoryResultV1Schema.parse(await invoke(inventoryAction, recorded.backupTarget, target));
+            assert.equal(inventory.environmentId, row.id);
+            assert.equal(inventory.configRevision, recorded.backupTarget.configRevision);
+            assert.deepEqual(inventory.snapshots, []);
+            note({ result: 'configured-backup-reconnected', environmentId: row.id, snapshots: inventory.snapshots.length });
+            return;
+        }
+
         step = 'read the owned native repository inventory only after opening Backups';
         const inventory = DeploymentBackupInventoryResultV1Schema.parse(await invoke(inventoryAction, recorded.backupTarget, target));
         assert.equal(inventory.environmentId, row.id);
