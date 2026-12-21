@@ -422,4 +422,74 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
             invalidateAccountEncryptionModeCache();
         }
     });
+
+    it("shares 1 currentness GET across resolveScopedAccountEncryption, socket init, and pre-connect readTransport (Warm Reopen contract)", async () => {
+        vi.stubEnv("EXPO_PUBLIC_HAPPY_STORAGE_SCOPE", `curr-owner-warm-reopen-${crypto.randomUUID()}`);
+        const { upsertAndActivateServer } = await import("@/sync/domains/server/serverRuntime");
+        const { createCapturedServerReadTransport } = await import("@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport");
+        const { resolveScopedAccountEncryption } = await import("@/sync/encryption/scopedAccountEncryption");
+        const {
+            createSocketAccountEncryptionObservation,
+            fetchOperationAccountEncryptionIdentity,
+            invalidateAccountEncryptionModeCache,
+        } = await import("./apiAccountEncryptionMode");
+
+        const home = await upsertAndActivateServer({ serverUrl: "https://curr-owner-warm-reopen.example.test", name: "Curr Owner Warm Reopen" });
+        const credentials = {
+            token: "e30.eyJzdWIiOiJhY2N0LXdhcm0tcmVvcGVuIn0.sig",
+            secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            custody: "historical" as const,
+        };
+
+        let currentnessCalls = 0;
+        setRuntimeFetch(async (url) => {
+            if (new URL(String(url)).pathname === "/v1/account/encryption/currentness") {
+                currentnessCalls += 1;
+                return Response.json({
+                    mode: "plain",
+                    version: 1,
+                    settingsVersion: 1,
+                    signingKeyFingerprint: null,
+                    contentKeyFingerprint: null,
+                    updatedAt: 1,
+                });
+            }
+            return new Response("{}", { status: 200 });
+        });
+
+        const rawRequest = createServerFetchAtEndpoint({ endpointUrl: home.serverUrl, serverId: home.id, credentials });
+        const profile = createCapturedServerReadTransport({
+            serverId: home.id,
+            credentials,
+            profile: { serverUrl: home.serverUrl },
+        });
+        // 1. Warm Reopen caller #1: resolveScopedAccountEncryption before socket init -> 1 GET.
+        const encryption = await resolveScopedAccountEncryption({
+            serverId: home.id,
+            serverUrl: home.serverUrl,
+            credentials,
+        });
+        expect(encryption).toBeNull();
+        expect(currentnessCalls).toBe(1);
+
+        // 2. Socket observation initializes and adopts the pre-socket boot witness recorded by resolveScopedAccountEncryption.
+        const observation = createSocketAccountEncryptionObservation({
+            credentials,
+            serverId: home.id,
+            endpointUrl: home.serverUrl,
+            runtimeOrigin: home.serverUrl,
+            homeCarrierEndpointId: null,
+            request: rawRequest,
+            isCurrent: () => true,
+        });
+        try {
+            // 3. Warm Reopen caller #2: pre-connect readTransport caller must reuse adopted boot witness -> still 1 GET.
+            const w2 = await fetchOperationAccountEncryptionIdentity(credentials, { request: rawRequest, readTransport: profile });
+            expect(w2.mode).toBe("plain");
+            expect(currentnessCalls, "Warm Reopen resolveScopedAccountEncryption + socket init + readTransport must share 1 GET").toBe(1);
+        } finally {
+            observation.dispose();
+            invalidateAccountEncryptionModeCache();
+        }
+    });
 });

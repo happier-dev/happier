@@ -20,7 +20,8 @@ import {
 import { homeAdmissionCarrierVerdict, readHomeAdmissionExplicitRefusal, readHomeAdmissionRequestRejection, type HomeAdmissionReadObservation } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { parseToken } from '@/utils/auth/parseToken';
-import { createCapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import { createCapturedServerReadTransport, type CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import { lendHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
 import { bufferResponse } from '@/sync/http/bufferResponse';
 import { bindAccountEncryptionObservation, captureAccountEncryptionObservationForHome,
     matchesAccountEncryptionObservationCredentials } from '@/sync/http/accountEncryptionObservationBinding';
@@ -221,6 +222,19 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                     } : {}),
                 });
                 let rejectedResponse: Response | null = null;
+                const readTransport: CapturedServerReadTransport = onAdmission
+                    ? lendHttpConditionalTransportScope({
+                        serverId: transport.serverId,
+                        ...(transport.scope ? { scope: transport.scope } : {}),
+                        get key() { return transport.key; },
+                        ...(transport.sharedReadKey !== undefined ? { get sharedReadKey() { return transport.sharedReadKey; } } : {}),
+                        read: (path, init, options, consumeResponse) => transport.read(path, init, options, async response => {
+                            const copy = await bufferResponse(response);
+                            if (!copy.ok) rejectedResponse = copy.clone();
+                            return await consumeResponse(copy);
+                        }),
+                    }, transport)
+                    : transport;
                 const request = bindAccountEncryptionObservation(async (path: string, init?: RequestInit) =>
                     transport.read(path, init, { includeAuth: false, retry: 'none' }, async response => {
                         const copy = await bufferResponse(response);
@@ -228,7 +242,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                         return copy;
                     }), observation);
                 try {
-                    const identity = await fetchAccountEncryptionIdentity(credentials, { request, usage: 'identity',
+                    const identity = await fetchAccountEncryptionIdentity(credentials, { request, readTransport, usage: 'identity',
                         ...(onAdmission?.signal ? { signal: onAdmission.signal } : {}) });
                     onAdmission?.publish({ kind: 'ready' });
                     return identity;
