@@ -1,5 +1,6 @@
 import '../../../../../packages/cli-common/registerSourceRuntime.mjs';
-import { execFileSync, type ExecFileSyncOptionsWithBuffer } from 'node:child_process';
+import { execFileSync, spawnSync, type ExecFileSyncOptionsWithBuffer } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { renderCompactJsonLiteral } from './literals.ts';
 import { bundledPluginManifestAssetRelativePath } from './manifestAssetPath.mjs';
@@ -16,6 +17,7 @@ type PluginAccountCollectionContributionV1 = import('@happier-dev/protocol').Plu
 type AdmittedManifest = Extract<ReturnType<typeof ingestPluginManifestV2>, { ok: true }>['manifest'];
 
 const CLI_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
+const WORKTREE_GIT_ENTRY = new URL('../../../../../.git', import.meta.url);
 
 function readAssetAtRevision({ repositoryDir, revision }: PublishedManifestBaseline, path: string): Buffer | null {
   const options: ExecFileSyncOptionsWithBuffer = { cwd: repositoryDir, stdio: ['ignore', 'pipe', 'ignore'] };
@@ -32,10 +34,15 @@ function readAssetAtRevision({ repositoryDir, revision }: PublishedManifestBasel
 
 /** A local author can compare the working copy with their committed projection. */
 function readCommittedAsset(relativePath: string): Buffer | null {
+  // Source archives have no local Git baseline. A selected approved baseline is independent of them.
+  if (!existsSync(WORKTREE_GIT_ENTRY)) return null;
   try {
     return readAssetAtRevision({ repositoryDir: CLI_ROOT, revision: 'HEAD' }, relativePath);
-  } catch {
-    return null;
+  } catch (error) {
+    // An unborn local checkout also has no committed declaration to compare.
+    const head = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD'], { cwd: CLI_ROOT, stdio: 'ignore' });
+    if (head.status === 1) return null;
+    throw error;
   }
 }
 
