@@ -298,6 +298,11 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     const cause = record.failureCause === undefined ? null : readActionFailureCauseV1(record.failureCause);
     const openSurfaceReason = readPluginUiOpenSurfaceFailureReasonV1(cause ?? undefined);
     if (openSurfaceReason) return t(`pluginSurfaces.openRefusal.${openSurfaceReason}`);
+    if (code === 'recipient_key_unavailable' && cause?.phase === 'approval.artifact_create'
+        && asRecord(record.details)?.reason === 'encryption_inconsistent') {
+        return t('approvals.artifactEncryptionInconsistent');
+    }
+    if (code === 'approvals_not_supported') return t('approvals.requestNotSupported');
     if (cause?.phase.startsWith('plugin.webhook.')) {
         switch (cause.errorCode) {
             case 'idempotency_conflict':

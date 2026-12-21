@@ -1873,6 +1873,8 @@ const enApprovals = {
   staleFailure: "Its target changed after this was asked, so nothing was run.",
   staleSessionChanged: "The Session that asked was stopped or changed, so nothing ran.",
   staleProfileChanged: "The Profile changed after this was asked, so nothing ran. Ask again to use the new settings.",
+  artifactEncryptionInconsistent: "The approval couldn’t be saved because the Account’s encryption details don’t match. Try again from another device that can open this Account’s encrypted content.",
+  requestNotSupported: "This device can’t request approval. Update Happier here, or make the request again from an updated Happier app.",
   conflictFailure: "It changed after this was reviewed, so nothing was applied. Review the current version and try again.",
   transientFailureTitle: 'Server busy',
   transientFailure: "The server was busy, so nothing was changed. Try again.",

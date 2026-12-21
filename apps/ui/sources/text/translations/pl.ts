@@ -2889,6 +2889,8 @@ export const pl: TranslationStructure = {
     staleFailure: "To, co miała zmienić, zmieniło się od czasu prośby, więc nic nie zostało wykonane.",
     staleSessionChanged: "Sesja, która o to poprosiła, została zatrzymana lub zmieniona, więc nic nie zostało wykonane.",
     staleProfileChanged: "Profil zmienił się od czasu prośby, więc nic nie zostało wykonane. Poproś ponownie, aby użyć nowych ustawień.",
+    artifactEncryptionInconsistent: "Nie można było zapisać zatwierdzenia, ponieważ dane szyfrowania konta się nie zgadzają. Spróbuj ponownie na innym urządzeniu, które może otworzyć zaszyfrowaną zawartość tego konta.",
+    requestNotSupported: "To urządzenie nie może poprosić o zatwierdzenie. Zaktualizuj tutaj Happier lub ponów prośbę w aktualnej aplikacji Happier.",
     conflictFailure: "To zmieniło się po sprawdzeniu, więc nic nie zastosowano. Sprawdź aktualną wersję i spróbuj ponownie.",
     transientFailureTitle: 'Serwer zajęty',
     transientFailure: "Serwer był zajęty, więc nic nie zostało zmienione. Spróbuj ponownie.",

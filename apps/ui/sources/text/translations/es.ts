@@ -3058,6 +3058,8 @@ export const es: TranslationStructure = {
     staleFailure: "Lo que cambiaría ha cambiado desde que se pidió, así que no se ejecutó nada.",
     staleSessionChanged: "La sesión que lo pidió se detuvo o cambió, así que no se ejecutó nada.",
     staleProfileChanged: "El perfil cambió desde que se pidió, así que no se ejecutó nada. Vuelve a pedirlo para usar la configuración nueva.",
+    artifactEncryptionInconsistent: "No se pudo guardar la aprobación porque los datos de cifrado de la cuenta no coinciden. Inténtalo desde otro dispositivo que pueda abrir el contenido cifrado de esta cuenta.",
+    requestNotSupported: "Este dispositivo no puede pedir aprobación. Actualiza Happier aquí o vuelve a enviar la solicitud desde una app de Happier actualizada.",
     conflictFailure: "Cambió después de revisarse, así que no se aplicó nada. Revisa la versión actual e inténtalo de nuevo.",
     transientFailureTitle: 'Servidor ocupado',
     transientFailure: "El servidor estaba ocupado, así que no se cambió nada. Inténtalo de nuevo.",

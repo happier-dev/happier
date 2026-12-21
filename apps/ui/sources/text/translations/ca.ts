@@ -2892,6 +2892,8 @@ export const ca: TranslationStructure = {
         staleFailure: "El que canviaria ha canviat des que es va demanar, així que no s'ha executat res.",
         staleSessionChanged: "La sessió que ho va demanar s’ha aturat o ha canviat, així que no s’ha executat res.",
         staleProfileChanged: "El perfil ha canviat des que es va demanar, així que no s’ha executat res. Torna-ho a demanar per fer servir la configuració nova.",
+        artifactEncryptionInconsistent: "No s’ha pogut desar l’aprovació perquè les dades de xifratge del compte no coincideixen. Torna-ho a provar des d’un altre dispositiu que pugui obrir el contingut xifrat del compte.",
+        requestNotSupported: "Aquest dispositiu no pot demanar aprovació. Actualitza Happier aquí o torna a fer la sol·licitud des d’una aplicació Happier actualitzada.",
         conflictFailure: "Ha canviat després de revisar-ho, així que no s’ha aplicat res. Revisa la versió actual i torna-ho a provar.",
         transientFailureTitle: 'Servidor ocupat',
         transientFailure: "El servidor estava ocupat, així que no s'ha canviat res. Torna-ho a provar.",

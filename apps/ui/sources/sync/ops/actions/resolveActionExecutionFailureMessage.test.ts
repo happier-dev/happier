@@ -18,6 +18,31 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('explains why an approval could not be saved and preserves its typed cause', () => {
+        const failure = {
+            ok: false as const,
+            ...normalizeActionExecutorThrownError(
+                new AccountRecipientKeyUnavailableError('encryption_inconsistent'),
+                'approval.artifact_create',
+            ),
+            requestId: 'approval-attempt',
+            effectAttempted: false,
+        };
+        const presentation = presentActionExecutionFailure(failure, 'Fallback');
+        expect(presentation.reason).toMatch(/encryption.*another.*device/i);
+        expect(presentation.technicalDetails).toEqual(expect.arrayContaining([
+            expect.objectContaining({ key: 'requestId', value: failure.requestId }),
+            expect.objectContaining({ key: 'causePhase', value: 'approval.artifact_create' }),
+            expect.objectContaining({ key: 'reason', value: 'encryption_inconsistent' }),
+        ]));
+    });
+
+    it('directs a requester that cannot ask for approval to an updated Happier app', () => {
+        const code = 'approvals_not_supported';
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, 'Fallback'))
+            .toMatch(/approval.*update.*Happier/i);
+    });
+
     it('distinguishes withheld Reviewer settings from a failed Settings read in a Review start result', () => {
         const code = 'account_role_overrides_unavailable';
         const runStart = { v: 1, runCreation: 'noRunCreated' };

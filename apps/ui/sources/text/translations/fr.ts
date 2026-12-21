@@ -2885,6 +2885,8 @@ export const fr: TranslationStructure = {
     staleFailure: "Ce qu'elle modifierait a changé depuis la demande, donc rien n'a été exécuté.",
     staleSessionChanged: "La session qui l’a demandé a été arrêtée ou a changé, donc rien n’a été exécuté.",
     staleProfileChanged: "Le profil a changé depuis la demande, donc rien n’a été exécuté. Refaites la demande pour utiliser les nouveaux réglages.",
+    artifactEncryptionInconsistent: "L’approbation n’a pas pu être enregistrée, car les données de chiffrement du compte ne correspondent pas. Réessaie depuis un autre appareil qui peut ouvrir le contenu chiffré de ce compte.",
+    requestNotSupported: "Cet appareil ne peut pas demander d’approbation. Mets Happier à jour ici ou refais la demande depuis une app Happier à jour.",
     conflictFailure: "Cela a changé après la révision, donc rien n’a été appliqué. Vérifie la version actuelle et réessaie.",
     transientFailureTitle: 'Serveur occupé',
     transientFailure: "Le serveur était occupé, donc rien n'a été modifié. Réessayez.",

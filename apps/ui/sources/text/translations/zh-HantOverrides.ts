@@ -2210,6 +2210,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     staleFailure: "請求發出後，其目標已發生變化，因此未執行任何操作。",
     staleSessionChanged: "發出請求的工作階段已停止或已變更，因此未執行任何操作。",
     staleProfileChanged: "請求發出後，設定檔已變更，因此未執行任何操作。請重新發出請求以使用新設定。",
+    artifactEncryptionInconsistent: "帳戶的加密資訊不符，無法儲存核准請求。請改用能開啟此帳戶加密內容的另一部裝置再試。",
+    requestNotSupported: "此裝置無法請求核准。請在此裝置更新 Happier，或從已更新的 Happier App 重新提出請求。",
     conflictFailure: "審閱後它已變更，因此未套用任何內容。請查看目前版本後重試。",
     transientFailureTitle: '伺服器忙碌中',
     transientFailure: "伺服器忙碌中，因此未做任何變更。請重試。",

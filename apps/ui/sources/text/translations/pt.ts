@@ -3093,6 +3093,8 @@ export const pt: TranslationStructure = {
     staleFailure: "O que ela alteraria mudou desde o pedido, então nada foi executado.",
     staleSessionChanged: "A sessão que pediu foi parada ou mudou, então nada foi executado.",
     staleProfileChanged: "O perfil mudou desde o pedido, então nada foi executado. Peça novamente para usar as novas configurações.",
+    artifactEncryptionInconsistent: "Não foi possível guardar a aprovação porque os dados de encriptação da conta não correspondem. Tenta novamente noutro dispositivo que consiga abrir o conteúdo encriptado desta conta.",
+    requestNotSupported: "Este dispositivo não consegue pedir aprovação. Atualiza o Happier aqui ou volta a fazer o pedido numa aplicação Happier atualizada.",
     conflictFailure: "Mudou depois da revisão, então nada foi aplicado. Vê a versão atual e tenta de novo.",
     transientFailureTitle: 'Servidor ocupado',
     transientFailure: "O servidor estava ocupado, então nada foi alterado. Tente novamente.",
