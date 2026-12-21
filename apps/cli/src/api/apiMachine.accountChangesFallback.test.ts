@@ -377,4 +377,40 @@ describe('ApiMachineClient Account changes fallbacks', () => {
             if (previous) setActiveAccountSettingsSnapshot(previous);
         }
     });
+
+    it('does not start Account-wide reconciliation for an enrolled Restricted Machine on connect, reconnect or live wakes', async () => {
+        // Captured hosted-enrollment claim shape; the Home still verifies the bearer.
+        const claims = { sub: 'managed-custodian', sid: 'managed-sign-in',
+            provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+            restrictedMachine: { v: 1, homeId: 'managed-home', machineId: 'managed-machine',
+                installationId: 'managed-installation', managedEnrollment: { managedId: 'managed-guest', requestId: 'scheduled-run' } } };
+        const token = `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature`;
+        const machine: Machine = { id: 'managed-machine', encryptionMode: 'plain', metadata: null,
+            metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+        bindApiSessionSocketMock(mockIo, createApiSessionSocketStub());
+        const requests: string[] = [];
+        axiosGet.mockImplementation(async (url: string) => {
+            requests.push(new URL(url).pathname);
+            return { status: 403, data: { error: 'present_user_required' } };
+        });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const client = new ApiMachineClient(token, machine);
+        client.onConnectedServicesProjection(async () => {});
+        const feed = client as unknown as {
+            startChangesSyncWithRetry(input: { reason: 'connect' | 'reconnect' | 'live' }): void;
+        };
+        try {
+            expect(await client.resolveAuthenticatedAccountId()).toBeNull();
+            expect(requests).toEqual([]);
+            for (const reason of ['connect', 'reconnect', 'live'] as const) {
+                feed.startChangesSyncWithRetry({ reason });
+                await vi.advanceTimersByTimeAsync(0);
+                // Restricted guests consume admitted work, never the custodian's Account catalogs/feed.
+                expect(requests).toEqual([]);
+            }
+        } finally {
+            await client.shutdown();
+            vi.useRealTimers();
+        }
+    });
 });

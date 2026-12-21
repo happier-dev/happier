@@ -7563,6 +7563,8 @@ export class ApiMachineClient {
 
     private async getAccountId(signal?: AbortSignal): Promise<string | null> {
         signal?.throwIfAborted();
+        // A Restricted Machine bearer cannot establish a person-level Account runtime.
+        if (readRestrictedMachineCredentialScope(this.token) !== undefined) return null;
         if (this.accountIdPromise) {
             const pending = this.accountIdPromise.catch((error) => {
                 if (isAuthenticationError(error)) {
@@ -8593,7 +8595,8 @@ export class ApiMachineClient {
     }
 
     private startChangesSyncWithRetry(opts: AccountChangesSyncDemand): void {
-        if (this.projectionSchedulingClosed) return;
+        // A Restricted Machine consumes admitted work, not the custodian's Account feed.
+        if (this.projectionSchedulingClosed || readRestrictedMachineCredentialScope(this.token) !== undefined) return;
         const demand = this.pendingChangesSyncDemand ?? { ...opts };
         if (this.pendingChangesSyncDemand) {
             if (opts.reason !== 'live') demand.reason = opts.reason;
