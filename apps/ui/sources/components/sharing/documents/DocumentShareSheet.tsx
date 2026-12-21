@@ -12,7 +12,7 @@ import type { ShareSheetActions, ShareSheetModel, ShareSheetPresentation } from 
 import { createDocumentShareAdapter, type DocumentShareKind } from './documentShareAdapter';
 import { useDocumentShareController } from './useDocumentShareController';
 import { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
-import { designRepoPreviewShareSubject, designWorkPreviewShareSubject, updateDesignPreviewLink, type DesignRepoShareIntent } from './designPreviewShareSubject';
+import { designRepoPreviewShareSource, designWorkPreviewShareSource, updateDesignPreviewLink, type DesignRepoShareIntent } from './designPreviewShareSubject';
 import { DocumentPublicLinkSection } from './DocumentPublicLinkSection';
 import { useDocumentSharedFolderSections } from './DocumentSharedFolderSection';
 import { DocumentSignedInLinkDetails, useSignedInLinkOperation } from './DocumentSignedInLinkSection';
@@ -122,15 +122,15 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const canManagePublicLink = publicLinkAllowed && canManageLinks;
     const signedInRow = signedInLinkAllowed && canManageLinks;
     const { artifactId, scope } = props;
-    const workSubject = React.useMemo(() => workPreview ? designWorkPreviewShareSubject(scope, artifactId, props.revision) : undefined,
+    const workSource = React.useMemo(() => workPreview ? designWorkPreviewShareSource(scope, artifactId, props.revision) : undefined,
         [workPreview, scope.serverId, scope.accountId, artifactId, props.revision]);
-    const homeLink = useDocumentPublicLinkController({ artifactId, scope, kind: anonymousKind, subject: workSubject,
-        enabled: publicLinkAllowed && controller.canLoadPublicLink, canManage: canManagePublicLink });
+    const workSubject = React.useMemo(() => workSource?.(), [workSource]);
     const linkDestination = useDesignCloudLinkDestination(scope, workPreview && canManagePublicLink);
     const cloud = linkDestination.cloud;
-    const cloudSubject = React.useMemo(() => cloud ? designWorkPreviewShareSubject(scope, artifactId, props.revision, cloud.destination) : undefined,
-        [cloud, scope.serverId, scope.accountId, artifactId, props.revision]);
+    const cloudSubject = React.useMemo(() => cloud ? workSource?.(cloud.destination) : undefined, [cloud, workSource]);
     const cloudSelected = linkDestination.selection === 'cloud';
+    const homeLink = useDocumentPublicLinkController({ artifactId, scope, kind: anonymousKind, subject: workSubject,
+        enabled: !cloudSelected && publicLinkAllowed && controller.canLoadPublicLink, canManage: canManagePublicLink });
     const cloudLink = useDocumentPublicLinkController({ artifactId, scope, subject: cloudSubject, cloud,
         enabled: cloudSelected && controller.canLoadPublicLink, canManage: cloud !== undefined });
     const publicLink = cloudSelected ? cloudLink : homeLink;
@@ -248,15 +248,16 @@ type RepoDocumentShareSheetProps = Readonly<{ scope: ServerAccountScope; repo: D
 
 function RepoDocumentLink({ scope, repo, onRequestClose }: RepoDocumentShareSheetProps): React.ReactElement {
     const enabled = useFeatureEnabled('sharing.public', { scopeKind: 'spawn', serverId: scope.serverId });
-    const subject = React.useMemo(() => designRepoPreviewShareSubject(scope, repo), [scope, repo]);
+    const source = React.useMemo(() => designRepoPreviewShareSource(scope, repo), [scope, repo]);
+    const subject = React.useMemo(() => source(), [source]);
     const kind = DESIGN_PREVIEW_ARTIFACT_KIND_V1;
-    const homeLink = useDocumentPublicLinkController({ scope, kind, subject, enabled, canManage: enabled });
     const linkDestination = useDesignCloudLinkDestination(scope, enabled);
     const suggestCloudLinks = useHappierCloudSuggestion(scope, 'happierCloud.hostLinks');
     const connectCloud = useConnectHappierCloud(onRequestClose);
     const cloud = linkDestination.cloud;
-    const cloudSubject = React.useMemo(() => designRepoPreviewShareSubject(scope, repo, cloud?.destination), [scope, repo, cloud]);
+    const cloudSubject = React.useMemo(() => source(cloud?.destination), [source, cloud]);
     const cloudSelected = linkDestination.selection === 'cloud';
+    const homeLink = useDocumentPublicLinkController({ scope, kind, subject, enabled: enabled && !cloudSelected, canManage: enabled });
     const cloudLink = useDocumentPublicLinkController({ scope, subject: cloudSubject, cloud,
         enabled: cloudSelected, canManage: cloud !== undefined });
     const link = cloudSelected ? cloudLink : homeLink;

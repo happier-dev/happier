@@ -62,6 +62,13 @@ import { storage } from '@/sync/domains/state/storage';
 import { createAccountServiceDesignPreviewPublicationClient } from '@/sync/api/accountDirectory/accountServiceDesignPreviewPublicationClient';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import {
+    normalizePluginAccountCollectionContractV1,
+    PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1,
+} from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { recordAccountStoredContentServerRequirements } from '@/sync/http/accountStoredContentCompatibility';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -132,6 +139,8 @@ const host = vi.hoisted(() => ({
     cloudPublication: null as CloudDesignPreviewPublicationV1 | null,
     cloudRequests: [] as Array<Readonly<{ path: string; method: string; accountId: string | null }>>,
     cloudUnreachable: false,
+    previewAssociationReads: null as number | null,
+    previewAssociationReadGate: null as Promise<void> | null,
     documentUpdates: [] as Array<Readonly<Record<string, unknown>>>,
     documentUpdateGate: null as Promise<void> | null,
     documentUpdateError: null as string | null,
@@ -280,6 +289,20 @@ async function serveHome(): Promise<void> {
             }
             // The sheet targets its captured profile scope, not the focused Home's transport.
             if (request.home !== 'home') return undefined;
+            if (host.previewAssociationReads !== null) {
+                if (request.path === PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1) {
+                    host.previewAssociationReads += 1;
+                    await host.previewAssociationReadGate;
+                    return Response.json({ rows: [], changeCursor: 1 });
+                }
+                if (request.path === PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1) {
+                    const { manifest } = await import('@happier-dev/plugins-design');
+                    const contribution = manifest.contributes?.accountCollections?.find(row => row.id === 'preview-sources');
+                    if (!contribution) throw new Error('Missing Design Preview collection declaration');
+                    const contract = normalizePluginAccountCollectionContractV1({ pluginId: manifest.id, contribution });
+                    return Response.json({ access: 'writable', contract });
+                }
+            }
             if (request.path === '/v3/automations/query' && request.method === 'POST') {
                 host.automationQueries.push(request.body);
                 if (request.body && typeof request.body === 'object' && 'details' in request.body && request.body.details === true) {
@@ -1664,6 +1687,79 @@ describe('DocumentShareSheet', () => {
             expect(host.documentUpdates).toEqual([]);
         } finally {
             await screen.unmount();
+            await disconnect();
+        }
+    });
+
+    it('reads the Design preview associations once when the Work changes with Cloud selected', async () => {
+        host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };
+        // Count real Action dispatches as well as requests. Collection HTTP can coalesce identical
+        // requests after both Actions have already entered the expensive scan.
+        const previewAction = vi.spyOn(await import('./runDesignPreviewAction'), 'runDesignPreviewAction');
+        const previewScans = () => previewAction.mock.calls.filter(([, action]) => action === 'previewList').length;
+        const disconnect = await connectCloudAccount();
+        host.previewAssociationReads = 0;
+        const features = createRootLayoutFeaturesResponse();
+        for (const id of ['sharing.public', 'happierCloud.hostLinks'] as const) {
+            expect(tryWriteServerEnabledBitInPlace(features, id, true)).toBe(true);
+        }
+        await act(async () => primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } }));
+        const sheet = (bodyVersion: number) => <DocumentShareSheet artifactId="wf-1" kind="design_work.v1"
+            revision={{ headerVersion: 1, bodyVersion }} />;
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        let releaseScan: (() => void) | undefined;
+        let disposeDesign: (() => Promise<void>) | undefined;
+        try {
+            await activateWidgetHome();
+            vi.useRealTimers();
+            const pluginDataVersion = PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION.protocolVersion;
+            recordAccountStoredContentServerRequirements({ serverUrl: HOME_ENDPOINT, requirements: {
+                v: 1, minimumProtocolVersion: pluginDataVersion, currentProtocolVersion: pluginDataVersion,
+                declarationTransport: 'http-header-and-socket-auth-v1',
+            } });
+            const { manifest, activateAccount } = await import('@happier-dev/plugins-design/manifest');
+            const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            if (!accountLifetime) throw new Error('Expected the restored Work Home Account');
+            const design = await installPortableAccountPluginReleaseForTest({
+                manifest, activate: activateAccount, accountLifetime, publishProjection: true,
+            });
+            disposeDesign = design.dispose;
+            const mounted = await renderScreen(sheet(1));
+            screen = mounted;
+            await mounted.pressByTestIdAsync('document-share-public-link');
+            await waitForHomeGovernance(() => {
+                expect(mounted.findByTestId('document-share-link-destination:cloud')).not.toBeNull();
+                expect(host.previewAssociationReads).toBe(1);
+                expect(mounted.findByTestId('session-public-link-create')).not.toBeNull();
+            });
+            await mounted.pressByTestIdAsync('document-share-link-destination:cloud');
+            await waitForHomeGovernance(() => {
+                expect(host.previewAssociationReads).toBe(2);
+                expect(mounted.findByTestId('session-public-link-create')).not.toBeNull();
+            });
+            const beforeEdit = host.previewAssociationReads!;
+            const scansBeforeEdit = previewScans();
+            host.previewAssociationReadGate = new Promise<void>(resolve => { releaseScan = resolve; });
+            await mounted.update(sheet(2));
+            await waitForHomeGovernance(() => expect(host.previewAssociationReads).toBeGreaterThan(beforeEdit));
+            await mounted.pressByTestIdAsync('document-share-link-destination:home');
+            releaseScan?.();
+            await waitForHomeGovernance(() => {
+                expect(mounted.findByTestId('document-share-link-destination:home')?.props.accessibilityState.checked).toBe(true);
+                expect(mounted.findByTestId('session-public-link-retry')).toBeNull();
+                expect(mounted.findByTestId('session-public-link-create')).not.toBeNull();
+            });
+            expect(previewScans() - scansBeforeEdit).toBe(1);
+            expect(host.previewAssociationReads! - beforeEdit).toBe(1);
+        } finally {
+            releaseScan?.();
+            previewAction.mockRestore();
+            host.previewAssociationReadGate = null;
+            await screen?.unmount();
+            await disposeDesign?.();
+            host.previewAssociationReads = null;
+            recordAccountStoredContentServerRequirements({ serverUrl: HOME_ENDPOINT, requirements: undefined });
             await disconnect();
         }
     });
