@@ -14,6 +14,7 @@ import { DeploymentPreMigrationBackupV1Schema } from './deploymentBackupActionsV
 import { DeploymentOwnServerTargetMachinesV1Schema } from './deploymentEnvironmentCreateV1.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
 import { DeploymentPreviewDomainFactV1Schema } from './deploymentPreviewReferenceV1.js';
+import { DeploymentDomainUrlFactsV1Schema } from './deploymentDomainContentV1.js';
 import { DeploymentReferenceAddressV1Schema } from './deploymentReadsV1.js';
 import { DeploymentReceiptFailureV1Schema } from './deploymentReceiptEventsV1.js';
 import { DeploymentReviewRevisionV1Schema, DeploymentMachineReviewV1Schema } from './deploymentReviewV1.js';
@@ -171,6 +172,7 @@ export const DeploymentOwnServerContentV1Schema = z.strictObject({
     actor: z.optional(ActionActorV1Schema),
     sourceIntent: ownServerSourceIntentV1Schema,
     previewDomain: z.optional(DeploymentPreviewDomainFactV1Schema),
+    domainUrlFacts: z.optional(DeploymentDomainUrlFactsV1Schema),
     services: z.optional(DeploymentServiceSubsetV1Schema),
     commitSubject: z.optional(z.string()), failure: z.optional(DeploymentReceiptFailureV1Schema),
     sourceMethod: z.optional(DeploymentSourceMethodV1Schema),

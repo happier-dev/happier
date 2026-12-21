@@ -1428,6 +1428,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 content: { ...receipt.content, sourceIntent: selected.content.sourceIntent,
                 ...((selected.content.previewDomain ?? receipt.content.previewDomain)
                     ? { previewDomain: selected.content.previewDomain ?? receipt.content.previewDomain } : {}),
+                domainUrlFacts: selected.content.domainUrlFacts,
                 services: selected.content.services,
                 images: selected.content.images, ownServer: selected.content.ownServer } };
             const prepared = await prepare({ ...request, materialization: restored ? { kind: 'restoration',

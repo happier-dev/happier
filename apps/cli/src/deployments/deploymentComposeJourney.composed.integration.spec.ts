@@ -2301,8 +2301,9 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             git('config', 'user.name', 'S0 Deployment Fixture');
             git('config', 'user.email', 's0-deployment@example.test');
             git('remote', 'add', 'origin', 'https://github.com/s0/app.git');
-            const sourceCompose = (images: typeof s0ImagesA) => JSON.stringify({ services: {
-                web: { image: images[0].registryReference, environment: { S0_SECRET: '${S0_SECRET:?}', PORT: '${PORT:?}' } },
+            const sourceCompose = (images: typeof s0ImagesA, useDomain = false) => JSON.stringify({ services: {
+                web: { image: images[0].registryReference, environment: { S0_SECRET: '${S0_SECRET:?}', PORT: '${PORT:?}',
+                    ...(useDomain ? { S0_DOMAIN_URL: '${S0_DOMAIN_URL:?}' } : {}) } },
                 db: { image: images[1].registryReference },
             } });
             await writeFile(join(repositoryPath, 'compose.yaml'), sourceCompose(s0ImagesA));
@@ -2854,7 +2855,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             } finally { publicationSpy.mockRestore(); }
             // P40/P41: restore/deploy B → rollback retained A; never rewrite A.
             const s0ImagesB: typeof s0ImagesA = [await s0Docker.registerImage('web', 'B', webImageData), s0ImagesA[1]];
-            await writeFile(join(repositoryPath, 'compose.yaml'), sourceCompose(s0ImagesB));
+            await writeFile(join(repositoryPath, 'compose.yaml'), sourceCompose(s0ImagesB, true));
             git('add', 'compose.yaml'); git('commit', '--quiet', '-m', 'B');
             const commitB = git('rev-parse', 'HEAD');
             const readEnvironment = async () => {
@@ -2893,25 +2894,27 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             if (!domainArtifact || typeof domainArtifact.body !== 'string') throw new Error('Journey Domain content is unavailable');
             // Consume the same Domain URL owner as deploymentLiveAddress.
             const liveUrl = readDeploymentDomainServingUrlV1(JSON.parse(domainArtifact.body));
-            expect(liveUrl).toBeTruthy();
-            const beforeB = await readEnvironment();
-            const candidateB = DeploymentContentV1Schema.parse({ ...candidateA,
-                images: s0ImagesB,
-                sourceIntent: { ...candidateA.sourceIntent, sha: commitB } });
+            if (!liveUrl) throw new Error('Journey Domain has no serving URL');
+            const beforeDomainBinding = await readEnvironment();
+            const domainBinding = await invoke('deployments.bindings.set', { serverId: home.serverId,
+                environmentId: environment.environmentId, expectedRevision: beforeDomainBinding.environment.revision,
+                set: [{ purpose: 'variable', name: 'S0_DOMAIN_URL', phase: 'runtime',
+                    source: { kind: 'deploymentFact', fact: 'domainUrl', domainId: journeyDomainId } }], remove: [] });
+            expect(domainBinding.ok, domainBinding.ok ? undefined : domainBinding.errorCode).toBe(true);
             const deployedB = await invoke('deployments.deploy', { serverId: home.serverId,
-                environmentId: environment.environmentId, expectedRevision: beforeB.environment.revision,
-                targetLinkId: target.targetLinkId, expectedTargetLinkRevision: beforeB.target.revision,
-                requestKey: 's0-deploy-b', ...await prepareContent(candidateB, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1) });
+                environmentId: environment.environmentId, targetLinkId: target.targetLinkId,
+                requestKey: 's0-deploy-b', sha: commitB });
             expect(deployedB.ok).toBe(true);
             if (!deployedB.ok) throw new Error(`Deployment B refused: ${deployedB.errorCode}`);
             const receiptB = DeploymentReceiptResultV1Schema.parse(deployedB.result);
             expect(receiptB).toMatchObject({ ok: true, state: 'succeeded' });
-            // Soft so the uninterrupted journey also reaches the native-failure
-            // leg when the successful Action still omits its serving address.
-            expect.soft(JSON.stringify(deployedB.result), 'Serving Action delivers the Domain live URL').toContain(liveUrl);
             if (!receiptB.ok) throw new Error(`Deployment B admission refused: ${receiptB.error}`);
-            expect((await readReceipt(receiptB.deploymentId)).content.sourceIntent).toMatchObject({ sha: commitB });
-            const p42Unattended = await observeP42Runtime(await readReceipt(receiptB.deploymentId));
+            const deployedReceiptB = await readReceipt(receiptB.deploymentId);
+            expect(deployedReceiptB.content.sourceIntent).toMatchObject({ sha: commitB });
+            const facts = 'domainUrlFacts' in deployedReceiptB.content ? deployedReceiptB.content.domainUrlFacts : undefined;
+            expect(facts?.domains.find(domain => domain.domainId === journeyDomainId)?.url).toBe(liveUrl);
+            expect((await s0Docker.readRuntimeEnvironment('web')).S0_DOMAIN_URL).toBe(liveUrl);
+            const p42Unattended = await observeP42Runtime(deployedReceiptB);
             expect(await readReceipt(receiptA.deploymentId)).toEqual(immutableA);
 
             // K1: enter through the same signed Action and real approval path

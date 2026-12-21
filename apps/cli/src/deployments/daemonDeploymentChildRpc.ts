@@ -157,12 +157,14 @@ export function registerDaemonDeploymentChildRpcHandler(registrar: RpcHandlerReg
                 serverId: job.input.serverId, serverHttpBaseUrl: installed.serverHttpBaseUrl, machineId: host.machineId,
                 acquirePluginRuntimeRegistryLease: host.acquirePluginRuntimeRegistryLease, assertInstalledCurrent,
                 ...(host.signal ? { signal: host.signal } : {}) }) });
-        const previewDomain = job.kind === 'prepare' && job.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 ? job.previewDomain : undefined;
+        const prepareJob = job.kind === 'prepare' && job.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 ? job : undefined;
+        const invocationServices = prepareJob?.previewDomain || prepareJob?.domainUrlFacts ? { ...context.invocationServices,
+            deploymentPreviewDomain: prepareJob.previewDomain, deploymentDomainUrlFacts: prepareJob.domainUrlFacts } : undefined;
+        const childContext = invocationServices ? { ...context, invocationServices } : context;
         if (ingress.homeVerifiedDeploymentChild) {
             if (!sameStrictJsonValue(ingress.homeVerifiedDeploymentChild, job)) {
                 return deploymentAuthorizationFailure('child_root_derivation_refused');
             }
-            const childContext = previewDomain ? { ...context, invocationServices: { deploymentPreviewDomain: previewDomain } } : context;
             const reviewedChild = packet.externalActionExecution.reviewedChild;
             return reviewedChild ? invokeHostAdmittedSignedReviewedChildV1({
                 context: childContext, receivingAdmission: admission,
@@ -176,12 +178,11 @@ export function registerDaemonDeploymentChildRpcHandler(registrar: RpcHandlerReg
                 params: job, signal: ingress.signal, reviewedChild: packet.externalActionExecution.reviewedChild });
             if (!parent) return ingress.signal.aborted ? failure('cancelled') : deploymentAuthorizationFailure('child_root_not_reviewed');
             return invokeHostReviewedChildV1({ parent, context, receivingAdmission: admission,
-                ...(previewDomain ? { invocationServices: { deploymentPreviewDomain: previewDomain } } : {}),
+                ...(invocationServices ? { invocationServices } : {}),
                 child: { action: job.actionId, role: packet.externalActionExecution.reviewedChild?.role ?? 'template.deploy',
                     input: projectNativeJsonValueForTransport(job.input) },
                 execute: (_input, childContext) => deps.deploymentChild(job, childContext) });
         }
-        return deps.deploymentChild(job, previewDomain ? { ...context,
-            invocationServices: { deploymentPreviewDomain: previewDomain } } : context);
+        return deps.deploymentChild(job, childContext);
     });
 }

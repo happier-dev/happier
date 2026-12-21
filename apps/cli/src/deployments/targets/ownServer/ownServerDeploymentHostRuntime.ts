@@ -34,7 +34,7 @@ import { createDeploymentManagedPostgresqlBackupSourceV1, createDeploymentLogica
 import { readPluginExecProcessCustodyForHost } from '@/plugins/runtime/invocation/services/exec';
 import type { ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
-import { resolveEnvironmentDeploymentFactForHost } from '@/deployments/secrets/deploymentFacts';
+import { readAdmittedDeploymentUrlForHost, resolveEnvironmentDeploymentFactForHost } from '@/deployments/secrets/deploymentFacts';
 import { resolveDaemonRegistryConfigRoot } from '@/deployments/secrets/environmentRegistryConfig';
 import { preparePreviewDomainFactForHost } from '@/deployments/previewDomainForHost';
 import type { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
@@ -414,10 +414,9 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                                 return `http://${address.host}:${address.port}`;
                             }
                             if (source.fact === 'domainUrl' || source.fact === 'primaryUrl') {
-                                const planned = await readPreviewDomain(source);
-                                if (source.fact === 'domainUrl' && source.domainId !== planned.domainId)
-                                    return refuse('reference_unavailable');
-                                return planned.url;
+                                const captured = content?.domainUrlFacts ?? request.context.invocationServices?.deploymentDomainUrlFacts;
+                                const planned = captured ? undefined : await readPreviewDomain(source);
+                                return readAdmittedDeploymentUrlForHost(source, captured, planned) ?? refuse('reference_unavailable');
                             }
                             return resolveEnvironmentDeploymentFactForHost(source.fact, { environmentName, commitSha,
                                 deploymentId: materialization.kind === 'review' ? undefined : materializationId,

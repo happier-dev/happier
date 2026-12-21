@@ -21,7 +21,7 @@ import { deploymentChildEffectActionIdForRootV1, isDeploymentDomainRemoveActionI
     DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from './deploymentActionIdsV1.js';
 import { DeploymentDomainAddInputV1Schema, DeploymentDomainAddPreparedInputV1Schema, DeploymentDomainRemoveInputV1Schema, DeploymentDomainAttachedVerifyInputV1Schema, DeploymentDomainPreviewInputV1Schema,
     DeploymentDomainPlacementV1Schema, DeploymentDomainProviderPlacementV1Schema, DeploymentDomainTopologyV1Schema, DeploymentDomainTelemetryAppV1Schema } from './deploymentDomainV1.js';
-import { DeploymentDomainNativeTargetV1Schema, readDeploymentDomainTemporaryMachineIdV1 } from './deploymentDomainContentV1.js';
+import { DeploymentDomainNativeTargetV1Schema, DeploymentDomainUrlFactsV1Schema, readDeploymentDomainTemporaryMachineIdV1 } from './deploymentDomainContentV1.js';
 import { AccessProviderRefV1Schema, accessProviderRefsEqualV1 } from '../plugins/contributions/accessProviderSelection.js';
 import { DeploymentDomainTemporaryStopReasonV1Schema } from './deploymentDomainProviderResultV1.js';
 import type { DeploymentPreparationAdmissionV1 } from './deploymentPreparationAdmissionV1.js';
@@ -173,7 +173,7 @@ export const DeploymentChildRpcV1Schema = lazyZodSchema(() => z.union([
         step: DeploymentTeardownStepV1Schema, mode: z.enum(['observe', 'execute']) }),
     z.strictObject({ ...placement, kind: z.literal('prepare'), actionId: z.literal('deployments.deploy'),
         input: z.safeExtend(DeploymentDeployIntentInputV1Schema, { targetLinkId: id }), expectedRevision: revision, expectedTargetLinkRevision: revision,
-        previewDomain: z.optional(DeploymentPreviewDomainFactV1Schema) }),
+        previewDomain: z.optional(DeploymentPreviewDomainFactV1Schema), domainUrlFacts: z.optional(DeploymentDomainUrlFactsV1Schema) }),
     ...job._zod.def.options.map(shape => z.union(root._zod.def.options.map(action => z.strictObject({ ...shape.shape, ...action.shape })))),
 ]).check(z.refine(value => value.kind !== 'member' || value.phase !== 'cleanup' || value.selectedDeploymentId === value.deploymentId)));
 export type DeploymentChildRpcV1 = z.infer<typeof DeploymentChildRpcV1Schema>;

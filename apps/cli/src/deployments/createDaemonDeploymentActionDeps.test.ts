@@ -5448,9 +5448,10 @@ describe('installed deployment storage and target composition', () => {
         expect(writes).toHaveLength(3);
         expect(acquisitions).toBe(0);
     });
-    it.each(['template install', 'template install artifact failure', 'template install native failure', 'template install docker access denied', 'template install preparation failure', 'template install failed receipt', 'template install pending receipt', 'stored preparation cost', 'stored preparation forwarded', 'stored preparation stale held', 'stored preparation failure reason', 'stored preparation removed required binding', 'stored preparation missing tool', 'machine Use stored definition', 'machine Use Team receipt history', 'machine Use pending stored definition', 'configured ref', 'stale Team grant', 'approved exact SHA', 'native tool version changes', 'compact exact SHA', 'pending exact SHA', 'retained rollback', 'retained rollback intent', 'retained rollback intent e2ee', 'trigger claim consent', 'trigger claim consent merge', 'missing native builder'] as const)('retains native review from %s without rewriting either Artifact', async selection => {
+    it.each(['template install', 'template install artifact failure', 'template install native failure', 'template install docker access denied', 'template install preparation failure', 'template install failed receipt', 'template install pending receipt', 'stored preparation cost', 'stored preparation exact Domain URL', 'stored preparation forwarded', 'stored preparation stale held', 'stored preparation failure reason', 'stored preparation removed required binding', 'stored preparation missing tool', 'machine Use stored definition', 'machine Use Team receipt history', 'machine Use pending stored definition', 'configured ref', 'stale Team grant', 'approved exact SHA', 'native tool version changes', 'compact exact SHA', 'pending exact SHA', 'retained rollback', 'retained rollback intent', 'retained rollback intent e2ee', 'trigger claim consent', 'trigger claim consent merge', 'missing native builder'] as const)('retains native review from %s without rewriting either Artifact', async selection => {
         const triggerConsentSelection = selection === 'trigger claim consent' || selection === 'trigger claim consent merge';
         const storedPreparation = selection.startsWith('stored preparation');
+        const ownDomainUrl = selection === 'stored preparation exact Domain URL';
         const teamReceiptHistory = selection === 'machine Use Team receipt history';
         const mode = selection === 'retained rollback intent e2ee' ? 'e2ee' : 'plain';
         const homeServerIdentityId = mode === 'e2ee' ? 'srv_preparation_home' : 'home';
@@ -5541,6 +5542,12 @@ describe('installed deployment storage and target composition', () => {
                 ...environment.targetLinks[0].targetLink, id: 'retained-target-link',
                 activeDeploymentId: receipt.deployment.id, detachedAtMs: 1,
             } };
+            const domain = ownDomainUrl ? DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'app-domain',
+                environmentId: environment.environment.id, targetLinkId: currentTargetLinkId, revision: 1,
+                state: 'pending', contentArtifactId: 'app-domain-content', contentHeaderVersion: 1, contentBodyVersion: 1,
+                createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1 }) : null;
+            if (domain) environment.content.bindings.push(createDeploymentVariableBindingV1({ phase: 'runtime', name: 'APP_URL',
+                source: { kind: 'deploymentFact', fact: 'domainUrl', domainId: domain.id } }));
             receipt.deployment.targetLinkId = retainedTarget.targetLink.id;
             environment.targetLinks.push(retainedTarget);
             delete environment.targetLinks[0].targetLink.activeDeploymentId;
@@ -5598,6 +5605,12 @@ describe('installed deployment storage and target composition', () => {
             vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
                 installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
                 privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+            const domainBindings = domain ? await prepareEnvironmentSecretBindings({ issuer: machineSecretGrantTestIssuer,
+                environmentId: environment.environment.id, bindings: environment.content.bindings, previousBindings: [],
+                runtimeInstallations: [{ machineId: 'machine-a', installationId: 'installation-a', publicKey: keys.publicKey,
+                    xWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey }],
+                existingGrants: [], assertCurrent: async () => {},
+            }) : null;
             const workspaceRow = createPlainProjectAccountRefRow({ id: 'checkout', serverId: homeServerIdentityId, machineId: 'machine-a',
                 rootPath: repository, source: { sourceId: 'source-app', revision: 1 }, createdAtMs: 1 });
             if (mode === 'e2ee' && workspaceRow.content?.t === 'plain') workspaceRow.content = createProjectAccountRowCipherV1({
@@ -5611,6 +5624,8 @@ describe('installed deployment storage and target composition', () => {
                     ? DeploymentEnvironmentContentV1Schema.parse(content).name : 'Staging' }), body: encode({ body: JSON.stringify(content) }),
                 headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
             put(environment.environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, environment.content);
+            if (domain) put(domain.contentArtifactId, 'deployment-domain.v1', { hostname: 'app.example.test',
+                target: { service: 'app', containerPort: 8080, path: '/app' } });
             put(environment.targetLinks[0].targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, {});
             put(receipt.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, { ...receipt.content,
                 sourceIntent: { ...receipt.content.sourceIntent, sha: git('rev-parse', 'HEAD') }, images: [previousImage] });
@@ -5716,9 +5731,13 @@ describe('installed deployment storage and target composition', () => {
                     source: { id: 'source-app', revision: 1, name: 'Source', owner: environment.environment.owner, audience: [], createdByAccountId: 'owner',
                         repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                             repository: { nameWithOwner: 'owner/source', cloneUrl: 'https://github.com/owner/source.git' }, protocol: 'https' } } } };
+                if (domain && path === `/v1/deployments/environments/${environment.environment.id}/domains/${domain.id}`) {
+                    return { status: 200, data: { ok: true, environmentId: environment.environment.id,
+                        revision: environment.environment.revision, domain } };
+                }
                 if (path.endsWith('/secret-launch-admission')) {
                     preparationReads.secretPhases.push(isRecord(request.data) ? request.data.phase : undefined);
-                    return { status: 200, data: { ok: true, grants: [] } };
+                    return { status: 200, data: { ok: true, grants: domainBindings?.grants ?? [] } };
                 }
                 if (path === `/v1/deployments/environments/${environment.environment.id}/deployments`) {
                     const inProgressOnly = new URL(request.url!).searchParams.get('inProgressOnly') === 'true';
@@ -6068,6 +6087,7 @@ describe('installed deployment storage and target composition', () => {
                     ...(selection === 'stored preparation removed required binding'
                         ? { environment: { PASSWORD: '${DB_PASSWORD:?private-runtime-required-sentinel}',
                             PASSWORD_COPY: '${DB_PASSWORD}' } } : {}),
+                    ...(domain ? { environment: { APP_URL: '${APP_URL:?exact app Domain required}' } } : {}),
                 } } });
                 environment.content.definition = { kind: 'stored', contentRevision: 1, document,
                     composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, profiles: [], services: ['app'] };
@@ -6169,6 +6189,29 @@ describe('installed deployment storage and target composition', () => {
                     vi.stubEnv('PATH', emptyPath);
                 }
                 const preparedCost = await deps.prepareDeploymentAction({ actionId: 'deployments.deploy', input, context });
+                if (domain) {
+                    expect(preparedCost).toMatchObject({ input: { environmentId: environment.environment.id,
+                        targetLinkId: currentTargetLinkId }, preview: { environment: { id: environment.environment.id } } });
+                    if (!('input' in preparedCost)) throw new Error('Expected the prepared Deploy input');
+                    const prepared = documents.get(preparedCost.input.contentArtifactId);
+                    const { body } = z.object({ body: z.string() }).parse(decodePlainArtifactStoredContent(String(prepared?.body)));
+                    expect(DeploymentOwnServerContentV1Schema.parse(JSON.parse(body)).domainUrlFacts).toEqual({
+                        domains: [{ domainId: domain.id, revision: domain.revision, url: 'https://app.example.test/app' }],
+                    });
+                    const domainReads = () => vi.mocked(axios.request).mock.calls.filter(([request]) =>
+                        new URL(request.url!).pathname === `/v1/deployments/environments/${environment.environment.id}/domains/${domain.id}`).length;
+                    expect(domainReads()).toBe(1);
+
+                    const nativeBeforeReplay = await docker.readInvocations();
+                    const replay = await deps.prepareDeploymentAction({ actionId: 'deployments.deploy', input: preparedCost.input,
+                        context: { ...context, approvedActionReplay: { artifactId: 'exact-domain-approval',
+                            deploymentReview: PluginJsonValueV2Schema.parse(preparedCost.preview) } } });
+                    expect(replay).toMatchObject({ input: preparedCost.input, preview: preparedCost.preview });
+                    expect(documents.get(preparedCost.input.contentArtifactId)).toEqual(prepared);
+                    expect(domainReads()).toBe(1);
+                    expect(await docker.readInvocations()).toEqual(nativeBeforeReplay);
+                    return;
+                }
                 if (selection === 'stored preparation missing tool') {
                     expect(preparedCost).toMatchObject({ ok: false, errorCode: 'plugin_exec_system_tool_unavailable',
                         details: { kind: 'systemToolUnavailable', toolId: 'docker', remedy: 'install_on_machine_and_add_to_daemon_path' } });

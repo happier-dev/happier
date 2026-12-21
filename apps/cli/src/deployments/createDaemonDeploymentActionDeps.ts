@@ -14,7 +14,7 @@ import { projectDeploymentException, projectDeploymentFailure, stripDurableDeplo
 import { settleDeploymentCleanup } from './settleDeploymentCleanup';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { readExpectedDownDomainReferencesForHost, readTelemetryCollectorDomainForHost,
+import { readDeploymentDomainUrlFactsForHost, readExpectedDownDomainReferencesForHost, readTelemetryCollectorDomainForHost,
     readTelemetryCollectorPlacementForHost } from './targets/ownServer/domainRouteSelection';
 import { resolvePrivateServiceExportAdmissionForHost } from './targets/ownServer/privateServiceReference';
 import { resolveOwnServerDeploymentIdentityForHost } from './targets/ownServer/paths';
@@ -1714,6 +1714,40 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     const hasControllerPreparationAdmission = (context: ActionExecutorContext, environment: DeploymentEnvironmentDetailV1) =>
         readRequesterAccountActionContext(context.externalActionExecutionAuthorization)?.deploymentChild?.kind === 'prepare'
         && context.externalActionExecutionAuthorization?.binding.machineId === environment.environment.controllerMachineId;
+    const prepareDeploymentUrlFacts = async (request: Readonly<{ environmentId: string; targetLinkId: string;
+        context: ActionExecutorContext; sourceIntent?: DeploymentSourceIntentV1 }>, content: OpenedDeploymentEnvironmentDetailV1['content']) => {
+        const selected = request.context.invocationServices;
+        const sources = content.bindings.map(binding => binding.source);
+        if (content.previewProvenance || selected?.deploymentPreviewDomain) {
+            const previewDomain = selected?.deploymentPreviewDomain ?? await preparePreviewDomainFactForHost({
+                serverId: host.serverId, provenance: content.previewProvenance, sources,
+            }, {
+                readTemplate: environmentId => targetHostReaders.readEnvironment({ environmentId, context: request.context }),
+                readDomain: input => targetHost.readPreviewDomain!({ ...input, context: request.context }),
+            });
+            return previewDomain ? { previewDomain } : {};
+        }
+        const definition = request.sourceIntent ?? content.definition;
+        const primaryService = definition.kind === 'repository' || definition.kind === 'folder'
+            ? definition.compose?.primaryService : definition.primaryService;
+        const domainUrlFacts = selected?.deploymentDomainUrlFacts ?? await readDeploymentDomainUrlFactsForHost({
+            serverId: host.serverId, environmentId: request.environmentId, targetLinkId: request.targetLinkId,
+            sources, primaryService, signal: request.context.signal,
+            open: id => open(id, request.context),
+            ...(request.context.externalActionExecutionAuthorization ? {} : { openMany: (ids: readonly string[]) => openMany(ids, request.context) }),
+            list: async (query, signal) => {
+                const loaded = await storage('deployments.domains.list', query, { ...request.context, signal });
+                if (isActionExecuteFailure(loaded)) return refuse(loaded);
+                return DeploymentActionOutputSchemasV1['deployments.domains.list'].parse(loaded);
+            },
+            get: async query => {
+                const loaded = await storage('deployments.domains.get', query, request.context);
+                if (isActionExecuteFailure(loaded)) return refuse(loaded);
+                return DeploymentActionOutputSchemasV1['deployments.domains.get'].parse(loaded);
+            },
+        });
+        return domainUrlFacts ? { domainUrlFacts } : {};
+    };
     const admitCandidateRequest = async (request: DaemonDeploymentCandidateRequest,
         observedEnvironment?: OpenedDeploymentEnvironmentDetailV1): Promise<OpenedDeploymentEnvironmentDetailV1 | undefined> => {
         let environment = observedEnvironment;
@@ -1753,16 +1787,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const link = selectedLink;
             const machineResults = link.members.map(pendingMemberResult);
             const assertCandidateCurrent = () => assertCurrent(request.context);
-            const previewDomain = request.context.invocationServices?.deploymentPreviewDomain
-                ?? await preparePreviewDomainFactForHost({ serverId: host.serverId,
-                    provenance: environment.content.previewProvenance,
-                    sources: environment.content.bindings.map(binding => binding.source) }, {
-                    readTemplate: environmentId => targetHostReaders.readEnvironment({ environmentId, context: request.context }),
-                    readDomain: input => targetHost.readPreviewDomain!({ ...input, context: request.context }),
-                });
+            const urlFacts = await prepareDeploymentUrlFacts(request, environment.content);
             if (builder !== host.machineId) {
                 const response = await sendChild(DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'prepare',
-                    ...(previewDomain ? { previewDomain } : {}),
+                    ...urlFacts,
                     actionId: 'deployments.deploy', input: { serverId: host.serverId, environmentId: request.environmentId,
                         targetLinkId: request.targetLinkId,
                         ...(sourceIntent ? { sourceIntent } : {}), ...(request.sha ? { sha: request.sha } : {}),
@@ -1779,7 +1807,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 if (candidate.input.serverId !== host.serverId || candidate.input.environmentId !== request.environmentId
                     || candidate.input.targetLinkId !== link.id || candidate.input.expectedRevision !== environment.environment.revision
                     || candidate.input.expectedTargetLinkRevision !== link.revision || candidate.content.buildMachineId !== builder
-                    || !isDeepStrictEqual(candidate.content.previewDomain, previewDomain)
+                    || !isDeepStrictEqual(candidate.content.previewDomain, urlFacts.previewDomain)
+                    || !isDeepStrictEqual(candidate.content.domainUrlFacts, urlFacts.domainUrlFacts)
                     || !isDeepStrictEqual(candidate.content.machines, link.machines)
                     || !isDeepStrictEqual(candidate.content.machineResults, machineResults)) return failure('target_mismatch');
                 if (sourceIntent && !isDeepStrictEqual(candidate.content.sourceIntent, sourceIntent)
@@ -1797,14 +1826,15 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 return candidate;
             }
             const staging: { artifact?: Awaited<ReturnType<typeof artifacts.create>> } = {};
-            const candidateContext = previewDomain ? { ...request.context, invocationServices: {
-                ...request.context.invocationServices, deploymentPreviewDomain: previewDomain } } : request.context;
+            const candidateContext = urlFacts.previewDomain || urlFacts.domainUrlFacts ? { ...request.context, invocationServices: {
+                ...request.context.invocationServices, deploymentPreviewDomain: urlFacts.previewDomain,
+                deploymentDomainUrlFacts: urlFacts.domainUrlFacts } } : request.context;
             const content = await prepareOwnServerDeploymentCandidate({ ...request, context: candidateContext, sourceIntent, environment, runtime: host.runtime,
                 machineId: host.machineId, machineResults, readReferenceEnvironment: targetHostReaders.readEnvironment,
                 readPreviewDomain: targetHost.readPreviewDomain,
                 async stageContent(sourceIntent) {
                     const initial = DeploymentContentV1Schema.parse({ sourceIntent, machines: link.machines,
-                        ...(previewDomain ? { previewDomain } : {}),
+                        ...urlFacts,
                         ...(request.services ? { services: request.services } : {}),
                         buildMachineId: builder, ...(environment.content.ingress ? { ingress: environment.content.ingress } : {}),
                         onFailure: request.onFailure ?? DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE, images: [], machineResults, steps: [] });
@@ -3320,6 +3350,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     content = createStoredPromotionReceiptContentForHost(promotion, nativeCandidate.onFailure);
                     if (nativeCandidate.ownServer) {
                         if (nativeCandidate.previewDomain) content = { ...content, previewDomain: nativeCandidate.previewDomain };
+                        if (nativeCandidate.domainUrlFacts) content = { ...content, domainUrlFacts: nativeCandidate.domainUrlFacts };
                         if (!isDeepStrictEqual(unreviewed, content)) return failure('target_mismatch');
                         if (!isDeepStrictEqual(nativeCandidate.ownServer.imageArchives, sourceImageArchives)) return failure('target_mismatch');
                         if (capturedProduction) {
@@ -3348,15 +3379,11 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             contentHeaderVersion: created.revision.headerVersion, contentBodyVersion: created.revision.bodyVersion } };
                     }
                 }
-                if (!content.previewDomain && !nativeCandidate.ownServer) {
-                    const effectiveEnvironment = candidateEnvironmentContent ?? requireOpenedDeploymentEnvironmentForHost(environment).content;
-                    const previewDomain = await preparePreviewDomainFactForHost({ serverId: host.serverId,
-                        provenance: effectiveEnvironment.previewProvenance,
-                        sources: effectiveEnvironment.bindings.map(binding => binding.source) }, {
-                        readTemplate: environmentId => targetHostReaders.readEnvironment({ environmentId, context: request.context }),
-                        readDomain: input => targetHost.readPreviewDomain!({ ...input, context: request.context }),
-                    });
-                    if (previewDomain) content = { ...content, previewDomain };
+                if (!content.previewDomain && !content.domainUrlFacts && !nativeCandidate.ownServer) {
+                    const urlFacts = await prepareDeploymentUrlFacts({ environmentId: request.input.environmentId,
+                        targetLinkId: selectedLink.id, context: request.context, sourceIntent: content.sourceIntent },
+                    candidateEnvironmentContent ?? requireOpenedDeploymentEnvironmentForHost(environment).content);
+                    if (urlFacts.previewDomain || urlFacts.domainUrlFacts) content = { ...content, ...urlFacts };
                 }
                 if (!isDeepStrictEqual(content, candidate.content)) {
                     const durableContent = stripDurableDeploymentReceiptTextExcerpts(content);

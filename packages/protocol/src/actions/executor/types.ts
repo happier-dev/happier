@@ -1663,6 +1663,7 @@ export type HostReviewedChildInvocationServicesV1 = Readonly<{
   deploymentUploadPhase?: (phase: 'source' | 'build') => Promise<void>;
   /** Exact planned Domain fact captured by the admitted preview parent. */
   deploymentPreviewDomain?: import('../../deployments/deploymentPreviewTemplateV1.js').DeploymentPreviewDomainFactV1;
+  deploymentDomainUrlFacts?: import('../../deployments/deploymentDomainContentV1.js').DeploymentDomainUrlFactsV1;
   /** The accepted receipt whose executor invokes this reviewed child; the child spends it, never re-admits it. */
   deploymentAcceptedReceipt?: Readonly<{ deploymentId: string; environmentId: string; targetLinkId: string; operationId: string }>;
   /** Trusted composition callback retained by the reviewed parent; never a public spawn operand. */

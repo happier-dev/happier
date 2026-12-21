@@ -1343,17 +1343,20 @@ runtime Machines against their complete Environment inventories and refuses
 Production workloads or incomplete placement facts.
 
 The selected wildcard Domain supplies one expanded hostname and planned URL.
-Explicit `domainUrl` and `primaryUrl` deployment facts may use that URL before the
-child route exists. For fork Create and ordinary Deploy, the owning controller
-captures the selected template Domain fact once when a dynamic preview binding
-needs it, before initial remote preparation. Signed native preparation carries
-the selected Domain id and URL before the candidate exists; the existing
-candidate and receipt then carry that fact through review, build and member
-execution. Retained snapshots reuse their captured fact, or the owning
-operation's captured fact when absent; later roles do not reacquire the parent.
-Route creation follows successful deployment through the
-ordinary Domains Action; a planned URL alone does not establish serving, DNS or
-TLS readiness.
+Explicit `domainUrl` and `primaryUrl` deployment facts may use that URL before
+the child route exists. For fork Create and ordinary Deploy using a preview
+template, the controller captures the selected template Domain fact before
+native preparation. Route creation follows successful deployment through the
+ordinary Domains Action. The planned URL alone gives no serving, DNS or TLS
+readiness.
+
+For an ordinary Environment, the controller reads the saved Domain for
+`domainUrl` and the sole Domain serving the primary service for `primaryUrl`.
+Only Domains on the selected runtime target are eligible. Native preparation
+captures the URL and Domain revision before review. The build, runtime members
+and approved retries use that captured URL. Editing or detaching the Domain
+after deployment leaves the reviewed value in place until the next Deploy.
+Rollback uses the selected deployment's retained facts.
 
 In 0.3 development, saving a GitHub preview template also enrolls an ordinary
 sibling Workflow for `deployment-receipt-changed`, alongside the PR lifecycle
