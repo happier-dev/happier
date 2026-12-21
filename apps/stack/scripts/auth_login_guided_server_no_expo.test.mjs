@@ -1304,7 +1304,7 @@ test('hstack auth login --force fails closed when guided login exits without usa
 });
 
 for (const force of [false, true]) {
-  test(`hstack auth login ${force ? '--force ' : ''}uses only the daemon of the signed-in named identity`, async (t) => {
+  test(`hstack auth login ${force ? '--force ' : ''}leaves named daemon startup explicit`, async (t) => {
     const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
     const identity = 'fixture-named';
     const fixture = await buildGuidedNoExpoFixture({
@@ -1330,10 +1330,8 @@ for (const force of [false, true]) {
     assert.ok(existsSync(credentialPaths.serverScopedPath), 'the named login wrote credentials');
     const calls = (await readFile(markerPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     const daemonCalls = calls.filter(call => call.kind.startsWith('daemon.'));
-    assert.deepEqual(daemonCalls.map(({ kind, cliIdentity, cliHomeDir }) => ({ kind, cliIdentity, cliHomeDir })), [
-      ...(force ? [{ kind: 'daemon.stop', cliIdentity: identity, cliHomeDir }] : []),
-      { kind: 'daemon.start', cliIdentity: identity, cliHomeDir },
-    ]);
+    assert.deepEqual(daemonCalls.map(({ kind, cliIdentity, cliHomeDir }) => ({ kind, cliIdentity, cliHomeDir })),
+      force ? [{ kind: 'daemon.stop', cliIdentity: identity, cliHomeDir }] : []);
   });
 }
 

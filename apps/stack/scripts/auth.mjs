@@ -1596,15 +1596,15 @@ async function cmdLogin({ argv, json }) {
     });
   };
 
-  const runNamedIdentityDaemonCommand = async (action, webappUrl = '') => {
+  const stopNamedIdentityDaemon = async () => {
     const { runStackDaemonCommand } = await import('./stack/stack_daemon_command.mjs');
     return await runStackDaemonCommand({
       rootDir,
       stackName,
-      argv: [action, `--identity=${identity}`, '--no-open'],
+      argv: ['stop', `--identity=${identity}`, '--no-open'],
       json: true,
       emitResult: false,
-      env: webappUrl ? { HAPPIER_WEBAPP_URL: webappUrl } : {},
+      env: {},
     });
   };
 
@@ -1701,7 +1701,7 @@ async function cmdLogin({ argv, json }) {
   }
 
   if (force && identity !== 'default') {
-    const stopFailure = await runNamedIdentityDaemonCommand('stop').catch(error => ({
+    const stopFailure = await stopNamedIdentityDaemon().catch(error => ({
       ok: false, code: error?.code, reason: error?.reason,
     }));
     if (stopFailure?.ok === false) {
@@ -1858,9 +1858,9 @@ async function cmdLogin({ argv, json }) {
   if (!isDefaultIdentity) return;
 
   try {
-    const daemonStart = identity !== 'default'
-      ? await runNamedIdentityDaemonCommand('restart', webappUrlForDaemon)
-      : await startDaemonPostAuth({ rootDir, stackName, env: scopedEnv, forceRestart: true, webappUrl: webappUrlForDaemon });
+    const daemonStart = await startDaemonPostAuth({
+      rootDir, stackName, env: scopedEnv, forceRestart: true, webappUrl: webappUrlForDaemon,
+    });
     if (daemonStart?.ok === false) {
       // eslint-disable-next-line no-console
       console.error(daemonStart.reason ?? daemonStart.error ?? `[auth] ${stackName}: post-auth daemon start verification timed out`);
