@@ -7,16 +7,21 @@ import { expect } from '@playwright/test';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import { DatabaseWorktreeTargetV1Schema } from '@happier-dev/plugin-sdk/database';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { encodeWorkbenchPageSubPath } from '../../../../plugins/database-workbench/src/ui/surface/subPath.ts';
 import { WORKBENCH_PAGE_VIEW_ID } from '../../../../plugins/database-workbench/src/ui/surface/views.ts';
 import { waitFor } from '../timing.ts';
+import { observeBrowserMachineRpcCalls } from '../uiE2e/browserMachineRpcObservation.ts';
 import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
 import { databaseWorkbenchHistoryMenu } from './databaseWorkbenchHistoryMenu.ts';
 
-const config = databaseWorkbenchConfiguration({ 'history-only': { type: 'boolean' } });
+const config = databaseWorkbenchConfiguration({
+    'history-only': { type: 'boolean' },
+    'binary-row-demand': { type: 'boolean' },
+});
 const report = step => console.log(JSON.stringify({ step, revision: config.values['loaded-sha'] }));
 
 async function replay(resources) {
@@ -32,6 +37,12 @@ async function replay(resources) {
         const insert = sqlite.prepare('INSERT INTO invoices VALUES (?, ?)');
         insert.run(1, selected);
         insert.run(2, neighbor);
+        if (config.values['binary-row-demand']) {
+            const columns = ['a', 'b', 'c', 'd', 'e', 'f'];
+            sqlite.exec(`CREATE TABLE wide_values (id INTEGER PRIMARY KEY, label TEXT, ${columns.map(name => `${name} BLOB`).join(', ')})`);
+            sqlite.prepare(`INSERT INTO wide_values VALUES (1, ?, ${columns.map(() => 'zeroblob(5242880)').join(', ')})`)
+                .run(selected);
+        }
     } finally { sqlite.close(); }
 
     const input = {
@@ -60,7 +71,27 @@ async function replay(resources) {
     const sql = 'SELECT label FROM invoices WHERE id = 1';
 
     await resources.browserStep(async (page, open) => {
+        const methods = config.values['binary-row-demand'] ? observeBrowserMachineRpcCalls(page) : null;
         await restoreDatabaseWorkbenchBrowserAccount({ fixture: resources, page, open });
+        if (methods) {
+            await open(workbench({ mode: 'data', relation: { schema: 'main', name: 'wide_values' } }));
+            const data = page.getByTestId('database-data');
+            await data.getByText(selected, { exact: true }).waitFor();
+            const actionReads = () => methods.filter(method => method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE).length;
+            const visited = actionReads();
+            await data.getByRole('button', { name: '1', exact: true }).first().click();
+            const partial = page.getByText(/^Partial ·/u);
+            const firstReveal = page.getByRole('button', { name: /^Show full value for /u }).first();
+            await expect(firstReveal).toBeVisible();
+            const count = await partial.count();
+            assert(count >= 2, 'The fixture must exercise independent partial values');
+            assert.equal(actionReads() - visited, 0, 'Opening Row Detail must not fetch full values');
+            await firstReveal.click();
+            await expect(partial).toHaveCount(count - 1);
+            assert.equal(actionReads() - visited, 1, 'Revealing one cell must make one Action RPC');
+            report('workbench-row-detail-demands-only-the-revealed-value');
+            return;
+        }
         const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).last();
         if (!config.values['history-only']) {
             assert((await open(workbench()))?.ok());

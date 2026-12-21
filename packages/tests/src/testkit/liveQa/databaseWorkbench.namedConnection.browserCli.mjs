@@ -28,6 +28,7 @@ import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openPr
 import { buildPluginAppPageRoutePath } from '../../../../../apps/ui/sources/components/plugins/pages/pluginAppPageRoutePath.ts';
 import { decodeWorkbenchSubPath } from '../../../../plugins/database-workbench/src/ui/surface/subPath.ts';
 import { WORKBENCH_PAGE_VIEW_ID } from '../../../../plugins/database-workbench/src/ui/surface/views.ts';
+import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
 import { startDatabaseWorkbenchPostgres } from '../process/databaseWorkbenchPostgres.ts';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
@@ -66,6 +67,72 @@ async function observeCatalogue(search, option) {
     };
 }
 
+async function verifySavedViewOnBoard(page, open) {
+    const title = 'DBW native PostgreSQL saved View';
+    const marker = 'dbw_selected';
+    const visible = locator => locator.filter({ visible: true }).last();
+    const text = value => visible(page.getByText(value, { exact: true }));
+    const button = name => visible(page.getByRole('button', { name, exact: true }));
+    const sql = 'SELECT target FROM public.sentinel WHERE id = 1';
+    const result = page.getByTestId('database-result').getByText(marker, { exact: true }).first();
+
+    await button('Console').click();
+    await focusMonacoEditor(page.locator('body'), expect);
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.insertText(sql);
+    await expect(page.locator('.monaco-editor .view-lines')).toHaveText(sql);
+    await button('Run').click();
+    await result.waitFor();
+    await button('Save query').click();
+    await visible(page.getByRole('textbox', { name: 'Name', exact: true })).fill(title);
+    await button('Save query').click();
+    const draft = text('Draft · revision 1');
+    const confirm = visible(page.getByRole('dialog').getByRole('button', { name: /^(Save query|Approve)$/u }));
+    await draft.or(confirm).first().waitFor();
+    if (await confirm.isVisible()) await confirm.click();
+    await draft.waitFor();
+    await button('Run').click();
+    await result.waitFor();
+    const create = button('Create Data View');
+    const menus = page.getByRole('button', { name: 'More', exact: true }).filter({ visible: true });
+    for (let index = await menus.count() - 1; !(await create.isVisible()) && index >= 0; index--) {
+        await menus.nth(index).click();
+        if (!(await create.isVisible())) await page.keyboard.press('Escape');
+    }
+    await create.click();
+    await button('Save Data View').click();
+    const created = visible(page.getByText(/Data View created/u));
+    const approve = visible(page.getByRole('dialog', { name: 'Create this analytics view?', exact: true })
+        .getByRole('button', { name: 'Create analytics view', exact: true }));
+    await created.or(approve).first().waitFor();
+    if (await approve.isVisible()) await approve.click();
+    await created.waitFor();
+
+    assert((await open('/boards'))?.ok());
+    await visible(page.getByTestId(/boards-column:new|boards-index.*:new/u)).click();
+    await visible(page.getByTestId('board-header.settings')).click();
+    const name = visible(page.getByTestId('board-settings.name'));
+    await name.fill(`${title} Board`);
+    await name.press('Enter');
+    const boardPath = new URL(page.url()).pathname;
+    assert.match(boardPath, /^\/boards\/[0-9a-f-]{36}$/u);
+    await button('Add to board').press('Enter');
+    const viewType = /^(Analytics|Data) view/i;
+    await visible(page.getByRole('option', { name: viewType }).or(button(viewType))).press('Enter');
+    const choice = visible(page.getByRole('option', { name: title, exact: true }).or(text(title)));
+    if (!(await choice.isVisible())) await button(/Saved view|Choose a view/u).click();
+    await choice.click();
+    await button(/^Add to /u).press('Enter');
+    await visible(page.getByRole('status').filter({ hasText: 'Analytics view added' })).waitFor();
+
+    assert((await open(boardPath))?.ok());
+    const native = text(marker);
+    const openView = visible(button('Open saved view').or(page.getByRole('link', { name: 'Open saved view', exact: true })));
+    await native.or(openView).first().waitFor();
+    if (await openView.isVisible()) await openView.click();
+    await native.waitFor();
+}
+
 function observeWorkbenchInventory(page, home) {
     let inventory;
     page.on('response', async response => {
@@ -86,7 +153,7 @@ function observeWorkbenchInventory(page, home) {
 
 const config = databaseWorkbenchConfiguration({ journey: { type: 'string', default: 'named-connection' } });
 const { journey } = config.values;
-assert.ok(journey === 'named-connection' || journey === 'open-database-catalogue', 'Unknown Palette journey');
+assert.ok(['named-connection', 'open-database-catalogue', 'native-console-saved-view'].includes(journey), 'Unknown Palette journey');
 if (config.values['check-config']) {
     console.log(JSON.stringify({ journey, configuration: 'ok' }));
 } else {
@@ -136,7 +203,7 @@ if (config.values['check-config']) {
             const machinePath = buildPluginAppPageRoutePath({
                 ...pageIdentity, machine: { serverId: homeId, machineId: signed.machineId, installationId },
             });
-            const restoreAccount = journey === 'named-connection';
+            const restoreAccount = journey !== 'open-database-catalogue';
             await fixture.browserStep(async (page, open) => {
                 const readInventoryObservation = observeWorkbenchInventory(page, fixture.home);
                 const search = await openSignedPalette(fixture, page, open, restoreAccount);
@@ -172,8 +239,12 @@ if (config.values['check-config']) {
                     return selected?.kind === 'connection' && selected.connectionId === target.connectionId
                         && selected.ownerAccountId === accountId;
                 });
-                await page.getByRole('button', { name: 'sentinel', exact: true }).filter({ visible: true }).last().click();
-                await expect(page.getByTestId('database-data').getByText('dbw_selected', { exact: true }).first()).toBeVisible();
+                if (journey === 'native-console-saved-view') {
+                    await verifySavedViewOnBoard(page, open);
+                } else {
+                    await page.getByRole('button', { name: 'sentinel', exact: true }).filter({ visible: true }).last().click();
+                    await expect(page.getByTestId('database-data').getByText('dbw_selected', { exact: true }).first()).toBeVisible();
+                }
                 console.log(JSON.stringify({ journey, result: 'pass' }));
             }, { restoreAccount });
         } catch (error) {
