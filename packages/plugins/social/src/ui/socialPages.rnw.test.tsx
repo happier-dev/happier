@@ -144,6 +144,7 @@ async function mountNative(
   handlers: PluginUiTestkitHostHandlers,
   launchInput?: JsonValue,
   adapterOptions?: Parameters<typeof createPluginUiRnwSemanticSurfaceAdapter>[0],
+  surfaceContext = createSurfaceContextFixture({ locale: 'en-US', platform: 'web' }),
 ) {
   let fixture!: PluginUiTestkit;
   await act(async () => {
@@ -152,7 +153,7 @@ async function mountNative(
       authorPlugin: { id: 'happier.social', version: '0.0.0' },
       surface: context => surface({ ...context, activity: { active: true } }),
       ...(launchInput === undefined ? {} : { launchInput }),
-      surfaceContext: createSurfaceContextFixture({ locale: 'en-US', platform: 'web' }),
+      surfaceContext,
       adapter: createPluginUiRnwSemanticSurfaceAdapter(adapterOptions),
       handlers,
     });
@@ -2098,7 +2099,8 @@ describe('Growth: Social live published posts', () => {
     outcome: { status: 'published', publishedAt: Date.now() - 5 * 60_000, posts: [{ id: 'tweet', url: 'https://x.com/alice/status/tweet' }] },
     automation: { automationId: 'a-1', enabled: false, missedSchedules: [], project: { machineId: 'machine-1', directory: '/work/lumen' } } };
 
-  async function livePublished(actions: Readonly<Record<string, (input: unknown) => unknown>>, analytics = false, launchInput?: JsonValue) {
+  async function livePublished(actions: Readonly<Record<string, (input: unknown) => unknown>>, analytics = false, launchInput?: JsonValue,
+    openSideChat?: PluginUiTestkitHostHandlers['openSideChat']) {
     const { default: surface } = await import('./SocialPostsSurface.js');
     return mountNative(surface, {
       executeAction: ({ action, input }) => {
@@ -2116,17 +2118,72 @@ describe('Growth: Social live published posts', () => {
         if (local === 'scheduled-list') return { items: [sent], nextCursor: null };
         return null;
       },
-    }, launchInput);
+      ...(openSideChat ? { openSideChat } : {}),
+    }, launchInput, undefined, createSurfaceContextFixture({
+      locale: 'en-US', platform: 'web', accountScope: { serverId: 'social-test-home', accountId: nativeAccount.accountId },
+    }));
   }
 
-  it('opens on the tab the Growth column names, already reading its replies', async () => {
+  it('opens on the tab the Growth column names, and reads replies from an older runtime', async () => {
     const page = await livePublished({ 'replies/inbox': () => ({
       items: [{ scheduledPostId: 'sent', account: nativeAccount, postId: 'tweet', postUrl: 'https://x.com/alice/status/tweet',
         status: 'available', replies: [{ id: 'c1', author: 'Morgan', text: 'Congrats on the launch' }], nextCursor: null }],
       nextCursor: null,
     }) }, false, { view: 'replies' });
     await page.getByRole('tab', { name: 'Replies', state: { selected: true } });
-    expect(byTestId('social.replies')?.textContent).toContain('Congrats on the launch');
+    await vi.waitFor(() => expect(byTestId('social.replies')?.textContent).toContain('Congrats on the launch'));
+  });
+
+  it('opens and reopens the first Replies page independently of older scheduled history', async () => {
+    const olderReceipt = { ...sent, id: 'outside-first-page', automationId: 'older-automation',
+      parts: [{ text: 'Root of the thread' }, { text: 'Context from the exact older post' }],
+      outcome: { ...sent.outcome, posts: [
+        { id: 'older-thread-root', url: 'https://x.com/alice/status/older-thread-root' },
+        { id: 'older-network-post', url: 'https://x.com/alice/status/older-network-post' },
+      ] } };
+    for (const deferOlderPage of [false, true]) {
+      const older = Promise.withResolvers<{ items: typeof sent[]; nextCursor: null }>();
+      if (!deferOlderPage) older.resolve({ items: [olderReceipt], nextCursor: null });
+      const inboxRead = vi.fn(() => ({
+        publications: [olderReceipt],
+        items: [{ scheduledPostId: olderReceipt.id, account: nativeAccount, postId: 'older-network-post',
+          postUrl: olderReceipt.outcome.posts[1]!.url, status: 'available',
+          replies: [{ id: 'c1', author: 'Morgan', text: 'First visible reply' }], nextCursor: null }],
+        nextCursor: null,
+      }));
+      const olderHistory = vi.fn(() => older.promise);
+      const readProject = vi.fn(() => ({ sets: [{
+        automationId: olderReceipt.automationId, project: { machineId: 'older-machine', directory: '/work/older' },
+      }] }));
+      const agent = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSideChat']>>();
+      try {
+        const page = await livePublished({
+          [SOCIAL_ACTIONS.scheduledList]: input => (input as { cursor?: string }).cursor
+            ? olderHistory()
+            : { items: [sent], nextCursor: 'older-history' },
+          [SOCIAL_ACTIONS.repliesInbox]: inboxRead,
+          'workflow.trigger.list': readProject,
+        }, false, { view: 'replies' }, agent);
+        await page.getByRole('tab', { name: 'Replies', state: { selected: true } });
+        await vi.waitFor(() => expect(byTestId('social.replies')?.textContent).toContain('First visible reply'));
+        expect(inboxRead).toHaveBeenCalledTimes(1);
+        expect(olderHistory).not.toHaveBeenCalled();
+        expect(readProject).not.toHaveBeenCalled();
+        expect(byTestId('social.reply.c1')?.textContent).toContain(olderReceipt.parts[1]!.text);
+        await page.press(await page.getByRole('button', { name: 'Reply with agent' }));
+        await vi.waitFor(() => expect(agent).toHaveBeenCalledOnce());
+        expect(readProject).toHaveBeenCalledExactlyOnceWith({ automationId: 'older-automation' });
+        expect(agent.mock.calls[0]?.[0].request).toMatchObject({ kind: 'seed', seed: {
+          prompt: expect.stringMatching(/reply to c1 on post older-network-post .*Scheduled post ID: outside-first-page\./),
+          placement: { kind: 'exactTarget', serverId: 'social-test-home', machineId: 'older-machine', directory: '/work/older' },
+        } });
+        await page.press(await page.getByRole('button', { name: 'New post' }));
+        await vi.waitFor(() => expect(olderHistory).toHaveBeenCalledOnce());
+      } finally {
+        await act(async () => older.resolve({ items: [olderReceipt], nextCursor: null }));
+        for (const fixture of mounted.splice(0)) await fixture.dispose();
+      }
+    }
   });
 
   it('fills the Replies tab lazily from the reply inbox, avoids fetching on Queue, and loads continuation pages on request', async () => {

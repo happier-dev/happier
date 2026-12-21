@@ -19,14 +19,16 @@ import { PublishedReplies } from './posts/PublishedReplies.js';
 import { SOCIAL_POSTS_TABS, SocialPostsPage, type SocialPostsTab } from './posts/SocialPostsPage.js';
 import { scheduledCopyUpdateReceipt, type StoredAttachment } from '../postRecords.js';
 import {
-  DESIGN_HOME_SURFACE, providerOperand, readHostedCredentials, readRepliesInbox, readSeoSites, rowProject, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialRead,
-  type HistoryRow, type HostedCredentialChoice,
+  DESIGN_HOME_SURFACE, automationProject, providerOperand, readHostedCredentials, readRepliesInbox, readSeoSites, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialRead,
+  type HistoryRow, type HostedCredentialChoice, type RepliesInboxPage,
 } from './surfaceData.js';
 
 const NO_CREDENTIALS = async (): Promise<Readonly<Record<string, readonly HostedCredentialChoice[]>>> => ({});
 const EMPTY_CLOUD_CREDENTIALS: Readonly<Record<string, readonly HostedCredentialChoice[]>> = Object.freeze({});
 const INITIAL_INBOX_STATE = {
   items: [] as readonly SocialInboxEntry[],
+  publications: [] as NonNullable<RepliesInboxPage['publications']>,
+  needsHistory: false,
   nextCursor: null as string | null,
   loading: false,
   error: null as unknown | null,
@@ -104,16 +106,16 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const { active } = usePluginSurfaceActivity();
   const initialTab = launchTab(launchInput);
   const [activeTab, setActiveTab] = useState(initialTab);
-  const { accounts, rows, queue, now, timeZone, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory } =
-    useSocialData(hostApi);
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [inbox, setInbox] = useState(INITIAL_INBOX_STATE);
   // Happier Design's Send to Social: the Composer opens with the handed-over images.
   const handoff = useComposeHandoff(hostApi, launchInput);
+  const { accounts, rows, queue, now, timeZone, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory } =
+    useSocialData(hostApi, activeTab !== 'replies' || composerOpen || handoff !== null || inbox.needsHistory);
   const plugins = useOptionalPlugins(hostApi, accounts.length > 0 || handoff !== null);
   const resolvedHandoff = handoff === 'preparing' ? null : handoff;
   const analytics = plugins?.analytics ?? 'unavailable';
   const hasPublished = rows.some(row => row.outcome && 'posts' in row.outcome && row.outcome.posts?.length);
-  const [repliesOpened, setRepliesOpened] = useState(initialTab === 'replies');
-  const [inbox, setInbox] = useState(INITIAL_INBOX_STATE);
   const inboxControllerRef = useRef<AbortController | null>(null);
   const inboxLoadingRef = useRef(false);
 
@@ -130,6 +132,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         inboxLoadingRef.current = false;
         setInbox(current => ({
           items: append ? [...current.items, ...page.items] : page.items,
+          publications: append ? [...current.publications, ...(page.publications ?? [])] : page.publications ?? [],
+          needsHistory: (append && current.needsHistory) || (page.publications === undefined && page.items.length > 0),
           nextCursor: page.nextCursor,
           loading: false,
           error: null,
@@ -145,18 +149,18 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   }, [hostApi]);
 
   useEffect(() => {
-    if (!active && inboxLoadingRef.current) {
+    if ((!active || activeTab !== 'replies') && inboxLoadingRef.current) {
       inboxControllerRef.current?.abort();
       inboxLoadingRef.current = false;
       setInbox(current => ({ ...current, loading: false }));
     }
     return () => { inboxControllerRef.current?.abort(); };
-  }, [active]);
+  }, [active, activeTab]);
 
   useEffect(() => {
-    if (!active || !repliesOpened || !hasPublished || inbox.loaded || inbox.loading || inbox.error !== null) return;
+    if (!active || activeTab !== 'replies' || inbox.loaded || inbox.loading || inbox.error !== null) return;
     loadInboxPage(null, false);
-  }, [active, hasPublished, inbox.error, inbox.loaded, inbox.loading, loadInboxPage, repliesOpened]);
+  }, [active, activeTab, inbox.error, inbox.loaded, inbox.loading, loadInboxPage]);
 
   const loadMoreInbox = useCallback(() => {
     if (!inbox.nextCursor || inbox.loading) return;
@@ -164,13 +168,12 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   }, [inbox.loading, inbox.nextCursor, loadInboxPage]);
 
   const retryInbox = useCallback(() => {
-    if (!hasPublished) return;
     if (inbox.loaded && inbox.nextCursor) loadInboxPage(inbox.nextCursor, true);
     else loadInboxPage(null, false);
-  }, [hasPublished, inbox.loaded, inbox.nextCursor, loadInboxPage]);
+  }, [inbox.loaded, inbox.nextCursor, loadInboxPage]);
 
   const [scheduleSitesRequested, setScheduleSitesRequested] = useState(false);
-  const metricsNeedSites = plugins?.seo === 'available' && analytics === 'available' && hasPublished
+  const metricsNeedSites = plugins?.seo === 'available' && analytics === 'available' && (hasPublished || inbox.publications.length > 0)
     && (activeTab === 'published' || activeTab === 'calendar' || activeTab === 'replies');
   const needSites = plugins?.seo === 'available' && (metricsNeedSites || scheduleSitesRequested);
   const [sitesRead] = useSocialRead(hostApi, needSites ? readSeoSites : null);
@@ -183,6 +186,15 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     posts: activeTab === 'calendar' ? rows.filter(row => recordedPublicationTime(row.outcome) !== undefined) : rows,
     accounts, analytics, ...(replies ? { replies } : {}),
   }), [activeTab, rows, accounts, analytics, replies]);
+  const inboxPublications = useMemo(() => {
+    let posts: Parameters<typeof projectSocialPublished>[0]['posts'] = inbox.publications;
+    if (inbox.needsHistory) {
+      const provided = new Set(posts.map(post => post.id));
+      const missing = new Set(inbox.items.map(item => item.scheduledPostId).filter(id => !provided.has(id)));
+      posts = [...posts, ...rows.filter(row => missing.has(row.id))];
+    }
+    return projectSocialPublished({ posts, accounts, analytics, replies: inbox.items });
+  }, [accounts, analytics, inbox.items, inbox.needsHistory, inbox.publications, rows]);
   const projects = useMemo(() => scheduleProjects(rows), [rows]);
   const rowsById = useMemo(() => new Map(rows.map(row => [row.id, row])), [rows]);
   const clock = useMemo(() => ({ now, timeZone, locale }), [now, timeZone, locale]);
@@ -211,10 +223,20 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     return parsed.success ? parsed.data.scheduledAt : null;
   }
 
-  // A page has no Machine or workspace, so work that needs a project (scheduling, follow-ups, files) runs in a
-  // Session placed at the post's saved project when there is one.
-  const openAgent = (task: string, post?: Readonly<{ id: string }>) => {
-    const project = (post ? rowsById.get(post.id) : rows.find(row => row.automation?.project))?.automation?.project;
+  const projectForPost = async (id: string) => {
+    const row = rowsById.get(id);
+    if (row) return automationProject(row.automation);
+    const automationId = inbox.publications.find(publication => publication.id === id)?.automationId;
+    if (!automationId) return undefined;
+    const result = await hostApi.executeAction('workflow.trigger.list', { automationId }, {});
+    return 'sets' in result ? automationProject(result.sets.find(set => set.automationId === automationId)) : undefined;
+  };
+
+  // A page has no workspace. An Agent can work from the post's saved project in a Session.
+  const openAgent = async (task: string, post?: Readonly<{ id: string }>) => {
+    const project = post
+      ? accountScope && await projectForPost(post.id)
+      : rows.find(row => row.automation?.project)?.automation?.project;
     return hostApi.openSideChat({ kind: 'seed', seed: {
       prompt: `Use the social-posting skill. ${task}${post ? ` Scheduled post ID: ${post.id}.` : ''}`,
       ...(project && accountScope ? { placement: {
@@ -347,15 +369,18 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     accountsUnavailable={accountsRead?.status !== 'fulfilled'}
     queue={queue}
     published={published}
+    replyPublications={inboxPublications}
+    onComposerChange={setComposerOpen}
     clock={clock}
     networkMark={renderNetworkMark}
     {...(initialTab ? { initialTab } : {})}
     onTabChange={next => {
       setActiveTab(next);
-      if (next === 'replies') setRepliesOpened(true);
     }}
     historyState={historyState}
-    repliesPaging={{ hasMore: inbox.nextCursor !== null, loading: inbox.loading, loadMore: loadMoreInbox }}
+    repliesPaging={{ hasMore: inbox.nextCursor !== null,
+      loading: inbox.loading || (!inbox.loaded && inbox.error === null) || (inbox.needsHistory && historyRead === undefined),
+      loadMore: loadMoreInbox }}
     renderScheduledContext={post => {
       const row = rowsById.get(post.id);
       if (!row) return null;
@@ -410,8 +435,10 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
           value={t('plugins.social.compose.handoffRefusedImage', 'Image {position} from Design could not be attached: {reason} Send it again from Design.',
             { position: position + 1, reason: 'message' in refusal ? refusal.message : '' })} />;
       })}
-      {inbox.error !== null
+      {activeTab === 'replies' && inbox.error !== null
         ? <ErrorState layout="line" title={t('plugins.social.replies.inboxFailed', 'Replies could not be loaded')} onRetry={retryInbox} /> : null}
+      {activeTab === 'replies' && inbox.needsHistory && historyRead?.status === 'rejected'
+        ? <ErrorState layout="line" title={t('plugins.social.readFailed', 'Social posts could not be loaded')} onRetry={retryFailedReads} /> : null}
       {unconfirmed ? <Text tone="warning" value={t('plugins.social.publish.unconfirmed', 'The network did not confirm the post. Check the profile before trying again.')} /> : null}
       {cleanupFailed ? <Text tone="warning" value={t('plugins.social.cancel.cleanup', 'Post cancelled. The schedule could not be disabled in Automations.')} /> : null}
     </>}
@@ -464,7 +491,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       },
       verifyOnProfile: post => post.attention?.kind === 'notConfirmed' && post.attention.profileUrl && hostApi.openExternalLink(post.attention.profileUrl),
       openLink: url => hostApi.openExternalLink(url),
-      replyWithAgent: (reply, post) => openAgent(`Draft a reply to ${reply.id} on post ${post.id} for my review.`),
+      replyWithAgent: (reply, post) => openAgent(`Draft a reply to ${reply.id} on post ${reply.postId} for my review.`, { id: post.recordId }),
       renderPublishedMetrics: (post, narrow) => {
         if (metricsNeedSites && !sitesRead) return <LoadingState title={t('plugins.social.detail.performance', 'Performance')} layout="line" />;
         const telemetry = telemetryFor(post);
@@ -476,8 +503,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       addAnalytics: () => openAgent('Set up Happier Analytics for my site so Social posts show site clicks and sign-ups.'),
       scheduleAutoPlug: async (post, plug) => {
         // The follow-up is an Automation on a project: the post's own, else the one the queue last scheduled from.
-        const row = rowsById.get(post.recordId);
-        const project = (row && rowProject(row)) ?? projects[0];
+        const project = (await projectForPost(post.recordId)) ?? projects[0];
         if (!project) {
           // No project is known here, so a Session in one schedules it; the page claims nothing until it does.
           await openAgent(`Schedule a follow-up reply with social-auto-plug-schedule, ${plug.delayMinutes} minutes after the post went out, from this post's project. Reply text: ${JSON.stringify(plug.text)}.`, { id: post.recordId });

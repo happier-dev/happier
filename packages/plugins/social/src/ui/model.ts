@@ -133,6 +133,7 @@ export type SocialQueuedPost = Readonly<{
 export type SocialReply = Readonly<{
   id: string;
   postId: string;
+  postText?: string;
   author: Readonly<{ name: string; handle: string }>;
   text: string;
   at: number;
@@ -359,12 +360,16 @@ export function projectSocialPublished(input: Readonly<{
       ?? disconnectedPostAccount(accountId, service);
     const { id, url } = outcome.posts[0];
     const publishedAt = ('publishedAt' in outcome ? outcome.publishedAt : undefined) ?? post.scheduledAt;
+    const inboxEntries = replies.get(post.id);
+    const postTexts = inboxEntries && new Map(outcome.posts.map((entry, index) => [entry.id, post.parts[index]?.text]));
     return [{ id, recordId: post.id, account, parts: post.parts.slice(0, outcome.posts.length), publishedAt, url,
       metrics: null, site,
-      replies: (replies.get(post.id) ?? []).flatMap(entry => entry.status === 'available'
-        ? entry.replies.map(reply => ({ id: reply.id, postId: entry.postId, author: { name: reply.author, handle: '' },
-            text: reply.text, at: publishedAt }))
-        : []),
+      replies: (inboxEntries ?? []).flatMap(entry => {
+        if (entry.status !== 'available') return [];
+        const postText = postTexts?.get(entry.postId);
+        return entry.replies.map(reply => ({ id: reply.id, postId: entry.postId, author: { name: reply.author, handle: '' },
+          text: reply.text, at: publishedAt, ...(postText === undefined ? {} : { postText }) }));
+      }),
       ...(post.campaign === undefined ? {} : { campaign: post.campaign }),
       ...(post.keywordListIds === undefined ? {} : { keywordListIds: post.keywordListIds }) }];
   }).sort((left, right) => right.publishedAt - left.publishedAt);

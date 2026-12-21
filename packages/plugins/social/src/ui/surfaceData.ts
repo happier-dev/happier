@@ -262,7 +262,7 @@ export function useOptionalPlugins(host: PluginUiHostApi, enabled: boolean) {
   return read?.status === 'fulfilled' ? read.value : undefined;
 }
 
-export function useSocialData(host: PluginUiHostApi) {
+export function useSocialData(host: PluginUiHostApi, historyEnabled: boolean) {
   const [accountsRead, reloadAccounts] = useSocialRead(host, readAccounts);
   const qualifiedAccounts = accountsRead?.status === 'fulfilled' ? accountsRead.value : null;
   const readProfiles = useMemo(() => {
@@ -273,7 +273,7 @@ export function useSocialData(host: PluginUiHostApi) {
     });
   }, [qualifiedAccounts]);
   const [profilesRead] = useSocialRead(host, readProfiles);
-  const [historyRead, reloadHistory] = useSocialRead(host, readHistory);
+  const [historyRead, reloadHistory] = useSocialRead(host, readHistory, historyEnabled);
   const retryFailedReads = useCallback(() => {
     if (historyRead?.status === 'rejected') reloadHistory();
     if (accountsRead?.status === 'rejected') reloadAccounts();
@@ -299,8 +299,8 @@ export function useSocialData(host: PluginUiHostApi) {
 }
 
 /** A row's Automation project as `post-schedule` and `social-auto-plug-schedule` take it (no Session placement). */
-export function rowProject(row: HistoryRow): SocialScheduleProject | undefined {
-  const project = row.automation?.project;
+export function automationProject(automation: Automation | null | undefined): SocialScheduleProject | undefined {
+  const project = automation?.project;
   if (!project) return undefined;
   return { machineId: project.machineId, directory: project.directory,
     ...(project.workspaceRefId === undefined ? {} : { workspaceRefId: project.workspaceRefId }) };
@@ -310,7 +310,7 @@ export function rowProject(row: HistoryRow): SocialScheduleProject | undefined {
 export function scheduleProjects(rows: readonly HistoryRow[]): readonly SocialScheduleProject[] {
   const seen = new Map<string, SocialScheduleProject>();
   for (const row of [...rows].sort((left, right) => right.scheduledAt - left.scheduledAt)) {
-    const project = rowProject(row);
+    const project = automationProject(row.automation);
     const key = project && JSON.stringify([project.machineId, project.directory]);
     if (project && key && !seen.has(key)) seen.set(key, project);
   }
@@ -319,8 +319,12 @@ export function scheduleProjects(rows: readonly HistoryRow[]): readonly SocialSc
 
 export type RepliesInboxPage = Readonly<{
   items: readonly SocialInboxEntry[];
+  publications?: readonly InboxPublication[];
   nextCursor: string | null;
 }>;
+
+type InboxPublication = Pick<HistoryRow, 'id' | 'account' | 'parts' | 'outcome' | 'scheduledAt'>
+  & Readonly<{ automationId: string | null }>;
 
 /** One page of `replies/inbox`: published posts and what their networks returned, with its continuation cursor. */
 export async function readRepliesInbox(
@@ -338,6 +342,7 @@ export async function readRepliesInbox(
     || typeof result !== 'object'
     || !('items' in result)
     || !Array.isArray(result.items)
+    || ('publications' in result && !Array.isArray(result.publications))
     || ('nextCursor' in result && result.nextCursor !== null && typeof result.nextCursor !== 'string')
   ) {
     throw new PluginError({ code: 'social_replies_unavailable' });
@@ -345,6 +350,7 @@ export async function readRepliesInbox(
   // The plugin's own Action result (`posting.ts` `repliesInbox`).
   return {
     items: result.items as unknown as readonly SocialInboxEntry[],
+    ...('publications' in result ? { publications: result.publications as unknown as readonly InboxPublication[] } : {}),
     nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : null,
   };
 }

@@ -140,7 +140,8 @@ function readReplies(adapter: Adapter, postId: string, cursor?: string) {
     return adapter.listReplies(postId, cursor);
 }
 
-type InboxItem = { scheduledPostId: string; account: QualifiedConnectedAccountRef; postId: string; postUrl: string } & (
+type InboxTarget = { scheduledPostId: string; account: QualifiedConnectedAccountRef; postId: string; postUrl: string };
+type InboxItem = InboxTarget & (
     | { status: 'available'; replies: Replies['items']; nextCursor: Replies['nextCursor'] }
     | { status: 'unavailable'; code: string }
 );
@@ -153,15 +154,24 @@ export async function repliesInbox(input: ProviderOperand & { cursor?: string },
     const page = await collection(context).query({
         index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', cursor: input.cursor,
     }, { signal });
-    const tasks: Array<{ scheduledPostId: string; account: QualifiedConnectedAccountRef; postId: string; postUrl: string }> = [];
+    const tasks: InboxTarget[] = [];
+    const publications = [];
     for (const { value } of page.rows) {
         if (account && !sameQualifiedConnectedAccountRef(account, value.account)) continue;
-        const outcome = asObject(value.outcome);
-        for (const post of recordedPosts(outcome)) {
+        const receipt = asObject(value.outcome);
+        const posts = recordedPosts(receipt);
+        if (posts.length === 0) continue;
+        const { id, scheduledAt, automationId } = value;
+        publications.push({
+            id, account: value.account, scheduledAt, automationId,
+            parts: value.parts.slice(0, posts.length).map(({ text }) => ({ text })),
+            outcome: { status: 'published' as const, publishedAt: typeof receipt.publishedAt === 'number' ? receipt.publishedAt : scheduledAt, posts },
+        });
+        for (const post of posts) {
             tasks.push({ scheduledPostId: value.id, account: value.account, postId: post.id, postUrl: post.url });
         }
     }
-    if (tasks.length === 0) return { items: [], nextCursor: page.nextCursor ?? null };
+    if (tasks.length === 0) return { items: [], publications, nextCursor: page.nextCursor ?? null };
 
     let adapter: Promise<Adapter> | undefined;
     const items = new Array<InboxItem>(tasks.length);
@@ -205,7 +215,7 @@ export async function repliesInbox(input: ProviderOperand & { cursor?: string },
 
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
     if (hasFatalError) throw fatalError;
-    return { items, nextCursor: page.nextCursor ?? null };
+    return { items, publications, nextCursor: page.nextCursor ?? null };
 }
 
 export async function reply(input: ProviderOperand & {

@@ -1036,6 +1036,33 @@ describe('Social scheduled publication', () => {
         } finally { clock.mockRestore(); await host.dispose(); }
     });
 
+    it('returns the exact thread publication context with the Replies inbox page', async () => {
+        const fixture = harness(() => ({ data: [{ id: '2', author_id: 'reader', text: 'Nice post' }] }));
+        const host = await fixture.actionHost();
+        try {
+            await fixture.store.put({ id: 'release', account, scheduledAt: 1500, parts: [{ text: 'Release' }, { text: 'Follow-up' }],
+                automationId: null,
+                outcome: { status: 'published', publishedAt: 2000, posts: [
+                    { id: '1', url: 'https://social.example/1' }, { id: '3', url: 'https://social.example/3' },
+                ] },
+            }, { expectedRevision: 'absent' });
+            await expect(host.invokeAction('replies/inbox', { account }, fixture.context(3000)))
+                .resolves.toMatchObject({ items: [
+                    { scheduledPostId: 'release', postId: '1', replies: [{ id: '2', text: 'Nice post' }] },
+                    { scheduledPostId: 'release', postId: '3', replies: [{ id: '2', text: 'Nice post' }] },
+                ], publications: [{ id: 'release', account, parts: [{ text: 'Release' }, { text: 'Follow-up' }],
+                    outcome: { publishedAt: 2000, posts: [{ id: '1' }, { id: '3' }] } }] });
+            const execute = fixture.trigger.getMockImplementation()!;
+            fixture.trigger.mockImplementation((id, raw, options) => typeof id !== 'string' && id.localId === SOCIAL_ACTIONS.repliesList
+                ? host.invokeAction(id.localId, raw, fixture.context(3000)) : execute(id, raw, options));
+            await expect(host.invokeAction('replies/inbox', {}, fixture.context(3000)))
+                .resolves.toMatchObject({ items: [
+                    { scheduledPostId: 'release', account, postId: '1', status: 'available' },
+                    { scheduledPostId: 'release', account, postId: '3', status: 'available' },
+                ] });
+        } finally { await host.dispose(); }
+    });
+
     it('never retries a send marked failed after an indeterminate provider response', async () => {
         const fixture = harness(() => { throw new Error('Connection lost after dispatch'); });
         const { scheduledPostId } = await schedulePost(fixture);
