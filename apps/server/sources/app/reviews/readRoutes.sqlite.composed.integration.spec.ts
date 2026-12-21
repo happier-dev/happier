@@ -5,6 +5,12 @@ import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { activate as activateRoborev, PLUGIN_MANIFEST as ROBOREV_MANIFEST } from '../../../../../packages/plugins/review-panels/src/manifest';
+import roborevSavedDocument from '../../../../../packages/plugins/review-panels/src/agent/reviews/fixtures/selected-review.json';
+import type { AgentMessage } from '../../../../cli/src/agent/core/AgentMessage';
+import { createNativeAgentExecutionRunHostRuntime } from '../../../../cli/src/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
+import { readSavedReviewDocument } from '../../../../cli/src/agent/executionRuns/profiles/review/savedReviewDocument';
 import { computeReviewContentArtifactTagV1, ReviewListResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { decodeArtifactKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -59,7 +65,7 @@ import { AutomationStoredWorkflowDefinitionRecipeV2Schema, AutomationTriggerIdSc
 import { createPullRequestReviewWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/pullRequestReview';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
-import { ActionIdSchema, REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, REVIEW_IMPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol';
 import { REPOSITORY_REVIEW_WORKFLOW_V1 } from '@happier-dev/protocol/workflows/builtins/repositoryReview';
@@ -593,6 +599,93 @@ describe('Review read Actions through authenticated HTTP', () => {
             expect(await db.workflowRunInvocation.count({ where: { runId: manual.id, lifecycle: 'failed' } })).toBe(0);
             expect(source.prepareInputs).toHaveLength(2);
             expect(await db.reviewMetadata.count({ where: { artifact: { accountId: owner.id } } })).toBe(2);
+        });
+    });
+
+    it('reopens the verdict and panel members of a clean saved Review after its local Run is gone', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const machineId = 'saved-review-machine';
+        const recordsFor = () => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+            createCredentialedAccountArtifactStore({ token, encryption: null })));
+        const document = JSON.stringify({ ...roborevSavedDocument,
+            job: { ...roborevSavedDocument.job, verdict: 'P' },
+            structured_output: { ...roborevSavedDocument.structured_output, verdict: 'pass', findings: [] },
+            panel: { ...roborevSavedDocument.panel, members: roborevSavedDocument.panel.members.map(member => ({ ...member, verdict: 'P' })) },
+        });
+        await runWithServerHttpBaseUrl(origin, async () => {
+            const records = recordsFor();
+            const admissions: ExecutionRunState[] = [];
+            const actions = createActionExecutor({
+                ...createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }),
+                reviewRecords: () => records,
+                // The selected Machine's inventory and RPC transport are the boundary; its decoder and Run host below are real.
+                reviewEnginesList: async () => ({ items: [{ value: 'roborev', label: 'roborev', enabled: true,
+                    capabilities: { structuredNarration: true, savedReviewImport: true } }] }),
+                executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: machineId }),
+                executionRunStart: async (sessionId, input, options) => {
+                    expect(sessionId).toBeNull();
+                    expect(options).toMatchObject({ targetMachineId: machineId, serverId: origin });
+                    const request = ExecutionRunStartRequestSchema.parse(input);
+                    const backendTarget = resolveExecutionRunRuntimeBackendTarget(request.backendTarget);
+                    if (!backendTarget) throw new Error('Expected the admitted saved Review decoder');
+                    const admission: ExecutionRunState = { runId: randomUUID(), callId: randomUUID(), sidechainId: randomUUID(),
+                        sessionId, depth: 0, intent: 'review', backendId: resolveExecutionRunRuntimeBackendId(backendTarget), backendTarget,
+                        instructions: request.instructions ?? '', permissionMode: request.permissionMode, retentionPolicy: request.retentionPolicy,
+                        runClass: request.runClass, ioMode: request.ioMode, status: 'running', startedAtMs: Date.now(), intentInput: request.intentInput };
+                    admissions.push(admission);
+                    return { runId: admission.runId, callId: admission.callId, sidechainId: admission.sidechainId };
+                },
+            });
+            const result = await actions.execute(REVIEW_IMPORT_ACTION_ID_V1,
+                { engineId: 'roborev', document, machine: { machineId, serverId: origin } },
+                { surface: 'cli', authority: 'present_user', runtimeAccountId: owner.id, serverId: origin, bypassApprovals: true });
+            if (!result.ok) throw new Error(result.error);
+            expect(admissions).toHaveLength(1);
+            const run = admissions[0]!;
+            const importedDocument = readSavedReviewDocument(run.intentInput);
+            expect(importedDocument).toEqual(document);
+            const receipt = readReviewStartActionResultV1(result.result, { reviewers: [{ kind: 'engine', engineId: 'roborev' }] });
+            if (receipt.kind !== 'native') throw new Error('Expected the saved Review admission');
+            const binding = ReviewRoundBindingV1Schema.parse(receipt.reviewRound);
+            const activated = await createPluginTestkit({ manifest: ROBOREV_MANIFEST, module: { activate: activateRoborev } });
+            const factory = activated.registration('agents', 'roborev')?.factory;
+            if (!factory) throw new Error('Expected the RoboRev decoder registration');
+            const runtime = await factory({ plugin: { id: ROBOREV_MANIFEST.id, version: ROBOREV_MANIFEST.version },
+                agent: { id: 'roborev' }, signal: new AbortController().signal });
+            const host = createNativeAgentExecutionRunHostRuntime({ runtime, savedReviewDocument: importedDocument,
+                lease: { pluginId: ROBOREV_MANIFEST.id, pluginVersion: ROBOREV_MANIFEST.version, agentId: run.backendId,
+                    localAgentId: 'roborev', occurrenceId: 'saved-review-fixture', isCurrent: () => true },
+                options: { cwd: harness.baseDir, runId: run.runId, scope: 'detached', backendId: run.backendId,
+                    permissionMode: 'read_only', start: { intent: 'review' } }, supportsResume: false });
+            const messages: AgentMessage[] = [];
+            host.subscribeMessages(message => messages.push(message));
+            try {
+                await host.provisionRuntime({ initialPrompt: 'Import Review' });
+                await host.waitForTurnCompletion!();
+            } finally {
+                await host.dispose();
+            }
+            const rawText = messages.flatMap(message => message.type === 'model-output' ? [message.textDelta] : []).join('');
+            const completion = ReviewProfile.onBoundedComplete({ start: run, rawText, finishedAtMs: Date.now() });
+            expect(completion.status).toBe('succeeded');
+            const comments = createReviewRunCommentService({ cwd: harness.baseDir, scope: { workspace: { machineId, path: harness.baseDir } },
+                reviewRecords: records, execute: async () => { throw new Error('A clean result must not create a Review comment'); } });
+            const runs = new Map([[run.runId, run]]);
+            expect(await finishExecutionRun({ runId: run.runId,
+                next: { status: 'succeeded', summary: completion.summary, finishedAtMs: Date.now() },
+                toolResult: { output: completion.toolResultOutput, meta: completion.toolResultMeta ?? {} }, structuredMeta: completion.structuredMeta,
+                runs, controllers: new Map(), budgetRegistry: null, parentProvider: 'claude', sendAcp: async () => {},
+                enqueueMarkerWrite: async (_id, write) => { await write(); }, terminalMarkerWritePromises: new Map(), reviewComments: comments })).toBe(true);
+            runs.delete(run.runId);
+            expect(await db.reviewComment.count({ where: { reviewId: binding.reviewId } })).toBe(0);
+            const reopened = await recordsFor().read(binding.reviewId);
+            expect(reopened).toMatchObject({ rounds: [{ state: 'completed', reviewerQuestionSummaries: [{
+                runRef: { runId: run.runId }, extensions: { [ROBOREV_MANIFEST.id]: { verdict: 'pass', members: [
+                    { jobId: 1, name: 'first', agent: 'codex', status: 'done', verdict: 'P' },
+                    { jobId: 2, name: 'second', agent: 'codex', status: 'done', verdict: 'P' },
+                ] } },
+            }] }] });
         });
     });
 

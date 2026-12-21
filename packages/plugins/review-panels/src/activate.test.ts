@@ -15,7 +15,7 @@ function completed(stdout = '', exitCode = 0): PluginProcessResult {
     termination: { observed: { kind: 'exit', exitCode }, requestedBy: { kind: 'none' } } };
 }
 
-async function runFixture(options: { processFailure?: PluginDiagnosticData; engineId?: string; failedMember?: boolean; unableToReview?: boolean; cancel?: boolean; jobShow?: unknown; missingDocument?: boolean; captured?: boolean; pullRequest?: boolean; selectedPaths?: string[]; selectedFiles?: string[]; workingTreeCapture?: boolean; sessionCapture?: boolean; commitCapture?: boolean; turnCapture?: boolean; cleanupFailure?: boolean;
+async function runFixture(options: { clean?: boolean; processFailure?: PluginDiagnosticData; engineId?: string; failedMember?: boolean; unableToReview?: boolean; cancel?: boolean; jobShow?: unknown; missingDocument?: boolean; captured?: boolean; pullRequest?: boolean; selectedPaths?: string[]; selectedFiles?: string[]; workingTreeCapture?: boolean; sessionCapture?: boolean; commitCapture?: boolean; turnCapture?: boolean; cleanupFailure?: boolean;
   providerBinding?: AgentExecutionRunOpenRequest['providerBinding']; launchEnvironment?: AgentExecutionRunOpenRequest['launchEnvironment']; nativeAgent?: string; model?: string; panel?: string; providerConnectionId?: string;
   runnerAgentTarget?: AgentExecutionRunOpenRequest['runnerAgentTarget'];
   runnerConnectedAccountPurposes?: AgentExecutionRunOpenRequest['runnerConnectedAccountPurposes'];
@@ -28,6 +28,12 @@ async function runFixture(options: { processFailure?: PluginDiagnosticData; engi
   const controller = new AbortController();
   const agent = await factory({ plugin: { id: PLUGIN_MANIFEST.id, version: '0.0.0' }, agent: { id: 'roborev' }, signal: controller.signal });
   const record = structuredClone(selectedReview);
+  if (options.clean) {
+    record.structured_output.verdict = 'pass';
+    record.structured_output.findings = [];
+    record.job.verdict = 'P';
+    for (const member of record.panel.members) member.verdict = 'P';
+  }
   if (options.failedMember) record.panel.members[1]!.status = 'failed';
   if (options.unableToReview) record.structured_output.verdict = 'unable_to_review';
   let waitStarted!: () => void;
@@ -249,6 +255,24 @@ describe('activated roborev reviewer', () => {
     expect(result.run.mock.calls[0]?.[0].unsetEnvKeys).toEqual(['SELECTED_OVERLAY']);
     expect(result.writeFile).toHaveBeenCalledWith({ root: 'pluginData', relativePath: 'runs/test/config.toml' },
       new TextEncoder().encode('review_guidelines = "Review this change."\n'), { signal: expect.any(AbortSignal) });
+  });
+  it('retains the native verdict and each panel member in a clean Review', async () => {
+    const result = await runFixture({ clean: true });
+    expect(result.events.at(-1)?.kind).toBe('run-complete');
+    expect(result.output).toMatchObject({
+      reviewOutcome: 'complete',
+      findings: [],
+      extensions: {
+        [PLUGIN_MANIFEST.id]: {
+          verdict: 'pass',
+          members: [
+            { jobId: 1, name: 'first', agent: 'codex', status: 'done', verdict: 'P' },
+            { jobId: 2, name: 'second', agent: 'codex', status: 'done', verdict: 'P' },
+          ],
+        },
+      },
+    });
+    expect(result.output?.overviewMarkdown).toBe(result.output?.summary);
   });
   it('translates captured endpoints without re-resolving the ambient branch', async () => {
     const result = await runFixture({ captured: true, engineId: 'happier.review.roborev/roborev' });

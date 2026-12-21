@@ -137,6 +137,7 @@ export interface AgentExecutionRunRuntimeFactory {
     summary: ReviewFindingsV2['summary'];
     reviewOutcome: NonNullable<ReviewFindingsV2['reviewOutcome']>;
     findings: readonly ReviewFindingsV2['findings'][number][];
+    extensions?: ReviewFindingsV2['extensions'];
   }>;
   open(
     request: AgentExecutionRunOpenRequest,

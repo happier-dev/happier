@@ -21,14 +21,18 @@ const ROBOREV_RUNNERS = [
 export const ROBOREV_RUNNER_AGENTS = ROBOREV_RUNNERS.map(runner => runner.declaration);
 const runnerNames = new Map(ROBOREV_RUNNERS.map(runner => [buildAgentTargetKeyV2(runner.declaration.agentTarget), runner.nativeName]));
 
-function reviewFindings(result: RoborevReviewResult): ReviewFindingsV2['findings'] {
-  return result.findings.map((finding, index) => {
+const EVIDENCE_NAMESPACE = 'happier.review.roborev';
+
+function reviewResult(result: RoborevReviewResult) {
+  const panel = { verdict: result.verdict, members: result.members.map(member => ({ ...member })) };
+  const findings = result.findings.map((finding, index) => {
     const evidence = result.findingEvidence[index]!;
-    return { ...finding, extensions: { 'happier.review.roborev': {
-      verdict: result.verdict, kind: evidence.kind, topic: evidence.topic,
-      sources: [...evidence.sources], sourceLabels: [...evidence.sourceLabels], members: result.members.map(member => ({ ...member })),
+    return { ...finding, extensions: { [EVIDENCE_NAMESPACE]: {
+      ...panel, kind: evidence.kind, topic: evidence.topic, sources: [...evidence.sources], sourceLabels: [...evidence.sourceLabels],
     } } };
   });
+  return { summary: result.summary, reviewOutcome: result.outcome, findings,
+    ...(panel.verdict !== null || panel.members.length > 0 ? { extensions: { [EVIDENCE_NAMESPACE]: panel } } : {}) };
 }
 
 export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFactory {
@@ -38,7 +42,7 @@ export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFact
       // The content profile exports one stored document per review row.
       const result = normalizeRoborevReview(saved && typeof saved === 'object' && 'document' in saved
         ? { ...saved, structured_output: saved.document } : saved);
-      return { summary: result.summary, reviewOutcome: result.outcome, findings: reviewFindings(result) };
+      return reviewResult(result);
     },
     open(request, context) {
       if (request.kind !== 'create') throw new Error('roborev supports create only');
@@ -112,11 +116,9 @@ export function createRoborevExecutionRunFactory(): AgentExecutionRunRuntimeFact
           });
           const output: ReviewFindingsV2 = {
             runRef: { runId: request.runId, callId: `roborev:${request.runId}`, backendId: 'roborev' },
-            ...(comparison ? { comparisonId: comparison.id } : {}), reviewOutcome: result.outcome,
-            summary: result.summary,
-            // Prose only: the verdict and each member's state stay structured (the finding extension) for the page to present.
+            ...(comparison ? { comparisonId: comparison.id } : {}),
+            ...reviewResult(result),
             overviewMarkdown: result.summary,
-            findings: reviewFindings(result),
             questions: [], assumptions: [], generatedAtMs: Date.now(),
           };
           emit({ kind: 'output-delta', channel: 'assistant', text: JSON.stringify(output) });
