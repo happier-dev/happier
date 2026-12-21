@@ -3,6 +3,7 @@ import type { ReviewCommentActionExecutor } from '@/agent/reviews/comments/execu
 import type { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import type { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import { ReviewPreparedRoundV1Schema, ReviewSessionInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
+import { ScmDiffFileResponseSchema, type ScmDiffFileActionRequest } from '@happier-dev/protocol/scm';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ReviewCommentWorkspaceV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
@@ -48,6 +49,7 @@ export function projectWorkflowSessionReviewResult(
 export async function materializeWorkflowSessionReview(input: WorkflowSessionReviewInput & Readonly<{
   context: ActionExecutorContext;
   comments: NonNullable<ActionExecutorDeps['reviewCommentAction']>;
+  executeCapturedFile?: (request: ScmDiffFileActionRequest) => Promise<unknown>;
   workspace: ReviewCommentWorkspaceV1;
   agentId: string;
   serverId: string;
@@ -58,6 +60,17 @@ export async function materializeWorkflowSessionReview(input: WorkflowSessionRev
     .find(result => result.success);
   if (!selection?.success || !prepared?.success) return { kind: 'failed', code: 'invalid_parameters' };
   const { reviewRound, comparisonId, comparison, inlineThreshold } = prepared.data;
+  const { executeCapturedFile } = input;
+  const originSessionId = input.params.originSessionId;
+  const readCapturedFile = executeCapturedFile && comparison && comparison.id === comparisonId
+    && comparison.source.kind === 'pullRequest' ? async (path: string) => {
+      const result = ScmDiffFileResponseSchema.safeParse(await executeCapturedFile({
+        cwd: input.workspace.path, captured: { comparisonId, source: comparison.source, path,
+          ...(originSessionId ? { sessionId: originSessionId } : {}) },
+      }));
+      return result.success && result.data.success && result.data.capturedFile?.path === path
+        ? result.data.capturedFile : null;
+    } : undefined;
   const intentInput = { reviewRound, inlineThreshold, ...(comparisonId ? { comparisonId } : {}), ...(comparison ? { comparison } : {}) };
   const content = normalizeParsedReviewContent({ value: parseTrailingJsonObject(input.rawText), intentInput, generatedAtMs: Date.now() });
   if (!content) return { kind: 'failed', code: readWorkflowSessionReplyFailureCode(input.rawText, 'invalid_output') };
@@ -76,6 +89,7 @@ export async function materializeWorkflowSessionReview(input: WorkflowSessionRev
     reviewerId: selection.data.reviewerId, agentId: input.agentId, cwd: input.workspace.path, intentInput,
   }, findings: content.findings, reviewedFingerprint: null, review: reviewRound,
     ...(comparison ? { comparison } : {}),
+    ...(readCapturedFile ? { readCapturedFile } : {}),
     workflowScope: {
       actionRequestId: createWorkflowActionRequestIdV1({ runId: input.params.runId,
         logicalInvocationId: input.params.invocation.logicalInvocationRecordId, attempt: input.params.invocation.attempt }),

@@ -3644,6 +3644,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             if (!agentId) return { kind: 'failed', code: 'review_engine_unavailable' };
             return await materializeWorkflowSessionReview({ ...input, context, comments: services.comments,
               workspace: { machineId: owner.machineId, path: input.params.workspace.directory }, agentId,
+              executeCapturedFile: async request => {
+                const result = await params.execution.detachedRun.actionExecutor.execute('scm.diff.file', request, context);
+                return result.ok ? result.result : null;
+              },
               serverId: params.execution.serverIdentityId ?? params.execution.serverId });
           },
           ...(params.execution.sessionInput ? { sessionInput: params.execution.sessionInput } : {}),

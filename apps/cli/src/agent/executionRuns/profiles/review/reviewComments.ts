@@ -231,6 +231,7 @@ export function createReviewRunCommentService(deps: Readonly<{
       findings: readonly ReviewFinding[];
       reviewedFingerprint: string | null;
       comparison?: ScmComparison;
+      readCapturedFile?: Parameters<ReturnType<typeof createReviewCommentSnapshotResolver>>[0]['readCapturedFile'];
       review?: ReviewRoundBindingV1;
       workflowRunId?: string;
       workflowScope?: NonNullable<ReviewCommentPrincipalHeaderV1['workflowScope']>;
@@ -277,7 +278,9 @@ export function createReviewRunCommentService(deps: Readonly<{
             : deps.scope;
           let anchor: ReviewCommentAnchorV1 = savedImport
             ? { kind: 'finding', runId: producingRunId, findingId: finding.id } : findingAnchor(finding, producingRunId);
-          const resolvedSnapshot = savedImport ? null : await resolveSnapshot({ cwd, anchor, comparison });
+          const resolvedSnapshot = savedImport ? null : await resolveSnapshot({
+            cwd, anchor, comparison, readCapturedFile: params.readCapturedFile,
+          });
           // Preserve the finding and its original location in the Review payload,
           // without inventing a code location when its evidence cannot be verified.
           if (!resolvedSnapshot && 'filePath' in anchor) {
