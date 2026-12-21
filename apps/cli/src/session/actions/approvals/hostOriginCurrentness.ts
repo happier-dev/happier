@@ -33,21 +33,17 @@ export function createHostApprovalOriginCurrentness(params: Readonly<{
     if (signal?.aborted) return false;
     // Only the recorded daemon can recheck its signed Home root and live
     // custody; approved-Artifact replay does that before the effect.
-    const [snapshotOutcome, sourceOutcome] = await Promise.allSettled([
-      params.resolveServerFeaturesSnapshot(),
-      authorization
-        ? readExternalActionInstalledMachine({ serverHttpBaseUrl: params.serverApiUrl,
-          machineId: origin.machineId!, headers: { Authorization: `Bearer ${params.credentials.token}` }, ...(signal ? { signal } : {}) })
-        : Promise.resolve(undefined),
-    ]);
-    if (snapshotOutcome.status === 'rejected') throw snapshotOutcome.reason;
-    const snapshot = snapshotOutcome.value;
+    const sourcePromise = authorization
+      ? readExternalActionInstalledMachine({ serverHttpBaseUrl: params.serverApiUrl,
+        machineId: origin.machineId!, headers: { Authorization: `Bearer ${params.credentials.token}` }, ...(signal ? { signal } : {}) })
+      : undefined;
+    sourcePromise?.catch(() => undefined);
+    const snapshot = await params.resolveServerFeaturesSnapshot();
     if (signal?.aborted || !snapshot || snapshot.status !== 'ready' || snapshot.provenance !== 'authenticated'
       || (origin.serverIdentityId ? origin.serverIdentityId !== snapshot.features.capabilities.serverIdentity.serverIdentityId
         : origin.serverId !== params.serverId)) return false;
     if (!authorization) return true;
-    if (sourceOutcome.status === 'rejected') throw sourceOutcome.reason;
-    const source = sourceOutcome.value;
+    const source = await sourcePromise;
     if (!source?.installationPublicKey || source.installationId !== authorization.binding.installationId) return false;
     const publicKey = decodeBase64(source.installationPublicKey, 'base64');
     if (encodeBase64(publicKey, 'base64') !== source.installationPublicKey

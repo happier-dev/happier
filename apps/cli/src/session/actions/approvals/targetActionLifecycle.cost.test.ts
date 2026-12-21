@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { x25519 } from '@noble/curves/ed25519';
+import { createServer, type ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
 import { ApprovalRequestV2Schema, TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol';
 import { createTargetActionApprovalLifecycle } from './targetActionLifecycle';
@@ -161,5 +162,68 @@ describe('targetActionLifecycle and hostOriginCurrentness cost contracts', () =>
       },
     });
     await expect(check({ request, origin: executionOriginV1 as never })).resolves.toBe(false);
+  });
+
+  it('createHostApprovalOriginCurrentness returns Home refusal without waiting on a pending Machine read', async () => {
+    const heldResponses: ServerResponse[] = [];
+    const server = createServer((_req, res) => {
+      heldResponses.push(res);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected TCP address');
+    try {
+      const credentials = createCredentials();
+      const check = createHostApprovalOriginCurrentness({
+        credentials,
+        serverId: 'home-1',
+        serverApiUrl: `http://127.0.0.1:${address.port}`,
+        resolveServerFeaturesSnapshot: async () => ({
+          status: 'ready',
+          provenance: 'authenticated',
+          features: { capabilities: { serverIdentity: { serverIdentityId: 'srv-other' } } },
+        }) as never,
+      });
+      const executionOriginV1 = {
+        v: 1 as const, authority: 'present_user' as const, surface: 'cli' as const, caller: { kind: 'host' as const },
+        serverId: 'home-1', serverIdentityId: 'srv-1', accountId: 'owner',
+        machineId: 'machine-1', target: { kind: 'machine' as const, machineId: 'machine-1' },
+        actionId: 'account.profile.get', requestId: 'req-3',
+        externalActionInputSignature: 'sig-1',
+        externalActionExecutionAuthorization: {
+          token: 'tok',
+          binding: { actionId: 'account.profile.get', installationId: 'inst-1' },
+        },
+      };
+      const request = ApprovalRequestV2Schema.parse({
+        v: 2,
+        status: 'approved',
+        createdAtMs: 1,
+        updatedAtMs: 2,
+        createdBy: { surface: 'cli' },
+        actionId: 'account.profile.get',
+        actionArgs: {},
+        summary: 'Test',
+        decision: { kind: 'approve', decidedAtMs: 2 },
+        executionOriginV1: {
+          v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
+          serverId: 'home-1', serverIdentityId: 'srv-1', accountId: 'owner',
+          machineId: 'machine-1', target: { kind: 'machine', machineId: 'machine-1' },
+          actionId: 'account.profile.get', requestId: 'req-3',
+        },
+      });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const outcome = await Promise.race([
+        check({ request, origin: executionOriginV1 as never }).then((value) => ({ settled: true as const, value })),
+        new Promise<{ settled: false }>((resolve) => {
+          timer = setTimeout(() => resolve({ settled: false }), 250);
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      expect(outcome).toEqual({ settled: true, value: false });
+    } finally {
+      for (const res of heldResponses) res.socket?.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
