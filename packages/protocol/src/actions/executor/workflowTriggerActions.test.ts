@@ -313,7 +313,7 @@ it('keeps Cloud Social placement on the Automation while authoring from a Machin
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ cloudGrowth, assignments: [] }), undefined, undefined);
 });
 
-it('keeps Cloud Learning schedules separate from each other and the Machine Workflow', async () => {
+it('keeps Cloud Learning schedules separate from Machine Workflows, rejects conflicting Sites and reopens the admitted Site for legacy inputs', async () => {
   const f = fixture();
   const automation = f.deps.automations;
   const workflow = 'plugin:happier.seo/seo-deploy-impact-learning';

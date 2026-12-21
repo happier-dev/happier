@@ -396,7 +396,7 @@ describe('Growth worker SQLite execution', () => {
         { pluginId: 'happier.social', localId: 'social-weekly-learning', needsSite: false },
         { pluginId: 'happier.seo', localId: 'seo-deploy-impact-learning', needsSite: true },
     ].flatMap(template => (['plain', 'e2ee'] as const).map(mode => ({ ...template, mode }))))(
-        'runs an opted-in $localId ($mode) while every Machine is offline and reopens its editable output', async template => {
+        'runs an opted-in $localId ($mode) offline, reopens editable output and reveals the admitted Site only on selected detail', async template => {
         const owner = await account('pro');
         const rotated = template.mode === 'e2ee' ? await createRotatedE2eeAccount({ existingAccountId: owner.id }) : null;
         const ownerEncryption = rotated ? {
