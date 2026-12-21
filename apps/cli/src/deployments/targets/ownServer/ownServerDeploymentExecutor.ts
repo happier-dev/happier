@@ -889,7 +889,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         };
         try {
             const result = await execute();
-            dispatchSettlementNotice('succeeded', degradedWriters.size ? [...degradedWriters] : undefined);
+            // Keep everything returns before checking the repository and supplies no prune recovery evidence.
+            if (result.kind !== 'noop' || configuration.retention.kind !== 'keepEverything') {
+                dispatchSettlementNotice('succeeded', degradedWriters.size ? [...degradedWriters] : undefined);
+            }
             return result;
         } catch (error) {
             dispatchSettlementNotice(

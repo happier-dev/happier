@@ -2180,6 +2180,44 @@ describe('own-server target at the Action host boundary', () => {
                             .toMatchObject({ ok: true, result: { kind: 'history', history: { entries: expect.arrayContaining([
                                 expect.objectContaining({ action: 'prune', state: 'succeeded', snapshotIds: [source.snapshot.snapshotId] }),
                             ]) } } });
+
+                        phase('retention-keep-everything');
+                        await boundary.setRepositoryConfigExitCode(7);
+                        expect(await executor.execute('deployments.backups.prune', pruneInput,
+                            { ...actionContext, actionRequestId: 'retention-prune-before-keep-everything' })).toMatchObject({ ok: false });
+                        await vi.waitFor(() => expect(backupNotice('prune')).toMatchObject({ type: 'update', healthPhase: 'open', resolved: false }));
+                        const openPrune = backupNotice('prune');
+                        await boundary.setRepositoryConfigExitCode(0);
+
+                        // Home returns the new saved retention policy. Its backup and verification
+                        // are produced by the same public Actions as the original failed prune.
+                        environment.content.backup = { ...configuration, configRevision: 2, retention: { kind: 'keepEverything' } };
+                        environment.environment.revision++;
+                        const nextTarget = { ...targetInput, expectedRevision: environment.environment.revision, configRevision: 2 };
+                        const nextRun = await executor.execute('deployments.backups.run',
+                            buildDeploymentBackupActionInputV1('deployments.backups.run', nextTarget),
+                            { ...actionContext, actionRequestId: 'retention-keep-everything-backup' });
+                        expect(nextRun, JSON.stringify(nextRun)).toMatchObject({ ok: true, result: { kind: 'verified' } });
+                        if (!nextRun.ok) throw new Error('Expected the new configuration to produce a backup');
+                        const retainedRun = DeploymentBackupRunResultV1Schema.parse(nextRun.result);
+                        const snapshot = retainedRun.manifests[0]?.snapshot;
+                        if (!snapshot) throw new Error('Expected a snapshot from the new configuration');
+                        expect(await executor.execute('deployments.backups.verify',
+                            buildDeploymentBackupActionInputV1('deployments.backups.verify', { ...nextTarget,
+                                backupOperationId: retainedRun.operationId, snapshotId: snapshot.snapshotId, level: 'manifestReadBack' }),
+                            { ...actionContext, actionRequestId: 'retention-keep-everything-verify' }))
+                            .toMatchObject({ ok: true, result: { kind: 'verified', configRevision: 2 } });
+                        expect(backupNotice('prune')).toEqual(openPrune);
+                        const beforeKeepEverything = (await readFile(boundary.eventsFile, 'utf8')).length;
+                        expect(await executor.execute('deployments.backups.prune', buildDeploymentBackupActionInputV1('deployments.backups.prune', {
+                            ...nextTarget, retention: { kind: 'keepEverything' },
+                        }), { ...actionContext, actionRequestId: 'retention-keep-everything-noop' }))
+                            .toMatchObject({ ok: true, result: { kind: 'noop', forgottenSnapshotIds: [] } });
+                        const keepEverythingEvents = (await readFile(boundary.eventsFile, 'utf8')).slice(beforeKeepEverything);
+                        const resticCommands = keepEverythingEvents.trim().split('\n').filter(Boolean)
+                            .map(line => JSON.parse(line) as { kind: string; argv?: string[] }).filter(event => event.kind === 'restic');
+                        expect(resticCommands.some(event => event.argv?.some(arg => ['config', 'snapshots', 'forget', 'prune', 'check'].includes(arg)))).toBe(false);
+                        expect(backupNotice('prune'), 'Keep everything skipped repository evaluation and cannot recover the failed Prune').toEqual(openPrune);
                     }
                     expect(await docker.readOperationContainerIds()).toEqual([]);
                     return;
