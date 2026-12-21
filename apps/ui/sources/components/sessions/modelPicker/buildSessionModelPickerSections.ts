@@ -203,6 +203,11 @@ export function buildSessionModelPickerSections(input: Readonly<{
      */
     recoverMissingSelection?: boolean;
     /**
+     * The Agent's own catalog is still loading (the picker's probe): a native selection it has not listed yet is
+     * not missing, so it gets no "Unavailable" recovery row; its named row lands when the catalog answers.
+     */
+    nativeCatalogPending?: boolean;
+    /**
      * Browsing one Gateway: names the subscription behind a vendor slot ("ChatGPT · Codex pool") so its
      * models group under it, in the order the producer lists them. A model served through several slots
      * sits under the first one it can name; a model with no nameable slot stays under the source.
@@ -342,7 +347,12 @@ export function buildSessionModelPickerSections(input: Readonly<{
         || isTeamCredentialProviderModelPickerValue(selectedValue)
         || !isSessionModelRefSourceBound(selectedValue)
         || input.providerProjectionAuthoritative;
+    const nativeSelectionPending = input.nativeCatalogPending === true && selectedValue != null
+        && !isTeamCredentialProviderModelPickerValue(selectedValue) && !isSessionModelRefSourceBound(selectedValue)
+        && !(input.currentSelectionRecovery
+            && sessionModelSelectionKey(input.currentSelectionRecovery.ref) === sessionModelSelectionKey(selectedValue));
     if (selectedValue && selectedProviderProjectionAuthoritative && input.recoverMissingSelection !== false
+        && !nativeSelectionPending
         && !sections.some((section) => section.options.some((option) => (
         sessionModelSelectionKey(option.value) === sessionModelSelectionKey(selectedValue)
     )))) {

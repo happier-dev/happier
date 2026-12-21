@@ -191,4 +191,32 @@ describe('SessionModelPicker when the Machine catalog answers after the list is 
       await screen.unmount();
     }
   });
+
+  it('says nothing is unavailable while the Machine catalog is still loading, then lists the current model by its name', async () => {
+    const selected = { agentTargetKey: AGENT, providerConnectionId: null, modelId: 'gpt-6-luna' };
+    const loadingPicker = (nativeModels: readonly { value: string; label: string }[], loading: boolean) => (
+      <SessionModelPicker
+        multiColumn
+        agentTargetKey={AGENT}
+        nativeModels={nativeModels}
+        providerGroups={[]}
+        providerProjectionAuthoritative
+        selected={selected}
+        probe={loading ? { phase: 'loading' } : { phase: 'idle' }}
+        onSelect={() => {}}
+      />
+    );
+    const { t } = await import('@/text');
+    const screen = await renderScreen(loadingPicker(cliSettings, true));
+    try {
+      // Live 12-21: "Unavailable (1)" held the raw id while Codex's catalog loaded.
+      expect(drawnLayout(screen).some((section) => section.title.startsWith(t('common.unavailable')))).toBe(false);
+      expect(drawnOptions(screen)).not.toContain(optionId('gpt-6-luna'));
+      await screen.update(loadingPicker([...cliSettings, { value: 'gpt-6-luna', label: 'GPT-6-Luna' }], false));
+      expect(drawnOptions(screen)).toContain(optionId('gpt-6-luna'));
+      expect(drawnLayout(screen).some((section) => section.title.startsWith(t('common.unavailable')))).toBe(false);
+    } finally {
+      await screen.unmount();
+    }
+  });
 });

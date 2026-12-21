@@ -677,8 +677,10 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         onRecoverTeamCredentialResource: props.onRecoverTeamCredentialResource,
         nativeSourceLabel,
         recoverMissingSelection: props.scope === undefined,
+        nativeCatalogPending: props.probe?.phase === 'loading',
         gatewaySlotTitle: props.gatewaySlotTitle,
     }), [
+        props.probe?.phase,
         props.purpose,
         props.agentTargetKey,
         declarationContext,
