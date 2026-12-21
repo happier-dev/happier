@@ -109,10 +109,10 @@ describe('FirstOpenHost', () => {
             destinationMounted: boolean;
             status?: 'loading' | 'unavailable';
         }) {
-            const { opening, admitOpening, onShellLayout } = useFirstOpenBoot(true);
+            const { opening, Host, admitOpening } = useFirstOpenBoot();
             React.useEffect(() => admitOpening('overlay-eligible', 'overlay'), [admitOpening]);
-            return opening && <FirstOpenHost opening={opening}>
-                <View onLayout={onShellLayout} testID="first-open.fixture-shell">
+            return opening && Host && <Host opening={opening}>
+                <View testID="first-open.fixture-shell">
                     {destinationMounted && <UnauthenticatedSplitShell stepId="welcome" isWelcomeStep frameWidth={1440}>
                         <WelcomeDecisionPanel
                             authEntryOptions={{
@@ -128,10 +128,12 @@ describe('FirstOpenHost', () => {
                         />
                     </UnauthenticatedSplitShell>}
                 </View>
-            </FirstOpenHost>;
+            </Host>;
         }
         const contentCalls = () => host.calls.filter(call => call.command === 'desktop_main_window_content_rendered');
         const screen = await renderScreen(<Boot destinationMounted={false} />);
+        await act(async () => { await vi.dynamicImportSettled(); });
+        expect(screen.findByTestId('first-open.fixture-shell')).toBeTruthy();
         const layout = { nativeEvent: { layout: { x: 0, y: 0, width: 450, height: 550 } } };
         await act(async () => screen.findByTestId('first-open.fixture-shell')?.props.onLayout?.(layout));
         expect(contentCalls()).toEqual([]);

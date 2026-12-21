@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { LayoutChangeEvent } from 'react-native';
 
 import type { GlyphSurfaceWarmup } from '@/components/atmosphere/glyph/glyphSurfaceTypes';
@@ -7,9 +7,9 @@ import { useDesktopMainWindowContentReady } from '@/desktop/window/useDesktopMai
 import { recordOpeningSeen } from '@/sync/domains/state/onboardingUiState';
 import { invokeDesktopHost } from '@/utils/platform/desktopHost';
 
-import { FirstOpenHost } from './FirstOpenHost';
 import type { FirstOpenDecision } from './resolveFirstOpen';
 
+type HostComponent = typeof import('./FirstOpenHost').FirstOpenHost;
 type SceneModule = typeof import('./FirstOpenScene');
 export type FirstOpenAdmission =
     ({ decision: 'in-app'; scene: SceneModule | null; warmup?: GlyphSurfaceWarmup }
@@ -30,10 +30,13 @@ export function createFirstOpenLayoutRecorder() {
 }
 
 /** Start optional work with the resolved boot decision while the app continues to its first layout. */
-export function useFirstOpenBoot(isWelcomeDestination: boolean) {
+export function useFirstOpenBoot() {
     const stage = useStepMotionStage();
     const acknowledgeContent = useDesktopMainWindowContentReady();
     const [opening, setOpening] = useState<FirstOpenAdmission | null>(null);
+    const [Host, setHost] = useState<HostComponent | null>(null);
+    const pendingHost = useRef<(() => void) | null>(null);
+    const finishPreparingHost = useCallback(() => pendingHost.current?.(), []);
     const admitOpening = useCallback((decision: FirstOpenDecision, desktopCandidate?: 'overlay' | 'in-app' | null) => {
         if (desktopCandidate) {
             void invokeDesktopHost('desktop_first_open_decide', { play: decision }).catch(() => {});
@@ -46,11 +49,18 @@ export function useFirstOpenBoot(isWelcomeDestination: boolean) {
         const release = () => {
             if (!active) return;
             active = false;
+            if (pendingHost.current === release) pendingHost.current = null;
             releaseBuild?.();
             setOpening(current => current?.decision === 'in-app' && current.release === release && current.scene
                 ? { ...current, scene: null, warmup: undefined }
                 : current);
         };
+        pendingHost.current = release;
+        void import('./FirstOpenHost').then(({ FirstOpenHost }) => {
+            if (!active) return;
+            pendingHost.current = null;
+            setHost(() => FirstOpenHost);
+        }, release);
         if (decision === 'in-app') {
             setOpening({ decision, scene: null, release, recordLayout });
             const scene = import('./FirstOpenScene');
@@ -65,8 +75,5 @@ export function useFirstOpenBoot(isWelcomeDestination: boolean) {
         }
         return release;
     }, [acknowledgeContent, stage]);
-    // The shell can lay out while its lazy Welcome route is still mounting. Only the
-    // admitted Welcome acknowledges that launch; another destination uses the shell.
-    const onShellLayout = opening?.decision === 'overlay-eligible' && isWelcomeDestination ? undefined : acknowledgeContent;
-    return { opening, Host: FirstOpenHost, admitOpening, onShellLayout };
+    return { opening, Host, admitOpening, finishPreparingHost, onShellLayout: acknowledgeContent };
 }

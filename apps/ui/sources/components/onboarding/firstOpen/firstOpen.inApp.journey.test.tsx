@@ -24,6 +24,15 @@ vi.mock('react-native', async () => await vi.importActual('react-native-web'));
 // The source barrel re-exports Native under Vitest. Use the same browser adapter Metro selects.
 vi.mock('@/components/atmosphere/glyph/GlyphSurface.native', async () =>
     await vi.importActual('@/components/atmosphere/glyph/GlyphSurface.web'));
+// Use React Native Web adapters for the platform hosts in this DOM journey.
+vi.mock('react-native-reanimated', async () => {
+    const { createReanimatedWebHostsMock } = await import('@/dev/testkit/mocks/reanimated');
+    return createReanimatedWebHostsMock();
+});
+vi.mock('@shopify/react-native-skia', async () => {
+    const { createReactNativeSkiaWebHostsMock } = await import('@/dev/testkit/mocks/reactNativeSkia');
+    return createReactNativeSkiaWebHostsMock();
+});
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
@@ -87,7 +96,7 @@ it.each([
     function BootFixture() {
         const [mount, setMount] = React.useState(false);
         const [ready, setReady] = React.useState(false);
-        const { opening, Host, admitOpening } = useFirstOpenBoot(true);
+        const { opening, Host, admitOpening } = useFirstOpenBoot();
         const stage = useStepMotionStage();
         readBuildReady = () => stage?.isBuildReady() ?? false;
         onAuthResolved = accountRestored => { releaseOpening = admitOpening(resolveFirstOpen({ accountRestored, segments })); };
@@ -264,7 +273,7 @@ it.each(['paint', 'Escape', 'hide'] as const)('releases the first-open paint hol
     }
     function BootFixture() {
         const [ready, setReady] = React.useState(false);
-        const { opening, Host, admitOpening } = useFirstOpenBoot(true);
+        const { opening, Host, admitOpening } = useFirstOpenBoot();
         React.useEffect(() => {
             releaseOpening = admitOpening(resolveFirstOpen({ accountRestored: false, segments }));
         }, [admitOpening]);
