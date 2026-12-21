@@ -398,7 +398,9 @@ function MachineAddPane(props: Readonly<{
     const certificateFiles = flow.certificateFilesNeeded ? (
         <Text testID={`${testID}.certificateFiles`} style={styles.note}>
             {t('addFlows.certificateFilesNeeded')}{' '}
-            <InlineCode>{CERTIFICATE_FILES_COMMAND}</InlineCode>
+            <InlineCode>happier server add …</InlineCode>{' '}
+            <InlineCode>--client-certificate …</InlineCode>{' '}
+            <InlineCode>--client-key …</InlineCode>
         </Text>
     ) : null;
 
@@ -682,8 +684,6 @@ function MachineAddPane(props: Readonly<{
 }
 
 /** The CLI's certificate-file form of joining a Home (`happier server add`), with its values left to the person. */
-const CERTIFICATE_FILES_COMMAND = 'happier server add … --client-certificate … --client-key …';
-
 const styles = StyleSheet.create((theme) => ({
     pathsRow: {
         flexDirection: 'row',
