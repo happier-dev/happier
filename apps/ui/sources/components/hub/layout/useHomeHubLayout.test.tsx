@@ -21,6 +21,7 @@ const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/p
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { useHomeHubLayout, useHomeHubLayoutReading } = await import('./useHomeHubLayout');
 const { useHomeHubArtifactLayout } = await import('./useHomeHubArtifactLayout');
+const { useHomeSetupDismissals } = await import('./useHomeSetupDismissals');
 const { readPresentationNotice, readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let restoreActionLoader: (() => void) | undefined;
@@ -45,6 +46,42 @@ function AccountShell({ children }: React.PropsWithChildren) {
 }
 
 describe('Home layout write feedback without Sections', () => {
+    it('keeps saved Get set up dismissals stable without a render-time JSON round trip', async () => {
+        const artifact = createHomeHubArtifactHttpBoundary('account-a');
+        artifact.seed({ ...getHomeHubDefaultLayoutV1(), hidden: ['setup:addPhone'] });
+        restoreActionLoader = await installRealActionExecutorModuleLoader();
+        connection = await restoreServerAccountForTest({
+            serverUrl: 'https://home-setup-dismissals.test', accountId: 'account-a', request: artifact.request,
+        });
+        const scope = { serverId: connection.home.id, accountId: 'account-a' };
+        storage.setState({ isDataReady: true, profileScope: scope, settingsScope: scope, artifacts: {} });
+        const stringify = vi.spyOn(JSON, 'stringify');
+        const parse = vi.spyOn(JSON, 'parse');
+        let cost: number[];
+        try {
+            const hook = await renderHook(useHomeSetupDismissals, { wrapper: AccountShell });
+            await vi.waitFor(() => expect(hook.getCurrent().hidden.has('addPhone')).toBe(true));
+            const hidden = hook.getCurrent().hidden;
+            await hook.rerender();
+            expect(hook.getCurrent().hidden).toBe(hidden);
+
+            await act(async () => { await hook.getCurrent().dismiss('askHappier'); });
+            await vi.waitFor(() => expect(hook.getCurrent().hidden.has('askHappier')).toBe(true));
+            expect(artifact.layout().hidden).toEqual(['setup:addPhone', 'setup:askHappier']);
+            await hook.unmount();
+            const reopened = await renderHook(useHomeSetupDismissals, { wrapper: AccountShell });
+            expect([...reopened.getCurrent().hidden]).toEqual(['addPhone', 'askHappier']);
+            cost = [
+                stringify.mock.calls.filter(([value]) => Array.isArray(value) && value[0] === 'addPhone').length,
+                parse.mock.calls.filter(([value]) => value === '["addPhone"]' || value === '["addPhone","askHappier"]').length,
+            ];
+        } finally {
+            stringify.mockRestore();
+            parse.mockRestore();
+        }
+        expect(cost).toEqual([0, 0]);
+    });
+
     it('withholds default placement until the first Account layout read settles', async () => {
         const artifact = createHomeHubArtifactHttpBoundary('account-a');
         artifact.seed({ v: 1, items: [], order: ['attention', 'automations', 'start'], hidden: ['setup', 'reviews'] });

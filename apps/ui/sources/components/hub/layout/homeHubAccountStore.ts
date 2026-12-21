@@ -5,6 +5,7 @@ import type { WorkBoardArtifactRevisionV1 } from '@happier-dev/protocol/boards/w
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { HomeHubLayoutWarmCache } from '@/sync/domains/state/warmCachePersistence';
+import { areSnapshotProjectionsEquivalent, retainIfEqual } from '@/sync/domains/state/structuralSharing';
 
 export type HomeHubReadState = Readonly<{
     layout: HomeHubLayoutValue;
@@ -42,9 +43,10 @@ export function createHomeHubAccountStore(input: Readonly<{
     const listeners = new Set<() => void>();
     const set = (next: HomeHubReadState) => {
         if (!input.isCurrent()) return;
-        if (JSON.stringify(state) === JSON.stringify(next)) return;
-        if (JSON.stringify(state.layout) === JSON.stringify(next.layout)) next = { ...next, layout: state.layout };
-        state = next;
+        const layout = retainIfEqual(state.layout, next.layout);
+        const retained = layout === next.layout ? next : { ...next, layout };
+        if (layout === state.layout && areSnapshotProjectionsEquivalent(state, retained)) return;
+        state = retained;
         for (const listener of listeners) listener();
     };
     let readRevision: WorkBoardArtifactRevisionV1 | null = null;

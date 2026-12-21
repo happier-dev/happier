@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createHomeHubAccountStore } from './homeHubAccountStore';
 import { projectHomeHubDefaultUsageBasisV1, getHomeHubDefaultLayoutV1, createHomeHubArtifactPortV1, type HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
 import { projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -14,6 +14,44 @@ function fixture() {
 }
 
 describe('mounted Home Account Artifact projection', () => {
+    it('publishes live layout changes without serializing the mounted projection', async () => {
+        const { transport, owner } = fixture();
+        const addPhone = { kind: 'setup_visibility', stepId: 'addPhone', hidden: true } as const;
+        const first = await owner.apply(addPhone);
+        // An independent writer toggled the same step twice while this subscriber was away.
+        await owner.apply({ ...addPhone, hidden: false });
+        const repeat = await owner.apply(addPhone);
+        const second = await owner.apply({ kind: 'setup_visibility', stepId: 'askHappier', hidden: true });
+        if (!first.artifactRevision || !repeat.artifactRevision || !second.artifactRevision) {
+            throw new Error('Expected saved layout revisions');
+        }
+        const store = createHomeHubAccountStore({
+            accountId: 'one', transport, isCurrent: () => true,
+            execute: async intent => (await owner.apply(intent)).layout,
+        });
+        let publications = 0;
+        const detach = store.subscribe(() => { publications++; });
+        const stringify = vi.spyOn(JSON, 'stringify');
+        let serializations: number[];
+        try {
+            store.acceptArtifactLayout(first.layout, first.artifactRevision);
+            const firstSnapshot = store.getSnapshot();
+            const firstCount = stringify.mock.calls.length;
+            store.acceptArtifactLayout(repeat.layout, repeat.artifactRevision);
+            const equalCount = stringify.mock.calls.length - firstCount;
+            const equalSnapshot = store.getSnapshot();
+            store.acceptArtifactLayout(second.layout, second.artifactRevision);
+            serializations = [firstCount, equalCount, stringify.mock.calls.length - firstCount - equalCount];
+            expect(equalSnapshot).toBe(firstSnapshot);
+            expect(store.getSnapshot().layout.hidden).toEqual(['setup:addPhone', 'setup:askHappier']);
+            expect(publications).toBe(2);
+        } finally {
+            stringify.mockRestore();
+            detach();
+        }
+        expect(serializations).toEqual([0, 0, 0]);
+    });
+
     it('keeps the read owner’s typed refusal for the initial Home alert', async () => {
         const { transport, owner } = fixture();
         const refusal = projectActionExecuteFailure({ ok: false, error: 'Access refused', errorCode: 'artifact_access_forbidden' });
