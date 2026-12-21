@@ -10078,6 +10078,8 @@ describe('PluginSurfacePlacementHost', () => {
     it.each([1, 2])('renders a machine-free release-less artifact from %i compatible supplies without an execution choice', async (replicaCount) => {
         const pluginId = `fixture.replicated-render-only-${replicaCount}`;
         const contributionId = 'panel';
+        const accountId = 'account-a';
+        const serverIdentityId = 'srv_server_1';
         const entry = `react-native/${contributionId}/entry.cjs.bundle`;
         const bytes = new TextEncoder().encode("exports.renderSurface = function () { return require('react').createElement(require('react-native').View, { testID: 'replica-artifact-page' }); };");
         const fileDigest = computePluginUiArtifactSha256DigestV1(bytes);
@@ -10097,21 +10099,21 @@ describe('PluginSurfacePlacementHost', () => {
             return DaemonPluginUiArtifactBytesReadResponseSchema.parse({ ok: true, artifactFamily: 'reactNative', cacheIdentity: { artifactDigest },
                 artifact: { artifactKind: 'reactNativeBundle', digest: artifactDigest, format: 'plainJs', byteSize: bytes.byteLength },
                 files: [{ relativePath: entry, digest: fileDigest, byteSize: bytes.byteLength, bytesBase64: encodeBase64(bytes, 'base64') }] });
-        });
+        }, { homeId: serverIdentityId, accountId });
         realResourceTransport.request = async (method, payload) => {
             if (!artifacts.handles(method)) throw new Error(`Unexpected replica RPC: ${method}`);
             const machineId = method.includes(':') ? method.slice(0, method.indexOf(':')) : 'replica-0';
             return artifacts.request({ method, payload, machineId });
         };
         realResourceTransport.settingsEnabled = true;
-        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server_1', accountId: 'account-a' },
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server_1', accountId },
             (path, init) => path === '/v1/features' || path === '/v1/features/authenticated'
                 ? Response.json(createRootLayoutFeaturesResponse({ features: {
                     machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } },
                     plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } },
                 } }))
-                : createPlainMachineReadHttpResponseFixture(path, init, 'account-a', { daemonState: pluginArtifactTransferDaemonState }) ?? undefined,
-            { serverIdentityId: 'srv_server_1' });
+                : createPlainMachineReadHttpResponseFixture(path, init, accountId, { daemonState: pluginArtifactTransferDaemonState }) ?? undefined,
+            { serverIdentityId });
         replacePluginAccountAvailabilityProjection({
             scope: captureActiveServerAccountScopeLifetime()!.scope,
             snapshot: { availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [] },
@@ -10136,7 +10138,7 @@ describe('PluginSurfacePlacementHost', () => {
                     source: { kind: 'localPath', locator: `replica-root-${index}` }, occurrenceId,
                     sourceCustody: { kind: 'development', registeredRootId: `replica-root-${index}` },
                     executionOrigin: {
-                        serverIdentityId: 'srv_server_1',
+                        serverIdentityId,
                         sourceRef: {
                             pluginId,
                             machineId,
@@ -10157,7 +10159,7 @@ describe('PluginSurfacePlacementHost', () => {
                     },
                 } } },
             }));
-            return { machineId, serverId: 'server_1', serverIdentityId: 'srv_server_1', projection,
+            return { machineId, serverId: 'server_1', serverIdentityId, projection,
                 phase: 'current' as const, interactionEnabled: true };
         });
         const projection = unionPluginUiProjections(members, new Map()).pluginUiProjection!;
