@@ -27,6 +27,7 @@ export async function authenticateAndStartDaemon(params: Readonly<{
   initialUiReadyTimeoutMs?: number;
   terminalConnectUrlTimeoutMs?: number;
   daemonStartupTimeoutMs?: number;
+  requireMachineControlReady?: boolean;
   extraEnv?: EnvOverrides;
   cliLaunchSpec?: CliTestLaunchSpec;
   variant?: 'dev' | 'stable';
@@ -124,6 +125,7 @@ export async function authenticateAndStartDaemon(params: Readonly<{
     testDir: params.testDir,
     happyHomeDir: params.cliHomeDir,
     startupTimeoutMs: params.daemonStartupTimeoutMs,
+    requireMachineControlReady: params.requireMachineControlReady,
     env: {
       ...process.env,
       ...(params.extraEnv ?? {}),

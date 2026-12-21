@@ -324,6 +324,7 @@ export async function replayReviewJourney(journey, run, options = {}) {
         confirmKnownHome(),
         authenticateAndStartDaemon({ page, testDir: cliHomeDir, cliHomeDir,
           serverUrl: home, uiBaseUrl: app, initialUiUrl: uiUrl(), cliLaunchSpec, extraEnv: cliEnv,
+          requireMachineControlReady: true,
           beforeTerminalConnect: async () => {
             await profile;
             assert.ok(!requiresHomeConfirmation || observedHomeChallenge, 'Sign-up must prove the selected Home');
