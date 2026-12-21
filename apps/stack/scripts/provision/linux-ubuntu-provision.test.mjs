@@ -612,11 +612,21 @@ test('resource-only provisioning installs the existing policy in the worker home
   await mkdir(home);
   const { binDir } = writeFakeBin({ root, name: 'apt-get', content: '#!/bin/sh\nexit 79\n' });
   const reload = join(root, 'manager-reload');
-  writeFakeBin({ root, name: 'systemctl', content: `#!/bin/sh\nprintf '%s\\n' "$*" > '${reload}'\n` });
-  const result = spawnSync('bash', [join(__dirname, 'linux-ubuntu-provision.sh'), '--profile=resources'], {
+  writeFakeBin({ root, name: 'id', content: '#!/bin/sh\nprintf "1604\\n"\n' });
+  writeFakeBin({ root, name: 'sudo', content: '#!/bin/sh\nexport TEST_SYSTEM_MANAGER=1\nexec "$@"\n' });
+  writeFakeBin({ root, name: 'systemctl', content: `#!/bin/sh
+if [ "$1" = --user ]; then
+  printf '%s\\n' "$*" > '${reload}'
+else
+  [ "$TEST_SYSTEM_MANAGER" = 1 ] || exit 78
+  printf '%s\\n' "$*" >> '${join(root, 'system-manager')}'
+fi
+` });
+  const run = (...args) => spawnSync('bash', [join(__dirname, 'linux-ubuntu-provision.sh'), '--profile=resources', ...args], {
     env: { ...process.env, HOME: home, PATH: `${binDir}:${process.env.PATH}`, DBUS_SESSION_BUS_ADDRESS: '' },
     encoding: 'utf8',
   });
+  const result = run();
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.equal((await readFile(reload, 'utf8')).trim(), '--user daemon-reload',
     'noninteractive SSH can reach a user manager without an explicit bus variable');
@@ -627,10 +637,12 @@ test('resource-only provisioning installs the existing policy in the worker home
   assert.match(jobs, /^IOWeight=50$/mu);
   assert.match(critical, /^MemoryLow=4G$/mu);
   assert.doesNotMatch(jobs + critical, /^(?:MemoryHigh|MemoryMax|TasksMax|OOM\w*)=/mu);
-  const repeated = spawnSync('bash', [join(__dirname, 'linux-ubuntu-provision.sh'), '--profile=resources'], {
-    env: { ...process.env, HOME: home, PATH: `${binDir}:${process.env.PATH}`, DBUS_SESSION_BUS_ADDRESS: '' },
-    encoding: 'utf8',
-  });
+  assert.equal(await readIfExists(join(root, 'system-manager')), '', 'worker provisioning needs no system manager writes');
+  const controller = run('--controller');
+  assert.equal(controller.status, 0, controller.stderr || controller.stdout);
+  assert.equal((await readFile(join(root, 'system-manager'), 'utf8')).trim(),
+    'set-property user-1604.slice CPUWeight=50 IOWeight=50');
+  const repeated = run('--controller');
   assert.equal(repeated.status, 0, repeated.stderr);
   assert.equal(await readFile(join(directory, 'happier-jobs.slice'), 'utf8'), jobs);
 });

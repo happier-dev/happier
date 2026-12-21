@@ -8627,6 +8627,12 @@ the final worker account, after any account change, separately from root package
 installation. It reloads an available user manager even when noninteractive SSH
 does not export an explicit bus address. Existing processes are not migrated.\nEffective CPU/I/O weights require the corresponding delegated cgroup controllers;\nmissing delegation does not refuse ordinary jobs or add per-payload weight probes.
 
+On Ubuntu controller hosts, run `linux-ubuntu-provision.sh --profile=resources --controller`
+as the Happier worker account with sudo. The provisioner persists `CPUWeight=50`
+and `IOWeight=50` on that account's `user-<uid>.slice` in the system manager.
+It also writes the existing `happier-jobs.slice` weights in the worker's user
+manager. The full `happier` profile accepts the same controller option.
+
 
 Native Compose attribution joins an admitted engine observation's PID and full
 container ID to the same census's exact process birth and cgroup membership.
