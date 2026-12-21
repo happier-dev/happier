@@ -1765,6 +1765,23 @@ describe('OnboardingWizardSurface', () => {
         screen.findByType(WizardModalShell as never).props.contentTransitionKey
     );
 
+    it('offers admitted local setup from retained desktop Welcome', async () => {
+        await setPreAuthMatrixPlatform('desktop');
+        const { WelcomeHost, WelcomeRoute } = await import('../preAuth/WelcomeHost');
+        const screen = await renderScreen(
+            <WelcomeHost>
+                <PersonalHomeBootstrapRequestContext.Provider value={vi.fn()}>
+                    <WelcomeRoute />
+                </PersonalHomeBootstrapRequestContext.Provider>
+            </WelcomeHost>,
+        );
+
+        await vi.waitFor(() => expect(screen.findByTestId('welcome-self-hosting')).not.toBeNull());
+        await screen.pressByTestIdAsync('welcome-self-hosting');
+        await vi.waitFor(() => expect(screen.findByTestId('onboarding-wizard-relay:remoteComputer')).not.toBeNull());
+        expect(screen.findByTestId('onboarding-wizard-relay:thisComputer')).not.toBeNull();
+    });
+
     it('offers SSH and an existing address while local Home creation is unavailable', async () => {
         const screen = await renderPreAuthRelayMatrix('desktop', false);
         expect(screen.findByTestId('onboarding-wizard-relay:thisComputer')).toBeNull();

@@ -17,6 +17,7 @@ import {
 import { HorizontalSafeAreaRoot } from '@/components/navigation/safeArea/HorizontalSafeArea';
 import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { useArrivalFade, WelcomeArrivalFadeContext } from '@/components/onboarding/unauthShell/useArrivalFade';
+import { PersonalHomeBootstrapRequestContext } from '@/components/personalHome/bootstrap/personalHomeBootstrapRequest';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { UpdatesSummaryProvider } from '@/updates/updatesSummaryContext';
 import { useRouteContextBridge, type RouteContextBridge } from '@/utils/navigation/routeContextBridge';
@@ -39,6 +40,7 @@ type Welcome = Readonly<{
     recovery?: React.ReactNode;
     onRecoveryBack?: () => void;
     authReturn: React.ContextType<typeof WizardAuthReturnRouteContext>;
+    personalHomeRequest: React.ContextType<typeof PersonalHomeBootstrapRequestContext>;
     bridge: RouteContextBridge;
 }>;
 
@@ -62,12 +64,13 @@ export function WelcomeRoute({ shown = true, recovery, onRecoveryBack }: Readonl
     onRecoveryBack?: () => void;
 }>): null {
     const authReturn = React.useContext(WizardAuthReturnRouteContext);
+    const personalHomeRequest = React.useContext(PersonalHomeBootstrapRequestContext);
     const bridge = useRouteContextBridge();
     const mine = React.useRef<Welcome | null>(null);
     React.useLayoutEffect(() => {
-        mine.current = { shown, recovery, onRecoveryBack, authReturn, bridge };
+        mine.current = { shown, recovery, onRecoveryBack, authReturn, personalHomeRequest, bridge };
         publish(mine.current);
-    }, [authReturn, bridge, onRecoveryBack, recovery, shown]);
+    }, [authReturn, bridge, onRecoveryBack, personalHomeRequest, recovery, shown]);
     React.useLayoutEffect(() => () => { if (welcome === mine.current) publish(null); }, []);
     return null;
 }
@@ -124,15 +127,17 @@ export function WelcomeHost({ children }: React.PropsWithChildren) {
                     style={[StyleSheet.absoluteFill, styles.welcome, visible || leavesUnderPush ? null : styles.hidden, { opacity }]}>
                     {page.bridge(
                         <WizardAuthReturnRouteContext.Provider value={page.authReturn}>
-                            <UpdatesSummaryProvider enabled={false}>
-                                <WelcomeArrivalFadeContext.Provider value>
-                                    <HorizontalSafeAreaRoot>
-                                        <React.Suspense fallback={null}>
-                                            <LazyPreAuthOnboardingWizardEntry recovery={page.recovery} onRecoveryBack={page.onRecoveryBack} />
-                                        </React.Suspense>
-                                    </HorizontalSafeAreaRoot>
-                                </WelcomeArrivalFadeContext.Provider>
-                            </UpdatesSummaryProvider>
+                            <PersonalHomeBootstrapRequestContext.Provider value={page.personalHomeRequest}>
+                                <UpdatesSummaryProvider enabled={false}>
+                                    <WelcomeArrivalFadeContext.Provider value>
+                                        <HorizontalSafeAreaRoot>
+                                            <React.Suspense fallback={null}>
+                                                <LazyPreAuthOnboardingWizardEntry recovery={page.recovery} onRecoveryBack={page.onRecoveryBack} />
+                                            </React.Suspense>
+                                        </HorizontalSafeAreaRoot>
+                                    </WelcomeArrivalFadeContext.Provider>
+                                </UpdatesSummaryProvider>
+                            </PersonalHomeBootstrapRequestContext.Provider>
                         </WizardAuthReturnRouteContext.Provider>,
                     )}
                 </Animated.View>
