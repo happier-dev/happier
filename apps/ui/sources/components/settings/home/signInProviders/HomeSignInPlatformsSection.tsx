@@ -546,6 +546,8 @@ const SignInPlatformRow = React.memo(function SignInPlatformRow(
             {readOnly ? null : (
               <SectionContentRow showDivider={false}>
                 <SectionButtonRow
+                  children={null}
+                  footnote={footnote}
                   trailing={
                     <>
                       <RoundButton
@@ -568,11 +570,7 @@ const SignInPlatformRow = React.memo(function SignInPlatformRow(
                       />
                     </>
                   }
-                >
-                  {footnote ? (
-                    <Text style={styles.footnote}>{footnote}</Text>
-                  ) : null}
-                </SectionButtonRow>
+                />
               </SectionContentRow>
             )}
           </>
@@ -673,12 +671,6 @@ export const HomeSignInPlatformsSection = React.memo(
 
 const styles = StyleSheet.create((theme) => ({
   purpose: {
-    ...Typography.default('regular'),
-    ...ITEM_SUBTITLE_TEXT_METRICS.comfortable,
-    color: theme.colors.text.secondary,
-  },
-  footnote: {
-    flexShrink: 1,
     ...Typography.default('regular'),
     ...ITEM_SUBTITLE_TEXT_METRICS.comfortable,
     color: theme.colors.text.secondary,
