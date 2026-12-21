@@ -11,7 +11,7 @@ import {
   resolveDevTargetMutagenRuntime,
 } from './mutagen_runtime.mjs';
 import { posixQuote, prependRemotePath, renderCommandReplicaOwner } from './remote_commands.mjs';
-import { runDevTargetControlProcess, withCommandReplicaLifecycleLock, withDevTargetSyncProjectLifecycleLock } from './sync_project.mjs';
+import { mutagenSshHost, runDevTargetControlProcess, withCommandReplicaLifecycleLock, withDevTargetSyncProjectLifecycleLock } from './sync_project.mjs';
 import { resolveDevTargetServicePlans } from './service_placement.mjs';
 import { HISTORICAL_TEMP_RETENTION_MS, observeHistoricalTempProcessReferences } from './historical_temp_roots.mjs';
 
@@ -40,6 +40,29 @@ function isSiblingReplicaTarget(target, name) {
     posix.dirname(target.repoDir) === posix.dirname(target.executorRepoDir) &&
     target.repoDir !== target.executorRepoDir
   );
+}
+
+function commandReplicaTargets(raw, name) {
+  const config = parseDevTargetsConfig(raw);
+  const plans = resolveDevTargetServicePlans({
+    targets: config.targets, policy: resolveDevTargetExecutionPolicy(config),
+    requested: { server: true, expo: true, daemon: true },
+  });
+  const serviceTargets = new Set(plans.targets.filter(plan => Object.values(plan.services).some(Boolean))
+    .map(plan => plan.target.name));
+  return config.targets.filter(target => isSiblingReplicaTarget(target, name) && !serviceTargets.has(target.name));
+}
+
+function matchesCommandReplicaSession(session, source, target) {
+  return session.identifier && session.name === resolveMutagenSessionName(target.name, source)
+    && session.mode === 'one-way-replica' && session.labels?.['io.mutagen.project']
+    && session.alpha?.protocol === 'local' && resolve(session.alpha.path ?? '') === source
+    && session.beta?.protocol === 'ssh' && session.beta.path === target.repoDir;
+}
+
+async function terminateCommandReplicaSessions({ runtime, sessionIds, runProcess }) {
+  return await runProcess({ label: 'sync', command: 'mutagen',
+    args: ['sync', 'terminate', ...sessionIds], env: runtime.env });
 }
 
 // The worker-side producer writes .happier/command-replica.json naming the
@@ -187,6 +210,57 @@ export async function publishCommandReplicaReservation({ stackDir, sourceDir, te
   await withCommandReplicaLifecycle({ stackDir, sourceDirs: [sourceDir] }, () => rename(temporary, destination));
 }
 
+export async function retireReleasedCommandReplicaSessions(
+  { stackDir, executorRepoRoot, sourceDir, env = process.env },
+  { runProcess = runDevTargetControlProcess } = {},
+) {
+  const executor = resolve(executorRepoRoot);
+  const source = resolve(sourceDir);
+  if (source === executor || dirname(source) !== dirname(executor)) return;
+  const stateDir = join(stackDir, `${COMMAND_STATE_PREFIX}${basename(source)}`);
+  const configPath = join(stateDir, 'dev-targets.json');
+  if (!await pathExists(configPath)) return;
+
+  await withCommandReplicaLifecycle({ stackDir, sourceDirs: [source], env }, async () => {
+    const raw = await readJson(configPath);
+    if (!raw) return;
+    const targets = commandReplicaTargets(raw, basename(source));
+    if (!targets.length) return;
+    const reservations = await readdir(join(stateDir, 'dev-target-command-load-native')).catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!reservations || reservations.some(name => name.includes('.active.'))) return;
+    await withDevTargetSyncProjectLifecycleLock({ stackBaseDir: stackDir, sourceDir: source, env }, async () => {
+      const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir: stackDir, sourceDir: source,
+        env: { ...env, MUTAGEN_DISABLE_AUTOSTART: '1' } });
+      const projectId = (await readFile(runtime.projectFile + '.lock', 'utf8').catch(error => {
+        if (error.code === 'ENOENT') return '';
+        throw error;
+      })).trim();
+      if (!projectId) return;
+      const listed = await runProcess({ label: '', command: 'mutagen',
+        args: ['sync', 'list', '--template', MUTAGEN_SYNC_LIST_JSON_TEMPLATE], env: runtime.env });
+      if (listed?.code !== 0) throw new Error('command replica session inventory unavailable');
+      const sessions = JSON.parse(listed.out || '[]');
+      const owned = sessions.filter(session => session.labels?.['io.mutagen.project'] === projectId);
+      if (!owned.length || owned.some(session => session.paused !== true || !targets.some(target =>
+        matchesCommandReplicaSession(session, source, target) && session.beta.host === mutagenSshHost(target.ssh)))) return;
+      const sessionIds = new Set(owned.map(session => session.identifier));
+      // Mutagen resolves each argument against both identifiers and names.
+      if (sessions.some(session => sessionIds.has(session.name) && !sessionIds.has(session.identifier))) return;
+
+      // Released checkouts can remain registered. Invalidate the ready result
+      // first so later dispatch reconstructs this project even with a warm
+      // worker directory, including after a partial termination.
+      await rm(runtime.syncServiceStateFile, { force: true });
+      const result = await terminateCommandReplicaSessions({ runtime,
+        sessionIds: [...sessionIds], runProcess });
+      if (result?.code !== 0) throw new Error('command replica session termination failed');
+    });
+  });
+}
+
 export async function retireCompletedCommandReplica(
   { stackDir, executorRepoRoot, sourceDir, targetName, env = process.env },
   { runProcess = runDevTargetControlProcess } = {},
@@ -198,14 +272,8 @@ export async function retireCompletedCommandReplica(
     const stateDir = join(stackDir, `${COMMAND_STATE_PREFIX}${basename(source)}`);
     const raw = await readJson(join(stateDir, 'dev-targets.json'));
     if (!raw) return { state: 'retained' };
-    const config = parseDevTargetsConfig(raw);
-    const target = config.targets.find(candidate => candidate.name === targetName);
-    if (!isSiblingReplicaTarget(target, basename(source))) return { state: 'retained' };
-    const plans = resolveDevTargetServicePlans({
-      targets: [target], policy: resolveDevTargetExecutionPolicy(config),
-      requested: { server: true, expo: true, daemon: true },
-    });
-    if (plans.targets.some(plan => Object.values(plan.services).some(Boolean))) return { state: 'retained' };
+    const target = commandReplicaTargets(raw, basename(source)).find(candidate => candidate.name === targetName);
+    if (!target) return { state: 'retained' };
 
     // The launcher publishes under this same lock before it can synchronize,
     // queue at the broker, or read the replica. Unconfirmed transports retain
@@ -227,10 +295,7 @@ export async function retireCompletedCommandReplica(
       const sessions = JSON.parse(listed.out || '[]');
       const matches = sessions.filter(session => session.name === name);
       const [session] = matches;
-      if (matches.length !== 1 || !session.identifier || session.mode !== 'one-way-replica'
-        || !session.labels?.['io.mutagen.project'] || session.alpha?.protocol !== 'local'
-        || resolve(session.alpha.path ?? '') !== source || session.beta?.protocol !== 'ssh'
-        || session.beta.path !== target.repoDir) return { state: 'retained' };
+      if (matches.length !== 1 || !matchesCommandReplicaSession(session, source, target)) return { state: 'retained' };
 
       // Pause just this writer. Retaining the session lets the next cold
       // preparation resume/reset it without rebuilding a live peer's project.

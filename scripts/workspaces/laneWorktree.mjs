@@ -14,6 +14,7 @@ import { inspectBorrowedNodeModulesLink } from '../../apps/stack/scripts/utils/p
 import { parsePnpmWorkspacePackages, workspaceManifestCandidates } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { applyPackageManagerCachePaths, resolvePnpmStoreInvocation } from '../../apps/stack/scripts/utils/proc/package_manager_cache.mjs';
 import { run } from '../../apps/stack/scripts/utils/proc/proc.mjs';
+import { resolveRepoStackIdentity, resolveStacksStorageRoot } from '../../apps/stack/scripts/utils/stack/repo_stack_identity.mjs';
 import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
 import { resolvePnpmCommandInvocation } from './execPnpmCommand.mjs';
 import { readWorkspaceBundleLockPriorityState, withWorkspaceBundleLock, WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE } from './workspaceBundleLock.mjs';
@@ -670,6 +671,15 @@ export async function runLaneWorktreeCommand({ args, repo = process.cwd(), env =
   }
   const result = await transact();
   if (operation === 'release') {
+    const stackDir = env.HAPPIER_EXEC_CONFIG_PATH
+      ? dirname(resolve(env.HAPPIER_EXEC_CONFIG_PATH))
+      : resolveRepoStackIdentity({ repoRoot: main, stacksStorageRoot: resolveStacksStorageRoot(env) }).stackBaseDir;
+    try {
+      const { retireReleasedCommandReplicaSessions } = await import('../../apps/stack/scripts/utils/dev_targets/command_replica_retirement.mjs');
+      await retireReleasedCommandReplicaSessions({ stackDir, executorRepoRoot: main, sourceDir: result.path, env });
+    } catch (error) {
+      write(`Released lane ${lane} command replica session retirement failed (${error.message})`);
+    }
     try { await checkIdle(result.path, isInUse); }
     catch (error) {
       retain(result, error);

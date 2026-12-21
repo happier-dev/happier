@@ -3,12 +3,18 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { link, mkdtemp, mkdir, open, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { CONTROLLER_DISK_FLOOR_BYTES } from './commitGateDiskFloor.mjs';
 import { runLaneWorktreeCommand } from './laneWorktree.mjs';
+import { readyDevTargetSyncResult } from '../../apps/stack/scripts/testkit/core/dev_target_sync.mjs';
+import { parseDevTargetsConfig } from '../../apps/stack/scripts/utils/dev_targets/config.mjs';
+import { resolveDevTargetMutagenRuntime } from '../../apps/stack/scripts/utils/dev_targets/mutagen_runtime.mjs';
+import { renderMutagenProject, resolveMutagenSessionName } from '../../apps/stack/scripts/utils/dev_targets/mutagen_project.mjs';
+import { prepareDevTargetCommandSync } from '../../apps/stack/scripts/utils/dev_targets/sync_service.mjs';
+import { resolveRepoStackIdentity } from '../../apps/stack/scripts/utils/stack/repo_stack_identity.mjs';
 import { inspectDependencyInputs } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 import { createWorkspaceBundleLockPriorityScope } from './workspaceBundleLock.mjs';
 import { SERVER_SCHEMA_SYNC } from '../../apps/stack/scripts/build/server_generated_clients.mjs';
@@ -39,6 +45,133 @@ async function fixture(t) {
   git('-c', 'user.name=Lane Fixture', '-c', 'user.email=lane-fixture@example.invalid', 'commit', '-qm', 'fixture');
   return { repo, env, git, availableBytes: 2 * CONTROLLER_DISK_FLOOR_BYTES - 1 };
 }
+
+test('release retires an idle command replica session while a held checkout remains', async t => {
+  const f = await fixture(t);
+  const stores = await mkdtemp(join(tmpdir(), 'lane-sync-'));
+  t.after(() => rm(stores, { recursive: true, force: true }));
+  const bin = join(stores, 'bin');
+  await mkdir(bin);
+  const inventory = join(stores, 'sessions.json');
+  const env = {
+    ...f.env,
+    HAPPIER_STACK_STORAGE_DIR: stores,
+    DBUS_SESSION_BUS_ADDRESS: '',
+    PATH: [bin, f.env.PATH].join(delimiter),
+    FIXTURE_MUTAGEN_INVENTORY: inventory,
+    FIXTURE_SSH_USED: join(stores, 'ssh-used'),
+  };
+  const messages = [];
+  const run = (...args) => runLaneWorktreeCommand({
+    ...f, env, args, isInUse: async () => true, write: message => messages.push(message),
+  });
+  const lane = await run('create', 'LANE-REPLICA', '--sparse=selected');
+  await writeFile(join(lane.path, '.env'), 'protected fixture\n');
+  const { stackBaseDir } = resolveRepoStackIdentity({ repoRoot: f.repo, stacksStorageRoot: stores });
+  const stateDir = join(stackBaseDir, 'commands-' + basename(lane.path));
+  const loadDir = join(stateDir, 'dev-target-command-load-native');
+  await mkdir(loadDir, { recursive: true });
+  const target = {
+    name: 'worker',
+    platform: 'posix',
+    ssh: 'build@worker',
+    repoDir: join(stores, 'worker', basename(lane.path)),
+    executorRepoDir: join(stores, 'worker', 'repo'),
+    cliHomeDir: join(stores, 'worker-cli'),
+  };
+  const config = parseDevTargetsConfig({ version: 3, targets: [target] });
+  await writeFile(join(stateDir, 'dev-targets.json'), JSON.stringify(config));
+  const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir, sourceDir: lane.path, env });
+  await mkdir(dirname(runtime.projectFile), { recursive: true });
+  await writeFile(runtime.projectFile, renderMutagenProject({ sourceDir: lane.path, targets: [target], config }));
+  await writeFile(runtime.projectFile + '.lock', 'command-project\n');
+  await writeFile(runtime.syncServiceStateFile, JSON.stringify({
+    version: 1, state: 'ready', targets: { worker: { state: 'ready' } },
+  }));
+  const paused = {
+    identifier: 'idle-command',
+    name: resolveMutagenSessionName(target.name, lane.path),
+    mode: 'one-way-replica',
+    paused: true,
+    alpha: { protocol: 'local', path: lane.path },
+    beta: { protocol: 'ssh', host: 'worker', path: target.repoDir },
+    labels: { 'io.mutagen.project': 'command-project' },
+  };
+  const mirror = { ...paused, identifier: 'worker-mirror', name: resolveMutagenSessionName(target.name, f.repo),
+    alpha: { protocol: 'local', path: f.repo },
+    beta: { protocol: 'ssh', host: 'worker', path: target.executorRepoDir },
+    labels: { 'io.mutagen.project': 'primary-project' } };
+  const peer = { ...paused, identifier: 'unknown-peer', paused: false, name: 'unknown-peer' };
+  await writeFile(inventory, JSON.stringify([paused, mirror]));
+  await mkdir(target.repoDir, { recursive: true });
+  await writeFile(join(target.repoDir, 'kept.txt'), 'worker content\n');
+  await writeFile(join(bin, 'ssh'), '#!/bin/sh\ntouch "$FIXTURE_SSH_USED"\n', { mode: 0o700 });
+  // Only the Mutagen and SSH process boundaries are substituted. The real
+  // controller preparation must choose whether to reopen the project.
+  await writeFile(join(bin, 'mutagen'), `#!${process.execPath}
+const { readFileSync, rmSync, writeFileSync } = require('node:fs');
+const [kind, operation, ...args] = process.argv.slice(2);
+if (kind === 'version') {
+  console.log('0.18.1');
+  process.exit();
+}
+const file = process.env.FIXTURE_MUTAGEN_INVENTORY;
+const sessions = JSON.parse(readFileSync(file, 'utf8'));
+if (kind === 'project') {
+  const lock = args[args.indexOf('--project-file') + 1] + '.lock';
+  if (operation === 'terminate') rmSync(lock, { force: true });
+  if (operation === 'start') {
+    const restored = ${JSON.stringify({ ...paused, identifier: 'reopened-command', paused: false,
+      labels: { 'io.mutagen.project': 'reopened-project' } })};
+    writeFileSync(file, JSON.stringify([...sessions, restored]));
+    writeFileSync(lock, 'reopened-project\\n');
+  }
+  process.exit();
+}
+if (kind !== 'sync') process.exit(2);
+if (operation === 'list') {
+  if (args.at(-1) === '{{json .}}') console.log(JSON.stringify(sessions));
+  else if (sessions.some(session => session.name === args[0])) {
+    process.stdout.write(args[0] + ${JSON.stringify(readyDevTargetSyncResult('', { native: true }).out)});
+  } else process.exit(3);
+}
+else if (operation === 'terminate') {
+  if (process.env.MUTAGEN_DISABLE_AUTOSTART !== '1' || process.env.FIXTURE_TERMINATE_FAILED) process.exit(9);
+  if (args.some(id => !sessions.some(session => session.identifier === id))) process.exit(3);
+  writeFileSync(file, JSON.stringify(sessions.filter(session => !args.includes(session.identifier))));
+} else if (!['resume', 'flush'].includes(operation)) process.exit(4);
+`, { mode: 0o700 });
+  const observed = async () => JSON.parse(await readFile(inventory, 'utf8')).map(session => session.identifier);
+
+  await writeFile(join(loadDir, 'worker.active.fixture'), '');
+  await run('release', lane.path);
+  assert.deepEqual(await observed(), ['idle-command', 'worker-mirror']);
+  await rm(join(loadDir, 'worker.active.fixture'));
+  await writeFile(inventory, JSON.stringify([paused, mirror, peer]));
+  await run('release', lane.path);
+  assert.deepEqual(await observed(), ['idle-command', 'worker-mirror', 'unknown-peer']);
+  await writeFile(inventory, JSON.stringify([paused, { ...mirror, name: paused.identifier }]));
+  await run('release', lane.path);
+  assert.deepEqual(await observed(), ['idle-command', 'worker-mirror']);
+  await writeFile(inventory, JSON.stringify([paused, mirror]));
+  env.FIXTURE_TERMINATE_FAILED = '1';
+  const released = await run('release', lane.path);
+  assert.ok(released.releasedAt);
+  assert.ok(messages.some(message => message.includes('command replica session termination failed')));
+  assert.deepEqual(await observed(), ['idle-command', 'worker-mirror']);
+  delete env.FIXTURE_TERMINATE_FAILED;
+  await run('release', lane.path);
+
+  assert.deepEqual(await observed(), ['worker-mirror'], messages.join('\n'));
+  assert.equal(await readFile(join(lane.path, '.env'), 'utf8'), 'protected fixture\n');
+  assert.equal(await readFile(join(target.repoDir, 'kept.txt'), 'utf8'), 'worker content\n');
+  await assert.rejects(readFile(env.FIXTURE_SSH_USED), { code: 'ENOENT' });
+  await assert.rejects(readFile(runtime.syncServiceStateFile), { code: 'ENOENT' });
+  await prepareDevTargetCommandSync({ stackBaseDir: stateDir, sourceDir: lane.path, targets: [target], env });
+  assert.deepEqual(await observed(), ['worker-mirror', 'reopened-command']);
+  const prepared = JSON.parse(await readFile(runtime.syncServiceStateFile, 'utf8'));
+  assert.equal(prepared.targets.worker.state, 'ready');
+});
 
 test('create checks free space without measuring other lanes and sweep reports their allocations', async (t) => {
   const repo = await fixture(t);

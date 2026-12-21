@@ -37,7 +37,7 @@ function projectSessionNames(contents) {
 }
 
 // Mutagen's SSH endpoint model stores the configured user separately.
-function mutagenSshHost(sshTarget) {
+export function mutagenSshHost(sshTarget) {
   return sshTarget.split('@').at(-1);
 }
 
