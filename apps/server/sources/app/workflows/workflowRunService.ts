@@ -1648,6 +1648,7 @@ function refuseExactPreExecutionFailure(
     keyCensus: Pick<WorkflowRunRecipientCensusResponseV1, 'ownerAccountId' | 'encryptionMode'>,
     accountId: string,
 ) {
+    // Exact owner reads return the admitted failure detail independently of the list projection.
     if (accountId !== keyCensus.ownerAccountId || row.state !== 'failed'
         || row.workflowAcceptedSnapshotEnvelope !== null || row.automationId === null) return;
     if (row.errorCode === 'recipient_key_unavailable' || row.errorCode === WORKFLOW_PR_HEAD_UNAVAILABLE_V1) {
@@ -2013,11 +2014,11 @@ function workflowRunVisibilityWhere(accountId: string,
     ] };
 }
 
-/** A missing pair marks a Run settled before content existed. A null snapshot slot preserves a content read refusal. */
+/** A missing pair marks a Run that has yet to produce content or settled without it. A null snapshot slot preserves a content read refusal. */
 function shipsAcceptedEnvelope(row: Readonly<{
-    workflowAcceptedSnapshotEnvelope: string | null; workflowDisplaySummaryEnvelope: string | null; settledBeforeContent: boolean;
+    workflowAcceptedSnapshotEnvelope: string | null; workflowDisplaySummaryEnvelope: string | null; noPrivateContent: boolean;
 }>): boolean {
-    return !row.settledBeforeContent && (row.workflowDisplaySummaryEnvelope === null || row.workflowAcceptedSnapshotEnvelope !== null);
+    return !row.noPrivateContent && (row.workflowDisplaySummaryEnvelope === null || row.workflowAcceptedSnapshotEnvelope !== null);
 }
 
 /** SQL adaptation of `workflowActivityDisplayRunIdsV1`: only terminal Runs with `finishedAt` or activity-eligible lifecycle triggers produce Events. */
@@ -2176,7 +2177,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         materialize: async ({ callerScope, readPageKeys, batch: firstBatch, triggerDispositions }) => {
             let pageAfterDate = afterDate;
             let pageAfterId = afterId;
-            let collected: Array<WorkflowRunListCapturedRow & { workflowAcceptedSnapshotEnvelope: string | null; workflowDisplaySummaryEnvelope: string | null; settledBeforeContent: boolean;
+            let collected: Array<WorkflowRunListCapturedRow & { workflowAcceptedSnapshotEnvelope: string | null; workflowDisplaySummaryEnvelope: string | null; noPrivateContent: boolean;
                 keyCensus: WorkflowRunRecipientCensusResponseV1 | null;
                 invocationProgress: Array<{ index: ReturnType<typeof projectInvocation>; contentEnvelope: string }>;
                 heldProgress: ReturnType<typeof projectWorkflowHeldProgress>;
@@ -2199,7 +2200,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                         const keyCensus = pageKeys?.get(candidate.id);
                         if (membershipOnly || (activity && !keyCensus)) return {
                             ...candidate, frontierContinuationAvailable: continuation.has(candidate.id), invocationAttentionRequired: attentionIds.has(candidate.id),
-                            workflowAcceptedSnapshotEnvelope: null, workflowDisplaySummaryEnvelope: null, settledBeforeContent: false,
+                            workflowAcceptedSnapshotEnvelope: null, workflowDisplaySummaryEnvelope: null, noPrivateContent: false,
                             keyCensus: null, rootProgress: null, heldProgress: null, invocationProgress: [] };
                         if (!keyCensus) throw new WorkflowRunServiceError("run_not_found");
                         const root = rootsByRunId.get(candidate.id);
@@ -2210,11 +2211,14 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                         });
                         const heldProgress = projectWorkflowHeldProgress(heldByRunId.get(candidate.id), approvalHoldsByRunId.get(candidate.id) ?? [], keyCensus);
                         // Check the persisted facts before validating present envelopes. A malformed envelope must still produce a refusal.
+                        const pendingBeforeSeal = candidate.workflowCustodyState === "pending"
+                            && (candidate.state === "queued" || candidate.state === "claimed");
                         const settledBeforeContent = candidate.originKind === "automation" && candidate.startedAt === null
-                            && candidate.workflowCustodyState === "settled" && (candidate.state === "skipped" || candidate.state === "failed")
+                            && candidate.workflowCustodyState === "settled" && (candidate.state === "skipped" || candidate.state === "failed");
+                        const noPrivateContent = (pendingBeforeSeal || settledBeforeContent)
                             && candidate.workflowAcceptedSnapshotEnvelope == null && candidate.workflowDisplaySummaryEnvelope == null;
                         const row = { ...candidate, workflowAcceptedSnapshotEnvelope: candidate.workflowAcceptedSnapshotEnvelope ?? null,
-                            workflowDisplaySummaryEnvelope: programRequired ? null : candidate.workflowDisplaySummaryEnvelope ?? null, settledBeforeContent,
+                            workflowDisplaySummaryEnvelope: programRequired ? null : candidate.workflowDisplaySummaryEnvelope ?? null, noPrivateContent,
                             invocationAttentionRequired: attentionIds.has(candidate.id), frontierContinuationAvailable: continuation.has(candidate.id), keyCensus, rootProgress, invocationProgress, heldProgress };
                         const readable = (raw: string | null, purpose: "accepted_snapshot" | "display_summary") => {
                             if (raw === null) return null;

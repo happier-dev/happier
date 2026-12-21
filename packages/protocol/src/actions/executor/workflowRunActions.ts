@@ -3858,7 +3858,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           const displayEnvelopesByRunId = record(storagePage.displayEnvelopesByRunId ?? {});
           const activity = args.input.projection === 'activity';
           const keyCensusByRunId = record(storagePage.keyCensusByRunId);
-          // Home omits both slots for a Run settled before either envelope existed.
+          // Home omits both slots when the Run lifecycle has produced neither envelope.
           const hasContentSlot = (runId: string) => Object.hasOwn(acceptedEnvelopesByRunId, runId)
             || Object.hasOwn(displayEnvelopesByRunId, runId);
           const readEncryption = page.runs.some(run => (!activity || Object.hasOwn(keyCensusByRunId, run.id)) && hasContentSlot(run.id))
@@ -4009,12 +4009,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               const code = (error as { code?: unknown })?.code;
               if (code === 'ERR_CANCELED' || (error instanceof Error && error.name === 'AbortError')) throw error;
               const reason = WorkflowOperationErrorCodeV1Schema.safeParse(code);
-              // Scheduled admission precedes the daemon sealing the snapshot
-              // and its keys. That public row has no private history to open yet.
-              projected = run.workflowCustodyState === 'pending' && (run.state === 'queued' || run.state === 'claimed')
-                && acceptedEnvelopesByRunId[run.id] == null && displayEnvelopesByRunId[run.id] == null
-                ? null
-                : { kind: 'unavailable', reason: reason.success ? reason.data : 'content_unavailable' };
+              projected = { kind: 'unavailable', reason: reason.success ? reason.data : 'content_unavailable' };
             }
             if (!matchesResource || !matchesDestination || !matchesUnder) continue;
             // Storage/control rows cannot author private accepted-source or observed-turn facts.

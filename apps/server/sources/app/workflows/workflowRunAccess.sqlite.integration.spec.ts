@@ -403,7 +403,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         });
     });
 
-    it('projects skipped and failed pre-execution Events without reporting unreadable Run history', async () => {
+    it('projects unsealed and pre-execution Runs without reporting unreadable Run history', async () => {
         const f = await fixture();
         const now = new Date();
         const automation = await db.automation.create({ data: {
@@ -422,6 +422,18 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 assignments: { create: { machineId: f.machine.id, priority: 0 } },
             } });
         }
+        const unsealed = [
+            { id: crypto.randomUUID(), state: 'queued' },
+            { id: crypto.randomUUID(), state: 'claimed' },
+        ] as const;
+        for (const run of unsealed) {
+            await db.automationRun.create({ data: {
+                ...run, automationId: automation.id, accountId: f.owner.id, originKind: 'automation',
+                causeKind: 'manual', causeOccurredAt: now, workflowCustodyState: 'pending',
+                scheduledAt: now, dueAt: now,
+                assignments: { create: { machineId: f.machine.id, priority: 0 } },
+            } });
+        }
         const unreadableRunId = crypto.randomUUID();
         await db.automationRun.create({ data: {
             id: unreadableRunId, automationId: automation.id, accountId: f.owner.id, originKind: 'automation',
@@ -430,14 +442,17 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             assignments: { create: { machineId: f.machine.id, priority: 0 } },
         } });
         await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
-            const read = (accountId: string) => {
+            const read = async (accountId: string, projection?: 'activity') => {
+                let storagePage: unknown;
                 const owner = createWorkflowAccountRunActionOwner({
                     resolveAccountId: async () => accountId,
                     storage: { execute: async operation => {
                         const response = await app.inject({ method: 'POST', url: '/v3/automations/runs/workflow-storage',
                             headers: { 'x-test-user-id': accountId }, payload: operation });
                         expect(response.statusCode, response.body).toBe(200);
-                        return response.json();
+                        const body: unknown = response.json();
+                        storagePage = body;
+                        return body;
                     } },
                     definitions: { get: async () => { throw new Error('Events do not read mutable definitions'); } },
                     resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
@@ -445,9 +460,21 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                     normalizeAbsolutePath: directory => directory.startsWith('/') ? directory : null,
                     randomBytes: () => { throw new Error('Plain reads stay keyless'); },
                 });
-                return owner.execute({ actionId: 'workflow.run.list', input: { projection: 'activity' }, context: {} });
+                const page = WorkflowRunListResultV1Schema.parse(await owner.execute({
+                    actionId: 'workflow.run.list', input: projection ? { projection } : {}, context: {},
+                }));
+                return { page, storagePage };
             };
-            const page = WorkflowRunListResultV1Schema.parse(await read(f.owner.id));
+            const { page: history, storagePage } = await read(f.owner.id);
+            expect(history.runs).toEqual(expect.arrayContaining(unsealed.map(run => expect.objectContaining(run))));
+            expect(storagePage).toHaveProperty(['acceptedEnvelopesByRunId', unreadableRunId], null);
+            for (const { id } of unsealed) {
+                expect(storagePage).not.toHaveProperty(['acceptedEnvelopesByRunId', id]);
+                expect(storagePage).not.toHaveProperty(['displayEnvelopesByRunId', id]);
+                expect(history.metadataByRunId[id]).toBeUndefined();
+                expect(history.callerAccessByRunId?.[id]).toBeDefined();
+            }
+            const { page } = await read(f.owner.id, 'activity');
             expect(page.runs).toEqual(expect.arrayContaining(outcomes.map(outcome => expect.objectContaining(outcome))));
             for (const { id } of outcomes) {
                 expect(page.metadataByRunId[id]).toBeUndefined();
@@ -455,7 +482,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             }
             expect(page.metadataByRunId[f.runId]).toMatchObject({ kind: 'available' });
             expect(page.metadataByRunId[unreadableRunId]).toEqual({ kind: 'unavailable', reason: 'content_unavailable' });
-            const shared = WorkflowRunListResultV1Schema.parse(await read(f.viewer.id));
+            const { page: shared } = await read(f.viewer.id, 'activity');
             expect(shared.runs.map(run => run.id)).toEqual([f.runId]);
         });
     });
