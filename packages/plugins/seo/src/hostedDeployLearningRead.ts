@@ -6,8 +6,8 @@ import { SEO_PLUGIN_ID } from './seoActionIds.js';
 import { SEO_DEPLOY_IMPACT_LEARNING } from './workflow.js';
 
 type LearningReadAction = 'artifact.list' | 'workflow.trigger.list' | 'workflow.run.list' | 'workflow.run.get';
-type LearningRead = <K extends LearningReadAction>(
-    action: K, input: PluginActionInputById[K], options: { signal: AbortSignal },
+type LearningRead<K extends LearningReadAction> = (
+    input: PluginActionInputById[K], options: { signal: AbortSignal },
 ) => Promise<PluginActionResultById[K] | ActionApprovalRequestCreatedResult>;
 
 export type HostedDeployLearningResult =
@@ -19,10 +19,10 @@ export const HOSTED_DEPLOY_LEARNING_WORKFLOW = `plugin:${SEO_PLUGIN_ID}/${SEO_DE
 type LearningSchedule = PluginActionResultById['workflow.trigger.list']['sets'][number];
 
 export async function readHostedDeployLearningSchedules(
-    siteIds: ReadonlySet<string>, read: LearningRead, signal: AbortSignal,
+    siteIds: ReadonlySet<string>, readSchedules: LearningRead<'workflow.trigger.list'>, signal: AbortSignal,
 ): Promise<Array<{ siteId: string; set: LearningSchedule }>> {
     if (!siteIds.size) return [];
-    const triggers = await read('workflow.trigger.list', { workflow: HOSTED_DEPLOY_LEARNING_WORKFLOW }, { signal });
+    const triggers = await readSchedules({ workflow: HOSTED_DEPLOY_LEARNING_WORKFLOW }, { signal });
     if (isPluginActionApprovalRequestCreated(triggers)) return [];
     return triggers.sets.flatMap(set => {
         const siteId = set.context?.inputs?.siteId;
@@ -32,13 +32,19 @@ export async function readHostedDeployLearningSchedules(
 }
 
 export async function readHostedDeployLearning(
-    schedules: readonly Readonly<{ siteId: string; set: LearningSchedule }>[], read: LearningRead, signal: AbortSignal,
+    schedules: readonly Readonly<{ siteId: string; set: LearningSchedule }>[],
+    read: Readonly<{
+        listRuns: LearningRead<'workflow.run.list'>;
+        getRun: LearningRead<'workflow.run.get'>;
+        listArtifacts: LearningRead<'artifact.list'>;
+    }>,
+    signal: AbortSignal,
     machineArtifactBySite: ReadonlyMap<string, string | undefined>,
 ): Promise<ReadonlyMap<string, HostedDeployLearningResult>> {
     const options = { signal };
     const latestBySite = new Map<string, { id: string; finishedAt: string }>();
     await Promise.all(schedules.map(async ({ siteId, set }) => {
-        const page = await read('workflow.run.list', { automationId: set.automationId, origin: 'automation', states: ['succeeded'], limit: 1 }, options);
+        const page = await read.listRuns({ automationId: set.automationId, origin: 'automation', states: ['succeeded'], limit: 1 }, options);
         if (isPluginActionApprovalRequestCreated(page)) return;
         const run = page.runs[0];
         if (!run?.finishedAt || run.machineId !== null) return;
@@ -55,7 +61,7 @@ export async function readHostedDeployLearning(
         result: Extract<HostedDeployLearningResult, { status: 'written' }>;
     }>> = [];
     await Promise.all(Array.from(latestBySite, async ([siteId, run]) => {
-        const detail = await read('workflow.run.get', { runId: run.id, includeUsage: false }, options);
+        const detail = await read.getRun({ runId: run.id, includeUsage: false }, options);
         if (isPluginActionApprovalRequestCreated(detail)) return;
         const value = detail.result;
         if (!value || typeof value !== 'object' || !('status' in value)) return;
@@ -79,7 +85,7 @@ export async function readHostedDeployLearning(
     if (pendingRecencyCheck.length > 0) {
         const artifactIds = [...new Set(pendingRecencyCheck.map(item => item.machineArtifactId))];
         // Editing takeaways does not change when the review was produced.
-        const headers = await read('artifact.list', { artifactIds }, options);
+        const headers = await read.listArtifacts({ artifactIds }, options);
         const createdAtByArtifactId = isPluginActionApprovalRequestCreated(headers)
             ? null
             : new Map(headers.items.map(artifact => [artifact.artifactId, artifact.createdAt]));

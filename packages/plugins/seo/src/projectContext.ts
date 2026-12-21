@@ -84,9 +84,13 @@ export async function composeSeoProjectContext(event: unknown, context: PluginIn
     const [projectLists, hosted, keywordListsBySite] = await Promise.all([
         readKeywordListsByIds(projectItem.keywordListIds ?? [], context),
         matched.length === 0 ? null : (async () => {
-            const read: Parameters<typeof readHostedDeployLearning>[1] = (id, input, options) => services.actions.execute(id, input, options);
-            const schedules = await readHostedDeployLearningSchedules(new Set(matched.map(site => site.id)), read, signal);
-            return readHostedDeployLearning(schedules, read, signal,
+            const schedules = await readHostedDeployLearningSchedules(new Set(matched.map(site => site.id)),
+                (input, options) => services.actions.execute('workflow.trigger.list', input, options), signal);
+            return readHostedDeployLearning(schedules, {
+                listRuns: (input, options) => services.actions.execute('workflow.run.list', input, options),
+                getRun: (input, options) => services.actions.execute('workflow.run.get', input, options),
+                listArtifacts: (input, options) => services.actions.execute('artifact.list', input, options),
+            }, signal,
                 new Map(matched.map(site => [site.id, site.latestLearningArtifactId])));
         })().catch(() => {
             // Workflow history is optional Session context, as is the Artifact itself.

@@ -193,7 +193,11 @@ describe('SEO Cloud Deploy Learning cost contracts', () => {
         const controller = new AbortController();
         const result = await readHostedDeployLearning(
             schedules as never,
-            read as never,
+            {
+                listRuns: (input: Record<string, unknown>) => read('workflow.run.list', input),
+                getRun: (input: Record<string, unknown>) => read('workflow.run.get', input),
+                listArtifacts: (input: Record<string, unknown>) => read('artifact.list', input),
+            } as never,
             controller.signal,
             machineArtifacts,
         );

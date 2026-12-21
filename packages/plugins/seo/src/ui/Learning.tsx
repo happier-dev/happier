@@ -193,14 +193,19 @@ export function SeoSiteLearning({ site, machineName, connectedAccount }: Readonl
   const host = usePluginHostApi();
   const [manualResult, setManualResult] = useState<SeoLearningResult>({ kind: 'none' });
   const [schedulesRead, retrySchedules] = useSeoRead(
-    signal => readHostedDeployLearningSchedules(new Set([siteId]), (id, input, options) => host.executeAction(id, input, options), signal),
+    signal => readHostedDeployLearningSchedules(new Set([siteId]),
+      (input, options) => host.executeAction('workflow.trigger.list', input, options), signal),
     [host, siteId], true,
   );
   const schedules = schedulesRead.kind === 'ready' ? schedulesRead.value : null;
   const savedSchedule = schedules?.find(({ set }) => set.enabled)?.set ?? schedules?.[0]?.set;
   const [hostedRead, retryHostedRead] = useSeoRead(
     schedules ? async signal => (await readHostedDeployLearning(schedules,
-      (id, input, options) => host.executeAction(id, input, options), signal,
+      {
+        listRuns: (input, options) => host.executeAction('workflow.run.list', input, options),
+        getRun: (input, options) => host.executeAction('workflow.run.get', input, options),
+        listArtifacts: (input, options) => host.executeAction('artifact.list', input, options),
+      }, signal,
       new Map([[siteId, latestLearningArtifactId]]))).get(siteId) : null,
     [host, siteId, schedules, latestLearningArtifactId], true,
   );

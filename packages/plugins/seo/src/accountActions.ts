@@ -136,7 +136,7 @@ const actions = {
     [ids.cwvSync]: { ...cwvSyncAction, cli: { path: ['seo', 'cwv', 'sync'] } },
     [ids.cwvCruxSync]: cwvSyncAction,
     [ids.cwvLabRun]: { ...global, title: 'Measure lab performance', inputSchema: labInput, execution: invokingUiExecution,
-        dangerLevel: 'externalSideEffect',
+        dangerLevel: 'externalSideEffect' as const,
         confirmation: { title: 'Measure lab performance', body: 'Load the public page using local Chrome or PageSpeed Insights.' },
         async run(value: ReturnType<typeof labInput.parse>, context: PluginAccountActionContext) {
             const source = await readSpeedPlacement(value.siteId, context);

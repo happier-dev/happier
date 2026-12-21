@@ -5,7 +5,7 @@ import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defin
     growthGscRowV1Schema, growthPlacementHasCloudHistory, type GrowthGscRowV1 } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabaseReadTransaction, type DaemonDatabaseTransaction } from '@happier-dev/plugin-sdk/storage';
 import { bingAccountRef, fetchBing } from './bing.js';
-import { listCloudHistory, transferPrefix } from './crawlRepository.js';
+import { listCloudHistory, transferPrefix, type CloudHistoryReader } from './crawlRepository.js';
 import { collectPages, insertSeoRows, openSeoDatabase, readJsonPage } from './database.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
 import { httpUrl, readHistoryPlacement, readSite, text, writeSiteHistory, type Site } from './sites.js';
@@ -38,7 +38,6 @@ type Daily = ReturnType<typeof dailyRow.parse>;
 type SearchDimension = ReturnType<typeof dimensionRow.parse>;
 type SearchReportInput = ReturnType<typeof searchReportInput.parse>;
 type SearchReport = ReturnType<typeof searchReportResult.parse>;
-type GrowthPlacement = NonNullable<PluginAccountActionContext['services']['growthPlacement']>;
 type Metrics = Omit<Daily, 'date'>;
 type Dimension = Metrics & { dimension: string; key: string; windowStart: string; windowEnd: string; incomplete: boolean };
 const values = (row: Metrics) => [row.clicks, row.impressions, row.ctr, row.position];
@@ -119,7 +118,7 @@ const transferDimension = defineProtocolObject({ ...transferFields, dimension: t
 }, closed);
 const dimensionKey = (row: SearchDimension) => JSON.stringify([row.dimension, row.key, row.windowStart, row.windowEnd]);
 
-async function listNativeGscRows(service: GrowthPlacement, siteId: string, kind: GrowthGscRowV1['kind'], signal: AbortSignal) {
+async function listNativeGscRows(service: CloudHistoryReader, siteId: string, kind: GrowthGscRowV1['kind'], signal: AbortSignal) {
     const rows = await listCloudHistory(service, siteId, kind, signal);
     return rows.map(row => {
         const parsed = growthGscRowV1Schema.safeParse(row);
@@ -130,7 +129,7 @@ async function listNativeGscRows(service: GrowthPlacement, siteId: string, kind:
 
 /** Read the transferred observations and overlay native Cloud GSC observations by their storage identity. */
 export async function readCloudSearchHistory(
-    service: Pick<GrowthPlacement, 'listSiteRows'>,
+    service: CloudHistoryReader,
     site: Pick<Site, 'id' | 'gscProperty' | 'bingProperty'>,
     source: Source,
     signal: AbortSignal,
