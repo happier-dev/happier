@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 
 import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
+import { openSupabaseFixtureProject } from './databaseWorkbench.supabaseFixture.mjs';
+
 const selected = 'supabase-selected-1214';
 const concurrent = 'supabase-concurrent-1217';
 const excluded = 'supabase-excluded-1218';
@@ -11,25 +13,8 @@ const selectedQuery = 'SELECT label FROM public.dbw_invoices WHERE id = 1';
 const excludedQuery = 'SELECT label FROM extensions.dbw_backup_outside_scope WHERE id = 1';
 
 /** Direct provider reads are independent of the product's Restore receipt. */
-export async function prepareSupabaseBackupRestore({ projectRef, projectName, token }) {
-    assert.match(projectRef, /^[a-z0-9]{20}$/u);
-    assert.ok(typeof projectName === 'string' && projectName.startsWith('dbw-'));
-    const base = 'https://api.supabase.com/v1/projects/' + projectRef;
-    async function request(path, query) {
-        const response = await fetch(base + path, { redirect: 'error',
-            headers: { authorization: 'Bearer ' + token, ...(query ? { 'content-type': 'application/json' } : {}) },
-            ...(query ? { method: 'POST', body: JSON.stringify({ query }) } : {}),
-        });
-        assert.equal(response.status, query ? 201 : 200);
-        return response.json();
-    }
-    const project = await request('');
-    assert.equal(project.ref ?? project.id, projectRef);
-    assert.equal(project.name, projectName);
-    assert.equal(project.status, 'ACTIVE_HEALTHY');
-
-    const read = query => request('/database/query/read-only', query);
-    const change = query => request('/database/query', query);
+export async function prepareSupabaseBackupRestore(fixture) {
+    const { read, change } = await openSupabaseFixtureProject(fixture);
     const marker = await read(selectedQuery);
     assert.deepEqual(marker, [{ label: selected }]);
     assert.deepEqual(await read(excludedQuery), [{ label: excluded }]);

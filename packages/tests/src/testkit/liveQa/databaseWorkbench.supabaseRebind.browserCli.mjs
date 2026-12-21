@@ -5,6 +5,8 @@
  * use a writer on an owned Free project with a project object in extensions.
  * --backup-restore requires a disposable Free project with the expected invoice
  * and excluded object already seeded. Supply backupProjectName for exact readback.
+ * --writer-write requires the owned project name, the scoped pooler reader,
+ * the selected and adjacent invoice markers, and a distinct after marker.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -17,6 +19,7 @@ import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
 import { databaseWorkbenchHistoryMenu } from './databaseWorkbenchHistoryMenu.ts';
 import { replaySupabaseBackup } from './databaseWorkbench.supabaseBackup.mjs';
 import { prepareSupabaseBackupRestore } from './databaseWorkbench.supabaseBackupRestore.mjs';
+import { replaySupabaseWriterWrite } from './databaseWorkbench.supabaseWriterRebind.mjs';
 import { replaySupabasePairedHistory } from './databaseWorkbench.supabasePairedHistory.mjs';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 import { databaseWorkbenchConnectedAccount } from './databaseWorkbenchConnectedAccount.mjs';
@@ -126,7 +129,7 @@ async function replaySupabaseLastLook(resources, { projectSourceId, environmentI
     console.log('PASS Supabase selected Last look remains populated after reopening and explains restricted statistics');
 }
 
-async function replay(resources, fixture, { rebindOnly, lastLook, palette, pairedHistory, backup, backupRestore }) {
+async function replay(resources, fixture, { rebindOnly, lastLook, palette, pairedHistory, backup, backupRestore, writerWrite }) {
     const { accountId, homeId: serverId, signed, reviewed, cli } = resources;
     const { machineId } = signed;
     const { projectRef, providerAccountId, marker, token, writer, directReader, poolerReader } = fixture;
@@ -222,6 +225,31 @@ async function replay(resources, fixture, { rebindOnly, lastLook, palette, paire
             return;
         }
 
+        if (writerWrite) {
+            const { environment: current } = await environment();
+            if (current.dataEditorMode !== 'managers') {
+                await action('deployments.environments.update', { ...address(), expectedRevision: current.revision,
+                    contentArtifactId: current.contentArtifactId, contentHeaderVersion: current.contentHeaderVersion,
+                    contentBodyVersion: current.contentBodyVersion, patch: { dataEditorMode: 'managers' } }, update);
+                assert.equal((await environment()).environment.dataEditorMode, 'managers');
+            }
+            const pooler = new URL(writer);
+            assert.match(pooler.hostname, /^[a-z0-9-]+[.]pooler[.]supabase[.]com$/u);
+            const suffix = '.' + projectRef;
+            assert(pooler.username.endsWith(suffix));
+            const retained = new URL(pooler);
+            retained.hostname = 'db.' + projectRef + '.supabase.co';
+            retained.username = retained.username.slice(0, -suffix.length);
+            await bind('write', (await saveSecret('retained writer', retained.href)).source);
+            await bind('readOnlyPassword', (await saveSecret('existing scoped reader', poolerReader)).source);
+            const replacement = await saveSecret('selected pooler writer', pooler.href);
+            await replaySupabaseWriterWrite({ resources, placement: owned, poolerSecretName: replacement.title,
+                project: { projectRef, projectName: fixture.projectName, token },
+                beforeMarker: marker, afterMarker: fixture.writerAfterMarker, adjacentMarker: fixture.adjacentMarker });
+            console.log('PASS Supabase retained writer Rebind and selected native Write');
+            return;
+        }
+
         if (pairedHistory) {
             const { peer, historyReader, historyFirstMarker, historyAfterMarker } = fixture;
             const sibling = { environmentId: null, projectSourceId: null, linkId: null };
@@ -301,9 +329,10 @@ async function replay(resources, fixture, { rebindOnly, lastLook, palette, paire
 }
 
 const config = databaseWorkbenchConfiguration({ 'fixture-file': { type: 'string' }, 'rebind-only': { type: 'boolean' },
-    'last-look': { type: 'boolean' }, palette: { type: 'boolean' }, 'paired-history': { type: 'boolean' }, backup: { type: 'boolean' }, 'backup-restore': { type: 'boolean' } });
+    'last-look': { type: 'boolean' }, palette: { type: 'boolean' }, 'paired-history': { type: 'boolean' }, backup: { type: 'boolean' },
+    'backup-restore': { type: 'boolean' }, 'writer-write': { type: 'boolean' } });
 assert(config.values['fixture-file'], 'Pass the private read-only Supabase fixture description');
-assert(['rebind-only', 'last-look', 'palette', 'paired-history', 'backup', 'backup-restore'].filter(name => config.values[name]).length <= 1);
+assert(['rebind-only', 'last-look', 'palette', 'paired-history', 'backup', 'backup-restore', 'writer-write'].filter(name => config.values[name]).length <= 1);
 if (config.values['check-config']) console.log('config parsed');
 else {
     const fixture = JSON.parse(await readFile(config.values['fixture-file'], 'utf8'));
@@ -312,11 +341,15 @@ else {
     const palette = config.values.palette;
     const backup = config.values.backup;
     const backupRestore = config.values['backup-restore'];
-    const witnesses = backupRestore ? [fixture.writer, fixture.backupProjectName] : backup ? [fixture.writer] : palette ? [fixture.marker, fixture.paletteReader]
+    const writerWrite = config.values['writer-write'];
+    const witnesses = writerWrite ? [fixture.writer, fixture.projectName, fixture.marker, fixture.writerAfterMarker, fixture.adjacentMarker, fixture.poolerReader]
+        : backupRestore ? [fixture.writer, fixture.backupProjectName] : backup ? [fixture.writer] : palette ? [fixture.marker, fixture.paletteReader]
         : pairedHistory ? [fixture.historyReader, fixture.historyFirstMarker, fixture.historyAfterMarker,
         fixture.peer?.projectRef, fixture.peer?.poolerReader, fixture.peer?.marker]
         : lastLook ? [fixture.marker, fixture.statsReader] : [fixture.marker, fixture.writer, fixture.directReader, fixture.poolerReader];
     assert([fixture.projectRef, fixture.providerAccountId, fixture.token, ...witnesses]
         .every(value => typeof value === 'string' && value.trim()), 'Supply the fixture credentials and expected marker');
-    await withDatabaseWorkbenchAccount(config, resources => replay(resources, fixture, { rebindOnly: config.values['rebind-only'], lastLook, palette, pairedHistory, backup, backupRestore }));
+    await withDatabaseWorkbenchAccount(config, resources => replay(resources, fixture, {
+        rebindOnly: config.values['rebind-only'], lastLook, palette, pairedHistory, backup, backupRestore, writerWrite,
+    }));
 }
