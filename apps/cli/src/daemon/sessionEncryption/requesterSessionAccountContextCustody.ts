@@ -14,7 +14,7 @@ import {
   type RequesterSessionRuntimeContext,
   type ResolveRequesterSessionRuntimeContext,
 } from './requesterSessionCredentials';
-import type { ReadonlyTrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+import { isCurrentTrackedSession, type ReadonlyTrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
 import { retainRequesterSessionRuntimeContext } from './requesterSessionRuntimeContextLifetime';
 
 type RetainedAttribution = TrackedSession['requesterWorkAttributionV1'];
@@ -60,6 +60,42 @@ export function readTrackedRequester(tracked: TrackedSession | null | undefined,
   const scoped = tracked?.scopedSessionRequester;
   return tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1
     ?? (scoped && { ...scoped.attribution, serverId });
+}
+
+/**
+ * A scoped Session's exact requester: the start its person's Home signed for this installation.
+ * It holds no Account sign-in, so it lends no credentials or keys. Only that person's admitted API
+ * token input on this exact Session consumes it, and that token seals its own Session key.
+ */
+export type ScopedRequesterSessionCustody = Readonly<{
+  attribution: NonNullable<RetainedAttribution>;
+  homeServerIdentityId: string;
+  serverHttpBaseUrl: string;
+  getBoundSessionId: () => string;
+  isCurrent: () => Promise<boolean>;
+  release: () => Promise<void>;
+}>;
+
+export function readScopedRequesterSessionCustody(input: Readonly<{
+  trackedSessions: ReadonlyTrackedSessionMap;
+  sessionId: string;
+  serverId: string;
+  serverHttpBaseUrl: string;
+  attribution: NonNullable<RetainedAttribution>;
+  isCurrent: () => Promise<boolean>;
+}>): ScopedRequesterSessionCustody | null {
+  const tracked = findTrackedSessionByHappySessionId(input.trackedSessions.values(), input.sessionId);
+  const scoped = tracked?.scopedSessionRequester;
+  if (!tracked || !scoped || tracked.requesterSessionRuntimeContext
+    || !isDeepStrictEqual({ ...scoped.attribution, serverId: input.serverId }, input.attribution)) return null;
+  const { sessionId } = input;
+  return Object.freeze({
+    attribution: input.attribution, homeServerIdentityId: scoped.homeServerIdentityId,
+    serverHttpBaseUrl: input.serverHttpBaseUrl, getBoundSessionId: () => sessionId,
+    isCurrent: async () => isCurrentTrackedSession(input.trackedSessions, tracked)
+      && tracked.scopedSessionRequester === scoped && !tracked.requesterSessionRuntimeContext && await input.isCurrent(),
+    release: async () => {},
+  });
 }
 
 export function readTrackedSessionRequester(trackedSessions: Iterable<TrackedSession>, sessionId: string, serverId: string): RetainedAttribution | undefined {

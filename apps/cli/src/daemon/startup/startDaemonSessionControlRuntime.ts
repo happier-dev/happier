@@ -114,7 +114,7 @@ import { readTrackedSessionMaterializedStateObservationBinding } from '../sessio
 import { rm } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, readTrackedRequester, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
+import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, readScopedRequesterSessionCustody, readTrackedRequester, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
 
 import { createSessionStartupReadinessHandler } from './sessionStartupReadiness';
 import { CALLER_MACHINE_DRIVE_REACH_PATH_V1, MachineReachV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
@@ -12681,6 +12681,11 @@ export async function startDaemonSessionControlRuntime(
                 });
                 return custody ? { ...custody, release: async () => {} } : null;
               },
+              resolveScopedRequesterSession: async (sessionId, attribution) => readScopedRequesterSessionCustody({
+                trackedSessions: params.trackedSessionsByKey, sessionId, serverId: params.serverId,
+                serverHttpBaseUrl: params.serverBaseUrl, attribution,
+                isCurrent: async () => !signal?.aborted && await isRetainedCustodyCurrent(),
+              }),
               // The Run's own retained requester custody, the same one its dispatch spent.
               resolveWorkflowRunRequesterCustody: async (runId, attribution) => {
                 const retained = await acquireWorkflowRequesterCredentials({ happyHomeDir: configuration.happyHomeDir,

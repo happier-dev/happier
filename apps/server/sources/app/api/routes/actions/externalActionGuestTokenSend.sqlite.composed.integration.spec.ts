@@ -73,10 +73,12 @@ const actionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
 const actionPath = '/v1/actions/' + actionId;
 
 it.each([
-    { mode: 'plain', workflowsEnabled: true },
-    { mode: 'e2ee', workflowsEnabled: false },
-    { mode: 'e2ee', workflowsEnabled: true },
-] as const)('uses the exact retained $mode Session for guest token Send and reply-result reads with Workflows enabled: $workflowsEnabled', async ({ mode, workflowsEnabled }) => {
+    { mode: 'plain', workflowsEnabled: true, scoped: false },
+    { mode: 'e2ee', workflowsEnabled: false, scoped: false },
+    { mode: 'e2ee', workflowsEnabled: true, scoped: false },
+    // A post-quantum guest's Session starts scoped: the Machine keeps no guest sign-in for it.
+    { mode: 'e2ee', workflowsEnabled: false, scoped: true },
+] as const)('uses the exact $mode Session (scoped: $scoped) for guest token Send and reply-result reads with Workflows enabled: $workflowsEnabled', async ({ mode, workflowsEnabled, scoped }) => {
     const receivers = new Map<string, RpcHandler>();
     const sessionPublisherPresence = createSessionPublisherPresence();
     const publisherSockets = new Map<string, { data: Record<string, unknown> }>();
@@ -227,7 +229,10 @@ it.each([
             const issued = await setup.json();
             expect(setup.status, JSON.stringify(issued)).toBe(200);
             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued);
-            const bootstrap = await admitRequesterSessionBootstrap({
+            // The daemon's record of a scoped start (readScopedRequesterSessionCustody owns its lookup):
+            // the Home-signed requester of this exact Session on this installation, with no sign-in.
+            const { serverIdentityId: scopedHome, accountId: scopedAccount, installationId: scopedInstallation } = authorization.binding;
+            const bootstrap = scoped ? null : await admitRequesterSessionBootstrap({
                 bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeRequesterCredentials(credentials) },
                 boundary: { serverId: server.homeId, serverHttpBaseUrl: server.baseUrl, happyHomeDir: homeDir },
                 existingSessionId: sharedSession,
@@ -236,10 +241,12 @@ it.each([
                         installationId: shared.installationId, role: 'use', encryptionMode: mode },
                     verifyMachineAdmissionCurrent: () => verify(shared)({ authorization, effectActionId: actionId, target: setupEnvelope.target }) },
             });
-            if (!bootstrap) throw new Error('Guest Session bootstrap was refused');
+            if (!scoped && !bootstrap) throw new Error('Guest Session bootstrap was refused');
             try {
-                expect(await bootstrap.admitted.bindExistingSession(sharedSession)).toBeTruthy();
-                await bootstrap.admitted.dispose();
+                if (bootstrap) {
+                    expect(await bootstrap.admitted.bindExistingSession(sharedSession)).toBeTruthy();
+                    await bootstrap.admitted.dispose();
+                }
                 const accepted: string[] = [];
                 const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: server.baseUrl, token: credentials.token });
                 if (mode === 'e2ee') {
@@ -342,6 +349,12 @@ it.each([
                                 });
                                 return recovered ? { ...recovered, release: recovered.dispose } : null;
                             },
+                            resolveScopedRequesterSession: async (sessionId, attribution) => scoped && sessionId === sharedSession
+                                && attribution.accountId === scopedAccount && attribution.installationId === scopedInstallation
+                                && attribution.machineId === machine.id ? {
+                                    attribution, homeServerIdentityId: scopedHome, serverHttpBaseUrl: server.baseUrl,
+                                    getBoundSessionId: () => sessionId, isCurrent: async () => true, release: async () => {},
+                                } : null,
                             createApiTokenSessionExecutor,
                             createExecutor: () => { throw new Error('Scoped Session operation opened an Account sign-in'); } }),
                     });
@@ -447,6 +460,10 @@ it.each([
                         const expectedResult = { ok: true, sessionId: sharedSession, localId,
                             result: { kind: 'final_text', text: replyText } };
                         expect(await execute(read)).toMatchObject({ ok: true, result: expectedResult });
+                        // A missing original is the typed read failure, never an envelope refusal.
+                        expect(await execute(await prepare(replyAction, replyToken, { sessionId: sharedSession, localId: 'missing-ask' }, 'exact')))
+                            .toMatchObject({ ok: false, errorCode: 'result_read_failed',
+                                details: { code: 'result_read_failed', failureCause: { httpStatus: 404 } } });
                         if (!enrollment) throw new Error('Missing fixture Account enrollment');
                         const tokenId = randomUUID();
                         const contentPublicKey = encodeBase64(encryption.publicKey);
@@ -668,7 +685,7 @@ it.each([
                 const withdrawn = await send(token.token, sharedSession, 'withdrawn');
                 expect(withdrawn.status >= 400 || withdrawn.body.execution?.ok === false).toBe(true);
                 expect(accepted).toEqual(['own', 'shared', 'own-mcp', 'shared-mcp']);
-            } finally { await bootstrap.cleanupOnFailure(); }
+            } finally { await bootstrap?.cleanupOnFailure(); }
         });
     } finally { await server.close(); }
 }, 300_000);

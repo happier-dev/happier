@@ -6,6 +6,7 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import { selectedProviderConnectionInputKeyV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
+import type { ScopedRequesterSessionCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { requesterTelemetryArtifact, type RequesterAccountActionContext, type TelemetryArtifactAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import axios from '@/api/client/credentialAxios';
@@ -1430,6 +1431,8 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
   isRetainedCustodyCurrent?: () => Promise<boolean>;
   /** Existing installed Session owner; never resolves custody by Account alone. */
   resolveRequesterSessionBootstrap?: (sessionId: string, attribution: AdmittedRequesterSessionBootstrap['attribution']) => Promise<RequesterSessionInputCustody | null>;
+  /** The exact scoped Session's signed requester, for that person's own token input only. */
+  resolveScopedRequesterSession?: (sessionId: string, attribution: AdmittedRequesterSessionBootstrap['attribution']) => Promise<ScopedRequesterSessionCustody | null>;
   /** Borrows the exact Run's requester custody already matched by the installed Workflow owner. */
   resolveWorkflowRunRequesterCustody?: (runId: string, attribution: RequesterWorkAttributionV1) => Promise<RequesterInputCustody | null>;
   /** Manager-owned recheck of the exact Home-verified signed SOURCE request, private to preparation. */
@@ -1482,6 +1485,11 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
     installationId: installation.installationId };
   const requesterSessionBootstrap = custodyKey?.kind === 'session'
     ? await input.resolveRequesterSessionBootstrap?.(custodyKey.sessionId, custodyAttribution) ?? null : null;
+  // A scoped Session keeps no requester sign-in here. Its person's own token input still names
+  // that exact Session, and seals the Session key itself.
+  const scopedRequesterSession = custodyKey?.kind === 'session' && !requesterSessionBootstrap
+    && 'credentialId' in binding && isOriginalSessionInputAccountActionCustody(binding)
+    ? await input.resolveScopedRequesterSession?.(custodyKey.sessionId, custodyAttribution) ?? null : null;
   const runCustody = custodyKey?.kind === 'run'
     ? await input.resolveWorkflowRunRequesterCustody?.(custodyKey.runId, custodyAttribution) ?? null : null;
   if (custodyKey?.kind === 'run' && !runCustody) {
@@ -1490,7 +1498,7 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
     });
     return null;
   }
-  const custody = runCustody ?? requesterSessionBootstrap;
+  const custody = runCustody ?? requesterSessionBootstrap ?? scopedRequesterSession;
   const isCustodyCurrent = async () => {
     const refused = (refusalBranch: string) => {
       recordRequesterCurrentnessRefusal(refusalBranch === 'cancelled' ? 'local_abort_signal' : 'installation_custody');
@@ -1505,6 +1513,7 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
   };
   return await prepareRequesterAccountActionContextWithCustody({ ...input, installationId: installation.installationId,
     ...(requesterSessionBootstrap ? { requesterSessionBootstrap } : {}),
+    ...(scopedRequesterSession ? { scopedRequesterSession } : {}),
     serverIdentityId: origin.serverIdentityId, installationPrivateKey,
     // SOURCE admission brackets passive preparation with its manager-owned
     // fresh proof; its retained ports keep that full proof, not installed custody.
@@ -1557,6 +1566,8 @@ type PrepareRequesterAccountActionContextInput = Readonly<{
   /** Identity already authenticated by the installed Home owner for ownCredentials. */
   resolveAuthenticatedOwnAccountId?: (signal?: AbortSignal) => Promise<string | null | undefined>;
   requesterSessionBootstrap?: RequesterSessionInputCustody;
+  /** Consumed only by an original token Session input; it carries no credentials. */
+  scopedRequesterSession?: ScopedRequesterSessionCustody;
   isCurrent(): Promise<boolean>;
   isCustodyCurrent?: () => Promise<boolean>;
   isRetainedCustodyCurrent?: () => Promise<boolean>;
@@ -1581,6 +1592,8 @@ async function prepareRequesterAccountActionContextWithCustody(
 ): ReturnType<PrepareExternalActionRequesterAccountContext> {
   const sessionCustody = input.requesterSessionBootstrap;
   const custody = runCustody ?? sessionCustody;
+  // Who the exact Session runs for: retained sign-in, or a scoped Session's signed requester.
+  const sessionRequester = sessionCustody ?? input.scopedRequesterSession;
   let custodyTransferred = false;
   try {
     const root = ExternalActionExecutionAuthorizationV1Schema.safeParse(input.authorization);
@@ -1618,28 +1631,30 @@ async function prepareRequesterAccountActionContextWithCustody(
     const retainedSessionAction = isForeignRetainedSessionAction(root.data.binding);
     const custodySessionId = readOriginalRequesterSessionCustodyId(root.data.binding);
     if (retainedSessionAction && (!sessionCustody || root.data.requesterAccountContext)) return refused('requester_session_custody');
-    if (sessionCustody && (custodySessionId === null
+    if (sessionRequester && (custodySessionId === null
       || input.purpose.kind !== 'external_action'
-      || sessionCustody.getBoundSessionId() !== custodySessionId
-      || sessionCustody.attribution.accountId !== root.data.binding.accountId
-      || sessionCustody.attribution.serverId !== input.serverId
-      || sessionCustody.attribution.machineId !== input.machineId
-      || sessionCustody.attribution.installationId !== input.installationId
-      || normalizeServerHttpBaseUrl(sessionCustody.serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(input.serverHttpBaseUrl))) return refused('requester_session_custody');
+      || sessionRequester.getBoundSessionId() !== custodySessionId
+      || sessionRequester.attribution.accountId !== root.data.binding.accountId
+      || sessionRequester.attribution.serverId !== input.serverId
+      || sessionRequester.attribution.machineId !== input.machineId
+      || sessionRequester.attribution.installationId !== input.installationId
+      || normalizeServerHttpBaseUrl(sessionRequester.serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(input.serverHttpBaseUrl))) return refused('requester_session_custody');
     if (input.signal?.aborted) return refused('requester_preparation_cancelled');
     if (!await (input.isCustodyCurrent ?? input.isCurrent)()) return refused(input.isCustodyCurrent
       ? 'requester_preparation_custody' : 'requester_preparation_currentness');
-    if (sessionCustody && !await sessionCustody.isCurrent()) return refused('requester_session_currentness');
+    if (sessionRequester && !await sessionRequester.isCurrent()) return refused('requester_session_currentness');
     const binding = root.data.binding;
     if ('credentialId' in binding && isOriginalSessionInputAccountActionCustody(binding)) {
-      if (!sessionCustody || custodySessionId === null || !input.createApiTokenSessionExecutor
-        || root.data.requesterAccountContext || sessionCustody.homeServerIdentityId !== binding.serverIdentityId
-        || sessionCustody.accountEncryptionMode !== binding.accountEncryptionMode) return refused('requester_session_custody');
+      // A scoped Session holds no Account mode of its own: the signed root's mode decides, and
+      // protected content opens only with the Session key the token sealed to this installation.
+      if (!sessionRequester || custodySessionId === null || !input.createApiTokenSessionExecutor
+        || root.data.requesterAccountContext || sessionRequester.homeServerIdentityId !== binding.serverIdentityId
+        || sessionCustody && sessionCustody.accountEncryptionMode !== binding.accountEncryptionMode) return refused('requester_session_custody');
       // This verifies the scoped root before the Action ingress consumes its
       // target and builds the usual signed HTTP and token content projections.
       if (input.isCustodyCurrent && !await input.isCurrent()) return refused('requester_preparation_currentness');
       const executor = input.createApiTokenSessionExecutor({ token: root.data.token, encryption: null });
-      const actionsSettings = sessionCustody.savedSecretOperationContext?.readSnapshot()?.settings.actionsSettingsV1;
+      const actionsSettings = sessionCustody?.savedSecretOperationContext?.readSnapshot()?.settings.actionsSettingsV1;
       custodyTransferred = true;
       return {
         authorization: root.data,
@@ -1655,7 +1670,7 @@ async function prepareRequesterAccountActionContextWithCustody(
           onAdmittedSessionMachine?.(binding.machineId);
           return target;
         },
-        dispose: sessionCustody.release,
+        dispose: sessionRequester.release,
       };
     }
     // A reviewed Setup leaf's box is its controller codec, which carries no credentials.
