@@ -1464,12 +1464,18 @@ export async function readHomeAccountRowInTx(
     input: Readonly<{ actorAccountId: string; accountId: string; env: NodeJS.ProcessEnv; emailDeliveryReady: boolean }>,
 ): Promise<HomeAccountRowV1 | null> {
     const row = await tx.account.findUnique({ where: { id: input.accountId }, select: HOME_ACCOUNT_ROW_SELECT });
-    return row ? await projectHomeAccountRowForViewerInTx(tx, {
+    if (!row) return null;
+    // For a self-transition this row already carries the actor's post-effect role and status.
+    const actor = input.actorAccountId === row.id
+        ? { accountId: row.id, homeRole: row.homeRole, status: row.status }
+        : undefined;
+    return await projectHomeAccountRowForViewerInTx(tx, {
         actorAccountId: input.actorAccountId,
+        actor,
         env: input.env,
         emailDeliveryReady: input.emailDeliveryReady,
         row,
-    }) : null;
+    });
 }
 
 /**

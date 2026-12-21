@@ -9,6 +9,7 @@ import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDoma
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { initEncrypt } from '@/modules/encrypt';
 import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { acrossAccountCursorCommit } from '@/testkit/postgresAccountCursorContention';
 
 import { homeGovernanceRoutes } from './homeGovernanceRoutes';
@@ -45,7 +46,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
         vi.unstubAllEnvs();
     });
 
-    async function account(homeRole: 'owner' | 'member') {
+    async function account(homeRole: 'owner' | 'admin' | 'member') {
         const row = await db.account.create({ data: { publicKey: `home-contention-${randomUUID()}`, encryptionMode: 'plain', homeRole } });
         accountIds.push(row.id);
         const token = await auth.createToken(row.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user',
@@ -67,14 +68,38 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('H
             actor.token, { accountId: target.id, ...(operation === 'role' ? { homeRole: 'admin' } : {}) },
         ));
         expect(response.statusCode, response.body).toBe(200);
-        expect(HomeAccountRowV1Schema.safeParse(response.json()).success).toBe(true);
+        const row = HomeAccountRowV1Schema.parse(response.json());
         expect(await db.account.findUniqueOrThrow({ where: { id: target.id } })).toMatchObject({
             homeRole: operation === 'role' ? 'admin' : 'member',
             status: operation === 'disable' ? 'suspended' : 'active',
             seq: target.seq + 1,
             tokenEpoch: operation === 'disable' ? target.tokenEpoch + 1 : target.tokenEpoch,
         });
-        if (operation === 'disable') expect(await auth.verifyToken(target.token)).toBeNull();
+        if (operation === 'disable') {
+            expect(row.mutationCapabilities.reenable).toEqual({ status: 'available' });
+            expect(await auth.verifyToken(target.token)).toBeNull();
+        }
+    });
+
+    it('projects a self-suspension from the post-effect Account row without another actor lookup', async () => {
+        await account('owner');
+        const admin = await account('admin');
+        let accountReads = 0;
+        const stop = observePrismaRequests(db, { before: ({ model, action, args, transactionId }) => {
+            if (model !== 'Account' || action !== 'findUnique' || !transactionId) return;
+            const read = args as { where?: { id?: string }; select?: { id?: boolean; homeRole?: boolean; status?: boolean } };
+            if (read.where?.id === admin.id && read.select?.id && read.select.homeRole && read.select.status) accountReads++;
+        } });
+        const response = await post('home.accounts.disable', admin.token, { accountId: admin.id }).finally(stop);
+
+        expect(response.statusCode, response.body).toBe(200);
+        expect(HomeAccountRowV1Schema.parse(response.json())).toMatchObject({
+            accountId: admin.id,
+            status: 'suspended',
+            mutationCapabilities: { reenable: { status: 'unavailable', reason: 'not_authorized' } },
+        });
+        expect(await auth.verifyToken(admin.token)).toBeNull();
+        expect(accountReads).toBe(4);
     });
 
     it.each(['role', 'disable'] as const)('preserves an active owner when two owners concurrently remove themselves via %s', async operation => {
