@@ -7,7 +7,8 @@ usage() {
   printf '%s\n' "Usage: $0 start --owner=LANE [--target=NAME] [--only=home|app] [--home=URL|--app=URL] LABEL" \
     "       App-only start accepts --home-stack=STACK to follow that Home's loaded source cut" \
     "       $0 [app|home] [--target=NAME] [--owner=LANE] LABEL FULL_COMMIT PEER_ORIGIN" \
-    "       home also accepts --with-ui, --home-env=HAPPIER_FEATURE_NAME=VALUE, and peer origin self" \
+    "       home also accepts --with-ui and peer origin self" \
+    "       Home seats accept --home-env=HAPPIER_FEATURE_NAME=VALUE or --home-env=HAPPIER_PUBLIC_SERVER_URL=URL" \
     "       $0 list --owner=LANE [--target=NAME]" \
     "       $0 stop --owner=LANE [--target=NAME] [--keep-checkout|--retire-legacy] LABEL" \
     "       $0 reclaim-ports --target=NAME [--orphan-stack=LABEL] PORT..." \
@@ -26,6 +27,7 @@ esac
 args=()
 home_ui=false
 home_env=()
+http_origin='https?://[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?'
 orphan_stacks=()
 only=both home_peer= app_peer= home_stack= checkout_action=
 while (($#)); do
@@ -46,8 +48,14 @@ while (($#)); do
       [[ $mode == reclaim-ports ]] && valid_label "${1#*=}" || fail 'Pass a valid orphan Stack label with reclaim-ports'
       orphan_stacks+=("${1#*=}") ;;
     --home-env=*)
-      [[ ( $mode == home || $mode == start ) && ${1#*=} =~ ^HAPPIER_FEATURE_[A-Z0-9_]+=[a-zA-Z0-9_-]+$ ]] || fail 'Use --home-env=HAPPIER_FEATURE_NAME=VALUE'
-      home_env+=("${1#*=}")
+      [[ $mode == home || $mode == start ]] || fail 'Only Home seats accept --home-env'
+      setting=${1#*=}
+      if [[ $setting == HAPPIER_PUBLIC_SERVER_URL=* ]]; then
+        [[ ${setting#*=} =~ ^${http_origin}$ ]] || fail 'Pass the HTTP(S) public Home origin without a path'
+      else
+        [[ $setting =~ ^HAPPIER_FEATURE_[A-Z0-9_]+=[a-zA-Z0-9_-]+$ ]] || fail 'Use --home-env=HAPPIER_FEATURE_NAME=VALUE or --home-env=HAPPIER_PUBLIC_SERVER_URL=URL'
+      fi
+      home_env+=("$setting")
       ;;
     --*) fail "Unknown option $1" ;;
     *) args+=("$1") ;;
@@ -182,7 +190,7 @@ if [[ $current_source == false ]]; then
   [[ $revision =~ ^[0-9a-f]{40}$ ]] || fail 'Expected a full commit SHA'
   [[ $(git cat-file -t "$revision") == commit ]] || fail 'Pass a full commit SHA present in this checkout'
 fi
-[[ $home_origin =~ ^https?://[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?$ || ( $mode != app && $home_origin == self ) ]] || fail 'Pass the HTTP(S) peer origin without a path'
+[[ $home_origin =~ ^${http_origin}$ || ( $mode != app && $home_origin == self ) ]] || fail 'Pass the HTTP(S) peer origin without a path'
 
 placement_mode=$mode
 if [[ $home_ui == true ]]; then placement_mode=both; fi

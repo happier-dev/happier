@@ -87,6 +87,21 @@ run the exact refused `tailscale` command with `sudo`. If the account is not an
 operator, the host owner can run `tailscale set --operator=<login-name>` (with
 `sudo` when required); see [Tailscale's operator permissions guide](https://tailscale.com/docs/reference/troubleshooting/linux/linux-operator-permission).
 
+## Public links from development QA seats
+
+A Home QA seat advertises its Tailscale Serve origin by default. If a separate
+ingress serves that Home, set its public origin when launching from the 0.3
+development checkout.
+
+```bash
+bash apps/stack/scripts/qa/app-seat.sh start --only=home --owner=qa-lane \
+  --home-env=HAPPIER_PUBLIC_SERVER_URL=https://viewer.example.test:10004 viewer-home
+```
+
+Use an HTTP(S) origin with an optional port. The launcher still reports the
+seat's Tailscale Serve address for connectivity checks. To reuse an existing
+Home's data and port, coordinate a retained Stack restart with the seat owner.
+
 ## Development Iroh relay
 
 In current unreleased **0.3 development source**, a fresh `hstack start` or

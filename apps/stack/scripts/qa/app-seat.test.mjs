@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 
 const launcher = new URL('./app-seat.sh', import.meta.url).pathname;
@@ -512,8 +512,8 @@ test('legacy retirement preserves worktrees with live units or pathname holders 
   assert.equal(readFileSync(join(seat, 'install.log'), 'utf8'), 'install evidence');
 });
 
-test('a failed seat install passes the worker store and retires its partial checkout', { skip: process.platform !== 'linux' }, t => {
-  const root = mkdtempSync(join(tmpdir(), 'app-seat-failed-install-'));
+function seatWorkerFixture(t, files = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'app-seat-worker-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bin = join(root, 'bin');
   const source = join(root, 'source');
@@ -527,27 +527,89 @@ test('a failed seat install passes the worker store and retires its partial chec
   writeFileSync(join(cgroup, 'memory.max'), '2097152\n');
   execFileSync('git', ['init', '--quiet', source]);
   writeFileSync(join(source, 'package.json'), '{"packageManager":"pnpm@12.14.0+sha512.fixture"}\n');
-  execFileSync('git', ['-C', source, 'add', 'package.json']);
+  for (const [file, contents] of Object.entries(files)) {
+    const path = join(source, file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, contents);
+  }
+  execFileSync('git', ['-C', source, 'add', '.']);
   execFileSync('git', ['-C', source, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--quiet', '-m', 'fixture']);
   execFileSync('git', ['clone', '--quiet', '--bare', source, join(state, 'source.git')]);
   const revision = execFileSync('git', ['-C', source, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-  for (const [command, body] of Object.entries({
-    systemctl: 'case "$2" in show) printf "/../../..%s\\n" "$TEST_CGROUP";; is-active) exit 3;; esac',
-    pnpm: 'printf "12.14.0\\n"',
+  const env = {
+    ...process.env, PATH: bin + ':' + process.env.PATH, XDG_CONFIG_HOME: config, TEST_CGROUP: cgroup,
+    pnpm_config_store_dir: store,
+  };
+  return {
+    root,
+    state,
+    env,
+    mock(commands) {
+      for (const [command, body] of Object.entries(commands)) {
+        writeFileSync(join(bin, command), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
+      }
+    },
+    start(mode, label, ...pairs) {
+      return spawnSync('bash', [
+        worker, 'start', root, 'lane-a', mode, label, revision, 'https://peer.test', '-', 'default',
+        'worker.test', 'false', revision, '1048576', '2097152', ...pairs,
+      ], { env, encoding: 'utf8' });
+    },
+  };
+}
+
+test('a failed seat install passes the worker store and retires its partial checkout', { skip: process.platform !== 'linux' }, t => {
+  const fixture = seatWorkerFixture(t);
+  fixture.mock({
+    systemctl: 'case "$2" in show) printf "/../../..%s\n" "$TEST_CGROUP";; is-active) exit 3;; esac',
+    pnpm: 'printf "12.14.0\n"',
     'systemd-run': 'for arg; do if [ "$arg" = "--store-dir=$pnpm_config_store_dir" ]; then echo fixture-install-failed; exit 42; fi; done; exit 99',
-  })) writeFileSync(join(bin, command), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
-  const result = spawnSync('bash', [
-    worker, 'start', root, 'lane-a', 'app', 'demo', revision, 'https://home.test', '-', 'default',
-    'worker.test', 'false', revision, '1048576', '2097152',
-  ], {
-    env: { ...process.env, PATH: bin + ':' + process.env.PATH, XDG_CONFIG_HOME: config, TEST_CGROUP: cgroup,
-      pnpm_config_store_dir: store },
-    encoding: 'utf8',
   });
+  const result = fixture.start('app', 'demo');
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Install failed .*exit 42/);
-  assert.equal(existsSync(join(state, 'demo', 'checkout')), false, 'failed startup retires its worktree');
-  assert.match(execFileSync('cat', [join(state, 'demo', 'install.log')], { encoding: 'utf8' }), /fixture-install-failed/);
+  assert.equal(existsSync(join(fixture.state, 'demo', 'checkout')), false, 'failed startup retires its worktree');
+  assert.match(readFileSync(join(fixture.state, 'demo', 'install.log'), 'utf8'), /fixture-install-failed/);
+});
+
+test('Home seats advertise the caller public origin and default to their own ingress', { skip: process.platform !== 'linux' }, t => {
+  const reservations = new URL('../stack/port_reservation.mjs', import.meta.url).href;
+  const fixture = seatWorkerFixture(t, {
+    'apps/stack/scripts/stack/port_reservation.mjs': `export * from ${JSON.stringify(reservations)};`,
+    'apps/stack/scripts/repo_local.mjs': `
+      import { writeFileSync } from 'node:fs';
+      if (process.argv[3] === 'env') writeFileSync(process.env.TEST_STACK_ENV_ARGS, JSON.stringify(process.argv.slice(6)));
+    `,
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': '',
+  });
+  fixture.env.TEST_STACK_ENV_ARGS = join(fixture.root, 'stack-env-args.json');
+  fixture.env.TEST_SERVICE_ARGS = join(fixture.root, 'service-args');
+  fixture.env.TEST_LISTENER_PID = String(process.pid);
+  fixture.mock({
+    systemctl: `case "$2:$3" in
+      show:happier-qa.slice) printf "/../../..%s\n" "$TEST_CGROUP";;
+      show:*) cut -d: -f3 "/proc/$TEST_LISTENER_PID/cgroup";;
+    esac`,
+    pnpm: 'printf "12.14.0\n"',
+    'systemd-run': 'case "$*" in *--wait*) ;; *) printf "%s\n" "$@" > "$TEST_SERVICE_ARGS";; esac',
+    ss: 'case "$*" in *"( sport"*) ;; *) echo "pid=$TEST_LISTENER_PID";; esac',
+    sudo: 'case "$*" in *"status --json") echo "{}";; esac',
+    curl: 'echo packager-status:running',
+  });
+
+  for (const [mode, publicOrigin] of [['both', ''], ['home', 'https://viewer.test:10004']]) {
+    const pairs = publicOrigin ? [`HAPPIER_PUBLIC_SERVER_URL=${publicOrigin}`, 'HAPPIER_FEATURE_EXAMPLE=1'] : [];
+    const result = fixture.start(mode, mode, ...pairs);
+    assert.equal(result.status, 0, result.stderr);
+    const ingress = result.stdout.split('\n')[0];
+    assert.equal(ingress, 'https://worker.test:9480');
+    const expectedOrigin = publicOrigin || ingress;
+    const serviceArgs = readFileSync(fixture.env.TEST_SERVICE_ARGS, 'utf8').trimEnd().split('\n');
+    assert.deepEqual(serviceArgs.filter(arg => arg.startsWith('--server-public-url=')), [`--server-public-url=${expectedOrigin}`]);
+    const envPairs = JSON.parse(readFileSync(fixture.env.TEST_STACK_ENV_ARGS, 'utf8'));
+    assert.deepEqual(envPairs.filter(pair => pair.startsWith('HAPPIER_PUBLIC_SERVER_URL=')), [`HAPPIER_PUBLIC_SERVER_URL=${expectedOrigin}`]);
+    if (publicOrigin) assert.ok(envPairs.includes('HAPPIER_FEATURE_EXAMPLE=1'));
+  }
 });
 
 test('one command starts a paired bed at the revision acquired by the worker and finds it by lane and label', t => {
@@ -569,6 +631,7 @@ test('one command starts a paired bed at the revision acquired by the worker and
       'case "$last" in',
       '  *" app-seat memory-current"*) case "$host" in nl1) m=130000000;; *) m=80000000;; esac; printf "linux\\n200000000\\n%s\\n%s.test\\n0\\nMemoryHigh=161061273600\\nMemoryMax=infinity\\n%s-worker.test\\n.2\\n" "$m" "$host" "$host";;',
       '  "node --input-type=module -e "*"\'demo\' \'current\' "*" \'current\' "*) if [ "$host" != nl1 ]; then exit 86; fi; printf "%s\\n" https://nl1.test:9480 19480 none https://nl1.test:9481 19481 "SOURCE $TEST_REVISION";;',
+      '  "node --input-type=module -e "*"\'viewer\' \'current\' "*"\'HAPPIER_PUBLIC_SERVER_URL=https://viewer.test:10004\'"*) printf "%s\\n" https://nl1.test:9480 19480 none "SOURCE $TEST_REVISION";;',
       '  "node --input-type=module -e "*"\'named\' \'home-cut\' "*)',
       '    cp "$TEST_NEXT_HOME_RELOAD" "$TEST_HOME_RELOAD"',
       '    printf "HSTACK_SEAT_HOME_CUT\\n"',
@@ -613,6 +676,9 @@ test('one command starts a paired bed at the revision acquired by the worker and
   assert.match(start.stdout, /APP https:\/\/nl1\.test:9481/);
   assert.match(start.stdout, new RegExp(revision));
   assert.equal(execFileSync('cat', [probes], { encoding: 'utf8' }), 'https://nl1.test:9480/health\nhttps://nl1.test:9481/\n');
+  const viewer = flow('start', '--only=home', '--home-env=HAPPIER_PUBLIC_SERVER_URL=https://viewer.test:10004', 'viewer');
+  assert.equal(viewer.status, 0, viewer.stderr || viewer.stdout);
+  assert.match(viewer.stdout, /HOME https:\/\/nl1\.test:9480/);
   const named = flow('start', '--only=app', '--home=https://nl1.test:9480', '--home-stack=home-x', 'named');
   assert.equal(named.status, 0, named.stderr || named.stdout);
   assert.match(named.stdout, new RegExp(`SOURCE ${nextRevision}`));

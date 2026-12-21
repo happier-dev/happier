@@ -463,13 +463,21 @@ launch() {
   if [[ $mode == both ]]; then printf '%s %s\n' "$app_https" "$app_backend" >> "$seat/ports"; fi
   if [[ $mode != app ]]; then
     home_url=$url
+    local public_url=$url pair
+    local -a stack_env=()
+    for pair; do
+      case "$pair" in
+        HAPPIER_PUBLIC_SERVER_URL=*) public_url=${pair#*=} ;;
+        *) stack_env+=("$pair") ;;
+      esac
+    done
     hstack="$checkout/apps/stack/scripts/repo_local.mjs"
     node packages/protocol/scripts/generate-embedded-feature-policies.mjs >&2
     node "$hstack" stack new "$stack" --repo="$checkout" --server=happier-server-light --db-provider=sqlite \
       "--port=$backend" --no-copy-auth --non-interactive >&2
     node "$hstack" stack env "$stack" set HAPPIER_STACK_RUNTIME_MODE=source \
-      "HAPPIER_PUBLIC_SERVER_URL=$url" "HAPPIER_WEBAPP_URL=${peer_origin/#self/$url}" "${expo_env[@]}" "$@" >&2
-    service_args=(--no-proxy --loopback "--server-public-url=$url")
+      "HAPPIER_PUBLIC_SERVER_URL=$public_url" "HAPPIER_WEBAPP_URL=${peer_origin/#self/$url}" "${expo_env[@]}" "${stack_env[@]}" >&2
+    service_args=(--no-proxy --loopback "--server-public-url=$public_url")
     if [[ $mode == home && $home_ui == false ]]; then service_args+=(--no-ui); fi
   else
     app_url=$url
