@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 import { getPendingTerminalConnect, setPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -120,18 +121,24 @@ describe('App RootLayout server override', () => {
         installWebLocation({
             href: 'https://app.example.test/',
         });
+        const serverIdentityId = 'srv_home_local';
+        const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
         connection = await restoreServerAccountForTest({ serverUrl: 'http://localhost:53288',
-            serverIdentityId: 'srv_home_local',
-            request: async input => new URL(String(input)).pathname === '/v1/account/encryption/currentness'
-                ? Response.json(createPlainAccountEncryptionCurrentnessFixture()) : new Response('{}', { status: 404 }),
+            serverIdentityId,
+            request: async input => {
+                const path = new URL(String(input)).pathname;
+                if (path === '/v1/features') return Response.json(features);
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                return null;
+            },
         });
         setPendingTerminalConnect({
             publicKeyB64Url: 'abc123',
             serverUrl: 'http://happier-repo-dev-a1cc5e0671.localhost:53288',
-            serverIdentityId: 'srv_home_local',
+            serverIdentityId,
         });
         expect(getPendingTerminalConnect()).toEqual({ publicKeyB64Url: 'abc123',
-            serverUrl: 'http://happier-repo-dev-a1cc5e0671.localhost:53288', serverIdentityId: 'srv_home_local' });
+            serverUrl: 'http://happier-repo-dev-a1cc5e0671.localhost:53288', serverIdentityId });
 
         await renderRootLayout();
 

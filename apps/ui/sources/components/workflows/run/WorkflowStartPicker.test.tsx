@@ -44,10 +44,7 @@ import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testki
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installShippedNativeFrameScheduler } from '@/dev/testkit/legend/shippedNativeLegendRuntime';
-import {
-  installDisconnectedServerSocketBoundary,
-  restoreServerAccountForTest,
-} from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -136,7 +133,6 @@ vi.mock('@/text', async () => {
 
 let previousState = storage.getState();
 let home: Awaited<ReturnType<typeof serveActionHomes>>;
-let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 let artifactAccountId: string | null = null;
 const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => artifactAccountId, encryptionMode: 'plain' });
 type StartRequest = Parameters<
@@ -317,11 +313,8 @@ beforeEach(async () => {
     protocolVersion: 1,
     projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1 }),
   });
-  connection = await restoreServerAccountForTest({
-    serverUrl: 'http://workflow-picker.test',
-    accountId: 'workflow-picker-account',
-  });
   const serverIdentityId = 'srv_workflow-picker-home';
+  const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } });
   const runAction = await createExternalActionAccountHttpBoundary({
     serverUrl: 'http://workflow-picker.test',
     serverIdentityId,
@@ -368,7 +361,7 @@ beforeEach(async () => {
         request.path === '/v1/features' ||
         request.path === '/v1/features/authenticated'
       )
-        return Response.json(createRootLayoutFeaturesResponse());
+        return Response.json(features);
       if (request.path === '/v1/artifacts') {
         if (request.method !== 'POST' && artifactReadStatus !== null)
           return new Response('{}', { status: artifactReadStatus });
@@ -425,7 +418,7 @@ beforeEach(async () => {
   });
   primeServerFeaturesSnapshot({
     serverId: server.id,
-    snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse() },
+    snapshot: { status: 'ready', features },
   });
 });
 afterEach(async () => {
@@ -435,7 +428,6 @@ afterEach(async () => {
     await import('@/sync/domains/scope/activeServerAccountScope')
   ).retireActiveServerAccountScopeLifetime();
   await home.dispose();
-  await connection.dispose();
   machineRpc.mockReset();
   clearDaemonMergedProjectionCacheForTests();
   resetServerFeaturesClientForTests();
