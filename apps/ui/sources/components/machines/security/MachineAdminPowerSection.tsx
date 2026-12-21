@@ -57,6 +57,7 @@ export type MachineAdminPowerControls = Readonly<{
   onDraftUsername: (name: string) => void;
   onSave: () => void;
   onRetry?: () => void;
+  withdrawalPending?: boolean;
   onDiscard: () => void;
   save: MachineAdminAccessSave;
   onOpenApproval: (artifactId: string) => void;
@@ -143,6 +144,8 @@ export function MachineAdminPowerSection(
     testID: 'machine-security-separate-users',
     onOpenApproval: props.onOpenApproval,
   });
+  const dropIn = authority.observation?.managedDropIn;
+  const withdrawalPending = !draft && saved?.mode === 'none' && (dropIn === 'valid' || dropIn === 'invalid');
   const controls: MachineAdminPowerControls = {
     draftMode: draft?.mode ?? null,
     draftUsername:
@@ -165,11 +168,13 @@ export function MachineAdminPowerSection(
         void submit(saved, next, props.metadataVersion);
     },
     onRetry: (() => {
-      if (save.kind !== 'failed' || !props.canManage || props.online !== true || !saved) return undefined;
-      const next = draft ? draftAdminAccess(draft.mode, draft.username) : null;
+      if (!props.canManage || props.online !== true || !saved) return undefined;
+      const next = withdrawalPending && (save.kind === 'idle' || save.kind === 'failed') ? saved
+        : save.kind === 'failed' && draft ? draftAdminAccess(draft.mode, draft.username) : null;
       if (!next) return undefined;
       return () => { void submit(saved, next, props.metadataVersion); };
     })(),
+    withdrawalPending,
     onDiscard: () => {
       reset();
       setDraft(null);
@@ -510,8 +515,10 @@ function AdminAccessSaveFoot(
 ) {
   const { save } = props.controls;
   const machine = props.machineName;
+  const showPendingWithdrawal = save.kind === 'idle' && props.controls.withdrawalPending;
   if (save.kind === 'saved' && props.explained && save.preauthorizationIssue) return null;
   if (
+    showPendingWithdrawal ||
     save.kind === 'saved' ||
     save.kind === 'conflict' ||
     save.kind === 'failed'
@@ -525,13 +532,14 @@ function AdminAccessSaveFoot(
           kind={
             save.kind === 'saved'
               ? 'success'
-              : save.kind === 'conflict'
+              : save.kind === 'conflict' || showPendingWithdrawal
                 ? 'warning'
                 : 'error'
           }
           layout="inline"
           size="line"
-          title={needsConsole ? t('machineDetailPage.security.reasons.adminAccessUnavailable') : t(
+          title={showPendingWithdrawal ? t(`${s}.withdrawalPending`, { machine })
+            : needsConsole ? t('machineDetailPage.security.reasons.adminAccessUnavailable') : t(
             save.kind === 'saved'
               ? `${s}.saved`
               : save.kind === 'conflict'
@@ -541,11 +549,12 @@ function AdminAccessSaveFoot(
           )}
           diagnosticCode={save.kind === 'failed' ? save.code : null}
           reason={save.kind === 'failed' ? save.message : undefined}
-          action={save.kind === 'failed' && !needsConsole && props.controls.onRetry ? {
+          action={(showPendingWithdrawal || save.kind === 'failed' && !needsConsole) && props.controls.onRetry ? {
             label: t('common.retry'),
+            ...(props.controls.withdrawalPending ? { testID: 'machine-security-admin-withdrawal-retry' } : {}),
             onPress: props.controls.onRetry,
           } : undefined}
-          secondaryAction={{
+          secondaryAction={showPendingWithdrawal ? undefined : {
             label: t('common.close'),
             onPress: props.controls.onDiscard,
           }}

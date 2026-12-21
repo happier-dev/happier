@@ -11353,6 +11353,7 @@ const machineDetailPageTranslations = { es: translated({
                     headlineAsk: ({ machine }) => `Happier actúa como administrador en ${machine} solo después de preguntarte.`,
                     headlinePreNotInEffect: ({ machine }) => `Preautorizado aún no está en vigor en ${machine}.`,
                     preauthorizedStepsTitle: ({ machine }) => `Para activarlo, ejecuta esto en ${machine}`,
+                    withdrawalPending: ({ machine }) => `El archivo sudoers para el acceso de administrador de Happier sigue presente en ${machine}.`,
                     preauthorizedAllowTitle: ({ machine }) => `Para activarlo, permite sudo sin contraseña en ${machine}`,
                     preauthorizedSudoAsks: `Allí sudo todavía pide una contraseña a Happier.`,
                     preauthorizedStepsUnread: `Happier aún no ha podido leer los pasos exactos.`,

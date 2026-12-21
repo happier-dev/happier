@@ -11501,6 +11501,7 @@ const machineDetailPageTranslations = { ru: translated({
                     headlineAsk: ({ machine }) => `Happier действует как администратор на ${machine} только после вашего согласия.`,
                     headlinePreNotInEffect: ({ machine }) => `Предварительное разрешение ещё не действует на ${machine}.`,
                     preauthorizedStepsTitle: ({ machine }) => `Чтобы включить, выполните это на ${machine}`,
+                    withdrawalPending: ({ machine }) => `Файл sudoers для доступа Happier с правами администратора всё ещё находится на ${machine}.`,
                     preauthorizedAllowTitle: ({ machine }) => `Чтобы включить, разрешите sudo без пароля на ${machine}`,
                     preauthorizedSudoAsks: `Там sudo всё ещё запрашивает у Happier пароль.`,
                     preauthorizedStepsUnread: `Happier пока не удалось прочитать точные шаги.`,

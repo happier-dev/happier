@@ -11372,6 +11372,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                     headlineAsk: ({ machine }) => `Happier 僅在詢問你之後才會以管理員身分在 ${machine} 上操作。`,
                     headlinePreNotInEffect: ({ machine }) => `預先授權尚未在 ${machine} 上生效。`,
                     preauthorizedStepsTitle: ({ machine }) => `要啟用它，請在 ${machine} 上執行以下指令`,
+                    withdrawalPending: ({ machine }) => `用於 Happier 管理員存取的 sudoers 檔案仍存在於 ${machine} 上。`,
                     preauthorizedAllowTitle: ({ machine }) => `要啟用它，請在 ${machine} 上允許免密碼 sudo`,
                     preauthorizedSudoAsks: `那裡的 sudo 仍在向 Happier 要求密碼。`,
                     preauthorizedStepsUnread: `Happier 還沒能讀取確切步驟。`,

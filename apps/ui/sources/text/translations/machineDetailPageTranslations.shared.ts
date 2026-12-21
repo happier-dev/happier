@@ -575,6 +575,7 @@ export const english = {
                 headlineAsk: ({ machine }: { machine: string }) => `Happier acts as administrator on ${machine} only after asking you.`,
                 headlinePreNotInEffect: ({ machine }: { machine: string }) => `Preauthorized isn't in effect on ${machine} yet.`,
                 preauthorizedStepsTitle: ({ machine }: { machine: string }) => `To turn it on, run this on ${machine}`,
+                withdrawalPending: ({ machine }: { machine: string }) => `The sudoers file for Happier administrator access is still present on ${machine}.`,
                 preauthorizedAllowTitle: ({ machine }: { machine: string }) => `To turn it on, allow passwordless sudo on ${machine}`,
                 preauthorizedSudoAsks: `Sudo there still asks Happier for a password.`,
                 preauthorizedStepsUnread: `Happier couldn't read the exact steps yet.`,

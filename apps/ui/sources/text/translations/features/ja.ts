@@ -11412,6 +11412,7 @@ const machineDetailPageTranslations = { ja: translated({
                     headlineAsk: ({ machine }) => `Happier はあなたに確認してから ${machine} で管理者として動作します。`,
                     headlinePreNotInEffect: ({ machine }) => `${machine} ではまだ事前承認が有効になっていません。`,
                     preauthorizedStepsTitle: ({ machine }) => `有効にするには、${machine} でこれを実行してください`,
+                    withdrawalPending: ({ machine }) => `Happier の管理者アクセスに使う sudoers ファイルが ${machine} に残っています。`,
                     preauthorizedAllowTitle: ({ machine }) => `有効にするには、${machine} でパスワードなしの sudo を許可してください`,
                     preauthorizedSudoAsks: `そこでは sudo がまだ Happier にパスワードを求めています。`,
                     preauthorizedStepsUnread: `Happier はまだ正確な手順を読み取れていません。`,
