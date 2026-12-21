@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { bundledPluginPackageName } from '../../apps/cli/scripts/build-owned/bundledPluginMembership.ts';
 import { isPluginTestSupportPath } from '../../packages/cli-common/bundledPluginPublicationPolicy.mjs';
 import { isPublicRuntimeImportDiagnostic, isRuntimeImportProgressLine, probeRuntimeImport } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
@@ -1809,9 +1810,7 @@ export async function renderRegisteredProductOutputs(options, previous) {
   const generatedModuleTables = new Set(protocolExports
     ? [...paths, ...entries.map(([path]) => path)].filter(isHostModuleProjection) : []);
   const verified = path => (dto && isActionDtoOutput(path)) || generatedModuleTables.has(path);
-  // Retain a DTO delta only when it was produced from the unmodified Protocol tree.
-  const retainedDto = dto && protocolExports && entries.every(([path]) => isActionDtoOutput(path))
-    ? { tree, entries } : undefined;
+  const retainedDto = dto && protocolExports ? { tree, entries, host: productFamilies.host } : undefined;
   return { entries, verified, generatedModuleTables, dto: retainedDto, inputs, tree, protocolOnly, installed: productFamilies.installed };
 }
 
@@ -1961,7 +1960,10 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, installDir 
       // Protocol owns a wider workspace capture than the DTO writer. Always run it
       // first, then compare the actual post-routing trees, including new inputs.
       const previous = productFamilies?.previousDto;
-      if (previous && protocolExports && !rendered.size) {
+      // The tree comparison below covers the pre-write inputs. Include the
+      // Protocol writer's actual delta (paths, modes and bytes) seen by the SDK.
+      if (productFamilies && protocolExports) productFamilies.host = new Map(rendered);
+      if (previous && protocolExports && isDeepStrictEqual(previous.host, productFamilies.host)) {
         const changed = git(['diff-tree', '-r', '-z', '--name-only', '--no-renames', previous.tree, tree, '--',
           ...actionDtoInputRoots(git, tree), ...ROOT_RESOLUTION_PATHS,
           ':(glob)**/.gitattributes', ':(glob)**/package.json']);

@@ -1562,7 +1562,7 @@ for (const mode of ['source only', 'rolling declarations', 'stale copies', 'gene
   });
 }
 
-for (const change of ['host dependency only', 'unrelated compiler edit', 'host projection added', 'host projection withdrawn', 'SDK support added', 'SDK support removed']) {
+for (const change of ['host dependency only', 'unrelated compiler edit', 'same host projection', 'different host bytes', 'host projection added', 'host projection withdrawn', 'SDK support added', 'SDK support removed']) {
   test('Action DTO replay after ' + change, async t => {
     allowFixtureCapture(t);
     const log = join(mkdtempSync(join(tmpdir(), 'happier-product-replay-')), 'runs');
@@ -1577,7 +1577,7 @@ for (const change of ['host dependency only', 'unrelated compiler edit', 'host p
     const source = value => 'export const value = ' + value + ';';
     const { repo, git, base, commit } = fixture(t, {
       [spec]: source(0),
-      [hostInput]: source(change === 'host projection withdrawn' ? 1 : 0),
+      [hostInput]: source(change === 'different host bytes' ? 3 : change === 'host projection withdrawn' || change === 'same host projection' ? 1 : 0),
       [compiler]: source(0),
       [hostOutput]: source(0),
       [output]: source(0),
@@ -1594,8 +1594,9 @@ for (const change of ['host dependency only', 'unrelated compiler edit', 'host p
       'packages/protocol/scripts/generate-exports.mjs': `
         import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
         appendFileSync(${JSON.stringify(log)}, 'host\\n');
-        if (readFileSync(${JSON.stringify(hostInput)}, 'utf8') === '${source(1)}') {
-          writeFileSync(${JSON.stringify(hostOutput)}, '${source(1)}');
+        const input = readFileSync(${JSON.stringify(hostInput)}, 'utf8').trim();
+        if (input === '${source(1)}' || input === '${source(3)}') {
+          writeFileSync(${JSON.stringify(hostOutput)}, input);
         }
       `,
       'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
@@ -1621,7 +1622,8 @@ for (const change of ['host dependency only', 'unrelated compiler edit', 'host p
     if (change === 'SDK support added') commit(support, source(1));
     if (change === 'unrelated compiler edit') commit(compiler, source(1));
     if (change === 'SDK support removed') git('update-index', '--force-remove', '--', support);
-    const parent = commit(hostInput, source(change === 'host projection added' ? 1 : 2));
+    const changedHost = ['host projection added', 'same host projection', 'different host bytes'].includes(change);
+    const parent = commit(hostInput, source(changedHost ? 1 : 2) + '\n');
     let turns = 0;
     const result = await finalizeFrozenCommit({ repo, candidate, ref }, undefined, (_, run) => {
       if (++turns === 1) git('update-ref', ref, parent, base);
@@ -1629,11 +1631,10 @@ for (const change of ['host dependency only', 'unrelated compiler edit', 'host p
     });
     assert.ok(result.commit, JSON.stringify(result));
     assert.equal(result.head, parent);
-    const changedHost = change === 'host projection added';
     assert.equal(git('show', result.commit + ':' + hostOutput), source(changedHost ? 1 : 0));
     assert.equal(git('show', result.commit + ':' + output), source(changedHost ? 3 : change === 'SDK support added' ? 5 : 1));
     assert.equal(git('ls-tree', result.commit, '--', obsolete), '');
-    const reuse = change === 'host dependency only' || change === 'unrelated compiler edit';
+    const reuse = change === 'host dependency only' || change === 'unrelated compiler edit' || change === 'same host projection';
     assert.equal(readFileSync(log, 'utf8'), reuse ? 'host\ndto\nhost\n' : 'host\ndto\nhost\ndto\n');
   });
 }
