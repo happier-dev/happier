@@ -12,7 +12,9 @@ import { Typography } from '@/constants/Typography';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import type { VoiceSurfaceViewModel } from '@/components/voice/surface/useVoiceSurfaceModel';
 import type { VoiceSurfaceTranscriptEntry } from '@/components/voice/surface/mergeVoiceSurfaceTranscriptEntries';
-import { useSessionSelector, useSetting } from '@/sync/domains/state/storage';
+import { useSessionSelector } from '@/sync/domains/state/storage';
+import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
+import type { Settings } from '@/sync/domains/settings/settings';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import {
   deriveLatestPendingRequestObservedAtFromSession,
@@ -304,12 +306,11 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
  * out; with spoken approval on the person may answer aloud, otherwise only a tap decides. The
  * preference is read through the same reader that tells the Voice agent whether it may approve.
  */
+const selectVoiceApprovalPreference = (settings: Settings) =>
+  getVoiceContextFormatterPrefs({ settings: { voice: settings.voice } }).voiceCanApproveRequests;
+
 function VoiceNeedsYouHint(props: Readonly<{ testID: string }>): React.ReactElement {
-  const voiceSettings = useSetting('voice');
-  const spoken = React.useMemo(
-    () => getVoiceContextFormatterPrefs({ settings: { voice: voiceSettings } }).voiceCanApproveRequests,
-    [voiceSettings],
-  );
+  const spoken = useSettingsSelector(selectVoiceApprovalPreference, ['voice']);
   return (
     <Text testID={props.testID} style={stylesheet.needsYouHint}>
       {spoken ? t('voicePresence.needsYouHint.spoken') : t('voicePresence.needsYouHint.tap')}

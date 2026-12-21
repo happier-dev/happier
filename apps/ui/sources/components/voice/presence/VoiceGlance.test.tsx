@@ -683,3 +683,59 @@ describe('VoiceGlance', () => {
         expect(voice.onPrimaryAction).not.toHaveBeenCalled();
     });
 });
+
+
+describe('VoiceNeedsYouHint subscription', () => {
+    it('does not render again for an unrelated visual preference while mounted', async () => {
+        const previous = storage.getState().settings;
+        let commits = 0;
+        try {
+            screen = await renderScreen(<React.Profiler id="approval-hint" onRender={() => { commits += 1; }}>
+                <VoiceGlance presentation="companion" model={surface({
+                    ...attempt(), statusCell: 'needs_you',
+                    pendingRequestSessionAddress: { serverId: 'home', sessionId: 'request' },
+                })} />
+            </React.Profiler>);
+            const before = commits;
+            await act(async () => {
+                storage.setState(state => ({ settings: { ...state.settings, voice: { ...state.settings.voice,
+                    visual: { ...state.settings.voice.visual, summonShare: 'whole_display' as const },
+                } } }));
+            });
+            expect(commits).toBe(before);
+        } finally {
+            storage.setState({ settings: previous });
+        }
+    });
+});
+
+describe('Global Voice Computer summon', () => {
+    it.each(['front_window', 'whole_display'] as const)('offers the Computer source flow for %s without a Machine', async summonShare => {
+        const previousSettings = storage.getState().settings;
+        const previousScope = storage.getState().profileScope;
+        const previousSettingsScope = storage.getState().settingsScope;
+        const scope = { serverId: 'visual-home', accountId: 'visual-person' };
+        try {
+            storage.setState(state => ({ profileScope: scope, settingsScope: scope,
+                settings: { ...state.settings, voice: { ...state.settings.voice,
+                    visual: { ...state.settings.voice.visual, summonShare },
+                } },
+            }));
+            setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'voice-1', status: 'connected', mode: 'idle', canStop: true },
+                null, { accountScope: scope, conversationScope: null });
+            const feature = await getRegisteredVoiceVisualFeature();
+            if (!feature?.available) return;
+            screen = await renderScreen(<VoiceGlance presentation="companion" model={surface({
+                ...attempt(), canUseBrowserTools: false, serviceTitle: 'Voice service',
+            })} />);
+            await vi.waitFor(() => expect(screen!.findByTestId('voice-computer-summon-picker')).not.toBeNull());
+            expect(screen!.getTextContent()).toContain(t('accountPopover.noMachines'));
+            expect(screen!.findByTestId('voice-browser-picker')).toBeNull();
+        } finally {
+            await screen?.unmount();
+            screen = null;
+            resetVoiceSessionStoreForTests();
+            storage.setState({ settings: previousSettings, profileScope: previousScope, settingsScope: previousSettingsScope });
+        }
+    });
+});

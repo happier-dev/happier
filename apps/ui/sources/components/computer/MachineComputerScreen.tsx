@@ -25,7 +25,7 @@ const styles = StyleSheet.create(() => ({
 }));
 
 /** The Machine page binds the same Computer owner to its signed-in person, without an agent Session. */
-export function MachineComputerScreen(props: Readonly<{ serverId: string; machineId: string }>) {
+export function MachineComputerScreen(props: Readonly<{ serverId: string; machineId: string; autoPickForVoice?: boolean }>) {
     const { binding, resolution } = useServerCredentialAccountScopeBinding(props.serverId);
     const scope = React.useMemo<ComputerMachinePersonScope | null>(() => binding ? {
         serverId: props.serverId, machineId: props.machineId,
@@ -34,7 +34,7 @@ export function MachineComputerScreen(props: Readonly<{ serverId: string; machin
     return (
         <ItemGroup surface="none">
             {scope && binding ? <MachineComputerScreenBody key={serverAccountScopedResourceKey(binding.scope, scope.machineId)}
-                scope={scope} accountLifetime={binding} /> : (
+                scope={scope} accountLifetime={binding} autoPickForVoice={props.autoPickForVoice === true} /> : (
                 <View style={styles.picture}>
                     <SurfaceStateCard testID="machine-computer-screen-binding" kind={resolution.kind === 'resolving' ? 'loading' : 'unavailable'}
                         title={t(resolution.kind === 'resolving' ? 'common.loading' : 'computerUse.presentation.tabFallback')} />
@@ -44,8 +44,16 @@ export function MachineComputerScreen(props: Readonly<{ serverId: string; machin
     );
 }
 
-function MachineComputerScreenBody(props: Readonly<{ scope: ComputerMachinePersonScope; accountLifetime: ServerCredentialAccountScopeBinding }>) {
-    const { resolveChooseWindow: _anchoredPicker, selection, ...model } = useMachineComputerScreen(props);
+function MachineComputerScreenBody(props: Readonly<{ scope: ComputerMachinePersonScope; accountLifetime: ServerCredentialAccountScopeBinding; autoPickForVoice: boolean }>) {
+    const { resolveChooseWindow, selection, ...model } = useMachineComputerScreen(props);
+    const pickerOpened = React.useRef(false);
+    React.useEffect(() => {
+        if (!props.autoPickForVoice || pickerOpened.current || selection) return;
+        const request = resolveChooseWindow();
+        if (!request) return;
+        pickerOpened.current = true;
+        model.onChooseWindow();
+    }, [model.onChooseWindow, props.autoPickForVoice, resolveChooseWindow, selection]);
     const compact = useDeviceType() === 'phone';
     const mounted = useMountedActionExecution(props.accountLifetime.scope, { accountLifetime: props.accountLifetime, retainInvocation: true });
     const readAttempt = React.useCallback(() => getGlobalVoiceVisualAttemptId(props.accountLifetime.scope), [props.accountLifetime]);

@@ -3,6 +3,8 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { PoliteAccessibilityStatus } from '@/components/ui/accessibility/PoliteAccessibilityStatus';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { machinePageHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -12,6 +14,8 @@ import { randomUUID } from '@/platform/randomUUID';
 import { listRegisteredManagedBrowserViews } from '@/sync/domains/browser/actions/runtimeControlRegistry';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { useMachineListForServerSelection } from '@/sync/store/hooks';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
@@ -35,16 +39,17 @@ const styles = StyleSheet.create(theme => ({
 }));
 
 type VisualControlsProps = Readonly<{ canUseBrowserTools: boolean; processor: string }>;
+const selectMachines = (machines: readonly Machine[]) => machines;
 
 export function VoiceVisualControls({ canUseBrowserTools, processor }: VisualControlsProps) {
     const scope = useStorage(state => state.profileScope);
     const readAttempt = () => getGlobalVoiceVisualAttemptId(scope ?? null);
     const attemptId = React.useSyncExternalStore(subscribeToVoiceSessionSnapshot, readAttempt, readAttempt);
-    return attemptId ? <AttemptVisualControls key={attemptId} attemptId={attemptId}
+    return attemptId ? <AttemptVisualControls key={attemptId} attemptId={attemptId} scope={scope ?? null}
         canUseBrowserTools={canUseBrowserTools} processor={processor} /> : null;
 }
 
-function AttemptVisualControls({ attemptId, canUseBrowserTools, processor }: VisualControlsProps & Readonly<{ attemptId: string }>) {
+function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor }: VisualControlsProps & Readonly<{ attemptId: string; scope: Parameters<typeof readVoiceVisualPreferences>[0] | null }>) {
     const [mounted, setMounted] = React.useState<{ feature: Feature; signal: AbortSignal } | null>(null);
     React.useEffect(() => {
         const registration = getRegisteredVoiceVisualFeature(attemptId);
@@ -68,7 +73,39 @@ function AttemptVisualControls({ attemptId, canUseBrowserTools, processor }: Vis
                 title={t('computerUse.picker.stopSharing')} onPress={computerShare.release} />
         </View>;
     }
-    return mounted && canUseBrowserTools ? <BrowserSharing {...mounted} attemptId={attemptId} processor={processor} /> : null;
+    if (!mounted) return null;
+    const summonShare = scope ? readVoiceVisualPreferences(scope).summonShare : 'none';
+    if (summonShare === 'front_window' || summonShare === 'whole_display') {
+        return <ComputerSummon serverId={scope?.serverId ?? null} />;
+    }
+    return canUseBrowserTools ? <BrowserSharing {...mounted} attemptId={attemptId} processor={processor} /> : null;
+}
+
+/** Global Voice hands Computer selection to the Machine page's existing picker and share disclosure. */
+function ComputerSummon({ serverId }: Readonly<{ serverId: string | null }>) {
+    const router = useRouter();
+    const machines = useMachineListForServerSelection(serverId, selectMachines);
+    const [open, setOpen] = React.useState(true);
+    const rows = machines.map(machine => ({
+        id: machine.id,
+        title: machine.metadata?.host?.trim() || machine.id,
+    }));
+    return <DropdownMenu
+        testID="voice-computer-summon-picker"
+        open={open}
+        onOpenChange={setOpen}
+        matchTriggerWidth={false}
+        items={rows}
+        emptyLabel={t('accountPopover.noMachines')}
+        onSelect={machineId => {
+            if (!serverId || !machines.some(machine => machine.id === machineId)) return;
+            setOpen(false);
+            const href = machinePageHref({ door: 'rail', target: { machineId, serverId }, page: 'computer' });
+            router.push(`${href}${href.includes('?') ? '&' : '?'}voiceSummon=1` as never);
+        }}
+        trigger={({ toggle }) => <RoundButton size="small" display="secondary"
+            title={t('computerUse.picker.titleMachine')} onPress={toggle} />}
+    />;
 }
 
 function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
