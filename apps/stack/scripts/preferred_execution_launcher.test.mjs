@@ -2795,7 +2795,9 @@ test('flagged AUTO reselects stale dependency workers before payload start', asy
 
 test('AUTO load probe reads the real dependency writer', async t => {
   const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
-  await installNativeAdmissionFixture({ root: fixture.root });
+  const native = await installNativeAdmissionFixture({ root: fixture.root });
+  // Start the isolated broker before SSH switches to the synthetic runtime dir.
+  await native.brokerStatus();
   const workerRepo = join(fixture.root, 'native-owner');
   // The probe must resolve the simulated worker's real installation, not the
   // test runner's checkout. These manifests identify its owned monorepo gate.
@@ -2822,6 +2824,12 @@ test('AUTO load probe reads the real dependency writer', async t => {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'remote:roomy\n');
   assert.match(result.stderr, /starved dependency refresh active/);
+  // The writer is gone, but the replica still needs an install. Its low
+  // load must not strand the payload behind a cold install on that worker.
+  const cold = spawnSync('/bin/sh', [launcher, '--', 'node', '--test', 'focused.test.mjs'], fixture.invocation);
+  assert.equal(cold.status, 0, cold.stderr);
+  assert.equal(cold.stdout, 'remote:roomy\n', cold.stderr);
+  assert.match(cold.stderr, /starved dependency refresh required/);
 });
 
 test('AUTO keeps dependency-busy workers eligible when the entire pool is busy', async t => {

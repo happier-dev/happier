@@ -1938,7 +1938,21 @@ fi"
   probe="$probe
 dependency_busy=0"
   if [ "$policy_bootstrap" = 1 ]; then
-    dependency_probe='const { isDependencyRefreshLockActive } = await import(process.argv[1]); console.log(isDependencyRefreshLockActive({ installDir: process.argv[2] }) ? 1 : 0)'
+    # Rank the installed mirror before sync. The bootstrap still decides
+    # readiness after sync. Private replicas may borrow a different install.
+    dependency_probe='const owner = await import(process.argv[1]);
+const target = { installDir: process.argv[2] };
+let busy = owner.isDependencyRefreshLockActive(target) ? 1 : 0;'
+    if [ -z "$explicit_target_number" ] \
+      && [ -z "$command_repo_root" ] && [ "$select_git_worker" != 1 ]; then
+      dependency_probe="$dependency_probe
+if (!busy && owner.inspectDependencyRefresh) {
+  const state = await owner.inspectDependencyRefresh(target).catch(() => undefined);
+  if (state?.required) busy = 2;
+}"
+    fi
+    dependency_probe="$dependency_probe
+console.log(busy)"
     probe="$probe
 dependency_busy=\$(node --input-type=module -e $(quote_remote "$dependency_probe") $(quote_remote "$remote_executor_repo/apps/stack/scripts/utils/proc/dependency_refresh.mjs") $(quote_remote "$remote_repo")) || exit 1"
   fi
@@ -2492,12 +2506,16 @@ for result_path in "$probe_tmp"/[0-9]* "$probe_tmp/local"; do
     report_placement_exclusion "$candidate_name" "$candidate_cache"
   fi
   if [ "$candidate_available" = 1 ] || [ "$candidate_available" = busy ]; then
-    if [ "$policy_bootstrap" = 1 ] && [ -z "$explicit_target_number" ] \
-      && [ "$(awk '{print $18}' "$cache_dir/$candidate_name.telemetry" 2>/dev/null)" = 1 ]; then
-      # Preparation runs before capacity admission. Observe its canonical
-      # writer too, otherwise an idle worker can block before --no-wait runs.
-      candidate_available=busy
-      printf '[preferred-execution] %s dependency refresh active; considering other workers before waiting\n' "$candidate_name" >&2
+    if [ "$policy_bootstrap" = 1 ] && [ -z "$explicit_target_number" ]; then
+      case "$(awk 'NR == 2 {print $18}' "$result_path")" in
+        1) refresh_reason=active ;;
+        2) refresh_reason=required ;;
+        *) refresh_reason= ;;
+      esac
+      if [ -n "$refresh_reason" ]; then
+        candidate_available=busy
+        printf '[preferred-execution] %s dependency refresh %s; considering other workers before waiting\n' "$candidate_name" "$refresh_reason" >&2
+      fi
     fi
     active_counts=$(count_active_dispatches "$candidate_name")
     candidate_active=${active_counts%% *}
