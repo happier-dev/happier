@@ -51,7 +51,7 @@ describe('data grid column widths', () => {
         { type: 'text', value: index % 3 === 0 ? 'uncollectible' : 'paid' },
         { type: 'integer', value: '124000' },
         { type: 'text', value: 'EUR' },
-        { type: 'temporal', value: '2026-11-30 23:59' },
+        { type: 'temporal', nativeType: 'timestamptz', value: '2026-11-30 23:59' },
       ] satisfies DatabaseCellV1[],
     }));
     let anatomy: ReturnType<typeof useGridAnatomy<GridRow>> | undefined;

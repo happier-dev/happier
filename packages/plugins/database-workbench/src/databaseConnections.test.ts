@@ -92,14 +92,17 @@ async function startUnverifiablePostgresql(password: string) {
         socket.on('close', () => sockets.delete(socket));
         socket.on('error', () => {});
         socket.once('data', request => {
-            if (request.length !== 8 || request.readUInt32BE(4) !== 80877103) { observed.plaintextLogins++; return socket.destroy(); }
+            if (!Buffer.isBuffer(request) || request.length !== 8 || request.readUInt32BE(4) !== 80877103) {
+                observed.plaintextLogins++;
+                return socket.destroy();
+            }
             socket.write('S');
             const secure = new TLSSocket(socket, { isServer: true, ...tls });
             secure.on('error', () => socket.destroy());
             secure.once('data', () => {
                 secure.write(packet('R', Buffer.from([0, 0, 0, 3])));
                 secure.once('data', login => {
-                    if (login[0] !== 112 || login.subarray(5).toString() !== `${password}\0`) return socket.destroy();
+                    if (!Buffer.isBuffer(login) || login[0] !== 112 || login.subarray(5).toString() !== `${password}\0`) return socket.destroy();
                     observed.encryptedLogins++;
                     secure.write(Buffer.concat([packet('R', Buffer.alloc(4)),
                         packet('S', Buffer.from('server_version\x0018.7\x00')),

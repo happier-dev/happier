@@ -343,7 +343,7 @@ describe('SQLite selected-file operations', () => {
         if (!loaded.ok || loaded.operation !== 'rows.read') throw new Error('Missing loaded rows');
         const original = loaded.result.rows[1]?.cells[0];
         expect(original).toEqual({ type: 'text', value: 'two' });
-        if (!original) throw new Error('Missing loaded cell');
+        if (original?.type !== 'text') throw new Error('Expected the loaded text cell');
         const key = [{ column: 'id', value: { type: 'integer' as const, value: '2' } }];
         const update = { kind: 'update' as const, key, original: [{ column: 'label', value: original }],
             values: [{ column: 'label', value: value('changed') }] };
