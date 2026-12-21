@@ -6387,6 +6387,37 @@ test('an exact validation yields its rotational write turn while retaining check
   await holder.release();
 });
 
+test('an idle disk below build demand can run fitting validation and gives the recovered turn back to the build',
+  { ...linux, timeout: 5000 }, async t => {
+    const minimumFreeBytes = 20_000_000_000;
+    const validationBytes = workerDiskAdditionalBytes('validation');
+    const buildBytes = 8_000_000_000;
+    let availableBytes = minimumFreeBytes + validationBytes;
+    const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+      observeFilesystem: () => ({ device: 'shared-device', totalBytes: 40_000_000_000, availableBytes }),
+    });
+    const { root } = await fixture(t, { admitDisk: inspectDisk, checkDisk: inspectDisk,
+      readRotationalDisk: () => true, readCpuPressure: () => 0 });
+    const arrivedAt = Date.now() - headReservationDelayMs - 1000;
+    const build = await acquire(root, 10, t, { className: 'runtime-build', minimumFreeBytes,
+      requiredAdditionalBytes: buildBytes, arrivedAt });
+    const sample = () => requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
+    assert.equal((await sample()).headWait.check, 'disk');
+    const tooLarge = await acquire(root, 10, t, { minimumFreeBytes, requiredAdditionalBytes: validationBytes + 1,
+      noWait: true });
+    assert.equal((await tooLarge.next()).reason, 'HSTACK_DISK_UNAVAILABLE');
+    const smaller = await acquire(root, 10, t, { minimumFreeBytes, noWait: true });
+    const validation = await smaller.admit();
+    assert.deepEqual((await sample()).queue.waiting.map(row => row.arrivedAt), [arrivedAt]);
+    const later = await acquire(root, 10, t, { minimumFreeBytes });
+    availableBytes = minimumFreeBytes + buildBytes;
+    await validation.release();
+    const first = await build.admit();
+    assert.equal((await sample()).waitingCount, 1);
+    await first.release();
+    await (await later.admit()).release();
+  });
+
 test('an overdue physical disk waiter lets an independent write device start', { ...linux, timeout: 5000 }, async t => {
   const clock = captureRecoveryClock(t);
   const minimumFreeBytes = 20_000_000_000;
@@ -6900,7 +6931,7 @@ test('a Git-dispatched gate without its ranked disk floor is refused', linux, as
 });
 
 test('a no-wait request refuses if its write filesystem becomes exhausted at ready', linux, async t => {
-  const totalBytes = 2 * 1024 ** 3;
+  const totalBytes = workerDiskAdditionalBytes('validation');
   let availableBytes = totalBytes;
   const diskOptions = request => ({ ...request, commandClass: request.className,
     observeFilesystem: () => ({ device: 'fixture', totalBytes, availableBytes }) });

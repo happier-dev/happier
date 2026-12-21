@@ -1473,7 +1473,7 @@ export function createAdmissionBroker({ root,
       refuse(item, 'HSTACK_DISK_UNAVAILABLE', disk.reason);
       return;
     }
-    item.waitReason = { check: 'disk', ...disk.reservedCapacity, ...disk.ioWait };
+    item.waitReason = { check: 'disk', ...disk.reservedCapacity, ...disk.ioWait, ...(disk.idleShortfall ? { idleShortfall: true } : {}) };
     if (item.noWait) {
       refuse(item, 'HSTACK_DISK_UNAVAILABLE', disk.reason, disk.waitingForReservations ? 'disk' : undefined);
       return;
@@ -1794,6 +1794,10 @@ export function createAdmissionBroker({ root,
       }
       if (credited) disk = await checkDisk({ ...item, reservations });
     }
+    if (!recoveringDisk && disk.filesystems?.some(fs => fs.fitsWithoutReservations === false
+      && !reservations.get(fs.device))) {
+      return { ...disk, idleShortfall: true };
+    }
     if (recoveringDisk && disk.admitted && disk.requiredAdditionalBytes > 0) {
       return { ...disk, admitted: false, waitingForReservations: true, reason: 'recovering live disk reservations' };
     }
@@ -2095,6 +2099,10 @@ export function createAdmissionBroker({ root,
     let diskWaiters;
     const earlierThan = (first, second) => !second || serviceComparison(first, second) < 0;
     const protectDiskTurn = item => {
+      // If the request cannot fit even by itself on an idle device, keeping
+      // smaller writers idle cannot make it fit. Keep its original place and
+      // try it first on each pass. Live reservations and I/O still take turns.
+      if (item.waitReason?.idleShortfall) return;
       if (earlierThan(item, firstDiskWaiter)) firstDiskWaiter = item;
       if (!item.writeDevices?.length) {
         if (earlierThan(item, unknownDiskWaiter)) unknownDiskWaiter = item;
