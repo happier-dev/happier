@@ -42,14 +42,17 @@ describe('filesystem download RPC custody', () => {
         installationId: 'installation', role: 'use', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true };
     const denied = [
       { ...owner, machineAdmission: { ...owner.machineAdmission!, actorAccountId: 'member' } },
-      { ...owner, machineAdmission: { ...owner.machineAdmission!, actorAccountId: 'member', role: 'manage' as const } },
       { ...owner, callerAuthority: 'account_automation' as const,
         localActionContext: { actionCaller: { kind: 'session' as const, sessionId: 'owner-session', starterDepth: 0, turnDepth: 0 } } },
       { ...owner, sessionActionOrigin: { v: 1 as const,
         caller: { kind: 'session' as const, sessionId: 'copied-owner-session', starterDepth: 0, turnDepth: 0 },
         sourceTurnId: 'agent-turn', callerPermissionMode: null, requestId: 'copied-owner-download' } },
-      { ...owner, verifyMachineAdmissionCurrent: async () => false },
+      { ...owner, signal: AbortSignal.abort(), verifyMachineAdmissionCurrent: async () => false },
     ];
+    const manager: RpcHandlerContext = {
+      ...owner,
+      machineAdmission: { ...owner.machineAdmission!, actorAccountId: 'manager', role: 'manage' },
+    };
     try {
       await writeFile(join(root, 'private.bin'), Buffer.from([0, 255, 128, 10]), { mode: 0o600 });
       const request = { t: 'session_file_download_v1', path: join(root, 'private.bin'),
@@ -71,9 +74,12 @@ describe('filesystem download RPC custody', () => {
       expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, { downloadId, index: 0 }, owner))
         .toMatchObject({ success: true, payloadBase64: expect.any(String) });
       expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_FINALIZE, { downloadId }, owner)).toEqual({ success: true });
-      const cleanup = await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, request, owner);
-      if (!cleanup || typeof cleanup !== 'object' || !('downloadId' in cleanup)) throw new Error('Missing owner cleanup handle');
-      expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_ABORT, { downloadId: cleanup.downloadId }, owner)).toEqual({ success: true });
+      for (const context of [owner, manager]) {
+        const initialized = await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, request, context);
+        expect(initialized).toMatchObject({ success: true });
+        if (!initialized || typeof initialized !== 'object' || !('downloadId' in initialized)) throw new Error('Missing download cleanup handle');
+        expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_ABORT, { downloadId: initialized.downloadId }, context)).toEqual({ success: true });
+      }
     } finally { await store.dispose(); await rm(root, { recursive: true, force: true }); }
   });
 });

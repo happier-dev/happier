@@ -68,6 +68,7 @@ describe('transfer rpc family (import-boundary)', () => {
         const transfersRoot = fileURLToPath(new URL('..', import.meta.url)); // apps/cli/src/transfers
         const rpcHandlersRoot = fileURLToPath(new URL('../../rpc/handlers', import.meta.url)); // apps/cli/src/rpc/handlers
         const transportOwners = new Set([
+            fileURLToPath(new URL('../../api/machine/machineRpcAuthorization.ts', import.meta.url)),
             fileURLToPath(new URL('../../api/machine/rpcHandlers.preparedTransfers.ts', import.meta.url)),
             fileURLToPath(new URL('../../api/rpc/RpcHandlerManager.ts', import.meta.url)),
             fileURLToPath(new URL('../../api/apiMachine.ts', import.meta.url)),
@@ -83,7 +84,7 @@ describe('transfer rpc family (import-boundary)', () => {
             }
 
             for (const token of LEGACY_BULK_TRANSFER_RPC_TOKENS) {
-                expect(content).not.toContain(token);
+                expect(content, filePath).not.toContain(token);
             }
 
             // The prepared-transfer carrier registers phases; RPC admission validates their authority.
@@ -91,7 +92,7 @@ describe('transfer rpc family (import-boundary)', () => {
                 continue;
             }
             for (const token of CANONICAL_TRANSFER_RPC_TOKENS) {
-                expect(content).not.toContain(token);
+                expect(content, filePath).not.toContain(token);
             }
         }
     });
