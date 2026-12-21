@@ -1,14 +1,18 @@
 import { expect, it } from 'vitest';
-import { MachineProcessesAnswerV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { MachineProcessesAnswerV1Schema, MachineProcessesScopedDetailV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import type { ProcessCensusSnapshot } from '@/processes/census/processCensus';
+import { formatProcessOwnerTag, resolveProcessOwnerScopeKey } from '@/processes/ownerTag';
+import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { listHappierProcessRoots } from '../roots/listHappierProcessRoots';
 import { resolveProcessOwnership } from '../ownership/resolveProcessOwnership';
-import { projectMachineProcesses } from './projectMachineProcesses';
-import { resolveProcessOwnerRequester } from '../ownership/resolveProcessOwnerRequester';
+import { indexProcessDiscovery, projectMachineProcesses } from './projectMachineProcesses';
+import { toScopedDetail } from './projectScopedMachineProcesses';
+import { resolveProcessOwnerRequester, type ProcessOwnerRootSource } from '../ownership/resolveProcessOwnerRequester';
 import type { HappierProcessRoot, ResolvedProcessOwnership } from '../ownership/types';
 import type { NormalizedLocalServiceInventorySnapshot } from '@/daemon/local/services/inventory/scanner';
 import { processRef } from './processRef';
 import { buildMachineProcessesView } from '../../../../../ui/sources/components/machines/processes/processesPresentation';
+import { resolveProcessesOwnerStopTarget } from '../../../../../ui/sources/components/machines/processes/resolveProcessesOwnerStopTarget';
 
 it('carries the native Session root through the compact wire answer into the widget Action target', () => {
     // The OS census is the system boundary. Root identity, ownership, strict wire admission,
@@ -35,7 +39,63 @@ it('carries the native Session root through the compact wire answer into the wid
     });
     const view = buildMachineProcessesView({ answer, scope: 'happier', ownersOnly: true,
         sort: { key: 'memory', direction: 'descending' } });
-    expect(view.items.find(row => row.key === 'o:session:owner-session')).toMatchObject({ rootRef, rootLevel: 'proven' });
+    const item = view.items.find(row => row.key === 'o:session:owner-session');
+    if (item?.kind !== 'owner') throw new Error('Expected the physical Session owner in Processes');
+    expect(resolveProcessesOwnerStopTarget(item)).toEqual({ actionId: 'machines.processes.stop',
+        target: { ref: rootRef, expect: { level: 'proven', owner: { kind: 'session', sessionId: 'owner-session' } } } });
+});
+
+it('carries the hosted Session lifecycle fact through strict Machine and Session views without claiming the shared native host', () => {
+    const happierHomeDir = '/happier';
+    const daemonScopeKey = resolveProcessOwnerScopeKey(happierHomeDir, 'linux');
+    const snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }> = {
+        status: 'ok', capturedAtMs: 100_000, logicalCpus: 4,
+        rows: [
+            { pid: 10, ppid: 1 },
+            { pid: 20, ppid: 10 },
+            { pid: 21, ppid: 20, sessionId: 'hosted-one' },
+            { pid: 22, ppid: 20, sessionId: 'hosted-two' },
+        ].map(({ sessionId, ...row }) => ({
+            ...row, name: 'happier', start: { startTimeMs: row.pid, native: `linux-proc:${row.pid}` },
+            principal: { kind: 'uid', value: '1' }, memory: { bytes: row.pid, kind: 'rss' }, cpuTimeUs: 0,
+            ownerTag: formatProcessOwnerTag({ happierHomeDir, platform: 'linux',
+                owner: sessionId ? { kind: 'session', sessionId } : { kind: 'happier' } }),
+        })),
+    };
+    const target = { serverId: 'home', machineId: 'machine', installationId: 'install' };
+    const requester = { accountId: 'owner', custodianAccountId: 'owner' };
+    const roots = listHappierProcessRoots({ snapshot, selfPid: 10, platform: 'linux', bootTimeMs: 1000, daemonScopeKey,
+        trackedSessions: ['hosted-one', 'hosted-two'].map(happySessionId => ({
+            pid: 20, processStartTimeMs: 20, happySessionId, hostedSession: hostedSessionFixture(),
+            requesterWorkAttributionV1: { ...target, accountId: requester.accountId },
+        })) });
+    const rows = resolveProcessOwnership({ snapshot, roots, daemonPrincipal: snapshot.rows[0].principal,
+        daemonScopeKey, platform: 'linux' });
+    const discovery = { status: 'ok' as const, snapshot, roots, rows };
+    const options = { platform: 'linux' as const, selfPid: 10, allProcessesVisible: false, confirmed: [], bootTimeMs: 1000,
+        requesterForOwner: (owner: HappierProcessRoot['owner'], allRoots: ProcessOwnerRootSource) =>
+            resolveProcessOwnerRequester(owner, allRoots, { target, custodianAccountId: requester.custodianAccountId }) };
+
+    const answer = MachineProcessesAnswerV1Schema.parse(projectMachineProcesses(discovery,
+        { machineId: target.machineId, scope: 'happier', view: 'owners' }, requester, options));
+    expect(rows.find(row => row.pid === 20)).toMatchObject({ owner: { kind: 'happier' }, level: 'proven' });
+    const view = buildMachineProcessesView({ answer, scope: 'happier', ownersOnly: true,
+        sort: { key: 'memory', direction: 'descending' } });
+    for (const sessionId of ['hosted-one', 'hosted-two']) {
+        const item = view.items.find(row => row.key === `o:session:${sessionId}`);
+        if (item?.kind !== 'owner') throw new Error('Expected the hosted Session owner in Processes');
+        expect(item).toMatchObject({ rootRef: null, processCount: 1 });
+        expect(resolveProcessesOwnerStopTarget(item)).toEqual({ actionId: 'session.stop', sessionId });
+    }
+
+    const sessionId = 'hosted-two';
+    const tree = projectMachineProcesses(discovery, { machineId: target.machineId, scope: 'happier', view: 'tree', sessionId },
+        requester, options);
+    const detail = MachineProcessesScopedDetailV1Schema.parse(toScopedDetail({
+        kind: 'detail', sessionId, platform: tree.platform, evidenceModel: tree.evidenceModel,
+    }, tree.owners, indexProcessDiscovery(discovery), new Map(), snapshot.capturedAtMs));
+    expect(detail).toMatchObject({ state: 'live', sessionOwner: { owner: { kind: 'session', sessionId }, hostedSession: true,
+        members: [{ pid: 22, level: 'proven' }] }, associatedOwners: [] });
 });
 
 it('visits unmatched roots and inventory entries once and resolves requester evidence once per owner', () => {

@@ -714,6 +714,39 @@ describe('MachineProcessesTab', () => {
     expect(screen.findByTestId('machine-processes-checking')).toBeNull();
   });
 
+  it.each([false, true])('keeps owner-page Back available and dispatches native Stop when it has a target (%s)', async (hasRoot) => {
+    await import('@/sync/ops/actions/defaultActionExecutor');
+    const answer = createProcessesAnswer();
+    const owner = answer.owners.find(row => row.rowId === 'session:refactor')!;
+    if (!hasRoot) delete owner.root;
+    const stops: unknown[] = [];
+    const { screen, serverId, setParams } = await mount({
+      answer, params: { id: 'processes', page: 'owner', owner: owner.rowId }, waitForRows: false,
+      reply: (rpc) => {
+        if (rpc.method !== RPC_METHODS.MACHINES_PROCESSES_STOP) return undefined;
+        stops.push(rpc.payload);
+        return { status: 'ended', outcomes: [{ ref: 'runner', outcome: 'ended' }] };
+      },
+    });
+    const current = machine();
+    publishMachineActivityForTest([current]);
+    await act(async () => { await publishTruthMachineInventory({ serverId, accountId: 'owner' }, [current]); });
+    await vi.waitFor(() => expect(screen.findHostByTestId('machine-processes-owner-page')).not.toBeNull());
+    const stop = screen.root.findAll(node => node.props.title === t('machineProcesses.menu.stopSession') && node.props.onPress)[0];
+    if (hasRoot) {
+      expect(stop).toBeDefined();
+      await act(async () => { stop!.props.onPress(); });
+      await vi.waitFor(() => expect(stops).toEqual([expect.objectContaining({ targets: [
+        { ref: 'runner', expect: { level: 'proven', owner: owner.owner } },
+      ] })]));
+    } else {
+      expect(stop).toBeUndefined();
+      await act(async () => { screen.pressByTestId('machine-processes-back'); });
+      expect(stops).toEqual([]);
+    }
+    expect(setParams).toHaveBeenCalledWith({ id: 'processes' });
+  });
+
   it.each([null, 0])('keeps unknown owner meters distinct from measured zero (%s)', async (value) => {
     await import('@/sync/ops/actions/defaultActionExecutor');
     const answer = createProcessesAnswer();

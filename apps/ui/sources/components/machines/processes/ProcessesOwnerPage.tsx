@@ -212,6 +212,7 @@ export function ProcessesOwnerPage(
   // An owner whose only top-level process is its root draws that root as the owner row, so the tree has no
   // row for it; the phone page lists it first so the count above the list is true and the process can open.
   const root = owner.rootRef ? owner.owner.members.find((row) => row.ref === owner.rootRef) : undefined;
+  const canStop = controller.canStop(owner);
   const ownerProcesses: readonly Readonly<{ key: string; row: ProcessRowV1; cpuPercent: number | null; memoryBytes: number | null }>[] = [
     ...(root && !members.some((item) => item.kind === 'process' && item.row.ref === root.ref)
       ? [{ key: `p:${root.rowId}`, row: root, cpuPercent: root.cpuPercent ?? null, memoryBytes: root.memoryBytes }]
@@ -282,19 +283,21 @@ export function ProcessesOwnerPage(
                   controller.openSession(owner.owner.owner.sessionId)
                 }
               />
-              <RoundButton
-                size="small"
-                display="secondary"
-                title={t('machineProcesses.menu.stopSession')}
-                disabled={!pageOnline}
-                onPress={() => {
-                  controller.stop(owner);
-                  back();
-                }}
-              />
+              {canStop ? (
+                <RoundButton
+                  size="small"
+                  display="secondary"
+                  title={t('machineProcesses.menu.stopSession')}
+                  disabled={!pageOnline}
+                  onPress={() => {
+                    controller.stop(owner);
+                    back();
+                  }}
+                />
+              ) : null}
             </>
           ) : null}
-          {owner.owner.owner.kind !== 'happier' ? (
+          {owner.owner.owner.kind !== 'happier' && owner.rootRef ? (
             <RoundButton
               size="small"
               display="destructive"
@@ -304,7 +307,9 @@ export function ProcessesOwnerPage(
             />
           ) : null}
         </View>
-        <Text style={styles.footnote}>{t('machineProcesses.phone.ownerFoot')}</Text>
+        {canStop ? (
+          <Text style={styles.footnote}>{t('machineProcesses.phone.ownerFoot')}</Text>
+        ) : null}
       </ItemGroup>
     </View>
   );

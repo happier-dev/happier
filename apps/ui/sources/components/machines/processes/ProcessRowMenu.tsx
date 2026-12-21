@@ -51,7 +51,9 @@ function buildMenu(
   switch (item.kind) {
     case 'owner': {
       const owner = item.owner.owner;
-      if (owner.kind === 'happier' || owner.kind === 'container' || !item.rootRef) return [];
+      if (owner.kind === 'happier' || owner.kind === 'container') return [];
+      const canStop = controller.canStop(item);
+      if (!item.rootRef && !canStop) return [];
       const frees = item.memoryBytes
         ? t('machineProcesses.menu.freesAbout', {
             amount: formatProcessMemory(item.memoryBytes),
@@ -64,13 +66,13 @@ function buildMenu(
           title: t('machineProcesses.menu.openSession'),
           run: () => controller.openSession(owner.sessionId),
         });
-        entries.push({
+        if (canStop) entries.push({
           id: 'stop',
           title: t('machineProcesses.menu.stopSession'),
           subtitle: blocked ?? t('machineProcesses.menu.stopSessionHint'),
           disabled: blocked !== null,
           run: () => controller.stop(item),
-          previewsBytes: item.memoryBytes,
+          ...(item.rootRef ? { previewsBytes: item.memoryBytes } : {}),
         });
       } else if (owner.kind === 'service' || owner.kind === 'browser_sidecar') {
         entries.push({
@@ -85,7 +87,7 @@ function buildMenu(
           previewsBytes: item.memoryBytes,
         });
       }
-      entries.push(
+      if (item.rootRef) entries.push(
         danger({
           id: 'kill-tree',
           title: t('machineProcesses.menu.killTree'),

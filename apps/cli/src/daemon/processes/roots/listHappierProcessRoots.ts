@@ -15,6 +15,7 @@ export type HappierProcessRootSource = Readonly<{
     processStartTimeMs?: number; ownerCreatedAtMs?: number; ownerCreatedStartTimeMs?: number;
     live?: boolean; endedAtMs?: number; workspacePath?: string;
     state?: HappierProcessRoot['state'];
+    hostedSession?: HappierProcessRoot['hostedSession'];
     ancestryOnly?: HappierProcessRoot['ancestryOnly'];
     stoppedByPresentPerson?: HappierProcessRoot['stoppedByPresentPerson'];
     containment?: HappierProcessRoot['containment']; stop?: HappierProcessRoot['stop'];
@@ -92,6 +93,7 @@ export function listHappierProcessRoots(input: HappierProcessRootsInput): readon
             ...(session.linuxLaunchUnit === undefined ? {} : { linuxLaunchUnit: session.linuxLaunchUnit }),
             ownerCreatedAtMs: session.ownerCreatedAtMs, ownerCreatedStartTimeMs: session.ownerCreatedStartTimeMs,
             ...(typeof session.stopRequestedAtMs === 'number' && Number.isFinite(session.stopRequestedAtMs) ? { state: 'stopping' as const } : {}),
+            ...(session.hostedSession ? { hostedSession: true } : {}),
             ...(session.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: session.requesterWorkAttributionV1 } : {}),
             workspacePath: session.happySessionMetadataFromLocalWebhook?.path ?? session.spawnOptions?.directory });
         if (session.hostedSession) {
@@ -188,6 +190,7 @@ export function listHappierProcessRoots(input: HappierProcessRootsInput): readon
         const createdAt = source.ownerCreatedAtMs === undefined ? nativeCreatedAt : Math.min(source.ownerCreatedAtMs, nativeCreatedAt);
         const root: HappierProcessRoot = { owner: source.owner, pid: source.pid, start, live, ownerCreatedAtMs: createdAt,
             ...(live && source.state ? { state: source.state } : {}),
+            ...(source.hostedSession ? { hostedSession: true } : {}),
             ...(platform === 'linux' ? { ownerCreatedStartTimeMs: Math.min(start.startTimeMs, source.ownerCreatedStartTimeMs
                 ?? (source.ownerCreatedAtMs !== undefined && input.bootTimeMs !== undefined ? Math.max(0, createdAt - input.bootTimeMs) : start.startTimeMs)) } : {}),
             ...(source.endedAtMs === undefined ? {} : { endedAtMs: source.endedAtMs }),

@@ -287,16 +287,17 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
                         && (claim.level === 'proven' || claim.level === 'likely');
                 });
                 const rootClaim = root ? ownership.get(root.pid) : undefined;
+                const sessionRoot = roots.find(root => root.owner.kind === 'session');
                 owner = { rowId: ownerKey, owner: ownerRef,
                     state: roots.some(root => root.state === 'stopping') ? 'stopping' : 'running',
                     // Sessions use the executor's next-message resume path, not a service launch callback.
-                    canStartAgain: roots.some(root => root.owner.kind === 'session' || !!root.startAgain),
+                    canStartAgain: !!sessionRoot || roots.some(root => !!root.startAgain),
+                    ...(sessionRoot?.hostedSession ? { hostedSession: true } : {}),
                     ...(ownerRef.kind !== 'container' && root && rootClaim && (rootClaim.level === 'proven' || rootClaim.level === 'likely')
                         ? { root: { ref: processRef(root.pid, rootClaim.start), level: rootClaim.level } } : {}),
                     members: [], totals: zero,
                     ...(displayIdentity && displayIdentity.accountId !== requester.custodianAccountId ? { requester: displayIdentity } : {}) };
-                const ceiling = roots.find(root => root.owner.kind === 'session');
-                const limit = ceiling && options.readCeiling?.(ceiling);
+                const limit = sessionRoot && options.readCeiling?.(sessionRoot);
                 if (limit) owner.ceiling = limit;
             }
             owner.members.push(processRow);

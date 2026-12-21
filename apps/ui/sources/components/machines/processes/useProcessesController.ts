@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SESSION_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
   MachineProcessesActionResultV1Schema,
   MachineProcessesCheckResultV1Schema,
@@ -32,6 +33,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { showLeftBehindReview } from './LeftBehindReview';
 import { describeEndedOwner } from './processOwnerIdentity';
+import { resolveProcessesOwnerStopTarget } from './resolveProcessesOwnerStopTarget';
 import {
   showProcessConfirmDialog,
   type ProcessConfirmContent,
@@ -72,6 +74,7 @@ export type ProcessesController = Readonly<{
   meterNote: ProcessesMeterNote | null;
   startAgainReview: React.ReactElement | null;
   previewStop(bytes: number | null): void;
+  canStop(item: ProcessesOwnerItem): boolean;
   stop(item: ProcessesOwnerItem, confirmation?: MachineProcessesActionScope['confirmation']): void;
   killProcess(
     item: Extract<
@@ -104,6 +107,10 @@ type ControllerInput = Readonly<{
   focusAfter(key: string): void;
 }>;
 
+function canStop(item: ProcessesOwnerItem): boolean {
+  return resolveProcessesOwnerStopTarget(item) !== null;
+}
+
 const PLATFORM_NAMES = {
   darwin: 'macOS',
   linux: 'Linux',
@@ -134,7 +141,7 @@ function readActionResult<T>(
 /**
  * The tab's one controller for what a person does to rows (plan 30 PROC-18, R16): Stop is gentle and
  * immediate with Start again; Kill asks; anything not proven is re-checked when confirmed. Every effect is
- * the canonical `machines.processes.*` Action — approval is that Action's own policy (R41), never this UI's.
+ * a canonical Process or Session lifecycle Action. Approval belongs to that Action's policy.
  */
 export function useProcessesController(
   input: ControllerInput,
@@ -277,9 +284,9 @@ export function useProcessesController(
   );
 
   const runStop = React.useCallback(
-    (item: ProcessesOwnerItem, confirmation?: MachineProcessesActionScope['confirmation']) => {
+    (item: ProcessesOwnerItem, target: MachineProcessTargetV1, confirmation?: MachineProcessesActionScope['confirmation']) => {
       const captured = captureTarget();
-      if (!item.rootRef || !captured || latest.current.unavailableReason) return;
+      if (!captured || latest.current.unavailableReason) return;
       const { machineId, actionScope, isCurrent } = captured;
       const name = titleOf(item);
       const optimistic = item.memoryBytes ?? 0;
@@ -289,10 +296,6 @@ export function useProcessesController(
         next.delete(item.key);
         return next;
       });
-      const target: MachineProcessTargetV1 = {
-        ref: item.rootRef,
-        expect: { level: item.rootLevel, owner: item.owner.owner },
-      };
       fireAndForget(
         (async () => {
           const outcome = await executeMachineProcessesActionV1(
@@ -319,7 +322,7 @@ export function useProcessesController(
               bytes: freed,
               name,
               startAgain: item.owner.canStartAgain === true
-                ? () => startAgain(item.rootRef!, name)
+                ? () => startAgain(target.ref, name)
                 : null,
             });
             return;
@@ -344,14 +347,37 @@ export function useProcessesController(
    */
   const stop = React.useCallback(
     (item: ProcessesOwnerItem, confirmation?: MachineProcessesActionScope['confirmation']) => {
-      if (!item.rootRef || latest.current.unavailableReason) return;
+      if (latest.current.unavailableReason) return;
+      const target = resolveProcessesOwnerStopTarget(item);
+      if (!target) return;
+      if (target.actionId === SESSION_STOP_ACTION_ID_V1) {
+        const captured = captureTarget();
+        if (!captured) return;
+        const { binding, actionScope, isCurrent } = captured;
+        fireAndForget((async () => {
+          const [{ executeSessionLifecycleAction }, { isAcceptedPendingSessionStop, resolveSessionStopFailureMessage }] =
+            await Promise.all([
+              import('@/components/sessions/actions/sessionActionExecution'),
+              import('@/components/sessions/sessionStopArchiveFlow'),
+            ]);
+          if (!isCurrent()) return;
+          const result = await withActionAccountRequestSignal({ accountLifetime: binding }, undefined, signal =>
+            executeSessionLifecycleAction(target.actionId, target.sessionId, { ...actionScope, signal }));
+          if (!isCurrent() || result.success || isAcceptedPendingSessionStop(result)
+            || result.code === 'cancelled' || isActionApprovalDeclinedErrorCode(result.code)) return;
+          comeBack(item.key, result.code === 'approval_request_created'
+            ? t('machineProcesses.results.approvalPending')
+            : resolveSessionStopFailureMessage(result, t('machineProcesses.results.failedReason')));
+        })(), { tag: 'MachineProcesses.stopHostedSession' });
+        return;
+      }
       const requester = item.owner.requester;
       if (!requester) {
-        runStop(item, confirmation);
+        runStop(item, target.target, confirmation);
         return;
       }
       const name = titleOf(item);
-      runStop(item, async () => (await showProcessConfirmDialog({
+      runStop(item, target.target, async () => (await showProcessConfirmDialog({
           testID: 'machine-processes-stop-guest',
           title: t('machineProcesses.stopGuest.title', { name }),
           paragraphs: [t('machineProcesses.kill.guest', { name: requester.displayName })],
@@ -359,7 +385,7 @@ export function useProcessesController(
           confirmLabel: t('machineProcesses.stopGuest.confirm'),
         })) === 'confirm');
     },
-    [runStop, titleOf],
+    [captureTarget, comeBack, runStop, titleOf],
   );
 
   const recheck = React.useCallback(
@@ -776,6 +802,7 @@ export function useProcessesController(
       meterNote,
       startAgainReview,
       previewStop,
+      canStop,
       stop,
       killProcess,
       killTree,
