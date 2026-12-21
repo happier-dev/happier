@@ -23,10 +23,10 @@ describe('cold foreground Project launch preparation', () => {
       expect(association.workspace.projectKey).toBe('foreground-project');
       // Explicit invalid wire input remains visible to the strict contract;
       // only the fixture's inferred revision follows an omitted Profile.
-      expect(() => fixture.request({ profileId: undefined, profileRecordRevision: 1 })).toThrow();
+      expect(() => fixture.request({ presetId: undefined, profileRecordRevision: 1 })).toThrow();
       // This case selects a Provider, not a Launch Profile. Profile catalog
       // migration/readiness is a separate precondition from Project namespace.
-      const admitted = await fixture.prepare({ profileId: undefined,
+      const admitted = await fixture.prepare({ presetId: undefined,
         accountSettingsScopeKey: undefined, accountSettingsVersion: undefined });
       expect(admitted).toMatchObject({ ok: false, error: { code: 'project_agent_launch_refused', reason: 'child_required' } });
       expect(await fixture.bootstrapFiles()).toEqual([]);

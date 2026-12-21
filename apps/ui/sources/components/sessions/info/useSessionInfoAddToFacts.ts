@@ -18,7 +18,7 @@ export type SessionInfoAddToFactsInput = Readonly<{
     /** The credential owner of the held observations, not the currently focused Home. */
     scope: ServerAccountScope | null;
     /** Covers both Starts here and Writes here, including scheduled work. Omit unless already known. */
-    habits?: SessionInfoHeldSectionSummary | null;
+    automations?: SessionInfoHeldSectionSummary | null;
     /** Covers the People section, not only one grant page, online presence or this viewer's access. */
     people?: SessionInfoHeldSectionSummary | null;
     /** The existing Workspace sync section's admitted relationship summary. */
@@ -34,17 +34,17 @@ function readFact(input: SessionInfoAddToFactsInput, held: SessionInfoHeldSectio
 }
 
 /**
- * Controlled Info composition facts. This hook deliberately acquires nothing: do not mount Habits,
+ * Controlled Info composition facts. This hook deliberately acquires nothing: do not mount Automations,
  * People or Workspace sync detail controllers to fill these operands. A caller without an existing
  * current complete summary omits it, preserving that section's slot and explanation as unknown.
  */
 export function useSessionInfoAddToFacts(input: SessionInfoAddToFactsInput): Readonly<{
-    habits: SessionInfoSectionContentFact;
+    automations: SessionInfoSectionContentFact;
     people: SessionInfoSectionContentFact;
     anotherMachine: SessionInfoSectionContentFact;
 }> {
     return {
-        habits: readFact(input, input.habits),
+        automations: readFact(input, input.automations),
         people: readFact(input, input.people),
         anotherMachine: readFact(input, input.anotherMachine),
     };

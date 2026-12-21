@@ -215,7 +215,7 @@ export async function dispatchAgentsCatalog(inv: Pick<CoreInvocation, 'actionId'
 
         if (actionId === 'sessions.spawn.capabilities.preview') {
           const authoredInput = SpawnCapabilitiesPreviewInputV1Schema.parse(parsed.data);
-          const preset = authoredInput.profileId ? await readSessionStartPresetV1(authoredInput.profileId, deps, ctx) : undefined;
+          const preset = authoredInput.presetId ? await readSessionStartPresetV1(authoredInput.presetId, deps, ctx) : undefined;
           if (preset && (!preset.ok || preset.profile.enabled === false)) {
             return completeActionResult({ ok: false, reason: 'invalid_input' });
           }

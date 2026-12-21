@@ -434,7 +434,7 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             widget: 'Widgets',
             workflow: 'Workflows',
             role: 'Roles',
-            launchProfile: 'Launch profiles',
+            launchProfile: 'Session presets',
         },
         kindOne: {
             document: 'Document',
@@ -446,7 +446,7 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             widget: 'Widget',
             workflow: 'Workflow',
             role: 'Role',
-            launchProfile: 'Launch profile',
+            launchProfile: 'Session preset',
             dashboard: 'Dashboard',
         },
         sort: {
@@ -526,7 +526,7 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             widget: 'Open widget',
             workflow: 'Open workflow',
             role: 'Open role',
-            launchProfile: 'Open launch profile',
+            launchProfile: 'Open session preset',
         },
         openAsPage: 'Open as page',
         actions: {

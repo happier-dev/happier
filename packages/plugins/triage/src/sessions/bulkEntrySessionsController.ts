@@ -843,7 +843,7 @@ export function createTriageBulkEntrySessionsController(
                         host,
                         entries: plan.entries,
                         promptText,
-                        profileId: action.profileId,
+                        presetId: action.presetId,
                         actionDefault: triageActionDefaultSeedV1(action),
                         checkoutIntent,
                         placement,
@@ -905,7 +905,7 @@ export function createTriageBulkEntrySessionsController(
                             preference: {},
                             placement: placement.kind === 'exact' ? placement.placement : undefined,
                             actionContext: {
-                                ...(action.profileId === null ? {} : { profileId: action.profileId }),
+                                ...(action.presetId === null ? {} : { presetId: action.presetId }),
                                 checkoutIntent,
                             },
                             projectQuery: placementCandidates.length > 0 && (placement.kind !== 'exact' || placementCandidates.length > 1)
@@ -928,7 +928,7 @@ export function createTriageBulkEntrySessionsController(
                         workspaceMode: action.workspaceMode,
                         creationKey: unit.creationKey,
                         settlement: draft.settlement,
-                        ...(action.profileId === null ? {} : { profileId: action.profileId }),
+                        ...(action.presetId === null ? {} : { presetId: action.presetId }),
                         ...(unit.entries[0]?.reviewWorkspace === undefined ? {} : {
                             reviewWorkspace: unit.entries[0].reviewWorkspace.preparation,
                         }),
@@ -1260,7 +1260,7 @@ async function seedNewSession(input: Readonly<{
     host: TriageNewSessionSeedHostV1 & Pick<PluginUiHostApi, 'selectActionInput'>;
     entries: readonly TriageBulkSelectedEntryV1[];
     promptText: string | null;
-    profileId: string | null;
+    presetId: string | null;
     actionDefault: Parameters<typeof requestTriageNewSessionAuthoringV1>[1]['actionDefault'];
     checkoutIntent: ReturnType<typeof resolveTriageActionCheckoutV1>;
     /**
@@ -1277,7 +1277,7 @@ async function seedNewSession(input: Readonly<{
     isCurrent: () => boolean;
 }>): ReturnType<typeof requestTriageNewSessionAuthoringV1> {
     return await requestTriageNewSessionAuthoringV1(input.host, {
-        entries: input.entries, promptText: input.promptText, profileId: input.profileId,
+        entries: input.entries, promptText: input.promptText, presetId: input.presetId,
         actionDefault: input.actionDefault,
         checkoutIntent: input.checkoutIntent, matchedCandidates: input.matchedCandidates, projectQuery: input.projectQuery,
         placement: input.placement.kind === 'exact' ? input.placement.placement : null,

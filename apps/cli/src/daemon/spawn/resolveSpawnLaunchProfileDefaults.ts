@@ -84,7 +84,7 @@ function captureAdmittedPreset(profile: LaunchProfile, options: SpawnSessionOpti
   } catch (error) {
     if (!(error instanceof LaunchSecretReferenceOverlayError)) throw error;
     return { ok: false, result: refuseSpawnLaunchProfile(
-      { profileId: profile.id, reason: 'profile_overlay_mismatch' }, error.message) };
+      { presetId: profile.id, reason: 'profile_overlay_mismatch' }, error.message) };
   }
 }
 
@@ -95,17 +95,17 @@ export function projectAdmittedSpawnProfileValues(
   profilesSnapshot?: AccountSettingsProfilesSnapshot,
   admittedScopedProfile?: LaunchProfile,
 ): ResolveSpawnLaunchProfileDefaultsResult {
-  const profileId = options.profileId;
-  if (!profileId) return { ok: true, options };
+  const presetId = options.presetId;
+  if (!presetId) return { ok: true, options };
   // The scoped capsule has only the Profile body. Its Session owns the granted Secret references.
-  if (admittedScopedProfile?.id === profileId) return projectValues(admittedScopedProfile, options, undefined);
-  const profile = readBuiltInSessionPreset(profileId)
-    ?? profilesSnapshot?.visibleProfiles.find(candidate => candidate.id === profileId);
-  if (!profile) return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_resume_unavailable' },
-    `Launch profile '${profileId}' is unavailable for launch values`) };
+  if (admittedScopedProfile?.id === presetId) return projectValues(admittedScopedProfile, options, undefined);
+  const profile = readBuiltInSessionPreset(presetId)
+    ?? profilesSnapshot?.visibleProfiles.find(candidate => candidate.id === presetId);
+  if (!profile) return { ok: false, result: refuseSpawnLaunchProfile({ presetId, reason: 'profile_resume_unavailable' },
+    `Launch profile '${presetId}' is unavailable for launch values`) };
   if (!isSpawnProfileRevisionCurrent(profile, options.profileRevision)) {
-    return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_changed' },
-      `Launch profile '${profileId}' changed after approval`) };
+    return { ok: false, result: refuseSpawnLaunchProfile({ presetId, reason: 'profile_changed' },
+      `Launch profile '${presetId}' changed after approval`) };
   }
   if (admittedPreset) return projectValues(profile, options, admittedPreset);
   // A Session created by 0.2 has no admitted references to hand to its native fork.
@@ -126,32 +126,32 @@ export async function resolveSpawnLaunchProfileDefaults(input: Readonly<{
   hasStoredSessionRole?: boolean;
   readRole?: (roleId: string) => Promise<ResolveRoleSelectionV1Result>;
 }>): Promise<ResolveSpawnLaunchProfileDefaultsResult> {
-  const profileId = input.options.profileId ?? '';
-  if (!profileId || !input.options.existingSessionId) return { ok: true, options: input.options };
-  const builtIn = readBuiltInSessionPreset(profileId);
+  const presetId = input.options.presetId ?? '';
+  if (!presetId || !input.options.existingSessionId) return { ok: true, options: input.options };
+  const builtIn = readBuiltInSessionPreset(presetId);
   const resolved = builtIn ? { ok: true as const, kind: 'slim' as const, profile: builtIn } : resolveCanonicalSpawnProfile({
     rawSettings: input.rawSettings,
-    profileId,
+    profileId: presetId,
     artifactsById: input.artifactsById,
     profileCatalog: input.profileCatalog,
     profilesSnapshot: input.profilesSnapshot,
     ...(input.options.profileRevision ? { expectedRevision: input.options.profileRevision } : {}),
   });
   if (!resolved.ok) return { ok: false,
-    result: refuseSpawnLaunchProfile({ profileId, reason: resolved.reason }, resolved.message) };
+    result: refuseSpawnLaunchProfile({ presetId, reason: resolved.reason }, resolved.message) };
   const profile = resolved.kind === 'none' ? undefined : resolved.profile
-    ?? input.profilesSnapshot?.visibleProfiles.find(candidate => candidate.id === profileId);
+    ?? input.profilesSnapshot?.visibleProfiles.find(candidate => candidate.id === presetId);
   // A released built-in can have caller-supplied launch values without a stored row.
   if (!profile) {
-    return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_resume_unavailable' },
-      `Launch profile '${profileId}' is unavailable for resume`) };
+    return { ok: false, result: refuseSpawnLaunchProfile({ presetId, reason: 'profile_resume_unavailable' },
+      `Launch profile '${presetId}' is unavailable for resume`) };
   }
 
   const authoredTarget = input.effectiveAgentTarget ?? input.effectiveBackendTarget ?? input.options.agentTarget ?? input.options.backendTarget;
   const targetKey = authoredTarget ? readBackendTargetKeyV2(authoredTarget) : null;
-  const incompatible = () => ({ ok: false as const, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_target_incompatible' },
-    targetKey ? `Launch profile '${profileId}' is not compatible with '${targetKey}'`
-      : `Launch profile '${profileId}' has no usable Agent target`) });
+  const incompatible = () => ({ ok: false as const, result: refuseSpawnLaunchProfile({ presetId, reason: 'profile_target_incompatible' },
+    targetKey ? `Launch profile '${presetId}' is not compatible with '${targetKey}'`
+      : `Launch profile '${presetId}' has no usable Agent target`) });
   const captured = captureAdmittedPreset(profile, input.options, input.profilesSnapshot);
   if (!captured.ok) return captured;
   const { admittedPreset } = captured;

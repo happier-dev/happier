@@ -115,7 +115,7 @@ function projectInheritedConnectedServices(
     if (providerServiceIds) return { v: 2, bindingsByServiceId };
     const targetKey = resolveBackendTargetKeyV2(backendTarget);
     return resolveAgentStartBaselineSelectionV1({ targetKey,
-        profileId: undefined, connectedServices: undefined,
+        presetId: undefined, connectedServices: undefined,
     }, { agentTarget: parseBackendTargetKeyV2(targetKey), connectedServices: { v: 2, bindingsByServiceId } }).connectedServices ?? null;
 }
 
@@ -213,7 +213,7 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
         if (parent?.reason === 'direct_custody') {
             resolveAgentStartBaselineSelectionV1({
                 ...input, targetKey: resolveBackendTargetKeyV2(input.backendTarget),
-                profileId: undefined, connectedServices: input.connectedServices,
+                presetId: undefined, connectedServices: input.connectedServices,
             }, { directParentCustody: true });
         }
         throw childSelectionRefusal('execution_run_parent_selection_unavailable',

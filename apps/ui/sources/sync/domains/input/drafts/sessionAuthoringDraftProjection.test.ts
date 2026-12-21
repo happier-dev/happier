@@ -32,7 +32,7 @@ describe('projectSyncedSessionAuthoringFields', () => {
             displayText: 'derived',
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             transcriptStorage: 'persisted',
-            profileId: 'profile-a',
+            presetId: 'profile-a',
             environmentVariables: { SECRET: 'never-sync' },
             resumeSessionId: null,
             permissionMode: 'acceptEdits',
@@ -68,6 +68,7 @@ describe('projectSyncedSessionAuthoringFields', () => {
                 },
             },
             directory: '/workspace/repo',
+            presetId: 'profile-a',
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             permissionMode: 'acceptEdits',
         }));

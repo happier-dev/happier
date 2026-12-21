@@ -358,7 +358,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         {...(embedded ? { maxWidthCap: null } : {})}
                         {...(props.useProfiles || props.profilePopover
                             ? {
-                                profileId: props.selectedProfileId,
+                                presetId: props.selectedProfileId,
                                 profileSelectionLabel: props.startAsLabel,
                                 profilePopover: props.profilePopover,
                                 onProfileClick: undefined,

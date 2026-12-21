@@ -505,7 +505,7 @@ describe('saved Session spaces through the mounted query transport', () => {
                     sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'cold-agent-test', creationKey: id }),
                     recipe: { execution: { machineId: 'm', directory: { kind: 'path', path: '/repo' } },
                         organization: { folderId: null, tagIds: [] }, agentTarget: target,
-                        modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
+                        modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null,
                         configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
                         terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null },
                 });

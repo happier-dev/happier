@@ -61,7 +61,7 @@ const { editWorkflowTriggerDraft } = await import('./workflowTriggerDraft');
 const { commitWorkflowTriggerWhen } = await import('./workflowTriggerStarts');
 const { useWorkflowTriggerSets } = await import('./useWorkflowTriggerSets');
 const { useSessionWorkflowContext } = await import('./useSessionWorkflowContext');
-const { SessionHabitsSection } = await import('@/components/sessions/work/SessionSetupSections');
+const { SessionAutomationsSection } = await import('@/components/sessions/work/SessionSetupSections');
 
 /** The Session read owner as the presented Info host demands it. */
 function useSessionTriggers(sessionId: string) {
@@ -1084,7 +1084,7 @@ describe('workflow trigger editing lifetime', () => {
                 || request.path === '/v1/plugins/data/query')).toEqual([]);
         } finally { physical.dispose(); }
     });
-    it('reads Session and Account Habits while the real pull-request observer attachment is pending', async () => {
+    it('reads Session and Account Automations while the real pull-request observer attachment is pending', async () => {
         // A native client runs this portable Account Action locally; browser placement requires an advertised daemon receiver.
         Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -1484,7 +1484,7 @@ describe('workflow trigger editing lifetime', () => {
         expect(listRequests().map(request => AutomationDefinitionDetailsRequestSchema.parse(request.input).scope)).toEqual(['account_inline', 'account_inline']);
     });
 
-    it('settles Habits from a Session list row without demanding Session detail hydration', async () => {
+    it('settles Automations from a Session list row without demanding Session detail hydration', async () => {
         seed(set);
         rows = rows.map(row => AutomationDefinitionDetailSchema.parse({ ...row, scopeSessionId: 'session-a' }));
         storage.setState({ sessions: {}, sessionListRowsByServerId: { [serverId]: {
@@ -1568,7 +1568,7 @@ describe('workflow trigger editing lifetime', () => {
         expect(hook.getCurrent().sets).toEqual([]);
     });
 
-    it('shows a failed Account census in Session Habits while the Session query is pending, then retries into its targeted Account row', async () => {
+    it('shows a failed Account census in Session Automations while the Session query is pending, then retries into its targeted Account row', async () => {
         const example = WORKFLOW_STARTER_EXAMPLES_V1.find(value => value.key === 'daily-summary-in-session')!;
         const selection = materializeWorkflowStarterExample(example, { session: { sessionId: 'session-a', machineId: 'm1' } });
         if (selection.status !== 'ready') throw new Error('Session-bound example required');
@@ -1598,7 +1598,7 @@ describe('workflow trigger editing lifetime', () => {
                     automationSummaries: [{ automationId: set.automationId, lastRun: null }], remainingAutomationIds: [] })
                 : { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } }) });
         storage.setState({ endpointStatus: 'connecting', socketStatus: 'connecting' });
-        const screen = await renderScreen(<SessionHabitsSection sessionId="session-a" serverId={serverId} />);
+        const screen = await renderScreen(<SessionAutomationsSection sessionId="session-a" serverId={serverId} />);
         try {
             await flushHookEffects();
             await waitForHomeGovernance(() => expect(screen.findByTestId('subject-triggers-read-retry')).not.toBeNull());

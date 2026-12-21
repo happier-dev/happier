@@ -279,7 +279,7 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   | 'initialTranscriptAfterSeq'
   | 'executionAuthorization'
   | 'sessionConfigOptionOverrides'
-  | 'profileId'
+  | 'presetId'
   | 'profileRevision'
   | 'secretReferenceOverlay'
   | 'environmentVariables'
@@ -786,7 +786,7 @@ async function createSeededSpawnedSession(args: Readonly<{
   const isWorker = Boolean(params.initialSessionRolesV1 || params.manager);
   const replayMetadata = { ...seededCreation.metadata };
   // Workers use their own Profile, including an explicit or implicit no-Profile choice.
-  if (isWorker) delete replayMetadata.profileId;
+  if (isWorker) delete replayMetadata.presetId;
   let filesNotCopied = readForkFilesNotCopied(seededCreation.metadata);
   let organizationPlacement: SessionOrganizationPlacementV1 = params.organizationPlacement
     ?? { folderId: null, tagIds: [] };
@@ -801,7 +801,7 @@ async function createSeededSpawnedSession(args: Readonly<{
         credentials: params.credentials,
         tag,
         launchMachineId: params.machineId,
-        launchProfileId: params.profileId ?? undefined,
+        presetId: params.presetId ?? undefined,
         metadata: applyInitialSessionCreationFactsToMetadata({
           tag,
           ...(params.directory !== undefined ? { path: params.directory, host: os.hostname() } : {}),
@@ -810,7 +810,7 @@ async function createSeededSpawnedSession(args: Readonly<{
           ...replayMetadata,
           ...connectedServiceChildLaunch.metadata,
           ...(params.sessionCreationCorrespondence ? { sessionCreationCorrespondenceV1: params.sessionCreationCorrespondence } : {}),
-          ...(typeof params.profileId === 'string' ? { profileId: params.profileId } : {}),
+          ...(typeof params.presetId === 'string' ? { presetId: params.presetId } : {}),
           ...(params.directoryKind === 'managed' ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}),
           ...(isWorker ? { work: {
             ...Object.fromEntries(Object.entries(migrateRetainedSessionWorkContextV1(replayMetadata.work))
@@ -1154,7 +1154,7 @@ async function createSpawnedSessionInTransportScope(
       : {}),
     ...(params.executionAuthorization ? { executionAuthorization: params.executionAuthorization } : {}),
     ...(params.sessionConfigOptionOverrides ? { sessionConfigOptionOverrides: params.sessionConfigOptionOverrides } : {}),
-    ...(typeof params.profileId === 'string' ? { profileId: params.profileId } : {}),
+    ...(typeof params.presetId === 'string' ? { presetId: params.presetId } : {}),
     ...(params.profileRevision ? { profileRevision: params.profileRevision } : {}),
     ...(params.secretReferenceOverlay ? { secretReferenceOverlay: params.secretReferenceOverlay } : {}),
     ...(params.environmentVariables ? { environmentVariables: params.environmentVariables } : {}),

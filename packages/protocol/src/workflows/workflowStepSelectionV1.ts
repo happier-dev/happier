@@ -23,7 +23,7 @@ export type WorkflowResolvedStepSelectionV1 = Omit<WorkflowStepSelectionV1, 'rol
 
 /** Host context for the default engine; bindings stay in the existing leaf selection. */
 export type WorkflowRoleSelectionContextV1 = Omit<ResolveRoleSelectionV1Input, 'roleId'> & Readonly<{
-  defaultProfileId?: string;
+  defaultPresetId?: string;
   defaultConnectedServices?: ConnectedServiceBindingsV2 | null;
   defaultModelSelection?: SessionModelSelection;
 }>;
@@ -283,14 +283,14 @@ export function resolveWorkflowStepSelectionV1(input: ResolveWorkflowStepSelecti
     try {
       const inherited = resolveAgentStartBaselineSelectionV1({
         targetKey: selection.agentTarget ? buildBackendTargetKeyV2(selection.agentTarget) : undefined,
-        profileId: selection.profileId, connectedServices: selection.connectedServices,
+        presetId: selection.presetId, connectedServices: selection.connectedServices,
         modelSelection: readAuthoredSessionModelSelection(selection),
       }, {
         ...(parentTarget ? { agentTarget: parseBackendTargetKeyV2(parentTarget) } : {}),
-        profileId: input.roleSelection?.defaultProfileId,
+        presetId: input.roleSelection?.defaultPresetId,
         connectedServices: input.roleSelection?.defaultConnectedServices,
       });
-      if (inherited.connectedServices !== selection.connectedServices || inherited.profileId !== selection.profileId)
+      if (inherited.connectedServices !== selection.connectedServices || inherited.presetId !== selection.presetId)
         selection = { ...selection, ...inherited };
     } catch (error) {
       if (error instanceof AgentStartBaselineSelectionErrorV1)

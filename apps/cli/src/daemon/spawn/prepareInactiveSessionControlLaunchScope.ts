@@ -95,7 +95,7 @@ export async function prepareInactiveSessionControlLaunchScope(
     if (!options) unavailable();
     if (admission.requesterSessionBootstrap) options = { ...options, requesterSessionBootstrap: admission.requesterSessionBootstrap };
     const admittedRecipe = options.sessionCreationCorrespondence?.recipe;
-    const profiles = options.profileId && !readBuiltInSessionPreset(options.profileId)
+    const profiles = options.presetId && !readBuiltInSessionPreset(options.presetId)
       ? await (admission.readAccountLaunchProfiles?.() ?? readAccountLaunchProfiles(admission.readAccountSettingsSnapshot()?.settings, admission.credentials))
       : undefined;
     await assertCurrent();

@@ -11,7 +11,7 @@ import {
   buildLaunchProfileArtifactHeaderV1,
 } from './launchProfileArtifactV1.js';
 
-export const LaunchProfilePublishInputV1Schema = lazyZodSchema(() => z.strictObject({ profileId: ProfileRecordIdV1Schema }));
+export const LaunchProfilePublishInputV1Schema = lazyZodSchema(() => z.strictObject({ presetId: ProfileRecordIdV1Schema }));
 export const LaunchProfilePublishOutputV1Schema = LaunchProfileArtifactReferenceV1Schema;
 export type LaunchProfilePublisherV1 = Readonly<{
   publish: (input: z.input<typeof LaunchProfilePublishInputV1Schema>, options?: Readonly<{ signal?: AbortSignal; context?: ActionExecutorContext }>) => Promise<z.output<typeof LaunchProfilePublishOutputV1Schema>>;
@@ -34,16 +34,16 @@ export function createLaunchProfilePublisherV1(deps: LaunchProfilePublisherDepsV
     publish: async (input, options) => {
       const signal = options?.signal;
       signal?.throwIfAborted();
-      const { profileId } = LaunchProfilePublishInputV1Schema.parse(input);
-      const current = await deps.profileStore.read(profileId, signal);
+      const { presetId } = LaunchProfilePublishInputV1Schema.parse(input);
+      const current = await deps.profileStore.read(presetId, signal);
       signal?.throwIfAborted();
       if (!current) return fail('profile_not_found');
       const record = StoredProfileRecordV1Schema.parse(current.record);
-      if (record.id !== profileId) return fail('profile_id_ambiguous');
+      if (record.id !== presetId) return fail('profile_id_ambiguous');
       if (record.definition.kind === 'artifact') {
         const artifact = await deps.artifactStore.read(record.definition.artifactId, signal);
         signal?.throwIfAborted();
-        if (!artifact || readLaunchProfileArtifactV1(artifact)?.profile.id !== profileId) return fail('profile_artifact_unavailable');
+        if (!artifact || readLaunchProfileArtifactV1(artifact)?.profile.id !== presetId) return fail('profile_artifact_unavailable');
         return { artifactId: record.definition.artifactId };
       }
       const profile = createStoredReadSchema(PublishableLaunchProfileV1Schema).parse(record.definition.profile);
@@ -53,7 +53,7 @@ export function createLaunchProfilePublisherV1(deps: LaunchProfilePublisherDepsV
       const reference = LaunchProfilePublishOutputV1Schema.safeParse({ artifactId: artifact?.artifactId });
       if (!reference.success) return fail('profile_publish_failed');
       signal?.throwIfAborted();
-      await deps.profileStore.updateDefinition({ profileId, expectedRevision: current.revision, artifactId: reference.data.artifactId }, signal);
+      await deps.profileStore.updateDefinition({ profileId: presetId, expectedRevision: current.revision, artifactId: reference.data.artifactId }, signal);
       return reference.data;
     },
   };

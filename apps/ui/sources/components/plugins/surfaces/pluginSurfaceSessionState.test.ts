@@ -637,7 +637,7 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
         const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1,
             sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'agent-target-read' }),
             recipe: { execution: { machineId: 'machine-1', directory: { kind: 'path', path: '/work/repo' } },
-                organization: { folderId: null, tagIds: [] }, agentTarget, modelSelection: null, profileId: null,
+                organization: { folderId: null, tagIds: [] }, agentTarget, modelSelection: null, presetId: null,
                 requestedPermissionMode: null, agentModeId: null, configuration: null, connectedServices: null,
                 capabilitySelection: null, transcriptStorage: null, terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
             } });

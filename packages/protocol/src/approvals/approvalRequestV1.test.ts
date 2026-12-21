@@ -158,12 +158,12 @@ it.each(['absent', 'declared'] as const)('applies the target input disclosure ru
 it.each(['ui', 'voice', 'plugin', 'agent', 'mcp', 'cli', 'rpc', 'api'] as const)(
   'routes durable Account approval to the approving app independently of its %s origin', surface => {
     const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
-      createdBy: { surface: 'system' }, requestedSurface: surface, actionId: 'launch_profiles.delete',
-      actionArgs: getActionSpec('launch_profiles.delete').inputSchema.parse({ id: 'profile', expectedRevision: 1 }),
+      createdBy: { surface: 'system' }, requestedSurface: surface, actionId: 'session_presets.delete',
+      actionArgs: getActionSpec('session_presets.delete').inputSchema.parse({ id: 'profile', expectedRevision: 1 }),
       summary: 'Delete profile', approval: { flow: 'deferred', result: 'required' },
       executionOriginV1: { v: 1, authority: 'account_automation', surface, caller: { kind: 'host' },
         ...(surface === 'api' ? { accountId: 'alice', principalId: 'principal', credentialId: 'credential' } : {}),
-        serverId: 'home', machineId: 'source-machine', actionId: 'launch_profiles.delete', requestId: 'profile-delete' } });
+        serverId: 'home', machineId: 'source-machine', actionId: 'session_presets.delete', requestId: 'profile-delete' } });
     expect(resolveApprovalExecutor(request)).toEqual({ kind: 'app', placement: 'account' });
   },
 );
@@ -2119,12 +2119,12 @@ describe('requiresExactDaemonApprovalReplay', () => {
     const request = ApprovalRequestV2Schema.parse({
       v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
       createdBy: { surface: 'cli' }, requestedSurface: 'cli',
-      actionId: 'launch_profiles.delete', actionArgs: { id: 'own-profile', expectedRevision: 0 },
+      actionId: 'session_presets.delete', actionArgs: { id: 'own-profile', expectedRevision: 0 },
       summary: 'Delete launch profile',
       executionOriginV1: {
         v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
         serverId: 'creator-profile', serverIdentityId: 'stable-home', accountId: 'account-1',
-        actionId: 'launch_profiles.delete', requestId: 'request-1',
+        actionId: 'session_presets.delete', requestId: 'request-1',
       },
     });
     expect(requiresExactDaemonApprovalReplay(request)).toBe(false);
@@ -2166,7 +2166,7 @@ describe('requiresExactDaemonApprovalReplay', () => {
   });
 
   it('keeps signed external CLI requests for Account effects on their admitting daemon', () => {
-    const request = hostCliRequest('launch_profiles.delete', { id: 'own-profile', expectedRevision: 0 });
+    const request = hostCliRequest('session_presets.delete', { id: 'own-profile', expectedRevision: 0 });
     const target = { kind: 'machine' as const, machineId: 'machine-1' };
     // External CLI ingress has API authority; the reviewed descriptive surface stays CLI.
     const signed = ApprovalRequestV2Schema.parse({ ...request, executionOriginV1: {

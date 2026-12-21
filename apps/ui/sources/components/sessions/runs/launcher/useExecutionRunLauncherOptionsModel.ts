@@ -123,8 +123,8 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
     const selectedBackendChoice = (params.intent !== 'review' || selectedValues.length === 1) && selectedBackendChoices.length === 1 && selectedBackendChoices[0]?.disabled !== true
         ? selectedBackendChoices[0]!
         : null;
-    const requestedProfileId = typeof params.actionInput.profileId === 'string' ? params.actionInput.profileId : '';
-    const requestedProfileSourceCustody = PluginSourceCustodyV1Schema.safeParse(params.actionInput.profileSourceCustody);
+    const requestedProfileId = typeof params.actionInput.runProfileId === 'string' ? params.actionInput.runProfileId : '';
+    const requestedProfileSourceCustody = PluginSourceCustodyV1Schema.safeParse(params.actionInput.runProfileSourceCustody);
     const selectedProfileChoice = requestedProfileSourceCustody.success
         ? profileChoices.find((choice) => choice.id === requestedProfileId
             && pluginSourceCustodyV1Equal(choice.sourceCustody, requestedProfileSourceCustody.data)) ?? null
@@ -181,8 +181,8 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
         if (selectedProfileChoice && !selectedProfileChoice.disabled && selectedProfileMatchesSelectedBackend) return;
         params.setActionInput((previous) => {
             const next = { ...previous };
-            delete next.profileId;
-            delete next.profileSourceCustody;
+            delete next.runProfileId;
+            delete next.runProfileSourceCustody;
             return next;
         });
     }, [catalogReady, machineAnswered, params.setActionInput, requestedProfileId, selectedProfileChoice, selectedProfileMatchesSelectedBackend]);
@@ -259,8 +259,8 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
         (params.setUserActionInput ?? params.setActionInput)((previous) => ({
             ...previous,
             ...(params.intent === 'review' ? selectReviewLauncherEngines(previous, [value], backendChoices) : setValueAtTopLevelPatch(previous, targetFieldPath, [value])),
-            profileId: choice.id,
-            profileSourceCustody: choice.sourceCustody,
+            runProfileId: choice.id,
+            runProfileSourceCustody: choice.sourceCustody,
         }));
     }, [backendChoices, params.intent, params.setActionInput, params.setUserActionInput, profileChoices, targetFieldPath]);
     const onPatch = React.useCallback((patch: Record<string, unknown>) => {

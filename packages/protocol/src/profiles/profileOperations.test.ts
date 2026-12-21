@@ -278,7 +278,7 @@ describe('Profile semantic operations', () => {
     const keptRef = 'happier:shared-secret:v1:secret-kept';
     let record = ProfileRecordV1Schema.parse({ ...row, definition: { kind: 'artifact', artifactId: 'published-a' },
       secretBindings: { KEEP: keptRef } });
-    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: profile.id, name: profile.name },
+    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', presetId: profile.id, name: profile.name },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: { TOKEN: inheritedRef, NEIGHBOR: neighborRef } }),
       access: 'edit' as const, revision: { headerVersion: 2, bodyVersion: 3 } };
     const artifactsById = new Map([[artifact.artifactId, artifact]]);
@@ -320,7 +320,7 @@ describe('Profile semantic operations', () => {
     const selectedRef = 'happier:shared-secret:v1:secret-selected';
     let record = ProfileRecordV1Schema.parse({ ...row, definition: { kind: 'artifact', artifactId: 'published-a' },
       secretBindings: { MASKED: null, KEEP: keptRef } });
-    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: profile.id, name: profile.name },
+    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', presetId: profile.id, name: profile.name },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile,
         secretBindings: { MASKED: maskedRef, TOKEN: tokenRef, NEIGHBOR: neighborRef } }),
       access: 'edit' as const, revision: { headerVersion: 2, bodyVersion: 3 } };
@@ -412,7 +412,7 @@ describe('Profile semantic operations', () => {
     const startsAs = { kind: 'role', roleId: 'guidance' } as const;
     const record = ProfileRecordV1Schema.parse({ ...row, definition: { kind: 'artifact', artifactId: 'published-a' },
       promptStack: [], convertedSetup: { startsAs }, secretBindings: { MASKED: null, KEEP: keptRef } });
-    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: profile.id, name: profile.name },
+    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', presetId: profile.id, name: profile.name },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: { TOKEN: visibleRef, MASKED: hiddenRef } }),
       access: 'view' as const, revision: { headerVersion: 2, bodyVersion: 3 } };
     const source = readAiLaunchProfileRecords([record], { artifactsById: new Map([[artifact.artifactId, artifact]]),
@@ -471,7 +471,7 @@ describe('Profile semantic operations', () => {
       convertedSetup: { startsAs: { kind: 'role', roleId: 'guidance' } },
       definition: { kind: 'artifact', artifactId: 'published-machine-login' }, secretBindings: { MASKED: null } });
     const artifact = { artifactId: 'published-machine-login',
-      header: { kind: 'launch-profile.v1', profileId: legacy.id, name: legacy.name },
+      header: { kind: 'launch-profile.v1', presetId: legacy.id, name: legacy.name },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: legacy, secretBindings: { TOKEN: inherited, MASKED: hidden } }),
       access: 'view' as const, revision: { headerVersion: 2, bodyVersion: 3 } };
     const artifactsById = new Map([[artifact.artifactId, artifact]]);
@@ -496,7 +496,7 @@ describe('Profile semantic operations', () => {
   });
   it('creates only private membership for a shared view-only Profile and edits its private fields', async () => {
     let catalog: ProfileCatalogSnapshotV1 = { ...activeAuthority, status: 'ready', records: [], diagnostics: [], referenceGuardRevision: 'absent' };
-    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: 'a', name: 'Alpha' },
+    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', presetId: 'a', name: 'Alpha' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }), access: 'view' as const,
       revision: { headerVersion: 2, bodyVersion: 3 } };
     const owner = createProfileOperations({ readCatalog: () => catalog, artifactsById: () => new Map([[artifact.artifactId, artifact]]),
@@ -512,7 +512,7 @@ describe('Profile semantic operations', () => {
   });
 
   it('searches a granted nonmember by its Artifact ownership even when its retained identity was a builtin', () => {
-    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: 'azure-openai', name: 'Alpha' },
+    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', presetId: 'azure-openai', name: 'Alpha' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: { ...profile, id: 'azure-openai' }, secretBindings: {} }), access: 'view' as const,
       revision: { headerVersion: 2, bodyVersion: 3 } };
     const owner = createProfileOperations({ readCatalog: () => ({ ...activeAuthority, status: 'ready', records: [], diagnostics: [], referenceGuardRevision: 'absent' }),
@@ -534,7 +534,7 @@ describe('Profile semantic operations', () => {
     const replacementRef = 'happier:shared-secret:v1:replacement-token';
     const content = { kind: 'launch-profile.v1', profile: { ...profile, id: retainedId }, secretBindings: { TOKEN: inheritedRef } };
     const artifact = { artifactId: 'retained-published-profile',
-      header: { kind: 'launch-profile.v1', profileId: retainedId, name: profile.name },
+      header: { kind: 'launch-profile.v1', presetId: retainedId, name: profile.name },
       body: JSON.stringify(content), access: 'view' as const, revision: { headerVersion: 2, bodyVersion: 3 } };
     const captured: Array<Parameters<ProfileOperationsPorts['writeRecord']>[0]> = [];
     let catalog: ProfileCatalogSnapshotV1 = { ...activeAuthority, status: 'ready', records: [],
@@ -562,7 +562,7 @@ describe('Profile semantic operations', () => {
   it('refuses a real retained Artifact body edit rather than normalizing it into reference-only membership', async () => {
     const retained = { ...profile, name: ' Alpha ' };
     const artifact = { artifactId: 'retained-body-profile',
-      header: { kind: 'launch-profile.v1', profileId: retained.id, name: retained.name },
+      header: { kind: 'launch-profile.v1', presetId: retained.id, name: retained.name },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: retained, secretBindings: {} }),
       access: 'view' as const, revision: { headerVersion: 2, bodyVersion: 3 } };
     let writes = 0;
@@ -584,7 +584,7 @@ describe('Profile semantic operations', () => {
     } };
     const body = JSON.stringify({ kind: 'launch-profile.v1', profile: retained, secretBindings: {} });
     const artifact = { artifactId: 'retained-map-order-profile',
-      header: { kind: 'launch-profile.v1', profileId: retained.id, name: retained.name },
+      header: { kind: 'launch-profile.v1', presetId: retained.id, name: retained.name },
       body, access: 'view' as const, revision: { headerVersion: 2, bodyVersion: 3 } };
     let captured: unknown;
     const owner = createProfileOperations({ readCatalog: () => ({ ...activeAuthority, status: 'ready', records: [],
@@ -602,7 +602,7 @@ describe('Profile semantic operations', () => {
     expect(artifact.body).toBe(body);
   });
   it('attaches private fields to a granted Artifact with the explicit absent-membership guard', async () => {
-    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: 'a', name: 'Alpha' },
+    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', presetId: 'a', name: 'Alpha' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }), access: 'view' as const,
       revision: { headerVersion: 2, bodyVersion: 3 } };
     let captured: unknown;
@@ -616,7 +616,7 @@ describe('Profile semantic operations', () => {
       record: { definition: { kind: 'artifact', artifactId: artifact.artifactId }, secretBindings: { TOKEN: 'secret-kept' } } });
   });
   it('does not reuse a granted visible identity for an unrelated new definition or duplicate', async () => {
-    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: 'a', name: 'Alpha' },
+    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', presetId: 'a', name: 'Alpha' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }), access: 'view' as const,
       revision: { headerVersion: 2, bodyVersion: 3 } };
     const source = ProfileRecordV1Schema.parse({ ...row, id: 'b', definition: { kind: 'inline', profile: { ...profile, id: 'b', name: 'Beta' } } });
@@ -633,7 +633,7 @@ describe('Profile semantic operations', () => {
   });
 
   it('never acknowledges an edited shared body by writing only a new membership', async () => {
-    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: 'a', name: 'Alpha' },
+    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', presetId: 'a', name: 'Alpha' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }), access: 'edit' as const,
       revision: { headerVersion: 2, bodyVersion: 3 } };
     let writes = 0;
@@ -646,7 +646,7 @@ describe('Profile semantic operations', () => {
     expect(writes).toBe(0);
   });
   it('requires the separately captured Artifact revision before editing an Artifact-owned Profile body', async () => {
-    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: 'a', name: 'Alpha' },
+    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', presetId: 'a', name: 'Alpha' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }), access: 'edit' as const,
       revision: { headerVersion: 2, bodyVersion: 3 } };
     const membership = ProfileRecordV1Schema.parse({ ...row, definition: { kind: 'artifact', artifactId: artifact.artifactId } });
@@ -671,7 +671,7 @@ describe('Profile semantic operations', () => {
     expect(writes).toBe(1);
   });
   it('allows an Artifact body edit with unchanged effective bindings without pinning inherited defaults', async () => {
-    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: 'a', name: 'Alpha' },
+    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', presetId: 'a', name: 'Alpha' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: { RESOURCE_DEFAULT: 'secret-default' } }), access: 'edit' as const,
       revision: { headerVersion: 2, bodyVersion: 3 } };
     const membership = ProfileRecordV1Schema.parse({ ...row, definition: { kind: 'artifact', artifactId: artifact.artifactId } });
@@ -690,7 +690,7 @@ describe('Profile semantic operations', () => {
   });
 
   it.each([null, 'happier:shared-secret:v1:secret-selected'])('saves an Artifact private binding %s without publishing or losing neighboring none masks', async selection => {
-    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: 'a', name: 'Alpha' },
+    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', presetId: 'a', name: 'Alpha' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: { TOKEN: 'secret-default', INHERITED: 'secret-inherited' } }),
       access: 'edit' as const, revision: { headerVersion: 2, bodyVersion: 3 } };
     const originalBody = artifact.body;
@@ -718,7 +718,7 @@ describe('Profile semantic operations', () => {
   });
 
   it.each(['updated', 'conflict'] as const)('reconciles combined Artifact body/private binding Save with an Artifact %s acknowledgement', async bodyOutcome => {
-    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: 'a', name: 'Alpha' },
+    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', presetId: 'a', name: 'Alpha' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: { DEFAULT: 'secret-default' } }),
       access: 'edit' as const, revision: { headerVersion: 2, bodyVersion: 3 } };
     let record = ProfileRecordV1Schema.parse({ ...row, definition: { kind: 'artifact', artifactId: artifact.artifactId },
@@ -749,7 +749,7 @@ describe('Profile semantic operations', () => {
       { name: 'TOKEN', kind: 'secret' as const, required: true },
       { name: 'KEPT', kind: 'secret' as const, required: true },
     ] };
-    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: 'a', name: 'Alpha' },
+    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', presetId: 'a', name: 'Alpha' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: artifactProfile, secretBindings: {} }),
       access: 'edit' as const, revision: { headerVersion: 2, bodyVersion: 3 } };
     let record = ProfileRecordV1Schema.parse({ ...row, definition: { kind: 'artifact', artifactId: artifact.artifactId },
@@ -771,7 +771,7 @@ describe('Profile semantic operations', () => {
   });
 
   it('refuses stale row, Artifact and retired Home evidence before either Save mutation', async () => {
-    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: 'a', name: 'Alpha' },
+    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', presetId: 'a', name: 'Alpha' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }), access: 'edit' as const,
       revision: { headerVersion: 2, bodyVersion: 3 } };
     const membership = ProfileRecordV1Schema.parse({ ...row, definition: { kind: 'artifact', artifactId: artifact.artifactId } });
@@ -794,7 +794,7 @@ describe('Profile semantic operations', () => {
   });
 
   it('never edits an Artifact body after the private row writer refuses its captured authority', async () => {
-    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: 'a', name: 'Alpha' },
+    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', presetId: 'a', name: 'Alpha' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile, secretBindings: {} }), access: 'edit' as const,
       revision: { headerVersion: 2, bodyVersion: 3 } };
     const membership = ProfileRecordV1Schema.parse({ ...row, definition: { kind: 'artifact', artifactId: artifact.artifactId } });

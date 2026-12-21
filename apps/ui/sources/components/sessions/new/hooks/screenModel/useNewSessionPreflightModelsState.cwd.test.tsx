@@ -101,7 +101,7 @@ describe('useNewSessionPreflightModelsState', () => {
         cwd: '/repo',
         probeContext: {
           cacheKeySuffixParts: ['appServer'],
-          capabilityParams: { profileId: 'profile-a' },
+          capabilityParams: { presetId: 'profile-a' },
         },
       } as any);
       return null;
@@ -121,7 +121,7 @@ describe('useNewSessionPreflightModelsState', () => {
       method: 'probeModels',
       params: expect.objectContaining({
         cwd: '/repo',
-        profileId: 'profile-a',
+        presetId: 'profile-a',
       }),
     });
   });

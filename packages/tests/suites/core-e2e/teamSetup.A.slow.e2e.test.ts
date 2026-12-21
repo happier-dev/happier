@@ -781,7 +781,7 @@ describe('Project environment preparation', () => {
     await spawnAndObserveAgent('postgres://private-native-sentinel/next');
     const profileId = `environment-${randomUUID()}`;
     const now = Date.now();
-    const profile = await account.executeAsPerson('launch_profiles.create', { expectedRevision: 'absent', profile: {
+    const profile = await account.executeAsPerson('session_presets.create', { expectedRevision: 'absent', profile: {
       v: 2, id: profileId, name: 'Environment precedence', createdAt: now, updatedAt: now,
       extraEnvironmentVariables: [{ name: 'DATABASE_URL', value: 'postgres://profile-choice/db' }],
       envVarRequirements: [{ name: 'DATABASE_URL', kind: 'config', required: true }],

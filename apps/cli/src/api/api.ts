@@ -849,8 +849,8 @@ export class ApiClient {
           ...((!recipe?.managedCreation || ownerRecipientFingerprint !== undefined) && localBirthMachineId && 'sharedMetadata' in metadataEnvelopeFields
             ? { localBirthMachineId } : {}),
           ...(launchInstallationId && localBirthMachineId ? { launchMachineId: localBirthMachineId, launchInstallationId } : {}),
-          ...('sharedMetadata' in metadataEnvelopeFields && typeof creationMetadata.profileId === 'string'
-            ? { launchProfileId: creationMetadata.profileId } : {}),
+          ...('sharedMetadata' in metadataEnvelopeFields && typeof creationMetadata.presetId === 'string'
+            ? { presetId: creationMetadata.presetId } : {}),
           body: {
             tag: opts.tag,
             ...(recipe?.recordAssociationKey === undefined ? {} : { recordAssociationKey: recipe.recordAssociationKey }),

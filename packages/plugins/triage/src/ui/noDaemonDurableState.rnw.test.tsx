@@ -450,7 +450,7 @@ describe('durable Account state with no daemon reachable', () => {
                 label: 'Discuss',
                 enabled: true,
                 appliesTo: ['pullRequest'],
-                profileId: null,
+                presetId: null,
                 workspaceMode: 'reference_only',
                 target: { kind: 'agent', promptInvocationId: 'prompt-1', delivery: 'compose' },
             }],
@@ -478,7 +478,7 @@ describe('durable Account state with no daemon reachable', () => {
                 label: 'Discuss',
                 enabled: true,
                 appliesTo: ['pullRequest'],
-                profileId: null,
+                presetId: null,
                 workspaceMode: 'reference_only',
                 target: { kind: 'agent', promptInvocationId: 'prompt-1', delivery: 'compose' },
             }],
@@ -499,7 +499,7 @@ describe('durable Account state with no daemon reachable', () => {
             v: 1,
             actions: [{
                 actionId: 'action-1', label: 'Discuss', enabled: true,
-                appliesTo: ['pullRequest'], profileId: null, workspaceMode: 'reference_only',
+                appliesTo: ['pullRequest'], presetId: null, workspaceMode: 'reference_only',
                 target: { kind: 'agent', promptInvocationId: 'prompt-1', delivery: 'compose' },
             }],
         };

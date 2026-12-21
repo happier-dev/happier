@@ -411,7 +411,7 @@ else if (args[0] === 'review') {
           runClass: 'bounded', ioMode: 'request_response',
           ...(isCodeRabbit ? { modelSelection: null, connectedServices: null } : {}),
           resolvedRole: resolveExecutionRunRoleV1({ roleId: 'reviewer', accountRoleOverrides: { status: 'ready', overrides: {} } }),
-          ...(isNative ? { profileId: `${identity.pluginId}/review`, profileSourceCustody: sourceCustody } : {}),
+          ...(isNative ? { runProfileId: `${identity.pluginId}/review`, runProfileSourceCustody: sourceCustody } : {}),
           intentInput: ReviewStartInputSchema.parse({ reviewers: [{ kind: 'engine', engineId: engine!.agent.id }],
             ...(reviewRound ? { reviewRound, reviewRoundSettlement: 'execution', reviewReviewerId: engine!.agent.id } : {}),
             instructions: 'Review uncommitted changes.', scope: 'changes', changeType: 'uncommitted', base: { kind: 'none' } }) });
@@ -646,7 +646,7 @@ else if (args[0] === 'review') {
           backendId: agentId, backendTarget: { kind: 'builtInAgent', agentId },
           runnerAgentTarget: { kind: 'agent', identity: agent },
           scope: 'detached', permissionMode: 'read_only', runId: `environment-${connected}`,
-          start: { intent: 'agent', profileId: 'agent' },
+          start: { intent: 'agent', runProfileId: 'agent' },
           secretReferenceEnvironment: { AGY_ACP_CCPA_BASE_URL: 'https://native.example',
             agy_acp_ccpa_project: 'native-project' },
           connectedServices: { v: 2, bindingsByServiceId: { [`${service.pluginId}/${service.localId}`]: connected

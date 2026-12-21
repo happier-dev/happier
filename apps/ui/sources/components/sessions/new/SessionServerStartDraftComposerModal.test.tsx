@@ -348,7 +348,7 @@ describe('mounted Session server-start recipe composer', () => {
         return SessionServerStartSpawnDraftV1Schema.parse({
             executionTarget: { serverId, machineId: 'machine-1' }, directory: { kind: 'path', path: '/repo' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-            title: 'Intake', roleId: 'intake', profileId: 'work', permissionMode: 'read-only',
+            title: 'Intake', roleId: 'intake', presetId: 'work', permissionMode: 'read-only',
             allowedTools: ['mcp__intake__*'], unlistedTools: 'deny',
             organizationPlacement: { folderId: 'intake', tagIds: ['mail'] },
             capabilitySelection: { mcp: { v: 1, managedServersEnabled: false, forceIncludeServerIds: ['intake'], forceExcludeServerIds: [] } },
@@ -579,7 +579,7 @@ describe('mounted Session server-start recipe composer', () => {
                         } },
                     } });
                     if (!settled || settled.kind !== 'serverStartDraft') throw new Error('Missing recipe settlement');
-                    expect(settled.draft).not.toHaveProperty('profileId');
+                    expect(settled.draft).not.toHaveProperty('presetId');
                     expect(PluginUiJsonObjectV1Schema.safeParse(settled.draft).success).toBe(true);
                     expect(SessionServerStartSpawnDraftV1Schema.safeParse(settled.draft).success).toBe(true);
                 } else {
@@ -602,7 +602,7 @@ describe('mounted Session server-start recipe composer', () => {
             kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
         const request = {
             action: { actionId: 'walk-comparison', label: 'Walk through', enabled: true, appliesTo: ['pullRequest'],
-                profileId: null, workspaceMode: 'reference_only',
+                presetId: null, workspaceMode: 'reference_only',
                 target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' } },
             entryRef, sourceInstance: { source: entryRef.source, sourceInstanceId: '11111111-1111-4111-8111-111111111111' },
             display: { locator: { v: 1, webUrl: 'https://example.test/pull/17' }, scopeLabel: 'example/repository' },

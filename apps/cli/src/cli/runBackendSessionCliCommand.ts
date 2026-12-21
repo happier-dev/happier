@@ -486,7 +486,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           )
         ) {
           throw new Error(
-            'Foreground Profile admission requires an exact account settings scope',
+            'Foreground Preset admission requires an exact account settings scope',
           );
         }
         const [{ ensureDaemonRunningForSessionCommand }, { admitDaemonForegroundAgentRuntime }, { projectResolvedAgentBackendTarget }] = await Promise.all([
@@ -512,7 +512,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             executionTarget,
             directory: { kind: 'path', path: directoryIntent }, agentTarget: selectedAgentTarget,
             agentArgs: parsed.providerArgs,
-            ...(selectedProfile ? { profileId: selectedProfile.id } : {}),
+            ...(selectedProfile ? { presetId: selectedProfile.id } : {}),
             ...(parsed.secretReferenceOverlay ? { secretReferenceOverlay: parsed.secretReferenceOverlay } : {}),
             ...(authoredSelection ? { modelSelection: authoredSelection } : {}),
             ...(automaticModelInput ? { modelSelectionInput: automaticModelInput } : {}),
@@ -579,7 +579,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             ...(resolved.permissionMode ? { permissionMode: resolved.permissionMode } : {}),
             ...(resolved.permissionModeUpdatedAt !== undefined ? { permissionModeUpdatedAt: resolved.permissionModeUpdatedAt } : {}),
             ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
-            ...(selectedProfile ? { profileId: selectedProfile.id } : {}),
+            ...(selectedProfile ? { presetId: selectedProfile.id } : {}),
             ...(selectedProfile?.profileRecordRevision !== undefined
               ? { profileRecordRevision: selectedProfile.profileRecordRevision }
               : {}),

@@ -90,7 +90,7 @@ export type ExecutionRunManagerStartParams = Readonly<{
   workflowScope?: NonNullable<ReviewCommentPrincipalHeaderV1['workflowScope']>;
   intent: ExecutionRunIntent;
   roleId?: string;
-  launchProfileId?: string;
+  presetId?: string;
   /** Host-resolved prompt choices. An empty object means the Preset supplied no overrides. */
   admittedRunPromptBehaviorOverrides?: import('@happier-dev/protocol/prompts/codingPromptBehaviorV1').CodingPromptBehaviorOverridesV1;
   /** Host-resolved admission snapshot, never a caller-authored RPC field. */
@@ -184,8 +184,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   notifyParentOnCompletion?: boolean;
   /** Captured at creation by the owning Account host; never accepted from Run request input. */
   runReportPolicy?: FollowPolicyV1;
-  profileId?: string | null;
-  profileSourceCustody?: import('@happier-dev/protocol').PluginSourceCustodyV1 | null;
+  runProfileId?: string | null;
+  runProfileSourceCustody?: import('@happier-dev/protocol').PluginSourceCustodyV1 | null;
   // Internal runtime override for bounded-run timeouts. Not part of the public RPC contract.
   boundedTimeoutMs?: number;
   resumeHandle?: ExecutionRunResumeHandle | null;
@@ -259,9 +259,9 @@ export type ExecutionRunState = Readonly<{
   depth: number;
   intent: ExecutionRunManagerStartParams['intent'];
   roleId?: string;
-  launchProfileId?: string;
-  profileId?: string | null;
-  profileSourceCustody?: import('@happier-dev/protocol').PluginSourceCustodyV1 | null;
+  presetId?: string;
+  runProfileId?: string | null;
+  runProfileSourceCustody?: import('@happier-dev/protocol').PluginSourceCustodyV1 | null;
   backendTarget: BackendTargetRefV1;
   backendId: string;
   instructions: string;

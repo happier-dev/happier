@@ -584,7 +584,7 @@ describe('workflow progress v1', () => {
         },
         updatedAt: 41,
       },
-      profileId: 'reviewer',
+      presetId: 'reviewer',
       permissionMode: 'safe-yolo',
       sessionConfigOptionOverrides: {
         v: 1,
@@ -623,7 +623,7 @@ describe('workflow progress v1', () => {
         },
         updatedAt: 41,
       },
-      profileId: 'reviewer',
+      presetId: 'reviewer',
       permissionMode: 'safe-yolo',
       sessionConfigOptionOverrides: {
         v: 1,
@@ -665,7 +665,7 @@ describe('workflow progress v1', () => {
   it('compares retained runtime selections canonically and fails closed for missing or invalid witnesses', () => {
     const selected = projectWorkflowRetainedRuntimeSelectionV1({
       permissionMode: 'safe-yolo',
-      profileId: 'reviewer',
+      presetId: 'reviewer',
       connectedServices: {
         v: 1,
         bindingsByServiceId: {
@@ -680,7 +680,7 @@ describe('workflow progress v1', () => {
         },
         v: 1,
       },
-      profileId: 'reviewer',
+      presetId: 'reviewer',
       permissionMode: 'safe-yolo',
     };
 
@@ -696,7 +696,7 @@ describe('workflow progress v1', () => {
     })).toBe(false);
     expect(areWorkflowRetainedRuntimeSelectionsEqualV1(selected, {
       ...reordered,
-      profileId: undefined,
+      presetId: undefined,
     })).toBe(false);
   });
 

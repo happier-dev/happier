@@ -26,7 +26,7 @@ it('native Send delivers an unbound Task into the chosen workspace while preserv
     const repository = { kind: 'github', deployment: 'https://github.com', repository: 'happier-dev/triage-qa-sandbox' } as const;
     const acceptedWorkspace = { checkout: { serverId: session.serverId, workspaceId: 'workspace-a', machineId: 'machine-a', rootPath: '/workspaces/qa' }, repository };
     const action = { actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, label: 'Fix', enabled: true, appliesTo: ['issue'],
-        profileId: null, workspaceMode: 'repository',
+        presetId: null, workspaceMode: 'repository',
         target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Repair this issue.', delivery: 'compose' },
     } as const satisfies TriageActionV1;
     const request = { action, entryRef, sourceInstance: instance.instance,

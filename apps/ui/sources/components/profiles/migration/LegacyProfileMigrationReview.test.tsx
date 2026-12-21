@@ -92,7 +92,7 @@ describe('LegacyProfileMigrationReview', () => {
         rpc.reset();
         rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREVIEW, request => preview(request));
         rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFIRM, request => confirm(request));
-        serverId = (await account.restore({ waivedActions: ['launch_profiles.legacy.convert'] })).serverId;
+        serverId = (await account.restore({ waivedActions: ['session_presets.legacy.convert'] })).serverId;
     });
 
     it('requires a preview before confirm and rehydrates the acknowledged settings version after success', async () => {

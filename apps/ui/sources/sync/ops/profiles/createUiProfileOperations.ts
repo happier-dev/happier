@@ -24,6 +24,7 @@ export type UiProfileOperationsOptions = Readonly<{
     selectionMemory?: Readonly<{ lastUsedProfile: string | null }>;
     /** Named reads/editing demand builtin visibility only after authoritative membership admission. */
     addressedProfileId?: string;
+    legacySourceMachineId?: string;
     readSelectionMemory?: () => Promise<Readonly<{ lastUsedProfile: string | null }>>;
     /** Captured Action memory owner. */
     clearRememberedProfile?: (input: Readonly<{ id: string }>) => Promise<void>;
@@ -155,7 +156,9 @@ export async function createUiProfileOperationsInContext(options: UiProfileOpera
     options.context.assertCurrent();
     // Once destination authority is established, historical maintenance belongs
     // to the scoped catalog loader, not the lifetime of this admitted Action.
-    const projection = await readProfileCatalogProjectionInContext(options.context, options.signal, { deferCleanup: true });
+    const projection = await readProfileCatalogProjectionInContext(options.context, options.signal, {
+        deferCleanup: true, legacySourceMachineId: options.legacySourceMachineId,
+    });
     const catalog = projection.catalog;
     const selectionMemory = options.selectionMemory ?? (options.addressedProfileId && options.readSelectionMemory
         && catalog.status === 'ready' && catalog.source === 'destination'

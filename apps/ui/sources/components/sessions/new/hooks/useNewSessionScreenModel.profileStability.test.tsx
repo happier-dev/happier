@@ -114,7 +114,7 @@ describe('remembered launch profile through real New Session state', () => {
         const host = { params: { machineId: 'studio', backendTargetKey: explicitTargetKey }, targetServerId: savedHome.id,
             setParams: () => {}, openDraft: () => {}, onHandedOff: () => {}, demanded: false };
         const outcome = seedAndOpenNewSession({
-            seed: { profileId, directoryIntent: { kind: 'path', path: '/home/owner' }, attachments: [{
+            seed: { presetId: profileId, directoryIntent: { kind: 'path', path: '/home/owner' }, attachments: [{
                 attachmentLocalId: 'entry', value: { key: 'entry:56', value: { v: 1 }, presentation: { label: 'Issue #56' } },
             }] }, pluginId: 'happier.triage', scope, isCurrent: () => true, navigateToNewSession: () => {},
         });

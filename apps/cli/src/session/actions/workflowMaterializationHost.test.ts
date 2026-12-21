@@ -122,7 +122,7 @@ describe('exact-machine workflow materialization effects', () => {
       'test.agent/auth': { source: 'connected' as const, selection: 'profile' as const, profileId: 'parent-account' },
     } };
     const origin = { sessionId, machineId: 'origin-machine', directory: '/repo', agentTarget,
-      runtimeSelection: { agentTarget, profileId: 'parent-launch', connectedServices } };
+      runtimeSelection: { agentTarget, presetId: 'parent-launch', connectedServices } };
     const selection = (machineId: string) => resolveWorkflowStepSelectionV1({ defaults: { agentTarget },
       roleSelection: projectWorkflowConversationRoleSelection(origin, machineId) }).selection;
     expect(selection('origin-machine')).toMatchObject({ profileId: 'parent-launch', connectedServices });

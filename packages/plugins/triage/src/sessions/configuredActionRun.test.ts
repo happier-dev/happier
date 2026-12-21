@@ -25,7 +25,7 @@ import { runTriageConfiguredActionV1, runTriageConfiguredHandoffV1, type TriageC
 import { createTriageEntrySessionStartController, type TriageStartHostV1 } from './entrySessionStartController.js';
 import { createTriageBulkEntrySessionsController } from './bulkEntrySessionsController.js';
 import { continueTriagePullRequestReviewV1, prepareTriagePullRequestReviewContinuationV1 } from './pullRequestReviewContinuation.js';
-import { readTriageActionsForSurface } from '../actions/actionsCatalog.js';
+import { administerTriageAction, readTriageActionsForSurface } from '../actions/actionsCatalog.js';
 import { createTestkitAccountKv } from '../settings/testkit/accountKv.test-support.js';
 import { mutateTriageAction, TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../settings/actions.js';
 import { parseTriageComposerEntryAttachmentValue, readTriageComposerForgeEvidenceV1 } from '../composer/attachmentValue.js';
@@ -79,7 +79,7 @@ function parseEntryExecutionInput(input: Readonly<{
 
 const action = {
     actionId: 'custom-fix', label: 'Repair', enabled: true, appliesTo: ['issue'],
-    profileId: null, workspaceMode: 'reference_only',
+    presetId: null, workspaceMode: 'reference_only',
     target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Repair this issue.', delivery: 'send' },
 } as const satisfies TriageActionV1;
 const catalog = TriageReadActionsResultV1Schema.parse({ v: 1, availability: 'parsed', revision: '1', actions: [action] });
@@ -599,7 +599,7 @@ describe('configured action execution through the shared Session owner', () => {
             executeAction: async (id: string, value: JsonValue) => {
                 if (triageBoundaryActionId(id) === 'actions/read-v1') return preference === 'ask' || preference === 'fixed'
                     ? { ...builtinCatalog, actions: builtinCatalog.actions.map(action => action.actionId === 'investigate'
-                        ? { ...action, profileId: 'diagnosis' } : action) } : builtinCatalog;
+                        ? { ...action, presetId: 'diagnosis' } : action) } : builtinCatalog;
                 if (triageBoundaryActionId(id) === 'sessions/link-entry-v1') return { v: 1, status: 'linked' };
                 if (id === 'sessions.spawn.profiles.list') return { items: [{ id: 'diagnosis', name: 'Diagnosis',
                     preferredAgentTargetKey: targetKey, placement: preference === 'ask' ? 'ask'
@@ -682,7 +682,7 @@ describe('configured action execution through the shared Session owner', () => {
             openNewSession: async (seed: OpenNewSessionRequest) => { seeds.push(seed); },
             context: async () => ({ accountScope: { serverId: 'server-a', accountId: 'account-a' } }),
             executeAction: async (id: string, value: JsonValue) => {
-                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, profileId: 'saved-profile' }] };
+                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, presetId: 'saved-profile' }] };
                 if (triageBoundaryActionId(id) === 'sessions/start-entry-v1') return startTriageEntrySession(
                     TriageStartEntrySessionInputV1Schema.parse(value), { execute: invoker.execute, linkSession: createTestkitEntrySessionLinkWriter(collections) });
                 if (triageBoundaryActionId(id) === 'sessions/link-entry-v1') return { v: 1, status: 'linked' };
@@ -712,18 +712,30 @@ describe('configured action execution through the shared Session owner', () => {
         const collections = createTestkitCorpusCollections().collections;
         const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } };
         const targetKey = buildAgentTargetKeyV2(agentTarget);
+        const savedPresetId = 'saved-profile';
+        const accountKv = createTestkitAccountKv();
+        const authoring = { catalog: accountKv.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1), mintActionId: () => 'unused' };
+        const before = await readTriageActionsForSurface({ v: 1 }, authoring);
+        const saved = await administerTriageAction({
+            v: 1, kind: 'update', expectedRevision: before.revision, actionId: 'fix',
+            label: action.label, enabled: true, appliesTo: action.appliesTo, presetId: savedPresetId,
+            workspaceMode: 'reference_only', target: { kind: 'agent', promptInvocationId: null, delivery: 'send' },
+        }, authoring);
+        expect(saved.status).toBe('applied');
         const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess({ sessionId: 'saved-no-folder' })],
             send: [{ status: 'accepted', localId: 'saved-default-input' }] });
         const host = {
             version: () => ({ methods: [] }),
             context: async () => ({ accountScope: { serverId: 'server-a', accountId: 'account-a' } }),
             executeAction: async (id: string, value: JsonValue) => {
-                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, profileId: 'saved-profile' }] };
+                if (triageBoundaryActionId(id) === 'actions/read-v1') {
+                    return readTriageActionsForSurface({ v: 1 }, { catalog: accountKv.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1) });
+                }
                 if (triageBoundaryActionId(id) === 'sessions/start-entry-v1') return startTriageEntrySession(
                     TriageStartEntrySessionInputV1Schema.parse(value), { execute: invoker.execute,
                         linkSession: createTestkitEntrySessionLinkWriter(collections) });
                 if (triageBoundaryActionId(id) === 'sessions/link-entry-v1') return { v: 1, status: 'linked' };
-                if (id === 'sessions.spawn.profiles.list') return { items: [{ id: 'saved-profile', name: 'Saved defaults',
+                if (id === 'sessions.spawn.profiles.list') return { items: [{ id: savedPresetId, name: 'Saved defaults',
                     preferredAgentTargetKey: targetKey, placement: { fixed: { serverId: 'server-a', machineId: 'machine-a' },
                         directoryIntent: { kind: 'managed' } }, checkout: 'reuse_workspace' }], coverage: 'complete' };
                 if (id === 'projects.list') return { items: [], truncated: false };
@@ -731,10 +743,10 @@ describe('configured action execution through the shared Session owner', () => {
                 return invoker.execute(id as Parameters<typeof invoker.execute>[0], value as Parameters<typeof invoker.execute>[1]);
             },
         };
-        // Only host RPC is replaced; catalog/profile reads and all launch owners stay real.
+        // The Triage catalog uses its real reader and writer. Preset inventory and Session execution cross host RPC.
         const selected = { entryRef: entry.entryRef, sourceInstanceId: entry.sourceInstance.sourceInstanceId };
         const input = parseHandoffInput({ v: 1, handoff: {
-            task: 'fix', configuredActionId: action.actionId, context: { kind: 'entry', entry: selected },
+            task: 'fix', configuredActionId: 'fix', context: { kind: 'entry', entry: selected },
             evidence: [{ kind: 'entry', entry: selected }],
             sessionChoice: { kind: 'configured' }, agentChoice: { kind: 'configured' }, delivery: 'configured',
         } });
@@ -743,7 +755,7 @@ describe('configured action execution through the shared Session owner', () => {
         expect(result.handoff, JSON.stringify(result)).toMatchObject({ kind: 'sendResult', session: { serverId: 'server-a', sessionId: 'saved-no-folder' } });
         expect(invoker.callsFor('session.spawn_new')[0]?.input).toMatchObject({
             executionTarget: { serverId: 'server-a', machineId: 'machine-a' }, agentTarget,
-            directory: { kind: 'managed' }, profileId: 'saved-profile',
+            directory: { kind: 'managed' }, presetId: savedPresetId,
         });
         expect(invoker.callsFor('session.message.send')).toHaveLength(1);
     });
@@ -1087,7 +1099,7 @@ describe('configured action execution through the shared Session owner', () => {
         const targetKey = buildAgentTargetKeyV2(agentTarget);
         const { serverId, machineId } = TESTKIT_SELECTED_WORKSPACE;
         const rootPath = '/workspaces/selected-project';
-        const configured = { ...action, appliesTo: ['pullRequest'], workspaceMode: 'pull_request', profileId: 'fix-profile' };
+        const configured = { ...action, appliesTo: ['pullRequest'], workspaceMode: 'pull_request', presetId: 'fix-profile' };
         const base = fixture.context.services.actions;
         const context = {
             ...fixture.context,
@@ -1140,7 +1152,7 @@ describe('configured action execution through the shared Session owner', () => {
             send: [{ status: 'accepted', localId: 'native-alert-input' }] });
         const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } };
         const targetKey = buildAgentTargetKeyV2(agentTarget);
-        const configured = { ...action, actionId: 'investigate', appliesTo: ['errorIssue'], profileId: 'diagnosis',
+        const configured = { ...action, actionId: 'investigate', appliesTo: ['errorIssue'], presetId: 'diagnosis',
             target: { ...action.target, seededFallbackInstruction: 'Investigate this alert with read diagnostics.' } };
         const selected = { entryRef: entry.entryRef, sourceInstanceId: entry.sourceInstance.sourceInstanceId };
         const calls: unknown[] = [];
@@ -1361,7 +1373,7 @@ describe('configured action execution through the shared Session owner', () => {
         const sendAddresses: unknown[] = [];
         const agentTarget: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } };
         const targetKey = buildAgentTargetKeyV2(agentTarget);
-        const configured = { ...action, actionId: 'fix', appliesTo: [subject], profileId: 'profile-a', workspaceMode: 'repository',
+        const configured = { ...action, actionId: 'fix', appliesTo: [subject], presetId: 'profile-a', workspaceMode: 'repository',
             target: { ...action.target, seededFallbackInstruction: 'Fix the finding using the selected Agent and current approval policy.', delivery } };
         const protocol = { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 };
         const host = {
@@ -1457,7 +1469,7 @@ describe('configured action execution through the shared Session owner', () => {
         if (evidenceKind === 'entry') {
             const headless = { ...host, version: () => ({ methods: [] }),
                 executeAction: async (id: string, value: JsonValue) => triageBoundaryActionId(id) === 'actions/read-v1'
-                    ? { ...catalog, actions: [{ ...configured, profileId: null }] }
+                    ? { ...catalog, actions: [{ ...configured, presetId: null }] }
                     : host.executeAction(id, value) } as unknown as TestAccountActionContext['ui']; // Headless host transport, no mounted chooser/composer.
             const newInput = parseHandoffInput({ ...input,
                 handoff: { ...input.handoff, sessionChoice: { kind: 'new' } } });
@@ -1706,7 +1718,7 @@ describe('configured action execution through the shared Session owner', () => {
         const host = {
             executeAction: async (id: string, value: JsonValue, options?: unknown) => {
                 effects.push(triageBoundaryActionId(id));
-                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, actionId: 'fix', profileId: 'profile-a', workspaceMode: 'repository' }] };
+                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, actionId: 'fix', presetId: 'profile-a', workspaceMode: 'repository' }] };
                 if (id === 'sessions.spawn.profiles.list') return { items: [{ id: 'profile-a', name: 'Selected profile',
                     preferredAgentTargetKey: targetKey, checkout: 'reuse_workspace' }] };
                 if (id === 'agents.backends.list') return { items: [{ targetKey, agentTarget, enabled: true }] };
@@ -1775,7 +1787,7 @@ describe('configured action execution through the shared Session owner', () => {
             openNewSession: async (request: unknown) => { seeds.push(request); },
             executeAction: async (id: string) => {
                 effects.push(triageBoundaryActionId(id));
-                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, actionId: 'fix', profileId: 'profile-a', workspaceMode: 'repository' }] };
+                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, actionId: 'fix', presetId: 'profile-a', workspaceMode: 'repository' }] };
                 if (id === 'sessions.spawn.profiles.list') return { items: [{ id: 'profile-a', name: 'Selected profile',
                     preferredAgentTargetKey: targetKey, checkout: 'ask' }] };
                 if (id === 'agents.backends.list') return { items: [{ targetKey, agentTarget, enabled: true }] };
@@ -1791,7 +1803,7 @@ describe('configured action execution through the shared Session owner', () => {
         } }), { ui: host, serverId: 'outer-home', signal: new AbortController().signal } as unknown as TestAccountActionContext);
         expect(result).toMatchObject({ v: 1, handoff: { kind: 'composed', destination: { kind: 'newSessionDraft' } } });
         expect(selections).toEqual([]);
-        expect(seeds).toEqual([expect.objectContaining({ prompt: expect.stringMatching(/release notes/i), profileId: 'profile-a', checkoutIntent: 'ask' })]);
+        expect(seeds).toEqual([expect.objectContaining({ prompt: expect.stringMatching(/release notes/i), presetId: 'profile-a', checkoutIntent: 'ask' })]);
         expect(effects).not.toContain('session.spawn_new');
     });
     it.each(['ready', 'conflict', 'unavailable', 'wrongSession'] as const)('preserves the existing draft while composing selected evidence (%s)', async (availability) => {
@@ -1867,7 +1879,7 @@ describe('configured action execution through the shared Session owner', () => {
             readSession: async () => ({ sessionId: 'session-a', serverId: 'server-a', agentTarget: { ...target, definitionId: 'session-definition' } }),
             executeAction: async (id: string) => {
                 effects.push(triageBoundaryActionId(id));
-                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, actionId: 'fix', profileId: kind === 'configured' ? 'profile-a' : null }] };
+                if (triageBoundaryActionId(id) === 'actions/read-v1') return { ...catalog, actions: [{ ...action, actionId: 'fix', presetId: kind === 'configured' ? 'profile-a' : null }] };
                 if (id === 'sessions.spawn.profiles.list') return { items: [{ id: 'profile-a', name: 'Selected profile', preferredAgentTargetKey: targetKey }] };
                 if (id === 'agents.backends.list') return { items: [{ targetKey, agentTarget: target, enabled: true }] };
                 if (id === 'session.message.send') return { status: 'accepted', localId: 'existing-agent-input' };
@@ -1878,7 +1890,7 @@ describe('configured action execution through the shared Session owner', () => {
             task: 'draftReleaseNotes', configuredActionId: 'fix', context: { kind: 'repository', repository },
             evidence: [{ kind: 'releaseNotes', repository, selector: { kind: 'proposed', tagName: 'v1', targetCommitish: 'main' }, contextText: 'Notes' }],
             sessionChoice: { kind: 'existing', session: 'session-a' },
-            agentChoice: kind === 'profile' ? { kind, profileId: 'profile-a' } : kind === 'target' ? { kind, targetKey } : { kind }, delivery: 'send',
+            agentChoice: kind === 'profile' ? { kind, presetId: 'profile-a' } : kind === 'target' ? { kind, targetKey } : { kind }, delivery: 'send',
         } });
         expect(await createTriageRunConfiguredActionHandler()(input, { ui: host, signal: new AbortController().signal,
             sessionTargetsV1: { targets: [{ serverId: 'server-a', sessionId: 'session-a' }] } } as unknown as TestAccountActionContext))

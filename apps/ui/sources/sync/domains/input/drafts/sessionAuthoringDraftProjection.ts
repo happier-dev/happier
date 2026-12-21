@@ -138,7 +138,7 @@ export function projectNewSessionDraftSyncedAuthoringFields(params: Readonly<{
                 fallbackAgentId: draft.agentType,
             }),
         ...(draft.transcriptStorage !== undefined ? { transcriptStorage: draft.transcriptStorage } : {}),
-        profileId: draft.selectedProfileId,
+        presetId: draft.selectedProfileId,
         ...(draft.approvalProfileId === undefined ? {} : { approvalProfileId: draft.approvalProfileId }),
         ...(draft.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: draft.multiProviderPoolId }),
         ...(draft.resumeSessionId ? { resumeSessionId: draft.resumeSessionId } : {}),

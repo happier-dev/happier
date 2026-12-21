@@ -24,7 +24,7 @@ describe('stack navigation title fit', () => {
         const { createHeader } = await import('./Header');
         const title = 'Add a profile with a long descriptive name';
         const header = createHeader({
-            route: { key: 'profile-draft', name: 'settings/profiles/new' },
+            route: { key: 'profile-draft', name: 'settings/session-presets/new' },
             options: { [titleKey]: title, headerRight: () => React.createElement('RouteActions') },
             // The SDK transport is not invoked by this no-back-button header.
             navigation: {} as NativeStackHeaderProps['navigation'],

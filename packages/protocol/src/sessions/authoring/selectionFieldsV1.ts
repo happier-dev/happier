@@ -14,7 +14,7 @@ import { ProjectSessionDefaultsContextSelectionV1Schema } from '../../projects/p
 export const SessionAuthoringSelectionFieldsV1 = {
   ...AgentSessionToolPolicyShapeV1,
   agentTarget: z.nullable(AgentExecutionTargetV1Schema),
-  profileId: z.nullable(z.string()),
+  presetId: z.nullable(z.string()),
   approvalProfileId: z.nullable(ApprovalProfileIdV1Schema),
   projectContext: z.nullable(ProjectSessionDefaultsContextSelectionV1Schema),
   permissionMode: z.nullable(z.string().check(z.trim(), z.minLength(1))),

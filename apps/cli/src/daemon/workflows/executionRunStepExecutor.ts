@@ -415,8 +415,8 @@ function buildNativeAgentRunStartInput(params: Readonly<{
     localInputId,
     resultContract: resolveWorkflowStepResultContractV1(executionParams.step),
     ...(selection.approvalProfileId === undefined ? {} : { approvalProfileId: selection.approvalProfileId }),
-    // The Session vocabulary's launch Profile; the Run's own profileId names its plugin execution Profile.
-    ...(selection.profileId ? { launchProfileId: selection.profileId } : {}),
+    // Preset setup and the Agent's Run profile are independent selections.
+    ...(selection.presetId ? { presetId: selection.presetId } : {}),
     ...(selection.codingPromptBehaviorOverrides === undefined ? {}
       : { codingPromptBehaviorOverrides: selection.codingPromptBehaviorOverrides }),
     ...(selection.secretReferenceOverlay ? { secretReferenceOverlay: selection.secretReferenceOverlay } : {}),

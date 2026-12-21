@@ -1172,15 +1172,16 @@ async function findFiniteReviewRetrySource(run: ExecutionRunState, cwd: string,
   const prior = previous.state;
   const priorInput = readRecord(prior.intentInput);
   const priorRound = ReviewRoundBindingV1Schema.safeParse(priorInput.reviewRound);
-  const priorProfileSource = prior.profileSourceCustody;
-  const retryProfileSource = run.profileSourceCustody;
+  const priorProfileSource = prior.runProfileSourceCustody;
+  const retryProfileSource = run.runProfileSourceCustody;
   const sameProfileSource = priorProfileSource && retryProfileSource
     ? pluginSourceCustodyV1Equal(priorProfileSource, retryProfileSource)
     : priorProfileSource === retryProfileSource;
   if (readRetryableSavedReviewWorkCwd(prior) !== cwd
     || prior.sessionId !== run.sessionId
     || !isDeepStrictEqual(prior.launch?.projectSourceRef, run.launch?.projectSourceRef)
-    || prior.profileId !== run.profileId || !sameProfileSource
+    || prior.presetId !== run.presetId
+    || prior.runProfileId !== run.runProfileId || !sameProfileSource
     || buildBackendTargetKeyV2(readBackendTargetRefV2(prior.backendTarget))
       !== buildBackendTargetKeyV2(readBackendTargetRefV2(run.backendTarget))
     || priorInput.scope !== input.scope || priorInput.reviewReviewerId !== input.reviewReviewerId

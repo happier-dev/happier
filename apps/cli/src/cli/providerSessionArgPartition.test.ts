@@ -95,7 +95,7 @@ describe('partitionProviderSessionArgs', () => {
       args: [
         'codex',
         'exec',
-        '--profile',
+        '--preset',
         'work',
         '--permission-mode',
         'plan',
@@ -321,7 +321,7 @@ describe('partitionProviderSessionArgs', () => {
     expect(partitionProviderSessionArgs({
       args: [
         'claude',
-        '--launch-profile=work',
+        '--preset=work',
         '--connected-services', 'cs:team',
         '--print',
       ],

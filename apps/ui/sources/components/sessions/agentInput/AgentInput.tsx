@@ -797,7 +797,7 @@ interface AgentInputProps {
      * when maxPanelHeight is the authoritative all-platform composer budget.
      */
     panelMaxHeightMode?: AgentInputPanelMaxHeightMode;
-    profileId?: string | null;
+    presetId?: string | null;
     profileSelectionLabel?: string;
     onProfileClick?: () => void;
     profilePopover?: AgentInputContentPopoverConfig;
@@ -1762,28 +1762,28 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const effectivePermissionLabel = permissionModeMixed ? props.permissionModeUnselectedLabel! : authoringEffectivePermissionLabel;
 
     // Profile data
-    const profiles = useAiLaunchProfilesForLegacyUi(Boolean(props.profileId?.trim()));
+    const profiles = useAiLaunchProfilesForLegacyUi(Boolean(props.presetId?.trim()));
     const currentProfile = React.useMemo(() => {
-        if (props.profileId === undefined || props.profileId === null || props.profileId.trim() === '') {
+        if (props.presetId === undefined || props.presetId === null || props.presetId.trim() === '') {
             return null;
         }
-        return resolveProfileById(props.profileId, profiles);
-    }, [profiles, props.profileId]);
+        return resolveProfileById(props.presetId, profiles);
+    }, [profiles, props.presetId]);
 
         const profileLabel = React.useMemo(() => {
             if (props.profileSelectionLabel !== undefined) return props.profileSelectionLabel;
-            if (props.profileId === undefined) {
+            if (props.presetId === undefined) {
                 return null;
             }
-            if (props.profileId === null || props.profileId.trim() === '') {
+            if (props.presetId === null || props.presetId.trim() === '') {
                 return t('profiles.noProfile');
             }
         if (currentProfile) {
             return getProfileDisplayName(currentProfile);
         }
-        const shortId = props.profileId.length > 8 ? `${props.profileId.slice(0, 8)}…` : props.profileId;
+        const shortId = props.presetId.length > 8 ? `${props.presetId.slice(0, 8)}…` : props.presetId;
         return `${t('status.unknown')} (${shortId})`;
-        }, [props.profileId, props.profileSelectionLabel, currentProfile]);
+        }, [props.presetId, props.profileSelectionLabel, currentProfile]);
 
             const profileIcon = React.useMemo<IconName>(() => {
                 // Always show a stable "profile" icon so the chip reads as Profile selection (not "current provider").

@@ -197,7 +197,7 @@ export function resolveNewSessionCapabilityProbeContext(params: Readonly<{
         ...(connectedServices && params.connectedServicesCacheIdentity ? [params.connectedServicesCacheIdentity] : []),
     ];
     const capabilityParams = {
-        ...(selectedProfileId ? { profileId: selectedProfileId } : {}),
+        ...(selectedProfileId ? { presetId: selectedProfileId } : {}),
         ...(modelId ? { modelId } : {}),
         ...(params.runtimeDescriptorV1 ? { runtimeDescriptorV1: params.runtimeDescriptorV1 } : {}),
         ...(connectedServices ? { connectedServices } : {}),

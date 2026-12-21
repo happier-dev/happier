@@ -53,7 +53,7 @@ describe('managed handoff source ownership', () => {
       const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag, recipe: {
         execution: { machineId: 'a', directory: { kind: 'managed' } }, organization: { folderId: null, tagIds: [] },
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-        modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
+        modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null,
         configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
         terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
       } });

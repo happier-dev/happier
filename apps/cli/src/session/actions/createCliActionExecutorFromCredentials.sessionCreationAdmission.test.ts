@@ -974,7 +974,7 @@ describe('paired terminal Action admission', () => {
             const work = preset ? readBuiltInSessionPreset('builtin:work') : undefined;
             if (preset && !work) throw new Error('Expected the Work Preset');
             const input = { creationKey: 'inherited-team-model', executionTarget: { serverId: 'srv_home', machineId: machine.id },
-                ...(work || privatePreset ? { profileId: work?.id ?? privatePreset } : { directory: { kind: 'managed' as const } }),
+                ...(work || privatePreset ? { presetId: work?.id ?? privatePreset } : { directory: { kind: 'managed' as const } }),
                 agentTarget, primaryTeamId: team.id };
             // Home reports a plaintext Account with no Role overrides.
             if (work || privatePreset) {
@@ -1071,7 +1071,7 @@ describe('paired terminal Action admission', () => {
                 bindings: { TEST_ACCESS_TOKEN: { ref: 'guest-secret' } },
             } : work ? { requirements: [], bindings: {} } : undefined);
             if (work) expect(dispatched[0]).toMatchObject({
-                profileId: work.id, roleId: work.startsAs?.roleId, initialToolCalls: 'hidden',
+                presetId: work.id, roleId: work.startsAs?.roleId, initialToolCalls: 'hidden',
             });
         });
     });

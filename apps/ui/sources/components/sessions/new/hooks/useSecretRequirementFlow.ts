@@ -78,7 +78,7 @@ export function useSecretRequirementFlow(params: Readonly<{
                 params: {
                     ...params.routeBackendParams,
                     ...params.routeContextParams,
-                    profileId: profile.id,
+                    presetId: profile.id,
                     secretEnvVarName: targetEnvVarName,
                     secretEnvVarNames: secretEnvVarNames.join(','),
                     revertOnCancel: options.revertOnCancel ? '1' : '0',
@@ -296,7 +296,7 @@ export function useSecretRequirementFlow(params: Readonly<{
         }
 
         const entry = getTempData<{
-            profileId: string;
+            presetId: string;
             revertOnCancel: boolean;
             result: SecretRequirementModalResult;
         }>(params.secretRequirementResultId);
@@ -327,9 +327,9 @@ export function useSecretRequirementFlow(params: Readonly<{
                 params.setSelectedProfileId(prev);
             }
         } else if (result) {
-            const profileId = entry.profileId;
+            const presetId = entry.presetId;
             const applied = applySecretRequirementResult({
-                profileId,
+                presetId,
                 result,
                 selectedSecretIdByProfileIdByEnvVarName: params.selectedSecretIdByProfileIdByEnvVarName,
                 sessionOnlySecretValueByProfileIdByEnvVarName: params.sessionOnlySecretValueByProfileIdByEnvVarName,

@@ -2715,7 +2715,7 @@ describe('composed Workflow front door and claimed execution', () => {
       } };
       const definition: WorkflowDefinitionV1 = {
         version: 1, inputs: [], defaults: { agentTarget, connectedServices },
-        blocks: [step('one', { execution: { profileId: null } }), step('two', { execution: { profileId: null } })],
+        blocks: [step('one', { execution: { presetId: null } }), step('two', { execution: { presetId: null } })],
       };
       freshSessionBoundary = async raw => {
         const spawn = SpawnDaemonSessionRequestSchema.parse(raw);
@@ -2733,13 +2733,13 @@ describe('composed Workflow front door and claimed execution', () => {
           launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment:
             { NODE_ENV: 'test', ...buildSpawnChildProcessEnv({ processEnv: { NODE_ENV: 'test' }, extraEnv: launch.extraEnvForChild }) } }),
         }).metadata;
-        expect(produced.profileId).toBeUndefined();
+        expect(produced.presetId).toBeUndefined();
         // Historical Sessions predate launch-control/profile fields. Keep the
         // raw stored vector, rather than upgrading it with today's producer.
         const legacy = { path: directory, machineId, flavor: 'claude', permissionMode: 'default', runtimeDescriptorV1, connectedServices };
         const published = { ...buildCommittedLaunchMetadata({ options: spawn, directory, accountSettings: {} }),
           ...(shape === 'legacy' ? legacy : produced),
-          ...(shape === 'selected_profile' ? { profileId: 'another-profile' } : {}) };
+          ...(shape === 'selected_profile' ? { presetId: 'another-profile' } : {}) };
         const owner = createSessionOwnerMetadataV1({ metadata: published });
         if (!owner.ok) throw new Error(`profile_fixture_invalid:${owner.unsupportedFields.join(',')}`);
         freshSessionRecords.set('fresh-no-profile', createSessionRecordFixture({ id: 'fresh-no-profile', active: true,
@@ -2769,7 +2769,7 @@ describe('composed Workflow front door and claimed execution', () => {
         expect(result).toMatchObject({ state: 'interrupted' });
         expect(destinations).toEqual(['fresh-no-profile']);
         expect(openRowProgress(kit, rowFor(kit, 'two')!)).toMatchObject({ reason: {
-          code: 'workflow_conversation_unavailable', details: { reason: 'profileId',
+          code: 'workflow_conversation_unavailable', details: { reason: 'presetId',
             expected: { kind: 'null' }, observed: { kind: 'string', ids: ['another-profile'] } },
         } });
       } else {

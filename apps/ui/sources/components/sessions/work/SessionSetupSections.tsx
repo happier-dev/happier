@@ -86,8 +86,8 @@ export const SESSION_SETUP_TRIGGERS_ANCHOR_ID = 'session-setup-triggers';
 
 /**
  * How this agent is set up (calm-shell lab csinfo I2, P2 R06): the Session's Info answers it in the
- * order you'd ask — Role · Instructions · Memory · Context · Voice · Roles · Notes. Habits (what
- * starts from this session and what writes into it) is its own section, {@link SessionHabitsSection}.
+ * order you'd ask — Role · Instructions · Memory · Context · Voice · Roles · Notes. Automations (what
+ * starts from this session and what writes into it) is its own section, {@link SessionAutomationsSection}.
  * The Work pane keeps only what's happening.
  *
  * The sections are the same components the Work pane used to host, moved with their owners; on this
@@ -164,19 +164,19 @@ export const SessionSetupSections = React.memo(function SessionSetupSections(
 });
 
 /**
- * Habits (lab csinfo I2): what starts from this session, then what writes into it, as one section,
+ * Automations (lab csinfo I2): what starts from this session, then what writes into it, as one section,
  * closing on the way to every automation of the session. `?trigger=` deep links land on its anchor.
  */
-type SessionHabitsSectionProps = Readonly<{
+type SessionAutomationsSectionProps = Readonly<{
     sessionId: string;
     serverId: string;
     onOpenAllAutomations?: () => void;
     offlineStatedAbove?: boolean;
     onOpenEditor?: () => void;
-    frame?: React.ComponentType<SessionHabitsFrameProps>;
+    frame?: React.ComponentType<SessionAutomationsFrameProps>;
 }>;
 
-export type SessionHabitsFrameProps = Readonly<{
+export type SessionAutomationsFrameProps = Readonly<{
     session: Session | null;
     serverId: string;
     sessionId: string;
@@ -185,14 +185,14 @@ export type SessionHabitsFrameProps = Readonly<{
     children: React.ReactNode;
 }>;
 
-export const SessionHabitsSection = React.memo(function SessionHabitsSection(props: SessionHabitsSectionProps) {
+export const SessionAutomationsSection = React.memo(function SessionAutomationsSection(props: SessionAutomationsSectionProps) {
   const scope = useActiveServerAccountScope(props.serverId);
   // The section reads one Session of one Home: its canonical subject names that Home's portable identity.
   const homeId = resolvePortableServerIdentityForRoutingId(props.serverId);
   return scope && homeId && areServerProfileIdentifiersEquivalent(scope.serverId, props.serverId)
     ? props.onOpenEditor
       ? <SessionAutomationsSummary sessionId={props.sessionId} homeId={homeId} onPress={props.onOpenEditor} />
-      : <SessionHabitsContent {...props} homeId={homeId} />
+      : <SessionAutomationsContent {...props} homeId={homeId} />
     : null;
 });
 
@@ -211,7 +211,7 @@ function SessionAutomationsSummary(props: Readonly<{ sessionId: string; homeId: 
 const NO_SETS: readonly never[] = [];
 const NO_RETRY = () => {};
 
-function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ homeId: string }>) {
+function SessionAutomationsContent(props: SessionAutomationsSectionProps & Readonly<{ homeId: string }>) {
   const { sessionId } = props;
   const shell = useSessionViewShellSession(sessionId, props.serverId);
   const ownerMetadata = shell && isSessionContentReadable(readSessionContentAvailability(shell))
@@ -310,7 +310,7 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
             hasRetainedContent={Boolean(templateWorkflowNeeds?.length) || habitRow !== null || scheduledRows.length > 0 || (writesHereExpanded && destination.runIds.length > 0)}>
             {props.onOpenAllAutomations ? (
               <Item
-                testID="session-habits-all-automations"
+                testID="session-automations-all"
                 icon={<Icon name="tree-structure" />}
                 title={t('sessionPages.info.allAutomations')}
                 onPress={props.onOpenAllAutomations}

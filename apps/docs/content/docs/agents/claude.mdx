@@ -201,9 +201,9 @@ In unreleased 0.3 SDK-driven Sessions and detached Runs, Happier keeps permissio
 
 ## Environment variables
 
-In 0.3 development, the remote Agent SDK inherits a limited machine environment. Happier forwards variables set explicitly for the Session or through its Launch Profile.
+In 0.3 development, the remote Agent SDK inherits a limited machine environment. Happier forwards variables set explicitly for the Session or through its Session preset.
 
-For local Claude sessions, export the variables in your shell before running `happier`. For daemon-launched sessions, set custom variables in the session’s Launch Profile or pass them explicitly when creating the session from the [CLI](/apps/cli-sessions):
+For local Claude sessions, export the variables in your shell before running `happier`. For daemon-launched sessions, set custom variables in the session’s preset or pass them explicitly when creating the session from the [CLI](/apps/cli-sessions):
 
 ```bash
 happier session create --agent claude --env PLAYWRIGHT_BROWSERS_PATH=/path/to/browser-cache

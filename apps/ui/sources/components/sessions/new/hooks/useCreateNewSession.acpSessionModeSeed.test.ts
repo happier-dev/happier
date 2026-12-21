@@ -861,7 +861,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
                   }
                   if (typeof reference !== 'string' && reference.localId === readActionsId) {
                     return { v: 1, availability: 'parsed', revision: '1', actions: [
-                      { actionId: 'custom-fix', label: 'Fix', enabled: true, appliesTo: ['issue'], profileId: null,
+                      { actionId: 'custom-fix', label: 'Fix', enabled: true, appliesTo: ['issue'], presetId: null,
                         workspaceMode: 'reference_only', target: { kind: 'agent', promptInvocationId: null,
                           seededFallbackInstruction: 'Fix this issue.', delivery: 'compose' } },
                     ] };
@@ -965,7 +965,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           }),
           promptText: scenario === 'docked-investigate' ? 'Investigate this entry'
             : startsAnother ? 'Add instructions for this entry' : 'Fix this entry',
-          profileId: null,
+          presetId: null,
           checkoutIntent: 'none' as const,
           placement: null,
           candidates: [],

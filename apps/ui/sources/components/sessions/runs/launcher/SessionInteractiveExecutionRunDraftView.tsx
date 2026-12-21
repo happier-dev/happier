@@ -390,7 +390,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         if (intent !== 'review' || !reviewEngineInventory) return null;
         for (const step of readReviewLauncherSteps(actionInput)) {
             for (const reviewer of step.reviewers) {
-                if (reviewer.kind !== 'engine' || !reviewer.profileId) continue;
+                if (reviewer.kind !== 'engine' || !reviewer.runProfileId) continue;
                 const selected = readReviewInventoryItemForReviewer(reviewEngineInventory, reviewer);
                 if (selected?.enabled === true) continue;
                 const code = selected?.unavailableCode;
@@ -1294,8 +1294,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             const setEngineInput: React.Dispatch<React.SetStateAction<Record<string, unknown>>> = update => setInput(previous =>
                 updateReviewLauncherReviewerInput(previous, index, update));
             const item = readReviewInventoryItemForReviewer(reviewEngineInventory, reviewer, choice.reviewInventoryItem);
-            const profileId = item?.profileId;
-            const custody = item?.profileSourceCustody;
+            const profileId = item?.runProfileId;
+            const custody = item?.runProfileSourceCustody;
             const profile = parseQualifiedPluginContributionKey(profileId);
             const profileChoice = options.profileChoices.find(candidate => candidate.id === profileId
                 && (!custody || pluginSourceCustodyV1Equal(candidate.sourceCustody, custody)));

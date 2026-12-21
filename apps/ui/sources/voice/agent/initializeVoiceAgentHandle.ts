@@ -1,3 +1,4 @@
+import { readSessionPresetIdFromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases';
 import {
     type PermissionIntent,
 } from '@happier-dev/agents';
@@ -122,7 +123,7 @@ function resolveVoiceAgentBootstrapConfig(args: Readonly<{
 
 function buildVoiceAgentStartArgsBase(args: Readonly<{
     agentSource: 'session' | 'agent';
-    launchProfileId: string | null;
+    presetId: string | null;
     verbosity: 'short' | 'balanced';
     permissionIntent: PermissionIntent;
     idleTtlSeconds: number;
@@ -141,7 +142,7 @@ function buildVoiceAgentStartArgsBase(args: Readonly<{
 > {
     return {
         agentSource: args.agentSource,
-        launchProfileId: args.launchProfileId,
+        presetId: args.presetId,
         verbosity: args.verbosity,
         permissionIntent: args.permissionIntent,
         idleTtlSeconds: args.idleTtlSeconds,
@@ -711,8 +712,8 @@ async function initializeVoiceAgentHandleWithAccount(
 
     const startArgsBase = buildVoiceAgentStartArgsBase({
         agentSource,
-        launchProfileId: personaTarget ? normalizeNonEmptyString(
-            readVoiceSessionOwnerMetadataFromState(storage.getState(), personaTarget)?.profileId,
+        presetId: personaTarget ? normalizeNonEmptyString(
+            readSessionPresetIdFromMetadata(readVoiceSessionOwnerMetadataFromState(storage.getState(), personaTarget)),
         ) : null,
         verbosity,
         permissionIntent,

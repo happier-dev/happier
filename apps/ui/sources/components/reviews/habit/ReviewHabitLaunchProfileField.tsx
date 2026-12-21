@@ -9,8 +9,8 @@ import { t } from '@/text';
 
 export function ReviewHabitLaunchProfileField(props: Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
-    profileId: string | null;
-    onChange: (profileId: string | null) => void;
+    presetId: string | null;
+    onChange: (presetId: string | null) => void;
 }>) {
     const activeScope = useAccountSettingsScope();
     const scope = props.accountLifetime === undefined ? activeScope : props.accountLifetime?.scope ?? null;
@@ -19,7 +19,7 @@ export function ReviewHabitLaunchProfileField(props: Readonly<{
         { id: 'all', title: t('common.all') },
         ...profiles.map(profile => ({ id: `profile:${profile.id}`, title: profile.name })),
     ], [profiles]);
-    const selectedId = props.profileId ? `profile:${props.profileId}` : 'all';
+    const selectedId = props.presetId ? `profile:${props.presetId}` : 'all';
     const label = t('settings.profiles');
     return <Item mode="info" title={label} showChevron={false} rightElement={
         <ValueFieldSelect testID="review-habit-launch-profile" label={label}

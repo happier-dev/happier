@@ -179,7 +179,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
         const invocationContext = trackedInvocationContext
           ? Object.freeze({
               cwd: runSnapshot ? executionRunCwd! : trackedInvocationContext.cwd,
-              ...(trackedInvocationContext.profileId ? { profileId: trackedInvocationContext.profileId } : {}),
+              ...(trackedInvocationContext.presetId ? { presetId: trackedInvocationContext.presetId } : {}),
               ...(trackedInvocationContext.secretReferenceOverlay ? { secretReferenceOverlay: trackedInvocationContext.secretReferenceOverlay } : {}),
               environment: Object.freeze({}),
               ...(!runSnapshot && trackedInvocationContext.agentCliLaunch
@@ -1571,7 +1571,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   ...(requester ? { requester } : {}),
                   scopedSession: tracked.scopedSessionRequester !== undefined,
                   references: {
-                    ...(invocationContext.profileId ? { profileId: invocationContext.profileId } : {}),
+                    ...(invocationContext.presetId ? { presetId: invocationContext.presetId } : {}),
                     ...(invocationContext.secretReferenceOverlay ? { secretReferenceOverlay: invocationContext.secretReferenceOverlay } : {}),
                   },
                   isCurrent: () => authorizeOperation(undefined, { recordRefusal: true }),

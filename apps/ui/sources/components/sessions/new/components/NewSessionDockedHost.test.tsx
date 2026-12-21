@@ -211,7 +211,7 @@ describe('web shell Docked composer', () => {
     await screen.pressByTestIdAsync('prompt-link-keep');
     expect(input()?.props.value).toBe('Existing draft');
     await openLink();
-    await act(async () => { holdNewSessionPickerReturn(state().draftId, { profileId: '' }); });
+    await act(async () => { holdNewSessionPickerReturn(state().draftId, { presetId: '' }); });
     await screen.pressByTestIdAsync('prompt-link-apply');
     await vi.waitFor(() => {
       expect(input()?.props.value).toBe('Existing draft\n\nLinked text');

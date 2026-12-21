@@ -111,7 +111,7 @@ describe('Team setup member-local vault references', () => {
       await waitFor(() => requester.ui.isMachineActive(requester.machineId), { timeoutMs: 60_000 });
       const requesterContext = { ...context, serverId: requester.ui.serverId };
       const profileId = randomUUID();
-      const profile = await requester.ui.executeConfirmed('launch_profiles.create', { expectedRevision: 'absent',
+      const profile = await requester.ui.executeConfirmed('session_presets.create', { expectedRevision: 'absent',
         profile: { v: 2, id: profileId, name: 'Member vault task', createdAt: 1, updatedAt: 1,
           envVarRequirements: [{ name: 'TEAM_VAULT_SENTINEL', kind: 'secret', required: true }] } }, requesterContext);
       expect(profile).toMatchObject({ ok: true, result: { status: 'updated' } });

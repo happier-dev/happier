@@ -125,14 +125,14 @@ export function useProfilesCollection(): ProfilesCollection {
         if (isBuiltInAiLaunchProfileV1(source ?? profile) && source?.profileRecordRevision === undefined) {
             const settingsVersion = getStorage().getState().settingsVersion;
             if (settingsVersion === null) throw new Error('Account settings version is unavailable');
-            requireUpdatedProfileOperation(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.enabled.set'].parse(
-                await execute({ actionId: 'launch_profiles.enabled.set', input: { subject: { kind: 'builtin', id: profile.id },
+            requireUpdatedProfileOperation(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.enabled.set'].parse(
+                await execute({ actionId: 'session_presets.enabled.set', input: { subject: { kind: 'builtin', id: profile.id },
                     enabled, expectedSettingsVersion: settingsVersion } })));
             return;
         }
         if (source?.profileRecordRevision === undefined) throw new Error('profile_review_unavailable');
-        requireUpdatedProfileOperation(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.enabled.set'].parse(
-            await execute({ actionId: 'launch_profiles.enabled.set', input: { id: profile.id, enabled,
+        requireUpdatedProfileOperation(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.enabled.set'].parse(
+            await execute({ actionId: 'session_presets.enabled.set', input: { id: profile.id, enabled,
                 expectedRevision: source.profileRecordRevision } })));
     }, [launchProfiles, execute]);
 

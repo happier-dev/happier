@@ -31,7 +31,7 @@ function readSessionAgentStartPolicyDeniedField(
   if (!policy.allowPermissionModeOverride && overrides.permissionMode) return 'permissionMode';
   if (!policy.allowAgentModeOverride && overrides.agentModeId) return 'agentModeId';
   if (!policy.allowConfigOptionOverrides && overrides.configOptions) return 'configuration.options';
-  if (!policy.allowProfileOverride && overrides.profileId) return 'profileId';
+  if (!policy.allowProfileOverride && overrides.presetId) return 'presetId';
   if (!policy.allowEnvironmentVariables && overrides.environmentVariables) return 'environmentVariables';
   if (!policy.allowConnectedServicesOverride && overrides.connectedServices) return 'connectedServices';
   if (!policy.allowMcpSelectionOverride && overrides.capabilitySelection) return 'capabilitySelection';
@@ -54,13 +54,13 @@ type AgentStartConfigurationV1 = Readonly<{
   permissionMode?: AgentPermissionIntentV1;
   agentModeId?: string;
   configOptions?: NonNullable<SessionSpawnNewInputV2['configuration']>['options'];
-  profileId?: string;
+  presetId?: string;
   connectedServices?: SessionSpawnNewInputV2['connectedServices'];
   capabilitySelection?: SessionSpawnNewInputV2['capabilitySelection'];
   transcriptStorage?: SessionSpawnNewInputV2['transcriptStorage'];
 }>;
 
-type AgentStartClearFieldV1 = 'modelSelection' | 'agentModeId' | 'configOptions' | 'profileId' | 'connectedServices' | 'capabilitySelection';
+type AgentStartClearFieldV1 = 'modelSelection' | 'agentModeId' | 'configOptions' | 'presetId' | 'connectedServices' | 'capabilitySelection';
 export type AgentStartFactsV1 = Readonly<{
   /** New compute is a known cross-Machine placement before enrollment assigns an id. */
   machineId?: string | Unresolved | Readonly<{ kind: 'new_machine' }>;
@@ -156,7 +156,7 @@ export type StampedStartV1 = Readonly<{
   workDepth: number;
   engine?: RoleEngineV1;
   intent?: ExecutionRunIntent;
-  profileId?: string;
+  presetId?: string;
   roleId?: string;
   workspaceWrites?: 'allow' | 'deny';
   machineDriveReach?: MachineReachV1;
@@ -213,7 +213,7 @@ function deriveOverrides(facts: AgentStartFactsV1, baseline: AgentStartBaselineV
     permissionMode: differs(facts.permissionMode, configuration?.permissionMode),
     agentModeId: differs(facts.agentModeId, configuration?.agentModeId),
     configOptions: differs(facts.configOptions, configuration?.configOptions),
-    profileId: differs(facts.profileId, configuration?.profileId),
+    presetId: differs(facts.presetId, configuration?.presetId),
     environmentVariables: facts.hasEnvironmentVariables === true || isUnresolved(facts.hasEnvironmentVariables),
     connectedServices: differs(facts.connectedServices, configuration?.connectedServices),
     capabilitySelection: differs(facts.capabilitySelection, configuration?.capabilitySelection),
@@ -378,16 +378,16 @@ export function admitAgentStartV1(
     };
     const runsAs = materialized?.runsAs ?? role?.runsAs;
     const intent = runsAs?.kind === 'background_run' ? runsAs.intent : requestedIntent;
-    const profileId = directKind && roleId === undefined && effectiveFacts.profileId === undefined
-      ? baseline.configuration?.profileId
-      : effectiveFacts.profileId;
+    const presetId = directKind && roleId === undefined && effectiveFacts.presetId === undefined
+      ? baseline.configuration?.presetId
+      : effectiveFacts.presetId;
     return { ok: true, stamped: {
       workDepth, ...stampedReach, engine: stampedEngine,
       ...((materialized?.workspaceWrites ?? role?.workspaceWrites) !== undefined
         ? { workspaceWrites: materialized?.workspaceWrites ?? role?.workspaceWrites }
         : {}),
       ...(intent ? { intent } : {}),
-      ...(typeof profileId === 'string' ? { profileId } : {}),
+      ...(typeof presetId === 'string' ? { presetId } : {}),
       ...(roleId ? { roleId } : {}),
     } };
   };

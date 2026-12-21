@@ -130,7 +130,7 @@ const createSessionCreationImmutableRecipeSchema = () => z.strictObject({
   organization: SessionOrganizationPlacementV1Schema,
   agentTarget: AgentExecutionTargetV1Schema,
   modelSelection: z.nullable(SessionModelSelectionSchema),
-  profileId: z.nullable(z.string().check(z.trim(), z.minLength(1))),
+  presetId: z.nullable(z.string().check(z.trim(), z.minLength(1))),
   approvalProfileId: z.optional(SessionAuthoringSelectionFieldsV1.approvalProfileId),
   /** Host-resolved creation provenance; absent from public launch selections. */
   approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
@@ -302,7 +302,7 @@ export function buildSessionCreationCorrespondence(input: Readonly<{
   const sessionCreationTag = 'sessionCreationTag' in input.identity ? input.identity.sessionCreationTag
     : deriveSessionCreationTagV1(input.identity);
   return SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag, recipe: {
-    modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
+    modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
     connectedServices: null, capabilitySelection: null, transcriptStorage: null, terminal: null,
     agentSessionStartupInstructionsMarkerV1: null, checkout: null,
     ...input.recipe,

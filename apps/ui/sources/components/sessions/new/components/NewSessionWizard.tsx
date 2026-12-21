@@ -140,7 +140,7 @@ export interface NewSessionWizardProfilesProps {
     getProfileDisabled: (profile: AIBackendProfile) => boolean;
     getProfileSubtitleExtra: (profile: AIBackendProfile) => string | null;
     handleAddProfile: () => void;
-    openProfileEdit: (params: { profileId: string }) => void;
+    openProfileEdit: (params: { presetId: string }) => void;
     handleDuplicateProfile: (profile: AIBackendProfile) => void;
     handleDeleteProfile: (profile: AIBackendProfile) => void;
     suppressNextSecretAutoPromptKeyRef: React.MutableRefObject<string | null>;

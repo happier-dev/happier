@@ -4493,12 +4493,12 @@ export function useSessionComposerController({
         return buildSessionModelDiscoveryContext({
             target, agentId, machineId: selectedMachineId, serverId: sessionRouteServerId,
             directory: liveAuthoringContext.snapshot.directory,
-            profileId: liveComposerState.profileId,
+            presetId: liveComposerState.presetId,
             metadata: ownerMetadata, settings, accountScope: sessionAccountScope,
             enabled: canSelectModel,
         });
     }, [sessionActionDefaultBackend, agentId, controlMachineTarget?.machineId, machineId, sessionRouteServerId,
-        liveAuthoringContext.snapshot.directory, liveComposerState.profileId, canSelectModel, ownerMetadata, sessionAccountScope]);
+        liveAuthoringContext.snapshot.directory, liveComposerState.presetId, canSelectModel, ownerMetadata, sessionAccountScope]);
     const existingSessionModelOptionOverrides = React.useMemo(() => {
         const overrides: Record<string, string> = {};
         for (const [configId, override] of Object.entries(resolveSessionConfigOptionOverridesFromMetadata({
@@ -7265,12 +7265,12 @@ export function useSessionComposerController({
                 openActionChipRequest={composerActionChipOpenRequest}
                 metadata={ownerMetadata}
                 composerOptionsInput={composerOptionsInput}
-                profileId={liveComposerState.profileId ?? undefined}
-                onProfileClick={!embedded && liveComposerState.profileId !== null ? () => {
-                    const profileId = liveComposerState.profileId;
-                    const profileInfo = (profileId === null || (typeof profileId === 'string' && profileId.trim() === ''))
+                presetId={liveComposerState.presetId ?? undefined}
+                onProfileClick={!embedded && liveComposerState.presetId !== null ? () => {
+                    const presetId = liveComposerState.presetId;
+                    const profileInfo = (presetId === null || (typeof presetId === 'string' && presetId.trim() === ''))
                         ? t('profiles.noProfile')
-                        : (typeof profileId === 'string' ? profileId : t('status.unknown'));
+                        : (typeof presetId === 'string' ? presetId : t('status.unknown'));
                     Modal.alert(
                         t('profiles.title'),
                         `${t('profiles.sessionUses', { profile: profileInfo })}\n\n${t('profiles.profilesFixedPerSession')}`,
@@ -8573,7 +8573,7 @@ export function useSessionComposerController({
                                         ...(steerWithoutConfig ? { steerWithoutConfig: true } : {}),
                                         explicitMode: nonSteerableExplicitMode ?? explicitSubmitMode,
                                         forceImmediate: forceImmediateSend,
-                                        profileId: liveComposerState.profileId ?? null,
+                                        presetId: liveComposerState.presetId ?? null,
                                         resumeCapabilityOptions: {
                                             ...resumeCapabilityOptions,
                                             accountSettings: storage.getState().settings,
@@ -8876,7 +8876,7 @@ export function useSessionComposerController({
                                     ...(steerWithoutConfig ? { steerWithoutConfig: true } : {}),
                                     explicitMode: nonSteerableExplicitMode ?? explicitSubmitMode,
                                     forceImmediate: forceImmediateSend,
-                                    profileId: liveComposerState.profileId ?? null,
+                                    presetId: liveComposerState.presetId ?? null,
                                     resumeCapabilityOptions: {
                                         ...resumeCapabilityOptions,
                                         accountSettings: storage.getState().settings,

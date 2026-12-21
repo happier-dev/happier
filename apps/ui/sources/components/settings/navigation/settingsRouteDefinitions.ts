@@ -1,7 +1,7 @@
 import type { TranslationKeyNoParams } from '@/text';
 
 /** Settings sections that own a nested layout; their screens resolve under `/settings/<navigator>`. */
-export type SettingsNestedNavigator = 'account/api-tokens' | 'connected-services' | 'providers' | 'agents' | 'teams' | 'mcp' | 'prompts' | 'prompts/docs' | 'prompts/templates' | 'skills' | 'machines' | 'embeds' | 'profiles' | 'roles' | 'remote-hosts' | 'home/[serverId]' | 'server';
+export type SettingsNestedNavigator = 'account/api-tokens' | 'connected-services' | 'providers' | 'agents' | 'teams' | 'mcp' | 'prompts' | 'prompts/docs' | 'prompts/templates' | 'skills' | 'machines' | 'embeds' | 'session-presets' | 'roles' | 'remote-hosts' | 'home/[serverId]' | 'server';
 
 type SettingsRouteChromeDefinition = Readonly<{
     navigator?: SettingsNestedNavigator;
@@ -164,11 +164,11 @@ export const SETTINGS_ROUTE_CHROME_DEFINITIONS: readonly SettingsRouteChromeDefi
     { name: 'plugins/development', titleKey: 'settingsPlugins.views.development' },
     { name: 'plugins/publish', titleKey: 'settingsPlugins.publish.title' },
     { name: 'plugins/diagnostics', titleKey: 'settingsPlugins.views.diagnostics' },
-    { name: 'profiles', titleKey: 'settingsFeatures.profiles' },
-    { name: 'index', navigator: 'profiles', titleKey: 'settingsFeatures.profiles' },
-    { name: 'new', navigator: 'profiles', titleKey: 'profiles.addProfile' },
-    { name: 'default-environment', navigator: 'profiles', titleKey: 'profiles.noProfile' },
-    { name: '[profileId]', navigator: 'profiles', titleKey: 'profiles.editProfile' },
+    { name: 'session-presets', titleKey: 'settings.profiles' },
+    { name: 'index', navigator: 'session-presets', titleKey: 'settings.profiles' },
+    { name: 'new', navigator: 'session-presets', titleKey: 'profiles.addProfile' },
+    { name: 'default-environment', navigator: 'session-presets', titleKey: 'profiles.noProfile' },
+    { name: '[presetId]', navigator: 'session-presets', titleKey: 'profiles.editProfile' },
     { name: 'roles', titleKey: 'roles.rail.label' },
     { name: 'index', navigator: 'roles', titleKey: 'roles.rail.label' },
     { name: 'new', navigator: 'roles', titleKey: 'roles.settings.newRole' },

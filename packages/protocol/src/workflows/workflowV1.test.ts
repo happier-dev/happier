@@ -1281,7 +1281,7 @@ describe('workflow authoring selection round trip', () => {
   it('distinguishes omission, explicit null and an override equal to the default', () => {
     const parsed = WorkflowSessionAuthoringSelectionSchema.parse({
       permissionMode: null,
-      profileId: 'reviewer',
+      presetId: 'reviewer',
     });
     expect(Object.hasOwn(parsed, 'permissionMode')).toBe(true);
     expect(parsed.permissionMode).toBeNull();
@@ -1309,7 +1309,7 @@ describe('workflow authoring selection round trip', () => {
         },
         updatedAt: 41,
       },
-      profileId: 'reviewer',
+      presetId: 'reviewer',
       permissionMode: 'read_only',
       acpSessionModeId: 'plan',
       sessionConfigOptionOverrides: {
@@ -1402,13 +1402,13 @@ describe('workflow authoring selection round trip', () => {
         'happier.test.connected/profile': {
           source: 'connected' as const,
           selection: 'profile' as const,
-          profileId: 'reviewer:primary',
+          presetId: 'reviewer:primary',
         },
         'happier.test.connected/group': {
           source: 'connected' as const,
           selection: 'group' as const,
           groupId: 'reviewers.primary',
-          profileId: 'reviewer:fallback',
+          presetId: 'reviewer:fallback',
         },
       },
     };
@@ -1421,7 +1421,7 @@ describe('workflow authoring selection round trip', () => {
         bindingsByServiceId: {
           [qualifiedServiceId]: {
             source: 'connected',
-            profileId: 'reviewer:primary',
+            presetId: 'reviewer:primary',
             credential: 'must-not-enter-portable-definition-json',
           },
         },

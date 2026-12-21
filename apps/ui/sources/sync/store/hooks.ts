@@ -3113,8 +3113,8 @@ export function useCurrentSecretBindingsByProfileIdMutable(
           return { envName, selection: { kind: 'resource' as const, resourceId: parsed.resourceId,
             expectedResourceRevision: resource.entry.revision } };
         });
-        requireUpdatedProfileOperation(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.secrets.select'].parse(
-          await execute({ actionId: 'launch_profiles.secrets.select', input: { id, selections,
+        requireUpdatedProfileOperation(PROFILE_ACTION_OUTPUT_SCHEMAS_V1['session_presets.secrets.select'].parse(
+          await execute({ actionId: 'session_presets.secrets.select', input: { id, selections,
             expectedRevision: profiles.find(profile => profile.id === id)?.profileRecordRevision ?? 'absent' } })));
       }
     },

@@ -256,8 +256,8 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
         ? resolveExecutionRunIntentProfileFromCatalog(
             args.profileCatalog,
             args.run.intent,
-            args.run.profileId,
-            args.run.profileSourceCustody,
+            args.run.runProfileId,
+            args.run.runProfileSourceCustody,
           )
         : resolveExecutionRunIntentProfile(args.run.intent);
       const shouldMaterializeInTranscript = args.run.sessionId !== null
@@ -342,8 +342,8 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
       ? resolveExecutionRunIntentProfileFromCatalog(
           args.profileCatalog,
           args.run.intent,
-          args.run.profileId,
-          args.run.profileSourceCustody,
+          args.run.runProfileId,
+          args.run.runProfileSourceCustody,
         )
       : resolveExecutionRunIntentProfile(args.run.intent);
     const shouldMaterializeInTranscript = args.run.sessionId !== null

@@ -5079,11 +5079,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.actions.field.delivery'
     | 'plugins.triage.surface.actions.field.enabled'
     | 'plugins.triage.surface.actions.field.label'
-    | 'plugins.triage.surface.actions.field.profileId'
-    | 'plugins.triage.surface.actions.field.profileIdRaw'
-    | 'plugins.triage.surface.actions.field.profileMissing'
+    | 'plugins.triage.surface.actions.field.presetId'
+    | 'plugins.triage.surface.actions.field.presetIdRaw'
+    | 'plugins.triage.surface.actions.field.presetMissing'
+    | 'plugins.triage.surface.actions.field.presetUnchecked'
     | 'plugins.triage.surface.actions.field.profileNone'
-    | 'plugins.triage.surface.actions.field.profileUnchecked'
     | 'plugins.triage.surface.actions.field.prompt'
     | 'plugins.triage.surface.actions.field.promptArgs'
     | 'plugins.triage.surface.actions.field.promptMissing'
@@ -5098,7 +5098,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.actions.moveUp'
     | 'plugins.triage.surface.actions.noLongerAvailable'
     | 'plugins.triage.surface.actions.pluginUnavailable'
-    | 'plugins.triage.surface.actions.profileReadFailed'
+    | 'plugins.triage.surface.actions.presetReadFailed'
     | 'plugins.triage.surface.actions.promptReadFailed'
     | 'plugins.triage.surface.actions.reapply'
     | 'plugins.triage.surface.actions.refresh'
@@ -5150,8 +5150,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.bulk.oneSession'
     | 'plugins.triage.surface.bulk.pin'
     | 'plugins.triage.surface.bulk.preparedWorkspaceUnsupported'
-    | 'plugins.triage.surface.bulk.profileMissing'
-    | 'plugins.triage.surface.bulk.profileUnavailable'
+    | 'plugins.triage.surface.bulk.presetMissing'
+    | 'plugins.triage.surface.bulk.presetUnavailable'
     | 'plugins.triage.surface.bulk.promptInvalid'
     | 'plugins.triage.surface.bulk.promptMissing'
     | 'plugins.triage.surface.bulk.promptUnavailable'
@@ -5586,9 +5586,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.session.noSelection'
     | 'plugins.triage.surface.session.openPending'
     | 'plugins.triage.surface.session.preparationUnsupported'
+    | 'plugins.triage.surface.session.presetMissing'
+    | 'plugins.triage.surface.session.presetUnavailable'
     | 'plugins.triage.surface.session.priorHandoffOutcomeUnknown'
-    | 'plugins.triage.surface.session.profileMissing'
-    | 'plugins.triage.surface.session.profileUnavailable'
     | 'plugins.triage.surface.session.promptInvalid'
     | 'plugins.triage.surface.session.promptMissing'
     | 'plugins.triage.surface.session.promptUnavailable'
@@ -11056,11 +11056,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.actions.field.delivery",
   "plugins.triage.surface.actions.field.enabled",
   "plugins.triage.surface.actions.field.label",
-  "plugins.triage.surface.actions.field.profileId",
-  "plugins.triage.surface.actions.field.profileIdRaw",
-  "plugins.triage.surface.actions.field.profileMissing",
+  "plugins.triage.surface.actions.field.presetId",
+  "plugins.triage.surface.actions.field.presetIdRaw",
+  "plugins.triage.surface.actions.field.presetMissing",
+  "plugins.triage.surface.actions.field.presetUnchecked",
   "plugins.triage.surface.actions.field.profileNone",
-  "plugins.triage.surface.actions.field.profileUnchecked",
   "plugins.triage.surface.actions.field.prompt",
   "plugins.triage.surface.actions.field.promptArgs",
   "plugins.triage.surface.actions.field.promptMissing",
@@ -11075,7 +11075,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.actions.moveUp",
   "plugins.triage.surface.actions.noLongerAvailable",
   "plugins.triage.surface.actions.pluginUnavailable",
-  "plugins.triage.surface.actions.profileReadFailed",
+  "plugins.triage.surface.actions.presetReadFailed",
   "plugins.triage.surface.actions.promptReadFailed",
   "plugins.triage.surface.actions.reapply",
   "plugins.triage.surface.actions.refresh",
@@ -11127,8 +11127,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.bulk.oneSession",
   "plugins.triage.surface.bulk.pin",
   "plugins.triage.surface.bulk.preparedWorkspaceUnsupported",
-  "plugins.triage.surface.bulk.profileMissing",
-  "plugins.triage.surface.bulk.profileUnavailable",
+  "plugins.triage.surface.bulk.presetMissing",
+  "plugins.triage.surface.bulk.presetUnavailable",
   "plugins.triage.surface.bulk.promptInvalid",
   "plugins.triage.surface.bulk.promptMissing",
   "plugins.triage.surface.bulk.promptUnavailable",
@@ -11563,9 +11563,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.session.noSelection",
   "plugins.triage.surface.session.openPending",
   "plugins.triage.surface.session.preparationUnsupported",
+  "plugins.triage.surface.session.presetMissing",
+  "plugins.triage.surface.session.presetUnavailable",
   "plugins.triage.surface.session.priorHandoffOutcomeUnknown",
-  "plugins.triage.surface.session.profileMissing",
-  "plugins.triage.surface.session.profileUnavailable",
   "plugins.triage.surface.session.promptInvalid",
   "plugins.triage.surface.session.promptMissing",
   "plugins.triage.surface.session.promptUnavailable",

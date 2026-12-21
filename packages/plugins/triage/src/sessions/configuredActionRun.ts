@@ -254,7 +254,7 @@ export async function runTriageConfiguredHandoffV1(
         }
     }
     const action = { ...configured.action,
-        profileId: input.agentChoice.kind === 'profile' ? input.agentChoice.profileId : configured.action.profileId,
+        presetId: input.agentChoice.kind === 'profile' ? input.agentChoice.presetId : configured.action.presetId,
         target: { ...configured.action.target, delivery: resolveSessionInputHandoffDeliveryV1(input.delivery, configured.action.target.delivery) },
     };
     if (primary !== undefined && (primary.workflowSubject === null
@@ -481,7 +481,7 @@ export async function runTriageConfiguredHandoffV1(
         const projectQuery = checkout === 'preparedReviewWorkspace'
             ? repository === undefined ? undefined : { kind: 'repository' as const, repository }
             : { kind: 'saved' as const };
-        const profile = action.profileId === null ? {} : { profileId: action.profileId };
+        const profile = action.presetId === null ? {} : { presetId: action.presetId };
         const launchDirectory = readTriageActionLaunchDirectoryV1(execution, checkout);
         const directSettlement: unknown = existing !== undefined || delivery === 'compose' || unresolvedChoice !== undefined ? undefined
             : execution !== null && launchDirectory !== undefined && agent?.status === 'resolved'
@@ -493,7 +493,7 @@ export async function runTriageConfiguredHandoffV1(
         if (existing === undefined && (delivery === 'compose'
             || (directSettlement === undefined && action.workspaceMode !== 'pull_request'))) {
             const composed = await requestTriageNewSessionAuthoringV1(host, {
-                entries, attachments: attachment, promptText, profileId: action.profileId,
+                entries, attachments: attachment, promptText, presetId: action.presetId,
                 ...(linkEntry === undefined ? {} : { linkEntry }),
                 // The configurator shows the record as saved, not this handoff's delivery or Profile choice.
                 actionDefault: triageActionDefaultSeedV1(configured.action), checkoutIntent: checkout, signal: options.signal,
@@ -517,7 +517,7 @@ export async function runTriageConfiguredHandoffV1(
         else {
             const projected = projectTriageNewSessionDestinationV1({ workspaceMode: action.workspaceMode,
                 creationKey: (options.mintCreationKey ?? mintTriageOpaqueIdV1)(), settlement: directSettlement,
-                ...(action.profileId === null ? {} : { profileId: action.profileId }) });
+                ...(action.presetId === null ? {} : { presetId: action.presetId }) });
             if (projected.status !== 'settled') return targetUnavailable('new_session_destination_refused', projected.reason);
             destination = projected.destination;
         }
@@ -728,10 +728,10 @@ export async function runTriageConfiguredActionV1(
     if (intent?.kind === 'orchestrate' || intent?.kind === 'comparison') {
         action = intent.kind === 'orchestrate' ? {
             actionId: 'orchestrate-issue', label: 'Orchestrate this', enabled: true, appliesTo: ['issue'],
-            profileId: null, workspaceMode: 'repository', target: { kind: 'agent', promptInvocationId: null, delivery: 'send' },
+            presetId: null, workspaceMode: 'repository', target: { kind: 'agent', promptInvocationId: null, delivery: 'send' },
         } : {
             actionId: 'walk-comparison', label: 'Walk through', enabled: true, appliesTo: ['pullRequest'],
-            profileId: null, workspaceMode: 'reference_only', target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
+            presetId: null, workspaceMode: 'reference_only', target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
         };
     } else if (isBulkRecovery && request.resumeStart?.state.kind === 'bulk') {
         // The canonical bulk retry owner reads the current catalog once for both

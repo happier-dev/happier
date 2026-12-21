@@ -86,7 +86,7 @@ describe('resolveEffectiveCodingPromptBehaviorV1', () => {
 
   it.each(['owner', 'view'] as const)('resolves the selected %s published profile through the authorized Artifact collection', (access) => {
     const artifact = { artifactId: 'published', access,
-      header: { kind: 'launch-profile.v1', profileId: 'focused', name: 'Focused' },
+      header: { kind: 'launch-profile.v1', presetId: 'focused', name: 'Focused' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: launchProfile({ sessionTitleUpdates: 'disabled' }) }),
     } satisfies ArtifactSharingResourceV1;
     const settings = { codingPromptBehaviorV1: { v: 1, sessionTitleUpdates: 'initial', responseOptions: 'disabled' },

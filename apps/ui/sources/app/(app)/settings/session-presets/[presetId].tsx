@@ -4,10 +4,10 @@ import { useLocalSearchParams } from '@/components/appShell/workspace/destinatio
 import { ProfileDetailScreen } from '@/components/settings/profiles/ProfileDetailScreen';
 
 export function ProfileDetailRoute() {
-    const params = useLocalSearchParams<{ profileId?: string | string[] }>();
-    const profileId = Array.isArray(params.profileId) ? params.profileId[0] : params.profileId;
-    if (!profileId) return null;
-    return <ProfileDetailScreen key={profileId} target={{ kind: 'profile', profileId }} />;
+    const params = useLocalSearchParams<{ presetId?: string | string[] }>();
+    const presetId = Array.isArray(params.presetId) ? params.presetId[0] : params.presetId;
+    if (!presetId) return null;
+    return <ProfileDetailScreen key={presetId} target={{ kind: 'profile', profileId: presetId }} />;
 }
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 export { ProfileDetailRoute as WorkspaceRouteBody };

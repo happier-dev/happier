@@ -116,7 +116,7 @@ describe('Settings › Profiles collection list', () => {
         await screen.pressByTestIdAsync('profiles-list-add-profile');
 
         expect(routerMock.push).toHaveBeenCalledTimes(1);
-        expect(routerMock.push).toHaveBeenCalledWith('/settings/profiles/new');
+        expect(routerMock.push).toHaveBeenCalledWith('/settings/session-presets/new');
     });
 
     it('opens a profile, and a copy of one, in the collection instead of an inline or new-session editor', async () => {
@@ -135,9 +135,9 @@ describe('Settings › Profiles collection list', () => {
         });
 
         expect(routerMock.push.mock.calls).toEqual([
-            ['/settings/profiles/p1'],
-            ['/settings/profiles/p1'],
-            ['/settings/profiles/new?cloneFrom=p1'],
+            ['/settings/session-presets/p1'],
+            ['/settings/session-presets/p1'],
+            ['/settings/session-presets/new?cloneFrom=p1'],
         ]);
     });
 
@@ -147,7 +147,7 @@ describe('Settings › Profiles collection list', () => {
 
         expect(screen.listProps()?.includeDefaultEnvironmentRow).toBe(true);
         await screen.pressByTestIdAsync('profiles-list-row:default-environment');
-        expect(routerMock.push).toHaveBeenCalledWith('/settings/profiles/default-environment');
+        expect(routerMock.push).toHaveBeenCalledWith('/settings/session-presets/default-environment');
     });
 
     it('lands on a profile beside the rail instead of an empty detail', async () => {
@@ -156,7 +156,7 @@ describe('Settings › Profiles collection list', () => {
 
         const redirects = screen.findAll((node) => String(node.type) === 'Redirect');
         expect(redirects).toHaveLength(1);
-        expect(redirects[0]?.props.href).toBe('/settings/profiles/p1');
+        expect(redirects[0]?.props.href).toBe('/settings/session-presets/p1');
         expect(screen.listProps()).toBeNull();
     });
 
@@ -165,7 +165,7 @@ describe('Settings › Profiles collection list', () => {
         const screen = await renderIndex('split');
 
         const redirects = screen.findAll((node) => String(node.type) === 'Redirect');
-        expect(redirects.map((node) => node.props.href)).toEqual(['/settings/profiles/default-environment']);
+        expect(redirects.map((node) => node.props.href)).toEqual(['/settings/session-presets/default-environment']);
     });
 
     it('shows only the switch that turns profiles on while they are off', async () => {

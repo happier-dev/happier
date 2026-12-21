@@ -107,7 +107,7 @@ describe('Account Action Home identity admission', () => {
     // Opening the Profile editor is a client Action; its public CLI surface is intentionally unavailable.
     const caller = { ...context(), surface: family === 'Profile' ? 'ui' as const : 'cli' as const, authority: 'present_user' as const };
     const invoke = () => family === 'Profile'
-      ? executor.execute('launch_profiles.edit', { id: 'profile-a', expectedRevision: 1 }, caller)
+      ? executor.execute('session_presets.edit', { id: 'profile-a', expectedRevision: 1 }, caller)
       : family === 'Provider'
         ? executor.execute('providers.models.projection', { machineId: 'worker',
           agentTargetKey: 'agent:happier.agent.codex/codex', teamCredentialResources: [] }, caller)
@@ -190,7 +190,7 @@ describe('Account Action Home identity admission', () => {
 
   it('admits Profile editor handling for its portable Home and rejects another Home', async () => {
     const execute = createCliProfileActionExecuteV1(params());
-    const request = { actionId: 'launch_profiles.edit' as const, input: { id: 'profile-a', expectedRevision: 1 } };
+    const request = { actionId: 'session_presets.edit' as const, input: { id: 'profile-a', expectedRevision: 1 } };
     expect(await execute(request, context())).toMatchObject({ ok: true, result: { status: 'unavailable', reason: 'profile_editor_unavailable' } });
     expect(await execute(request, context(foreignHomeId))).toMatchObject({ ok: false, errorCode: 'server_scope_mismatch' });
   });

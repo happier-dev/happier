@@ -1,3 +1,4 @@
+import { readSessionPresetIdFromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases';
 import { resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
@@ -58,7 +59,7 @@ export function deriveSessionAuthoringSnapshot(params: Readonly<{
         agentTarget,
         backendTarget,
         transcriptStorage: normalizeTranscriptStorage((metadata as Record<string, unknown> | null)?.transcriptStorage),
-        profileId: normalizeOptionalString(metadata?.profileId),
+        presetId: readSessionPresetIdFromMetadata(metadata) ?? null ?? null,
         approvalProfileId: metadata?.approvalProfileId,
         permissionMode: permissionOverride?.permissionMode ?? metadataPermissionMode,
         permissionModeUpdatedAt: permissionOverride?.permissionModeUpdatedAt ?? metadataPermissionModeUpdatedAt,

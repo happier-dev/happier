@@ -9,7 +9,7 @@ import { SessionTurnMutationV1Schema, type SessionTurnMutationV1 } from '@happie
 import { createSessionTurnLifecycle } from './lifecycle';
 import { createRuntimeFailureTranscriptProjector } from '../transcripts/runtimeFailureTranscript';
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
-import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { projectAutomationSessionLifecyclePresetId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { logger } from '@/ui/logger';
 import { SessionTurnPublicationRejectedError } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
@@ -76,10 +76,10 @@ describe('createSessionTurnLifecycle', () => {
         { kind: 'turn-complete', action: 'complete' },
         { kind: 'turn-failed', action: 'fail', diagnostic: { code: 'provider_error', severity: 'error' } },
         { kind: 'turn-cancelled', action: 'cancel', cause: 'user' },
-    ])('stamps the selected launch profile on begin and $kind without exposing its id', async ({ action, ...terminal }) => {
+    ])('stamps the selected Preset on begin and $kind without exposing its id', async ({ action, ...terminal }) => {
         const mutations: SessionTurnMutationV1[] = [];
         const lifecycle = createSessionTurnLifecycle({ session: {
-            sessionId: 'profile-session', getMetadataSnapshot: () => ({ profileId: 'selected-profile' }),
+            sessionId: 'profile-session', getMetadataSnapshot: () => ({ presetId: 'selected-profile' }),
             enqueueSessionTurnMutation: mutation => { mutations.push(SessionTurnMutationV1Schema.parse(mutation)); },
         } });
         try {
@@ -87,8 +87,8 @@ describe('createSessionTurnLifecycle', () => {
             lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ ...terminal, sessionId: 'profile-session', turnId: 'profile-turn', emittedAtMs: 2 }));
             await lifecycle.drainAcceptedLifecycle();
             expect(mutations.filter(mutation => mutation.action === 'begin' || mutation.action === action)).toEqual([
-                expect.objectContaining({ action: 'begin', automationLifecycleFacts: { launchProfileId: projectAutomationSessionLifecycleLaunchProfileId('selected-profile') } }),
-                expect.objectContaining({ action, automationLifecycleFacts: { launchProfileId: projectAutomationSessionLifecycleLaunchProfileId('selected-profile') } }),
+                expect.objectContaining({ action: 'begin', automationLifecycleFacts: { presetId: projectAutomationSessionLifecyclePresetId('selected-profile') } }),
+                expect.objectContaining({ action, automationLifecycleFacts: { presetId: projectAutomationSessionLifecyclePresetId('selected-profile') } }),
             ]);
             expect(JSON.stringify(mutations)).not.toContain('selected-profile');
         } finally { lifecycle.dispose(); }

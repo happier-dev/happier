@@ -10,7 +10,7 @@ describe('Runner ordinary-authoring compatibility', () => {
         expect(findRunnerUnsupportedAuthoringField({
             checkoutCreationDraft: null,
             transcriptStorage: 'persisted',
-            profileId: null,
+            presetId: null,
             environmentVariables: null,
             resumeSessionId: null,
             capabilitySelection: { mcp: {
@@ -56,7 +56,7 @@ describe('Runner ordinary-authoring compatibility', () => {
 
     it('accepts an exact profile identity and its activation-scoped environment snapshot', () => {
         expect(findRunnerUnsupportedAuthoringField({
-            profileId: 'work',
+            presetId: 'work',
             environmentVariables: {
                 PATH: '/reviewed/bin',
                 LANG: 'de_CH.UTF-8',

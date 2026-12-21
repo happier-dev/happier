@@ -1,3 +1,4 @@
+import { readSessionPresetIdFromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { Settings } from '@/sync/domains/settings/settings';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -35,8 +36,8 @@ function assertConfiguredAcpTargetsCurrent(
 }
 
 export function isExecutionRunSessionProfileReady(session: Session | null, catalog: ProfileCatalogSnapshotV1 | null | undefined): boolean {
-    const profileId = session?.metadata?.profileId;
-    return typeof profileId !== 'string' || profileId.trim().length === 0
+    const presetId = readSessionPresetIdFromMetadata(session?.metadata);
+    return typeof presetId !== 'string' || presetId.trim().length === 0
         || (catalog?.status === 'ready' && catalog.source === 'destination');
 }
 

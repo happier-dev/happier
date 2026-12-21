@@ -756,7 +756,7 @@ describe('UI Artifact sharing Action front door', () => {
     it.each([
         { header: { title: 'Notes' }, body: 'Ordinary private notes' },
         { header: { kind: 'role.v1', name: 'Builder' }, body: JSON.stringify({ name: 'Builder', instructions: 'Build', runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true }) },
-        { header: { kind: 'launch-profile.v1', profileId: 'deploy', name: 'Deploy' }, body: JSON.stringify({ kind: 'launch-profile.v1', profile: { v: 2, id: 'deploy', name: 'Deploy', createdAt: 1, updatedAt: 1 }, secretBindings: {} }) },
+        { header: { kind: 'launch-profile.v1', presetId: 'deploy', name: 'Deploy' }, body: JSON.stringify({ kind: 'launch-profile.v1', profile: { v: 2, id: 'deploy', name: 'Deploy', createdAt: 1, updatedAt: 1 }, secretBindings: {} }) },
     ])('shares a valid $header.kind document through its canonical adapter', async (document) => {
         const f = await fixture('plain', document);
         try {
@@ -769,7 +769,7 @@ describe('UI Artifact sharing Action front door', () => {
     it.each([
         { header: { kind: 'workflow-definition.v1', definitionId: 'document',
             revision: { headerVersion: 9, bodyVersion: 9 }, metadata: { title: 'Stale workflow' } }, body: 'notes' },
-        { header: { kind: 'launch-profile.v1', profileId: 'deploy', name: 'Deploy' }, body: JSON.stringify({ kind: 'launch-profile.v1', profile: {
+        { header: { kind: 'launch-profile.v1', presetId: 'deploy', name: 'Deploy' }, body: JSON.stringify({ kind: 'launch-profile.v1', profile: {
             v: 2, id: 'deploy', name: 'Deploy', createdAt: 1, updatedAt: 1,
             extraEnvironmentVariables: [{ name: 'TOKEN', value: 'secret', isSecret: true }],
         }, secretBindings: {} }) },

@@ -298,11 +298,11 @@ describe('seeding the new-Session surface', () => {
         };
 
         expect(triageNewSessionDraftSeedV1({}, {
-            profileId: 'profile-repair',
+            presetId: 'profile-repair',
             checkoutIntent: 'reuseWorkspace',
             placement,
         })).toEqual({
-            profileId: 'profile-repair',
+            presetId: 'profile-repair',
             executionTarget: { serverId: 'server-1', machineId: 'machine-b' },
             directory: '/checkouts/api',
             checkoutIntent: 'reuseWorkspace',
@@ -315,7 +315,7 @@ describe('seeding the new-Session surface', () => {
      */
     it('carries a machine a placement pinned with no directory', () => {
         expect(triageNewSessionDraftSeedV1({}, {
-            profileId: 'profile-repair',
+            presetId: 'profile-repair',
             checkoutIntent: 'reuseWorkspace',
             placement: {
                 kind: 'pinned',
@@ -323,7 +323,7 @@ describe('seeding the new-Session surface', () => {
                 candidates: [],
             },
         })).toEqual({
-            profileId: 'profile-repair',
+            presetId: 'profile-repair',
             executionTarget: { serverId: 'server-1', machineId: 'machine-b' },
             checkoutIntent: 'reuseWorkspace',
         });

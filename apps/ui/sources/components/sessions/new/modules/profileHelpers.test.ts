@@ -124,7 +124,7 @@ describe('New Session launch Profile materialization', () => {
         let record = ProfileRecordV1Schema.parse({ v: 1, id: 'work', enabled: true, promptStack: [],
             definition: { kind: 'artifact', artifactId: 'published-work' }, secretBindings: { KEEP: privateRef } });
         const artifact = { artifactId: 'published-work', access: 'view' as const, revision: { headerVersion: 1, bodyVersion: 1 },
-            header: { kind: 'launch-profile.v1', profileId: 'work', name: 'Work' },
+            header: { kind: 'launch-profile.v1', presetId: 'work', name: 'Work' },
             body: JSON.stringify({ kind: 'launch-profile.v1', profile: definition, secretBindings: defaults }) };
         const artifactsById = new Map([[artifact.artifactId, artifact]]);
         const operations = createProfileOperations({ readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'active',

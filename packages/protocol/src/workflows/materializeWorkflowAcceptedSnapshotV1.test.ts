@@ -761,7 +761,7 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
           executionTarget: { kind: 'session' } },
       ] } });
     if (!replay.ok) throw new Error(replay.error.code);
-    expect(replay.snapshot.materializedLeaves[1]?.selection.profileId).toBeUndefined();
+    expect(replay.snapshot.materializedLeaves[1]?.selection.presetId).toBeUndefined();
   });
   it('replays the frozen nested Action engine instead of its unprojected authored payload', async () => {
     const explicit = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
@@ -1131,11 +1131,11 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
   it('keeps an authored Preset clear when the Workflow selects a Role', async () => {
     const role = { name: 'Custom', instructions: roleInstructionsFromTextV1('Work'), engine: { agentTargetKey: 'agent:happier.agent.codex/codex' },
       runsAs: { kind: 'session' as const }, workspaceWrites: 'allow' as const, secondOpinion: 'off' as const, enabled: true };
-    const result = await materialize({ definition: { ...definition, defaults: { roleId: 'custom', profileId: null } },
+    const result = await materialize({ definition: { ...definition, defaults: { roleId: 'custom', presetId: null } },
       roleSelection: { settingsRoles: { custom: role } },
       admission: { kind: 'agent', admitLeaf: async (leaf, facts) => admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'workflow_run_leaf', leaf },
         { ...policyContext, roles: facts.role ? { custom: facts.role } : {} }) } });
-    expect(result).toMatchObject({ ok: true, agentStartLeaves: [{ facts: { profileId: null } }] });
+    expect(result).toMatchObject({ ok: true, agentStartLeaves: [{ facts: { presetId: null } }] });
   });
 
   it('freezes an explicit origin Session binding and refuses the same binding without an origin', async () => {
@@ -1322,7 +1322,7 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
       engine: { agentTargetKey: codexKey }, workspaceWrites: 'allow' as const, secondOpinion: 'off' as const, enabled: true };
     const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'profile', name: 'Profile', createdAt: 0, updatedAt: 0,
       defaultPermissionModeByTargetKey: { [codexKey]: 'yolo' } });
-    const result = await materialize({ definition: { ...definition, defaults: { roleId: 'custom', profileId: 'profile' }, roles: [{ roleId: 'custom', engine: { agentTargetKey: claudeKey } }] },
+    const result = await materialize({ definition: { ...definition, defaults: { roleId: 'custom', presetId: 'profile' }, roles: [{ roleId: 'custom', engine: { agentTargetKey: claudeKey } }] },
       roleSelection: { settingsRoles: { custom: role } },
       roleOverrides: [{ roleId: 'custom', engine: { agentTargetKey: codexKey, modelId: 'override' } }],
       effects: { resolveTargetAvailability: available, readLaunchProfile: async () => profile },
@@ -1377,7 +1377,7 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
   it('refuses detached nonportable Launch Profiles rather than silently dropping authored behavior', async () => {
     const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'profile', name: 'Profile', createdAt: 0, updatedAt: 0,
       extraEnvironmentVariables: [{ name: 'CUSTOM', value: 'value' }] });
-    expect(await materialize({ definition: { ...definition, defaults: { agentTarget, profileId: 'profile' } },
+    expect(await materialize({ definition: { ...definition, defaults: { agentTarget, presetId: 'profile' } },
       context: { ...context, executionTarget: { kind: 'detached_run' } },
       effects: { resolveTargetAvailability: available, readLaunchProfile: async () => profile } })).toMatchObject({ ok: false, error: { code: 'target_unavailable', blockId: 'work' } });
   });

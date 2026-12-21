@@ -118,7 +118,7 @@ describe('NewSessionActionDefaults', () => {
 
     it('saves the edited name and current composer text through the Action boundary', async () => {
         const { NewSessionActionDefaults } = await import('./NewSessionActionDefaults');
-        seedAndOpenNewSession({ seed: { prompt: 'Original task', actionDefault, profileId: 'profile-a',
+        seedAndOpenNewSession({ seed: { prompt: 'Original task', actionDefault, presetId: 'profile-a',
             placement: { kind: 'exactTarget', serverId: 'server-a', machineId: 'machine-a', directory: '/repo' } },
             scope, isCurrent: () => true, createDraftId: () => draftId, navigateToNewSession: () => undefined });
         const prior = readNewSessionDraftFromRepository({ scope, draftId });
@@ -128,7 +128,7 @@ describe('NewSessionActionDefaults', () => {
         const execute = async (id: 'action.invoke', input: unknown) => {
             calls.push({ id, input });
             return { v: 1, status: 'applied', revision: '2', actions: [{ actionId: 'fix-check', label: 'Repair checks',
-                enabled: true, appliesTo: ['issue'], profileId: 'profile-owned', workspaceMode: 'reference_only',
+                enabled: true, appliesTo: ['issue'], presetId: 'profile-owned', workspaceMode: 'reference_only',
                 target: { kind: 'agent', promptInvocationId: 'saved-prompt', delivery: 'send' } }] };
         };
         let currentAuthoring = prior;
@@ -151,13 +151,13 @@ describe('NewSessionActionDefaults', () => {
         expect(calls).toEqual([{ id: 'action.invoke', input: {
             action: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: 'actions/administer-v1' },
             input: { v: 1, kind: 'saveDefaults', actionId: 'fix-check', label: 'Repair checks',
-                promptText: 'The task currently in the composer', profileId: 'profile-current',
+                promptText: 'The task currently in the composer', presetId: 'profile-current',
                 placement: { fixed: { serverId: 'server-b', machineId: 'machine-b' }, directory: '/current' },
                 checkout: 'create_worktree', launchMode: 'start' },
         } }]);
         expect(currentAuthoring.selectedProfileId).toBe('profile-owned');
         await pressSave(screen);
-        expect(calls[1]).toMatchObject({ input: { input: { profileId: 'profile-owned' } } });
+        expect(calls[1]).toMatchObject({ input: { input: { presetId: 'profile-owned' } } });
         expect(screen.findByTestId('new-session-action-default-feedback')?.props.children).toBe('newSession.actionDefault.saved');
         expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toBe('The task currently in the composer');
         await screen.unmount();

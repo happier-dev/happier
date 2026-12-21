@@ -24,7 +24,7 @@ export const EXISTING_SESSION_FIELD_APPLICATIONS = {
   allowedTools: { via: 'unsupported', reason: 'new_sessions_only' },
   unlistedTools: { via: 'unsupported', reason: 'new_sessions_only' },
   approvalProfileId: { via: 'unsupported', reason: 'new_sessions_only' },
-  profileId: { via: 'unsupported', reason: 'new_sessions_only' },
+  presetId: { via: 'unsupported', reason: 'new_sessions_only' },
   agentTarget: { via: 'transition' },
   modelSelection: { via: 'message' },
   permissionMode: { via: 'message' },

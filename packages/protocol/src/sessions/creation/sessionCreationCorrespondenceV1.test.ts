@@ -26,7 +26,7 @@ const correspondence = {
       identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
     },
     modelSelection: null,
-    profileId: null,
+    presetId: null,
     requestedPermissionMode: null,
     agentModeId: null,
     configuration: null,
@@ -50,7 +50,7 @@ const retainedCorrespondence = {
     organization: { folderId: null, tagIds: ['tag-a', 'tag-b'] },
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
     modelSelection: null,
-    profileId: null,
+    presetId: null,
     requestedPermissionMode: null,
     agentModeId: null,
     configuration: null,
@@ -340,7 +340,7 @@ describe('SessionCreationCorrespondenceV1', () => {
     }
     expect(sessionCreationCorrespondenceMatchesV1(selected, {
       ...retried,
-      recipe: { ...retried.recipe, profileId: 'profile-other' },
+      recipe: { ...retried.recipe, presetId: 'profile-other' },
     })).toBe(false);
     const configuration = {
       mode: { value: null, updatedAtMs: 1 },

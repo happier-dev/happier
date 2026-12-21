@@ -204,7 +204,7 @@ function readExactForegroundProfileSnapshot(
   artifactsById?: ReadonlyMap<string, ArtifactSharingResourceV1>,
   readAccountSettingsSnapshot = getActiveAccountSettingsSnapshot,
 ) {
-  if (!request.profileId) return null;
+  if (!request.presetId) return null;
   const settingsSnapshot = readAccountSettingsSnapshot();
   if (
     !settingsSnapshot
@@ -220,12 +220,12 @@ function readExactForegroundProfileSnapshot(
   try {
     const source = readProfileSettingsFromAccountSnapshot(settingsSnapshot);
     const resolved = resolveCanonicalSpawnProfile({ rawSettings: source,
-      profileId: request.profileId, artifactsById, profileCatalog: settingsSnapshot.profileCatalog,
+      profileId: request.presetId, artifactsById, profileCatalog: settingsSnapshot.profileCatalog,
       expectedProfileRecordRevision: request.profileRecordRevision });
     if (!resolved.ok) return null;
     profile = resolved.kind === 'none' ? undefined : resolved.profile
       ?? readProfilesFromAccountSettings(source, artifactsById, undefined, settingsSnapshot.profileCatalog)
-        .visibleProfiles.find((candidate) => candidate.id === request.profileId);
+        .visibleProfiles.find((candidate) => candidate.id === request.presetId);
   } catch (error) {
     if (!(error instanceof ProfileCatalogUnavailableError)) throw error;
     return null;
@@ -630,8 +630,8 @@ export async function prepareForegroundAgentRuntimeAdmission(
     return refusal(createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }));
   }
   let launchProfileArtifacts: ReadonlyMap<string, ArtifactSharingResourceV1> | undefined;
-  const profileCredentials = request.profileId ? (requester ? requester.credentials : await readStoredCredentials()) : null;
-  if (request.profileId) {
+  const profileCredentials = request.presetId ? (requester ? requester.credentials : await readStoredCredentials()) : null;
+  if (request.presetId) {
     const credentials = profileCredentials;
     if (credentials && await withAccountHome(async () => resolveAccountSettingsScopeKey(credentials)) === request.accountSettingsScopeKey) {
       // A cold requester bootstrap has Settings, not a demanded Profile catalog.
@@ -647,12 +647,12 @@ export async function prepareForegroundAgentRuntimeAdmission(
     }
   }
   const initialExactProfileSnapshot = readExactForegroundProfileSnapshot(request, launchProfileArtifacts, readAccountSettingsSnapshot);
-  if (request.profileId && !initialExactProfileSnapshot) {
+  if (request.presetId && !initialExactProfileSnapshot) {
     return refusal(unsupportedForegroundRuntime(
       'foreground.profile_selection',
       {
         machineId: request.machineId,
-        sourceProfileId: request.profileId,
+        sourceProfileId: request.presetId,
       },
     ));
   }
@@ -663,7 +663,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
   if (initialExactProfileSnapshot) {
     const expectedScopeKey = initialExactProfileSnapshot.scopeKey;
     try {
-      admittedPreset = (retainedRecipe?.profileId === request.profileId
+      admittedPreset = (retainedRecipe?.presetId === request.presetId
         ? retainedRecipe?.admittedPresetSecretBindingsV1 : undefined) ?? captureLaunchProfileSecretBindings({
         profile: initialExactProfileSnapshot.profile,
         accountSettings: initialExactProfileSnapshot.settingsSnapshot.settings,
@@ -673,7 +673,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
       if (!(error instanceof LaunchSecretReferenceOverlayError)) throw error;
       return refusal(createLaunchSecretReferenceOverlayProviderErrorV1(
         error.reason,
-        { machineId: request.machineId, sourceProfileId: request.profileId },
+        { machineId: request.machineId, sourceProfileId: request.presetId },
       ));
     }
     try {
@@ -688,7 +688,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
     } catch (error) {
       return refusal(createLaunchSecretReferenceOverlayProviderErrorV1(
         error instanceof SavedSecretOperationAdmissionError ? error.reason : 'reference_unavailable',
-        { machineId: request.machineId, sourceProfileId: request.profileId },
+        { machineId: request.machineId, sourceProfileId: request.presetId },
       ));
     }
   }
@@ -1364,7 +1364,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
     return {
       ok: true,
       prepared: {
-        ...(start?.ok ? { startRecipe: { agentTarget: start.fields.agentTarget, profileId: request.profileId ?? null,
+        ...(start?.ok ? { startRecipe: { agentTarget: start.fields.agentTarget, presetId: request.presetId ?? null,
           modelSelection: request.selection ?? null, connectedServices: request.connectedServices ?? null,
           requestedPermissionMode: permissionMode ?? null, approvalProfileId: start.fields.approvalProfileId,
           transcriptStorage: start.fields.transcriptStorage ?? null, capabilitySelection: start.fields.capabilitySelection ?? null,
@@ -1449,7 +1449,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
                         (request.selection ? readSessionModelSelectionProviderConnectionId(request.selection) : null)
                         ?? undefined,
                       machineId: request.machineId,
-                      sourceProfileId: request.profileId,
+                      sourceProfileId: request.presetId,
                     },
                   ),
                 };
@@ -1479,7 +1479,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
                     error.reason,
                     {
                       machineId: request.machineId,
-                      sourceProfileId: request.profileId,
+                      sourceProfileId: request.presetId,
                     },
                   ),
                 };
@@ -2049,7 +2049,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
                 environment: Object.freeze({}),
                 commandSecretCustody: projectSessionCommandSecretCustody({ accountId: requester?.attribution.accountId ?? dependencies.daemonAccountId,
                   daemonAccountId: dependencies.daemonAccountId, native: foregroundPreparedIdentity, nativeStateRoot: agentLaunchMaterials?.runtimeHome }),
-                ...(request.profileId ? { profileId: request.profileId } : {}),
+                ...(request.presetId ? { presetId: request.presetId } : {}),
                 ...(request.secretReferenceOverlay ? { secretReferenceOverlay: request.secretReferenceOverlay } : {}),
                 ...(finalSpawnEnvironment.agentCliLaunchSpec
                   ? {
@@ -2102,7 +2102,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
                       (request.selection ? readSessionModelSelectionProviderConnectionId(request.selection) : null)
                       ?? undefined,
                     machineId: request.machineId,
-                    sourceProfileId: request.profileId,
+                    sourceProfileId: request.presetId,
                   },
                 ),
                 profileSecretRecovery: Object.freeze({

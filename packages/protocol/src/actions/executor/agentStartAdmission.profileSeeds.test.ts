@@ -54,7 +54,7 @@ describe('Preset capabilities at new Session admission', () => {
       readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.spawn_new': { approvalRequiredSurfaces: [context.surface] } } }),
     });
     const input = { creationKey: 'missing-profile-session', executionTarget: { serverId: 'home', machineId: 'machine' },
-      directory: { kind: 'path', path: '/repo' }, profileId: 'unknown-profile',
+      directory: { kind: 'path', path: '/repo' }, presetId: 'unknown-profile',
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } as const;
     const diagnostics: unknown[] = [];
     const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account',
@@ -114,7 +114,7 @@ describe('Preset capabilities at new Session admission', () => {
     } });
     const input = { creationKey: 'seed-session', executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/repo' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-      profileId: profile.id, ...(caller === 'fresh' ? { initialToolCalls: 'shown' } : {}), capabilitySelection: { skills: {
+      presetId: profile.id, ...(caller === 'fresh' ? { initialToolCalls: 'shown' } : {}), capabilitySelection: { skills: {
       v: 1, forceIncludeSkillIds: ['custom'], forceExcludeSkillIds: ['lint'], excludeNativeSkillNames: ['native'] },
       mcp: { v: 1, forceIncludeServerIds: [], forceExcludeServerIds: ['server'] } } };
     const agentCaller = { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 } as const;
@@ -175,7 +175,7 @@ describe('Preset capabilities at new Session admission', () => {
     }) });
     const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
     const launch = { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/repo' },
-      agentTarget, profileId: profile.id } as const;
+      agentTarget, presetId: profile.id } as const;
     const targetKey = buildBackendTargetKeyV2(agentTarget);
     const caller = { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 } as const;
     const startContext: NonNullable<ActionExecutorContext['agentStartContext']> = { caller,
@@ -276,7 +276,7 @@ describe('Preset capabilities at new Session admission', () => {
     expect(opened).toMatchObject({ launchProfile: { profileId: 'seed-profile', revision: { record: 1 } } });
     expect(f.starts).toHaveLength(1);
     expect(f.starts[0]?.admittedInput).toMatchObject({
-      profileId: 'seed-profile', profileRevision: { record: 1 }, initialToolCalls: 'hidden',
+      presetId: 'seed-profile', profileRevision: { record: 1 }, initialToolCalls: 'hidden',
       capabilitySelection: { skills: { forceIncludeSkillIds: ['review'] } },
     });
     expect(f.readCount()).toBe(1);
@@ -318,15 +318,18 @@ describe('Preset capabilities at new Session admission', () => {
     expect(start?.capabilitySelection?.skills?.forceIncludeSkillIds).toEqual(['review']);
     expect(start?.admittedInput?.initialToolCalls).toBe('hidden');
     // The launching Machine receives the approved version, so it can refuse the edited Profile's environment.
-    expect(start?.admittedInput).toMatchObject({ profileId: 'seed-profile', profileRevision: { record: 1 } });
+    expect(start?.admittedInput).toMatchObject({ presetId: 'seed-profile', profileRevision: { record: 1 } });
   });
 
   it('refuses a saved nested approval that recorded only its Profile revision', async () => {
     const f = pendingStartFixture('discussion.invite');
     expect(await f.ask()).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     // The predecessor wrote the revision, with the raw authored Discussion launch in actionArgs.
-    f.approval.stored = ApprovalRequestSchema.parse({ ...f.approval.stored,
+    const recordedOnly = ApprovalRequestSchema.safeParse({ ...f.approval.stored,
       launchProfile: { profileId: 'seed-profile', revision: { record: 1 } } });
+    expect(recordedOnly.success).toBe(true);
+    if (!recordedOnly.success) throw recordedOnly.error;
+    f.approval.stored = recordedOnly.data;
     await f.approve();
     expect(f.approval.stored).toMatchObject({ status: 'failed',
       execution: { ok: false, effectAttempted: false, errorCode: 'approval_stale', details: { reason: 'launch_profile_unrecorded' } } });
@@ -340,7 +343,7 @@ describe('Preset capabilities at new Session admission', () => {
     const request = f.approval.stored;
     if (request?.v !== 2 || !request.launchProfile) throw new Error('Expected the stored Discussion approval');
     expect(ApprovalRequestSchema.safeParse({ ...request, launchProfile: { ...request.launchProfile,
-      nested: { kind: 'discussion', selection: { fields: { title: 'Unadmitted title' }, omitted: ['profileId'] } },
+      nested: { kind: 'discussion', selection: { fields: { title: 'Unadmitted title' }, omitted: ['presetId'] } },
     } }).success).toBe(false);
     expect(ApprovalRequestSchema.safeParse({ ...request, launchProfile: { ...request.launchProfile,
       nested: { kind: 'discussion', selection: { initialToolCalls: 'hidden' } },
@@ -396,7 +399,7 @@ describe('Preset capabilities at new Session admission', () => {
     expect(f.starts, JSON.stringify({ decision, request: f.approval.stored })).toHaveLength(1);
     expect(f.approval.stored).toMatchObject({ status: 'executed', actionArgs: null, execution: { ok: true },
       launchProfile: { profileId: 'seed-profile', revision: { record: 1 } } });
-    expect(f.starts[0]?.admittedInput).toMatchObject({ profileId: 'seed-profile', profileRevision: { record: 1 },
+    expect(f.starts[0]?.admittedInput).toMatchObject({ presetId: 'seed-profile', profileRevision: { record: 1 },
       initialToolCalls: 'hidden', capabilitySelection: { skills: { forceIncludeSkillIds: ['review'] } } });
     expect(f.readCount()).toBe(1);
     // Home stores and later compares the participant's launch; the version stays out of it.

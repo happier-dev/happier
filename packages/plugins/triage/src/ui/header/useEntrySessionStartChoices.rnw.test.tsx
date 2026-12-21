@@ -11,7 +11,7 @@ import { useTriageEntrySessionStartChoices } from './useEntrySessionStart.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const ACTION = {
-    actionId: 'start', label: 'Start', enabled: true, appliesTo: ['other'], profileId: null,
+    actionId: 'start', label: 'Start', enabled: true, appliesTo: ['other'], presetId: null,
     workspaceMode: 'reference_only', target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
 } satisfies TriageActionV1;
 let fixture: PluginUiTestkit | undefined;
@@ -22,7 +22,7 @@ it('keeps a named profile Agent within the Account that read it', async () => {
     const labels: Array<string | undefined> = [];
     function AccountEntry() {
         const choices = useTriageEntrySessionStartChoices({
-            action: { ...ACTION, profileId: 'shared-profile-id' },
+            action: { ...ACTION, presetId: 'shared-profile-id' },
         });
         labels.push(choices.defaultTarget.status === 'ready' ? choices.defaultTarget.agent?.label : choices.settlingAgentLabel);
         return null;
@@ -73,7 +73,7 @@ it('preserves the named profile Agent when the same Account opens another reposi
     let release!: () => void;
     let holdReads = false;
     function Entry({ repository }: Readonly<{ repository: string }>) {
-        const choices = useTriageEntrySessionStartChoices({ action: { ...ACTION, profileId: 'profile-a' },
+        const choices = useTriageEntrySessionStartChoices({ action: { ...ACTION, presetId: 'profile-a' },
             repository: { kind: 'github', deployment: 'github.com', repository } });
         const label = choices.defaultTarget.status === 'ready' ? choices.defaultTarget.agent?.label : choices.settlingAgentLabel;
         const paintedLabel = React.useRef(label);

@@ -1,3 +1,4 @@
+import { migrateRetainedSessionMetadataContextV1 } from './sessionContextV1.js';
 import { describe, expect, it } from 'vitest';
 import { buildSessionInstructionsContextIntentV1 } from '../../actions/sessionStateFieldActions.js';
 import { createSessionOwnerMetadataV1, parseSessionOwnerMetadataEnvelopeV1 } from '../metadata/sessionMetadataSchemasV1.js';
@@ -131,4 +132,11 @@ describe('Session context field owner', () => {
     expect(readSessionMemoryEnabledV1({ bot: { kind: 'bot' }, work: { memoryEnabled: false } })).toBe(false);
     expect(readSessionMemoryEnabledV1({ bot: { kind: 'bot' }, work: { memoryEnabled: 'true' } })).toBe(false);
   });
+});
+
+it('reopens the released Session Preset and retains explicit clears', () => {
+  const released = { profileId: 'retained', path: '/workspace' };
+  expect(migrateRetainedSessionMetadataContextV1(released)).toEqual({ presetId: 'retained', path: '/workspace' });
+  expect(migrateRetainedSessionMetadataContextV1({ ...released, presetId: null })).toEqual({ presetId: null, path: '/workspace' });
+  expect(migrateRetainedSessionMetadataContextV1({ ...released, profileId: null })).toEqual({ presetId: null, path: '/workspace' });
 });

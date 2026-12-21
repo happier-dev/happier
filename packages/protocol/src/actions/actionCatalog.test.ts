@@ -873,8 +873,8 @@ describe('actionCatalog action-definition adapter', () => {
   });
 
   it.each([
-    'launch_profiles.read',
-    'launch_profiles.search',
+    'session_presets.read',
+    'session_presets.search',
     'machines.agents.list',
   ] as const)('exposes the Workflow authoring choice %s to Voice as a read', id => {
     expect(getActionDefinitionForCatalogSurface({ surface: 'voice', id })).toMatchObject({

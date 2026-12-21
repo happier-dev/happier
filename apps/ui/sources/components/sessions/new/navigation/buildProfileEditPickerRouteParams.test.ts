@@ -15,13 +15,13 @@ describe('buildProfileEditPickerRouteParams', () => {
             machineId: 'machine-1',
             spawnServerId: 'server-2',
             nextParams: {
-                cloneFromProfileId: 'profile-1',
+                cloneFromPresetId: 'profile-1',
             },
         })).toEqual({
             agentType: 'customAcp',
             backendTarget: '{"kind":"backend","backendId":"review-bot","configuredBackendId":"review-bot"}',
             backendTargetKey: 'backend:review-bot:configured:review-bot',
-            cloneFromProfileId: 'profile-1',
+            cloneFromPresetId: 'profile-1',
             dataId: 'draft-1',
             draftId: 'draft-id',
             machineId: 'machine-1',
@@ -38,11 +38,11 @@ describe('buildProfileEditPickerRouteParams', () => {
             machineId: undefined,
             spawnServerId: undefined,
             nextParams: {
-                profileId: 'profile-2',
+                presetId: 'profile-2',
             },
         })).toEqual({
             agentType: 'codex',
-            profileId: 'profile-2',
+            presetId: 'profile-2',
         });
     });
 });

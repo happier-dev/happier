@@ -201,8 +201,8 @@ const STORE_KIND_COPY = {
     desc: 'Reusable agent roles you can assign across sessions and workflows.',
   },
   launchProfile: {
-    label: 'Launch profiles',
-    one: 'Launch profile',
+    label: 'Session presets',
+    one: 'Session preset',
     hint: 'Saved session launch configurations',
     icon: 'rocket',
     desc: 'Reusable session launch configurations without local secrets.',

@@ -18,7 +18,7 @@ import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTe
 
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
 import { ReviewHabitLaunchProfileField } from '@/components/reviews/habit/ReviewHabitLaunchProfileField';
-import { findAccountReviewHabit, readReviewHabitLaunchProfile, setReviewHabitLaunchProfile } from '@/components/reviews/habit/reviewHabit';
+import { findAccountReviewHabit, readReviewHabitPreset, setReviewHabitPreset } from '@/components/reviews/habit/reviewHabit';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
@@ -460,8 +460,8 @@ function AccountTriggerPopover(props: Readonly<{
                 const filter = when.kind === 'turnEnds' ? when.filter : undefined;
                 return <>
                 {accountReviewHabit && when.kind === 'turnEnds' && filter ? <ReviewHabitLaunchProfileField
-                    accountLifetime={props.accountLifetime} profileId={readReviewHabitLaunchProfile(filter)}
-                    onChange={profileId => onChange({ ...when, filter: setReviewHabitLaunchProfile(filter, profileId) })} /> : null}
+                    accountLifetime={props.accountLifetime} presetId={readReviewHabitPreset(filter)}
+                    onChange={presetId => onChange({ ...when, filter: setReviewHabitPreset(filter, presetId) })} /> : null}
                 {needsReview && placements.length > 1 ? <Item mode="info"
                     title={t('workflows.triggers.row.machines', { count: placements.length })}
                     subtitle={placements.map((placement) => `${placementMachineNames[placement.machineId] ?? getMachineDisplayName({ id: placement.machineId, absence: 'unlisted' })} · ${placement.directory}`).join('\n')}

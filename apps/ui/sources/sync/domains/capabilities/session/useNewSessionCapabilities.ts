@@ -134,7 +134,7 @@ export function useNewSessionCapabilities(draft: CapabilityPreviewContext & Read
                 const input = { machineId: target.machineId!, agentId: target.agentId,
                     ...(target.directory ? { directory: target.directory } : {}),
                     ...(target.projectKey ? { projectKey: target.projectKey } : {}),
-                    ...(target.profileId ? { profileId: target.profileId } : {}),
+                    ...(target.profileId ? { presetId: target.profileId } : {}),
                     ...(target.sessionPlacement ? { sessionPlacement: target.sessionPlacement } : {}),
                     capabilitySelection: previewSelection,
                 };

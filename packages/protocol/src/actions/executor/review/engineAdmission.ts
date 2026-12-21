@@ -17,12 +17,12 @@ export type ReviewEngineAdmissionV1 = Readonly<{ inventory: unknown; costConsent
   selectedItems: ReadonlyMap<string, ReturnType<typeof readReviewNarratorOptions>[number] | undefined> }>;
 
 /** Selection is shared by paid admission, availability, narration and execution. */
-export function selectReviewEngineItemV1(engineId: string, profileId: string | undefined,
+export function selectReviewEngineItemV1(engineId: string, runProfileId: string | undefined,
   defaults: ReturnType<typeof readReviewNarratorOptions>, profiles: ReturnType<typeof readReviewNarratorOptions>,
-  profileSourceCustody?: ReviewEngineProfileSelection['profileSourceCustody']) {
+  runProfileSourceCustody?: ReviewEngineProfileSelection['runProfileSourceCustody']) {
   const engine = normalizeExecutionBackendOptionValue(engineId);
   const matchesEngine = (item: ReturnType<typeof readReviewNarratorOptions>[number]) => item.value === engine;
-  return profileId ? selectReviewEngineProfileRowV1(profiles, { profileId, profileSourceCustody }, matchesEngine)
+  return runProfileId ? selectReviewEngineProfileRowV1(profiles, { runProfileId, runProfileSourceCustody }, matchesEngine)
     : defaults.find(matchesEngine);
 }
 
@@ -35,8 +35,8 @@ export async function readReviewStartEngineInventoryV1(deps: ActionExecutorDeps,
   const profileSelections = reviewers.flatMap((selection, index) => {
     if (selection.kind !== 'engine') return [];
     const launch = { ...input, ...selection, ...(!composition ? context.reviewReviewerLaunchInputs?.[index] : undefined) };
-    return launch.profileId ? [{ engineId: selection.engineId, profileId: launch.profileId,
-      ...(launch.profileSourceCustody ? { profileSourceCustody: launch.profileSourceCustody } : {}) }] : [];
+    return launch.runProfileId ? [{ engineId: selection.engineId, runProfileId: launch.runProfileId,
+      ...(launch.runProfileSourceCustody ? { runProfileSourceCustody: launch.runProfileSourceCustody } : {}) }] : [];
   });
   try {
     const inventory = await deps.reviewEnginesList!({ sessionId: detached ? null : resolveSessionIdFromInput(input, context),
@@ -106,7 +106,7 @@ export async function prepareReviewEngineAdmissionV1(actionId: ActionId, input: 
     if (selection.kind !== 'engine') return [];
     const launch = { ...review, ...selection, ...context.reviewReviewerLaunchInputs?.[index] };
     return [[review.reviewReviewerId ?? reviewReviewerIdForSelectionV1(index),
-      selectReviewEngineItemV1(selection.engineId, launch.profileId, defaults, profiles, launch.profileSourceCustody)] as const];
+      selectReviewEngineItemV1(selection.engineId, launch.runProfileId, defaults, profiles, launch.runProfileSourceCustody)] as const];
   }));
   const costConsentRequired = [...selectedItems.values()].some(item => item?.disabled !== true && item?.costConsent !== undefined);
   return { ok: true, admission: { inventory, selectedItems, costConsentRequired } };

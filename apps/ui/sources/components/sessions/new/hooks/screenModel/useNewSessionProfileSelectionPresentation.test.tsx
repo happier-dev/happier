@@ -15,10 +15,10 @@ vi.mock('@/text', async () => {
 describe('useNewSessionProfileSelectionPresentation', () => {
     it('keeps the refused Profile visible with its launch reason while other Profiles remain selectable', async () => {
         const selectProfile = vi.fn();
-        const profileLaunchFailure = { profileId: 'profile-1', message: 'profile_overlay_mismatch' };
+        const profileLaunchFailure = { presetId: 'profile-1', message: 'profile_overlay_mismatch' };
         const { getCurrent } = await renderHook(() => useNewSessionProfileSelectionPresentation({
             useProfiles: true,
-            selectedProfileId: profileLaunchFailure.profileId,
+            selectedProfileId: profileLaunchFailure.presetId,
             setSelectedProfileId: () => {},
             selectProfile,
             canSelectProfile: () => true,
@@ -77,7 +77,7 @@ describe('useNewSessionProfileSelectionPresentation', () => {
 
         await renderHook(() => useNewSessionProfileSelectionPresentation({
             useProfiles: true,
-            profileIdParam: 'profile-1',
+            presetIdParam: 'profile-1',
             selectedProfileId: null,
             setSelectedProfileId: () => {},
             selectProfile,

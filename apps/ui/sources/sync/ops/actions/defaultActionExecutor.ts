@@ -6231,8 +6231,17 @@ function deferActionPort<T>(create: () => T): () => T {
         try {
           const authoring = SessionSpawnNewActionInputV2Schema.parse(actionInput);
           const prepare = deps.prepareSessionSpawnNewInput;
-          const opened = prepare && isPresentUserHostInvocation(context) && (authoring.profileId || authoring.roleId)
-            ? await openPersonSessionStartV1(authoring, deps, context) : undefined;
+          let opened: Awaited<ReturnType<typeof openPersonSessionStartV1>> | undefined;
+          if (prepare && isPresentUserHostInvocation(context) && (authoring.presetId || authoring.roleId)) {
+            const placement = authoring.sessionPlacement;
+            const target = placement?.kind === 'machine' ? placement.target : authoring.executionTarget;
+            const profileActionExecute = authoring.presetId && accountContext && target && placement?.kind !== 'preset'
+              && resolveServerProfileScopeIdForIdentifier(target.serverId) === accountContext.serverId
+              ? createUiProfileActionExecuteV1(accountContext, { onRpcDispatched: opts?.onProviderRpcDispatched,
+                legacySourceMachineId: target.machineId })
+              : deps.profileActionExecute;
+            opened = await openPersonSessionStartV1(authoring, { profileActionExecute, roleActionExecute: deps.roleActionExecute }, context);
+          }
           if (opened && !opened.ok) return opened;
           if (opened) context = opened.context;
           const documents = opened?.documents;

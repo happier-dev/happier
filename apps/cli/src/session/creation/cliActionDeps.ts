@@ -493,7 +493,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       agentTarget: originalAgentTarget,
       multiProviderPoolId,
       modelSelection: requestedModelSelection,
-      profileId,
+      presetId,
       secretReferenceOverlay,
       permissionMode: requestedPermissionMode,
       allowedTools,
@@ -1327,7 +1327,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           agentTarget,
           ...(input.recordAssociationKey === undefined ? {} : { recordAssociationKey: input.recordAssociationKey }),
           modelSelection: resolvedModelSelection ?? null,
-          profileId: profileId ?? null,
+          presetId: presetId ?? null,
           ...(identity !== undefined ? { identity } : {}),
           ...(memoryEnabled !== undefined ? { memoryEnabled } : {}),
           ...(selectedApprovalProfileId !== undefined ? { approvalProfileId: selectedApprovalProfileId,
@@ -1608,8 +1608,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             : managedTargetPlacement } : {}),
           ...(authoringOrigin !== undefined ? { authoringOrigin } : {}),
           ...(resolvedModelSelection ? { modelSelection: resolvedModelSelection } : {}),
-          ...(profileId ? { profileId } : {}),
-          ...(profileId && input.admittedInput?.profileRevision ? { profileRevision: input.admittedInput.profileRevision } : {}),
+          ...(presetId ? { presetId } : {}),
+          ...(presetId && input.admittedInput?.profileRevision ? { profileRevision: input.admittedInput.profileRevision } : {}),
           ...(secretReferenceOverlay ? { secretReferenceOverlay } : {}),
           // Raw launch environment is deliberately absent from the
           // server-visible creation correspondence above; it reaches only this

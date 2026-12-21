@@ -1940,7 +1940,7 @@ export function useCreateNewSession(params: Readonly<{
                 agentTarget: poolSuppliesLaunchRoute || inheritsStartDefaults
                     ? current.authoringDraft?.agentTarget ?? null : agentTarget,
                 transcriptStorage: current.transcriptStorage ?? null,
-                profileId: profilesActive ? (current.selectedProfileId ?? '') : null,
+                presetId: profilesActive ? (current.selectedProfileId ?? '') : null,
                 authoredAgentChoice: current.authoringDraft?.authoredAgentChoice,
                 approvalProfileId: current.authoringDraft?.approvalProfileId,
                 multiProviderPoolId: current.authoringDraft?.multiProviderPoolId,

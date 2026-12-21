@@ -34,7 +34,7 @@ import {
         const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'example.custom', localId: 'agent' } };
         const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag: `create:v1:${'a'.repeat(43)}`, recipe: {
             execution: { machineId: 'machine-a', directory: { kind: 'path', path: '/project' } },
-            organization: { folderId: null, tagIds: [] }, agentTarget, modelSelection: null, profileId: null,
+            organization: { folderId: null, tagIds: [] }, agentTarget, modelSelection: null, presetId: null,
             requestedPermissionMode: null, agentModeId: null, configuration: null, connectedServices: null,
             capabilitySelection: null, transcriptStorage: 'persisted', terminal: null, agentSessionStartupInstructionsMarkerV1: null,
             checkout: null,

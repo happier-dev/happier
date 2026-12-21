@@ -260,7 +260,7 @@ describe('workflow coordinator', () => {
     const launch = {
       executionTarget: { serverId: 'home-b', machineId: 'machine-1' },
       directory: { kind: 'path' as const, path: '/review' }, agentTarget,
-      profileId: 'review-profile', configuration: { mode: { value: 'plan', updatedAtMs: 1 },
+      presetId: 'review-profile', configuration: { mode: { value: 'plan', updatedAtMs: 1 },
         model: { value: 'review-model', updatedAtMs: 2 },
         permissionIntent: { value: 'read-only' as const, updatedAtMs: 3 },
         options: { reasoning_effort: { value: 'high', updatedAtMs: 4 } } },

@@ -464,12 +464,12 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
         }
       }
       const request = (overrides: RequestOverrides = {}) => {
-        const profileId = Object.hasOwn(overrides, 'profileId') ? overrides.profileId : 'profile-1';
+        const presetId = Object.hasOwn(overrides, 'presetId') ? overrides.presetId : 'profile-1';
         return base.request({
           agentId, backendTarget: options.configFileAgent ? { kind: 'backend', backendId: agentId }
             : { kind: 'backend', backendId: agentId, sourceKind: 'built_in' },
-          profileId, accountSettingsScopeKey: scopeKey, accountSettingsVersion: currentVersion,
-          profileRecordRevision: profileId === undefined ? undefined : profileRow?.revision,
+          presetId, accountSettingsScopeKey: scopeKey, accountSettingsVersion: currentVersion,
+          profileRecordRevision: presetId === undefined ? undefined : profileRow?.revision,
           selection: { v: 1, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: connectionId, modelId: 'model-a' } },
           ...overrides,
         });

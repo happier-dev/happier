@@ -588,14 +588,14 @@ describe('defaultActionExecutor canonical agent inventory corridor', () => {
     const request = { actionId: 'session.spawn_new', fieldPath: 'modelSelection', optionsSourceId: 'agents.models.available',
       executionTarget: { serverId, machineId: 'machine-1' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'acme.voice', localId: 'agent' } },
-      directory: { kind: 'path', path: '/repo' }, profileId: 'launch-work', connectedServices,
+      directory: { kind: 'path', path: '/repo' }, presetId: 'launch-work', connectedServices,
     };
     const result = await executor.execute('action.options.resolve', request, { surface: 'ui', serverId });
     expect(result).toMatchObject({ ok: true, result: { options: source === 'dynamic'
       ? [{ value: 'selected-account/model', label: 'Selected account model' }] : [] } });
     expect(network.requests).toContainEqual(expect.objectContaining({ targetId: 'machine-1',
       method: RPC_METHODS.CAPABILITIES_INVOKE, payload: expect.objectContaining({ id: `cli.${agentId}`, method: 'probeModels',
-        params: expect.objectContaining({ cwd: '/repo', profileId: 'launch-work', connectedServices }) }) }));
+        params: expect.objectContaining({ cwd: '/repo', presetId: 'launch-work', connectedServices }) }) }));
     // A different declaration cannot borrow this Agent's catalog via its runtime id.
     const misbound = await executor.execute('action.options.resolve', { ...request,
       agentTarget: { kind: 'agent', identity: { pluginId: 'uninstalled.agent', localId: 'agent' } },

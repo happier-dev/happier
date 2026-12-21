@@ -55,7 +55,7 @@ function createPoolRun(options: Readonly<{
         lease: { pluginId: 'happier.agent.codex', pluginVersion: '1.0.0',
           agentId: 'codex', localAgentId: 'codex', occurrenceId: 'fixture', isCurrent: () => true },
         options: { cwd: '/repo', runId: 'run-pool', scope: 'detached', backendId: 'codex',
-          permissionMode: 'read_only', start: { profileId: 'delegate', localInputId: 'exact-initial-input' } },
+          permissionMode: 'read_only', start: { runProfileId: 'delegate', localInputId: 'exact-initial-input' } },
         supportsResume: true,
       });
     },

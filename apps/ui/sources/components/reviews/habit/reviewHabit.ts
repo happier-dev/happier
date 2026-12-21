@@ -26,7 +26,7 @@ export const REVIEW_HABIT_WORKFLOW_ID =
   'builtin:review-and-converge' satisfies BuiltinWorkflowIdV1;
 
 const TURN_COMPLETED = 'parentTurnCompleted' as const;
-const LAUNCH_PROFILE_FIELD = '/launchProfileId';
+const PRESET_FIELD = '/presetId';
 
 /** "A turn ends with changes": the lifecycle producer's changed-files fact (P03 U7), never recomputed here. */
 const CHANGED_FILES: AutomationEventFilterV1 = Object.freeze({
@@ -34,30 +34,30 @@ const CHANGED_FILES: AutomationEventFilterV1 = Object.freeze({
   all: [{ op: 'eq' as const, field: '/changedFiles', value: true }],
 });
 
-export function readReviewHabitLaunchProfile(filter: AutomationEventFilterV1 | undefined): string | null {
-    const clause = filter?.all.find(entry => entry.field === LAUNCH_PROFILE_FIELD && entry.op === 'eq');
+export function readReviewHabitPreset(filter: AutomationEventFilterV1 | undefined): string | null {
+    const clause = filter?.all.find(entry => entry.field === PRESET_FIELD && entry.op === 'eq');
     return clause?.op === 'eq' && typeof clause.value === 'string' ? clause.value : null;
 }
 
-export function setReviewHabitLaunchProfile(filter: AutomationEventFilterV1, profileId: string | null): AutomationEventFilterV1 {
-    const all = filter.all.filter(clause => clause.field !== LAUNCH_PROFILE_FIELD || clause.op !== 'eq');
-    if (profileId) all.push({ op: 'eq', field: LAUNCH_PROFILE_FIELD, value: profileId });
+export function setReviewHabitPreset(filter: AutomationEventFilterV1, presetId: string | null): AutomationEventFilterV1 {
+    const all = filter.all.filter(clause => clause.field !== PRESET_FIELD || clause.op !== 'eq');
+    if (presetId) all.push({ op: 'eq', field: PRESET_FIELD, value: presetId });
     return { v: 1, all };
 }
 
 export type ReviewHabitScope =
   | Readonly<{ kind: 'session'; homeId: string; sessionId: string }>
-  /** Runs where the reviewer was set up, optionally for Sessions using one launch profile. */
-  | Readonly<{ kind: 'account'; project: WorkflowProjectTargetV1; launchProfileId?: string }>;
+  /** Runs where the reviewer was set up, optionally for Sessions using one Preset. */
+  | Readonly<{ kind: 'account'; project: WorkflowProjectTargetV1; presetId?: string }>;
 
 type ExecutableAddRequest = Exclude<WorkflowTriggerAddRequestV1, Readonly<{ observationOnly: unknown }>>;
 
 export function buildReviewHabitTriggerRequest(scope: ReviewHabitScope,
     reviewers: readonly ReviewReviewerSelectionV1[]): ExecutableAddRequest | null {
     const session = scope.kind === 'session' ? scope : null;
-    const launchProfileId = scope.kind === 'account' ? scope.launchProfileId : undefined;
-    const filter = launchProfileId
-        ? setReviewHabitLaunchProfile(CHANGED_FILES, launchProfileId)
+    const presetId = scope.kind === 'account' ? scope.presetId : undefined;
+    const filter = presetId
+        ? setReviewHabitPreset(CHANGED_FILES, presetId)
         : CHANGED_FILES;
     const trigger = buildTriggerDefinition({
         when: { kind: 'turnEnds', events: [TURN_COMPLETED], filter,

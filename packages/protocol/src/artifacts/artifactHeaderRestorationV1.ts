@@ -112,7 +112,8 @@ export function prepareArtifactHeaderForRevisionV1(input: Readonly<{
         previewReviewScopes: workflowDefinitionPreviewReviewScopesV1(parsed.definition.blocks) };
     }
     if (kind === 'launch-profile.v1') {
-      return { ...input.header, ...buildLaunchProfileArtifactHeaderV1(createStoredReadSchema(LaunchProfileArtifactV1Schema).parse(body)) };
+      const { profileId: _retiredProfileId, ...header } = input.header;
+      return { ...header, ...buildLaunchProfileArtifactHeaderV1(createStoredReadSchema(LaunchProfileArtifactV1Schema).parse(body)) };
     }
     if (kind === 'role.v1') {
       return { ...input.header, ...buildRoleArtifactHeaderV1(createStoredReadSchema(RoleArtifactV1Schema).parse(body)) };

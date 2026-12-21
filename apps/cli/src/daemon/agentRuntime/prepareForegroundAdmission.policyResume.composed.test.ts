@@ -65,7 +65,7 @@ describe('foreground resume under organization policy', () => {
           permissionMode: 'yolo', permissionModeUpdatedAt: 100 },
       });
       const request = {
-        profileId: undefined, selection: undefined,
+        presetId: undefined, selection: undefined,
         existingSessionId: 'foreground-resume', permissionMode: 'read-only' as const, permissionModeUpdatedAt: 1,
       };
       const ownerSession = {
@@ -179,7 +179,7 @@ describe('foreground resume under organization policy', () => {
   it('refuses guest cold resume when the admitted requester context has no exact Session metadata', async () => {
     await withForegroundProviderFixture({ requesterCustody: true }, async fixture => {
       const blocked = await fixture.prepare({
-        profileId: undefined, selection: undefined,
+        presetId: undefined, selection: undefined,
         existingSessionId: 'session-1', permissionMode: 'read-only', permissionModeUpdatedAt: 1,
       }, { daemonAccountId: 'machine-custodian', organizationPolicy: policy });
       if (blocked.ok) await blocked.prepared.cleanup();
@@ -313,10 +313,10 @@ describe('foreground resume under organization policy', () => {
           const dependencies = { daemonAccountId: 'custodian',
             requesterSessionBootstrap: scoped.bootstrap, requesterSessionRuntimeContext: scoped,
             connectedServicesMaterializationBaseDir: materializationDir };
-          const allowed = await fixture.prepare({ ...sharedRequest, profileId: requesterProfile.id }, dependencies);
+          const allowed = await fixture.prepare({ ...sharedRequest, presetId: requesterProfile.id }, dependencies);
           try {
             expect(allowed, !allowed.ok ? allowed.error.code : undefined).toMatchObject({ ok: true, prepared: {
-              startRecipe: { profileId: requesterProfile.id, requestedPermissionMode: 'read-only' },
+              startRecipe: { presetId: requesterProfile.id, requestedPermissionMode: 'read-only' },
               initialSessionRolesV1: { roleId: 'assistant', sessionRoles: {
                 assistant: { instructions: roleInstructions },
               } },
@@ -325,7 +325,7 @@ describe('foreground resume under organization policy', () => {
             if (allowed.ok) await allowed.prepared.cleanup();
           }
           expect(privateReads).toEqual(['preset', 'role']);
-          const refused = await fixture.prepare({ ...sharedRequest, profileId: 'custodian-only' }, dependencies);
+          const refused = await fixture.prepare({ ...sharedRequest, presetId: 'custodian-only' }, dependencies);
           if (refused.ok) await refused.prepared.cleanup();
           expect(refused).toMatchObject({ ok: false, error: {
             code: 'provider_agent_runtime_unsupported', failureCause: { phase: 'foreground.profile_selection' },

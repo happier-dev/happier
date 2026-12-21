@@ -173,7 +173,7 @@ it('brings an SSH Project copy back through the UI review and owner approval to 
           v: 1, sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: sessionId }),
           recipe: { execution: { machineId: 'machine', directory: { kind: 'path', path: copy } },
             organization: { folderId: null, tagIds: [] }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-            modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
+            modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
             connectedServices: null, capabilitySelection: null, transcriptStorage: null, terminal: null,
             agentSessionStartupInstructionsMarkerV1: null, checkout: null,
             projectFilesOrigin: { sourceWorkspace: workspaceAddressFromRefV2(source), targetWorkspace: {

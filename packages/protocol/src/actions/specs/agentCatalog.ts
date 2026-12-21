@@ -66,7 +66,7 @@ export const AgentInventoryProbeInputSchema = lazyZodSchema(() => z.strictObject
   transportTimeoutMs: z.optional(z.number().check(z.positive())),
   bypassCache: z.optional(z.boolean()),
   includeConfiguredDefaultModel: z.optional(z.boolean()),
-  profileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  presetId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   runtimeDescriptorV1: z.optional(RuntimeDescriptorV1Schema),
   connectedServices: z.optional(ConnectedServiceBindingsV2IngressSchema),
   configOptionOverrides: z.optional(z.record(NonBlankOpaqueIdentifierSchema, ProbedCatalogOptionValueSchema)),

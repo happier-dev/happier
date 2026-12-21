@@ -44,7 +44,7 @@ import type { TriageCatalogReadOptionsV1, TriageCatalogStoreV1 } from './account
  * questions and delegates everything else to an owner that already exists:
  *
  *  - `appliesTo` — which subjects it is offered on;
- *  - `profileId` — which Launch Profile supplies the Session defaults;
+ *  - `presetId` — which Launch Profile supplies the Session defaults;
  *  - `promptInvocationId` — which Prompt Library invocation supplies the task
  *    instruction, by its STABLE id (with a shipped seed fallback only for the
  *    built-in defaults that need useful text before the library is configured);
@@ -196,7 +196,7 @@ export type TriageActionMutableTargetV1 =
 export type TriageActionSavedDefaultsV1 = Readonly<{
     promptDocumentId: string;
     promptInvocationId: string;
-    profileId: string;
+    presetId: string;
 }>;
 
 export type TriageActionV1 = Readonly<{
@@ -208,7 +208,7 @@ export type TriageActionV1 = Readonly<{
     /** Non-empty: an action offered on no subject could never be pressed. */
     appliesTo: readonly TriageActionSubjectV1[];
     /** `null` lets the generic new-Session flow choose, exactly as it does today. */
-    profileId: string | null;
+    presetId: string | null;
     workspaceMode: TriageActionWorkspaceModeV1;
     target: TriageActionTargetV1;
     savedDefaults?: TriageActionSavedDefaultsV1;
@@ -358,7 +358,7 @@ export const TRIAGE_ACTION_DRAFT_MEMBERS_V1 = {
     label: triageActionLabelSchema,
     enabled: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]),
     appliesTo: TriageActionAppliesToV1Schema,
-    profileId: triageNullableActionProfileIdSchema,
+    presetId: triageNullableActionProfileIdSchema,
     workspaceMode: TriageActionWorkspaceModeV1Schema,
     target: TriageActionMutableTargetV1Schema,
 } as const;
@@ -374,7 +374,7 @@ export const TriageAccountKvRevisionV1Schema = defineProtocolString({
 const TriageActionSavedDefaultsV1Schema = defineProtocolObject({
     promptDocumentId: defineProtocolString({ minLength: 1 }),
     promptInvocationId: defineProtocolString({ minLength: 1 }),
-    profileId: ProtocolLaunchProfileIdV2Schema,
+    presetId: ProtocolLaunchProfileIdV2Schema,
 }, { policy: 'closed' });
 
 export const TriageActionRecordV1Schema = defineProtocolObject({
@@ -414,7 +414,7 @@ const stockReview = Object.freeze({
     label: 'Review',
     enabled: true,
     appliesTo: Object.freeze(['pullRequest'] as const),
-    profileId: null,
+    presetId: null,
     workspaceMode: 'pull_request',
     target: Object.freeze({
         kind: 'reviewStart',
@@ -441,7 +441,7 @@ const TRIAGE_BUILT_IN_ACTIONS_V1: readonly TriageActionV1[] = Object.freeze([
         label: 'Ask',
         enabled: true,
         appliesTo: ALL_SUBJECTS,
-        profileId: null,
+        presetId: null,
         workspaceMode: 'reference_only',
         target: Object.freeze({ kind: 'agent', promptInvocationId: null, delivery: 'compose' }),
     }),
@@ -450,7 +450,7 @@ const TRIAGE_BUILT_IN_ACTIONS_V1: readonly TriageActionV1[] = Object.freeze([
         label: 'Fix',
         enabled: true,
         appliesTo: ALL_SUBJECTS,
-        profileId: null,
+        presetId: null,
         workspaceMode: 'repository',
         target: Object.freeze({
             kind: 'agent',
@@ -465,7 +465,7 @@ const TRIAGE_BUILT_IN_ACTIONS_V1: readonly TriageActionV1[] = Object.freeze([
         label: 'Explain this PR in chat',
         enabled: true,
         appliesTo: Object.freeze(['pullRequest'] as const),
-        profileId: null,
+        presetId: null,
         workspaceMode: 'reference_only',
         target: Object.freeze({
             kind: 'agent',
@@ -479,7 +479,7 @@ const TRIAGE_BUILT_IN_ACTIONS_V1: readonly TriageActionV1[] = Object.freeze([
         label: 'Investigate',
         enabled: true,
         appliesTo: Object.freeze(['errorIssue', 'other'] as const),
-        profileId: null,
+        presetId: null,
         workspaceMode: 'reference_only',
         target: Object.freeze({
             kind: 'agent', promptInvocationId: null, delivery: 'send',
@@ -509,7 +509,7 @@ export function projectTriageSubjectActionDeclarationV1(
         label: declaration.label,
         enabled: true,
         appliesTo: Object.freeze([...declaration.appliesTo]),
-        profileId: null,
+        presetId: null,
         workspaceMode,
         target: Object.freeze(target),
     });
@@ -763,7 +763,7 @@ export type TriageActionDraftV1 = Readonly<{
     label: string;
     enabled: boolean;
     appliesTo: readonly TriageActionSubjectV1[];
-    profileId: string | null;
+    presetId: string | null;
     workspaceMode: TriageActionWorkspaceModeV1;
     target: TriageActionMutableTargetV1;
 }>;
@@ -1008,7 +1008,7 @@ function readAction(actionId: string, draft: Readonly<{
     label: unknown;
     enabled: unknown;
     appliesTo: unknown;
-    profileId: unknown;
+    presetId: unknown;
     workspaceMode: unknown;
     target: unknown;
 }>, options?: Readonly<{
@@ -1023,9 +1023,9 @@ function readAction(actionId: string, draft: Readonly<{
     if (typeof draft.enabled !== 'boolean') return { ok: false, reason: 'enabled' };
     const appliesTo = readAppliesTo(draft.appliesTo);
     if (!appliesTo.ok) return appliesTo;
-    const parsedProfileId = triageNullableActionProfileIdSchema.safeParse(draft.profileId);
-    const profileId = parsedProfileId.success ? parsedProfileId.data : null;
-    if (profileId === null && draft.profileId !== null) return { ok: false, reason: 'profileId' };
+    const parsedProfileId = triageNullableActionProfileIdSchema.safeParse(draft.presetId);
+    const presetId = parsedProfileId.success ? parsedProfileId.data : null;
+    if (presetId === null && draft.presetId !== null) return { ok: false, reason: 'presetId' };
     const workspaceMode = readWorkspaceMode(draft.workspaceMode);
     if (workspaceMode === null) return { ok: false, reason: 'workspaceMode' };
     const target = readTarget(draft.target, options);
@@ -1055,7 +1055,7 @@ function readAction(actionId: string, draft: Readonly<{
             label,
             enabled: draft.enabled,
             appliesTo: appliesTo.value,
-            profileId,
+            presetId,
             workspaceMode,
             target: resolvedTarget,
         },
@@ -1162,7 +1162,7 @@ function parseStoredTriageActionsV1(
         // as a user-authored composition.
         const { target } = stored;
         if (actionId === stockReview.actionId && stored.label === stockReview.label
-            && stored.enabled === stockReview.enabled && stored.profileId === stockReview.profileId
+            && stored.enabled === stockReview.enabled && stored.presetId === stockReview.presetId
             && stored.workspaceMode === stockReview.workspaceMode && stored.savedDefaults === undefined
             && stored.appliesTo.length === 1 && stored.appliesTo[0] === stockReview.appliesTo[0]
             && target.kind === 'agent' && target.delivery === 'compose'
@@ -1176,7 +1176,7 @@ function parseStoredTriageActionsV1(
             label: stored.label,
             enabled: stored.enabled,
             appliesTo: stored.appliesTo,
-            profileId: stored.profileId,
+            presetId: stored.presetId,
             workspaceMode: stored.workspaceMode,
             target: stored.target,
         }, { allowSeededFallbackInstruction: true, defaults });
@@ -1205,7 +1205,7 @@ function toStoredValue(value: TriageActionsCatalogV1): JsonValue {
                 label: action.label,
                 enabled: action.enabled,
                 appliesTo: [...action.appliesTo],
-                profileId: action.profileId,
+                presetId: action.presetId,
                 workspaceMode: action.workspaceMode,
                 ...(action.savedDefaults ? { savedDefaults: { ...action.savedDefaults } } : {}),
                 target: action.target.kind === 'reviewStart'

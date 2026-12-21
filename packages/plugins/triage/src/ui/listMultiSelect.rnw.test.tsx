@@ -1128,7 +1128,7 @@ describe('selecting several PRs & Issues rows', () => {
                     label: 'Fix repository',
                     enabled: true,
                     appliesTo: ['pullRequest'],
-                    profileId: null,
+                    presetId: null,
                     workspaceMode: 'repository',
                     target: {
                         kind: 'agent',
@@ -1216,7 +1216,7 @@ describe('selecting several PRs & Issues rows', () => {
                     label: 'Triage errors',
                     enabled: true,
                     appliesTo: ['errorIssue'],
-                    profileId: null,
+                    presetId: null,
                     workspaceMode: 'reference_only',
                     target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
                 }],
@@ -1271,7 +1271,7 @@ describe('selecting several PRs & Issues rows', () => {
     it('settles applicability before it spends a host read on the action\u2019s references', async () => {
         // The reachable ordering case: the rows were retained from a source
         // contribution the host no longer admits, so no selected entry resolves
-        // a workflow subject. Resolving the action's launch profile first spends
+        // a workflow subject. Resolving the action's session preset first spends
         // a host read on a press that can start nothing and then reports the
         // profile as the reason, which sends the reader to Configure actions to
         // fix something that is not what stopped them.
@@ -1283,7 +1283,7 @@ describe('selecting several PRs & Issues rows', () => {
                     label: 'Ask',
                     enabled: true,
                     appliesTo: ['issue', 'pullRequest', 'errorIssue', 'other'],
-                    profileId: 'profile-that-is-gone',
+                    presetId: 'profile-that-is-gone',
                     workspaceMode: 'reference_only',
                     target: { kind: 'agent', promptInvocationId: 'prompt-1', delivery: 'send' },
                 }],
@@ -1299,7 +1299,7 @@ describe('selecting several PRs & Issues rows', () => {
 
         expect(harness.referenceReads).toEqual([]);
         expect(document.body.textContent).toContain('1 could not be used');
-        expect(document.body.textContent).not.toContain('launch profile no longer exists');
+        expect(document.body.textContent).not.toContain('session preset no longer exists');
     });
 
     it('hands every selected entry to the host-owned New Session seed', async () => {
@@ -1340,7 +1340,7 @@ describe('selecting several PRs & Issues rows', () => {
                     label: 'Attach in worktree',
                     enabled: true,
                     appliesTo: ['pullRequest'],
-                    profileId: 'profile-worktree',
+                    presetId: 'profile-worktree',
                     workspaceMode: 'repository',
                     target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
                 }],
@@ -1362,7 +1362,7 @@ describe('selecting several PRs & Issues rows', () => {
 
         expect(harness.newSessionSeeds).toHaveLength(1);
         expect(harness.newSessionSeeds[0]).toMatchObject({
-            profileId: 'profile-worktree',
+            presetId: 'profile-worktree',
             checkoutIntent: 'createWorktree',
             attachments: [{
                 value: { value: { entryRef: expect.objectContaining({ entryId: '17' }) } },
@@ -1381,7 +1381,7 @@ describe('selecting several PRs & Issues rows', () => {
                     label: 'Attach in prepared review workspace',
                     enabled: true,
                     appliesTo: ['pullRequest'],
-                    profileId: null,
+                    presetId: null,
                     workspaceMode: 'pull_request',
                     target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
                 }],
@@ -1420,7 +1420,7 @@ describe('selecting several PRs & Issues rows', () => {
                     label: 'Attach in prepared review workspace',
                     enabled: true,
                     appliesTo: ['pullRequest'],
-                    profileId: null,
+                    presetId: null,
                     workspaceMode: 'pull_request',
                     target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
                 }],
@@ -1484,7 +1484,7 @@ describe('selecting several PRs & Issues rows', () => {
                     label: 'Compose all',
                     enabled: true,
                     appliesTo: ['pullRequest'],
-                    profileId: null,
+                    presetId: null,
                     workspaceMode: 'reference_only',
                     target: {
                         kind: 'agent',
@@ -1536,7 +1536,7 @@ describe('selecting several PRs & Issues rows', () => {
                     label: 'Formal review',
                     enabled: true,
                     appliesTo: ['pullRequest'],
-                    profileId: null,
+                    presetId: null,
                     workspaceMode: 'pull_request',
                     target: {
                         kind: 'reviewStart',
@@ -1582,7 +1582,7 @@ describe('selecting several PRs & Issues rows', () => {
                     label: 'Send each',
                     enabled: true,
                     appliesTo: ['pullRequest'],
-                    profileId: null,
+                    presetId: null,
                     workspaceMode: 'reference_only',
                     target: {
                         kind: 'agent',
@@ -1631,7 +1631,7 @@ describe('selecting several PRs & Issues rows', () => {
                     label: 'Send each',
                     enabled: true,
                     appliesTo: ['pullRequest'],
-                    profileId: null,
+                    presetId: null,
                     workspaceMode: 'reference_only',
                     target: {
                         kind: 'agent',

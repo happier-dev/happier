@@ -197,7 +197,7 @@ describe('Session-specific field intersection', () => {
             ] });
     });
     it('preserves owner refusals and refuses new-session fields and empty intersections', () => {
-        expect(resolveCrossSessionAuthoringFieldControl({ ...base, field: 'profileId' })).toMatchObject({ kind: 'unavailable', reason: 'not_supported_on_target' });
+        expect(resolveCrossSessionAuthoringFieldControl({ ...base, field: 'presetId' })).toMatchObject({ kind: 'unavailable', reason: 'not_supported_on_target' });
         expect(resolveCrossSessionAuthoringFieldControl({ ...base, field: 'permissionMode', targets: [{ ...target(), controls: { ...controls(), permissionModeOptions: [] } }] })).toMatchObject({ kind: 'unavailable', reason: 'agent_has_no_options' });
         expect(resolveCrossSessionAuthoringFieldControl({ ...base, field: 'modelSelection', targets: [target(), { ...target(), controls: { ...controls(), modelOptions: [{ value: 'other', label: 'Other', description: '' }] } }] })).toMatchObject({ kind: 'unavailable', reason: 'not_supported_on_target' });
     });

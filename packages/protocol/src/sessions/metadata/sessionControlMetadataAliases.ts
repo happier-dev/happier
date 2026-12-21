@@ -38,3 +38,12 @@ export function readSessionModelsMetadata<T = unknown>(
 ): T | undefined {
     return readMetadataAliasValue<T>(metadata, ...SESSION_MODEL_METADATA_KEYS);
 }
+
+/** The released Session field is decoded only at the retained metadata boundary. */
+export function readSessionPresetIdFromMetadata(
+    metadata: unknown,
+): string | null | undefined {
+    if (!metadata || typeof metadata !== 'object') return undefined;
+    const value = 'presetId' in metadata ? metadata.presetId : 'profileId' in metadata ? metadata.profileId : undefined;
+    return typeof value === 'string' || value === null ? value : undefined;
+}

@@ -100,9 +100,9 @@ it('carries Preset capability choices through the generated save Action command'
   // Preset capability intent lives in the body and no longer uses separate Skill flags.
   const profile = { v: SESSION_PRESET_BODY_VERSION, id: 'profile', name: 'Profile', createdAt: 1, updatedAt: 1,
     capabilitySelection: { skills: { forceIncludeSkillIds: ['lint', 'review'], forceExcludeSkillIds: ['archived-skill'] } } };
-  const executions = await run(['launch_profiles', 'save'], ['--id', 'profile', '--expected-revision-json', '4',
+  const executions = await run(['session_presets', 'save'], ['--id', 'profile', '--expected-revision-json', '4',
     '--profile-json', JSON.stringify(profile)]);
-  expect(executions).toMatchObject([{ actionId: 'launch_profiles.save', input: {
+  expect(executions).toMatchObject([{ actionId: 'session_presets.save', input: {
     id: 'profile', expectedRevision: 4, profile,
   } }]);
 });

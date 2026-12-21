@@ -75,8 +75,8 @@ type FinishRunNext = Omit<
     | 'sessionId'
     | 'depth'
     | 'intent'
-    | 'profileId'
-    | 'profileSourceCustody'
+    | 'runProfileId'
+    | 'runProfileSourceCustody'
     | 'backendTarget'
   | 'backendId'
   | 'instructions'
@@ -130,7 +130,7 @@ export async function finishExecutionRun(args: Readonly<{
   let profile: ExecutionRunIntentProfile | undefined;
   try {
     profile = args.profileCatalog
-      ? resolveExecutionRunIntentProfileFromCatalog(args.profileCatalog, existing.intent, existing.profileId, existing.profileSourceCustody)
+      ? resolveExecutionRunIntentProfileFromCatalog(args.profileCatalog, existing.intent, existing.runProfileId, existing.runProfileSourceCustody)
       : resolveExecutionRunIntentProfile(existing.intent);
     if (next.status === 'failed' || next.status === 'cancelled') {
       const settled = await profile.onTerminal?.({ start: existing, status: next.status, finishedAtMs: next.finishedAtMs,

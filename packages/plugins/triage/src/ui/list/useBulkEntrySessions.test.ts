@@ -54,7 +54,7 @@ describe('bulk New Session placement seeding', () => {
     it('counts only applicable entries when checking a shared PR checkout', () => {
         const action = {
             actionId: 'review', label: 'Review', enabled: true, appliesTo: ['pullRequest' as const],
-            profileId: null, workspaceMode: 'pull_request' as const,
+            presetId: null, workspaceMode: 'pull_request' as const,
             target: { kind: 'agent' as const, promptInvocationId: null, delivery: 'compose' as const },
         };
         const entries = [{ workflowSubject: 'pullRequest' as const }, { workflowSubject: 'issue' as const }];

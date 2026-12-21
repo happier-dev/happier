@@ -51,6 +51,35 @@ function baseRun(launch: ExecutionRunState['launch']): ExecutionRunState {
 }
 
 describe('resolveExecutionRunResumeBackendOptions', () => {
+  it('restores separate Session preset and Run profile selections after host recovery', () => {
+    const selection = {
+      presetId: 'session-preset', runProfileId: 'plugin-review-profile',
+      runProfileSourceCustody: { kind: 'development' as const, registeredRootId: '/plugins/review' },
+    };
+    const run = { ...baseRun({ cwd: '/repo' }), ...selection };
+    const recovered = RetainedExecutionRunRecordSchema.parse(JSON.parse(JSON.stringify({
+      ownerPid: 123, state: projectRetainedExecutionRunState(run),
+    }))).state;
+
+    expect(recovered).toMatchObject(selection);
+    expect(resolveExecutionRunResumeBackendOptions({ run: recovered }).start).toMatchObject(selection);
+  });
+
+  it('reopens a Run retained before the rename with its Session preset and Run profile selections', () => {
+    const { presetId: _preset, runProfileId: _profile, runProfileSourceCustody: _custody, ...state } = projectRetainedExecutionRunState(baseRun({ cwd: '/repo' }));
+    const custody = { kind: 'development' as const, registeredRootId: '/plugins/review' };
+    const stored = JSON.parse(JSON.stringify({ ownerPid: 123, state: {
+      ...state, launchProfileId: 'session-preset', profileId: 'plugin-review-profile', profileSourceCustody: custody,
+    } }));
+    const selection = { presetId: 'session-preset', runProfileId: 'plugin-review-profile', runProfileSourceCustody: custody };
+
+    const recovered = RetainedExecutionRunRecordSchema.parse(stored).state;
+
+    expect(recovered).toMatchObject(selection);
+    expect(recovered).not.toHaveProperty('launchProfileId');
+    expect(resolveExecutionRunResumeBackendOptions({ run: recovered }).start).toMatchObject(selection);
+  });
+
   it.each([{
       outputs: ['walkthrough' as const], narrator: { engineId: 'claude', modelId: 'narration-model' },
     }, null])('restores the original Review output choice after host recovery: %j', reviewOutputSelection => {
@@ -179,12 +208,12 @@ describe('resolveExecutionRunResumeBackendOptions', () => {
     expect(options.sessionConfigOptionOverrides).toBeUndefined();
   });
 
-  it('rehydrates the admitted start intent with profileId and intentInput from the run record', () => {
+  it('rehydrates the admitted start intent with runProfileId and intentInput from the run record', () => {
     const options = resolveExecutionRunResumeBackendOptions({
       run: {
         ...baseRun({ modelId: 'gpt-5.5' }),
-        profileId: 'review_profile',
-        profileSourceCustody: { kind: 'development', registeredRootId: '/plugins/review' },
+        runProfileId: 'review_profile',
+        runProfileSourceCustody: { kind: 'development', registeredRootId: '/plugins/review' },
         intentInput: { commitModelSelection: MODEL_SELECTION },
       },
     });
@@ -193,8 +222,8 @@ describe('resolveExecutionRunResumeBackendOptions', () => {
       retentionPolicy: 'resumable',
       runClass: 'long_lived',
       ioMode: 'request_response',
-      profileId: 'review_profile',
-      profileSourceCustody: { kind: 'development', registeredRootId: '/plugins/review' },
+      runProfileId: 'review_profile',
+      runProfileSourceCustody: { kind: 'development', registeredRootId: '/plugins/review' },
       intentInput: { commitModelSelection: MODEL_SELECTION },
     });
   });

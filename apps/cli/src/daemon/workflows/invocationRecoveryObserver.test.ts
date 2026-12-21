@@ -486,7 +486,7 @@ describe('exact Workflow recovery observation', () => {
         recipe: { execution: { machineId: 'worker', directory: { kind: 'path', path: '/repo' } },
           organization: { folderId: null, tagIds: [] },
           agentTarget: { kind: 'agent', identity: { pluginId: 'external.agent', localId: 'agent' } },
-          modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
+          modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null,
           configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
           terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null },
       });

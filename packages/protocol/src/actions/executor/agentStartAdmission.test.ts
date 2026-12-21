@@ -310,21 +310,21 @@ describe('canonical Action agent-start adapter', () => {
     if (!admission.ok) throw new Error(admission.refusal.code);
     const bound = stampAgentStartSelectionV1(resolved.effectiveInput, admission.stamped, 'execution_run', context);
     expect(ExecutionRunStartRequestSchema.parse(bound)).toMatchObject({
-      connectedServices, launchProfileId: 'parent-launch', modelSelection: {
+      connectedServices, presetId: 'parent-launch', modelSelection: {
         modelId: role ? 'review-model' : 'explicit-model', providerConnectionId: null,
       },
     });
-    const explicit = { ...input, launchProfileId: 'child-launch', connectedServices: null };
+    const explicit = { ...input, presetId: 'child-launch', connectedServices: null };
     expect(stampAgentStartSelectionV1(explicit, admission.stamped, 'execution_run', context))
-      .toMatchObject({ launchProfileId: 'child-launch', connectedServices: null });
+      .toMatchObject({ presetId: 'child-launch', connectedServices: null });
     const otherAgent = stampAgentStartSelectionV1({ ...input, backendTarget: roleTarget },
       { workDepth: 1 }, 'execution_run', context);
     expect(otherAgent).not.toHaveProperty('connectedServices');
-    expect(otherAgent).not.toHaveProperty('launchProfileId');
+    expect(otherAgent).not.toHaveProperty('presetId');
     const otherMachine = stampAgentStartSelectionV1({ ...input, machineId: 'other-machine' },
       { workDepth: 1 }, 'execution_run', context);
     expect(otherMachine).not.toHaveProperty('connectedServices');
-    expect(otherMachine).not.toHaveProperty('launchProfileId');
+    expect(otherMachine).not.toHaveProperty('presetId');
     for (const explicitSource of [{ modelSelection: null }, { childSelection: 'agentDefault' },
       { connectedServicesDefaultServiceIds: ['acme.auth/subscription'] }]) {
       expect(stampAgentStartSelectionV1({ ...input, ...explicitSource }, { workDepth: 1 }, 'execution_run', context))
@@ -554,7 +554,7 @@ describe('canonical Action agent-start adapter', () => {
     };
     // U1 gives the authored Agent precedence; U2 removes the Role-to-Profile link.
     const requested = { roleId: 'approval_reviewer', ...(target && { backendTarget: target }), intent: 'task',
-      launchProfileId: 'review-launch-profile', instructions: 'Assess this pending tool request.', permissionMode: 'no_tools',
+      presetId: 'review-launch-profile', instructions: 'Assess this pending tool request.', permissionMode: 'no_tools',
       retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' };
     const resolved = resolveActionAgentStartRequestsV1({ actionId: 'execution.run.start',
       input: requested, context: {}, baseline: context.baseline });
@@ -566,7 +566,7 @@ describe('canonical Action agent-start adapter', () => {
     const bound = stampAgentStartSelectionV1(resolved.effectiveInput, admitted.stamped, 'execution_run', context);
     expect(ExecutionRunStartRequestSchema.safeParse(bound).success).toBe(true);
     expect(bound).toMatchObject({ roleId: 'approval_reviewer', backendTarget: effectiveTarget,
-      launchProfileId: requested.launchProfileId, permissionMode: 'no_tools',
+      presetId: requested.presetId, permissionMode: 'no_tools',
       ...expectedDefaults, instructions: requested.instructions });
     if (target) {
       expect(bound).not.toHaveProperty('modelId');
@@ -638,7 +638,7 @@ describe('canonical Action agent-start adapter', () => {
 
   it.each([false, true])('projects frozen selection while respecting explicit native Action targets: role=%s', (overrideEngine) => {
     const result = resolveActionAgentStartRequestsV1({ actionId: 'execution.run.start',
-      input: { backendTarget: nativeTarget, intent: 'delegate', modelId: 'native-model', profileId: 'native-execution-profile' }, context: {},
+      input: { backendTarget: nativeTarget, intent: 'delegate', modelId: 'native-model', runProfileId: 'native-execution-profile' }, context: {},
       baseline: { machineId: 'run-machine', directory: '/repo' },
       effectiveSelection: { overrideEngine, selection: { agentTarget: roleTarget, profileId: 'portable-profile',
         modelSelection: { v: 1, updatedAt: 0, ref: { agentTargetKey: 'agent:role.agent/agent', providerConnectionId: null, modelId: 'role-model' } } } },
@@ -647,7 +647,7 @@ describe('canonical Action agent-start adapter', () => {
       facts: { agentTarget: overrideEngine ? roleTarget : nativeTarget, profileId: 'portable-profile',
         modelSelection: { modelId: overrideEngine ? 'role-model' : 'native-model' } } }] });
     expect(result).toMatchObject({ ok: true, effectiveInput: { backendTarget: overrideEngine ? roleTarget : nativeTarget,
-      profileId: 'native-execution-profile', launchProfileId: 'portable-profile', modelId: overrideEngine ? 'role-model' : 'native-model' } });
+      runProfileId: 'native-execution-profile', presetId: 'portable-profile', modelId: overrideEngine ? 'role-model' : 'native-model' } });
   });
 
   it('supplies a missing native spawn target from the frozen selection', () => {

@@ -333,7 +333,7 @@ describe('template instantiation through ordinary creation', () => {
       writeRecord: async () => { throw new Error('A Copy must not change the Profile'); },
       deleteRecord: async () => { throw new Error('A Copy must not delete the Profile'); },
     }) }) });
-    Object.assign(f.input.creation, { directory: { kind: 'path', path: '~' }, profileId: profile.id });
+    Object.assign(f.input.creation, { directory: { kind: 'path', path: '~' }, presetId: profile.id });
     const result = await f.run(false);
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     expect(f.approval()).toMatchObject({ launchProfile: { profileId: profile.id, revision: { record: 1 } } });
@@ -343,7 +343,7 @@ describe('template instantiation through ordinary creation', () => {
       profile: { ...profile, toolCalls: 'shown', capabilitySelection: { skills: { forceIncludeSkillIds: ['deploy'] } } } } });
     await f.approve();
     expect(f.birthInput(), JSON.stringify(f.approval()?.execution)).toMatchObject({
-      admittedInput: { profileId: profile.id, profileRevision: { record: 1 }, initialToolCalls: 'hidden',
+      admittedInput: { presetId: profile.id, profileRevision: { record: 1 }, initialToolCalls: 'hidden',
         capabilitySelection: { skills: { forceIncludeSkillIds: ['review'] } } } });
     expect(profileReads).toBe(1);
   });

@@ -86,7 +86,7 @@ import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTarget
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
 import { useAccountSessionFollowEditorHost } from '@/components/sessions/follow/useAccountSessionFollowEditorHost';
 import {
-  SessionHabitsSection,
+  SessionAutomationsSection,
   SessionSetupSections,
 } from '@/components/sessions/work/SessionSetupSections';
 import { readSessionFollowHeaderPreset } from '@/components/sessions/follow/sessionFollowHeaderPreset';
@@ -1187,12 +1187,12 @@ function SessionInfoContent({
         </ItemGroup>
       ) : null}
 
-      {/* Setup: how the agent works here. Habits: what starts from it and what writes into it. */}
+      {/* Setup: how the agent works here. Automations: what starts from it and what writes into it. */}
       {!contentUnavailable ? (
         <SessionSetupSections session={session} serverId={sessionServerId} />
       ) : null}
       {!contentUnavailable && showAutomations ? (
-        <SessionHabitsSection sessionId={session.id} serverId={sessionServerId} onOpenEditor={openAllAutomations} />
+        <SessionAutomationsSection sessionId={session.id} serverId={sessionServerId} onOpenEditor={openAllAutomations} />
       ) : null}
 
       {/* Organize: where this session shows up in your lists, and what reaches you about it. */}

@@ -17,7 +17,7 @@ const modelSelection = { agentTargetKey: engine.agentTargetKey, providerConnecti
 const role: ResolvedRoleV1 = { roleId: 'builder', name: 'Builder', instructions: roleInstructionsFromTextV1('Build'), engine, runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true };
 const baseline: AgentStartContextV1 = {
   caller: { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 },
-  baseline: { machineId: 'machine', directory: '/workspace', configuration: { agentTarget: target, modelSelection, permissionMode: 'default', agentModeId: 'code', configOptions: { effort: { value: 'medium', updatedAtMs: 1 } }, profileId: 'profile', connectedServices: { v: 2, bindingsByServiceId: {} }, capabilitySelection: { mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: [] } }, transcriptStorage: 'persisted' } },
+  baseline: { machineId: 'machine', directory: '/workspace', configuration: { agentTarget: target, modelSelection, permissionMode: 'default', agentModeId: 'code', configOptions: { effort: { value: 'medium', updatedAtMs: 1 } }, presetId: 'profile', connectedServices: { v: 2, bindingsByServiceId: {} }, capabilitySelection: { mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: [] } }, transcriptStorage: 'persisted' } },
   ledSubtreeSessionIds: ['worker'], workDepthLimit: 4, roles: { builder: role }, callerPermissionCeiling: 'default',
 };
 const leaf = (facts: AgentStartFactsV1 = {}): MaterializedWorkflowLeafV1 => ({ blockId: 'block', kind: 'session', engine, runsAs: { kind: 'session' }, workspaceWrites: 'allow', facts });
@@ -330,8 +330,8 @@ describe('admitAgentStartV1', () => {
       .toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'agentTarget' } });
     expect(admitAgentStartV1(policy, { ...request, facts: { modelSelection: { ...modelSelection, modelId: 'caller-model' } } }, baseline))
       .toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'modelSelection' } });
-    expect(admitAgentStartV1(policy, { ...request, facts: { profileId: 'caller-profile' } }, baseline))
-      .toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'profileId' } });
+    expect(admitAgentStartV1(policy, { ...request, facts: { presetId: 'caller-profile' } }, baseline))
+      .toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'presetId' } });
   });
 
   it('stamps an authored model or an explicit clear over the Role model', () => {
@@ -491,7 +491,7 @@ describe('admitAgentStartV1', () => {
     ['allowPermissionModeOverride', 'permissionMode', { permissionMode: 'read-only' }, { permissionMode: { kind: 'unresolved' } }],
     ['allowAgentModeOverride', 'agentModeId', { agentModeId: 'plan' }, { agentModeId: { kind: 'unresolved' } }],
     ['allowConfigOptionOverrides', 'configuration.options', { configOptions: { effort: { value: 'high', updatedAtMs: 1 } } }, { configOptions: { kind: 'unresolved' } }],
-    ['allowProfileOverride', 'profileId', { profileId: 'different' }, { profileId: { kind: 'unresolved' } }],
+    ['allowProfileOverride', 'presetId', { presetId: 'different' }, { presetId: { kind: 'unresolved' } }],
     ['allowConnectedServicesOverride', 'connectedServices', { connectedServices: { v: 2, bindingsByServiceId: { 'happier.service.codex/subscription': { source: 'native' } } } }, { connectedServices: { kind: 'unresolved' } }],
     ['allowMcpSelectionOverride', 'capabilitySelection', { capabilitySelection: { mcp: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] } } }, { capabilitySelection: { kind: 'unresolved' } }],
     ['allowTranscriptStorageOverride', 'transcriptStorage', { transcriptStorage: 'direct' }, { transcriptStorage: { kind: 'unresolved' } }],

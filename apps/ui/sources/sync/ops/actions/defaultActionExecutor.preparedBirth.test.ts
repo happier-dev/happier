@@ -20,7 +20,7 @@ import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/prot
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { projectAutomationSessionLifecyclePresetId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { McpServerCatalogRowMutationV1Schema, sealMcpServerCatalogContentV1, openMcpServerCatalogContentV1,
     MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -242,7 +242,7 @@ it.each([
     const sideChatUiRouteV1 = { rendererId: 'side-chat-opener', recordPin: { kind: 'workflow', id: 'release' } };
     const input = SessionSpawnNewInputV2Schema.parse({ creationKey,
         executionTarget: { serverId, machineId: 'asleep-machine' }, directory: { kind: 'managed' },
-        profileId: 'birth-preset',
+        presetId: 'birth-preset',
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         identity: { bot: { kind: 'bot' }, createdAsBot: true }, memoryEnabled: false,
         sideChatUiRouteV1,
@@ -293,7 +293,7 @@ it.each([
         expect(new Headers(http.init?.headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);
         if (mode === 'plain') expect(raw).toMatchObject({ ownerMetadata: { t: 'plain', v: { runtime: { sideChatUiRouteV1 }, system: { sessionCreationCorrespondenceV1: { recipe: {
                 execution: { directory: { kind: 'managed' } }, agentTarget: input.agentTarget,
-            } } }, workspace: { profileId: input.profileId } } } });
+            } } }, workspace: { presetId: input.presetId } } } });
         if (mode === 'plain') {
             const shared = (raw as { sharedMetadata?: { ciphertext?: string } }).sharedMetadata?.ciphertext;
             expect(JSON.parse(shared ?? '')).not.toHaveProperty('sideChatUiRouteV1');
@@ -310,7 +310,7 @@ it.each([
                 material: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true) });
             expect(opened).toMatchObject({ ok: true, ownerMetadata: { system: { sessionCreationCorrespondenceV1: {
                 recipe: { agentTarget: input.agentTarget },
-            } }, workspace: { profileId: input.profileId } } });
+            } }, workspace: { presetId: input.presetId } } });
             expect(Reflect.get(raw, 'displayProjectionV1')).toMatchObject({
                 owner: { t: 'encrypted', c: expect.stringMatching(/^pqc2:/) },
             });
@@ -326,7 +326,7 @@ it.each([
         expect(launch && JSON.parse(launch)).toEqual({
             machineId: 'asleep-machine',
             ...(protectedBirth && targetAccount === 'recipient' ? { installationId: 'test-installation' } : {}),
-            profileDigest: projectAutomationSessionLifecycleLaunchProfileId('birth-preset'),
+            profileDigest: projectAutomationSessionLifecyclePresetId('birth-preset'),
         });
         const response = boundary.createSessionFromPost('browser-bot', http.init);
         if (ownRoot && targetAccount === 'recipient') {

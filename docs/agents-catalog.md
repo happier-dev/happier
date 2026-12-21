@@ -220,7 +220,7 @@ explicit request still works. `codingPromptBehaviorV1.sessionStatusGuidance`
 and `codingPromptBehaviorV1.decisionRequests` (both default on) omit the
 "Session status" and "Ask for a decision" blocks respectively; both blocks keep
 the Happier-tools gate, and turning status off leaves "Plan steps" to
-`planStepsGuidance`. None of these four preferences has a Launch Profile
+`planStepsGuidance`. None of these four preferences has a Session preset
 override.
 
 Before a Session opens, the UI reads the configured runtime through the plugin's
@@ -1089,7 +1089,7 @@ presentation surface remain headless. Bare terminal authoring remains a distinct
 service, not a second selected-session launcher.
 
 Session-control preflight uses one host-owned environment boundary. The capability RPC resolves
-the selected launch profile through the same profile and Saved Secret owners as Session launch,
+the selected Session preset through the same preset and Saved Secret owners as Session launch,
 then layers selected Connected Account materialization on top. The cold-probe sanitizer still
 removes unrelated ambient credentials; only explicitly selected profile/account material is added
 back before the Agent contribution runs. Model, mode, config-option, and passive-setup probes all
@@ -1130,7 +1130,7 @@ that require native schema delivery, returning `model_structured_output_unsuppor
 for unknown or unsupported capability. Generic Review instead retains its shared
 prompt/parser/repair fallback; unknown native support does not exclude a reviewer.
 Reading a model fact does not make that admission decision.
-A launch profile used only for prompt composition does not
+A Session preset used only for prompt composition does not
 become an independent environment selection for this probe.
 
 In development source, an Agent's optional `preflightSessionControls.prepareLaunchEnvironment`
@@ -1956,7 +1956,7 @@ presence from `isBundledAgentId(...)` or borrow another Agent's configuration.
 
 `apps/ui/sources/agents/backendCatalog/getResolvedBackendCatalogEntries.ts` is the single
 owner of the selectable Agent/backend target rows every picker consumes (New Session, the
-in-session Agent picker, Profiles, Sub-Agents, the execution-run launcher, and the Voice
+in-session Agent picker, Session presets, Subagents, the execution-run launcher, and the Voice
 Agent-catalog tools). It seeds from three sources:
 
 - **Bundled seed** — `getEnabledAgentIds(...)` over the closed `CANONICAL_AGENT_IDS` set.

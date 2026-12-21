@@ -54,7 +54,7 @@ describe('readAiLaunchProfileCollection', () => {
 
   it('keeps unreadable shared definitions visible as incomplete in both catalog projections', () => {
     const artifact = { artifactId: 'unreadable-shared', access: 'view' as const,
-      header: { kind: 'launch-profile.v1', profileId: 'shared', name: 'Shared' }, body: null };
+      header: { kind: 'launch-profile.v1', presetId: 'shared', name: 'Shared' }, body: null };
     const options = { artifactsById: new Map([[artifact.artifactId, artifact]]), includeShared: true };
     for (const result of [readAiLaunchProfileCollection([], options), readAiLaunchProfileRecords([], options)]) {
       expect(result.diagnostics).toEqual([{ index: 0, reason: 'artifact_unavailable' }]);
@@ -159,7 +159,7 @@ describe('readAiLaunchProfileCollection', () => {
 
   it('keeps Artifact membership enablement on its row despite a legacy builtin flag in the granted body', () => {
     const artifact = { artifactId: 'preset-copy', access: 'edit' as const, revision: { headerVersion: 1, bodyVersion: 1 },
-      header: { kind: 'launch-profile.v1', profileId: 'gemini-api-key', name: 'Published preset' },
+      header: { kind: 'launch-profile.v1', presetId: 'gemini-api-key', name: 'Published preset' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: {
         id: 'gemini-api-key', name: 'Published preset', isBuiltIn: true, createdAt: 1, updatedAt: 1,
       } }) };
@@ -176,7 +176,7 @@ describe('readAiLaunchProfileCollection', () => {
   it('suppresses an inherited Artifact binding with an explicit private none override without hiding neighboring bindings', () => {
     const artifact = { artifactId: 'shared-profile', access: 'edit' as const,
       revision: { headerVersion: 2, bodyVersion: 3 },
-      header: { kind: 'launch-profile.v1', profileId: 'work', name: 'Work' },
+      header: { kind: 'launch-profile.v1', presetId: 'work', name: 'Work' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: {
         v: 2, id: 'work', name: 'Work', createdAt: 1, updatedAt: 1,
       }, secretBindings: { TOKEN: 'shared-token', KEEP: 'shared-neighbor' } }) };
@@ -375,7 +375,7 @@ describe('readAiLaunchProfileCollection', () => {
   });
 
   it('does not admit a tolerant Artifact body with discarded reference-bearing fields into a complete transfer', () => {
-    const artifact = { artifactId: 'published', header: { kind: 'launch-profile.v1', profileId: 'profile', name: 'Profile' },
+    const artifact = { artifactId: 'published', header: { kind: 'launch-profile.v1', presetId: 'profile', name: 'Profile' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: { v: 2, id: 'profile', name: 'Profile', createdAt: 1, updatedAt: 1,
         future: { bootstrapCredentialRef: 'retained-secret' } }, secretBindings: {} }) };
     const options = { artifactsById: new Map([['published', artifact]]) };
@@ -387,7 +387,7 @@ describe('readAiLaunchProfileCollection', () => {
   });
 
   it('projects entity enablement, private attachments and bindings without changing the published document', () => {
-    const artifact = { artifactId: 'published', header: { kind: 'launch-profile.v1', profileId: 'shared', name: 'Shared' },
+    const artifact = { artifactId: 'published', header: { kind: 'launch-profile.v1', presetId: 'shared', name: 'Shared' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: { v: 2, id: 'shared', name: 'Shared', createdAt: 1, updatedAt: 1 },
         secretBindings: { SHARED_TOKEN: 'happier:shared-secret:v1:shared' } }) };
     const promptStack = [{ id: 'private-stack', ref: { kind: 'doc' as const, artifactId: 'private-doc' }, enabled: true,
@@ -408,7 +408,7 @@ describe('readAiLaunchProfileCollection', () => {
       { v: 99, id: 'future', name: 'Future', artifactId: 'published', payload: { retain: true } },
       { v: 2, id: 'malformed', name: 'Malformed', artifactId: 'published', createdAt: -1, updatedAt: 1 },
     ];
-    const artifact = { artifactId: 'published', access: 'view' as const, header: { kind: 'launch-profile.v1', profileId: 'shared', name: 'Shared' },
+    const artifact = { artifactId: 'published', access: 'view' as const, header: { kind: 'launch-profile.v1', presetId: 'shared', name: 'Shared' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: { v: 2, id: 'shared', name: 'Shared', createdAt: 1, updatedAt: 1 } }) };
     const result = readAiLaunchProfileCollection(rows, { artifactsById: new Map([['published', artifact]]) });
     expect(result.entries.map((entry) => entry.kind)).toEqual(['opaque', 'opaque']);
@@ -423,7 +423,7 @@ describe('readAiLaunchProfileCollection', () => {
 
   it('opens a Settings reference only from its authorized current Artifact without rewriting the raw row', () => {
     const reference = { artifactId: 'published', future: true };
-    const artifact = { artifactId: 'published', header: { kind: 'launch-profile.v1', profileId: 'shared', name: 'Shared' },
+    const artifact = { artifactId: 'published', header: { kind: 'launch-profile.v1', presetId: 'shared', name: 'Shared' },
       body: JSON.stringify({ kind: 'launch-profile.v1', future: true, profile: { v: 2, id: 'shared', name: 'Shared', createdAt: 1, updatedAt: 1, future: true },
         secretBindings: { DEPLOY_TOKEN: 'happier:shared-secret:v1:deploy' } }) };
     const opened = readAiLaunchProfileCollection([reference], { artifactsById: new Map([['published', artifact]]) });
@@ -441,7 +441,7 @@ describe('readAiLaunchProfileCollection', () => {
 
   it('hydrates referenced and current grant documents through the same Artifact reader, paging and deduplicating reads', async () => {
     const document = (artifactId: string, access: 'owner' | 'view') => ({ artifactId, access,
-      header: { kind: 'launch-profile.v1', profileId: artifactId, name: artifactId },
+      header: { kind: 'launch-profile.v1', presetId: artifactId, name: artifactId },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: { v: 2, id: artifactId, name: artifactId, createdAt: 1, updatedAt: 1 } }),
       revision: { headerVersion: 1, bodyVersion: 2 } });
     const reads: string[] = [];

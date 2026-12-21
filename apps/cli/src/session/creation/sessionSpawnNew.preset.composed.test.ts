@@ -179,7 +179,7 @@ describe('Session start from a Preset', () => {
         if (ingress === 'released daemon spawn') {
             const result = await executeLegacyDaemonPresetStart({
                 options: SpawnDaemonSessionRequestSchema.parse({
-                    directory: '/released-start', profileId: 'my-work', spawnNonce: 'work-from-preset',
+                    directory: '/released-start', presetId: 'my-work', spawnNonce: 'work-from-preset',
                     agent: 'codex', agentArgs: ['--opaque'],
                     windowsRemoteSessionLaunchMode: 'windows_terminal',
                     windowsRemoteSessionConsole: 'visible', windowsTerminalWindowName: 'release-start',
@@ -192,14 +192,14 @@ describe('Session start from a Preset', () => {
             });
             expect(result).toMatchObject({ type: 'error', errorCode: 'SESSION_WEBHOOK_TIMEOUT' });
             expect(births[0]?.admittedInput).toMatchObject({
-                agentTarget: target, agentArgs: ['--opaque'], profileId: 'my-work',
+                agentTarget: target, agentArgs: ['--opaque'], presetId: 'my-work',
                 terminal: { windows: { launchMode: 'windows_terminal', console: 'visible', windowName: 'release-start' } },
                 configuration: { options: { reasoningEffort: { value: 'high', updatedAtMs: 6 } } },
             });
         } else {
             const result = await executor.execute('session.spawn_new', {
                 creationKey: 'work-from-preset', executionTarget: { serverId: 'home', machineId: 'machine' },
-                profileId: 'my-work',
+                presetId: 'my-work',
             }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home' });
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
         }
@@ -223,7 +223,6 @@ describe('Session start from a Preset', () => {
         });
         // This fixture observes the Action's admitted Role ID. The native CLI owner writes its birth snapshot.
         expect(applyInitialSessionCreationFactsToMetadata({}, launch.admittedInput ?? {}).work.viewPreferences)
-
             .toMatchObject({ toolCalls: 'hidden' });
 
         if (ingress === 'released daemon spawn') {
@@ -232,7 +231,7 @@ describe('Session start from a Preset', () => {
             } });
             const deferred = await executeLegacyDaemonPresetStart({
                 options: SpawnDaemonSessionRequestSchema.parse({
-                    directory: '/released-start', profileId: 'my-work', spawnNonce: 'work-from-preset-reviewed', agent: 'codex',
+                    directory: '/released-start', presetId: 'my-work', spawnNonce: 'work-from-preset-reviewed', agent: 'codex',
                 }),
                 executionTarget: { serverId: 'home', machineId: 'machine' },
                 execute: (actionId, input, context) => executor.execute(actionId, input, { ...context, actionsSettings }),

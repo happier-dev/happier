@@ -15,7 +15,7 @@ import type { SessionAccessEditorModel, SessionAccessEditorActions } from '@/com
 import { installMessageViewCommonModuleMocks } from '@/components/sessions/transcript/messageViewTestHelpers';
 
 const capture = vi.hoisted(() => ({ dark: process.env.DV3_SHARE_CAPTURE_THEME === 'dark',
-    width: Number(process.env.DV3_SHARE_CAPTURE_WIDTH ?? 390), pathname: '/settings/profiles/new',
+    width: Number(process.env.DV3_SHARE_CAPTURE_WIDTH ?? 390), pathname: '/settings/session-presets/new',
     header: {} as Record<string, unknown>, chrome: null as CustomModalChromeConfig | null, nextLayout: 0,
     layouts: new Map<number, (event: Pick<LayoutChangeEvent, 'nativeEvent'>) => void>() }));
 // Hardware facts are fixed per process, just as the real browser pointer owner caches them.
@@ -524,7 +524,7 @@ it.each(variants)('captures SHARE source owners ($dark / $width)', async variant
         await emit({ id: 'roles-list', body: hostTree(rail.tree.toJSON()) });
         await rail.unmount();
     }
-    capture.pathname = '/settings/profiles/new';
+    capture.pathname = '/settings/session-presets/new';
     const profile = await renderScreen(<NavigationTitleChromeProvider showsTitle={capture.width < 600}>
         <div className="collection-scene"><HappierListDetailLayout minListWidth={320} minDetailWidth={480} preferredListRatio={0} gap={0}
             list={layout => layout?.mode === 'split' ? <ProfileCollectionRail /> : null} detailActive stackedPane="detail"

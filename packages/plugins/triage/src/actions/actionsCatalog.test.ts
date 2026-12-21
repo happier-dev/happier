@@ -76,7 +76,7 @@ describe('the configured-action Actions', () => {
         const testkit = createTestkitAccountKv();
         const deps = { catalog: testkit.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1), mintActionId: () => 'inspect-pr' };
         const configured = {
-            enabled: true, appliesTo: ['pullRequest'], profileId: null, workspaceMode: 'pull_request',
+            enabled: true, appliesTo: ['pullRequest'], presetId: null, workspaceMode: 'pull_request',
             target: { kind: 'reviewStart', promptInvocationId: 'pr-review-prompt' },
         };
         const write = (input: unknown) => administerTriageAction(TriageAdministerActionInputV1Schema.parse(input), deps);
@@ -130,7 +130,7 @@ describe('the configured-action Actions', () => {
         // A subject-owned record targets one native subject; the shared failure menus must not offer it elsewhere.
         expect(await administerTriageAction(TriageAdministerActionInputV1Schema.parse({ v: 1, kind: 'create',
             expectedRevision: 'absent', label: 'Set it up', enabled: true, appliesTo: ['deploymentEnvironment'],
-            profileId: null, workspaceMode: 'repository',
+            presetId: null, workspaceMode: 'repository',
             target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' } }), deps)).toMatchObject({ status: 'applied' });
         const context = { signal: new AbortController().signal,
             services: { storage: { account: { kv: testkit.kv } }, targetedContributions: NO_AGENT_ACTIONS } } as unknown as TriageDataActionContext;
@@ -145,7 +145,7 @@ describe('the configured-action Actions', () => {
         const deps = { catalog: testkit.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1), mintActionId: () => 'set-up' };
         expect(await administerTriageAction(TriageAdministerActionInputV1Schema.parse({ v: 1, kind: 'create',
             expectedRevision: 'absent', label: 'Set it up', enabled: true, appliesTo: ['deploymentEnvironment'],
-            profileId: null, workspaceMode: 'repository',
+            presetId: null, workspaceMode: 'repository',
             target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' } }), deps)).toMatchObject({ status: 'applied' });
         const context = { signal: new AbortController().signal,
             services: { storage: { account: { kv: testkit.kv } }, targetedContributions: NO_AGENT_ACTIONS } } as unknown as TriageDataActionContext;
@@ -213,7 +213,7 @@ describe('the configured-action Actions', () => {
 
         const created = TriageAdministerActionResultV1Schema.parse(await administerTriageAction(
             TriageAdministerActionInputV1Schema.parse({ v: 1, kind: 'create', expectedRevision: (await read()).revision,
-                label: 'My action', enabled: true, appliesTo: ['issue'], profileId: null, workspaceMode: 'reference_only',
+                label: 'My action', enabled: true, appliesTo: ['issue'], presetId: null, workspaceMode: 'reference_only',
                 target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' } }), deps));
         expect(created.status).toBe('applied');
         const removed = TriageAdministerActionResultV1Schema.parse(await administerTriageAction(
@@ -230,7 +230,7 @@ describe('the configured-action Actions', () => {
             label: 'Repair',
             enabled: true,
             appliesTo: ['issue'],
-            profileId: null,
+            presetId: null,
             workspaceMode: 'repository',
             target: {
                 kind: 'agent',
@@ -280,7 +280,7 @@ describe('the configured-action Actions', () => {
             label: 'Explain',
             enabled: true,
             appliesTo: ['errorIssue'],
-            profileId: 'profile-7',
+            presetId: 'profile-7',
             workspaceMode: 'reference_only',
             target: {
                 kind: 'agent',
@@ -310,7 +310,7 @@ describe('the configured-action Actions', () => {
             label: 'Explain',
             enabled: true,
             appliesTo: ['errorIssue'],
-            profileId: 'profile-7',
+            presetId: 'profile-7',
             workspaceMode: 'reference_only',
             target: {
                 kind: 'agent',

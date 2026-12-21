@@ -146,7 +146,7 @@ export async function createUiPreparedSessionBirthV1(
     const correspondence = buildSessionCreationCorrespondence({ identity: { sessionCreationTag: args.sessionCreationTag }, recipe: {
         execution: { machineId: input.executionTarget.machineId, directory: input.directory },
         organization: normalizeSessionCreationOrganizationPlacementV1(input.organizationPlacement),
-        agentTarget: input.agentTarget, modelSelection: modelSelection ?? null, profileId: input.profileId ?? null,
+        agentTarget: input.agentTarget, modelSelection: modelSelection ?? null, presetId: input.presetId ?? null,
         recordAssociationKey: input.recordAssociationKey,
         approvalProfileId: input.approvalProfileId, identity: input.identity, memoryEnabled: input.memoryEnabled,
         promptStack: input.promptStack, secretReferenceOverlay: input.secretReferenceOverlay,

@@ -1,3 +1,4 @@
+import { readSessionPresetIdFromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases';
 import type { ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import type { CodingPromptBehaviorOverridesV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -177,7 +178,7 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
     const accountId = input.credentials ? readAccountIdFromToken(input.credentials.token) : null;
     const metadata = input.metadata;
     const admittedRecipe = readSessionCreationCorrespondence(metadata)?.recipe;
-    const profileId = !admittedRecipe && typeof metadata?.profileId === 'string' ? metadata.profileId : null;
+    const profileId = admittedRecipe ? null : readSessionPresetIdFromMetadata(metadata) ?? null;
     const admittedPromptBehaviorOverrides = admittedRecipe ? admittedRecipe.codingPromptBehaviorOverrides ?? {} : undefined;
     const projectId: unknown = metadata ? Reflect.get(metadata, 'projectId') : undefined;
     const workspaceId: unknown = metadata ? Reflect.get(metadata, 'workspaceId') : undefined;

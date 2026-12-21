@@ -24,7 +24,7 @@ import { describeTriageEntrySessionPhaseV1 } from '../ui/header/sessionStartOutc
 function fixture(delivery: 'send' | 'compose' = 'send', rejected = false, uncertainOnce = false, dispatchFailure?: Extract<PluginUiActionControlExecution, { ok: false }>) {
     const entryRef = testkitEntryRef({ kindId: 'issue' });
     const request: TriageEntrySessionStartRequestV1 = {
-        action: { actionId: 'ask', label: 'Ask', enabled: true, appliesTo: ['issue'], profileId: null,
+        action: { actionId: 'ask', label: 'Ask', enabled: true, appliesTo: ['issue'], presetId: null,
             workspaceMode: 'reference_only', target: { kind: 'agent', promptInvocationId: null, delivery,
                 ...(delivery === 'send' ? { seededFallbackInstruction: 'Investigate the issue.' } : {}) } },
         entryRef, display: { locator: testkitLocator(), scopeLabel: 'example/repository' },
@@ -274,7 +274,7 @@ describe('entry existing Session handoff', () => {
                 label: 'Review',
                 enabled: true,
                 appliesTo: ['pullRequest'],
-                profileId: 'profile-1',
+                presetId: 'profile-1',
                 workspaceMode: 'pull_request',
                 target: { kind: 'agent', promptInvocationId: 'prompt-1', delivery: 'compose' },
             },
@@ -322,7 +322,7 @@ describe('entry existing Session handoff', () => {
                 label: 'Ask',
                 enabled: true,
                 appliesTo: ['issue'],
-                profileId: null,
+                presetId: null,
                 workspaceMode: 'reference_only',
                 target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
             },

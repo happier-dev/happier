@@ -24,7 +24,7 @@ import { useRunsListedInTriggerHistory } from './SessionTriggerHistoryScope';
  * What writes into this Session, after its Automations section (lab P1-I: what starts from here, and what writes
  * into it; owner 0936 #14): on the section's row grid, each led by the inbound glyph, under the quiet "Writes
  * here" label the way "Also runs here" heads broader triggers (DESIGN-ACCEPT-2 F1). They exist only while something writes into this Session: a run that did, a scheduled one
- * that will. The Habits owner presents read failures once. With nothing to show it draws nothing — no bare
+ * that will. The Automations owner presents read failures once. With nothing to show it draws nothing — no bare
  * heading, and no placeholder while it reads, since a section that may not exist would only collapse
  * and move the sections under it.
  */
@@ -51,11 +51,11 @@ const WritesHere = React.memo(function WritesHere(props: Readonly<{
     // A Run an open trigger History already lists is shown there, once.
     const listedUnderTrigger = useRunsListedInTriggerHistory();
     const runIds = React.useMemo(() => expanded ? read.runIds.filter((runId) => !listedUnderTrigger.has(runId)) : [], [expanded, listedUnderTrigger, read.runIds]);
-    // Session Info folds an empty Habits from this read too: what writes here, scheduled work included.
+    // Session Info folds an empty Automations from this read too: what writes here, scheduled work included.
     const summaryScope = useActiveServerAccountScope(props.serverId);
     const scheduledStatus = expanded && scheduled.available ? scheduled.status : 'ready';
     const heldCount = expanded ? read.runIds.length + (scheduled.available ? scheduled.rows.length : 0) : 0;
-    useReportSessionInfoSectionSummary('habits.writesHere', summaryScope ? {
+    useReportSessionInfoSectionSummary('automations.writesHere', summaryScope ? {
         scope: summaryScope,
         sessionId: props.sessionId,
         status: expanded && (read.status === 'failed' || scheduledStatus === 'failed') ? 'error'

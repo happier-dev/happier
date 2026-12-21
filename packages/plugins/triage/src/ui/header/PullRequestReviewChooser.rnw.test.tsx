@@ -86,7 +86,7 @@ const mounted: PluginUiTestkit[] = [];
 function createReviewCatalog() {
   return createTestkitAccountKv({ [TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1]: { v: 1, actions: [{
     actionId: PENDING.actionId, label: 'Review', enabled: true, appliesTo: ['pullRequest'],
-    profileId: null, workspaceMode: 'pull_request',
+    presetId: null, workspaceMode: 'pull_request',
     target: { kind: 'reviewStart', promptInvocationId: null, seededFallbackInstruction: PENDING.instructions },
   }] } });
 }

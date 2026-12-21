@@ -1306,7 +1306,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
     })).toString('base64url')}.signature`;
     const result = await executeSpawnSessionRequest({ ...launch, credentials: { token, encryption: null },
-      options: { ...launch.options, profileId: 'private-preset' } });
+      options: { ...launch.options, presetId: 'private-preset' } });
     expect(result).toMatchObject({ type: 'error', errorDetail: { kind: 'launch_error', code: 'credential_scope_denied' } });
     expect(effects).toEqual([]);
   });
@@ -1344,7 +1344,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag, recipe: {
       execution: { machineId: 'df38-machine', directory: { kind: 'path', path: storage.home } },
       organization: { folderId: null, tagIds: [] }, agentTarget: launch.options.agentTarget,
-      modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
+      modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null,
       configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: 'persisted', terminal: null,
       agentSessionStartupInstructionsMarkerV1: null, checkout: null,
       managedCreation: { homeId: 'srv_df38_owner', managedId: 'busy-local', controller: { machineId: 'df38-machine', installationId: 'local-installation' } },
@@ -1436,7 +1436,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag, recipe: {
         execution: { machineId: 'df38-machine', directory: { kind: 'path', path: storage.home } },
         organization: { folderId: null, tagIds: [] }, agentTarget: launch.options.agentTarget,
-        modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
+        modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null,
         configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: 'persisted', terminal: null,
         agentSessionStartupInstructionsMarkerV1: null, checkout: null,
         managedCreation: { homeId: 'srv_df38_owner', managedId: managedTarget?.id ?? 'unavailable-target',
@@ -1689,7 +1689,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag,
         recipe: { execution: { machineId: 'df38-machine', directory: { kind: 'managed' } },
           organization: { folderId: null, tagIds: [] }, agentTarget, connectedServices,
-          modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
+          modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null,
           configuration: null, capabilitySelection: null, transcriptStorage: 'persisted',
           terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null } });
       const directories = createManagedSessionDirectories();
@@ -1770,7 +1770,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag,
       recipe: { execution: { machineId: 'df38-machine', directory: { kind: 'managed' } },
         organization: { folderId: null, tagIds: [] }, agentTarget: prepared.options.agentTarget,
-        modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
+        modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null,
         configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
         terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null },
     });
@@ -3885,7 +3885,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
             directory: { kind: 'path', path: storage.home }, agentTarget: spawnInput.options.agentTarget,
             connectedServices: { v: 2, bindingsByServiceId: {} },
             permissionMode: spawnInput.options.permissionMode, modelSelection: spawnInput.options.modelSelection,
-            ...(secretPrecedence && secretPrecedence !== 'project' ? { profileId: profile.id } : {}),
+            ...(secretPrecedence && secretPrecedence !== 'project' ? { presetId: profile.id } : {}),
             ...(secretPrecedence === 'invocation' ? { secretReferenceOverlay: { v: 1,
               bindings: { TOKEN: { ref: secretRef('invocation'), revision: 1 } } } } : {}),
             ...(builtInClaude ? { environmentVariables: spawnInput.options.environmentVariables } : {}),
@@ -4330,7 +4330,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag, recipe: {
         execution: { machineId: attribution.machineId, directory: { kind: 'path', path: storage.home } },
         organization: { folderId: null, tagIds: [] }, agentTarget: startParams.options.agentTarget,
-        modelSelection: null, profileId: null, requestedPermissionMode: 'default', agentModeId: null,
+        modelSelection: null, presetId: null, requestedPermissionMode: 'default', agentModeId: null,
         configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: 'persisted', terminal: null,
         agentSessionStartupInstructionsMarkerV1: null, checkout: null,
       } });
@@ -4717,7 +4717,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           return await createActionExecutor(deps).execute('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
             creationKey, executionTarget: { serverId: attribution.serverId, machineId: attribution.machineId },
             directory: { kind: 'managed' }, agentTarget: launch.options.agentTarget,
-            profileId: profile.id, connectedServices: { v: 2, bindingsByServiceId: {} },
+            presetId: profile.id, connectedServices: { v: 2, bindingsByServiceId: {} },
           }), { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, signal: sourceLifetime.signal });
         } finally {
           sourceLifetime.abort();
@@ -5104,9 +5104,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
         expectedResourceRevision: 1, deliveryMode: 'brokered' as const, modelId: 'model',
         agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }) } } },
       refusal: unusableCredential },
-    { label: 'a launch profile selected', selection: { profileId: 'owner-profile' },
+    { label: 'a Preset selected', selection: { presetId: 'owner-profile' },
       refusal: { errorMessage: expect.stringContaining('its instructions and skills stay in your library'),
-        errorDetail: { code: 'profile_launch_unavailable', profileRefusal: { profileId: 'owner-profile' } } } },
+        errorDetail: { code: 'profile_launch_unavailable', profileRefusal: { presetId: 'owner-profile' } } } },
     // The Machine owner has 'alpha' in their own catalog; it is not the other person's definition.
     { label: 'a custom Agent that only the Machine owner defined',
       selection: { agentTarget: AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'alpha' }) },
@@ -5149,7 +5149,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   });
 
   it("starts another person's Session with the launch profile its start brought", async () => {
-    const { result, ...reached } = await launchForAnotherPerson({ profileId: 'their-profile', environmentVariables: { ANTHROPIC_API_KEY: 'selected-key' } },
+    const { result, ...reached } = await launchForAnotherPerson({ presetId: 'their-profile', environmentVariables: { ANTHROPIC_API_KEY: 'selected-key' } },
       undefined, RestrictedSessionStartValuesV1Schema.parse({
         launchProfile: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'their-profile', name: 'Work', createdAt: 1, updatedAt: 1 }) }));
     // Neither this Machine nor its owner holds that profile; the launch still reaches its one birth.

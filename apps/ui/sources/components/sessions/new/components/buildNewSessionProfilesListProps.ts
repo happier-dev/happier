@@ -14,7 +14,7 @@ type BuildNewSessionProfilesListPropsParams = Readonly<{
     getProfileDisabled: (profile: AIBackendProfile) => boolean;
     getProfileSubtitleExtra: (profile: AIBackendProfile) => string | null;
     handleAddProfile: () => void;
-    openProfileEdit: (params: { profileId: string }) => void;
+    openProfileEdit: (params: { presetId: string }) => void;
     handleDuplicateProfile: (profile: AIBackendProfile) => void;
     handleDeleteProfile: (profile: AIBackendProfile) => void;
     onViewEnvironmentVariables: (profile: AIBackendProfile) => void;
@@ -45,7 +45,7 @@ export function buildNewSessionProfilesListProps(
         includeAddProfileRow: true,
         onAddProfilePress: params.handleAddProfile,
         onEditProfile: (profile) => {
-            params.openProfileEdit({ profileId: profile.id });
+            params.openProfileEdit({ presetId: profile.id });
         },
         onDuplicateProfile: params.handleDuplicateProfile,
         onDeleteProfile: params.handleDeleteProfile,

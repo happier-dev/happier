@@ -1694,7 +1694,7 @@ Account settings remain readable; the retired field is ignored.
 ### Configured pull request Fix
 
 In 0.3 development, a headless configured PR Fix can start a new Session
-when its launch Profile and a matching Project resolve the Agent and checkout.
+when its Session preset and a matching Project resolve the Agent and checkout.
 The starting Workflow runs under its starter’s Action authority. Triage carries
 the exact selected source's Prepare operation and observed revision into the
 ordinary Session start. The source prepares the checkout before Triage starts

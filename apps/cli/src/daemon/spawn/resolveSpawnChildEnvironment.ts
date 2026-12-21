@@ -121,11 +121,11 @@ export function readAgentCredentialEnvironmentNames(
 
 export function expandSpawnProfileEnvironment(
   profileEnv: Readonly<Record<string, string>>,
-  profileId: string | undefined,
+  presetId: string | undefined,
   processEnv: NodeJS.ProcessEnv,
   allowNativeAccountCredentials = true,
 ): Record<string, string> {
-  const sessionProfileEnv: Record<string, string> = profileId === undefined ? {} : { HAPPIER_SESSION_PROFILE_ID: profileId };
+  const sessionProfileEnv: Record<string, string> = presetId === undefined ? {} : { HAPPIER_SESSION_PROFILE_ID: presetId };
   return expandEnvironmentVariables(
     { ...profileEnv, ...sessionProfileEnv },
     { ...(allowNativeAccountCredentials ? processEnv : {}), ...profileEnv, ...sessionProfileEnv },
@@ -163,7 +163,7 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
   const profileEnv = input.profileEnvironmentVariables
     ? expandSpawnProfileEnvironment(
       stripSessionControlEnvOverrides(sanitizeEnvVarRecord(input.profileEnvironmentVariables)),
-      input.options.profileId, input.processEnv, input.allowNativeAccountCredentials,
+      input.options.presetId, input.processEnv, input.allowNativeAccountCredentials,
     ) : {};
   const resolutionOptions = {
     processEnv: { ...input.processEnv, ...profileEnv,
@@ -601,7 +601,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   ]));
 
   const expandedProfileEnv = expandSpawnProfileEnvironment(
-    profileEnv, params.options.profileId, params.processEnv, params.allowNativeAccountCredentials,
+    profileEnv, params.options.presetId, params.processEnv, params.allowNativeAccountCredentials,
   );
   // Connected Account materialization is producer-authored credential output,
   // not a profile template. Preserve its bytes exactly even when a secret
@@ -1007,8 +1007,8 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     }
   }
   recordEnvironmentPhase('native_auth_and_state');
-  if (params.options.profileId !== undefined) {
-    extraEnvForChild.HAPPIER_SESSION_PROFILE_ID = params.options.profileId;
+  if (params.options.presetId !== undefined) {
+    extraEnvForChild.HAPPIER_SESSION_PROFILE_ID = params.options.presetId;
   }
   if (params.options.transcriptStorage === 'direct') {
     extraEnvForChild.HAPPIER_TRANSCRIPT_STORAGE = 'direct';

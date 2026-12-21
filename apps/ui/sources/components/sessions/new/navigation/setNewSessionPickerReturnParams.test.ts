@@ -102,7 +102,7 @@ describe('resolveNewSessionPickerReturnRouteKey', () => {
             routes: [
                 { key: 'session-route', name: '(app)/session/[id]', path: '/session/s1', params: { id: 's1' } },
                 { key: 'new-route', name: '(app)/new/index', path: '/new', params: { machineId: 'm1' } },
-                { key: 'profile-picker', name: '(app)/new/pick/profile', path: '/new/pick/profile', params: { profileId: 'profile-1' } },
+                { key: 'profile-picker', name: '(app)/new/pick/profile', path: '/new/pick/profile', params: { presetId: 'profile-1' } },
                 { key: 'path-picker', name: '(app)/new/pick/path', path: '/new/pick/path' },
             ],
         })).toBe('new-route');
@@ -180,11 +180,11 @@ describe('setNewSessionPickerReturnParams', () => {
             ] }) },
             router: { replace },
             currentParams: { newSessionHostDraftId: 'host-draft' },
-            routeParams: { profileId: 'saved-profile' },
+            routeParams: { presetId: 'saved-profile' },
             returnToHost,
         });
         expect(result).toBe('dispatch');
-        expect(returnToHost).toHaveBeenCalledWith('host-draft', { profileId: 'saved-profile' });
+        expect(returnToHost).toHaveBeenCalledWith('host-draft', { presetId: 'saved-profile' });
         expect(dispatch).not.toHaveBeenCalled();
         expect(replace).not.toHaveBeenCalled();
     });
@@ -195,12 +195,12 @@ describe('setNewSessionPickerReturnParams', () => {
             navigation: { dispatch: vi.fn(), getState: () => ({ routes: [] }) },
             router: { replace },
             currentParams: { newSessionHostDraftId: 'retired-draft', draftId: 'retired-draft' },
-            routeParams: { profileId: 'saved-profile' },
+            routeParams: { presetId: 'saved-profile' },
             returnToHost,
         });
         expect(result).toBe('replace');
         expect(replace).toHaveBeenCalledWith({ pathname: '/new', params: {
-            newSessionHostDraftId: 'retired-draft', draftId: 'retired-draft', profileId: 'saved-profile',
+            newSessionHostDraftId: 'retired-draft', draftId: 'retired-draft', presetId: 'saved-profile',
         } });
     });
     it.each([false, true])('returns reviewed managed intent through the existing one-shot draft channel (send: %s)', send => {
@@ -346,7 +346,7 @@ describe('setNewSessionPickerReturnParams', () => {
                     routes: [
                         { key: 'session-route', name: '(app)/session/[id]', path: '/session/s1', params: { id: 's1' } },
                         { key: 'new-route', name: '(app)/new/index', path: '/new', params: { machineId: 'm1' } },
-                        { key: 'profile-picker', name: '(app)/new/pick/profile', path: '/new/pick/profile', params: { profileId: 'profile-1' } },
+                        { key: 'profile-picker', name: '(app)/new/pick/profile', path: '/new/pick/profile', params: { presetId: 'profile-1' } },
                         { key: 'path-picker', name: '(app)/new/pick/path', path: '/new/pick/path' },
                     ],
                 }),

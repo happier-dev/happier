@@ -268,7 +268,7 @@ export function partitionProviderSessionArgs(
       continue;
     }
 
-    if (flag === '--profile' || flag === '--launch-profile') {
+    if (flag === '--preset') {
       const raw = equalsValue ?? input[i + 1];
       if (!equalsValue && typeof raw === 'string' && !raw.startsWith('-')) i += 1;
       profileQuery = equalsValue !== undefined ? normalizeOptionalValue(raw) : normalizeOptionalFlagValue(raw);

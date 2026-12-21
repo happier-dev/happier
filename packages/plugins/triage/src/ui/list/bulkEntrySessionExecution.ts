@@ -186,7 +186,7 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
                 workspaceMode: input.action.workspaceMode,
                 creationKey: unit.creationKey,
                 settlement,
-                ...(input.action.profileId === null ? {} : { profileId: input.action.profileId }),
+                ...(input.action.presetId === null ? {} : { presetId: input.action.presetId }),
                 ...(first.reviewWorkspace === undefined ? {} : { reviewWorkspace: first.reviewWorkspace.preparation }),
                 placementCandidates: input.placementCandidatesForUnit?.(unit) ?? [],
             }) : { status: 'settled' as const, destination: retained.destination };

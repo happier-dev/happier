@@ -98,7 +98,7 @@ describe('readProfilesFromAccountSettings', () => {
     );
   });
   it('keeps published profiles executable and their Saved Secret references available after the Settings move', () => {
-    const artifact = { artifactId: 'published', header: { kind: 'launch-profile.v1', profileId: 'shared', name: 'Shared' },
+    const artifact = { artifactId: 'published', header: { kind: 'launch-profile.v1', presetId: 'shared', name: 'Shared' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: { v: 2, id: 'shared', name: 'Shared', createdAt: 1, updatedAt: 1 },
         secretBindings: { TOKEN: 'happier:shared-secret:v1:deploy' } }) };
     const snapshot = readProfilesFromAccountSettings({ profiles: [{ artifactId: 'published' }] }, new Map([['published', artifact]]));

@@ -20,7 +20,7 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const discovery = {
     backendTarget: { kind: 'backend' as const, backendId: 'codex' },
     selectedMachineId: 'machine-session', capabilityServerId: 'server-session', cwd: '/session',
-    probeContext: { cacheKeySuffixParts: ['session-runtime'], capabilityParams: { runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } }, profileId: 'profile-session' } },
+    probeContext: { cacheKeySuffixParts: ['session-runtime'], capabilityParams: { runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } }, presetId: 'profile-session' } },
 
 };
 const result = (id: string) => ({ ok: true, result: { runtimeDescriptorV1Accepted: true, availableModels: [{ id, name: id }], supportsFreeform: false } });
@@ -91,7 +91,7 @@ describe('SessionModelDiscoveryDetail', () => {
             serverId: discovery.capabilityServerId, timeoutMs: NEW_SESSION_MODEL_PROBE_TIMEOUT_MS });
         expect(invoke.mock.calls[0]?.[0].payload.params).toMatchObject({
             backendTarget: discovery.backendTarget, cwd: '/session',
-            runtimeDescriptorV1: discovery.probeContext.capabilityParams.runtimeDescriptorV1, profileId: 'profile-session',
+            runtimeDescriptorV1: discovery.probeContext.capabilityParams.runtimeDescriptorV1, presetId: 'profile-session',
         });
         await screen.unmount();
     });

@@ -8,7 +8,7 @@ import { testkitConfiguredInstance, TESTKIT_LINK_DISPLAY, TESTKIT_OBSERVED_REVIS
 import { testkitEntryRef } from '../corpus/testkit/observations.test-support.js';
 import { TriageStartPullRequestReviewInputV1Schema } from '../actions/entrySessionProtocol.js';
 const reviewAction = { actionId: 'custom-review', label: 'Review', enabled: true, appliesTo: ['pullRequest'],
-    profileId: null, workspaceMode: 'pull_request', target: { kind: 'reviewStart', promptInvocationId: null, seededFallbackInstruction: 'Review this pull request.' },
+    presetId: null, workspaceMode: 'pull_request', target: { kind: 'reviewStart', promptInvocationId: null, seededFallbackInstruction: 'Review this pull request.' },
 } as const satisfies TriageActionV1;
 const pending: TriagePendingPullRequestReviewV1 = { actionId: reviewAction.actionId, sessionId: 'session-a', instructions: 'Review this change', review: {
     instance: testkitConfiguredInstance(), entryRef: testkitEntryRef(), lastKnownLocator: TESTKIT_LINK_DISPLAY.locator,

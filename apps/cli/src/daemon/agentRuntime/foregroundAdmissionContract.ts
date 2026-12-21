@@ -88,7 +88,7 @@ export const ForegroundAgentRuntimeAdmissionRequestV1Schema = z.strictObject({
   runtimeDescriptorV1: z.optional(RuntimeDescriptorV1Schema),
   permissionMode: z.optional(z.enum(SESSION_PERMISSION_MODES)),
   permissionModeUpdatedAt: z.optional(z.number()),
-  profileId: z.optional(BoundedIdSchema),
+  presetId: z.optional(BoundedIdSchema),
   profileRecordRevision: z.optional(ProfileRowRevisionV1Schema),
   accountSettingsScopeKey: z.optional(z.string().check(z.minLength(1), z.maxLength(1_024))),
   accountSettingsVersion: z.optional(z.number().check(z.int(), z.nonnegative())),
@@ -101,7 +101,7 @@ export const ForegroundAgentRuntimeAdmissionRequestV1Schema = z.strictObject({
   /**
    * Optional one-shot, value-free Saved Secret reference override for this
    * launch. It carries references and revisions only; the daemon materializer
-   * stays the sole resolver and the selected Profile is never written.
+   * stays the sole resolver and the selected Preset is never written.
    *
    * The admission client checks daemon ownership with
    * `ensureDaemonRunningForSessionCommand()` first. A conflicting or
@@ -119,7 +119,7 @@ export const ForegroundAgentRuntimeAdmissionRequestV1Schema = z.strictObject({
     ctx.addIssue({ code: 'custom', path: ['sessionBirth', 'sessionCreationCorrespondence'], message: 'Session creation correspondence must match sessionCreationTag' });
   }
   if (
-    value.profileId !== undefined
+    value.presetId !== undefined
     && (
       value.accountSettingsScopeKey === undefined
       || value.accountSettingsVersion === undefined
@@ -127,24 +127,24 @@ export const ForegroundAgentRuntimeAdmissionRequestV1Schema = z.strictObject({
   ) {
     ctx.addIssue({
       code: "custom",
-      path: ['profileId'],
+      path: ['presetId'],
       message:
-        'Foreground Profile admission requires an exact account settings scope and version',
+        'Foreground Preset admission requires an exact account settings scope and version',
     });
   }
-  if (value.secretReferenceOverlay !== undefined && value.profileId === undefined) {
-    // The overlay overrides Profile-declared secret requirement bindings, so
-    // without a selected Profile there is nothing declared to override.
+  if (value.secretReferenceOverlay !== undefined && value.presetId === undefined) {
+    // The overlay overrides Preset-declared secret requirement bindings, so
+    // without a selected Preset there is nothing declared to override.
     ctx.addIssue({
       code: "custom",
       path: ['secretReferenceOverlay'],
       message:
-        'A Saved Secret reference overlay requires an exact selected profileId',
+        'A Saved Secret reference overlay requires an exact selected presetId',
     });
   }
-  if (value.profileRecordRevision !== undefined && value.profileId === undefined) {
+  if (value.profileRecordRevision !== undefined && value.presetId === undefined) {
     ctx.addIssue({ code: "custom", path: ['profileRecordRevision'],
-      message: 'A Profile revision requires an exact selected profileId' });
+      message: 'A Preset revision requires an exact selected presetId' });
   }
 }));
 

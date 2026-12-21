@@ -83,14 +83,14 @@ export function useTriageEntrySessionStartChoices(
 ): Readonly<{ defaultTarget: TriageEntrySessionStartTargetV1; settlingAgentLabel?: string }> {
     const host = usePluginHostApi() as unknown as TriageEntrySessionStartChoicesHostV1;
     const scope = usePluginUiEphemeralSharedScope();
-    const profileId = input.action?.profileId;
+    const presetId = input.action?.presetId;
     const preferredAgentLabel = useSurfaceContext().preferredAgent?.label;
-    const hasAccountPreferredAgent = profileId === null && preferredAgentLabel !== undefined;
+    const hasAccountPreferredAgent = presetId === null && preferredAgentLabel !== undefined;
     const workspaceMode = input.action?.workspaceMode;
     const kind = input.repository?.kind;
     const deployment = input.repository?.deployment;
     const repository = input.repository?.repository;
-    const targetKey = JSON.stringify([profileId, workspaceMode, kind, deployment, repository]);
+    const targetKey = JSON.stringify([presetId, workspaceMode, kind, deployment, repository]);
     const [settled, setSettled] = React.useState<Readonly<{
         host: typeof host; scope: typeof scope; key: string; target: TriageEntrySessionStartTargetV1;
         profileLabel?: string;
@@ -99,32 +99,32 @@ export function useTriageEntrySessionStartChoices(
     const defaultTarget: TriageEntrySessionStartTargetV1 = hasAccountPreferredAgent ? { status: 'idle' }
         : current?.target ?? { status: 'idle' };
     React.useLayoutEffect(() => {
-        if (profileId === undefined || workspaceMode === undefined || hasAccountPreferredAgent) return;
+        if (presetId === undefined || workspaceMode === undefined || hasAccountPreferredAgent) return;
         const lifetime = new AbortController();
-        const profileLabels = profileId === null ? null : scope?.acquire('triage.entry-profile-labels.v1', () => {
+        const profileLabels = presetId === null ? null : scope?.acquire('triage.entry-profile-labels.v1', () => {
             const labels = new Map<string, string>();
             return { value: labels, retainWhenIdle: true, dispose: () => labels.clear() };
         });
-        const profileLabel = profileId === null ? undefined : profileLabels?.value.get(profileId);
+        const profileLabel = presetId === null ? undefined : profileLabels?.value.get(presetId);
         setSettled({ host, scope, key: targetKey, target: { status: 'loading' },
             ...(profileLabel === undefined ? {} : { profileLabel }) });
         // Repository and placement are current only once this entry's read settles.
         void readTriageEntrySessionStartTargetV1(host, {
-            action: { profileId, workspaceMode },
+            action: { presetId, workspaceMode },
             ...(kind === undefined || deployment === undefined || repository === undefined ? {}
                 : { repository: { kind, deployment, repository } }),
         }, { signal: lifetime.signal }).then((result) => {
             if (lifetime.signal.aborted) return;
-            if (profileId !== null && result.status === 'ready' && result.agent !== null) {
-                profileLabels?.value.set(profileId, result.agent.label);
+            if (presetId !== null && result.status === 'ready' && result.agent !== null) {
+                profileLabels?.value.set(presetId, result.agent.label);
             }
             setSettled({ host, scope, key: targetKey, target: result });
         });
         return () => { lifetime.abort(); profileLabels?.release(); };
-    }, [host, scope, profileId, workspaceMode, kind, deployment, repository, targetKey, hasAccountPreferredAgent]);
+    }, [host, scope, presetId, workspaceMode, kind, deployment, repository, targetKey, hasAccountPreferredAgent]);
     // The host's Account choice already names the default. Placement is resolved when someone actually presses.
     const settlingAgentLabel = defaultTarget.status === 'loading' || defaultTarget.status === 'idle'
-        ? profileId === null ? preferredAgentLabel : current?.profileLabel
+        ? presetId === null ? preferredAgentLabel : current?.profileLabel
         : undefined;
     return { defaultTarget, ...(settlingAgentLabel === undefined ? {} : { settlingAgentLabel }) };
 }

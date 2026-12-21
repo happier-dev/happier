@@ -19,7 +19,7 @@ const navigation = vi.hoisted(() => ({ replace: vi.fn(), back: vi.fn(), dispatch
     beforeRemove: null as ((event: { data: { action: unknown } }) => void) | null,
 }));
 const alerts = vi.hoisted(() => vi.fn<(title: string, message?: string, buttons?: AlertButton[]) => void>());
-const routeParams = vi.hoisted(() => ({ agentType: 'claude', cloneFromProfileId: undefined as string | undefined }));
+const routeParams = vi.hoisted(() => ({ agentType: 'claude', cloneFromPresetId: undefined as string | undefined }));
 // Platform navigation, native styling and modal presentation are external boundaries.
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
     useWindowDimensions: () => ({ width: 1440, height: 1000, scale: 1, fontScale: 1 }),
@@ -57,7 +57,7 @@ async function setupAcknowledgedSave(options: Readonly<{ initialRecord?: Profile
         navigation.back.mockClear();
         navigation.dispatch.mockClear();
         alerts.mockClear();
-        routeParams.cloneFromProfileId = undefined;
+        routeParams.cloneFromPresetId = undefined;
         const acknowledgement = createDeferred<Response>();
         const catalogRelease = createDeferred<void>();
         const displayRefreshStarted = createDeferred<void>();
@@ -152,7 +152,7 @@ describe('Profile editor acknowledged save', () => {
         storage.setState(state => ({ settings: { ...state.settings, useProfiles: true } }));
         const renderDestination = async (id: string) => {
             const screen = await renderScreen(<DestinationInstanceHost tabId={id} ref={{ kind: 'settings', params: {} }}
-                pathname="/settings/profiles/new" navigation={router} focused visible>
+                pathname="/settings/session-presets/new" navigation={router} focused visible>
                 <WorkspaceRouteOutlet.Provider value={<ProfileDetailScreen target={{ kind: 'draft', cloneFrom: null }} />}>
                     <ProfileSettingsLayout />
                 </WorkspaceRouteOutlet.Provider>
@@ -265,7 +265,7 @@ describe('Profile editor acknowledged save', () => {
         await act(async () => { save.loadCatalog(); });
         await vi.waitFor(() => expect(save.writtenId()).not.toBeNull());
         await act(async () => { save.acknowledge(); });
-        await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith(`/settings/profiles/${save.writtenId()}`));
+        await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith(`/settings/session-presets/${save.writtenId()}`));
         expect(alerts).not.toHaveBeenCalled();
     });
 
@@ -329,7 +329,7 @@ describe('Profile editor acknowledged save', () => {
         const record: ProfileRecordV1 = { v: 1, id: source.id, definition: { kind: 'inline', profile: source },
             enabled: false, promptStack: [], skillSeeds: [], secretBindings: { API_KEY: null } };
         const save = await setupAcknowledgedSave({ initialRecord: record, holdInitialCatalog: true });
-        routeParams.cloneFromProfileId = source.id;
+        routeParams.cloneFromPresetId = source.id;
         const screen = await renderScreen(editor === 'detail'
             ? <ProfileDetailScreen target={{ kind: 'draft', cloneFrom: source.id }} />
             : <HeaderHeightContext.Provider value={0}><ProfileEditScreen /></HeaderHeightContext.Provider>);
@@ -413,7 +413,7 @@ describe('Profile editor acknowledged save', () => {
         const menu = screen.tree.findAll(node => Array.isArray(node.props.actions))
             .find(node => node.props.actions.some((action: { id: string }) => action.id === 'discard'));
         await act(async () => { menu?.props.actions.find((action: { id: string }) => action.id === 'discard').onSelect(); });
-        expect(navigation.replace).toHaveBeenCalledWith('/settings/profiles');
+        expect(navigation.replace).toHaveBeenCalledWith('/settings/session-presets');
         let refresh: Promise<void> = Promise.resolve();
         await act(async () => { refresh = save.refreshWhilePending(); });
         await act(async () => { save.loadCatalog(); await refresh; });
@@ -431,7 +431,7 @@ describe('Profile editor acknowledged save', () => {
         expect(navigation.dirty).toBe(true);
         expect(navigation.replace).not.toHaveBeenCalled();
         await act(async () => { save.acknowledge(); });
-        await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith(`/settings/profiles/${save.writtenId()}`));
+        await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith(`/settings/session-presets/${save.writtenId()}`));
         expect(alerts).not.toHaveBeenCalled();
     });
 
@@ -447,7 +447,7 @@ describe('Profile editor acknowledged save', () => {
         expect(navigation.back).not.toHaveBeenCalled();
         await act(async () => { save.acknowledge(); });
         await vi.waitFor(() => expect(navigation.dispatch).toHaveBeenCalledWith(expect.objectContaining({
-            type: 'SET_PARAMS', source: 'composer', payload: { params: expect.objectContaining({ profileId: save.writtenId() }) },
+            type: 'SET_PARAMS', source: 'composer', payload: { params: expect.objectContaining({ presetId: save.writtenId() }) },
         })));
         expect(navigation.back).toHaveBeenCalled();
         expect(navigation.replace).not.toHaveBeenCalled();

@@ -245,7 +245,7 @@ export default {
       id: 'start-from-issues',
       eyebrow: 'Start from PRs & Issues',
       title: 'Write how issues get fixed once, then send a whole backlog.',
-      lede: 'Save your prompt as an Action with its own agent and launch profile. It sits next to Ask and Fix on every entry it is offered on. Select several and run it as a session each or one session for all, and the list shows which ones are done and which need your decision.',
+      lede: 'Save your prompt as an Action with its own agent and Session preset. It sits next to Ask and Fix on every entry it is offered on. Select several and run it as a session each or one session for all, and the list shows which ones are done and which need your decision.',
       html: customActionsHTML(),
       mount: mountCustomActions,
     },

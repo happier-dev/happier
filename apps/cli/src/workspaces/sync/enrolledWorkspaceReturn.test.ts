@@ -38,7 +38,7 @@ it('keeps a return on the controller that holds the exact native copy and origin
       sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'created' }), recipe: {
         execution: { machineId: controller.machineId, directory: { kind: 'path', path: targetWorkspace.rootPath } },
         organization: { folderId: null, tagIds: [] }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-        modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
+        modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
         connectedServices: null, capabilitySelection: null, transcriptStorage: null, terminal: null,
         agentSessionStartupInstructionsMarkerV1: null, checkout: null, projectFilesOrigin: { sourceWorkspace: source, targetWorkspace },
       },
@@ -63,7 +63,7 @@ it.each([false, true])('declares original-root admission and requester-private r
       v: 1, sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'created' }), recipe: {
         execution: { machineId: 'sandbox', directory: { kind: 'path', path: targetWorkspace.rootPath } },
         organization: { folderId: null, tagIds: [] }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-        modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
+        modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
         connectedServices: null, capabilitySelection: null, transcriptStorage: null, terminal: null,
         agentSessionStartupInstructionsMarkerV1: null, checkout: null, projectFilesOrigin: { sourceWorkspace, targetWorkspace },
       },
@@ -90,7 +90,7 @@ it('admits Bring changes back to the original managed Project address', async ()
     sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'created' }), recipe: {
       execution: { machineId: controller.machineId, directory: { kind: 'path', path: targetWorkspace.rootPath } },
       organization: { folderId: null, tagIds: [] }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-      modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
+      modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
       connectedServices: null, capabilitySelection: null, transcriptStorage: null, terminal: null,
       agentSessionStartupInstructionsMarkerV1: null, checkout: null, projectFilesOrigin: { sourceWorkspace, targetWorkspace },
     } } };
@@ -129,7 +129,7 @@ it.each([false, true])('reviews enrolled changes against the copied base and kee
     sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'created' }), recipe: {
       execution: { machineId: 'sandbox', directory: { kind: 'path', path: sandboxRoot } },
       organization: { folderId: null, tagIds: [] }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-      modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
+      modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
       connectedServices: null, capabilitySelection: null, transcriptStorage: null, terminal: null,
       agentSessionStartupInstructionsMarkerV1: null, checkout: null, projectFilesOrigin: { sourceWorkspace, targetWorkspace, baseline },
     } } };
@@ -190,7 +190,7 @@ it.each([false, true])('opens Child 0 and Child 1 concurrently (native=%s)', asy
     sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'created' }), recipe: {
       execution: { machineId: 'sandbox', directory: { kind: 'path', path: sandboxRoot } },
       organization: { folderId: null, tagIds: [] }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-      modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
+      modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
       connectedServices: null, capabilitySelection: null, transcriptStorage: null, terminal: null,
       agentSessionStartupInstructionsMarkerV1: null, checkout: null, projectFilesOrigin: { sourceWorkspace, targetWorkspace, baseline },
     } } };

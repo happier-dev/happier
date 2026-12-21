@@ -875,7 +875,7 @@ export function resolveEphemeralRunnerConsentReviewPresentation(input: Readonly<
         fact('model', t('review.model'), reviewedModel.descriptor.name),
         fact('model_id', t('review.modelId'), reviewedModel.selection.modelId),
         fact('permissions', t('review.permissions'), displayValue(authoring.permissionMode, t)),
-        fact('profile', t('review.profile'), displayValue(authoring.profileId, t)),
+        fact('profile', t('review.profile'), displayValue(authoring.presetId, t)),
         fact('environment', t('review.environment'), displayEnvironmentVariableNames(authoring.environmentVariables, t)),
         fact('mcp', t('review.mcp'), displayValue(authoring.capabilitySelection?.mcp, t)),
         fact('mcp_material', t('review.mcpMaterial'), displayMcpMaterial(prepared.mcpMaterial, t)),

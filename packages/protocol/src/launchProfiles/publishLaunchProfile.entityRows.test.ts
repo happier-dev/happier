@@ -27,14 +27,14 @@ describe('entity-row launch profile publication', () => {
       artifacts.set(artifactId, { ...input, artifactId });
       return { artifactId };
     } } });
-    const result = await publisher.publish({ profileId: 'work' });
+    const result = await publisher.publish({ presetId: 'work' });
     expect(record).toMatchObject({ id: 'work', enabled: false, definition: { kind: 'artifact', artifactId: result.artifactId },
       secretBindings: { DEPLOY_TOKEN: 'private-secret' }, promptStack: [{ ref: { artifactId: 'private-doc' } }] });
     const content = JSON.parse(artifacts.get(result.artifactId)!.body);
     expect(content.secretBindings).toEqual({});
     expect(content).not.toHaveProperty('promptStack');
     expect(content.profile.id).toBe('work');
-    expect(await publisher.publish({ profileId: 'work' })).toEqual(result);
+    expect(await publisher.publish({ presetId: 'work' })).toEqual(result);
     expect(artifacts.size).toBe(1);
   });
   it('publishes an admitted retained inline identity at the same id and opens its resulting Artifact without new-authoring narrowing', async () => {
@@ -64,7 +64,7 @@ describe('entity-row launch profile publication', () => {
         return { artifactId };
       },
     } });
-    const result = await publisher.publish({ profileId: id });
+    const result = await publisher.publish({ presetId: id });
     const artifact = artifacts.get(result.artifactId);
     if (!artifact) throw new Error('published_artifact_missing');
     expect(readLaunchProfileArtifactV1(artifact)).toMatchObject({ profile: { id, name }, secretBindings: {} });
@@ -73,7 +73,7 @@ describe('entity-row launch profile publication', () => {
     expect(opened.diagnostics).toEqual([]);
     expect(opened.entries).toMatchObject([{ profile: { id, name, enabled: false,
       promptStack: record.promptStack, secretBindings: { DEPLOY_TOKEN: 'private-secret' } } }]);
-    expect(await publisher.publish({ profileId: id })).toEqual(result);
+    expect(await publisher.publish({ presetId: id })).toEqual(result);
     expect(artifacts.size).toBe(1);
   });
 });

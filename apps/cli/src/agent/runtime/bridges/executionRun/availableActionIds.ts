@@ -16,8 +16,8 @@ export function getExecutionRunAvailableActionIds(
     ? resolveExecutionRunIntentProfileFromCatalog(
         catalog,
         run.intent,
-        run.profileId,
-        run.profileSourceCustody,
+        run.runProfileId,
+        run.runProfileSourceCustody,
       )
     : resolveExecutionRunIntentProfile(run.intent);
   if (!profile.listAvailableActionIds) return ['approval_profile.set'];

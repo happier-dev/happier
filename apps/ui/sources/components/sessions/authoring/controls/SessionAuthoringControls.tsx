@@ -802,7 +802,7 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                     {...(presentation === 'chips' ? { icon: sessionAuthoringChipMark('approvalProfileId') } : {})}
                     onChange={value => props.onChangeField('approvalProfileId', value)} disabled={props.disabled}
                     titleMeta={props.fieldMeta?.approvalProfileId} testID={`${testIDPrefix}-approvalProfileId`} />));
-                if (presentation !== 'chips' && field === 'profileId' && !props.values.profileId) return null;
+                if (presentation !== 'chips' && field === 'presetId' && !props.values.presetId) return null;
                 if (engineField !== undefined && (field === 'acpSessionModeId' || field === 'sessionConfigOptionOverrides')) return null;
                 if (engineField !== undefined && (field === 'agentTarget' || field === 'modelSelection')) {
                     if (field !== engineField) return null;
@@ -935,7 +935,7 @@ export function SessionAuthoringApprovalProfileField(props: Readonly<{
 function sessionAuthoringUnavailableText(field: SessionAuthoringFieldId, reason: SessionAuthoringFieldUnavailableReason): string {
     if (reason === 'loading') return t('common.loading');
     if (reason === 'profile_catalog_unavailable') return t('common.unavailable');
-    if (field === 'profileId') {
+    if (field === 'presetId') {
         return reason === 'feature_disabled'
             ? t('newSession.profileUnavailableTurnedOff')
             : t('newSession.profileUnavailableNoneYet');
@@ -959,7 +959,7 @@ const SESSION_AUTHORING_FIELD_MARKS: Readonly<Partial<Record<SessionAuthoringFie
     permissionMode: PERMISSION_CONTROL_ICON,
     approvalProfileId: 'hand',
     acpSessionModeId: 'sparkle',
-    profileId: 'user-circle',
+    presetId: 'user-circle',
     sessionConfigOptionOverrides: 'sliders-horizontal',
     transcriptStorage: 'archive',
     terminal: 'terminal',

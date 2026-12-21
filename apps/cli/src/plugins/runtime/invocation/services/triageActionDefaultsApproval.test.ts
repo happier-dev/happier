@@ -41,7 +41,7 @@ describe('Triage Save defaults approval through the Account host', () => {
         const declaration = PluginManifestV2Schema.parse(PLUGIN_MANIFEST).contributes.actions?.find(action => action.id === TRIAGE_SAVE_ACTION_DEFAULTS_ACTION_REF_V1.localId)!;
         const action = { pluginId: PLUGIN_MANIFEST.id, localId: declaration.id };
         const input = { action, input: { v: 1, kind: 'saveDefaults', actionId: 'fix', label: 'Repair carefully',
-            promptText: 'Fix it with a regression test.', profileId: null, placement: 'ask', checkout: 'ask', launchMode: 'review' } };
+            promptText: 'Fix it with a regression test.', presetId: null, placement: 'ask', checkout: 'ask', launchMode: 'review' } };
         const sourceCustody = { kind: 'bundled_first_party' as const,
             packagedRuntime: { kind: 'source_declaration' as const, packageName: '@happier-dev/plugins-triage' } };
         const occurrenceId = createPluginRuntimeOccurrenceId(PLUGIN_MANIFEST.id);
@@ -188,7 +188,7 @@ describe('Triage Save defaults approval through the Account host', () => {
                 expect.objectContaining({ target: { kind: 'doc', artifactId: 'saved-prompt' } }),
             ] } });
             expect(kv.read(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1)).toMatchObject({ actions: expect.arrayContaining([
-                expect.objectContaining({ actionId: 'fix', label: 'Repair carefully', profileId: profiles[0]!.id }),
+                expect.objectContaining({ actionId: 'fix', label: 'Repair carefully', presetId: profiles[0]!.id }),
             ]) });
         } finally {
             targets.dispose();

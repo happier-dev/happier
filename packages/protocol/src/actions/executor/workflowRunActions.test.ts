@@ -4437,12 +4437,12 @@ describe('shared Account workflow run owner', () => {
       { name: 'reviewInput', valueType: 'json' as const, required: false },
       { name: 'previousRoundContext', valueType: 'json' as const, required: false },
     ] };
-    const reviewInput = { scope: 'repository', instructions: 'Review.', profileId: 'paid-profile',
-      profileSourceCustody: { kind: 'development', registeredRootId: 'paid-root' },
+    const reviewInput = { scope: 'repository', instructions: 'Review.', runProfileId: 'paid-profile',
+      runProfileSourceCustody: { kind: 'development', registeredRootId: 'paid-root' },
       acceptCharge: true, engines: { paid: { acceptCharge: true, effort: 'high' } }, reviewers: [
       { kind: 'engine', engineId: 'paid', options: { acceptCharge: true, effort: 'high' } },
-      { kind: 'engine', engineId: 'free', profileId: 'free-profile',
-        profileSourceCustody: { kind: 'development', registeredRootId: 'free-root' }, options: { effort: 'low' } },
+      { kind: 'engine', engineId: 'free', runProfileId: 'free-profile',
+        runProfileSourceCustody: { kind: 'development', registeredRootId: 'free-root' }, options: { effort: 'low' } },
     ] };
     const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ ...acceptedSnapshotResult.snapshot,
       definition: rounds, authoredDefinition: rounds, inputs: { reviewInput }, metadata: { title: 'Code review · Repository' } });
@@ -4499,12 +4499,12 @@ describe('shared Account workflow run owner', () => {
       { name: 'reviewInput', valueType: 'json' as const, required: false },
       { name: 'previousRoundContext', valueType: 'json' as const, required: false },
     ] };
-    const reviewInput = { scope: 'repository', instructions: 'Review.', profileId: 'paid-profile',
-      profileSourceCustody: { kind: 'development', registeredRootId: 'paid-root' },
+    const reviewInput = { scope: 'repository', instructions: 'Review.', runProfileId: 'paid-profile',
+      runProfileSourceCustody: { kind: 'development', registeredRootId: 'paid-root' },
       acceptCharge: true, engines: { paid: { acceptCharge: true, effort: 'high' } }, reviewers: [
       { kind: 'engine', engineId: 'paid', options: { acceptCharge: true, effort: 'high' } },
-      { kind: 'engine', engineId: 'free', profileId: 'free-profile',
-        profileSourceCustody: { kind: 'development', registeredRootId: 'free-root' }, options: { effort: 'low' } },
+      { kind: 'engine', engineId: 'free', runProfileId: 'free-profile',
+        runProfileSourceCustody: { kind: 'development', registeredRootId: 'free-root' }, options: { effort: 'low' } },
     ] };
     const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ ...acceptedSnapshotResult.snapshot,
       definition: rounds, authoredDefinition: rounds, inputs: { reviewInput } });

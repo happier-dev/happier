@@ -7,7 +7,7 @@ const BASE_SNAPSHOT = {
     agentId: 'claude',
     permissionMode: 'acceptEdits',
     modelId: 'claude-sonnet-4-5',
-    profileId: 'profile-snapshot',
+    presetId: 'profile-snapshot',
     directory: '/repo/snapshot',
 } as const;
 
@@ -46,7 +46,7 @@ describe('resolveSessionComposerStateFromAuthoringContext', () => {
         expect(state.machineName).toBe('Builder');
         expect(state.permissionMode).toBe('acceptEdits');
         expect(state.modelMode).toBe('claude-sonnet-4-5');
-        expect(state.profileId).toBe('profile-snapshot');
+        expect(state.presetId).toBe('profile-snapshot');
         expect(state.currentPath).toBe('/repo/snapshot');
     });
 
@@ -66,7 +66,7 @@ describe('resolveSessionComposerStateFromAuthoringContext', () => {
         expect(state.machineName).toBe('Builder');
         expect(state.permissionMode).toBe('acceptEdits');
         expect(state.modelMode).toBe('claude-sonnet-4-5');
-        expect(state.profileId).toBe('profile-snapshot');
+        expect(state.presetId).toBe('profile-snapshot');
         expect(state.currentPath).toBe('/repo/snapshot');
     });
 

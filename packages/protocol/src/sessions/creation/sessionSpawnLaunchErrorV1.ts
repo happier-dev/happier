@@ -70,7 +70,7 @@ export const SessionSpawnLaunchErrorV1Schema = lazyZodSchema(() => z.strictObjec
   })),
   agentIsolationRefusal: z.optional(SessionAgentIsolationRefusalV1Schema),
   profileRefusal: z.optional(z.strictObject({
-    profileId: z.string().check(z.trim(), z.minLength(1)),
+    presetId: z.string().check(z.trim(), z.minLength(1)),
     reason: z.enum(['profile_catalog_unavailable', 'profile_changed', 'profile_overlay_mismatch', 'profile_resume_unavailable', 'profile_target_incompatible']),
     catalogStatus: z.optional(z.enum(['loading', 'partial', 'unavailable'])),
   })),

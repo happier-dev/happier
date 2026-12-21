@@ -171,7 +171,7 @@ describe('dispatchProviderRecoveryAction', () => {
             router: { push: profilePush },
             retry,
         })).toBe(true);
-        expect(profilePush).toHaveBeenCalledWith('/(app)/settings/profiles');
+        expect(profilePush).toHaveBeenCalledWith('/settings/session-presets');
 
         expect(retry).not.toHaveBeenCalled();
     });

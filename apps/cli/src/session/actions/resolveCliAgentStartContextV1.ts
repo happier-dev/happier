@@ -1,3 +1,4 @@
+import { readSessionPresetIdFromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -77,6 +78,7 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
     || (workflowRun && !workflowRun.runId.trim())) return refuse('caller_run_unavailable');
   // Detached steps have no Session configuration to inherit.
   const metadata = workflowRun ? {} : input.metadata ?? {};
+  const presetId = readSessionPresetIdFromMetadata(metadata);
   const applied = !workflowRun && input.appliedChildSelection?.status === 'applied' ? input.appliedChildSelection : undefined;
   const { modelSelection: model, defaultEngine: engineBaseline } = readCliSessionEngineBaselineV1({ backendTarget: input.backendTarget,
     appliedChildSelection: applied });
@@ -139,7 +141,7 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
       agentTarget: input.backendTarget, permissionMode: ceiling,
       modelSelection: model && 'source' in model ? createPersonalSessionModelSelection(model, 0) : model,
       agentModeId: mode, configOptions,
-      ...(typeof metadata.profileId === 'string' ? { profileId: metadata.profileId } : {}),
+      ...(typeof presetId === 'string' ? { presetId } : {}),
       connectedServices: applied.teamCredentialModel ? undefined : applied.connectedServices,
       capabilitySelection: readSessionCapabilitySelectionFromMetadataV1(metadata),
       ...(metadata.transcriptStorage === 'direct' || metadata.transcriptStorage === 'persisted' ? { transcriptStorage: metadata.transcriptStorage } : {}),

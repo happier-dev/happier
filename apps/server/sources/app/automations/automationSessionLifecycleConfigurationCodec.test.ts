@@ -10,7 +10,7 @@ describe('Session lifecycle matching-header persistence', () => {
         const definition: AutomationSessionLifecycleTrigger = {
             kind: 'sessionLifecycle', events: ['parentTurnCompleted'], policy: { kind: 'firstMatch' },
             filter: { v: 1, all: [
-                { field: '/launchProfileId', op: 'in', values: ['profile-private-a', 'profile-private-b'] },
+                { field: '/presetId', op: 'in', values: ['profile-private-a', 'profile-private-b'] },
                 { field: '/changedFiles', op: 'eq', value: false },
             ] },
         };

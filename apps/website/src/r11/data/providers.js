@@ -529,11 +529,11 @@ export default {
         },
         {
           title: 'Bedrock, Vertex AI and Azure',
-          claim: 'Not in the provider list yet. Reach them through launch profiles or a custom endpoint.',
-          body: 'Azure OpenAI and Gemini on Vertex AI come as launch profiles, and Claude Code keeps its own Bedrock, Vertex and Foundry support. Fireworks, Groq, Together, Mistral, Perplexity, vLLM and llama.cpp connect as a custom provider or through a gateway.',
+          claim: 'Not in the provider list yet. Reach them through Session presets or a custom endpoint.',
+          body: 'Azure OpenAI and Gemini on Vertex AI come as Session presets, and Claude Code keeps its own Bedrock, Vertex and Foundry support. Fireworks, Groq, Together, Mistral, Perplexity, vLLM and llama.cpp connect as a custom provider or through a gateway.',
           specs: [
             ['Custom APIs', 'Any OpenAI- or Anthropic-compatible address, with your headers'],
-            ['Launch profiles', 'Azure OpenAI, Gemini on Vertex AI'],
+            ['Session presets', 'Azure OpenAI, Gemini on Vertex AI'],
             ['Claude Code', 'Its own Bedrock, Vertex and Foundry settings'],
           ],
           pic: {
@@ -588,7 +588,7 @@ export default {
         ],
         [
           'How do I connect AWS Bedrock, Vertex AI, Groq, Fireworks, or a local vLLM server?',
-          'Groq, Fireworks, Together, Mistral, Perplexity, vLLM, llama.cpp and LiteLLM connect as a custom provider (local servers are confirmed once per machine) or through OpenRouter, Vercel or Cloudflare AI Gateway. Azure OpenAI and Vertex AI come as launch profiles, and Claude Code keeps its own Bedrock, Vertex and Foundry support.',
+          'Groq, Fireworks, Together, Mistral, Perplexity, vLLM, llama.cpp and LiteLLM connect as a custom provider (local servers are confirmed once per machine) or through OpenRouter, Vercel or Cloudflare AI Gateway. Azure OpenAI and Vertex AI come as Session presets, and Claude Code keeps its own Bedrock, Vertex and Foundry support.',
         ],
         [
           'Can I run completely local models with Ollama or LM Studio?',

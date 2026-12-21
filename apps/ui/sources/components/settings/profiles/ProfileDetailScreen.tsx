@@ -61,7 +61,7 @@ let executeAction: ReturnType<typeof createFrontDoorActionExecute> | null = null
 
 /**
  * A saved inline profile becomes shareable by moving it, value-free, into its own Artifact
- * (`launch_profiles.publish`, a person's Action on this exact Home). Returns the Artifact id, or null
+ * (`session_presets.publish`, a person's Action on this exact Home). Returns the Artifact id, or null
  * when publishing was refused (a secret value says how to fix it) or waits for an approval.
  */
 async function publishLaunchProfileForShare(
@@ -70,7 +70,7 @@ async function publishLaunchProfileForShare(
     openApproval: (artifactId: string) => void,
 ): Promise<string | null> {
     executeAction ??= createFrontDoorActionExecute();
-    const result = await executeAction('launch_profiles.publish', { profileId }, {
+    const result = await executeAction('session_presets.publish', { presetId: profileId }, {
         surface: 'ui',
         authority: 'present_user',
         ...(serverId ? { serverId } : {}),

@@ -225,7 +225,7 @@ function createStartInput(signal: AbortSignal, invalidate?: 'application' | 'del
           },
           agentTarget: { kind: 'agent', identity: { pluginId: 'codex', localId: 'codex' } },
           permissionMode: 'safe-yolo',
-          profileId: 'work',
+          presetId: 'work',
           environmentVariables: {
             HAPPIER_HOME_DIR: '/substituted-home',
             HOME: '/substituted-user-home',
@@ -405,7 +405,7 @@ describe('production Runner pre-handle resource custody', () => {
   it('publishes one persistent Iroh endpoint and opens the exact creator-reviewed Provider binding', async () => {
     h.createSessionRuntime.mockImplementationOnce(async (
       _backendId: string,
-      options: { teamCredentialBindings: unknown; profileId?: string | null; sessionModeId?: string; sessionConfigOptionOverrides?: unknown; environmentVariables?: Record<string, string>; resume?: string; terminalRuntime?: unknown; initialAccess?: unknown },
+      options: { teamCredentialBindings: unknown; presetId?: string | null; sessionModeId?: string; sessionConfigOptionOverrides?: unknown; environmentVariables?: Record<string, string>; resume?: string; terminalRuntime?: unknown; initialAccess?: unknown },
       hostOptions: { prepareTeamCredentialProviderBinding(input: unknown): Promise<unknown> },
     ) => {
       expect(options.teamCredentialBindings).toEqual([{
@@ -415,7 +415,7 @@ describe('production Runner pre-handle resource custody', () => {
         expectedResourceRevision: 3,
         deliveryMode: 'brokered',
       }]);
-      expect(options.profileId).toBe('work');
+      expect(options.presetId).toBe('work');
       expect(options.sessionModeId).toBe('plan');
       expect(options.sessionConfigOptionOverrides).toEqual({
         v: 1,

@@ -47,7 +47,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             ctx,
           );
           const exactInputResults = data.localInputId !== undefined || data.resultContract !== undefined;
-          const runScopedAgentBindings = data.roleId !== undefined || data.launchProfileId !== undefined
+          const runScopedAgentBindings = data.roleId !== undefined || data.presetId !== undefined
             || data.teamCredentialModel !== undefined || (
             data.intent === 'agent' && (
               data.cwd !== undefined
@@ -391,7 +391,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
           let dispatchOpts = existingAuthority.opts;
           if (start) {
             const exactInputResults = start.localInputId !== undefined || start.resultContract !== undefined;
-            const runScopedAgentBindings = start.roleId !== undefined || start.launchProfileId !== undefined
+            const runScopedAgentBindings = start.roleId !== undefined || start.presetId !== undefined
               || start.teamCredentialModel !== undefined || (start.intent === 'agent' && (
                 start.cwd !== undefined || start.capabilitySelection !== undefined || start.modelId !== undefined
                 || start.modelSelection !== undefined || start.sessionConfigOptionOverrides !== undefined

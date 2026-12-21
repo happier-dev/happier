@@ -56,7 +56,7 @@ describe('Claude native team Action surface parity', () => {
                     execution: { machineId, directory: { kind: 'path', path: '/workspace' } },
                     organization: { folderId: null, tagIds: [] },
                     agentTarget: { kind: 'agent', identity: { pluginId, localId: 'claude' } },
-                    modelSelection: null, profileId: null, requestedPermissionMode: null,
+                    modelSelection: null, presetId: null, requestedPermissionMode: null,
                     agentModeId: null, configuration: null, connectedServices: null,
                     capabilitySelection: null, transcriptStorage: null, terminal: null,
                     agentSessionStartupInstructionsMarkerV1: null, checkout: null,

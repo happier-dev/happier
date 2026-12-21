@@ -121,7 +121,7 @@ describe('Triage writes: configured Action catalog', () => {
       expect.objectContaining({ label: 'Review', selection: { configuredActionId: 'fix',
         sessionChoice: { kind: 'configured' }, agentChoice: { kind: 'configured' }, delivery: 'configured' } }),
     ]) });
-    const draft = (label: string) => ({ label, enabled: true, appliesTo: ['deploymentEnvironment'], profileId: null,
+    const draft = (label: string) => ({ label, enabled: true, appliesTo: ['deploymentEnvironment'], presetId: null,
       workspaceMode: 'reference_only', target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' } });
     const first = await write({ v: 1, kind: 'create', expectedRevision: revision, ...draft(`Catalog A ${randomUUID()}`) });
     expect(first.status).toBe('applied');
@@ -184,37 +184,37 @@ describe('Triage writes: configured Action catalog', () => {
     expect(await choices()).toMatchObject({ defaultActionId: 'fix' });
   });
 
-  it('saves prompt and profile defaults through their owners and preserves their identities on the next save', async () => {
+  it('saves prompt and preset defaults through their owners and preserves their identities on the next save', async () => {
     if (!client) throw new Error('Catalog runtime client not connected');
     const context = { surface: 'ui' as const, authority: 'present_user' as const,
       actionCaller: { kind: 'host' as const }, serverId: client.serverId };
     const initial = await read();
     const created = await write({ v: 1, kind: 'create', expectedRevision: initial.revision,
-      label: 'Review', enabled: true, appliesTo: ['other'], profileId: null, workspaceMode: 'reference_only',
+      label: 'Review', enabled: true, appliesTo: ['other'], presetId: null, workspaceMode: 'reference_only',
       target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' } });
     expect(created.status).toBe('applied');
     const action = created.actions?.at(-1);
     if (!action) throw new Error('Configured Action was not created');
     const placement = { fixed: { serverId: client.serverId, machineId }, directoryIntent: { kind: 'managed' } };
-    const save = (profileId: string | null, promptText: string, launchMode: 'start' | 'review') => write({
-      v: 1, kind: 'saveDefaults', actionId: action.actionId, label: 'Fix', promptText, profileId,
+    const save = (presetId: string | null, promptText: string, launchMode: 'start' | 'review') => write({
+      v: 1, kind: 'saveDefaults', actionId: action.actionId, label: 'Fix', promptText, presetId,
       placement, checkout: 'reuse_workspace', launchMode,
     });
     const saved = await save(null, 'Explain the catalog journey.', 'start');
     expect(saved.status).toBe('applied');
     const first = saved.actions?.find(record => record.actionId === action.actionId);
     expect(first).toMatchObject({ workspaceMode: 'reference_only', target: { kind: 'agent', delivery: 'send' } });
-    if (!first?.profileId || !first.target.promptInvocationId) throw new Error('Saved references were not returned');
-    const profile = await client.executeConfirmed('launch_profiles.read', { id: first.profileId }, context);
+    if (!first?.presetId || !first.target.promptInvocationId) throw new Error('Saved references were not returned');
+    const profile = await client.executeConfirmed('session_presets.read', { id: first.presetId }, context);
     expect(profile).toMatchObject({ ok: true, result: { status: 'present', profile: {
-      id: first.profileId, placement, checkout: 'reuse_workspace' } } });
+      id: first.presetId, placement, checkout: 'reuse_workspace' } } });
     const resolved = await client.executeConfirmed('prompts.invocation.resolve', { invocationId: first.target.promptInvocationId }, context);
     expect(resolved).toMatchObject({ ok: true, result: { status: 'resolved', text: 'Explain the catalog journey.' } });
 
-    const updated = await save(first.profileId, 'Explain the updated catalog journey.', 'review');
+    const updated = await save(first.presetId, 'Explain the updated catalog journey.', 'review');
     expect(updated.status).toBe('applied');
     const next = updated.actions?.find(record => record.actionId === action.actionId);
-    expect(next).toMatchObject({ profileId: first.profileId, workspaceMode: 'reference_only',
+    expect(next).toMatchObject({ presetId: first.presetId, workspaceMode: 'reference_only',
       target: { kind: 'agent', promptInvocationId: first.target.promptInvocationId, delivery: 'compose' } });
     const resolvedAgain = await client.executeConfirmed('prompts.invocation.resolve', { invocationId: first.target.promptInvocationId }, context);
     expect(resolvedAgain).toMatchObject({ ok: true, result: { status: 'resolved', text: 'Explain the updated catalog journey.' } });

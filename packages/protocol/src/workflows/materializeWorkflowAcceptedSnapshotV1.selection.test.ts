@@ -59,7 +59,7 @@ describe('accepted Workflow selection bindings', () => {
       envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }],
       extraEnvironmentVariables: [{ name: 'KEY', value: 'environment-value-excluded-from-workflow', isSecret: true }],
     }), secretBindings: { TOKEN: 'admitted-secret-reference' } };
-    const authored = { ...definition, defaults: { profileId: profile.id }, blocks: [{ ...definition.blocks[0],
+    const authored = { ...definition, defaults: { presetId: profile.id }, blocks: [{ ...definition.blocks[0],
       execution: { capabilitySelection: { skills: { forceExcludeSkillIds: ['omit'] } } },
     }] };
     const reads: string[] = [];
@@ -72,7 +72,7 @@ describe('accepted Workflow selection bindings', () => {
       role: { roleId, workspaceWrites: 'deny' },
       admittedPresetSecretBindingsV1: { requirements: [{ name: 'TOKEN', required: true }],
         bindings: { TOKEN: { ref: 'admitted-secret-reference' } } },
-      selection: { profileId: profile.id, agentTarget,
+      selection: { presetId: profile.id, agentTarget,
         modelSelection: { ref: { modelId: 'review-model' } },
         capabilitySelection: { skills: { forceIncludeSkillIds: ['writing'], forceExcludeSkillIds: ['omit'] } },
       },
@@ -103,10 +103,10 @@ describe('accepted Workflow selection bindings', () => {
       connectedAccounts: [{ purpose, choice: { account: 'team', resourceId: resource.id } }],
       toolCalls: 'hidden', codingPromptBehaviorOverrides: { responseOptions: 'disabled' },
     });
-    const launch = projectDiscussionModelParticipantLaunchV1({ agentTarget, profileId: preset.id,
+    const launch = projectDiscussionModelParticipantLaunchV1({ agentTarget, presetId: preset.id,
       executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/project' },
     });
-    const authored = { ...definition, defaults: { agentTarget, profileId: preset.id }, inputs: [
+    const authored = { ...definition, defaults: { agentTarget, presetId: preset.id }, inputs: [
       { name: 'chosen', valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } },
     ], blocks: [...definition.blocks, { ...definition.blocks[0], id: 'participant',
       execution: { participant: { kind: 'input', name: 'chosen' } },
@@ -150,11 +150,11 @@ describe('accepted Workflow selection bindings', () => {
     const profile = LaunchProfileV2Schema.parse({ ...emptyProfile('run-profile'), codingPromptBehaviorOverrides: {},
       defaultPersistenceModeByTargetKey: { [agentKey]: 'direct' } });
     const detached = { ...context, executionTarget: { kind: 'detached_run' as const } };
-    const withProfile = { ...definition, defaults: { ...definition.defaults, profileId: 'run-profile' } };
+    const withProfile = { ...definition, defaults: { ...definition.defaults, presetId: 'run-profile' } };
     const result = await materialize({ definition: withProfile, context: detached,
       effects: { resolveTargetAvailability: available, readLaunchProfile: async () => profile } });
     expect(result).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ executionTarget: { kind: 'detached_run' },
-      selection: { profileId: 'run-profile' } }] } });
+      selection: { presetId: 'run-profile' } }] } });
     if (result.ok) expect(result.snapshot.materializedLeaves[0]?.selection).not.toHaveProperty('transcriptStorage');
     const withEnvironment = LaunchProfileV2Schema.parse({ ...profile, extraEnvironmentVariables: [{ name: 'TOKEN', value: 'x' }] });
     expect(await materialize({ definition: withProfile, context: detached,
@@ -287,12 +287,12 @@ describe('accepted Workflow selection bindings', () => {
     const result = await materialize({ definition: authored, effects: {
       resolveTargetAvailability: available,
       readRoleSelection: async roleId => roleId === undefined
-        ? { defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) }, defaultProfileId: 'origin-profile' }
+        ? { defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) }, defaultPresetId: 'origin-profile' }
         : {},
       readLaunchProfile: async () => emptyProfile('origin-profile'),
     } });
     expect(result).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{
-      role: { roleId: 'scout' }, selection: { profileId: 'origin-profile' },
+      role: { roleId: 'scout' }, selection: { presetId: 'origin-profile' },
     }] } });
   });
 
@@ -307,7 +307,7 @@ describe('accepted Workflow selection bindings', () => {
     }) : undefined;
     const launch = projectDiscussionModelParticipantLaunchV1({
       executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/project' },
-      agentTarget, ...(preset ? { profileId: preset.id } : { roleId }), modelSelection,
+      agentTarget, ...(preset ? { presetId: preset.id } : { roleId }), modelSelection,
     });
     const authored = { version: 1, defaults: {}, inputs: [{ name: 'chosen', valueType: 'json', required: true,
       inputType: { hostType: 'agentParticipant' } }],
@@ -410,7 +410,7 @@ describe('accepted Workflow selection bindings', () => {
   it.each(['profile:step', null] as const)('freezes the complete model launch and approval reference for each admitted item choice (%s)', async approvalProfileId => {
     const launch = { executionTarget: { serverId: 'home-b', machineId: 'machine' },
       directory: { kind: 'path', path: '/review' }, agentTarget, permissionMode: 'read-only',
-      profileId: 'review-profile', title: 'Reviewer', primaryTeamId: 'team-a' };
+      presetId: 'review-profile', title: 'Reviewer', primaryTeamId: 'team-a' };
     const participant = { kind: 'model', launch };
     const authored = { version: 1, defaults: {}, inputs: [{ name: 'reviewers', valueType: 'json', multiple: true, required: true,
       inputType: { hostType: 'agentParticipant' } }], blocks: [{ kind: 'loop', id: 'opinions',
@@ -465,7 +465,7 @@ describe('accepted Workflow selection bindings', () => {
       providerModelSelection: { agentTargetKey, modelId: 'team-model' } }];
     const roleId = 'participant-role';
     const launch = { executionTarget: { serverId: 'home-b', machineId: 'machine' },
-      directory: { kind: 'path', path: '/project' }, agentTarget, profileId: 'profile', teamCredentialBindings,
+      directory: { kind: 'path', path: '/project' }, agentTarget, presetId: 'profile', teamCredentialBindings,
       ...(scenario === 'role' ? { roleId } : {}) };
     const profile = LaunchProfileV2Schema.parse({ ...emptyProfile('profile'),
       preferredModelSelection: { v: 1, updatedAt: 1, ref: { providerConnectionId: 'profile-connection', agentTargetKey, modelId: 'profile-model' } } });
@@ -496,7 +496,7 @@ describe('accepted Workflow selection bindings', () => {
     const teamCredentialBindings = [{ v: 1, slot: { kind: 'provider_model' }, resourceId: 'credential',
       expectedResourceRevision: 3, deliveryMode: 'brokered' }];
     const launch = { executionTarget: { serverId: 'home-b', machineId: 'machine' },
-      directory: { kind: 'path', path: '/review' }, agentTarget, roleId: 'custom', profileId: 'role-profile', teamCredentialBindings };
+      directory: { kind: 'path', path: '/review' }, agentTarget, roleId: 'custom', presetId: 'role-profile', teamCredentialBindings };
     const definitionWithRole = { version: 1, defaults: {}, roles: [{ roleId: 'custom', name: 'Custom', instructions: roleInstructionsFromTextV1('Review'),
       runsAs: { kind: 'session' }, engine: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'role-model', effort: 'high' } }],
       inputs: [{ name: 'chosen', valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } }],
@@ -505,10 +505,10 @@ describe('accepted Workflow selection bindings', () => {
       context: { ...context, inputs: { chosen: { kind: 'model', launch } } },
       effects: { resolveTargetAvailability: available, readLaunchProfile: async () => emptyProfile('role-profile') } });
     expect(result).toMatchObject({ ok: true, agentStartLeaves: [{ facts: {
-      modelSelection: { ref: { modelId: 'role-model' } }, profileId: 'role-profile',
+      modelSelection: { ref: { modelId: 'role-model' } }, presetId: 'role-profile',
       configOptions: { reasoning_effort: { value: 'high' } },
     } }], snapshot: { materializedLeaves: [{ participant: { kind: 'model', launch: {
-      modelSelection: { ref: { modelId: 'role-model' } }, profileId: 'role-profile',
+      modelSelection: { ref: { modelId: 'role-model' } }, presetId: 'role-profile',
       configuration: { options: { reasoning_effort: { value: 'high' } } }, teamCredentialBindings,
     } } }] } });
     if (!result.ok) return;
@@ -530,7 +530,7 @@ describe('accepted Workflow selection bindings', () => {
       compatibilityByTargetKey: { 'agent:happier.agent.codex/codex': true },
       createdAt: 1, updatedAt: 1 });
     const participant = { kind: 'model', launch: { executionTarget: { serverId: 'home-b', machineId: 'machine' },
-      directory: { kind: 'path', path: '/review' }, agentTarget, profileId: profile.id } };
+      directory: { kind: 'path', path: '/review' }, agentTarget, presetId: profile.id } };
     const authored = { version: 1, defaults: {}, inputs: [{ name: 'chosen', valueType: 'json', required: true,
       inputType: { hostType: 'agentParticipant' } }], blocks: [{ ...definition.blocks[0],
       execution: { participant: { kind: 'input', name: 'chosen' } } }] };
@@ -766,14 +766,14 @@ describe('accepted Workflow selection bindings', () => {
     const expected = { ok: true, agentStartLeaves: [{ facts: { modelSelection } }] };
 
     if (scenario === 'ordinary step') {
-      const authored = { ...definition, defaults: { agentTarget, profileId: profile.id, teamCredentialBindings } };
+      const authored = { ...definition, defaults: { agentTarget, presetId: profile.id, teamCredentialBindings } };
       const result = await materialize({ definition: authored, effects });
       expect(result).toMatchObject({ ...expected, snapshot: { materializedLeaves: [{ selection: { teamCredentialBindings } }] } });
       return;
     }
 
     const authored = { version: 1, inputs: [{ name: 'engines', valueType: 'json', required: true }],
-      defaults: { profileId: profile.id }, blocks: [{
+      defaults: { presetId: profile.id }, blocks: [{
         kind: 'loop', id: 'panel', repetition: { kind: 'items', items: { kind: 'input', name: 'engines' },
           execution: 'parallel', failurePolicy: 'collect_outcomes' },
         body: [{ ...definition.blocks[0], execution: { engine: { kind: 'item', field: 'value' } } }],

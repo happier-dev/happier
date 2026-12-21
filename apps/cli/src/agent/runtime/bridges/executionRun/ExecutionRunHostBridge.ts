@@ -363,17 +363,17 @@ async function prepareExecutionRunManagerStartParams(
     const selection = resolveExecutionRunProfileSelectionForAgent(profileCatalog, {
       intent: params.intent,
       agentId: resolveExecutionRunRuntimeBackendId(params.backendTarget),
-      profileId: params.profileId,
-      profileSourceCustody: params.profileSourceCustody,
+      runProfileId: params.runProfileId,
+      runProfileSourceCustody: params.runProfileSourceCustody,
     });
-    if (selection) params = { ...params, profileId: selection.profileId,
-      ...(selection.profileSourceCustody ? { profileSourceCustody: selection.profileSourceCustody } : {}) };
+    if (selection) params = { ...params, runProfileId: selection.runProfileId,
+      ...(selection.runProfileSourceCustody ? { runProfileSourceCustody: selection.runProfileSourceCustody } : {}) };
   }
   const profile = resolveExecutionRunIntentProfileFromCatalog(
     profileCatalog,
     params.intent,
-    params.profileId,
-    params.profileSourceCustody,
+    params.runProfileId,
+    params.runProfileSourceCustody,
   );
   const input = params.intentInput && typeof params.intentInput === 'object' && !Array.isArray(params.intentInput)
     ? params.intentInput as Readonly<Record<string, unknown>> : {};
@@ -446,7 +446,7 @@ export type ExecutionRunHostBridgeOptions = Readonly<{
   prepareManagedEndpoint?: ExecutionRunManagedProviderEndpointPreparer;
   resolveVoicePromptPreparation?: (args: Readonly<{
     settings?: unknown;
-    profileId?: string | null;
+    runProfileId?: string | null;
     sessionId?: string | null;
     workingDirectory?: string | null;
     signal?: AbortSignal;
@@ -823,7 +823,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
               if (completingController !== controller) await controller.pendingHostBarrier;
             }
             const profile = resolveExecutionRunIntentProfileFromCatalog(this.readRunProfileCatalog(runId),
-              currentRun.intent, currentRun.profileId, currentRun.profileSourceCustody);
+              currentRun.intent, currentRun.runProfileId, currentRun.runProfileSourceCustody);
             body = projectExecutionRunTranscriptBody(profile, body);
             const runtimeTurnId = typeof opts.meta?.runtimeTurnId === 'string'
               ? opts.meta.runtimeTurnId.trim()
@@ -1079,14 +1079,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         const start = this.runs.get(runId);
         if (!start || !isCurrent()) throw createExecutionRunTranscriptCustodyError();
         const profile = resolveExecutionRunIntentProfileFromCatalog(profileCatalog,
-          start.intent, start.profileId, start.profileSourceCustody);
+          start.intent, start.runProfileId, start.runProfileSourceCustody);
         await profile.onBeforeRetainedInput?.({ start, localId });
       },
       readInitialProfileContext: () => {
         const start = this.runs.get(runId);
         if (!start) return '';
         const profile = resolveExecutionRunIntentProfileFromCatalog(profileCatalog,
-          start.intent, start.profileId, start.profileSourceCustody);
+          start.intent, start.runProfileId, start.runProfileSourceCustody);
         return profile.buildInitialInputContext?.({ start, structuredMeta: start.structuredMeta }) ?? '';
       },
       sessionRunContext: this.readRetainedRunSessionPromptContext(runId),
@@ -1658,7 +1658,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       connectedServices: runner.connectedServices, connectedServicesDefaultServiceIds: undefined,
       sessionConfigOptionOverrides: runner.sessionConfigOptionOverrides, childSelection: undefined,
       permissionMode: runner.permissionMode ?? 'no_tools',
-      roleId: undefined, resolvedRole: undefined, launchProfileId: undefined, profileId: undefined,
+      roleId: undefined, resolvedRole: undefined, presetId: undefined, runProfileId: undefined,
       initialContext: undefined, initialInput: undefined, structuredInput: undefined, resultContract: undefined,
     } satisfies ExecutionRunManagerStartParams;
     const denied = callerConstraints && refuseExecutionRunStartOutsideCallerModelsV1(prepared, callerConstraints);
@@ -3009,7 +3009,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             : { status: 'unavailable' as const };
           if (parent.status === 'applied'
             && params.modelId === undefined && params.modelSelection === undefined && params.teamCredentialModel === undefined
-            && params.childSelection === undefined && !params.profileId && params.connectedServices === undefined
+            && params.childSelection === undefined && !params.runProfileId && params.connectedServices === undefined
             && !params.connectedServicesDefaultServiceIds?.length
             && !readExecutionRunAppliedParentModelId(parent) && input.modelSelector?.backendTargetKey
             && !areExecutionRunBackendTargetsEqual(input.modelSelector.backendTargetKey, params.backendTarget)) {
@@ -3101,7 +3101,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         preparedParams = { ...preparedParams, localInputId };
       }
       const preparedProfile = resolveExecutionRunIntentProfileFromCatalog(resolution.profileCatalog,
-        preparedParams.intent, preparedParams.profileId, preparedParams.profileSourceCustody);
+        preparedParams.intent, preparedParams.runProfileId, preparedParams.runProfileSourceCustody);
       const finalizeStartParamsForRuntime: Parameters<typeof startExecutionRun>[0]['finalizeStartParamsForRuntime'] =
         preparedProfile.finalizeStartParams ? async (current, prepareRuntime, runId) => {
           const resolveMaxInputUnicodeCharacters = async () => {
@@ -3607,8 +3607,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             ioMode: resumedRun.ioMode,
             ...(resumedRun.notifyParentOnCompletion === true ? { notifyParentOnCompletion: true } : {}),
             runReportPolicy: resumedRun.runReportPolicy ?? { preset: 'important' },
-            ...(resumeOptions.start?.profileId ? { profileId: resumeOptions.start.profileId } : {}),
-            ...(resumedRun.profileSourceCustody ? { profileSourceCustody: resumedRun.profileSourceCustody } : {}),
+            ...(resumeOptions.start?.presetId ? { presetId: resumeOptions.start.presetId } : {}),
+            ...(resumeOptions.start?.runProfileId ? { runProfileId: resumeOptions.start.runProfileId } : {}),
+            ...(resumedRun.runProfileSourceCustody ? { runProfileSourceCustody: resumedRun.runProfileSourceCustody } : {}),
             resumeHandle: resumedRun.resumeHandle,
           },
           initialInputAdmission: {

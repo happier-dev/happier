@@ -102,7 +102,7 @@ type TriageSingleStartRecoveryV1 = Extract<TriageConfiguredStartRecoveryV1['stat
  * may be reviewed in at all to the canonical `review.start` Action path.
  *
  * **This is where a configured action stops being a stored record.** Before
- * this, four of the five members A1 defines reached nothing: `profileId`,
+ * this, four of the five members A1 defines reached nothing: `presetId`,
  * `promptInvocationId`, `delivery` and `target.kind` were stored, wired and
  * edited, and every press produced the same empty agent Session. They are read
  * here, in that order, and every one of them changes what the press does.
@@ -778,7 +778,7 @@ export function createTriageEntrySessionStartController(
         // A Walk requests placement for reading. The reference-only mode is the incumbent
         // no-materialization path; its normal New Session picker still owns machine/Agent choices.
         const action: TriageActionV1 = request.comparisonDestination === undefined ? request.action : {
-            ...request.action, workspaceMode: 'reference_only', profileId: null,
+            ...request.action, workspaceMode: 'reference_only', presetId: null,
             target: { kind: 'agent', delivery: 'compose', promptInvocationId: null },
         };
         // Refused before anything opens. Asking the reader to pick an Agent and
@@ -1053,7 +1053,7 @@ export function createTriageEntrySessionStartController(
                         preference,
                         placement: executionPlacement ?? undefined,
                         actionContext: {
-                            ...(action.profileId === null ? {} : { profileId: action.profileId }),
+                            ...(action.presetId === null ? {} : { presetId: action.presetId }),
                             checkoutIntent: checkout,
                         },
                         projectQuery: executionPlacement?.directory === undefined
@@ -1072,7 +1072,7 @@ export function createTriageEntrySessionStartController(
                     // including a Start whose Agent or placement is unsettled.
                     setPhase(CHOOSING);
                     const seeded = await requestTriageNewSessionAuthoringV1(host, {
-                        entries: [request], linkEntry: request, promptText, profileId: action.profileId,
+                        entries: [request], linkEntry: request, promptText, presetId: action.presetId,
                         actionDefault: triageActionDefaultSeedV1(request.savedAction ?? action),
                         ...(request.comparisonDestination === undefined ? { creationReview: triageSessionCreationReviewV1(action) } : {}),
                         attachments: request.forgeEvidence === undefined ? [] : [buildTriageForgeEvidenceAttachmentDraftV1(request.forgeEvidence)],
@@ -1099,7 +1099,7 @@ export function createTriageEntrySessionStartController(
                     creationKey: mintCreationKey(),
                     settlement,
                     ...(permissionMode === undefined ? {} : { permissionMode }),
-                    ...(action.profileId === null ? {} : { profileId: action.profileId }),
+                    ...(action.presetId === null ? {} : { presetId: action.presetId }),
                     ...(action.workspaceMode === 'pull_request'
                         ? { reviewWorkspace: preparedStart?.preparation ?? request.reviewWorkspace!.preparation }
                         : {}),

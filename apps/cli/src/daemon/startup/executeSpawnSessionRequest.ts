@@ -504,12 +504,12 @@ export async function executeSpawnSessionRequest(
         };
         await pluginReloadController.recoverFailedAccountCensus(preparationSignal);
         let profilesSnapshot: Awaited<ReturnType<typeof readAccountLaunchProfiles>> | undefined;
-        const refuseScopedPreset = (profileId: string) => scopedSessionRequester
+        const refuseScopedPreset = (presetId: string) => scopedSessionRequester
             ? refuseSpawnLaunchProfile({
-                profileId, reason: 'profile_catalog_unavailable', catalogStatus: 'unavailable',
-            }, `Launch profile '${profileId}' can't be used on another person's Machine yet: its instructions and skills stay in your library. Choose the Agent and its settings directly instead.`)
+                presetId, reason: 'profile_catalog_unavailable', catalogStatus: 'unavailable',
+            }, `Preset '${presetId}' can't be used on another person's Machine yet: its instructions and skills stay in your library. Choose the Agent and its settings directly instead.`)
             : projectSpawnValidationFailure('credential_scope_denied');
-        const readProfileValues = async (profileId: string): Promise<SpawnSessionResult | undefined> => {
+        const readProfileValues = async (presetId: string): Promise<SpawnSessionResult | undefined> => {
             try {
                 // The Profile owner opens current values under the launch requester.
                 if (requesterRuntime && !await readRequesterHomeWithinActionLifetime(
@@ -520,7 +520,7 @@ export async function executeSpawnSessionRequest(
                     : await readAccountLaunchProfiles(activeAccountSettingsSnapshot?.settings, params.credentials);
             } catch (error) {
                 if (!(error instanceof ProfileCatalogUnavailableError)) throw error;
-                return refuseSpawnLaunchProfile({ profileId, reason: error.code, catalogStatus: error.status }, error.message);
+                return refuseSpawnLaunchProfile({ presetId, reason: error.code, catalogStatus: error.status }, error.message);
             }
             activeAccountSettingsSnapshot = readLaunchSettings();
         };
@@ -535,8 +535,8 @@ export async function executeSpawnSessionRequest(
             rawSettings: activeAccountSettingsSnapshot?.rawSettings, operationContext: acpOperationContext,
             serverUrl: acpOperationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), signal: preparationSignal,
         });
-        if (scopedSession && options.profileId && suppliedProfile?.id !== options.profileId) {
-            return refuseScopedPreset(options.profileId);
+        if (scopedSession && options.presetId && suppliedProfile?.id !== options.presetId) {
+            return refuseScopedPreset(options.presetId);
         }
         const prepared = await prepareExecuteSpawnSessionRequest({
             request: {
@@ -546,9 +546,9 @@ export async function executeSpawnSessionRequest(
                 omitConnectedServiceDefaults: scopedSession,
                 ...(suppliedProfile ? { admittedScopedProfile: suppliedProfile } : {}),
                 readAcpCatalogSnapshot,
-                readRetainedPreset: async (profileId) => {
-                    if (scopedSession) return { ok: false, result: refuseScopedPreset(profileId) };
-                    const refusal = readBuiltInSessionPreset(profileId) ? undefined : await readProfileValues(profileId);
+                readRetainedPreset: async (presetId) => {
+                    if (scopedSession) return { ok: false, result: refuseScopedPreset(presetId) };
+                    const refusal = readBuiltInSessionPreset(presetId) ? undefined : await readProfileValues(presetId);
                     return refusal ? { ok: false, result: refusal } : { ok: true, facts: { ...readProfileFacts(), readRole } };
                 },
                 ...(acpOperationContext ? { operationContext: acpOperationContext } : {}),
@@ -564,16 +564,16 @@ export async function executeSpawnSessionRequest(
         if (prepared.connectedServicesDefaultWarning) {
             logger.warn('[DAEMON] Default Connected Accounts unavailable for Team launch', prepared.connectedServicesDefaultWarning);
         }
-        options = { ...options, profileId: prepared.profileId,
+        options = { ...options, presetId: prepared.presetId,
             sessionCreationCorrespondence: prepared.sessionCreationCorrespondence,
             ...(prepared.managedTargetPlacement ? { managedTargetPlacement: prepared.managedTargetPlacement } : {}) };
         const consumesAdmittedPreset = prepared.admittedPreset !== undefined
             || (prepared.normalizedExistingSessionId !== '' && prepared.sessionCreationCorrespondence !== undefined)
             || options.nativeForkSource !== undefined
             || (options.resume !== undefined && options.spawnActionContext !== undefined);
-        if (!suppliedProfile && !prepared.retainedPresetLaunch && options.profileId && consumesAdmittedPreset
-            && !readBuiltInSessionPreset(options.profileId)) {
-            const refusal = await readProfileValues(options.profileId);
+        if (!suppliedProfile && !prepared.retainedPresetLaunch && options.presetId && consumesAdmittedPreset
+            && !readBuiltInSessionPreset(options.presetId)) {
+            const refusal = await readProfileValues(options.presetId);
             if (refusal) return refusal;
         }
 
@@ -649,7 +649,7 @@ export async function executeSpawnSessionRequest(
             errorMessage: organizationAdmission.error.message, errorDetail: organizationAdmission.error };
         // Warm the admitted launch's headless host alongside provider and workspace preparation.
         if (params.sessionHost && params.freshCallerDemand && !normalizedExistingSessionId
-            && (options.terminal?.mode === 'plain' || (!options.terminal?.mode && !prepared.profileId))) {
+            && (options.terminal?.mode === 'plain' || (!options.terminal?.mode && !prepared.presetId))) {
             const terminal = resolveTerminalRequestFromSpawnOptions({
                 happyHomeDir: configuration.happyHomeDir,
                 terminal: options.terminal,
@@ -875,7 +875,7 @@ export async function executeSpawnSessionRequest(
                     if (!(error instanceof LaunchSecretReferenceOverlayError)) throw error;
                     return await refuseSpawn(buildProviderSpawnErrorResult(createLaunchSecretReferenceOverlayProviderErrorV1(
                         error.reason,
-                        { sourceProfileId: options.profileId },
+                        { sourceProfileId: options.presetId },
                     )));
                 }
             } else if (options.secretReferenceOverlay) {
@@ -2087,7 +2087,7 @@ export async function executeSpawnSessionRequest(
                 runnerAgentSessionBootstrap
                     ? Object.freeze({
                         cwd: directory,
-                        ...(options.profileId ? { profileId: options.profileId } : {}),
+                        ...(options.presetId ? { presetId: options.presetId } : {}),
                         ...(launchOptions.secretReferenceOverlay ? { secretReferenceOverlay: launchOptions.secretReferenceOverlay } : {}),
                         environment: Object.freeze({}),
                         ...(spawnEnvironment.agentCliLaunchSpec

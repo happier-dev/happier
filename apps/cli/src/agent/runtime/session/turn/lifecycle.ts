@@ -1,9 +1,10 @@
+import { readSessionPresetIdFromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases';
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { createHash, randomUUID } from 'node:crypto';
 
 import { readActionRequestIdFromPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { SessionTurnProgressV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
-import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { projectAutomationSessionLifecyclePresetId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { isForegroundTurnRuntimeTranscriptEvent } from '../events/runtimeTranscriptScope';
 import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1, SessionTurnFactsV1 } from '@happier-dev/protocol';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
@@ -15,7 +16,7 @@ import type { RuntimeRollbackBoundaryObservation } from '@/agent/runtime/turns/r
 
 export type SessionTurnLifecycleMutationPort = Readonly<{
     sessionId: string;
-    getMetadataSnapshot?: () => Readonly<{ profileId?: string | null }> | null;
+    getMetadataSnapshot?: () => Readonly<{ presetId?: string | null; profileId?: string | null }> | null;
     readQuestionWaitTurnId?: () => string | null;
     enqueueSessionTurnMutation?: (
         mutation: RuntimeSessionTurnMutationV1,
@@ -102,8 +103,8 @@ function buildMutationBase(params: Readonly<{
 export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): SessionTurnLifecycle {
     const readAutomationLifecycleFacts = () => {
         const metadata = params.session.getMetadataSnapshot?.();
-        return metadata ? { launchProfileId: typeof metadata.profileId === 'string'
-            ? projectAutomationSessionLifecycleLaunchProfileId(metadata.profileId) : null } : undefined;
+        const presetId = readSessionPresetIdFromMetadata(metadata);
+        return metadata ? { presetId: typeof presetId === 'string' ? projectAutomationSessionLifecyclePresetId(presetId) : null } : undefined;
     };
     let activeTurnId: string | null = null;
     let authorityInputId: string | null = null;

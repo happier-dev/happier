@@ -644,7 +644,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         directory: directoryParam,
         directoryKind: directoryKindParam,
         path: pathParam,
-        profileId: profileIdParam,
+        presetId: presetIdParam,
         spawnServerId: spawnServerIdParam,
         automation: automationParam,
         resumeSessionId: resumeSessionIdParam,
@@ -1007,8 +1007,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const hasActionDefault = persistedDraft?.actionDefault !== undefined;
     const useProfiles = profilesPresentationEnabled || hasActionDefault
         || typeof authoredProfileId === 'string'
-        || typeof hydratedTempAuthoringDraft?.profileId === 'string'
-        || typeof hydratedPersistedAuthoringDraft?.profileId === 'string';
+        || typeof hydratedTempAuthoringDraft?.presetId === 'string'
+        || typeof hydratedPersistedAuthoringDraft?.presetId === 'string';
     const secrets = useSavedSecretCatalogPersonalSecrets({
         demanded: useProfiles && newSessionRouteIsFocused && newSessionLayoutPresented,
     });
@@ -1239,8 +1239,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         activeServerId: activeServerSource.activeServerId,
     });
     const initialImplicitProfileId = React.useMemo(() => {
-        const tempProfileId = typeof hydratedTempAuthoringDraft?.profileId === 'string'
-            ? hydratedTempAuthoringDraft.profileId.trim()
+        const tempProfileId = typeof hydratedTempAuthoringDraft?.presetId === 'string'
+            ? hydratedTempAuthoringDraft.presetId.trim()
             : '';
         if (tempProfileId.length > 0) {
             return tempProfileId;
@@ -1248,12 +1248,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
         if (tempSessionData?.selectedProfileId === null) {
             return null;
         }
-        const draftProfileId = hydratedPersistedAuthoringDraft?.profileId;
+        const draftProfileId = hydratedPersistedAuthoringDraft?.presetId;
         if (draftProfileId !== undefined) {
             return draftProfileId;
         }
         return null;
-    }, [hydratedPersistedAuthoringDraft?.profileId, hydratedTempAuthoringDraft?.profileId, tempSessionData?.selectedProfileId]);
+    }, [hydratedPersistedAuthoringDraft?.presetId, hydratedTempAuthoringDraft?.presetId, tempSessionData?.selectedProfileId]);
     const initialProfileAuthoringIntent = React.useMemo(() => {
         return resolveLaunchProfileAuthoringIntent({
             profileId: initialImplicitProfileId,
@@ -3309,12 +3309,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const clearProfileRouteParam = React.useCallback(() => {
         const setParams = (navigation as any)?.setParams;
         if (typeof setParams === 'function') {
-            setParams({ profileId: undefined });
+            setParams({ presetId: undefined });
             return;
         }
         navigation.dispatch({
             type: 'SET_PARAMS',
-            payload: { params: { profileId: undefined } },
+            payload: { params: { presetId: undefined } },
         } as never);
     }, [navigation]);
 
@@ -4111,7 +4111,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                         organizationPlacement: effectiveCurrentAuthoringDraft.organizationPlacement,
                         scope: temporaryComputerTargetScope, signal,
                     }) };
-                const reviewedProfileId = reviewedAuthoring.profileId?.trim() ?? '';
+                const reviewedProfileId = reviewedAuthoring.presetId?.trim() ?? '';
                 if (reviewedProfileId) {
                     const { profile: currentProfile, profiles: currentProfiles } = await readCurrentLaunchProfileForReview({
                         context, profileId: reviewedProfileId,
@@ -4830,7 +4830,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         onPressProfile,
     } = useNewSessionProfileSelectionPresentation({
         useProfiles,
-        profileIdParam,
+        presetIdParam,
         selectedProfileId,
         setSelectedProfileId,
         selectProfile,

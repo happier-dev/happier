@@ -26,7 +26,7 @@ type RowlessRunStartOptions = Pick<ExecutionRunStartRequest,
     | 'roleId'
     | 'permissionMode'
     | 'notifyParentOnCompletion'
-    | 'profileId'
+    | 'runProfileId'
     | 'modelId'
     | 'modelSelection'
     | 'sessionConfigOptionOverrides'
@@ -35,7 +35,7 @@ type RowlessRunStartOptions = Pick<ExecutionRunStartRequest,
     | 'secretReferenceOverlay'
     | 'teamCredentialModel'
     | 'teamCredentialSessionBindingConsent'
-> & Readonly<{ profileSourceCustody?: PluginSourceCustodyV1 }>;
+> & Readonly<{ runProfileSourceCustody?: PluginSourceCustodyV1 }>;
 
 function readConfigOptions(value: unknown): Record<string, SpawnConfigOptionValue> | undefined {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
@@ -64,12 +64,12 @@ export function resolveRowlessExecutionRunStartOptions(params: Readonly<{
     if (roleId !== undefined && (typeof roleId !== 'string' || !roleId.trim())) return { ok: false };
     const notifyParentOnCompletion = params.input.notifyParentOnCompletion;
     if (notifyParentOnCompletion !== undefined && typeof notifyParentOnCompletion !== 'boolean') return { ok: false };
-    const profileId = typeof params.input.profileId === 'string' && params.input.profileId.trim() ? params.input.profileId : null;
-    const profileSourceCustody = params.input.profileSourceCustody === undefined
+    const runProfileId = typeof params.input.runProfileId === 'string' && params.input.runProfileId.trim() ? params.input.runProfileId : null;
+    const runProfileSourceCustody = params.input.runProfileSourceCustody === undefined
         ? null
-        : PluginSourceCustodyV1Schema.safeParse(params.input.profileSourceCustody);
-    if (profileSourceCustody && !profileSourceCustody.success) return { ok: false };
-    if (Boolean(profileId) !== Boolean(profileSourceCustody?.success)) return { ok: false };
+        : PluginSourceCustodyV1Schema.safeParse(params.input.runProfileSourceCustody);
+    if (runProfileSourceCustody && !runProfileSourceCustody.success) return { ok: false };
+    if (Boolean(runProfileId) !== Boolean(runProfileSourceCustody?.success)) return { ok: false };
     const modelId = typeof params.input.modelId === 'string' && params.input.modelId.trim() ? params.input.modelId.trim() : null;
     const modelSelection = params.input.modelSelection === undefined
         ? null
@@ -158,8 +158,8 @@ export function resolveRowlessExecutionRunStartOptions(params: Readonly<{
             ...(roleId !== undefined ? { roleId: roleId.trim() } : {}),
             permissionMode,
             ...(notifyParentOnCompletion !== undefined ? { notifyParentOnCompletion } : {}),
-            ...(profileId && profileSourceCustody?.success
-                ? { profileId, profileSourceCustody: profileSourceCustody.data }
+            ...(runProfileId && runProfileSourceCustody?.success
+                ? { runProfileId, runProfileSourceCustody: runProfileSourceCustody.data }
                 : {}),
             ...(modelId ? { modelId } : {}),
             ...(modelSelection?.success ? { modelSelection: modelSelection.data } : {}),

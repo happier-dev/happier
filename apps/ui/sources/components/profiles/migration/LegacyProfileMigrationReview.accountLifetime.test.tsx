@@ -40,7 +40,7 @@ afterEach(async () => {
 
 describe('Provider legacy review captured Account', () => {
     it('does not publish a late acknowledged Account A migration into the replacement Account dialog', async () => {
-        const waivedActions = ['launch_profiles.legacy.convert'] as const;
+        const waivedActions = ['session_presets.legacy.convert'] as const;
         const machines = [createMachineFixture({ id: 'machine-shared' })];
         const { serverId } = await account.restore({ accountId: 'account-a', waivedActions, machines });
         let modalKind: ReturnType<typeof useVisibleModalKind> = null;
@@ -86,7 +86,7 @@ describe('Provider legacy review captured Account', () => {
         }
     });
     it.each(['review', 'conflict'] as const)('never admits the original %s mapping to another Account with equal source ids', async kind => {
-        const waivedActions = ['launch_profiles.legacy.convert', 'launch_profiles.legacy.resolve_conflict'] as const;
+        const waivedActions = ['session_presets.legacy.convert', 'session_presets.legacy.resolve_conflict'] as const;
         const machines = [createMachineFixture({ id: 'machine-shared' })];
         const { serverId } = await account.restore({ accountId: 'account-a', waivedActions, machines });
         let modalKind: ReturnType<typeof useVisibleModalKind> = null;

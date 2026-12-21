@@ -84,7 +84,7 @@ describe('attemptNativeForkOpen', () => {
 
     it.each(['managed', 'path'] as const)('retains the native fork launch profile through cold resume from a %s directory', async (kind) => {
         const sourceTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'managed-parent' });
-        const profileId = 'retained-launch-profile';
+        const presetId = 'retained-launch-profile';
         const secretReferenceOverlay = { v: 1 as const, bindings: { OPENROUTER_API_KEY: { ref: 'saved-secret-1' } } };
         const admittedPresetSecretBindingsV1 = { requirements: [],
             bindings: { OPENROUTER_API_KEY: { ref: 'saved-secret-1' } } };
@@ -94,7 +94,7 @@ describe('attemptNativeForkOpen', () => {
             execution: { machineId: 'a', directory: kind === 'managed' ? { kind } : { kind, path: directory } },
             organization: { folderId: null, tagIds: [] },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' } },
-            modelSelection: null, profileId, secretReferenceOverlay, admittedPresetSecretBindingsV1, requestedPermissionMode: 'safe-yolo', agentModeId: null,
+            modelSelection: null, presetId, secretReferenceOverlay, admittedPresetSecretBindingsV1, requestedPermissionMode: 'safe-yolo', agentModeId: null,
             codingPromptBehaviorOverrides,
             configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
             terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
@@ -114,7 +114,7 @@ describe('attemptNativeForkOpen', () => {
         });
         const request = spawnSession.mock.calls[0]?.[0];
         expect(request).toMatchObject({
-            profileId, secretReferenceOverlay, permissionMode: 'read-only',
+            presetId, secretReferenceOverlay, permissionMode: 'read-only',
             spawnActionContext: { admittedPresetSecretBindingsV1 },
             sessionCreationCorrespondence: { recipe: {
                 admittedPresetSecretBindingsV1, codingPromptBehaviorOverrides, requestedPermissionMode: 'read-only',
@@ -134,7 +134,7 @@ describe('attemptNativeForkOpen', () => {
         const childPath = request?.directory;
         const childRuntimeDescriptor = { ...parentRuntimeDescriptor, agent: { providerSessionId: 'provider-child' } };
         const childMetadata = projectCurrentAgentSessionView({
-            machineId: 'a', path: childPath, profileId, sessionDirectoryV1: { v: 1, kind },
+            machineId: 'a', path: childPath, presetId, sessionDirectoryV1: { v: 1, kind },
             ...(request?.sessionCreationCorrespondence ? { sessionCreationCorrespondenceV1: request.sessionCreationCorrespondence } : {}),
         }, {
             agentId: 'grok', runtimeDescriptor: childRuntimeDescriptor,
@@ -143,7 +143,7 @@ describe('attemptNativeForkOpen', () => {
         expect(buildInactiveSessionResumeSpawnOptions({
             sessionId: 'host-child', rawSession: { machineId: 'a', path: childPath }, metadata: childMetadata,
         })).toMatchObject({
-            existingSessionId: 'host-child', directory: childPath, profileId, secretReferenceOverlay,
+            existingSessionId: 'host-child', directory: childPath, presetId, secretReferenceOverlay,
             sessionCreationCorrespondence: { recipe: {
                 admittedPresetSecretBindingsV1, codingPromptBehaviorOverrides, requestedPermissionMode: 'read-only',
             } },
@@ -163,7 +163,7 @@ describe('attemptNativeForkOpen', () => {
         const correspondence = SessionCreationCorrespondenceV1Schema.parse({ v: 1, sessionCreationTag: sourceTag, recipe: {
             execution: { machineId: 'a', directory: { kind: 'managed' } }, organization: { folderId: null, tagIds: [] },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.grok', localId: 'grok' } },
-            modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
+            modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
             connectedServices: null, capabilitySelection: null, transcriptStorage: null, terminal: null,
             agentSessionStartupInstructionsMarkerV1: null, checkout: null, inPlaceWorkspace,
         } });

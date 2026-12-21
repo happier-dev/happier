@@ -282,12 +282,12 @@ describe('happier session create plaintext sessions (integration)', () => {
     reloadConfiguration();
   });
 
-  async function createWithAuth(auth: string) {
+  async function createSession(...options: string[]) {
     const { handleSessionCommand } = await import('./index');
     const machineKeySeed = new Uint8Array(32).fill(8);
     const output = captureConsoleJsonOutput();
     try {
-      await handleSessionCommand(['create', '--machine-id', 'machine_integration', '--agent', 'codex', '--auth', auth, '--json'], {
+      await handleSessionCommand(['create', '--machine-id', 'machine_integration', '--agent', 'codex', ...options, '--json'], {
         readCredentialsFn: async () => ({ token, encryption: {
           type: 'dataKey', publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed), machineKey: machineKeySeed,
         } }),
@@ -298,13 +298,22 @@ describe('happier session create plaintext sessions (integration)', () => {
     }
   }
 
+  it('carries a CLI Session preset through the real creation Action to the Machine', async () => {
+    const parsed = await createSession('--preset', 'builtin:code');
+    expect(parsed, JSON.stringify(parsed)).toMatchObject({ ok: true, kind: 'session_create', data: {
+      created: true, session: { id: 'sess_integration_create_plain_123' },
+    } });
+    expect(observedSpawnBody).toMatchObject({ presetId: 'builtin:code' });
+    expect(spawnRequests()).toHaveLength(1);
+  });
+
   it.each([
     ['cs:openai-codex:group:codex-pool', { source: 'connected', selection: 'group', groupId: 'codex-pool' }],
     ['cs:openai-codex:profile:codex1', { source: 'connected', selection: 'profile', profileId: 'codex1' }],
     ['cs:codex-pool', { source: 'connected', selection: 'group', groupId: 'codex-pool' }],
   ] as const)('measures inventory HTTP independently from spawn RPC for %s', async (auth, binding) => {
     expect(resolveCatalogAgentConnectedAccountServiceIds('codex')).toContain(codexServiceKey);
-    const parsed = await createWithAuth(auth);
+    const parsed = await createSession('--auth', auth);
     expect(parsed, JSON.stringify(parsed)).toMatchObject({ ok: true, kind: 'session_create', data: {
       created: true, session: { id: 'sess_integration_create_plain_123' },
     } });
@@ -317,7 +326,7 @@ describe('happier session create plaintext sessions (integration)', () => {
 
   it('retains shorthand ambiguity without dispatching a spawn', async () => {
     ambiguousConnectedSelector = true;
-    const parsed = await createWithAuth('cs:codex-pool');
+    const parsed = await createSession('--auth', 'cs:codex-pool');
     expect(parsed.ok).toBe(false);
     expect(parsed.error?.message).toContain(`connected_service_auth_ambiguous:cs:${codexServiceKey}:profile:codex-pool,cs:${codexServiceKey}:group:codex-pool`);
     expect(inventoryRequests().sort()).toEqual(expectedInventoryRequests());
@@ -326,7 +335,7 @@ describe('happier session create plaintext sessions (integration)', () => {
   });
 
   it('refuses an unsupported qualified service without inventory or spawn transport', async () => {
-    const parsed = await createWithAuth('cs:unsupported-service:group:codex-pool');
+    const parsed = await createSession('--auth', 'cs:unsupported-service:group:codex-pool');
     expect(parsed.ok).toBe(false);
     expect(parsed.error?.message).toContain('connected_service_auth_not_found');
     expect(inventoryRequests()).toEqual([]);

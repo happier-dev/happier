@@ -42,7 +42,7 @@ describe('the mounted action catalog projection', () => {
                 label: 'Ask',
                 enabled: true,
                 appliesTo: ['issue'],
-                profileId: null,
+                presetId: null,
                 workspaceMode: 'reference_only',
                 target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
             }],

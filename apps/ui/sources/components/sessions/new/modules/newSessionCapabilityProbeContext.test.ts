@@ -12,22 +12,22 @@ describe('resolveNewSessionCapabilityProbeContext (stability)', () => {
         const first = resolveNewSessionCapabilityProbeContext(params);
         const equivalent = resolveNewSessionCapabilityProbeContext({ ...params });
         const changed = resolveNewSessionCapabilityProbeContext({ ...params, modelId: 'second-model' });
-        expect(first?.capabilityParams).toMatchObject({ modelId: 'first-model', profileId: 'work' });
+        expect(first?.capabilityParams).toMatchObject({ modelId: 'first-model', presetId: 'work' });
         expect(first).toBe(equivalent);
         expect(first?.cacheKeySuffixParts).not.toEqual(changed?.cacheKeySuffixParts);
         expect(resolveNewSessionCapabilityProbeContext({ ...params, selectedProfileId: null })?.capabilityParams)
             .toEqual({ modelId: 'first-model' });
         expect(resolveNewSessionCapabilityProbeContext({ ...params, modelId: 'default' })?.capabilityParams)
-            .toEqual({ profileId: 'work' });
+            .toEqual({ presetId: 'work' });
     });
     it('keys dependent catalogs by exact draft config values while retaining the existing probe context', async () => {
         const { withNewSessionConfigOptionOverrides } = await import('./newSessionCapabilityProbeContext');
-        const base = { cacheKeySuffixParts: ['acp'], capabilityParams: { profileId: 'work' } };
+        const base = { cacheKeySuffixParts: ['acp'], capabilityParams: { presetId: 'work' } };
         const first = withNewSessionConfigOptionOverrides(base, { ' provider ': '', format: ' ' });
         const equivalent = withNewSessionConfigOptionOverrides(base, { format: ' ', ' provider ': '' });
         const switched = withNewSessionConfigOptionOverrides(base, { ' provider ': 'gateway' });
 
-        expect(first?.capabilityParams).toEqual({ profileId: 'work', configOptionOverrides: { ' provider ': '', format: ' ' } });
+        expect(first?.capabilityParams).toEqual({ presetId: 'work', configOptionOverrides: { ' provider ': '', format: ' ' } });
         expect(first).toBe(equivalent);
         expect(first?.cacheKeySuffixParts).not.toEqual(switched?.cacheKeySuffixParts);
         expect(withNewSessionConfigOptionOverrides(base, {})).toBe(base);
@@ -49,7 +49,7 @@ describe('resolveNewSessionCapabilityProbeContext (stability)', () => {
             selectedProfileId: 'work',
         })).toMatchObject({
             cacheKeySuffixParts: ['profile:work'],
-            capabilityParams: { profileId: 'work' },
+            capabilityParams: { presetId: 'work' },
         });
     });
 

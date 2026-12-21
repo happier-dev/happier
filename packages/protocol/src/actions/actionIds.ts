@@ -752,7 +752,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   boards: WORK_BOARD_ACTION_IDS_V1,
   widgets: [...WIDGET_INSTANCE_ACTION_IDS_V1, ...WIDGET_DEFINITION_ACTION_IDS_V1, ...WIDGET_LAYOUT_FRAGMENT_ACTION_IDS_V1, WIDGET_SNAPSHOT_POST_ACTION_ID_V1],
   roles: ROLE_ACTION_IDS_V1,
-  launch_profiles: ['launch_profiles.publish', ...PROFILE_ACTION_IDS_V1],
+  session_presets: ['session_presets.publish', ...PROFILE_ACTION_IDS_V1],
   mcp_servers: MCP_SERVER_ACTION_IDS_V1,
   mcp_apps: MCP_APP_ACTION_IDS_V1,
   capability_rules: CAPABILITY_RULES_ACTION_IDS_V1,

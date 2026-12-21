@@ -1,10 +1,10 @@
 /** Existing list/publish and Artifact sharing Actions retain their incumbent ids. */
 export const PROFILE_ACTION_IDS_V1 = [
-  'launch_profiles.read', 'launch_profiles.search', 'launch_profiles.select',
-  'launch_profiles.create', 'launch_profiles.edit', 'launch_profiles.save',
-  'launch_profiles.duplicate', 'launch_profiles.enabled.set', 'launch_profiles.favorite.set',
-  'launch_profiles.delete', 'launch_profiles.secrets.select', 'launch_profiles.legacy.preview',
-  'launch_profiles.legacy.convert', 'launch_profiles.legacy.resolve_conflict', 'launch_profiles.draft.discard',
+  'session_presets.read', 'session_presets.search', 'session_presets.select',
+  'session_presets.create', 'session_presets.edit', 'session_presets.save',
+  'session_presets.duplicate', 'session_presets.enabled.set', 'session_presets.favorite.set',
+  'session_presets.delete', 'session_presets.secrets.select', 'session_presets.legacy.preview',
+  'session_presets.legacy.convert', 'session_presets.legacy.resolve_conflict', 'session_presets.draft.discard',
 ] as const;
 export type ProfileActionIdV1 = typeof PROFILE_ACTION_IDS_V1[number];
 

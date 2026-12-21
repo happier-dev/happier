@@ -37,7 +37,7 @@ describe('Session server-start draft composer', () => {
             modelSelection: { v: 1, updatedAt: 12, ref: {
                 agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'sonnet',
             } },
-            profileId: 'profile-1',
+            presetId: 'profile-1',
             allowedTools: ['mcp__wilson-intake__*'],
             unlistedTools: 'deny',
             organizationPlacement: { folderId: 'intake', tagIds: ['email'] },
@@ -187,7 +187,7 @@ describe('Session server-start draft composer', () => {
 
         const outcome = await composeSessionServerStartDraft({
             draft: {
-                profileId: 'profile-repair',
+                presetId: 'profile-repair',
                 executionTarget: { serverId: 'server-1', machineId: 'machine-2' },
                 directory: '/checkouts/api',
                 checkoutIntent: 'reuseWorkspace',
@@ -210,7 +210,7 @@ describe('Session server-start draft composer', () => {
         // directory picker, readiness and Agent catalogue are that machine's.
         expect(present).toHaveBeenCalledWith({
             seed: {
-                profileId: 'profile-repair',
+                presetId: 'profile-repair',
                 directory: '/checkouts/api',
                 checkoutIntent: 'reuseWorkspace',
                 candidates: [{

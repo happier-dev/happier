@@ -103,7 +103,7 @@ describe('readMachineReferenceCensusV1', () => {
       }],
       ['profile-one', {
         artifactId: 'profile-one', access: 'view' as const,
-        header: { kind: 'launch-profile.v1', profileId: 'profile-one', name: 'Profile one' },
+        header: { kind: 'launch-profile.v1', presetId: 'profile-one', name: 'Profile one' },
         body: JSON.stringify({ kind: 'launch-profile.v1', profile: {
           v: 2, id: 'profile-one', name: 'Profile one', createdAt: 1, updatedAt: 1,
           placement: { fixed: { serverId: 'home', machineId } },
@@ -114,7 +114,7 @@ describe('readMachineReferenceCensusV1', () => {
     const listCalls: Parameters<MachineReferenceCensusPortsV1['artifacts']['list']>[0][] = [];
     const shared = artifacts.get('profile-one')!;
     artifacts.set('shared-profile', { ...shared, artifactId: 'shared-profile',
-      header: { kind: 'launch-profile.v1', profileId: 'shared-profile', name: 'Shared profile' },
+      header: { kind: 'launch-profile.v1', presetId: 'shared-profile', name: 'Shared profile' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: {
         v: 2, id: 'shared-profile', name: 'Shared profile', createdAt: 1, updatedAt: 1,
         placement: { fixed: { serverId: 'home-alias', machineId } },

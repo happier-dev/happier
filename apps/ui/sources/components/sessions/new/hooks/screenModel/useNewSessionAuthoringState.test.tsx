@@ -38,7 +38,7 @@ describe('useNewSessionAuthoringState', () => {
                 permissionMode: 'default', configurationUpdatedAtMs: 125, initialMessage: 'Reply ready',
             });
             expect(launch.roleId).toBe(choice.roleId);
-            expect(launch.profileId).toBeUndefined();
+            expect(launch.presetId).toBeUndefined();
             expect(mounted.buildCurrentPersistedDraft()).toMatchObject({ authoredAgentChoice: choice });
         } finally { await hook.unmount(); }
     });

@@ -13,6 +13,7 @@ import { readPersistedProviderResumeState } from '@/providers/lifecycle/readPers
 import { readSessionStateFieldFromMetadata } from '@happier-dev/agents/session/state/bindings/publishField';
 import { resolveInheritedApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
+import { readSessionPresetIdFromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionMetadataConnectedServiceBindings } from '@happier-dev/agents/runtime/identity/session-metadata';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
@@ -278,7 +279,7 @@ export function resolveForkInheritedOverridesFromMetadata(
 ): {
   spawn: ForkInheritedSpawnOverrides;
   metadata: ForkInheritedMetadataOverrides;
-  nativeLaunchProfile?: Pick<SpawnSessionOptions, 'profileId' | 'secretReferenceOverlay'>;
+  nativeLaunchProfile?: Pick<SpawnSessionOptions, 'presetId' | 'secretReferenceOverlay'>;
 } {
   const spawn: ForkInheritedSpawnOverrides = {};
   const metadataOverrides: ForkInheritedMetadataOverrides = {};
@@ -432,13 +433,13 @@ export function resolveForkInheritedOverridesFromMetadata(
     }
   }
 
-  const profileId = recipe?.profileId ?? (isNonEmptyString(metadata?.profileId) ? metadata.profileId : undefined);
+  const presetId = recipe?.presetId ?? readSessionPresetIdFromMetadata(metadata);
   return {
     spawn,
     metadata: metadataOverrides,
-    ...(profileId ? { nativeLaunchProfile: {
-      profileId,
-      ...(recipe?.profileId && recipe.secretReferenceOverlay ? { secretReferenceOverlay: recipe.secretReferenceOverlay } : {}),
+    ...(presetId ? { nativeLaunchProfile: {
+      presetId,
+      ...(recipe?.presetId && recipe.secretReferenceOverlay ? { secretReferenceOverlay: recipe.secretReferenceOverlay } : {}),
     } } : {}),
   };
 }

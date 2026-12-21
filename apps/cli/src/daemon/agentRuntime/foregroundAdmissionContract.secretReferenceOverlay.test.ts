@@ -16,19 +16,24 @@ function admissionRequest(extra: Record<string, unknown>) {
 }
 
 const withProfile = {
-  profileId: 'shared-profile',
+  presetId: 'shared-profile',
   accountSettingsScopeKey: 'scope-1',
   accountSettingsVersion: 7,
 };
 
 describe('foreground admission secretReferenceOverlay compatibility', () => {
-  it('carries the selected destination Profile revision independently of Settings revision', () => {
+  it('carries the selected Preset revision independently of Settings revision', () => {
     const parsed = ForegroundAgentRuntimeAdmissionRequestV1Schema.safeParse(admissionRequest({
-      ...withProfile,
+      presetId: 'shared-profile', accountSettingsScopeKey: 'scope-1', accountSettingsVersion: 7,
       profileRecordRevision: 12,
     }));
     expect(parsed.success).toBe(true);
-    expect(parsed.success && Reflect.get(parsed.data, 'profileRecordRevision')).toBe(12);
+    expect(parsed.success && parsed.data.presetId).toBe('shared-profile');
+    expect(parsed.success && parsed.data.profileRecordRevision).toBe(12);
+    expect(ForegroundAgentRuntimeAdmissionRequestV1Schema.safeParse(admissionRequest({
+      profileId: 'shared-profile', accountSettingsScopeKey: 'scope-1', accountSettingsVersion: 7,
+      profileRecordRevision: 12,
+    })).success).toBe(false);
     expect(ForegroundAgentRuntimeAdmissionRequestV1Schema.safeParse(admissionRequest({
       profileRecordRevision: 12,
     })).success).toBe(false);

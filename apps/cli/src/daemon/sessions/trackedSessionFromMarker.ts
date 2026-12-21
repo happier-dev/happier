@@ -32,7 +32,7 @@ export function resolveReattachedRunnerAgentInvocationContext(
     | 'agentRuntimeDaemonServiceAuthorityFilePath'
     | 'runnerManagedDependencyRetentionV1'
   >,
-  spawnOptions?: Pick<SpawnSessionOptions, 'profileId' | 'secretReferenceOverlay'>,
+  spawnOptions?: Pick<SpawnSessionOptions, 'presetId' | 'secretReferenceOverlay'>,
 ): TrackedSession['runnerAgentInvocationContext'] {
   if (
     marker.startedBy !== 'daemon'
@@ -43,7 +43,7 @@ export function resolveReattachedRunnerAgentInvocationContext(
 
   return Object.freeze({
     cwd: marker.cwd,
-    ...(spawnOptions?.profileId ? { profileId: spawnOptions.profileId } : {}),
+    ...(spawnOptions?.presetId ? { presetId: spawnOptions.presetId } : {}),
     ...(spawnOptions?.secretReferenceOverlay ? { secretReferenceOverlay: spawnOptions.secretReferenceOverlay } : {}),
     environment: Object.freeze({}),
     providerBindingActive: Boolean(

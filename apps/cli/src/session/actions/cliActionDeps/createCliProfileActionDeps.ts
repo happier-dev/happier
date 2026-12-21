@@ -125,9 +125,9 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
       assertCurrent();
       let projection = await capturedStore.readCatalog(initialCatalog);
       let visible: ReturnType<typeof readProfilesFromAccountSettings> | undefined;
-      const addressedId = request.actionId === 'launch_profiles.read' ? request.input.id : undefined;
-      const requiresVisibility = request.actionId === 'launch_profiles.search'
-        || (request.actionId === 'launch_profiles.select' && request.input.id !== null)
+      const addressedId = request.actionId === 'session_presets.read' ? request.input.id : undefined;
+      const requiresVisibility = request.actionId === 'session_presets.search'
+        || (request.actionId === 'session_presets.select' && request.input.id !== null)
         || (addressedId !== undefined && getBuiltInBackendProfile(addressedId) !== null && projection.catalog.status === 'ready'
           && !projection.catalog.records.some(row => row.record.id === addressedId));
       if (requiresVisibility && projection.catalog.status === 'ready') {

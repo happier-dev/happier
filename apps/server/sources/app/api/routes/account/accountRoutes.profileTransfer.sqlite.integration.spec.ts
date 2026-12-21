@@ -209,7 +209,7 @@ describe('Account Profile transfer (SQLite)', () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const account = await db.account.create({ data: { encryptionMode: 'plain', settings: JSON.stringify({ t: 'plain', v: { profiles: [record.definition.profile] } }) } });
         const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
-            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', profileId: record.id, name: 'Example' })),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', presetId: record.id, name: 'Example' })),
             body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'launch-profile.v1', profile: record.definition.profile, secretBindings: {} }) })),
             headerVersion: 2, bodyVersion: 4, dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
         const resourceId = crypto.randomUUID();
@@ -243,10 +243,10 @@ describe('Account Profile transfer (SQLite)', () => {
                 header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'role.v1', profileId: record.id, name: 'Example' })) } });
             expect((await post()).json()).toEqual({ status: 'invalid-reference' });
             await db.artifact.update({ where: { id: artifact.id }, data: {
-                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', profileId: 'different', name: 'Example' })) } });
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', presetId: 'different', name: 'Example' })) } });
             expect((await post()).json()).toEqual({ status: 'invalid-reference' });
             await db.artifact.update({ where: { id: artifact.id }, data: {
-                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', profileId: record.id, name: 'Example' })) } });
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', presetId: record.id, name: 'Example' })) } });
             expect((await post()).json()).toMatchObject({ status: 'updated', revision: 0 });
         } finally { await app.close(); }
     });
@@ -263,7 +263,7 @@ describe('Account Profile transfer (SQLite)', () => {
         await db.savedSecretAccountGrant.create({ data: { resourceId, accountId: account.id, createdByAccountId: owner.id } });
         const reference = formatSharedSavedSecretRefV1(resourceId);
         const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: account.id,
-            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', profileId: record.id, name: 'Example' })),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', presetId: record.id, name: 'Example' })),
             body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'launch-profile.v1',
                 profile: record.definition.profile, secretBindings: { TOKEN: reference } }) })),
             headerVersion: 1, bodyVersion: 1, dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });

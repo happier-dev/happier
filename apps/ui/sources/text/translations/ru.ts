@@ -4707,7 +4707,7 @@ export const ru: TranslationStructure = {
     usageSubtitle: 'Токены и расходы по вашим сессиям, агентам и моделям.',
     deploymentsSubtitle: 'Настройки новых окружений проектов.',
     reportIssueSubtitle: 'Расскажите, что пошло не так.',
-    profiles: "Профили запуска",
+    profiles: "Пресеты сессий",
     profilesSubtitle: "Управление профилями переменных окружения для сессий",
     secrets: "Секреты",
     secretsSubtitle:
@@ -8783,8 +8783,8 @@ export const ru: TranslationStructure = {
     recipeComposerNoEligibleAgents: "На этой машине нет подходящих агентов.",
     recipeComposerFolderRetained: "Сохранено как было. Эту папку сейчас нельзя загрузить здесь.",
     recipeComposerDirectory: "Рабочая директория",
-    profileUnavailableTurnedOff: "Профили выключены. Включите их в Настройки → Функции, чтобы выбрать профиль.",
-    profileUnavailableNoneYet: "Профилей пока нет. Добавьте профиль в Настройки → Профили, чтобы выбрать его здесь.",
+    profileUnavailableTurnedOff: "Пресеты сессий выключены. Включите их в Настройки → Функции.",
+    profileUnavailableNoneYet: "Пресетов пока нет. Добавьте пресет в Настройки → Пресеты сессий.",
     chooseAgentFirst: "Выберите агента, чтобы настроить эти параметры.",
     selectWorkingDirectoryDescription:
       "Выберите папку, используемую для команд и контекста.",
@@ -20241,7 +20241,7 @@ settingsSession: {
           ask: 'Всегда спрашивать',
       },
     // Profile management feature
-    title: "Профили",
+    title: "Пресеты сессий",
     subtitle: "Управление профилями переменных окружения для сессий",
     sessionUses: ({ profile }: { profile: string }) =>
       `Эта сессия использует: ${profile}`,
@@ -20251,7 +20251,7 @@ settingsSession: {
     noProfileDescription: "Использовать настройки окружения по умолчанию",
     defaultModel: "Модель по Умолчанию",
     addProfile: "Добавить профиль запуска",
-    profileName: "Имя Профиля",
+    profileName: "Имя пресета",
     enterName: "Введите имя профиля",
     baseURL: "Базовый URL",
     authToken: "Токен Аутентификации",
@@ -20284,16 +20284,16 @@ settingsSession: {
     },
     groups: {
       favorites: "Избранное",
-      custom: "Ваши профили",
-      builtIn: "Встроенные профили",
+      custom: "Ваши пресеты",
+      builtIn: "Встроенные пресеты",
     },
     actions: {
       viewEnvironmentVariables: "Переменные окружения",
       addToFavorites: "Добавить в избранное",
       removeFromFavorites: "Убрать из избранного",
       editProfile: "Изменить профиль запуска",
-      duplicateProfile: "Дублировать профиль",
-      deleteProfile: "Удалить профиль",
+      duplicateProfile: "Дублировать пресет",
+      deleteProfile: "Удалить пресет",
     },
     copySuffix: "(Копия)",
     duplicateName: "Профиль с таким названием уже существует",
@@ -20569,7 +20569,7 @@ settingsSession: {
       },
     },
     delete: {
-      title: "Удалить Профиль",
+      title: "Удалить пресет",
       message: ({ name }: { name: string }) =>
         `Вы уверены, что хотите удалить "${name}"? Это действие нельзя отменить.`,
       confirm: "Удалить",
@@ -23514,7 +23514,7 @@ settingsSession: {
         stackEmpty: "Документов пока нет. Добавьте промпт или скилл, который каждая сессия прочитает первым.",
         otherTitle: "Другие сессии",
         voiceTitle: "Голосовые сессии",
-        profilesTitle: "Профили запуска",
+        profilesTitle: "Пресеты сессий",
         profileCount: ({ count }: { count: number }) => `${count} ${count % 10 === 1 && count % 100 !== 11 ? 'профиль' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? 'профиля' : 'профилей'}`,
       },
       project: {

@@ -160,7 +160,7 @@ describe('held Session filter facts', () => {
             sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'test', creationKey: 'configured' }),
             recipe: { execution: { machineId: 'm', directory: { kind: 'path', path: '/repo' } },
                 organization: { folderId: null, tagIds: [] }, agentTarget: target,
-                modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
+                modelSelection: null, presetId: null, requestedPermissionMode: null, agentModeId: null,
                 configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
                 terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null },
         });

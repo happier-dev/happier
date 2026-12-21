@@ -291,14 +291,14 @@ export async function normalizeSessionCreateSpawnRequest(
   if (!directory) {
     invalidSessionCreateArgument('--path is required.');
   }
-  const profileId = nonEmptyString(request.profileId);
-  const builtInPreset = profileId ? readBuiltInSessionPreset(profileId) : undefined;
-  const selectedProfile = profileId && !builtInPreset ? await (async () => {
+  const presetId = nonEmptyString(request.presetId);
+  const builtInPreset = presetId ? readBuiltInSessionPreset(presetId) : undefined;
+  const selectedProfile = presetId && !builtInPreset ? await (async () => {
     const credentials = await readStoredCredentials();
-    if (!credentials) throw new Error('Authentication required to select a launch Profile.');
+    if (!credentials) throw new Error('Authentication required to select a Session preset.');
     const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
     const accountSettingsContext = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'auto' });
-    return (await resolveAccountProfileForSessionStart({ query: profileId, credentials, accountSettingsContext })).profile;
+    return (await resolveAccountProfileForSessionStart({ query: presetId, credentials, accountSettingsContext })).profile;
   })() : null;
   const modernPreset = selectedProfile !== null && isLaunchProfileV2(selectedProfile);
   const preferredTarget = !request.backendTargetKey && selectedProfile && !modernPreset
@@ -374,7 +374,7 @@ export async function normalizeSessionCreateSpawnRequest(
     ...(capabilitySelection ? { capabilitySelection } : {}),
     ...(request.transcriptStorage ? { transcriptStorage: request.transcriptStorage } : {}),
     ...(request.terminal ? { terminal: request.terminal } : {}),
-    ...(profileId ? { profileId: selectedProfile?.id ?? profileId } : {}),
+    ...(presetId ? { presetId: selectedProfile?.id ?? presetId } : {}),
     ...(request.environmentVariables ? { environmentVariables: request.environmentVariables } : {}),
   };
   const parsed = SessionSpawnNewActionInputV2Schema.safeParse(candidate);

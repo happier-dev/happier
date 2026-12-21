@@ -189,7 +189,7 @@ describe('BasePermissionHandler approval reviewer', () => {
         }
     });
 
-    it('leaves role engine, Launch Profile and instructions binding to the run admission owner', async () => {
+    it('leaves role engine, instructions binding to the run admission owner', async () => {
         const session = new SessionBoundary();
         const handler = new Handler(session as unknown as ApiSessionClient, {
             getAccountSettings: () => accountSettingsParse({
@@ -197,7 +197,6 @@ describe('BasePermissionHandler approval reviewer', () => {
                 rolesV1: { overrides: { approval_reviewer: {
                     roleId: 'approval_reviewer',
                     engine: { agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'review-model', effort: 'high' },
-                    profileId: 'review-launch-profile',
                     instructionsOverride: roleInstructionsFromTextV1('Review using the configured role instructions.'),
                 } } },
             }),
@@ -210,9 +209,9 @@ describe('BasePermissionHandler approval reviewer', () => {
         expect(parsedRequest.success ? [] : parsedRequest.error.issues).toEqual([]);
         expect(request).toMatchObject({ roleId: 'approval_reviewer', permissionMode: 'no_tools' });
         // The public request selects a role. Its target host stamps the engine,
-        // Launch Profile and rendered prompt once; profileId selects an execution Profile.
-        expect(request).not.toHaveProperty('profileId');
-        expect(request).not.toHaveProperty('launchProfileId');
+        // and rendered prompt once.
+        expect(request).not.toHaveProperty('runProfileId');
+        expect(request).not.toHaveProperty('presetId');
         expect(request).not.toHaveProperty('modelId');
         expect(request).not.toHaveProperty('sessionConfigOptionOverrides');
         if (!parsedRequest.success) throw new Error('Expected a valid public execution-run request');

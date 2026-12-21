@@ -158,7 +158,7 @@ const TriageAgentExecutionTargetV1Schema = AgentExecutionTargetV1Schema;
  * same carrier; Session admission remains the authority over these JSON values.
  */
 const settledSessionChoices = {
-    profileId: ProtocolLaunchProfileIdV2Schema.optional(),
+    presetId: ProtocolLaunchProfileIdV2Schema.optional(),
     modelSelection: defineProtocolJsonValue().optional(),
     permissionMode: defineProtocolJsonValue().optional(),
     transcriptStorage: defineProtocolJsonValue().optional(),

@@ -316,7 +316,7 @@ describe('newSessionDraftRepositoryAdapter', () => {
         if (!retained) throw new Error('Expected retained authoring');
         expect(buildNewSessionAuthoringDraftFromPersistedDraft(retained)).toMatchObject({
             connectedServices: retainedConnectedServices, directory: draft.selectedPath,
-            profileId: draft.selectedProfileId, modelSelection: draft.modelSelection,
+            presetId: draft.selectedProfileId, modelSelection: draft.modelSelection,
         });
         // A configuration handoff consumes the same recovered authoring, rather
         // than silently producing a native credential seed.

@@ -68,7 +68,7 @@ const selectionMembers = {
     sessionChoice: SessionInputHandoffSessionChoiceV1Schema,
     agentChoice: defineProtocolUnion([
         defineProtocolObject({ kind: defineProtocolLiteral('configured') }, closed),
-        defineProtocolObject({ kind: defineProtocolLiteral('profile'), profileId: ProtocolLaunchProfileIdV2Schema }, closed),
+        defineProtocolObject({ kind: defineProtocolLiteral('profile'), presetId: ProtocolLaunchProfileIdV2Schema }, closed),
         defineProtocolObject({ kind: defineProtocolLiteral('target'), targetKey: AgentTargetKeyV2Schema }, closed),
     ]),
     delivery: SessionInputHandoffDeliveryChoiceV1Schema,

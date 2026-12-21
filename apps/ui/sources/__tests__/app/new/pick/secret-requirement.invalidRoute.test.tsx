@@ -49,7 +49,7 @@ describe('SecretRequirementPickerScreen invalid route state', () => {
     it('returns a one-shot cancel result with the current backend and exact Home when the profile is unavailable', async () => {
         params = {
             agentType: 'customAcp', ...createConfiguredBackendRouteParams('review-bot'),
-            dataId: 'draft-1', machineId: 'machine-1', profileId: 'missing-profile',
+            dataId: 'draft-1', machineId: 'machine-1', presetId: 'missing-profile',
             spawnServerId: runtime.serverId,
         };
         await renderPicker();
@@ -57,7 +57,7 @@ describe('SecretRequirementPickerScreen invalid route state', () => {
             pathname: '/new',
             params: {
                 ...createConfiguredAgentRouteParams('review-bot'),
-                dataId: 'draft-1', machineId: 'machine-1', profileId: 'missing-profile',
+                dataId: 'draft-1', machineId: 'machine-1', presetId: 'missing-profile',
                 secretRequirementResultId: expect.any(String), spawnServerId: runtime.serverId,
             },
         });
@@ -68,8 +68,8 @@ describe('SecretRequirementPickerScreen invalid route state', () => {
         }
         const { getTempData } = await import('@/utils/sessions/tempDataStore');
         const id = href.params.secretRequirementResultId;
-        expect(getTempData<{ profileId: string; revertOnCancel: boolean; result: { action: string } }>(id)).toEqual({
-            profileId: 'missing-profile', revertOnCancel: false, result: { action: 'cancel' },
+        expect(getTempData<{ presetId: string; revertOnCancel: boolean; result: { action: string } }>(id)).toEqual({
+            presetId: 'missing-profile', revertOnCancel: false, result: { action: 'cancel' },
         });
         expect(getTempData(id)).toBeNull();
     });

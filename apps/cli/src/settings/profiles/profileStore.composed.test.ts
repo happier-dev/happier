@@ -82,7 +82,7 @@ it('opens one addressed Profile after a real source cutover without reading sibl
       const count = [];
       for (const id of ['wanted', 'other']) {
         requests.length = 0;
-        expect(await executor.execute('launch_profiles.read', { id }, context)).toMatchObject({ ok: true, result: {
+        expect(await executor.execute('session_presets.read', { id }, context)).toMatchObject({ ok: true, result: {
           status: 'present', profile: { id, capabilitySelection: { skills: { forceIncludeSkillIds: [id] } } },
           location: { kind: 'account_row', revision: 0 },
         } });
@@ -122,7 +122,7 @@ it('reuses the refreshed Profile catalog for a direct launch-profile lookup', as
         profileActionExecute: createCliProfileActionExecuteV1({ credentials, serverId: 'profile-home', serverHttpBaseUrl: origin,
           callMachineAction: async () => { throw new Error('Unknown Profile must not reach the Machine'); } }),
       });
-      await expect(executor.execute('launch_profiles.read', { id: 'qa-r37g-no-such-profile' }, {
+      await expect(executor.execute('session_presets.read', { id: 'qa-r37g-no-such-profile' }, {
         surface: 'ui', authority: 'present_user', serverId: 'profile-home',
       })).resolves.toMatchObject({ ok: true, result: { status: 'invalid', reason: 'profile-not-found', id: 'qa-r37g-no-such-profile' } });
       expect(reads.filter(path => path === 'GET /v1/account/entity-rows/profiles')).toEqual(['GET /v1/account/entity-rows/profiles']);
@@ -191,12 +191,12 @@ it('refuses an unknown launch Profile through real admission and MCP without rea
       expect(diagnostics.filter(item => item.phase === 'agent_start_context' && item.elapsedMs !== undefined)).toEqual([]);
       expect(await db.session.count({ where: { accountId: account.id } })).toBe(0);
       const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'profile-home' };
-      expect(await executor.execute('launch_profiles.read', { id: 'qa-r37g-no-such-profile' }, context))
+      expect(await executor.execute('session_presets.read', { id: 'qa-r37g-no-such-profile' }, context))
         .toMatchObject({ ok: true, result: { status: 'invalid', reason: 'profile-not-found', id: 'qa-r37g-no-such-profile' } });
       expect(reads.filter(path => path.includes('authoring-memory'))).toEqual([]);
       // Real builtins still require remembered visibility; its failure must not
       // be misreported as evidence that the builtin does not exist.
-      await expect(executor.execute('launch_profiles.read', { id: 'azure-openai' }, context))
+      await expect(executor.execute('session_presets.read', { id: 'azure-openai' }, context))
         .resolves.toMatchObject({ ok: false, errorCode: 'action_failed' });
       expect(reads.some(path => path.includes('authoring-memory'))).toBe(true);
     });
@@ -241,14 +241,14 @@ it('saves a retained 0.2-shaped Profile and deletes it through the real Action b
           callMachineAction: async () => { throw new Error('Unexpected Machine boundary'); } }),
       });
       const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'profile-home' };
-      const read = await executor.execute('launch_profiles.read', { id: record.id }, context);
+      const read = await executor.execute('session_presets.read', { id: record.id }, context);
       expect(read.ok, JSON.stringify(read)).toBe(true);
-      const opened = getActionSpec('launch_profiles.read').outputSchema.parse(read.ok ? read.result : undefined);
+      const opened = getActionSpec('session_presets.read').outputSchema.parse(read.ok ? read.result : undefined);
       if (opened.status !== 'present' || !('revision' in opened)) throw new Error('Expected the captured legacy row');
-      const saved = await executor.execute('launch_profiles.save', { id: record.id, expectedRevision: opened.revision,
+      const saved = await executor.execute('session_presets.save', { id: record.id, expectedRevision: opened.revision,
         profile: { ...opened.profile, name: 'Frontend review saved', updatedAt: 2 } }, context);
       expect(saved).toMatchObject({ ok: true, result: { status: 'updated', id: record.id, revision: 2 } });
-      expect(getActionSpec('launch_profiles.save').outputSchema.safeParse(saved.ok ? saved.result : undefined).success).toBe(true);
+      expect(getActionSpec('session_presets.save').outputSchema.safeParse(saved.ok ? saved.result : undefined).success).toBe(true);
       const store = createCliProfileStore({ credentials });
       expect(await store.readProfileCatalog({ migrateSkills: true })).toMatchObject({ status: 'ready', records: [{ revision: 2,
         record: { skillSeeds: record.skillSeeds, promptStack: record.promptStack, secretBindings: record.secretBindings,
@@ -259,7 +259,7 @@ it('saves a retained 0.2-shaped Profile and deletes it through the real Action b
         .toMatchObject({ status: 'updated' });
       memoryRequests.length = 0;
       settingsRequests.length = 0;
-      expect(await executor.execute('launch_profiles.select', { id: null }, context))
+      expect(await executor.execute('session_presets.select', { id: null }, context))
         .toMatchObject({ ok: false, errorCode: 'action_failed' });
       expect(memoryRequests).toEqual(['GET']);
       expect(settingsRequests).toEqual([]);
@@ -270,26 +270,26 @@ it('saves a retained 0.2-shaped Profile and deletes it through the real Action b
       memoryRequests.length = 0;
       settingsRequests.length = 0;
       // R-NO-INTERMEDIATE: selection uses current memory directly, without a Settings import.
-      expect(await executor.execute('launch_profiles.select', { id: null }, context))
+      expect(await executor.execute('session_presets.select', { id: null }, context))
         .toMatchObject({ ok: true, result: { status: 'selected', id: null } });
       expect(memoryRequests).toEqual(['GET', 'POST']);
       expect(settingsRequests).toEqual([]);
       memoryRequests.length = 0;
       settingsRequests.length = 0;
-      const removed = await executor.execute('launch_profiles.delete', { id: record.id, expectedRevision: 2 }, {
-        ...context, presentUserConfirmation: { actionId: 'launch_profiles.delete' },
+      const removed = await executor.execute('session_presets.delete', { id: record.id, expectedRevision: 2 }, {
+        ...context, presentUserConfirmation: { actionId: 'session_presets.delete' },
       });
       expect(memoryRequests).toEqual(['GET']);
       // Catalog preference reads are distinct; deleting a Profile never retires Settings memory.
       expect(settingsRequests).not.toContain('POST');
       expect(removed).toMatchObject({ ok: true, result: { status: 'updated', id: record.id, revision: 3 } });
-      expect(getActionSpec('launch_profiles.delete').outputSchema.safeParse(removed.ok ? removed.result : undefined).success).toBe(true);
+      expect(getActionSpec('session_presets.delete').outputSchema.safeParse(removed.ok ? removed.result : undefined).success).toBe(true);
       for (let pass = 0; pass < 2; pass++) expect(await store.readProfileCatalog({ migrateSkills: true })).toMatchObject({
         status: 'ready', records: [], tombstones: [{ id: record.id, revision: 3 }],
       });
       const row = await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key } } });
       expect(row).toMatchObject({ version: 3, value: null });
-      expect(await executor.execute('launch_profiles.save', { id: record.id, expectedRevision: 2,
+      expect(await executor.execute('session_presets.save', { id: record.id, expectedRevision: 2,
         profile: opened.profile }, context)).toMatchObject({ ok: true, result: { status: 'conflict' } });
       expect((await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key } } })).value).toBeNull();
     });

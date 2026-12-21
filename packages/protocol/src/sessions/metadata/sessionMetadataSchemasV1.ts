@@ -2138,7 +2138,7 @@ const WORKSPACE_OWNER_KEYS = [
   'name',
   'os',
   'machineId',
-  'profileId',
+  'presetId',
   'homeDir',
   'happyHomeDir',
   'happyLibDir',

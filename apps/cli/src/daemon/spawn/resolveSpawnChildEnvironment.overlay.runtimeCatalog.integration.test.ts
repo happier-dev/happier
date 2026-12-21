@@ -210,7 +210,7 @@ describe('resolveSpawnChildEnvironment provider overlay composition', () => {
     'keeps daemon-owned profile identity when provider operation is %j',
     async (value) => {
       const result = await resolveSpawnChildEnvironment({
-        options: { directory: '/repo', profileId: 'work' },
+        options: { directory: '/repo', presetId: 'work' },
         profileEnvironmentVariables: {},
         daemonSpawnHooks: null,
         processEnv: {},
@@ -233,7 +233,7 @@ describe('resolveSpawnChildEnvironment provider overlay composition', () => {
   it('reapplies every resolver-owned session control after provider operations', async () => {
     const options: SpawnSessionOptions = {
       directory: '/repo',
-      profileId: 'work',
+      presetId: 'work',
       transcriptStorage: 'direct',
       attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
       capabilitySelection: { mcp: {

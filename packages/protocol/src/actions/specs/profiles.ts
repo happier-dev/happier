@@ -32,7 +32,7 @@ function profileSpec<TId extends ProfileActionIdV1>(id: TId, title: string, summ
   const toolName = id.replaceAll('.', '_');
   return {
     id, approval: { result: 'required' }, title, safety: options.danger ? 'danger' as const : 'safe' as const,
-    ...(id === 'launch_profiles.delete' || id === 'launch_profiles.legacy.convert' || id === 'launch_profiles.legacy.resolve_conflict'
+    ...(id === 'session_presets.delete' || id === 'session_presets.legacy.convert' || id === 'session_presets.legacy.resolve_conflict'
       ? { approvalPolicy: { uiConfirmation: 'policy' as const } } : {}),
     sideEffectClass: options.read ? 'read' as const : 'write' as const,
     requiredAuthority: 'account_automation' as const,
@@ -54,36 +54,36 @@ function profileSpec<TId extends ProfileActionIdV1>(id: TId, title: string, summ
 
 function createProfileActionSpecsV1() {
   return [
-  profileSpec('launch_profiles.read', 'Read launch profile',
-    'See one launch profile and what it sets for the sessions it starts.', { read: true, voice: true }),
-  profileSpec('launch_profiles.search', 'Search launch profiles',
-    'Find launch profiles by name.', { read: true, voice: true }),
-  profileSpec('launch_profiles.select', 'Select launch profile',
-    'Choose the launch profile new sessions start with.', {}),
-  profileSpec('launch_profiles.create', 'Create launch profile',
-    'Add a launch profile: a saved setup of agent, environment and permissions for starting sessions.', {}),
-  profileSpec('launch_profiles.edit', 'Open launch profile editor',
-    'Open a launch profile in its editor.', { placement: 'client' }),
-  profileSpec('launch_profiles.save', 'Save launch profile',
-    'Save changes to a launch profile.', {}),
-  profileSpec('launch_profiles.duplicate', 'Duplicate launch profile',
-    'Make a copy of a launch profile to adjust.', {}),
-  profileSpec('launch_profiles.enabled.set', 'Turn launch profile on or off',
-    'Show or hide a launch profile where sessions are started, without deleting it.', {}),
-  profileSpec('launch_profiles.favorite.set', 'Favorite launch profile',
-    'Keep a launch profile at the top of the list, or stop doing so.', {}),
-  profileSpec('launch_profiles.delete', 'Delete launch profile',
-    'Remove a launch profile. Sessions already started with it keep running.', { danger: true }),
-  profileSpec('launch_profiles.secrets.select', 'Select launch profile secret',
-    'Choose which saved secret a launch profile uses for one of its values.', { danger: true }),
-  profileSpec('launch_profiles.legacy.preview', 'Preview profile from an earlier version',
-    'See what a profile from an earlier version of Happier would become as a launch profile, without changing anything.', { read: true, placement: 'machine' }),
-  profileSpec('launch_profiles.legacy.convert', 'Convert profile from an earlier version',
-    'Turn a profile from an earlier version of Happier into a launch profile.', { danger: true, placement: 'machine' }),
-  profileSpec('launch_profiles.legacy.resolve_conflict', 'Resolve profile conversion conflict',
-    'Choose what to keep when a converted profile clashes with a launch profile you already have.', { danger: true, placement: 'machine' }),
-  profileSpec('launch_profiles.draft.discard', 'Discard launch profile draft',
-    'Throw away unsaved changes to a launch profile.', { placement: 'client' }),
+  profileSpec('session_presets.read', 'Read session preset',
+    'See one session preset and what it sets for the sessions it starts.', { read: true, voice: true }),
+  profileSpec('session_presets.search', 'Search session presets',
+    'Find session presets by name.', { read: true, voice: true }),
+  profileSpec('session_presets.select', 'Select session preset',
+    'Choose the session preset new sessions start with.', {}),
+  profileSpec('session_presets.create', 'Create session preset',
+    'Add a session preset: a saved setup of agent, environment and permissions for starting sessions.', {}),
+  profileSpec('session_presets.edit', 'Open session preset editor',
+    'Open a session preset in its editor.', { placement: 'client' }),
+  profileSpec('session_presets.save', 'Save session preset',
+    'Save changes to a session preset.', {}),
+  profileSpec('session_presets.duplicate', 'Duplicate session preset',
+    'Make a copy of a session preset to adjust.', {}),
+  profileSpec('session_presets.enabled.set', 'Turn session preset on or off',
+    'Show or hide a session preset where sessions are started, without deleting it.', {}),
+  profileSpec('session_presets.favorite.set', 'Favorite session preset',
+    'Keep a session preset at the top of the list, or stop doing so.', {}),
+  profileSpec('session_presets.delete', 'Delete session preset',
+    'Remove a session preset. Sessions already started with it keep running.', { danger: true }),
+  profileSpec('session_presets.secrets.select', 'Select session preset secret',
+    'Choose which saved secret a session preset uses for one of its values.', { danger: true }),
+  profileSpec('session_presets.legacy.preview', 'Preview profile from an earlier version',
+    'See what a profile from an earlier version of Happier would become as a session preset, without changing anything.', { read: true, placement: 'machine' }),
+  profileSpec('session_presets.legacy.convert', 'Convert profile from an earlier version',
+    'Turn a profile from an earlier version of Happier into a session preset.', { danger: true, placement: 'machine' }),
+  profileSpec('session_presets.legacy.resolve_conflict', 'Resolve profile conversion conflict',
+    'Choose what to keep when a converted profile clashes with a session preset you already have.', { danger: true, placement: 'machine' }),
+  profileSpec('session_presets.draft.discard', 'Discard session preset draft',
+    'Throw away unsaved changes to a session preset.', { placement: 'client' }),
 ] as const satisfies readonly PreNormalizedActionSpec[];
 }
 
@@ -93,15 +93,15 @@ export const PROFILE_ACTION_SPECS_V1: ReturnType<typeof createProfileActionSpecs
 function createProfilePublicationActionSpecs() {
   return Object.freeze([
   {
-    id: 'launch_profiles.publish', executionPlacement: 'account', approval: {result: 'required'}, title: 'Publish launch profile', safety: 'danger',
-    placements: [], bindings: { rpcMethod: 'launch_profiles.publish', mcpToolName: 'launch_profiles_publish' },
+    id: 'session_presets.publish', executionPlacement: 'account', approval: {result: 'required'}, title: 'Publish session preset', safety: 'danger',
+    placements: [], bindings: { rpcMethod: 'session_presets.publish', mcpToolName: 'session_presets_publish' },
     requiredAuthority: 'account_automation', sideEffectClass: 'write',
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: false, rpc: true },
     inputSchema: LaunchProfilePublishInputV1Schema, outputSchema: LaunchProfilePublishOutputV1Schema,
-    inputHints: { description: 'Make a launch profile ready to share with a Team. Its secrets stay with you.', title: 'Publish launch profile', fields: [
-      { path: 'profileId', title: 'Launch profile id', widget: 'text', required: true },
+    inputHints: { description: 'Make a session preset ready to share with a Team. Its secrets stay with you.', title: 'Publish session preset', fields: [
+      { path: 'presetId', title: 'Session preset id', widget: 'text', required: true },
     ] },
-    cli: { acceptsServerId: true, commands: [{ path: ['launch_profiles', 'publish'], visibility: 'canonical' }] },
+    cli: { acceptsServerId: true, commands: [{ path: ['session_presets', 'publish'], visibility: 'canonical' }] },
   } satisfies PreNormalizedActionSpec,
 ] as const);
 }

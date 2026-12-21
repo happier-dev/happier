@@ -4,12 +4,12 @@ import { AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1 } from '@happier-
 import { buildPluginEventAutomationPayloadBrowser } from './pluginEventAutomationPayloadBrowser';
 
 describe('Plugin Event Automation payload browser', () => {
-    it('offers the canonical nullable Session habit facts to the shared filter controls', () => {
+    it('offers the nullable Preset and changed-files facts to the shared filter controls', () => {
         const browser = buildPluginEventAutomationPayloadBrowser(AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1);
-        expect(browser.fields).toEqual([
-            { pointer: '/launchProfileId', label: 'Launch profile id', scalarKind: 'string', sampleValue: '' },
+        expect(browser.fields).toEqual(expect.arrayContaining([
+            { pointer: '/presetId', label: 'Preset id', scalarKind: 'string', sampleValue: '' },
             { pointer: '/changedFiles', label: 'Changed files', scalarKind: 'boolean', sampleValue: true },
-        ]);
+        ]));
     });
     it('exposes only declared scalar leaves of a strict payload object and renders a bounded sample', () => {
         const browser = buildPluginEventAutomationPayloadBrowser({

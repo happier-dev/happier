@@ -46,7 +46,7 @@ const preparedAuthoring = {
     modelSelection: { v: 1 as const, ref: { agentTargetKey: 'agent:dev.happier.codex/codex', providerConnectionId: null, modelId: 'gpt-5.6' }, updatedAt: 1 },
     permissionMode: 'safe-yolo',
     transcriptStorage: 'direct' as const,
-    profileId: 'review-profile',
+    presetId: 'review-profile',
     environmentVariables: { RUNNER_MODE: 'super-secret-env-value' },
     capabilitySelection: { mcp: { v: 1 as const, managedServersEnabled: false, forceIncludeServerIds: ['mcp-review'], forceExcludeServerIds: [] } },
     connectedServices: { v: 2 as const, bindingsByServiceId: { 'dev.happier.github/github': { source: 'native' as const } } },

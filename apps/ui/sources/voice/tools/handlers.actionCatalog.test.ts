@@ -842,7 +842,7 @@ describe('Voice Action reference catalog', () => {
     expect(resolveVoiceActionExecution({ actionId: 'reviews.comments.claimPublicationDispatch', input: {} })).toBeNull();
     // PLAN §3.5 intentionally excludes these operations from Voice.
     for (const id of ['session.roles.apply_to_reports', 'roles.create', 'roles.update', 'roles.delete',
-      'roles.override.set', 'roles.override.reset', 'launch_profiles.publish', 'session.approval_reviewer.set'] as const) {
+      'roles.override.set', 'roles.override.reset', 'session_presets.publish', 'session.approval_reviewer.set'] as const) {
       expect(tools.some(tool => tool.id === id), id).toBe(false);
     }
   });

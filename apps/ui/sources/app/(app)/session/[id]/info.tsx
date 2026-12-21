@@ -5,7 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SessionInfoBody } from '@/components/sessions/info/SessionInfoBody';
-import { SessionHabitsSection } from '@/components/sessions/work/SessionSetupSections';
+import { SessionAutomationsSection } from '@/components/sessions/work/SessionSetupSections';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -75,7 +75,7 @@ export const WorkspaceRouteBody = () => {
         );
     }
     if (params.section === 'automations') return <ItemList>
-        <SessionHabitsSection sessionId={address.sessionId} serverId={address.serverId} />
+        <SessionAutomationsSection sessionId={address.sessionId} serverId={address.serverId} />
     </ItemList>;
     return <SessionInfoBody address={address} presentation="route" onRequestClose={close} />;
 };

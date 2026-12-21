@@ -690,7 +690,7 @@ describe('initializeVoiceAgentHandle', () => {
         expect(handle.agentBackendId).toBe('codex');
         expect(buildBackendTargetKeyV2(admittedStart().backendTarget)).toBe(buildAgentUniverseBackendTargetKey('codex'));
         expect(admittedStart()).toMatchObject({
-                launchProfileId: 'cached-profile',
+                presetId: 'cached-profile',
                 modelSelection: null,
                 commitModelId: getAgentModelConfig('codex')?.defaultMode,
                 transcript: { persistenceMode: 'persistent', epoch: 0 },
@@ -802,7 +802,7 @@ describe('initializeVoiceAgentHandle', () => {
                 expect(ExecutionRunVoiceAgentIntentInputV1Schema.parse(admittedStart().intentInput).commitTeamCredentialModel).toEqual(team);
                 return;
             }
-            expect(admittedStart()).toMatchObject({ launchProfileId: 'root-launch-profile',
+            expect(admittedStart()).toMatchObject({ presetId: 'root-launch-profile',
                 modelSelection: { agentTargetKey: buildAgentUniverseBackendTargetKey('claude'),
                     providerConnectionId: null, modelId: 'claude-haiku-4-5' },
                 connectedServices: {
@@ -1228,9 +1228,9 @@ describe('initializeVoiceAgentHandle', () => {
                 getDaemonVoiceAgentClient: scope => new DaemonVoiceAgentClient(scope),
                 setDeferredTargetSessionContext: vi.fn() });
             expect(startedSessions.at(-1)).toBe(history);
-            expect(admittedStart().launchProfileId).toBe(bound ? 'cached-profile' : undefined);
+            expect(admittedStart().presetId).toBe(bound ? 'cached-profile' : undefined);
             expect(admittedStart().profileId).toBeUndefined();
-            expect(admittedStart().profileSourceCustody).toBeUndefined();
+            expect(admittedStart().runProfileSourceCustody).toBeUndefined();
             const { resolveVoiceWelcomeText } = await import('./voiceWelcomeText');
             if (!bound) expect(admittedPolicy()?.welcome?.text).toBe(resolveVoiceWelcomeText('en'));
         } finally {
@@ -1289,7 +1289,7 @@ describe('initializeVoiceAgentHandle', () => {
                 setDeferredTargetSessionContext: vi.fn(),
             });
             expect(buildBackendTargetKeyV2(admittedStart().backendTarget)).toBe(buildAgentUniverseBackendTargetKey('claude'));
-            expect(admittedStart()).toMatchObject({ launchProfileId: 'raw-profile' });
+            expect(admittedStart()).toMatchObject({ presetId: 'raw-profile' });
             expect(admittedStart().chatModelId).toBeUndefined();
             expect(admittedStart().commitModelId).toBeUndefined();
         } finally {

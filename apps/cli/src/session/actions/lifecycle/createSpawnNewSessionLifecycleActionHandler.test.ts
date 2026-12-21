@@ -99,7 +99,7 @@ describe('createSpawnNewSessionLifecycleActionHandler', () => {
       },
     });
 
-    expect(await start({ directory: '/repo', profileId: 'focused',
+    expect(await start({ directory: '/repo', presetId: 'focused',
       backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
       connectedServices: { v: 2, bindingsByServiceId: {} },
     })).toMatchObject({ type: 'error', errorDetail: { code: 'invalid_params' } });
@@ -349,7 +349,7 @@ describe('createSpawnNewSessionLifecycleActionHandler', () => {
           identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
         },
         modelSelection: null,
-        profileId: 'profile-shared',
+        presetId: 'profile-shared',
         allowedTools: ['mcp__wilson-intake__*'],
         unlistedTools: 'deny',
         identity: { bot: { kind: 'bot' }, createdAsBot: true },
@@ -385,7 +385,7 @@ describe('createSpawnNewSessionLifecycleActionHandler', () => {
     expect(spawnSession).toHaveBeenCalledWith(expect.objectContaining({
       sessionCreationTag,
       sessionCreationCorrespondence,
-      profileId: 'profile-shared',
+      presetId: 'profile-shared',
       allowedTools: ['mcp__wilson-intake__*'],
       unlistedTools: 'deny',
       secretReferenceOverlay,
@@ -425,7 +425,7 @@ describe('createSpawnNewSessionLifecycleActionHandler', () => {
           identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
         },
         modelSelection: null,
-        profileId: 'profile-original',
+        presetId: 'profile-original',
         allowedTools: ['mcp__wilson-intake__*'],
         unlistedTools: 'deny',
         secretReferenceOverlay: {
@@ -453,11 +453,11 @@ describe('createSpawnNewSessionLifecycleActionHandler', () => {
       { allowedTools: ['Bash'], unlistedTools: 'deny' as const },
       { allowedTools: correspondence.recipe.allowedTools, unlistedTools: 'ask' as const },
       {
-        profileId: 'profile-other',
+        presetId: 'profile-other',
         secretReferenceOverlay: correspondence.recipe.secretReferenceOverlay,
       },
       {
-        profileId: correspondence.recipe.profileId,
+        presetId: correspondence.recipe.presetId,
         secretReferenceOverlay: {
           v: 1 as const,
           bindings: {
@@ -501,7 +501,7 @@ describe('createSpawnNewSessionLifecycleActionHandler', () => {
         configuredBackendId: 'review-bot',
         sourceKind: 'configured',
       },
-      profileId: 'profile-shared',
+      presetId: 'profile-shared',
       secretReferenceOverlay: {
         v: 1,
         bindings: {
@@ -535,7 +535,7 @@ describe('createSpawnNewSessionLifecycleActionHandler', () => {
     await handler({
       directory: privateDirectory,
       machineId: privateMachineId,
-      profileId: privateProfileId,
+      presetId: privateProfileId,
       backendTarget: {
         kind: 'backend',
         backendId: privateBackendId,

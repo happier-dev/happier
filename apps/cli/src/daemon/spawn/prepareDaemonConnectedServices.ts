@@ -510,7 +510,7 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
     let providerHomeSource: ProcessEnvInput | undefined;
     if (providerNativeHome) {
         const profileEnvironment = expandSpawnProfileEnvironment(
-            input.profileEnvironmentVariables ?? options.environmentVariables ?? {}, options.profileId, input.processEnv,
+            input.profileEnvironmentVariables ?? options.environmentVariables ?? {}, options.presetId, input.processEnv,
         );
         const homeKeys = createAllowedEnvKeySet([providerNativeHome.environmentKey]);
         let explicitHome: string | undefined;

@@ -10,6 +10,13 @@ describe('prompt link payload', () => {
         )).toEqual({ directoryKind: 'managed', prompt: 'retain this offer' });
     });
 
+    it('retains the selected Preset from a chooser without accepting the retired route operand', () => {
+        expect(readNewSessionRouteParams(
+            { presetId: 'earlier', prompt: 'retain this offer' },
+            { presetId: ['saved-preset'], profileId: 'stale-profile' },
+        )).toEqual({ presetId: 'saved-preset', prompt: 'retain this offer' });
+    });
+
     it('preserves prompt whitespace and joining characters with offsets in the normalized preview', () => {
         const prompt = ' 👩\u200d💻\u200bक्\u200cष\ufeff\u2060✌️é ';
         expect(readPromptLinkOffer({ prompt, permissionMode: 'yolo' }, 'session')).toEqual({

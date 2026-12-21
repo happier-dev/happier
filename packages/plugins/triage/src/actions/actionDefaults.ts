@@ -32,8 +32,8 @@ export async function prepareTriageActionDefaultsV1(
     const options = deps.signal ? { signal: deps.signal } : undefined;
     const saved = action.savedDefaults;
     const profile = await saveTriageActionDefaultProfileV1({
-        profileId: input.profileId, placement: input.placement, checkout: input.checkout,
-        ...(saved ? { ownedProfileId: saved.profileId } : {}),
+        presetId: input.presetId, placement: input.placement, checkout: input.checkout,
+        ...(saved ? { ownedPresetId: saved.presetId } : {}),
     }, { actions, mintId: deps.mintActionId, ...(deps.signal ? { signal: deps.signal } : {}) });
 
     let promptDocumentId: string;
@@ -64,8 +64,8 @@ export async function prepareTriageActionDefaultsV1(
     return { command: {
         kind: 'update', actionId: action.actionId, expectedRevision: current.revision,
         label: input.label, enabled: action.enabled, appliesTo: action.appliesTo, workspaceMode: action.workspaceMode,
-        profileId: profile.profileId,
+        presetId: profile.presetId,
         target: { kind: 'agent', promptInvocationId, delivery: triageActionDeliveryForLaunchModeV1(input.launchMode) },
-        savedDefaults: { promptDocumentId, promptInvocationId, profileId: profile.profileId },
+        savedDefaults: { promptDocumentId, promptInvocationId, presetId: profile.presetId },
     } };
 }

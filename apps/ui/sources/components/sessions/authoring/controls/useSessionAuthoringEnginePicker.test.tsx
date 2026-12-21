@@ -117,7 +117,7 @@ it.each(['same engine', 'mixed engines'] as const)('stages a model without clear
     const hook = await renderHook(() => useSessionAuthoringEnginePicker({
         values: WorkflowSessionAuthoringSelectionSchema.parse({
             agentTarget,
-            profileId: 'workflow-profile',
+            presetId: 'workflow-profile',
             runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } },
             connectedServices: { v: 2, bindingsByServiceId: {
                 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'served-pool' },
@@ -155,7 +155,7 @@ it('offers models probed with the authored service, profile and runtime instead 
     const serverId = await restoreModelProbeMachine(machineId);
     const values = WorkflowSessionAuthoringSelectionSchema.parse({
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-        profileId: 'workflow-profile',
+        presetId: 'workflow-profile',
         runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } },
         connectedServices: { v: 2, bindingsByServiceId: {
             'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'served-pool' },
@@ -172,7 +172,7 @@ it('offers models probed with the authored service, profile and runtime instead 
     const screen = await renderScreen(detail);
     await waitForHomeGovernance(() => {
         expect(nativeModelRequests()[0]?.params, screen.getTextContent()).toMatchObject({ connectedServices: values.connectedServices,
-            profileId: values.profileId, runtimeDescriptorV1: values.runtimeDescriptorV1 });
+            presetId: values.presetId, runtimeDescriptorV1: values.runtimeDescriptorV1 });
     });
     await vi.waitFor(() => expect(screen.findByTestId('model-picker-overlay-option:["agent:happier.agent.codex/codex",null,"terra"]')).not.toBeNull());
 });

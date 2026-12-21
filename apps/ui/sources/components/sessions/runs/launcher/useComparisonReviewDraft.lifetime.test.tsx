@@ -265,13 +265,13 @@ async function ready(controller: Controller) {
 
 describe('comparison review controller — real readiness and admission lifetime', () => {
     it('plans a captured comparison with the available addressed Profile when its default is disabled', async () => {
-        const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } as const;
-        const reviewer = { profileId: 'fixture.claude/security', profileSourceCustody, options: { securityFocus: 'orders' } };
+        const runProfileSourceCustody = { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } as const;
+        const reviewer = { runProfileId: 'fixture.claude/security', runProfileSourceCustody, options: { securityFocus: 'orders' } };
         const defaultRow = { engineId: 'claude', label: 'Claude', enabled: false, unavailableCode: 'review_scope_unsupported',
-            profileId: 'fixture.claude/default', profileSourceCustody, capabilities: { structuredNarration: true } };
+            runProfileId: 'fixture.claude/default', runProfileSourceCustody, capabilities: { structuredNarration: true } };
         const { controller, admission } = await setup({ reviewerOptions: reviewer,
             inventoryRows: ReviewEngineInventorySchema.parse({ items: [defaultRow], selectionItems: [{
-                ...defaultRow, enabled: true, unavailableCode: undefined, profileId: reviewer.profileId,
+                ...defaultRow, enabled: true, unavailableCode: undefined, runProfileId: reviewer.runProfileId,
             }] }) });
         await vi.waitFor(() => expect(controller.getCurrent().inventory.status).toBe('ready'));
         expect(controller.getCurrent().comparison.plan).toMatchObject({ canStart: true, reviewers: [{ ...reviewer, engineId: 'claude' }] });

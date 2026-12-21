@@ -56,7 +56,7 @@ export default React.memo(function ProfilePickerScreen() {
         draftId?: string;
         selectedId?: string;
         machineId?: string;
-        profileId?: string | string[];
+        presetId?: string | string[];
         secretRequirementResultId?: string;
         spawnServerId?: string;
     }>();
@@ -74,13 +74,13 @@ export default React.memo(function ProfilePickerScreen() {
     const selectedId = typeof params.selectedId === 'string' ? params.selectedId : '';
     const dataId = typeof params.dataId === 'string' ? params.dataId : undefined;
     const machineId = typeof params.machineId === 'string' ? params.machineId : undefined;
-    const profileId = Array.isArray(params.profileId) ? params.profileId[0] : params.profileId;
+    const presetId = Array.isArray(params.presetId) ? params.presetId[0] : params.presetId;
     const secretRequirementResultId = typeof params.secretRequirementResultId === 'string' ? params.secretRequirementResultId : '';
     const hasUsableRouteState = Boolean(
         selectedId.trim()
         || dataId?.trim()
         || machineId?.trim()
-        || (typeof profileId === 'string' && profileId.trim().length > 0)
+        || (typeof presetId === 'string' && presetId.trim().length > 0)
         || secretRequirementResultId.trim(),
     );
     const spawnServerId = resolveSpawnServerRouteParam(params.spawnServerId);
@@ -135,7 +135,7 @@ export default React.memo(function ProfilePickerScreen() {
         params.backendTargetKey,
         preferredBackendTarget,
     ]);
-    const setParamsOnPreviousAndClose = React.useCallback((next: { profileId: string; secretId?: string; secretSessionOnlyId?: string }) => {
+    const setParamsOnPreviousAndClose = React.useCallback((next: { presetId: string; secretId?: string; secretSessionOnlyId?: string }) => {
         const returnMode = setNewSessionPickerReturnParams({
             navigation,
             router,
@@ -168,7 +168,7 @@ export default React.memo(function ProfilePickerScreen() {
         }
 
         const entry = getTempData<{
-            profileId: string;
+            presetId: string;
             revertOnCancel: boolean;
             result: SecretRequirementModalResult;
         }>(secretRequirementResultId);
@@ -196,15 +196,15 @@ export default React.memo(function ProfilePickerScreen() {
             return;
         }
 
-        const resolvedProfileId = entry.profileId;
+        const resolvedProfileId = entry.presetId;
         if (result.action === 'useMachine') {
-            setParamsOnPreviousAndClose({ profileId: resolvedProfileId, secretId: '' });
+            setParamsOnPreviousAndClose({ presetId: resolvedProfileId, secretId: '' });
             return;
         }
 
         if (result.action === 'enterOnce') {
             const tempId = storeTempData({ secret: result.value });
-            setParamsOnPreviousAndClose({ profileId: resolvedProfileId, secretSessionOnlyId: tempId });
+            setParamsOnPreviousAndClose({ presetId: resolvedProfileId, secretSessionOnlyId: tempId });
             return;
         }
 
@@ -219,7 +219,7 @@ export default React.memo(function ProfilePickerScreen() {
                     },
                 });
             }
-            setParamsOnPreviousAndClose({ profileId: resolvedProfileId, secretId: result.secretId });
+            setParamsOnPreviousAndClose({ presetId: resolvedProfileId, secretId: result.secretId });
             return;
         }
 
@@ -245,7 +245,7 @@ export default React.memo(function ProfilePickerScreen() {
                         selectedMachineId: machineId ?? null,
                         targetServerId: spawnServerId ?? null,
                     }),
-                    profileId: profile.id,
+                    presetId: profile.id,
                     secretEnvVarName: requiredSecretName,
                     secretEnvVarNames: requiredSecretNames.join(','),
                     revertOnCancel: '0',
@@ -262,13 +262,13 @@ export default React.memo(function ProfilePickerScreen() {
 
             if (result.action === 'useMachine') {
                 // Explicit choice: prefer machine key (do not auto-apply defaults in parent).
-                setParamsOnPreviousAndClose({ profileId: profile.id, secretId: '' });
+                setParamsOnPreviousAndClose({ presetId: profile.id, secretId: '' });
                 return;
             }
 
             if (result.action === 'enterOnce') {
                 const tempId = storeTempData({ secret: result.value });
-                setParamsOnPreviousAndClose({ profileId: profile.id, secretSessionOnlyId: tempId });
+                setParamsOnPreviousAndClose({ presetId: profile.id, secretSessionOnlyId: tempId });
                 return;
             }
 
@@ -282,7 +282,7 @@ export default React.memo(function ProfilePickerScreen() {
                         },
                     });
                 }
-                setParamsOnPreviousAndClose({ profileId: profile.id, secretId: result.secretId });
+                setParamsOnPreviousAndClose({ presetId: profile.id, secretId: result.secretId });
             }
         };
 
@@ -308,7 +308,7 @@ export default React.memo(function ProfilePickerScreen() {
         profilePreviewRequest.current?.abort();
         const controller = new AbortController();
         profilePreviewRequest.current = controller;
-        const profileId = profile.id;
+        const presetId = profile.id;
         const requiredSecretNames = getRequiredSecretEnvVarNames(profile);
         const machineEnvReadyByName: Record<string, boolean> = {};
 
@@ -337,7 +337,7 @@ export default React.memo(function ProfilePickerScreen() {
         const satisfaction = getSecretSatisfaction({
             profile,
             secrets,
-            defaultBindings: secretBindingsByProfileId[profileId] ?? null,
+            defaultBindings: secretBindingsByProfileId[presetId] ?? null,
             machineEnvReadyByName: machineId ? machineEnvReadyByName : null,
         });
 
@@ -347,7 +347,7 @@ export default React.memo(function ProfilePickerScreen() {
             const only = requiredSecretNames[0]!;
             const item = satisfaction.items.find((i) => i.envVarName === only) ?? null;
             if (item?.satisfiedBy === 'defaultSaved' && item.savedSecretId) {
-                setParamsOnPreviousAndClose({ profileId, secretId: item.savedSecretId });
+                setParamsOnPreviousAndClose({ presetId, secretId: item.savedSecretId });
                 return;
             }
         }
@@ -360,7 +360,7 @@ export default React.memo(function ProfilePickerScreen() {
             }
         }
 
-        setParamsOnPreviousAndClose({ profileId });
+        setParamsOnPreviousAndClose({ presetId });
     }, [machineId, openSecretModal, secretBindingsByProfileId, secrets, setParamsOnPreviousAndClose, spawnServerId]);
 
     const allRequiredSecretNames = React.useMemo(() => {
@@ -389,14 +389,14 @@ export default React.memo(function ProfilePickerScreen() {
     }, [machineEnvPresence.isLoading, machineEnvPresence.isPreviewEnvSupported, machineEnvPresence.meta, machineId]);
 
     const handleDefaultEnvironmentPress = React.useCallback(() => {
-        setParamsOnPreviousAndClose({ profileId: '' });
+        setParamsOnPreviousAndClose({ presetId: '' });
     }, [setParamsOnPreviousAndClose]);
 
     React.useEffect(() => {
-        if (typeof profileId === 'string' && profileId.length > 0) {
-            setParamsOnPreviousAndClose({ profileId });
+        if (typeof presetId === 'string' && presetId.length > 0) {
+            setParamsOnPreviousAndClose({ presetId });
         }
-    }, [profileId, setParamsOnPreviousAndClose]);
+    }, [presetId, setParamsOnPreviousAndClose]);
 
     const pushProfileEdit = React.useCallback((nextParams: Readonly<Record<string, string>>) => {
         router.push({
@@ -419,12 +419,12 @@ export default React.memo(function ProfilePickerScreen() {
         pushProfileEdit({});
     }, [pushProfileEdit]);
 
-    const openProfileEdit = React.useCallback((profileId: string) => {
-        pushProfileEdit({ profileId });
+    const openProfileEdit = React.useCallback((presetId: string) => {
+        pushProfileEdit({ presetId });
     }, [pushProfileEdit]);
 
-    const openProfileDuplicate = React.useCallback((cloneFromProfileId: string) => {
-        pushProfileEdit({ cloneFromProfileId });
+    const openProfileDuplicate = React.useCallback((cloneFromPresetId: string) => {
+        pushProfileEdit({ cloneFromPresetId });
     }, [pushProfileEdit]);
 
     const handleAddProfile = React.useCallback(() => {
@@ -443,7 +443,7 @@ export default React.memo(function ProfilePickerScreen() {
                     onPress: async () => {
                         try {
                             await deleteAiLaunchProfile(profile.id);
-                            if (selectedId === profile.id) setParamsOnPreviousAndClose({ profileId: '' });
+                            if (selectedId === profile.id) setParamsOnPreviousAndClose({ presetId: '' });
                         } catch (error) {
                             Modal.alert(
                                 t('common.error'),

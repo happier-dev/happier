@@ -48,7 +48,7 @@ describe('resolveProfileForAgent', () => {
         resolveProfileForAgent({ agentId: 'claude', query: id, customProfiles: [] });
       } catch (error) {
         expect(error).toMatchObject({ code: 'legacy_profile_removed' });
-        expect((error as Error).message).toContain('omit --profile');
+        expect((error as Error).message).toContain('omit --preset');
       }
     }
   });

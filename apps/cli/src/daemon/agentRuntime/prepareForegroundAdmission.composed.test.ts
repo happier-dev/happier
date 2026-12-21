@@ -209,7 +209,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
       }), 2);
       const { normalizeSessionCreateSpawnRequest } = await import('@/cli/commands/session/create/normalizeSessionCreateSpawnRequest');
       const authored = await normalizeSessionCreateSpawnRequest({
-        directory: fixture.home, profileId: 'Profile', backendTargetKey: null, modelId: 'chosen-model',
+        directory: fixture.home, presetId: 'Profile', backendTargetKey: null, modelId: 'chosen-model',
       }, {
         activeServerId: configuration.activeServerId,
         defaultAgentId: fixture.agentId,
@@ -219,7 +219,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
       });
       expect(authored.input).not.toHaveProperty('agentTarget');
       expect(authored.input).toMatchObject({
-        profileId: 'profile-1', modelSelectionInput: { modelId: 'chosen-model', updatedAt: 50 },
+        presetId: 'profile-1', modelSelectionInput: { modelId: 'chosen-model', updatedAt: 50 },
       });
     });
   });
@@ -227,7 +227,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
   it('preserves the selected Profile refusal in runner and terminal output', async () => {
     await withForegroundProviderFixture({}, async fixture => {
       const response = ForegroundAgentRuntimeAdmissionResponseV1Schema.parse(
-        await fixture.prepare({ profileId: 'missing-profile' }),
+        await fixture.prepare({ presetId: 'missing-profile' }),
       );
       expect(response).toMatchObject({ ok: false, error: {
         code: 'provider_agent_runtime_unsupported',
@@ -245,7 +245,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
       const fetches = vi.spyOn(globalThis, 'fetch');
       const providerFeatureRequests = () => fetches.mock.calls.filter(([input]) =>
         new URL(input instanceof Request ? input.url : String(input)).pathname === '/v1/features').length;
-      const request = { profileId: undefined };
+      const request = { presetId: undefined };
       const blocked = await fixture.prepare(request, { organizationPolicy: { status: 'loaded',
         policy: { schemaVersion: 3, organization: 'Restricted Machine', limits: { permissionCeiling: 'read-only' } } } });
       expect(blocked).toMatchObject({ ok: false });
@@ -299,7 +299,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
         credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
         encryptionKey: credentials.encryption.secret, encryptionVariant: 'legacy', agentState: null,
         metadata: { path: fixture.directory, flavor: 'codex', machineId: 'machine-1',
-          profileId: 'profile-1', permissionMode: 'yolo', permissionModeUpdatedAt: 100 },
+          presetId: 'profile-1', permissionMode: 'yolo', permissionModeUpdatedAt: 100 },
       });
       const readHome = axios.get;
       const readSession = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
@@ -457,7 +457,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
       await mkdir(tmp, { recursive: true });
       await writeFile(blockedDirectory, 'A file blocks creation of this directory');
       const response = ForegroundAgentRuntimeAdmissionResponseV1Schema.parse(
-        await fixture.prepare({ profileId: undefined, selection: undefined }),
+        await fixture.prepare({ presetId: undefined, selection: undefined }),
       );
       expect(response).toMatchObject({ ok: false, error: {
         code: 'provider_agent_runtime_unsupported',
@@ -469,7 +469,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
 
   it.each(['directly', 'sandbox'] as const)('preserves native fork locality under %s Session policy', async kind => {
     await withForegroundProviderFixture({}, async fixture => {
-      const result = await fixture.prepare({ profileId: undefined, nativeFork: true }, {
+      const result = await fixture.prepare({ presetId: undefined, nativeFork: true }, {
         readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {
           isolationPolicyV1: { configuredSandboxes: { local: {
             provisioner: { pluginId: 'acme.sandbox', localId: 'sandbox' }, presetId: 'preset' } }, workKinds: {
@@ -490,7 +490,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
   });
   it('hands a new policy-Machine start to session.spawn_new before issuing local Agent authority', async () => {
     await withForegroundProviderFixture({}, async fixture => {
-      const result = await fixture.prepare({ profileId: undefined }, {
+      const result = await fixture.prepare({ presetId: undefined }, {
         readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {
           isolationPolicyV1: { configuredSandboxes: {}, workKinds: {
             sessions: { kind: 'directly' }, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' },
@@ -505,7 +505,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
   it.each(['setup_pending', 'off', 'unread'] as const)('answers a fresh foreground Codex start with %s Machine policy while binding is pending', async state => {
     await withForegroundProviderFixture({}, async fixture => {
       const binding = Promise.withResolvers<void>();
-      const { machineId, ...request } = fixture.request({ profileId: undefined, selection: undefined });
+      const { machineId, ...request } = fixture.request({ presetId: undefined, selection: undefined });
       const owner = createForegroundAgentRuntimeAdmissionOwner({
         prepare: (admitted, signal) => fixture.prepare(admitted, {
           signal,
@@ -574,7 +574,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
       vi.stubEnv(resolveAgentCliOverrideEnvKey('codex'), join(fixture.home, 'missing-agent-cli'));
       vi.stubEnv('PATH', '');
       try {
-        const refusal = await fixture.prepare({ profileId: undefined });
+        const refusal = await fixture.prepare({ presetId: undefined });
         expect(ForegroundAgentRuntimeAdmissionResponseV1Schema.parse(refusal)).toMatchObject({
           ok: false, error: { code: 'agent_cli_missing' },
         });
@@ -624,7 +624,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
       }));
       try {
         if (hasReceipt) {
-          const result = await spawn({ directory: fixture.directory, profileId: 'profile-1',
+          const result = await spawn({ directory: fixture.directory, presetId: 'profile-1',
             spawnActionContext: { surface: 'rpc', admittedPresetSecretBindingsV1: references },
             backendTarget: fixture.request().backendTarget, connectedServices: { v: 2, bindingsByServiceId: {} } });
           expect(fixture.sessionBirths).toHaveLength(0);
@@ -677,7 +677,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
       try {
         expect(admitted).toMatchObject({ ok: true, prepared: {
           permissionMode: 'read-only',
-          startRecipe: { profileId: 'profile-1', capabilitySelection: { skills: { forceIncludeSkillIds: ['retained-skill'] } } },
+          startRecipe: { presetId: 'profile-1', capabilitySelection: { skills: { forceIncludeSkillIds: ['retained-skill'] } } },
         } });
       } finally {
         if (admitted.ok) await admitted.prepared.cleanup();
@@ -811,7 +811,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
       try {
         expect(result).toMatchObject({ ok: true, prepared: {
           initialSessionRolesV1: { roleId: 'builder', sessionRoles: { builder: { roleId: 'builder' } } },
-          startRecipe: { profileId: 'profile-1', ...expected },
+          startRecipe: { presetId: 'profile-1', ...expected },
         } });
       } finally {
         if (result.ok) await result.prepared.cleanup();
@@ -947,7 +947,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
   it('applies canonical Provider auth isolation before foreground Connected Account materialization', async () => {
     await withForegroundProviderFixture({}, async (fixture) => {
       const admitted = await fixture.prepare({
-        profileId: undefined, accountSettingsScopeKey: undefined, accountSettingsVersion: undefined,
+        presetId: undefined, accountSettingsScopeKey: undefined, accountSettingsVersion: undefined,
         connectedServices: { v: 1, bindingsByServiceId: {
           'openai-codex': { source: 'connected', selection: 'profile', profileId: 'must-be-suppressed' },
         } },
@@ -1037,7 +1037,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
     { model: 'different', confirmed: false }, { model: 'different', confirmed: true },
   ] as const)('reconciles an admitted Provider metadata selection without another secret acquisition ($model model, confirmed $confirmed)', async ({ model, confirmed }) => {
     await withForegroundProviderFixture({}, async fixture => {
-      const admitted = await fixture.prepare({ profileId: undefined });
+      const admitted = await fixture.prepare({ presetId: undefined });
       if (!admitted.ok) throw new Error(admitted.error.code);
       try {
         const claimed = await admitted.prepared.claim({ canonicalSessionId: 'session-1', httpPort: 40123,

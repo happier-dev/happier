@@ -21,6 +21,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 
 import { createDeferred, flushHookEffects, renderScreen, standardCleanup, type RenderScreenResult } from '@/dev/testkit';
 
@@ -462,7 +463,7 @@ describe('Settings › Profiles detail: machine scope and unsaved navigation', (
 
         expect(saved).toBe(true);
         expect(applyProfileSaveSpy).toHaveBeenCalledWith(expect.objectContaining({ id: draftForm.profile.id }));
-        expect(routerSpies.replace).toHaveBeenCalledWith(`/settings/profiles/${encodeURIComponent(draftForm.profile.id)}`);
+        expect(routerSpies.replace).toHaveBeenCalledWith(`/settings/session-presets/${encodeURIComponent(draftForm.profile.id)}`);
 
         routerSpies.replace.mockClear();
         defaultModalDecision = 'save';
@@ -509,7 +510,7 @@ describe('Settings › Profiles detail: machine scope and unsaved navigation', (
         expect(profileRows.get(draftId)).toMatchObject({ revision: originalRevision + 1,
             record: { id: draftId, definition: { kind: 'inline', profile: { name } } } });
         expect(routerSpies.replace).toHaveBeenCalledOnce();
-        expect(routerSpies.replace).toHaveBeenCalledWith(`/settings/profiles/${encodeURIComponent(draftId)}`);
+        expect(routerSpies.replace).toHaveBeenCalledWith(`/settings/session-presets/${encodeURIComponent(draftId)}`);
     });
 
     it('opens Provider migration before editing a retained built-in Profile', async () => {
@@ -608,9 +609,10 @@ async function seedFocusedAccount(artifacts: Record<string, DecryptedArtifact> =
             profileId = source.id;
         }
         const record = ProfileRecordV1Schema.parse({ v: 1, id: profileId,
-            // A pre-V2 definition is stored as a legacy row; only V2 bodies are inline definitions.
             definition: artifactId ? { kind: 'artifact', artifactId }
-                : 'v' in source && source.v === 2 ? { kind: 'inline', profile: source } : { kind: 'legacy', profile: source },
+                : 'v' in source && source.v === SESSION_PRESET_BODY_VERSION
+                    ? { kind: 'inline', profile: source }
+                    : { kind: 'legacy', profile: source },
             enabled: true, secretBindings: {}, promptStack: [], skillSeeds: [] });
         profileRows.set(record.id, { record, revision: profileRevision });
     }
@@ -666,7 +668,7 @@ describe('Settings › Profiles detail: Share…', () => {
         await seedFocusedAccount({
             'artifact-team': {
                 id: 'artifact-team', isDecrypted: true, title: 'Team profile',
-                header: { kind: 'launch-profile.v1', profileId: 'team-v2', name: 'Team profile', title: 'Team profile' },
+                header: { kind: 'launch-profile.v1', presetId: 'team-v2', name: 'Team profile', title: 'Team profile' },
                 body: JSON.stringify(publishedProfileContent),
                 headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
             },
@@ -680,7 +682,7 @@ describe('Settings › Profiles detail: Share…', () => {
         expect(shareState.shown).toHaveLength(1);
         expect(shareState.shown[0]).toMatchObject({
             chrome: { testID: 'document-share-modal' },
-            props: { kind: 'launch-profile.v1', artifactId: 'artifact-team', linkPath: '/settings/profiles/team-v2' },
+            props: { kind: 'launch-profile.v1', artifactId: 'artifact-team', linkPath: '/settings/session-presets/team-v2' },
         });
 
         // "Send a copy instead" hands over the value-free document itself, never Settings values.
@@ -697,8 +699,8 @@ describe('Settings › Profiles detail: Share…', () => {
 
         await waitForHomeGovernance(() => {
             expect(shareState.calls).toEqual([{
-                actionId: 'launch_profiles.publish',
-                input: { profileId: savedV2Profile.id },
+                actionId: 'session_presets.publish',
+                input: { presetId: savedV2Profile.id },
                 context: expect.objectContaining({ surface: 'ui', authority: 'present_user', serverId: runtime.serverId }),
             }]);
             expect(shareState.alerts).toEqual([]);

@@ -1,3 +1,4 @@
+import { readSessionPresetIdFromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases';
 import type { MemorySearchQueryV1 } from '@happier-dev/protocol/memory/memorySearch';
 import { SESSION_LIST_PAGE_MAX_LIMIT, supportsSessionListProjectSelectionV1 } from '@happier-dev/protocol/sessions/listing/query';
 import { projectSessionOwnerCompatibilityViewV1, SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -214,7 +215,7 @@ export async function syncMemoryDocuments(params: Readonly<{
             machineId, directory: typeof metadata?.path === 'string' ? metadata.path : undefined,
             serverId: home.serverId, signal: params.signal, accountContext, projectPreparation,
             ...(!ownsSession ? { projectEntries: [] } : {}),
-            refreshCatalogs: !accountCatalogRefreshed || (typeof metadata?.profileId === 'string' && !profileCatalogRefreshed) });
+            refreshCatalogs: !accountCatalogRefreshed || (typeof readSessionPresetIdFromMetadata(metadata) === 'string' && !profileCatalogRefreshed) });
           // A finite admission shares the fresh Account/Profile catalog reads.
           accountCatalogRefreshed = true;
           if (prepared?.profileId) profileCatalogRefreshed = true;

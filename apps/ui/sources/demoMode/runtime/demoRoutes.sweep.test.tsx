@@ -412,7 +412,7 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
             return has('settings-notifications-push-troubleshooting');
         case 'settings/plugins/development':
             return has('settings.plugins.management.development.action.create');
-        case 'settings/profiles/new':
+        case 'settings/session-presets/new':
             return has('profile-slim-name');
         case 'settings/roles/new':
             return has('settings.roles.draft.name');
@@ -551,8 +551,8 @@ function rendersExpectedMissingRecord(route: string, params: Readonly<Record<str
             return params.profileId === missingRecordId
                 && content.includes(t('workflows.triggers.guided.profile.notFoundTitle'))
                 && content.includes(t('workflows.triggers.guided.profile.notFoundDescription'));
-        case 'settings/profiles/[profileId]':
-            return params.profileId === missingRecordId
+        case 'settings/session-presets/[presetId]':
+            return params.presetId === missingRecordId
                 && body.querySelector('[data-testid="settings.profiles.detail.notFound"]') !== null
                 && content.includes(t('profilesPage.notFoundTitle'));
         case 'settings/server/groups/[groupId]':

@@ -273,8 +273,9 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     backendTarget: typeof BackendTargetRefSchema;
     display: z.ZodMiniOptional<typeof ExecutionRunDisplaySchema>;
     launchOrigin: z.ZodMiniOptional<typeof ExecutionRunLaunchOriginSchema>;
-    profileId: z.ZodMiniOptional<z.ZodMiniString<string>>;
-    profileSourceCustody: z.ZodMiniOptional<typeof PluginSourceCustodyV1Schema>;
+    presetId: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    runProfileId: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    runProfileSourceCustody: z.ZodMiniOptional<typeof PluginSourceCustodyV1Schema>;
     requestedConfiguration: z.ZodMiniOptional<typeof ExecutionRunRequestedConfigurationSchema>;
     resolvedSelection: z.ZodMiniOptional<typeof ExecutionRunResolvedSelectionSchema>;
     permissionMode: z.ZodMiniString<string>;
@@ -310,8 +311,9 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
   backendTarget: BackendTargetRefSchema,
   display: z.optional(ExecutionRunDisplaySchema),
   launchOrigin: z.optional(ExecutionRunLaunchOriginSchema),
-  profileId: z.optional(z.string().check(z.minLength(1))),
-  profileSourceCustody: z.optional(PluginSourceCustodyV1Schema),
+  presetId: z.optional(z.string().check(z.minLength(1))),
+  runProfileId: z.optional(z.string().check(z.minLength(1))),
+  runProfileSourceCustody: z.optional(PluginSourceCustodyV1Schema),
   requestedConfiguration: z.optional(ExecutionRunRequestedConfigurationSchema),
   resolvedSelection: z.optional(ExecutionRunResolvedSelectionSchema),
   // Policy/class fields are required for client surfaces (e.g. to decide if send/resume controls apply).

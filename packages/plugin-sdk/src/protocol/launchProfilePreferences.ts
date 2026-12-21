@@ -7,7 +7,7 @@ import {
 import type { PluginActionInputById } from '../actions/actionTypeMap.generated.js';
 import type { ProtocolComposableSchema } from './protocolFacade.js';
 
-type Profile = PluginActionInputById['launch_profiles.create']['profile'];
+type Profile = PluginActionInputById['session_presets.create']['profile'];
 export type LaunchProfilePlacementPreferenceV1 = NonNullable<Profile['placement']>;
 export type LaunchProfileCheckoutPreferenceV1 = NonNullable<Profile['checkout']>;
 export type SessionDirectoryIntentV1 = NonNullable<ReturnType<typeof resolveLaunchProfilePlacementDirectoryIntentV1>>;

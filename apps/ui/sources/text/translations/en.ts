@@ -2187,8 +2187,8 @@ const enContextPages = {
     stackEmpty: "No documents yet. Add a prompt or a skill for every session to read first.",
     otherTitle: "Other sessions",
     voiceTitle: "Voice sessions",
-    profilesTitle: "Launch profiles",
-    profileCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'profile' : 'profiles'}`,
+    profilesTitle: "Session presets",
+    profileCount: ({ count }: { count: number }) => `${count} ${count === 1 ? 'preset' : 'presets'}`,
   },
   project: {
     description: ({ project }: { project: string }) => `What sessions and workers in ${project} read before they start.`,
@@ -2232,7 +2232,7 @@ const enPromptLibrary = {
   memoryUseInNewSessionsTitle: 'Use memory in new sessions',
   memoryUseInNewSessionsDescription: 'Applies when creating ordinary sessions, not to existing sessions.',
   memoryUpkeepInNewBotsTitle: 'Memory upkeep for new Bots',
-  memoryUpkeepInNewBotsDescription: 'Add a weekly memory-upkeep habit when a bot is created. Existing bots keep their habits.',
+  memoryUpkeepInNewBotsDescription: 'Add a weekly memory-upkeep automation when a Bot is created. Existing Bots keep their automations.',
   memoryUseInNewBotsTitle: 'Use memory in new bots',
   memoryUseInNewBotsDescription: 'Applies when creating bots, not to existing sessions.',
   surface: {
@@ -4751,8 +4751,8 @@ const enSettings = {
   usageSubtitle: 'Tokens and costs across your sessions, agents and models.',
   deploymentsSubtitle: 'Defaults for new project environments.',
   reportIssueSubtitle: 'Tell us what went wrong.',
-  profiles: "Launch profiles",
-  profilesSubtitle: 'Manage environment variable profiles for sessions',
+  profiles: "Session presets",
+  profilesSubtitle: "Reusable starting setups for sessions",
   secrets: 'Secrets',
   secretsSubtitle: 'Manage saved secrets (never shown again after entry)',
   terminal: 'Terminal',
@@ -7410,9 +7410,9 @@ const enSettingsProviders = {
     willMoveTitle: 'Will move to the provider',
     willMoveFooter:
       'Only these routing and credential names move. Secret values are never displayed.',
-    willKeepTitle: 'Will stay in the launch profile',
+    willKeepTitle: 'Will stay in the session preset',
     willKeepFooter:
-      'These launch-only settings remain with the profile after migration.',
+      'These settings stay with the preset after migration.',
     permissionDefaults: 'Permission defaults',
     persistenceDefaults: 'Session storage defaults',
   },
@@ -9064,11 +9064,11 @@ const enSettingsFeatures = {
   groupInactiveSessionsByProjectSubtitle:
     'Organize inactive chats under each project',
   enhancedSessionWizard: 'Enhanced Session Wizard',
-  enhancedSessionWizardEnabled: 'Profile-first session launcher active',
+  enhancedSessionWizardEnabled: 'Preset-first session launcher active',
   enhancedSessionWizardDisabled: 'Using standard session launcher',
-  profiles: "Launch profiles",
-  profilesEnabled: 'Profile selection enabled',
-  profilesDisabled: 'Profile selection disabled',
+  profiles: "Session presets",
+  profilesEnabled: 'Preset selection enabled',
+  profilesDisabled: 'Preset selection disabled',
   pickerSearch: 'Picker Search',
   pickerSearchSubtitle: 'Show a search field in machine and path pickers',
   machinePickerSearch: 'Machine search',
@@ -9562,25 +9562,25 @@ const enNewSession = {
   startAsPresets: 'Presets',
   wizardSection: {
     startAs: 'Start as',
-    profile: 'Profile',
+    profile: 'Preset',
     agent: 'Agent',
     model: 'Model',
     machine: 'Machine',
     folder: 'Folder',
     permission: 'Permissions',
   },
-  selectAiProfileTitle: 'Choose a profile',
+  selectAiProfileTitle: 'Choose a preset',
   selectAiProfileDescription:
-    'A profile applies environment variables and defaults to this session.',
-  changeProfile: 'Change Profile',
+    'A preset applies a starting setup to this session.',
+  changeProfile: 'Change preset',
   aiBackendSelectedByProfile:
-    'Your profile sets the agent. To change it, choose a different profile.',
+    'Your preset sets the agent. To change it, choose a different preset.',
   selectAiBackendTitle: 'Choose an agent',
   aiBackendLimitedByProfileAndMachineClis:
-    'Limited by your profile and the agents installed on this machine.',
+    'Limited by your preset and the agents installed on this machine.',
   aiBackendSelectWhichAiRuns: 'Choose which agent runs this session.',
   aiBackendNotCompatibleWithSelectedProfile:
-    'Not compatible with the selected profile.',
+    'Not compatible with the selected preset.',
   pluginLimitedToOtherProjects: "Limited to other projects",
   aiBackendCliNotDetectedOnMachine: ({ cli }: { cli: string }) =>
     `${cli} CLI not detected on this machine.`,
@@ -9597,8 +9597,8 @@ const enNewSession = {
   recipeComposerNoEligibleAgents: "No eligible agents can run on this Machine.",
   recipeComposerFolderRetained: "Kept as saved. This folder can't be loaded here right now.",
   recipeComposerDirectory: "Working directory",
-  profileUnavailableTurnedOff: "Profiles are off. Turn them on in Settings → Features to choose one.",
-  profileUnavailableNoneYet: "No profiles yet. Add one in Settings → Profiles to choose it here.",
+  profileUnavailableTurnedOff: "Session presets are off. Turn them on in Settings → Features to choose one.",
+  profileUnavailableNoneYet: "No presets yet. Add one in Settings → Session presets to choose it here.",
   chooseAgentFirst: "Choose an agent to set these.",
   selectWorkingDirectoryDescription:
     'Pick the folder used for commands and context.',
@@ -15587,7 +15587,7 @@ const enExecutionRuns = {
       intent: 'Intent',
       permissions: 'Permissions',
       backends: 'Backends',
-      profiles: "Launch profiles",
+      profiles: "Session presets",
       instructions: 'Instructions',
     },
     intents: {
@@ -15823,8 +15823,8 @@ const enSettingsActions = {
         subtitle: 'Set options such as thinking effort.',
       },
       allowProfileOverride: {
-        title: 'Launch profile',
-        subtitle: 'Use one of your launch profiles; its secrets stay hidden from the agent.',
+        title: 'Session preset',
+        subtitle: 'Use one of your session presets; its secrets stay hidden from the agent.',
       },
       allowEnvironmentVariables: {
         title: 'Environment variables',
@@ -22958,13 +22958,13 @@ const enSecrets = {
   missingForProfile: ({ env }: { env: string | null }) =>
     `Missing secret (${env ?? 'secret'}). Configure it on the machine or select/enter a secret.`,
   defaultForProfileTitle: 'Default secret',
-  defineDefaultForProfileTitle: 'Define default secret for this profile',
+  defineDefaultForProfileTitle: 'Define default secret for this preset',
   addSubtitle: 'Add a saved secret',
   noneTitle: 'None',
   noneSubtitle: 'Use machine environment or enter a secret for this session',
   emptyTitle: 'No saved keys',
   emptySubtitle:
-    'Add one to use secret-required profiles without setting machine env vars.',
+    'Add one to use presets that require secrets without setting machine environment variables.',
   savedHiddenSubtitle: 'Saved (value hidden)',
   defaultLabel: 'Default',
   fields: {
@@ -22998,10 +22998,10 @@ const enSecrets = {
 };
 
 const enProfiles = {
-  deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? 'Delete 1 profile?' : `Delete ${count} profiles?`,
+  deleteSelectedTitle: ({ count }: { count: number }) => count === 1 ? 'Delete 1 preset?' : `Delete ${count} presets?`,
   deleteSelectedConfirm: ({ count }: { count: number }) => count === 1
-    ? 'This profile will no longer be offered when starting a session.'
-    : `These ${count} profiles will no longer be offered when starting a session.`,
+    ? 'This preset will no longer be offered when starting a session.'
+    : `These ${count} presets will no longer be offered when starting a session.`,
   launchPlacement: {
     title: 'Where sessions run',
     footer:
@@ -23021,19 +23021,18 @@ const enProfiles = {
     createWorktree: 'Create a worktree',
     ask: 'Always ask',
   },
-  // Profile management feature
-  title: 'Profiles',
-  subtitle: 'Manage environment variable profiles for sessions',
+  title: 'Session presets',
+  subtitle: 'Reusable starting setups for sessions',
   sessionUses: ({ profile }: { profile: string }) =>
     `This session uses: ${profile}`,
   profilesFixedPerSession:
-    'Profiles are fixed per session. To use a different profile, start a new session.',
+    'Presets are fixed per session. To use a different preset, start a new session.',
   noProfile: 'Default environment',
-  noProfileDescription: 'Use the machine environment without profile variables',
+  noProfileDescription: 'Use the machine environment without preset variables',
   defaultModel: 'Default model',
-  addProfile: "Add launch profile",
-  profileName: 'Profile name',
-  enterName: 'Enter profile name',
+  addProfile: "Add session preset",
+  profileName: 'Preset name',
+  enterName: 'Enter preset name',
   baseURL: 'Base URL',
   authToken: 'Auth token',
   enterToken: 'Enter auth token',
@@ -23043,14 +23042,14 @@ const enProfiles = {
   tmuxTempDir: 'Tmux temp directory',
   enterTmuxTempDir: 'Enter temp directory path',
   tmuxUpdateEnvironment: 'Update environment automatically',
-  nameRequired: 'Profile name is required',
+  nameRequired: 'Preset name is required',
   deleteConfirm: ({ name }: { name: string }) =>
-    `Are you sure you want to delete the profile "${name}"?`,
-  editProfile: "Edit launch profile",
-  addProfileTitle: "Add launch profile",
+    `Are you sure you want to delete the preset "${name}"?`,
+  editProfile: "Edit session preset",
+  addProfileTitle: "Add session preset",
   builtIn: 'Built-in',
   custom: 'Custom',
-  builtInSaveAsHint: 'Saving a built-in profile creates a new custom profile.',
+  builtInSaveAsHint: 'Saving a built-in preset creates a new custom preset.',
   builtInNames: {
     anthropic: 'Anthropic (Default)',
     deepseek: 'DeepSeek (Reasoner)',
@@ -23064,19 +23063,19 @@ const enProfiles = {
   },
   groups: {
     favorites: 'Favorites',
-    custom: 'Your profiles',
-    builtIn: 'Built-in profiles',
+    custom: 'Your presets',
+    builtIn: 'Built-in presets',
   },
   actions: {
     viewEnvironmentVariables: 'Environment variables',
     addToFavorites: 'Add to favorites',
     removeFromFavorites: 'Remove from favorites',
-    editProfile: "Edit launch profile",
-    duplicateProfile: 'Duplicate profile',
-    deleteProfile: 'Delete profile',
+    editProfile: "Edit session preset",
+    duplicateProfile: 'Duplicate preset',
+    deleteProfile: 'Delete preset',
   },
   copySuffix: '(Copy)',
-  duplicateName: 'A profile with this name already exists',
+  duplicateName: 'A preset with this name already exists',
   setupInstructions: {
     title: 'Setup instructions',
     viewCloudGuide: 'View the Happier Cloud setup guide',
@@ -23084,7 +23083,7 @@ const enProfiles = {
   machineLogin: {
     title: 'CLI login',
     subtitle:
-      'This profile relies on a CLI login cache on the selected machine.',
+      'This preset relies on a CLI login cache on the selected machine.',
     status: {
       loggedIn: 'Logged in',
       notLoggedIn: 'Not logged in',
@@ -23105,18 +23104,18 @@ const enProfiles = {
     notConfigured: 'Not configured',
     checking: 'Checking…',
     missingConfigForProfile: ({ env }: { env: string }) =>
-      `This profile requires ${env} to be configured on the machine.`,
+      `This preset requires ${env} to be configured on the machine.`,
     modalTitle: 'Secret required',
     modalBody:
-      'This profile requires a secret.\n\nSupported options:\n• Use machine environment (recommended)\n• Use saved secret from app settings\n• Enter a secret for this session only',
+      'This preset requires a secret.\n\nSupported options:\n• Use machine environment (recommended)\n• Use saved secret from app settings\n• Enter a secret for this session only',
     sectionTitle: 'Requirements',
     sectionSubtitle:
       'These fields are used to preflight readiness and to avoid surprise failures.',
     secretEnvVarPromptDescription:
       'Enter the required secret environment variable name (e.g. OPENAI_API_KEY).',
     modalHelpWithEnv: ({ env }: { env: string }) =>
-      `This profile needs ${env}. Choose one option below.`,
-    modalHelpGeneric: 'This profile needs a secret. Choose one option below.',
+      `This preset needs ${env}. Choose one option below.`,
+    modalHelpGeneric: 'This preset needs a secret. Choose one option below.',
     chooseOptionTitle: 'Choose an option',
     manageSavedSecrets: 'Manage saved secrets',
     manageSavedSecretsSubtitle: "Opens Settings and leaves this step without choosing.",
@@ -23190,7 +23189,7 @@ const enProfiles = {
   },
   sessionStart: {
     title: 'When a session starts',
-    description: 'What a new session starts with when you pick this profile. You can still change any of it before starting.',
+    description: 'What a new session starts with when you pick this preset. You can still change any of it before starting.',
   },
   agentDefaults: {
     title: 'Agents',
@@ -23200,7 +23199,7 @@ const enProfiles = {
   defaultPermissions: {
     title: 'Default permissions',
     footer:
-      'Overrides the account-level default permissions for new sessions when this profile is selected.',
+      'Overrides the account-level default permissions for new sessions when this preset is selected.',
     accountDefaultSubtitle: ({ label }: { label: string }) =>
       `Account default: ${label}`,
     useAccountDefault: 'Use account default',
@@ -23209,7 +23208,7 @@ const enProfiles = {
   preferredAgent: {
     title: 'Preferred agent',
     footer:
-      'Start with this agent when the profile is selected. You can still change it before starting.',
+      'Start with this agent when the preset is selected. You can still change it before starting.',
     none: 'Choose when starting',
   },
   preferredModel: {
@@ -23222,7 +23221,7 @@ const enProfiles = {
   defaultStorage: {
     title: 'Default session type',
     footer:
-      'Overrides the account-level default Happier/direct session type for new sessions when this profile is selected.',
+      'Overrides the account-level default Happier/direct session type for new sessions when this preset is selected.',
     accountDefaultSubtitle: ({ label }: { label: string }) =>
       `Account default: ${label}`,
     useAccountDefault: 'Use account default',
@@ -23341,7 +23340,7 @@ const enProfiles = {
         'These environment variables are sent when starting the session. Values are resolved using the daemon on',
       descriptionFallbackMachine: 'the selected machine',
       descriptionSuffix: '.',
-      emptyMessage: 'No environment variables are set for this profile.',
+      emptyMessage: 'No environment variables are set for this preset.',
       checkingSuffix: '(checking…)',
       detail: {
         fixed: 'Fixed',
@@ -23353,7 +23352,7 @@ const enProfiles = {
     },
   },
   delete: {
-    title: 'Delete Profile',
+    title: 'Delete preset',
     message: ({ name }: { name: string }) =>
       `Are you sure you want to delete "${name}"? This action cannot be undone.`,
     confirm: 'Delete',

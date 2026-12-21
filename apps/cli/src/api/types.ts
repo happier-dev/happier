@@ -661,7 +661,7 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
    * Used for display/debugging across devices; runtime behavior is still driven by env vars at spawn.
    * Null indicates "no profile".
    */
-  profileId?: string | null,
+  presetId?: string | null,
   summary?: {
     text: string,
     updatedAt: number

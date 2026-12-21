@@ -40,7 +40,7 @@ const routeParamsState = vi.hoisted(() => ({
     current: {
         agentType: 'customAcp',
         dataId: 'draft-1',
-        profileId: 'deepseek',
+        presetId: 'deepseek',
         machineId: 'machine-2',
         secretEnvVarName: 'DEPLOY_TOKEN',
         secretEnvVarNames: 'DEPLOY_TOKEN',
@@ -90,7 +90,7 @@ describe('SecretRequirementPickerScreen replace fallback', () => {
         routeParamsState.current = {
             agentType: 'customAcp',
             dataId: 'draft-1',
-            profileId: 'deepseek',
+            presetId: 'deepseek',
             machineId: 'machine-2',
             secretEnvVarName: 'DEPLOY_TOKEN',
             secretEnvVarNames: 'DEPLOY_TOKEN',
@@ -181,7 +181,7 @@ describe('SecretRequirementPickerScreen replace fallback', () => {
                 ...BUNDLED_AGENT_ROUTE_PARAMS.claude,
                 dataId: 'draft-1',
                 machineId: 'machine-2',
-                profileId: 'deepseek',
+                presetId: 'deepseek',
                 secretRequirementResultId: expect.any(String),
                 spawnServerId: 'srv_picker_2',
             },
@@ -196,7 +196,7 @@ describe('SecretRequirementPickerScreen replace fallback', () => {
             throw new Error('Expected a real one-shot secret result id');
         }
         const { getTempData, peekTempData } = await import('@/utils/sessions/tempDataStore');
-        const expectedResult = { profileId: 'deepseek', revertOnCancel: false, result: { action: 'cancel' } };
+        const expectedResult = { presetId: 'deepseek', revertOnCancel: false, result: { action: 'cancel' } };
         expect(peekTempData(resultParams.secretRequirementResultId)).toEqual(expectedResult);
         expect(getTempData(resultParams.secretRequirementResultId)).toEqual(expectedResult);
         expect(peekTempData(resultParams.secretRequirementResultId)).toBeNull();

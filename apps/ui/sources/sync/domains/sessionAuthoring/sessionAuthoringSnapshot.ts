@@ -15,7 +15,7 @@ export type SessionAuthoringSnapshot = Readonly<{
     agentTarget: AgentExecutionTargetV1 | null;
     backendTarget: BackendTargetRefV2 | null;
     transcriptStorage: SessionAuthoringValueV1['transcriptStorage'];
-    profileId: SessionAuthoringValueV1['profileId'];
+    presetId: SessionAuthoringValueV1['presetId'];
     approvalProfileId?: SessionAuthoringValueV1['approvalProfileId'];
     permissionMode: SessionAuthoringValueV1['permissionMode'];
     permissionModeUpdatedAt: SessionAuthoringValueV1['permissionModeUpdatedAt'];

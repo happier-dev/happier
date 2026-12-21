@@ -134,9 +134,9 @@ function projectWorkflowReviewNewRoundReviewersV1(
       if (!leaf) return undefined;
       if (reviewer.kind === 'engine') {
         rows.push({ id, reviewer: Object.assign({}, reviewer,
-          reviewer.profileId ?? parsed.data.profileId ? { profileId: reviewer.profileId ?? parsed.data.profileId } : {},
-          reviewer.profileSourceCustody ?? parsed.data.profileSourceCustody
-            ? { profileSourceCustody: reviewer.profileSourceCustody ?? parsed.data.profileSourceCustody } : {}), continuity: 'fresh' });
+          reviewer.runProfileId ?? parsed.data.runProfileId ? { runProfileId: reviewer.runProfileId ?? parsed.data.runProfileId } : {},
+          reviewer.runProfileSourceCustody ?? parsed.data.runProfileSourceCustody
+            ? { runProfileSourceCustody: reviewer.runProfileSourceCustody ?? parsed.data.runProfileSourceCustody } : {}), continuity: 'fresh' });
         continue;
       }
       const { participant } = resolveWorkflowAcceptedStepSelectionV1(leaf, undefined, accepted.inputs);

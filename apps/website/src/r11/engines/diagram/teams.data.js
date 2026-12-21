@@ -170,7 +170,7 @@ export default {
         { t: 'Usage you can read', d: 'Requests, tokens and reported cost per credential. Members see their own.', icon: 'gauge', lights: ['key', 'maya'] },
       ] },
       { title: 'Your setup', items: [
-        { t: 'Share your setup', d: 'Workflows, Roles, Launch Profiles, Saved Secrets and Project Sources, each with its own access.', icon: 'workflow', lights: ['group'] },
+        { t: 'Share your setup', d: 'Workflows, Roles, Session presets, Saved Secrets and Project Sources, each with its own access.', icon: 'workflow', lights: ['group'] },
         { t: 'Project launch defaults', d: 'Team defaults for a project, with where they came from shown in New Session.', icon: 'branch', lights: ['session'] },
         { t: 'Company-wide rules', d: 'Single sign-on, directory sync and organization policy live on <a href="enterprise.html">Enterprise</a>.', icon: 'homes', lights: ['maya'] },
       ] },
@@ -180,7 +180,7 @@ export default {
     title: 'One Team, every kind of work',
     lede: 'The same people and Groups, shared across everything they use.',
     center: 'group',
-    items: [{ icon: 'sessions', label: 'Sessions' }, { icon: 'machines', label: 'Machines and Pools' }, { icon: 'key', label: 'Shared credentials' }, { icon: 'workflow', label: 'Workflows' }, { icon: 'plan', label: 'Roles and Launch Profiles' }, { icon: 'lock', label: 'Saved Secrets' }, { icon: 'folder', label: 'Project Sources' }],
+    items: [{ icon: 'sessions', label: 'Sessions' }, { icon: 'machines', label: 'Machines and Pools' }, { icon: 'key', label: 'Shared credentials' }, { icon: 'workflow', label: 'Workflows' }, { icon: 'plan', label: 'Roles and Session presets' }, { icon: 'lock', label: 'Saved Secrets' }, { icon: 'folder', label: 'Project Sources' }],
   },
   cta: {
     title: 'Bring one teammate into your next&nbsp;session.',

@@ -67,7 +67,7 @@ const correspondence = {
     execution: { machineId: 'machine-a', directory: { kind: 'path', path: '/workspace' } },
     organization: { folderId: null, tagIds: [] },
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-    modelSelection: null, profileId: null, requestedPermissionMode: null,
+    modelSelection: null, presetId: null, requestedPermissionMode: null,
     agentModeId: null, configuration: null, connectedServices: null, capabilitySelection: null,
     transcriptStorage: null, terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
   },

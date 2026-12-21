@@ -27,7 +27,7 @@ export { SESSION_COMPOSER_CHIP_FIELDS } from './sessionComposerChipFields';
 
 /** The recipe fields this composer edits through the Session-owned authoring controls, in reading order. */
 const AGENT_FIELDS: readonly SessionAuthoringFieldId[] = [
-    'agentTarget', 'modelSelection', 'acpSessionModeId', 'sessionConfigOptionOverrides', 'permissionMode', 'profileId', 'approvalProfileId',
+    'agentTarget', 'modelSelection', 'acpSessionModeId', 'sessionConfigOptionOverrides', 'permissionMode', 'presetId', 'approvalProfileId',
 ];
 const TOOL_FIELDS: readonly SessionAuthoringFieldId[] = [
     'capabilitySelection', 'connectedServices', 'unlistedTools', 'allowedTools',

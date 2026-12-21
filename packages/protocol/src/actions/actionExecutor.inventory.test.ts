@@ -141,13 +141,15 @@ it('preserves admitted native model ranks in the spawn catalog and ordinary choi
   const executor = createActionExecutor({
     ...createDeps(),
     resolveSessionSpawnAgentInventorySelection: () => ({ agentId: 'claude', backendTargetKey: 'backend:claude' }),
-    agentsModelsList: async () => ({ items: nativeModels.map(({ value, ...model }) => ({ modelId: value, ...model })) }),
+    agentsModelsList: async ({ probe }) => ({ items: probe?.presetId === 'work'
+      ? nativeModels.map(({ value, ...model }) => ({ modelId: value, ...model })) : [] }),
   });
   const result = await executor.execute('action.options.resolve', {
     actionId: 'session.spawn_new', fieldPath: 'modelSelection', optionsSourceId: 'agents.models.available',
     draftInput: {
       executionTarget: { serverId: 'local', machineId: 'm1' },
       directory: { kind: 'path', path: '/repo' },
+      presetId: 'work',
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
     },
   });

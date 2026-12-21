@@ -82,7 +82,7 @@ it('opens Send before any exact read and keeps the first eligible page selectabl
         readSession: exactRead,
         selectActionInput: async (payload: PluginUiSelectActionInputRequestV1) => select({ ...request, payload }),
     } as unknown as Parameters<typeof selectTriageSendRecipientV1>[0];
-    const pending = selectTriageSendRecipientV1(host, { action: { workspaceMode: 'repository', profileId: null }, repository },
+    const pending = selectTriageSendRecipientV1(host, { action: { workspaceMode: 'repository', presetId: null }, repository },
         { signal: controller.signal });
     try {
         const chooser = await Promise.race([shown.promise, pending.then(() => {

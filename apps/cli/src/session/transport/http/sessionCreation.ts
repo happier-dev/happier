@@ -32,7 +32,7 @@ import { deriveRestrictedSpawnSessionCreationTagV1, type SessionCreationAuthoriz
 import { SessionCreationCorrespondenceConflictError } from '@/api/session/sessionCreationCorrespondenceConflictError';
 import { SESSION_RECORD_ASSOCIATION_CONFLICT } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import { buildManagedSessionBirthProofPayloadV1, MANAGED_SESSION_BIRTH_HEADER_V1, readSessionCreationCorrespondence, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, SESSION_LAUNCH_HEADER_V1, type SessionLaunchHeaderV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { projectAutomationSessionLifecyclePresetId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
@@ -69,7 +69,7 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
   localBirthMachineId?: string;
   launchMachineId?: string;
   launchInstallationId?: string;
-  launchProfileId?: string;
+  presetId?: string;
   requestLaunchWitness?: boolean;
   initialProjectKey?: string | null;
   creationAuthorizationToken?: string;
@@ -97,7 +97,7 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
     ...(params.launchMachineId ? { machineId: params.launchMachineId,
       ...(params.launchInstallationId ? { installationId: params.launchInstallationId } : {}),
     } : {}),
-    ...(params.launchProfileId ? { profileDigest: projectAutomationSessionLifecycleLaunchProfileId(params.launchProfileId) } : {}),
+    ...(params.presetId ? { profileDigest: projectAutomationSessionLifecyclePresetId(params.presetId) } : {}),
   };
   const bindings = params.body.teamCredentialBindings;
   const hasTeamCredentialBindings = Array.isArray(bindings) && bindings.length > 0;
@@ -173,7 +173,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   metadata: Record<string, unknown>;
   agentState: Record<string, unknown> | null;
   launchMachineId?: string;
-  launchProfileId?: string;
+  presetId?: string;
   currentStorageState?: 'machine_only';
   externalSourceDates?: ExternalSessionSourceDatesV1;
   organizationPlacement?: SessionOrganizationPlacementV1;
@@ -306,7 +306,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
     body,
     ...('sharedMetadata' in body ? {
       launchMachineId: params.launchMachineId,
-      launchProfileId: params.launchProfileId,
+      presetId: params.presetId,
       ...rotatedLaunch,
     } : {}),
     ...(params.creationAuthorizationToken ? { creationAuthorizationToken: params.creationAuthorizationToken } : {}),

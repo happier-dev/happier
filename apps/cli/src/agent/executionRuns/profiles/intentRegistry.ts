@@ -205,9 +205,9 @@ function withDescriptorBehavior(
   return Object.freeze({
     ...baseProfile,
     prepareStartParams: async (params) => {
-      const requestedSourceCustody = params.request.profileSourceCustody === undefined
+      const requestedSourceCustody = params.request.runProfileSourceCustody === undefined
         ? null
-        : PluginSourceCustodyV1Schema.safeParse(params.request.profileSourceCustody);
+        : PluginSourceCustodyV1Schema.safeParse(params.request.runProfileSourceCustody);
       if (
         ownedDescriptor.sourceCustody !== null
         && (requestedSourceCustody === null || !requestedSourceCustody.success)
@@ -374,10 +374,10 @@ export function resolveExecutionRunIntentProfile(intent: ExecutionRunIntent): Ex
 export function resolveExecutionRunIntentProfileFromCatalog(
   catalog: ExecutionRunProfileContributionCatalog,
   intent: ExecutionRunIntent,
-  profileId?: string | null,
-  profileSourceCustody?: PluginSourceCustodyV1 | null,
+  runProfileId?: string | null,
+  runProfileSourceCustody?: PluginSourceCustodyV1 | null,
 ): ExecutionRunIntentProfile {
-  const normalizedProfileId = typeof profileId === 'string' ? profileId.trim() : '';
+  const normalizedProfileId = typeof runProfileId === 'string' ? runProfileId.trim() : '';
   if (normalizedProfileId.length > 0) {
     const descriptor = catalog.profileDescriptorsById.get(normalizedProfileId) ?? null;
     if (!descriptor) {
@@ -393,8 +393,8 @@ export function resolveExecutionRunIntentProfileFromCatalog(
       );
     }
     if (descriptor.sourceCustody !== null && (
-      !profileSourceCustody
-      || !pluginSourceCustodyV1Equal(profileSourceCustody, descriptor.sourceCustody)
+      !runProfileSourceCustody
+      || !pluginSourceCustodyV1Equal(runProfileSourceCustody, descriptor.sourceCustody)
     )) {
       return failProfileSelection(
         'execution_run_profile_stale',
@@ -415,8 +415,8 @@ export function resolveExecutionRunIntentProfileFromCatalog(
 }
 
 export type ExecutionRunProfileSelection = Readonly<{
-  profileId: string;
-  profileSourceCustody: PluginSourceCustodyV1 | null;
+  runProfileId: string;
+  runProfileSourceCustody: PluginSourceCustodyV1 | null;
 }>;
 
 /** Inventory and admission select from the same catalog, preserving authored choices. */
@@ -425,25 +425,25 @@ export function resolveExecutionRunProfileSelectionForAgent(
   params: Readonly<{
     intent: ExecutionRunIntent;
     agentId: string;
-    profileId?: string | null;
-    profileSourceCustody?: PluginSourceCustodyV1 | null;
+    runProfileId?: string | null;
+    runProfileSourceCustody?: PluginSourceCustodyV1 | null;
   }>,
 ): ExecutionRunProfileSelection | null {
-  const explicitProfileId = params.profileId?.trim();
+  const explicitProfileId = params.runProfileId?.trim();
   if (explicitProfileId) {
-    resolveExecutionRunIntentProfileFromCatalog(catalog, params.intent, explicitProfileId, params.profileSourceCustody);
+    resolveExecutionRunIntentProfileFromCatalog(catalog, params.intent, explicitProfileId, params.runProfileSourceCustody);
     const descriptor = catalog.profileDescriptorsById.get(explicitProfileId)!;
     if (!isCompatibleAgentId(descriptor, params.agentId, catalog)) {
       return failProfileSelection('execution_run_profile_agent_incompatible',
         `Execution-run profile '${explicitProfileId}' is not compatible with the selected Agent`);
     }
-    return { profileId: explicitProfileId,
-      profileSourceCustody: descriptor.sourceCustody };
+    return { runProfileId: explicitProfileId,
+      runProfileSourceCustody: descriptor.sourceCustody };
   }
-  for (const profileId of catalog.profileDescriptorIdsByIntent.get(params.intent) ?? []) {
-    const descriptor = catalog.profileDescriptorsById.get(profileId);
+  for (const runProfileId of catalog.profileDescriptorIdsByIntent.get(params.intent) ?? []) {
+    const descriptor = catalog.profileDescriptorsById.get(runProfileId);
     if (descriptor && isCompatibleAgentId(descriptor, params.agentId, catalog)) {
-      return { profileId, profileSourceCustody: descriptor.sourceCustody };
+      return { runProfileId, runProfileSourceCustody: descriptor.sourceCustody };
     }
   }
   return null;
@@ -451,9 +451,9 @@ export function resolveExecutionRunProfileSelectionForAgent(
 
 export function resolveExecutionRunProfileContributionDescriptor(
   catalog: ExecutionRunProfileContributionCatalog,
-  profileId: string,
+  runProfileId: string,
 ): PluginExecutionRunProfileContributionV2 | null {
-  const descriptor = catalog.profileDescriptorsById.get(profileId);
+  const descriptor = catalog.profileDescriptorsById.get(runProfileId);
   return descriptor ? { ...descriptor.definition, id: descriptor.qualifiedId } : null;
 }
 

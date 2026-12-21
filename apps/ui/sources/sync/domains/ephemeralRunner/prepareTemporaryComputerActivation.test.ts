@@ -51,7 +51,7 @@ const preparedAuthoring: RunnerPreparedAuthoringV1 = {
         permissionMode: 'default',
         modelSelection: null,
         transcriptStorage: 'persisted',
-        profileId: null,
+        presetId: null,
         environmentVariables: null,
         capabilitySelection: { mcp: { v: 1, managedServersEnabled: true, forceIncludeServerIds: [], forceExcludeServerIds: [] } },
         connectedServices: null,
@@ -266,7 +266,7 @@ describe('prepareTemporaryComputerActivation creator recipient authority', () =>
             },
             authoring: {
                 ...activationAuthoring,
-                profileId: 'work',
+                presetId: 'work',
                 environmentVariables: { RUNNER_PROFILE_TOKEN: 'sealed-secret' },
                 checkoutCreationDraft: { kind: 'git_worktree', displayName: 'reviewed-worktree', baseRef: 'main' },
                 resumeSessionId: 'provider-session-reviewed',
@@ -298,7 +298,7 @@ describe('prepareTemporaryComputerActivation creator recipient authority', () =>
         });
 
         expect(prepared.preparedAuthoring.authoring).toMatchObject({
-            profileId: 'work',
+            presetId: 'work',
             environmentVariables: { RUNNER_PROFILE_TOKEN: 'sealed-secret' },
             checkoutCreationDraft: { kind: 'git_worktree', displayName: 'reviewed-worktree', baseRef: 'main' },
             resumeSessionId: 'provider-session-reviewed',

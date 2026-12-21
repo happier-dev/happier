@@ -24,11 +24,11 @@ export function useNewSessionProfileEditPersistence(params: Readonly<{
     draftText?: NewSessionDraftTextSource;
     draftChangeKey: string;
 }>): Readonly<{
-    openProfileEdit: (args: Readonly<{ profileId?: string; cloneFromProfileId?: string }>) => void;
+    openProfileEdit: (args: Readonly<{ presetId?: string; cloneFromPresetId?: string }>) => void;
     handleAddProfile: () => void;
     handleDuplicateProfile: (profile: AIBackendProfile) => void;
 }> {
-    const openProfileEdit = React.useCallback((next: Readonly<{ profileId?: string; cloneFromProfileId?: string }>) => {
+    const openProfileEdit = React.useCallback((next: Readonly<{ presetId?: string; cloneFromPresetId?: string }>) => {
         const draft = params.buildCurrentPersistedDraft();
         const persistenceGeneration = params.draftPersistenceGenerationRef.current;
         const draftBackendTargetRouteParams = buildBackendTargetRouteParams({
@@ -73,7 +73,7 @@ export function useNewSessionProfileEditPersistence(params: Readonly<{
     }, [openProfileEdit]);
 
     const handleDuplicateProfile = React.useCallback((profile: AIBackendProfile) => {
-        openProfileEdit({ cloneFromProfileId: profile.id });
+        openProfileEdit({ cloneFromPresetId: profile.id });
     }, [openProfileEdit]);
 
     const persistDraftNow = React.useCallback(() => {

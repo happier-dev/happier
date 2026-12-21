@@ -8,8 +8,8 @@ import {
     type PluginActionResultById,
 } from '@happier-dev/plugin-sdk/actions';
 
-type Profile = PluginActionInputById['launch_profiles.create']['profile'];
-type ProfileMutation = PluginActionResultById['launch_profiles.save'];
+type Profile = PluginActionInputById['session_presets.create']['profile'];
+type ProfileMutation = PluginActionResultById['session_presets.save'];
 
 function refuseProfileAction(actionId: string, result: Readonly<{ status: string; reason?: string }>): never {
     throw new PluginError({ code: result.reason ?? result.status, details: { actionId, status: result.status } });
@@ -23,48 +23,48 @@ function requireProfileUpdate(actionId: string, result: ProfileMutation | Action
 
 /** Snapshot launch defaults through the Profile owner, preserving reusable sources. */
 export async function saveTriageActionDefaultProfileV1(input: Readonly<{
-    profileId: string | null;
+    presetId: string | null;
     placement: NonNullable<Profile['placement']>;
     checkout: NonNullable<Profile['checkout']>;
-    ownedProfileId?: string;
+    ownedPresetId?: string;
 }>, deps: Readonly<{
     actions: Pick<ActionsService, 'execute'>;
     mintId: () => string;
     signal?: AbortSignal;
-}>): Promise<Readonly<{ profileId: string }>> {
-    const reuse = input.ownedProfileId !== undefined && input.profileId === input.ownedProfileId;
-    const profileId = reuse ? input.ownedProfileId! : deps.mintId();
-    const selectedId = reuse ? profileId : input.profileId;
+}>): Promise<Readonly<{ presetId: string }>> {
+    const reuse = input.ownedPresetId !== undefined && input.presetId === input.ownedPresetId;
+    const presetId = reuse ? input.ownedPresetId! : deps.mintId();
+    const selectedId = reuse ? presetId : input.presetId;
     const now = Date.now();
-    const name = `Action default (${profileId})`;
+    const name = `Action default (${presetId})`;
 
     if (selectedId === null) {
-        requireProfileUpdate('launch_profiles.create', await deps.actions.execute('launch_profiles.create', {
+        requireProfileUpdate('session_presets.create', await deps.actions.execute('session_presets.create', {
             expectedRevision: 'absent', profile: {
-                v: SESSION_PRESET_BODY_VERSION, id: profileId, name, extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {},
+                v: SESSION_PRESET_BODY_VERSION, id: presetId, name, extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {},
                 defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
                 placement: input.placement, checkout: input.checkout, createdAt: now, updatedAt: now,
             },
         }, { signal: deps.signal }));
-        return { profileId };
+        return { presetId };
     }
 
-    const opened = await deps.actions.execute('launch_profiles.read', { id: selectedId }, { signal: deps.signal });
-    if (isPluginActionApprovalRequestCreated(opened)) throw new PluginError({ code: 'approval_required', details: { actionId: 'launch_profiles.read' } });
-    if (opened.status !== 'present') refuseProfileAction('launch_profiles.read', opened);
+    const opened = await deps.actions.execute('session_presets.read', { id: selectedId }, { signal: deps.signal });
+    if (isPluginActionApprovalRequestCreated(opened)) throw new PluginError({ code: 'approval_required', details: { actionId: 'session_presets.read' } });
+    if (opened.status !== 'present') refuseProfileAction('session_presets.read', opened);
 
     const expectedRevision = 'revision' in opened ? opened.revision : 'absent';
     if (!reuse) {
-        requireProfileUpdate('launch_profiles.duplicate', await deps.actions.execute('launch_profiles.duplicate', {
-            id: selectedId, expectedRevision, newProfileId: profileId, name, now,
+        requireProfileUpdate('session_presets.duplicate', await deps.actions.execute('session_presets.duplicate', {
+            id: selectedId, expectedRevision, newProfileId: presetId, name, now,
             placement: input.placement, checkout: input.checkout,
         }, { signal: deps.signal }));
-        return { profileId };
+        return { presetId };
     }
 
-    requireProfileUpdate('launch_profiles.save', await deps.actions.execute('launch_profiles.save', {
-        id: profileId, expectedRevision,
+    requireProfileUpdate('session_presets.save', await deps.actions.execute('session_presets.save', {
+        id: presetId, expectedRevision,
         profile: { ...opened.profile, placement: input.placement, checkout: input.checkout, updatedAt: now },
     }, { signal: deps.signal }));
-    return { profileId };
+    return { presetId };
 }

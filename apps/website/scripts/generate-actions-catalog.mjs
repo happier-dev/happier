@@ -167,7 +167,7 @@ const AREAS = [
       'tools',
       'providers',
       'connectedServices',
-      'launch_profiles',
+      'session_presets',
       'agents',
       'models',
       'registries',

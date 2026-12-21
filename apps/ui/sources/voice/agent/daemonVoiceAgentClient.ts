@@ -47,7 +47,7 @@ function normalizeVoiceAgentModelId(value: unknown, preserveDefault = false): st
   return trimmed;
 }
 
-function normalizeVoiceAgentLaunchProfileId(value: unknown): string | null {
+function normalizeVoiceAgentPresetId(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
@@ -99,7 +99,7 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
     const agentTargetKey = buildBackendTargetKeyV2(backendTarget);
     const chatModelId = normalizeVoiceAgentModelId(params.chatModelId);
     const commitModelId = normalizeVoiceAgentModelId(params.commitModelId, true);
-    const launchProfileId = normalizeVoiceAgentLaunchProfileId(params.launchProfileId);
+    const presetId = normalizeVoiceAgentPresetId(params.presetId);
     const chatModelSelection = params.chatTeamCredentialModel ? undefined : params.chatModelSelection ?? (chatModelId
       ? { agentTargetKey, providerConnectionId: null, modelId: chatModelId }
       : params.chatModelId?.trim() === 'default' ? null : undefined);
@@ -136,7 +136,7 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
         : {}),
       ...(params.connectedServices ? { connectedServices: params.connectedServices } : {}),
       ...(params.commitIsolation === true ? { commitIsolation: true } : {}),
-      ...(launchProfileId ? { launchProfileId } : {}),
+      ...(presetId ? { presetId } : {}),
       idleTtlSeconds: params.idleTtlSeconds,
       initialContext: params.initialContext,
       initialContextMode: params.initialContextMode,

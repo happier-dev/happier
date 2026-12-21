@@ -170,7 +170,7 @@ export const TriageAdministerActionResultV1Schema = defineProtocolObject({
         defineProtocolLiteral('enabled'),
         defineProtocolLiteral('appliesTo'),
         defineProtocolLiteral('duplicateSubject'),
-        defineProtocolLiteral('profileId'),
+        defineProtocolLiteral('presetId'),
         defineProtocolLiteral(TRIAGE_SAVE_ACTION_DEFAULTS_WORKSPACE_MODE_REASON_V1),
         defineProtocolLiteral('target'),
         defineProtocolLiteral('promptInvocationId'),

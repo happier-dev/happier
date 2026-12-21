@@ -675,7 +675,7 @@ const USED_BY_KINDS: Readonly<Record<AccountSettingsSavedSecretReference['owner'
     provider: { icon: 'cube', route: SETTINGS_ROUTES.providers },
     connectedAccountCredential: { icon: 'key', route: SETTINGS_ROUTES.connectedServices },
     connectedAccountConfiguration: { icon: 'key', route: SETTINGS_ROUTES.connectedServices },
-    profile: { icon: 'sliders-horizontal', route: SETTINGS_ROUTES.profiles },
+    profile: { icon: 'sliders-horizontal', route: SETTINGS_ROUTES.sessionPresets },
     voice: { icon: 'microphone', route: SETTINGS_ROUTES.voice },
     mcp: { icon: 'puzzle-piece', route: SETTINGS_ROUTES.mcp },
     acp: { icon: 'sparkle', route: SETTINGS_ROUTES.agents },

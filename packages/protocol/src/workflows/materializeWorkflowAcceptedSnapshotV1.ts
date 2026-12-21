@@ -82,7 +82,7 @@ export type WorkflowMaterializationEffectsV1 = Readonly<{
   /** Admission against the original caller's canonical Session corpus, not Account access. */
   admitSessionAuthority?: (target: WorkflowResolvedSessionTargetV1) => Promise<boolean>;
   readWorkflowDefinition?: (ref: WorkflowDefinitionRefV1) => Promise<Readonly<{ definition: unknown; sourceKey: string; version?: number | string }> | null>;
-  readLaunchProfile?: (profileId: string) => Promise<AiLaunchProfile | null>;
+  readLaunchProfile?: (presetId: string) => Promise<AiLaunchProfile | null>;
   readSetupConnectedServiceFacts?: (choices: import('../sessions/creation/sessionStartConnectedServicesV1.js').SessionSetupConnectedAccountsV1,
     agentTarget: import('../agents/executionTargetV1.js').AgentExecutionTargetV1,
     overrides: import('../sessions/creation/sessionStartConnectedServicesV1.js').SessionStartConnectedServiceOverridesV1)
@@ -259,7 +259,7 @@ function agentLeaf(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineId' | 'wor
       agentTarget: selection.agentTarget!, ...(modelSelection !== undefined ? { modelSelection } : {}),
       permissionMode: parseAgentPermissionIntentV1Alias(selection.permissionMode ?? 'default') ?? { kind: 'unresolved' },
       ...(selection.acpSessionModeId === undefined ? {} : { agentModeId: selection.acpSessionModeId }),
-      ...(selection.profileId === undefined ? {} : { profileId: selection.profileId }),
+      ...(selection.presetId === undefined ? {} : { presetId: selection.presetId }),
       // Same fact Session spawn admission derives from the same `environmentVariables` field.
       ...(selection.environmentVariables === undefined ? {} : { hasEnvironmentVariables: true }),
       ...(selection.connectedServices !== undefined ? { connectedServices: selection.connectedServices } : {}),
@@ -750,13 +750,13 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     ? new Map<string, WorkflowMaterializedLeafV1>(replay.snapshot.materializedLeaves.map((entry) => [`${entry.sourceKey}\u0000${entry.blockId}`, entry]))
     : undefined;
   const profiles = new Map<string, AiLaunchProfile | null>();
-  const resolveProfileSelection = async (profileId: string, selection: WorkflowResolvedStepSelectionV1,
+  const resolveProfileSelection = async (presetId: string, selection: WorkflowResolvedStepSelectionV1,
     target: WorkflowRunExecutionTargetV1, blockId: string, workflowRoles: WorkflowDefinitionV1['roles'],
     existingRole?: ResolvedRoleV1, options?: { roleSuppliedEngine?: boolean; completeParticipant?: boolean; secretReferenceOverlay?: SecretReferenceOverlayV1 },
   ): Promise<WorkflowMaterializationFailure | { ok: true; selection: WorkflowResolvedStepSelectionV1; role?: ResolvedRoleV1;
     admittedPresetSecretBindingsV1?: AdmittedPresetSecretBindingsV1 }> => {
-    if (!profiles.has(profileId)) profiles.set(profileId, await input.effects.readLaunchProfile?.(profileId) ?? null);
-    const profile = profiles.get(profileId);
+    if (!profiles.has(presetId)) profiles.set(presetId, await input.effects.readLaunchProfile?.(presetId) ?? null);
+    const profile = profiles.get(presetId);
     if (!profile || !profileAllowsWorkflowExecutionTarget(profile, target)) return unavailable(blockId);
     const preset = projectSessionStartPresetV1(profile);
     const captured = target.kind === 'session' ? capturePresetSecretBindingsV1({
@@ -1010,8 +1010,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                   const roleLaunch = SessionSpawnNewSelectionV2Schema.safeParse(projected);
                   if (!roleLaunch.success) return invalidInput(leaf.id);
                   const current = roleLaunch.data;
-                  if (current.profileId) {
-                    const portable = await resolveProfileSelection(current.profileId, { agentTarget: current.agentTarget,
+                  if (current.presetId) {
+                    const portable = await resolveProfileSelection(current.presetId, { agentTarget: current.agentTarget,
                       modelSelection: current.modelSelection, teamCredentialBindings: current.teamCredentialBindings,
                       connectedServices: current.connectedServices, approvalProfileId: current.approvalProfileId,
                       permissionMode: parseAgentPermissionIntentV1Alias(current.permissionMode ?? current.configuration?.permissionIntent.value ?? '') ?? undefined,
@@ -1208,12 +1208,12 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         }
       }
       // Choosing a role's engine does not also choose that role's profile.
-      if (frozen && agentOverride && frozen.selection.profileId === undefined) delete selection.profileId;
+      if (frozen && agentOverride && frozen.selection.presetId === undefined) delete selection.presetId;
       if (purpose === 'run' && selection.conversation?.kind === 'origin_session' && !input.context.origin?.originSessionId) return invalidInput(leaf.id);
       if (boundEngines) {
         for (const bound of boundEngines.selections) {
-          if (bound.selection.profileId && !frozen) {
-            const portable = await resolveProfileSelection(bound.selection.profileId, bound.selection, bound.executionTarget,
+          if (bound.selection.presetId && !frozen) {
+            const portable = await resolveProfileSelection(bound.selection.presetId, bound.selection, bound.executionTarget,
               leaf.id, definition.roles, bound.role, { roleSuppliedEngine: bound.role !== undefined });
             if (!portable.ok) return portable;
             bound.selection = portable.selection;
@@ -1228,8 +1228,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         selection = boundEngines.selections[0]?.selection ?? selection;
         selectedRole = boundEngines.selections[0]?.role ?? selectedRole;
         admittedPresetSecretBindingsV1 = boundEngines.selections[0]?.admittedPresetSecretBindingsV1;
-      } else if (!boundParticipants && !frozen && selection.profileId) {
-        const portable = await resolveProfileSelection(selection.profileId, selection, executionTarget,
+      } else if (!boundParticipants && !frozen && selection.presetId) {
+        const portable = await resolveProfileSelection(selection.presetId, selection, executionTarget,
           leaf.id, definition.roles, selectedRole, { roleSuppliedEngine: selectedRole !== undefined });
         if (!portable.ok) return portable;
         selection = portable.selection;

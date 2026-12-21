@@ -707,7 +707,7 @@ describe('plugin UI open and Action components', () => {
             .toEqual({ kind: 'executionRunLaunch', input: {} });
         for (const invalid of [
             { ...result, input: { modelId: 'model-1' } },
-            { ...result, input: { profileId: 'profile-1' } },
+            { ...result, input: { presetId: 'preset-1' } },
             { ...result, input: { outputs: ['walkthrough'] } },
             { ...result, input: { narrator: {} } },
             { ...result, input: { secretReferenceOverlay: { v: 1, bindings: {} } } },
@@ -722,7 +722,7 @@ describe('plugin UI open and Action components', () => {
     it('keeps New Session navigation separate from no-invoke input selection', () => {
         const seed = {
             prompt: 'Repair the failing check',
-            profileId: 'profile-review',
+            presetId: 'preset-review',
             checkoutIntent: 'createWorktree',
             placement: {
                 kind: 'exactTarget',
@@ -733,6 +733,7 @@ describe('plugin UI open and Action components', () => {
         } as const;
 
         expect(PluginUiOpenNewSessionRequestV1Schema.parse(seed)).toEqual(seed);
+        expect(PluginUiOpenNewSessionRequestV1Schema.safeParse({ profileId: 'preset-review' }).success).toBe(false);
         expect(PluginUiSelectActionInputRequestV1Schema.safeParse({
             hostAction: { action: 'session.spawn_new', projection: 'serverStartDraft' },
             seed,

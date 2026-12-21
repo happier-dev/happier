@@ -2131,10 +2131,10 @@ describe('session.spawn_new canonical execution', () => {
   });
 
   it('starts with the original Preset prompt choices after the saved directory approval is replayed', async () => {
-    const profileId = 'project-preset';
+    const presetId = 'project-preset';
     const record = (updates: 'disabled' | 'initial') => ProfileRecordV1Schema.parse({
-      v: 1, id: profileId, enabled: true, secretBindings: {},
-      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: profileId,
+      v: 1, id: presetId, enabled: true, secretBindings: {},
+      definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: presetId,
         name: 'Project', createdAt: 1, updatedAt: 1,
         codingPromptBehaviorOverrides: { sessionTitleUpdates: updates } } },
     });
@@ -2173,16 +2173,16 @@ describe('session.spawn_new canonical execution', () => {
       },
     });
     const context = { surface: 'cli' as const, authority: 'present_user' as const };
-    await expect(executor.execute('session.spawn_new', { ...canonicalInput, profileId }, context)).resolves
+    await expect(executor.execute('session.spawn_new', { ...canonicalInput, presetId }, context)).resolves
       .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-    expect(stored).toMatchObject({ actionArgs: { profileId, codingPromptBehaviorOverrides: { sessionTitleUpdates: 'disabled' } } });
+    expect(stored).toMatchObject({ actionArgs: { presetId, codingPromptBehaviorOverrides: { sessionTitleUpdates: 'disabled' } } });
     expect(births).toEqual([]);
 
     row = { record: record('initial'), revision: 2 };
     await expect(executor.execute('approval.request.decide', { artifactId: 'approved-project', decision: 'approve' }, context))
       .resolves.toMatchObject({ ok: true });
     expect(opens).toHaveBeenCalledTimes(1);
-    expect(births).toEqual([expect.objectContaining({ profileId, codingPromptBehaviorOverrides: { sessionTitleUpdates: 'disabled' } })]);
+    expect(births).toEqual([expect.objectContaining({ presetId, codingPromptBehaviorOverrides: { sessionTitleUpdates: 'disabled' } })]);
   });
 
   it('does not forward a legacy V1 directory approval to the target Action owner', async () => {

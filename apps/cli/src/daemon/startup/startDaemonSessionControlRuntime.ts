@@ -5241,7 +5241,7 @@ export async function startDaemonSessionControlRuntime(
         || options.executionAuthorization?.provenance === 'user_request',
     });
   const spawnSessionFromLocalControl: typeof spawnSession = async (options, signal) => {
-    if (!options.profileId || options.existingSessionId || options.resume || options.sessionCreationCorrespondence) {
+    if (!options.presetId || options.existingSessionId || options.resume || options.sessionCreationCorrespondence) {
       return await spawnSession(options, signal);
     }
     // Local control authenticates the installing Account. Restricted Machines
@@ -7622,7 +7622,7 @@ export async function startDaemonSessionControlRuntime(
                 runtimeDescriptorV1: request.runtimeDescriptorV1,
                 permissionMode: prepared.prepared.permissionMode ?? request.permissionMode,
                 permissionModeUpdatedAt: prepared.prepared.permissionModeUpdatedAt ?? request.permissionModeUpdatedAt,
-                profileId: request.profileId,
+                presetId: request.presetId,
                 modelSelection,
                 approvalProfileId: admittedRecipe?.approvalProfileId,
                 initialSessionRolesV1: prepared.prepared.initialSessionRolesV1,

@@ -981,7 +981,7 @@ describe('explicit reached Artifact SavedSecret reference census', () => {
       enabled: true, promptStack: [], secretBindings: {} });
     const artifact = { artifactId: 'selected', ownerAccountId: 'foreign-account', access: 'view',
       revision: { headerVersion: 2, bodyVersion: 4 },
-      header: { kind: 'launch-profile.v1', profileId: 'p', name: 'Selected' }, body: JSON.stringify({
+      header: { kind: 'launch-profile.v1', presetId: 'p', name: 'Selected' }, body: JSON.stringify({
         kind: 'launch-profile.v1', profile: { id: 'p', name: 'Selected', environmentVariables: [],
           envVarRequirements: [{ name: 'TOKEN', kind: 'secret' }], createdAt: 1, updatedAt: 1 },
         secretBindings: { TOKEN: secret.id },
@@ -3279,7 +3279,7 @@ describe('SavedSecret complete reference census', () => {
       enabled: true, promptStack: [], secretBindings: { TOKEN: secret.id },
     });
     const artifactsById = new Map([['artifact-profile', { artifactId: 'artifact-profile', access: 'owner' as const,
-      revision: { headerVersion: 1, bodyVersion: 1 }, header: { kind: 'launch-profile.v1', profileId: 'profile-private', name: 'Private' },
+      revision: { headerVersion: 1, bodyVersion: 1 }, header: { kind: 'launch-profile.v1', presetId: 'profile-private', name: 'Private' },
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: { id: 'profile-private', name: 'Private', environmentVariables: [],
         createdAt: 1, updatedAt: 1 }, secretBindings: {} }),
     }]]);

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { TriageSaveActionDefaultsInputV1Schema, readTriageSavedActionDefaultProfileIdV1, TRIAGE_SAVE_ACTION_DEFAULTS_ACTION_REF_V1, TRIAGE_SAVE_ACTION_DEFAULTS_WORKSPACE_MODE_REASON_V1 } from '@happier-dev/triage-protocol/v1';
+import { TriageSaveActionDefaultsInputV1Schema, readTriageSavedActionDefaultPresetIdV1, TRIAGE_SAVE_ACTION_DEFAULTS_ACTION_REF_V1, TRIAGE_SAVE_ACTION_DEFAULTS_WORKSPACE_MODE_REASON_V1 } from '@happier-dev/triage-protocol/v1';
 import { projectLaunchProfileAuthoringPreferencesV1 } from '@happier-dev/protocol/profiles/v2/schema';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -23,7 +23,7 @@ export function NewSessionActionDefaults(props: Readonly<{
     draftId: string;
     execute: (actionId: 'action.invoke', input: unknown) => Promise<unknown>;
     getCurrentDraft: () => Readonly<NewSessionDraft>;
-    onProfileSaved: (profileId: string) => void;
+    onProfileSaved: (presetId: string) => void;
 }>) {
     const { scope, draftId, execute, getCurrentDraft, onProfileSaved } = props;
     const address = React.useMemo(() => ({ kind: 'newSession' as const, draftId }), [draftId]);
@@ -61,12 +61,12 @@ export function NewSessionActionDefaults(props: Readonly<{
             }
             const input = TriageSaveActionDefaultsInputV1Schema.parse({ v: 1, kind: 'saveDefaults',
                 actionId: actionDefault.configuredActionId, label: actionDefault.label,
-                promptText: draft.input, profileId: draft.selectedProfileId, placement: preferences.placement,
+                promptText: draft.input, presetId: draft.selectedProfileId, placement: preferences.placement,
                 checkout: preferences.checkout,
                 launchMode: actionDefault.launchMode });
             const result = await execute('action.invoke', { action: TRIAGE_SAVE_ACTION_DEFAULTS_ACTION_REF_V1, input });
             if (result && typeof result === 'object' && 'status' in result && result.status === 'applied') {
-                const savedProfileId = readTriageSavedActionDefaultProfileIdV1(result, actionDefault.configuredActionId);
+                const savedProfileId = readTriageSavedActionDefaultPresetIdV1(result, actionDefault.configuredActionId);
                 if (savedProfileId !== undefined) onProfileSaved(savedProfileId);
                 setOpen(false);
                 setFeedback(t('newSession.actionDefault.saved'));

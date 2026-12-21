@@ -1,3 +1,4 @@
+import { readSessionPresetIdFromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionControlMetadataAliases';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -83,7 +84,8 @@ export const SessionInfoAboutSection = React.memo(
     const { session, metadata } = props;
     const useProfiles = useSetting('useProfiles') === true;
     const [moreExpanded, setMoreExpanded] = React.useState(false);
-    const profiles = useAiLaunchProfilesForLegacyUi(moreExpanded && useProfiles && typeof metadata?.profileId === 'string' && metadata.profileId.length > 0);
+    const presetId = readSessionPresetIdFromMetadata(metadata);
+    const profiles = useAiLaunchProfilesForLegacyUi(moreExpanded && useProfiles && typeof presetId === 'string' && presetId.length > 0);
     const toggleMore = React.useCallback(() => setMoreExpanded(current => !current), []);
     const openUsage = React.useCallback(() => router.push(buildScopedSessionRouteHref({
       sessionId: props.session.id, serverId: props.serverId, suffix: '/usage',
@@ -95,13 +97,12 @@ export const SessionInfoAboutSection = React.memo(
       formatWithCachedDateTimeFormatter(timestamp);
 
     const profileLabel = React.useMemo(() => {
-      const profileId = metadata?.profileId;
-      if (profileId === null || profileId === '')
+      if (presetId === null || presetId === '')
         return t('profiles.noProfile');
-      if (typeof profileId !== 'string') return t('status.unknown');
-      const resolved = resolveProfileById(profileId, profiles);
+      if (typeof presetId !== 'string') return t('status.unknown');
+      const resolved = resolveProfileById(presetId, profiles);
       return resolved ? getProfileDisplayName(resolved) : t('status.unknown');
-    }, [metadata?.profileId, profiles]);
+    }, [presetId, profiles]);
     const attachCommand = getAttachCommandForSession({
       sessionId: session.id,
       terminal: metadata?.terminal,
@@ -285,7 +286,7 @@ export const SessionInfoAboutSection = React.memo(
         />
       ),
     });
-    if (useProfiles && metadata?.profileId !== undefined) {
+    if (useProfiles && presetId !== undefined) {
       more.push({
         key: 'profile',
         node: (

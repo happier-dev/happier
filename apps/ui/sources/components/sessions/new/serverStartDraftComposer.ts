@@ -27,7 +27,7 @@ const SessionServerStartDraftSeedSchema = z.strictObject({
     // Agent, so the seed bound is that contract rather than a bare local id.
     agentId: z.optional(z.string().check(z.trim(), z.minLength(1), maxCodeUnits(MAX_AGENT_ROUTING_ID_BYTES))),
     permissionMode: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(64))),
-    profileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+    presetId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     executionTarget: z.optional(z.strictObject({
         serverId: z.string().check(z.trim(), z.minLength(1)),
         machineId: z.string().check(z.trim(), z.minLength(1)),
@@ -44,7 +44,7 @@ export type SessionServerStartDraftSeed = Readonly<{
     directoryIntent?: SessionDirectoryIntentV1;
     agentId?: string;
     permissionMode?: PermissionMode;
-    profileId?: string;
+    presetId?: string;
     checkoutIntent?: PluginUiSessionCheckoutIntentV1;
     candidates?: readonly PluginUiSessionPlacementCandidateV1[];
 }>;
@@ -116,7 +116,7 @@ function readSeed(draft: PluginUiJsonObjectV1 | undefined): ReadSeed | null {
             ...(parsed.data.directoryIntent ? { directoryIntent: parsed.data.directoryIntent } : {}),
             ...(parsed.data.agentId ? { agentId: parsed.data.agentId } : {}),
             ...(parsed.data.permissionMode ? { permissionMode: parsed.data.permissionMode as PermissionMode } : {}),
-            ...(parsed.data.profileId ? { profileId: parsed.data.profileId } : {}),
+            ...(parsed.data.presetId ? { presetId: parsed.data.presetId } : {}),
             ...(parsed.data.checkoutIntent ? { checkoutIntent: parsed.data.checkoutIntent } : {}),
             ...(parsed.data.candidates ? { candidates: parsed.data.candidates.map(candidate => ({
                 ...candidate, serverId: resolveServerProfileScopeIdForIdentifier(candidate.serverId),

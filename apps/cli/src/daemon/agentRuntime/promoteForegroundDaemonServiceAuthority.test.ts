@@ -210,7 +210,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
         capabilityDigest: fixture.published.capabilityDigest,
         invocationContext: {
           cwd: '/workspace',
-          profileId: 'original-profile',
+          presetId: 'original-profile',
           secretReferenceOverlay: { v: 1, bindings: { TOKEN: { ref: 'original-secret' } } },
           environment: { TOKEN: 'not-retained' },
           configuredAcpLaunch: configuredAcpLaunch(),
@@ -224,7 +224,7 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
 
       // The admitted Account ACP launch stays the tracked Session's daemon-held `configured_acp_launch` fact.
       expect(tracked.runnerAgentInvocationContext).toEqual({
-        cwd: '/workspace', profileId: 'original-profile', secretReferenceOverlay: { v: 1, bindings: { TOKEN: { ref: 'original-secret' } } },
+        cwd: '/workspace', presetId: 'original-profile', secretReferenceOverlay: { v: 1, bindings: { TOKEN: { ref: 'original-secret' } } },
         environment: {}, configuredAcpLaunch: configuredAcpLaunch(), providerBindingActive: false,
       });
       expect(readPluginImmutableGenerationIntegrityCurrentness)

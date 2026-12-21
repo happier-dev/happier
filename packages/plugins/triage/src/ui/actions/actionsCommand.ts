@@ -162,7 +162,7 @@ export type TriageActionEditorDraftV1 = Readonly<{
   label: string;
   enabled: boolean;
   appliesTo: readonly TriageActionV1['appliesTo'][number][];
-  profileId: string | null;
+  presetId: string | null;
   workspaceMode: TriageActionV1['workspaceMode'];
   /** Writer-owned seed state; never projected onto the mutation wire. */
   hasSeededFallbackInstruction: boolean;
@@ -177,7 +177,7 @@ function draftWire(draft: TriageActionEditorDraftV1): Omit<
     label: draft.label,
     enabled: draft.enabled,
     appliesTo: [...draft.appliesTo],
-    profileId: draft.profileId,
+    presetId: draft.presetId,
     workspaceMode: draft.workspaceMode,
     target: draft.target.kind === 'reviewStart'
       ? {

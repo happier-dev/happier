@@ -1776,8 +1776,8 @@ describe('the Session-start wire', () => {
     });
 
     it('carries a full canonical profile id in both launch and settled draft inputs', () => {
-        const profileId = 'p'.repeat(256);
-        const spawn = { ...NEW_DESTINATION.spawn, profileId };
+        const presetId = 'p'.repeat(256);
+        const spawn = { ...NEW_DESTINATION.spawn, presetId };
         const parsed = TriageStartEntrySessionInputV1Schema.safeParse({
             ...START_INPUT_BASE,
             workspaceMode: 'reference_only',
@@ -1788,18 +1788,18 @@ describe('the Session-start wire', () => {
             ...spawn, directory: { kind: 'path', path: '/workspaces/example' },
         });
         expect(draft.success).toBe(true);
-        if (draft.success) expect(draft.data.profileId).toBe(profileId);
+        if (draft.success) expect(draft.data.presetId).toBe(presetId);
         expect(TriageStartEntrySessionSettledDraftV1Schema.parse({
-            ...spawn, directory: { kind: 'path', path: '/workspaces/example' }, profileId: ' profile-id ',
-        }).profileId).toBe('profile-id');
+            ...spawn, directory: { kind: 'path', path: '/workspaces/example' }, presetId: ' profile-id ',
+        }).presetId).toBe('profile-id');
         expect(TriageStartEntrySessionSettledDraftV1Schema.safeParse({
-            ...spawn, directory: { kind: 'path', path: '/workspaces/example' }, profileId: `${profileId}p`,
+            ...spawn, directory: { kind: 'path', path: '/workspaces/example' }, presetId: `${presetId}p`,
         }).success).toBe(false);
         expect(TriageStartEntrySessionSettledDraftV1Schema.parse({
-            ...spawn, directory: { kind: 'path', path: '/workspaces/example' }, profileId: '🚀'.repeat(128),
-        }).profileId).toBe('🚀'.repeat(128));
+            ...spawn, directory: { kind: 'path', path: '/workspaces/example' }, presetId: '🚀'.repeat(128),
+        }).presetId).toBe('🚀'.repeat(128));
         expect(TriageStartEntrySessionSettledDraftV1Schema.safeParse({
-            ...spawn, directory: { kind: 'path', path: '/workspaces/example' }, profileId: '🚀'.repeat(129),
+            ...spawn, directory: { kind: 'path', path: '/workspaces/example' }, presetId: '🚀'.repeat(129),
         }).success).toBe(false);
     });
 
@@ -2059,7 +2059,7 @@ describe('the Session-start wire', () => {
                 mintCreationKey: () => `launcher-creation-${++createdKeys}`,
             });
             const launcherRequest: TriageEntrySessionStartRequestV1 = {
-                action: { actionId: 'review', label: 'Review', enabled: true, appliesTo: ['pullRequest'], profileId: null,
+                action: { actionId: 'review', label: 'Review', enabled: true, appliesTo: ['pullRequest'], presetId: null,
                     workspaceMode: 'pull_request', target: { kind: 'reviewStart', promptInvocationId: null, seededFallbackInstruction: 'Review the change.' } },
                 entryRef: base.entryRef, display: base.display, sourceInstance: request.instance.instance,
                 presentation: buildTriageEntryAttachmentPresentation({ title: 'Pull request', scopeLabel: 'example/repository' }),

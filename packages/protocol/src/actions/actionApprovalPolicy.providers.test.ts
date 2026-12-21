@@ -243,7 +243,7 @@ describe('Provider Settings present-user approval policy', () => {
     const { getActionSpec } = await import('./actionSpecs.js');
     const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
     for (const id of ['providers.connections.delete', 'providers.models.experimental.confirm',
-      'launch_profiles.legacy.convert', 'launch_profiles.legacy.resolve_conflict'] as const satisfies readonly ActionId[]) {
+      'session_presets.legacy.convert', 'session_presets.legacy.resolve_conflict'] as const satisfies readonly ActionId[]) {
       expect(resolveActionApprovalRouting({ actionId: id, spec: getActionSpec(id),
         context: { surface: 'ui', authority: 'present_user' } })).toMatchObject({ required: false, uiConfirmationRequired: true });
     }

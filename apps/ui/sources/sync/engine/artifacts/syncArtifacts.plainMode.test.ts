@@ -200,7 +200,7 @@ describe('syncArtifacts plaintext account storage', () => {
 
     it('leaves Launch Profile bodies to their scoped catalog owner', async () => {
         const full = { ...buildPlainArtifact(),
-            header: encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', title: 'Shared', name: 'Shared', profileId: 'shared' }),
+            header: encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', title: 'Shared', name: 'Shared', presetId: 'shared' }),
             body: encodePlainArtifactStoredContent({ body: '{"kind":"launch-profile.v1"}' }),
         };
         const { body: _body, ...listRow } = full;

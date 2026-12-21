@@ -468,7 +468,7 @@ describe('startExecutionRun', () => {
     const overrides = { responseOptions: 'disabled' as const };
     try {
       const started = await startExecutionRun({
-        params: { sessionId: 'parent_session_1', intent, launchProfileId: 'focused',
+        params: { sessionId: 'parent_session_1', intent, presetId: 'focused',
           backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'PERSONA_RUN_TASK',
           accountSettings: { profiles: [disabledPreset] }, admittedRunPromptBehaviorOverrides: overrides,
           permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived',
@@ -481,10 +481,10 @@ describe('startExecutionRun', () => {
         executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
       });
       const run = runs.get(started.runId);
-      expect(run?.launchProfileId).toBe('focused');
+      expect(run?.presetId).toBe('focused');
       expect(run?.launch?.codingPromptBehaviorOverrides).toEqual(overrides);
       expect(run?.instructions).toContain('PERSONA_RUN_TASK');
-      expect(run?.profileSourceCustody).toBeUndefined();
+      expect(run?.runProfileSourceCustody).toBeUndefined();
       if (intent === 'voice_agent') {
         expect(nativePrompts.join('\n')).toContain('PERSONA_RUN_TASK');
       }

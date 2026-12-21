@@ -24,7 +24,7 @@ import { resolveSessionRuntimeSnapshot, SessionRuntimeDescriptorSelectionError }
 /** Launch controls only: persisted Session identity and workspace stay authoritative. */
 export type InactiveSessionResumeRuntimeOptions = Partial<Pick<SpawnSessionOptions,
   'permissionMode' | 'permissionModeUpdatedAt' | 'modelSelection' | 'resume' | 'environmentVariables'
-  | 'profileId' | 'terminal' | 'windowsRemoteSessionLaunchMode' | 'windowsRemoteSessionConsole' | 'windowsTerminalWindowName'
+  | 'presetId' | 'terminal' | 'windowsRemoteSessionLaunchMode' | 'windowsRemoteSessionConsole' | 'windowsTerminalWindowName'
   | 'agentModeId' | 'capabilitySelection' | 'connectedServices' | 'transcriptStorage' | 'runtimeDescriptorV1' | 'sessionConfigOptionOverrides'>>;
 
 export type BuildInactiveSessionResumeSpawnOptionsParams = Readonly<{
@@ -214,8 +214,8 @@ export function buildInactiveSessionResumeSpawnOptions(
           ? {
               sessionCreationTag: correspondence.sessionCreationTag,
               sessionCreationCorrespondence: correspondence,
-              ...(correspondence.recipe.profileId
-                ? { profileId: correspondence.recipe.profileId }
+              ...(correspondence.recipe.presetId
+                ? { presetId: correspondence.recipe.presetId }
                 : {}),
               ...(correspondence.recipe.secretReferenceOverlay
                 ? { secretReferenceOverlay: correspondence.recipe.secretReferenceOverlay }

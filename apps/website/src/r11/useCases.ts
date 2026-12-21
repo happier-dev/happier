@@ -183,11 +183,11 @@ export const USE_CASES: UseCaseRecord[] = [
         metaTitle: 'Happier for Solo Builders · Parallel Coding Agents',
         metaDescription: 'Start parallel coding sessions from a saved setup, keep each on its own worktree, run checks and a second opinion, and land only the reviewed work.',
         ogTitle: 'Start parallel changes and land the reviewed work',
-        ogDescription: 'Saved launch profiles, separate worktrees, a second opinion, and one review before anything lands.',
+        ogDescription: 'Saved Session presets, separate worktrees, a second opinion, and one review before anything lands.',
         steps: [
             {
-                title: 'Start from a saved launch profile',
-                detail: 'Open New Session and choose your saved setup for feature work. Review the agent and model, choose the repository, then create a worktree for this change.',
+                title: 'Start from a saved Session preset',
+                detail: 'Open New Session and choose your saved preset for feature work. Review the agent and model, choose the repository, then create a worktree for this change.',
                 featureSlug: '/features/sessions',
                 featureLabel: 'Sessions',
                 shot: {
@@ -289,7 +289,7 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 slug: '/features/sessions',
                 label: 'Sessions',
-                why: 'Saved launch profiles and a worktree for each change.',
+                why: 'Saved Session presets and a worktree for each change.',
                 icon: 'sessions',
             },
             {
@@ -2558,7 +2558,7 @@ export const USE_CASES: UseCaseRecord[] = [
         steps: [
             {
                 title: 'Start from your client template',
-                detail: 'Create the Project from your Client site template and pick the saved launch profile for client builds. Add the Harbor & Co Team as its only members.',
+                detail: 'Create the Project from your Client site template and pick the saved Session preset for client builds. Add the Harbor & Co Team as its only members.',
                 featureSlug: '/features/sessions',
                 featureLabel: 'Sessions',
                 shot: {
@@ -2648,7 +2648,7 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 slug: '/features/sessions',
                 label: 'Sessions',
-                why: 'Project templates, saved launch profiles and Project context.',
+                why: 'Project templates, saved Session presets and Project context.',
                 icon: 'sessions',
             },
             {
@@ -2687,7 +2687,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 q: 'Can I reuse my setup for the next client?',
-                a: 'Yes. The template and launch profile carry over; the brand kit, checkout and secrets are added per client.',
+                a: 'Yes. The template and Session preset carry over; the brand kit, checkout and secrets are added per client.',
             },
         ],
         styles: [

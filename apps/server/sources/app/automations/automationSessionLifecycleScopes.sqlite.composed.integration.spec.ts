@@ -11,7 +11,7 @@ import { AgentSessionRuntimeEventV1Schema, SessionTurnMutationV1Schema } from '@
 import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { projectAutomationSessionLifecycleStructuralTrigger, type AutomationSessionLifecycleTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import { projectAutomationSessionLifecycleLaunchProfileId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { projectAutomationSessionLifecyclePresetId } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { serializeAutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { db } from '@/storage/db';
@@ -131,10 +131,10 @@ describe('Session lifecycle scoped admission', () => {
                 happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
             dataEncryptionKey: new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
         } });
-        const startHabit = (id: string) => habit(current, { kind: 'sessionLifecycle', events: ['sessionStarted'],
-            policy: { kind: 'everyMatch' }, filter: { v: 1, all: [{ op: 'eq', field: '/launchProfileId', value: id }] } });
-        const matching = await startHabit(presetId);
-        const other = await startHabit('other-preset');
+        const startWithPreset = (id: string) => habit(current, { kind: 'sessionLifecycle', events: ['sessionStarted'],
+            policy: { kind: 'everyMatch' }, filter: { v: 1, all: [{ op: 'eq', field: '/presetId', value: id }] } });
+        const matching = await startWithPreset(presetId);
+        const other = await startWithPreset('other-preset');
         const credentials = { token: await createAccountTokenForTests(current.accountId, {
             kind: 'account', authority: 'present_user',
         }), encryption: null };
@@ -148,7 +148,7 @@ describe('Session lifecycle scoped admission', () => {
             controlRevision: 'absent', records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 1,
         } as const;
         const admitted = await resolveSpawnLaunchProfileDefaults({
-            options: { directory, profileId: presetId, machineId: current.machineId },
+            options: { directory, presetId, machineId: current.machineId },
             rawSettings: {}, profileCatalog,
             profilesSnapshot: readProfilesFromAccountSettings({}, undefined, undefined, profileCatalog),
         });
@@ -181,9 +181,9 @@ describe('Session lifecycle scoped admission', () => {
             const sourceSessionId = first.session.sessionId;
             const runs = () => db.automationRun.findMany({ where: { causeSourceSessionId: sourceSessionId,
                 triggerId: { in: [matching.trigger.id, other.trigger.id] } }, select: { triggerId: true } });
-            expect.soft(posts[0]?.launch).toMatchObject({ profileDigest: projectAutomationSessionLifecycleLaunchProfileId(presetId) });
+            expect.soft(posts[0]?.launch).toMatchObject({ profileDigest: projectAutomationSessionLifecyclePresetId(presetId) });
             expect.soft(StoredSessionOwnerMetadataEnvelopeV1Schema.parse(posts[0]?.owner)).toMatchObject({
-                t: 'plain', v: { workspace: { profileId: presetId } },
+                t: 'plain', v: { workspace: { presetId } },
             });
             expect.soft(await runs()).toEqual([{ triggerId: matching.trigger.id }]);
             expect(await create()).toMatchObject({ ok: true, session: { created: false, sessionId: sourceSessionId } });
@@ -232,17 +232,17 @@ describe('Session lifecycle scoped admission', () => {
         const definition: AutomationSessionLifecycleTrigger = {
             kind: 'sessionLifecycle', events: ['parentTurnCompleted'], policy: { kind: 'firstMatch' },
             filter: { v: 1, all: [
-                { field: '/launchProfileId', op: 'eq', value: 'profile-selected' },
+                { field: '/presetId', op: 'eq', value: 'profile-selected' },
                 { field: '/changedFiles', op: 'eq', value: true },
             ] },
         };
         const selected = await habit(current, definition);
         const other = await habit(current, { ...definition, filter: { v: 1, all: [
-            { field: '/launchProfileId', op: 'eq', value: 'profile-other' },
+            { field: '/presetId', op: 'eq', value: 'profile-other' },
             { field: '/changedFiles', op: 'eq', value: true },
         ] } });
         const structural = projectAutomationSessionLifecycleStructuralTrigger(definition);
-        const profileClause = structural.filter?.all.find(clause => clause.field === '/launchProfileId');
+        const profileClause = structural.filter?.all.find(clause => clause.field === '/presetId');
         if (profileClause?.op !== 'eq' || typeof profileClause.value !== 'string') throw new Error('Missing structural profile filter');
         expect(selected.trigger.sessionLifecycleFilterJson).not.toContain('profile-selected');
 
@@ -250,9 +250,9 @@ describe('Session lifecycle scoped admission', () => {
             tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         const observations = [
             undefined,
-            { launchProfileId: profileClause.value, changedFiles: null },
-            { launchProfileId: profileClause.value, changedFiles: false },
-            { launchProfileId: profileClause.value, changedFiles: true },
+            { presetId: profileClause.value, changedFiles: null },
+            { presetId: profileClause.value, changedFiles: false },
+            { presetId: profileClause.value, changedFiles: true },
         ];
         for (const [index, facts] of observations.entries()) {
             const turnId = randomUUID();
@@ -278,7 +278,7 @@ describe('Session lifecycle scoped admission', () => {
         const selected = await habit(current, {
             kind: 'sessionLifecycle', events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' },
             filter: { v: 1, all: [
-                { field: '/launchProfileId', op: 'eq', value: 'selected-profile' },
+                { field: '/presetId', op: 'eq', value: 'selected-profile' },
                 { field: '/changedFiles', op: 'eq', value: true },
             ] },
         });
@@ -302,7 +302,7 @@ describe('Session lifecycle scoped admission', () => {
             } });
             const mutation = { v: 1 as const, action: 'complete' as const, sessionId: turn.session.id, turnId,
                 mutationId: randomUUID(), observedAt: Date.now(), automationLifecycleFacts: {
-                    launchProfileId: projectAutomationSessionLifecycleLaunchProfileId(turn.profile), changedFiles: turn.changedFiles,
+                    presetId: projectAutomationSessionLifecyclePresetId(turn.profile), changedFiles: turn.changedFiles,
                 } };
             await applySessionTurnMutation({ actorUserId: current.accountId, authentication, mutation });
             await applySessionTurnMutation({ actorUserId: current.accountId, authentication, mutation });
@@ -333,7 +333,7 @@ describe('Session lifecycle scoped admission', () => {
         const definition: AutomationSessionLifecycleTrigger = {
             kind: 'sessionLifecycle', events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' },
             filter: { v: 1, all: [
-                { field: '/launchProfileId', op: 'in', values: ['profile-one', 'profile-two'] },
+                { field: '/presetId', op: 'in', values: ['profile-one', 'profile-two'] },
                 { field: '/changedFiles', op: 'eq', value: true },
             ] },
         };
@@ -500,7 +500,7 @@ describe('Session lifecycle scoped admission', () => {
                 expect(failures).toEqual([]);
                 expect(terminals).toHaveLength(1);
                 expect(terminals[0].automationLifecycleFacts).toEqual({
-                    launchProfileId: projectAutomationSessionLifecycleLaunchProfileId(scenario.profileId),
+                    presetId: projectAutomationSessionLifecyclePresetId(scenario.profileId),
                     changedFiles: scenario.changed,
                 });
                 if (scenario.changed && scenario.profileId !== 'other-profile') {
