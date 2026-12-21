@@ -1,6 +1,6 @@
 import type { Page, Response } from '@playwright/test';
 import { EventEmitter } from 'node:events';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   gotoCommittedWithRetries,
   gotoDomContentLoadedWithPathFallback,
@@ -18,6 +18,10 @@ type WaitForAuthenticatedHomeUiPage = Readonly<{
   url: () => string;
   waitForTimeout: (delayMs: number) => Promise<void>;
 }>;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 describe('gotoDomContentLoadedWithRetries', () => {
   it('falls back to localhost when the requested IPv4 loopback origin refuses connections', async () => {
