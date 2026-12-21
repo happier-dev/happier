@@ -49,6 +49,7 @@ function readUiSessionContentAvailability(
         case 'encrypted_access_needs_repair':
             return { mode: 'e2ee', keyState: 'inconsistent' };
         case 'encrypted_content_unavailable':
+        case 'update_required':
             return { mode: 'e2ee', keyState: 'content_unavailable' };
         case 'recipient_encryption_setup_required':
             return { mode: 'e2ee', keyState: 'setup_required' };

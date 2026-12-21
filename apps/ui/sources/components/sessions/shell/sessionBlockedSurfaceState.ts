@@ -147,6 +147,16 @@ export function projectSessionBlockedSurfacePresentation(
                 },
                 secondaryAction: openAccess,
             };
+        case 'update_required':
+            return {
+                ...base,
+                kind: 'warning',
+                iconName: 'arrow-up',
+                title: t('connect.updateRequiredTitle'),
+                reason: t('session.access.contentUpdateRequiredBody'),
+                action: null,
+                secondaryAction: null,
+            };
         case 'encrypted_content_unavailable':
             return {
                 ...base,

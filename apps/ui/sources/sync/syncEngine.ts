@@ -2362,7 +2362,8 @@ class Sync {
                   const currentEncryption = authority
                       ? this.getSessionMessagesEncryptionForAuthority(authority, sessionId)
                       : encryption?.getSessionEncryption(sessionId);
-                  if (currentEncryption !== failedEncryption || session.encryptedContentAvailability === 'encrypted_content_unavailable') return;
+                  if (currentEncryption !== failedEncryption || session.encryptedContentAvailability === 'encrypted_content_unavailable'
+                      || session.encryptedContentAvailability === 'update_required') return;
                   this.applySessions([{ ...session, encryptedContentAvailability: 'encrypted_content_unavailable' }], 'projection');
               },
           };
@@ -6726,7 +6727,8 @@ class Sync {
                         : committedAdmission;
                 }
                 const nextSession = next.mode === 'owner' && ownerProjection?.kind !== 'owner'
-                    ? buildSessionOwnerMetadataUnavailableShell(committedSession) : committedSession;
+                    ? buildSessionOwnerMetadataUnavailableShell(committedSession, ownerProjection?.kind === 'unavailable' ? ownerProjection.reason : undefined)
+                    : committedSession;
                 mutationSession = nextSession;
                 publishMutationSession(nextSession);
             },

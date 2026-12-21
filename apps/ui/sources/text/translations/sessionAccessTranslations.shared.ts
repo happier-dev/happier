@@ -93,6 +93,7 @@ export const sessionAccessTranslationsEnglish = { "en": {
         setupAction: "Set up encryption",
         repairBody: "The key delivered for this session could not be opened on this device. Try again, or ask a session manager to prepare access again.",
         retryAction: "Try again",
+        contentUpdateRequiredBody: "This version of Happier can’t read this session’s details. Update the app, then reopen the session.",
         unavailableBody: "The key opened, but this session's content could not be decrypted. A session manager can prepare access again.",
         openAccessAction: "Open session access",
         removedTitle: "Access removed",

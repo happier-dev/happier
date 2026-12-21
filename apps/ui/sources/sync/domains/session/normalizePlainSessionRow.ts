@@ -209,6 +209,6 @@ export function normalizePlainSessionRow(
         serverId: options.serverId,
     });
     return ownerProjection?.kind === 'unavailable'
-        ? buildSessionOwnerMetadataUnavailableShell(hydratedSession)
+        ? buildSessionOwnerMetadataUnavailableShell(hydratedSession, ownerProjection.reason)
         : hydratedSession;
 }

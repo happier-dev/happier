@@ -16258,6 +16258,7 @@ const sessionAccessTranslations = { "de": {
         setupAction: "Verschlüsselung einrichten",
         repairBody: "Der für diese Session gelieferte Schlüssel ließ sich auf diesem Gerät nicht öffnen. Versuche es erneut oder bitte eine verwaltende Person, den Zugriff erneut vorzubereiten.",
         retryAction: "Erneut versuchen",
+        contentUpdateRequiredBody: "Diese Version von Happier kann die Details dieser Sitzung nicht lesen. Aktualisiere die App und öffne die Sitzung erneut.",
         unavailableBody: "Der Schlüssel ließ sich öffnen, aber der Inhalt dieser Session konnte nicht entschlüsselt werden. Eine verwaltende Person kann den Zugriff erneut vorbereiten.",
         openAccessAction: "Session-Zugriff öffnen",
         removedTitle: "Zugriff entfernt",

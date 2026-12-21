@@ -16285,6 +16285,7 @@ const sessionAccessTranslations = { "pl": {
         setupAction: "Skonfiguruj szyfrowanie",
         repairBody: "Klucza dostarczonego dla tej sesji nie udało się otworzyć na tym urządzeniu. Spróbuj ponownie albo poproś osobę zarządzającą sesją o ponowne przygotowanie dostępu.",
         retryAction: "Spróbuj ponownie",
+        contentUpdateRequiredBody: "Ta wersja Happier nie może odczytać szczegółów tej sesji. Zaktualizuj aplikację, a potem otwórz sesję ponownie.",
         unavailableBody: "Klucz udało się otworzyć, ale treści tej sesji nie udało się odszyfrować. Osoba zarządzająca sesją może przygotować dostęp ponownie.",
         openAccessAction: "Otwórz dostęp do sesji",
         removedTitle: "Dostęp usunięty",

@@ -10,7 +10,7 @@ import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams';
 import { sealArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { retargetWorkflowDefinitionArtifactHeaderV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { createSessionOwnerMetadataOpenerV1, openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { createSessionOwnerMetadataResultOpenerV1, openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { projectSessionOwnerDisplayV1, sealSessionOwnerDisplayEnvelopeV1, SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND, validateSessionDisplayProjectionV1, type SessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions';
 import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
@@ -655,7 +655,7 @@ async function buildSessionDirective(params: Readonly<{
                 credentials: params.sourceCredentials,
                 readAccountMaterial: () => params.sourceStorage.material,
                 ...(predecessorHistory ? { openAccountOwnerMetadata: (material, ciphertext) =>
-                    createSessionOwnerMetadataOpenerV1(material, predecessorHistory)(ciphertext) } : {}),
+                    createSessionOwnerMetadataResultOpenerV1(material, predecessorHistory)(ciphertext) } : {}),
             });
             return { status: ownerRead.kind === 'unavailable' && ownerRead.reason === 'invalid_ciphertext'
                 ? 'unavailable' : 'settled', ownerRead };

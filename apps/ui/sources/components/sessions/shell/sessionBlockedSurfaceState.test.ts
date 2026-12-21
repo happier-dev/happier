@@ -83,6 +83,18 @@ describe('Session blocked surface presentation', () => {
         expect(presentation.diagnosticCode).toBe('recipient_encryption_setup_required');
     });
 
+    it('shows the update requirement without offering an access repair', () => {
+        expect(projectSessionBlockedSurfacePresentation(
+            { kind: 'content_blocked', availability: 'update_required' },
+            { collaborationAvailable: true },
+        )).toMatchObject({
+            kind: 'warning',
+            diagnosticCode: 'update_required',
+            action: null,
+            secondaryAction: null,
+        });
+    });
+
     it('separates a local repair retry from asking a manager', () => {
         const presentation = projectSessionBlockedSurfacePresentation(
             { kind: 'content_blocked', availability: 'encrypted_access_needs_repair' },

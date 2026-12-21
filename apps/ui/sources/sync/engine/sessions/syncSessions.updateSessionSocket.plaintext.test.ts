@@ -355,6 +355,27 @@ describe('buildUpdatedSessionFromSocketUpdate (plaintext)', () => {
     expect(patch.encryptedContentAvailability).toBe(nextSession.encryptedContentAvailability);
   });
 
+  it('keeps the owner update requirement while a push only opens shared metadata', async () => {
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+    await encryption.initializeSessions(new Map([['s1', new Uint8Array(32).fill(8)]]));
+    const sessionEncryption = encryption.getSessionEncryption('s1')!;
+    const locked: Session = {
+      ...createSession({ sessionId: 's1', encryptionMode: 'e2ee' }),
+      metadataLayoutVersion: 1,
+      metadataVersion: 1,
+      metadata: null,
+      encryptedContentAvailability: 'update_required',
+    };
+    const shared = await sessionEncryption.encryptRaw({ v: 1, summary: { text: 'Shared title', updatedAt: 2 } });
+    const push = { updateBody: { metadataLayoutVersion: 1, metadata: { version: 2, value: shared } },
+      updateSeq: 2, updateCreatedAt: 2, sessionEncryption };
+    const { nextSession } = await buildUpdatedSessionFromSocketUpdate({ session: locked, ...push });
+    const patch = await buildUpdatedSessionListRenderablePatchFromSocketUpdate({ renderable: locked, ...push });
+    expect(nextSession).toMatchObject({ metadata: null, metadataVersion: 1, encryptedContentAvailability: 'update_required' });
+    expect({ ...locked, ...patch }).toMatchObject({ metadata: null, metadataVersion: 1, encryptedContentAvailability: 'update_required' });
+  });
+
   it('preserves a content failure through activity updates and clears it when later metadata authenticates', async () => {
     const { Encryption } = await import('@/sync/encryption/encryption');
     const encryption = await Encryption.create(new Uint8Array(32).fill(7));

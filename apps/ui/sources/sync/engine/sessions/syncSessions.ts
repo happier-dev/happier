@@ -709,6 +709,7 @@ export async function buildUpdatedSessionFromSocketUpdate(params: {
     const hydrateMetadata = updateBody.metadata
         ? params.hydrateState?.metadata !== false
             && metadataRevisionAdvances
+            && session.encryptedContentAvailability !== 'update_required'
         : false;
     const hasStatePayload = hydrateMetadata || hydrateAgentState;
     const agentStateVisibility = {
@@ -919,6 +920,7 @@ export async function buildUpdatedSessionListRenderablePatchFromSocketUpdate(par
     const hydrateMetadata = updateBody.metadata
         ? params.hydrateState?.metadata !== false
             && metadataRevisionAdvances
+            && renderable.encryptedContentAvailability !== 'update_required'
         : false;
     const hydrateAgentState = updateBody.agentState
         ? params.hydrateState?.agentState !== false && tupleCurrentness.agentStateCurrent

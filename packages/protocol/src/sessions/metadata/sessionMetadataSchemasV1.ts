@@ -161,19 +161,14 @@ export type ValidateSessionOwnerMetadataEnvelopeForAccountModeV1Result =
     reason: 'invalid_envelope' | 'account_mode_mismatch';
   }>;
 
+export type OpenSessionOwnerMetadataCiphertextV1Result =
+  | Readonly<{ ok: true; ownerMetadata: SessionOwnerMetadataV1 }>
+  | Readonly<{ ok: false; reason: 'invalid_ciphertext' | 'update_required' }>;
+
 export type OpenSessionOwnerMetadataEnvelopeV1Result =
-  | Readonly<{
-    ok: true;
-    ownerMetadata: SessionOwnerMetadataV1;
-  }>
-  | Readonly<{
-    ok: false;
-    reason:
-      | 'invalid_envelope'
-      | 'account_mode_mismatch'
-      | 'material_unavailable'
-      | 'invalid_ciphertext';
-  }>;
+  | OpenSessionOwnerMetadataCiphertextV1Result
+  | Extract<ValidateSessionOwnerMetadataEnvelopeForAccountModeV1Result, { ok: false }>
+  | Readonly<{ ok: false; reason: 'material_unavailable' }>;
 
 export const SessionMetadataEnvelopeTupleV1Schema = lazyZodSchema(() => z.strictObject({
   metadataLayoutVersion: z.literal(SESSION_METADATA_LAYOUT_VERSION_V1),

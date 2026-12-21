@@ -1,4 +1,4 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
@@ -6,10 +6,13 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { Session } from '@/sync/domains/state/storageTypes';
 
+// Match App startup: initialize the store before loading a Session snapshot reader directly.
+import '@/sync/domains/state/storageStore';
 import { fetchAndApplySessionById, type SessionByIdEncryption } from './sessionById';
 import { Encryption } from '@/sync/encryption/encryption';
 import { encodeBase64 } from '@/encryption/base64';
 import {
+    SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND,
     createPlainSessionOwnerMetadataEnvelopeV1,
     projectSessionSharedMetadataV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import {
@@ -453,6 +456,72 @@ describe('fetchAndApplySessionById locked continuity', () => {
         expect(result.session && sessionDisplayTitle({ ...result.session, id: 's_locked' })).toBe('Account-owned locked title');
         expect(isUserFacingSession(applied[0] as Parameters<typeof isUserFacingSession>[0]))
             .toBe(visible);
+    });
+
+    it('keeps unsupported opened owner metadata distinct from a failed open in detail and list hydration', async () => {
+        const contentKeys = tweetnacl.box.keyPair();
+        const accountCurrentness = createDataKeyAccountEncryptionCurrentnessFixture({ machineKey: contentKeys.secretKey, publicKey: contentKeys.publicKey });
+        const credentials = {
+            token: 't',
+            encryption: {
+                publicKey: encodeBase64(contentKeys.publicKey, 'base64'),
+                machineKey: encodeBase64(contentKeys.secretKey, 'base64'),
+            },
+        } satisfies AuthCredentials;
+        const material = resolveAccountScopedCryptoMaterialFromCredentials(credentials);
+        const encryption = await Encryption.createFromContentKeyPair({
+            publicKey: contentKeys.publicKey,
+            machineKey: contentKeys.secretKey,
+        });
+        const row = buildRow({
+            metadataLayoutVersion: 1,
+            metadata: await encryptOwnerSharedMetadata(encryption),
+            effectiveAccess: {
+                v: 1,
+                level: 'owner',
+                sources: [{ kind: 'owner' }],
+                capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'owner', canApprovePermissions: true }),
+            },
+        });
+        const makeEnvelope = (version: number, writerMaterial = material) => ({
+            t: 'encrypted' as const,
+            c: sealAccountScopedBlobCiphertext({
+                kind: SESSION_OWNER_METADATA_ACCOUNT_SCOPED_KIND,
+                material: writerMaterial,
+                payload: { v: version, workspace: { path: '/private', name: 'Owner title' } },
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                randomBytes: length => new Uint8Array(length).fill(3),
+            }),
+        });
+        const cases = [
+            { ownerMetadata: makeEnvelope(1), availability: 'ready' },
+            { ownerMetadata: makeEnvelope(1, { type: 'dataKey', machineKey: tweetnacl.box.keyPair().secretKey }),
+                availability: 'encrypted_content_unavailable' },
+            { ownerMetadata: makeEnvelope(2), availability: 'update_required' },
+        ] as const;
+        const read = { accountCurrentness, credentials, encryption, sessionDataKeys: new Map(), log: { log() {} } };
+        for (const { ownerMetadata, availability } of cases) {
+            const responseRow = { ...row, ownerMetadata };
+            const detail = await fetchAndApplySessionById({
+                ...read, sessionId: 's_locked', request: async () => sessionResponse(responseRow),
+                applySessions: () => {}, includeTurnsProjection: false,
+            });
+            expect.soft(detail).toMatchObject({ ok: true, session: { encryptedContentAvailability: availability,
+                ownerMetadataView: availability === 'ready' ? expect.objectContaining({ name: 'Owner title' }) : null } });
+
+            const hydrated: Session[] = [];
+            const listed: unknown[] = [];
+            await fetchAndApplySessions({
+                ...read, request: async () => Response.json({ sessions: [responseRow], nextCursor: null, hasNext: false }),
+                applySessions: sessions => hydrated.push(...sessions),
+                applySessionListRenderables: rows => listed.push(...rows),
+                requiredHydrationSessionIds: ['s_locked'],
+                awaitSessionListHydration: true,
+            });
+            expect.soft(hydrated[0]).toMatchObject({ encryptedContentAvailability: availability,
+                ownerMetadataView: availability === 'ready' ? expect.objectContaining({ name: 'Owner title' }) : null });
+            expect.soft(listed.at(-1)).toMatchObject({ id: 's_locked', encryptedContentAvailability: availability });
+        }
     });
 
     it('keeps an owner row visible when a list refresh reuses the warm-cache owner projection', async () => {

@@ -16203,6 +16203,7 @@ const sessionAccessTranslations = { "ja": {
         setupAction: "暗号化を設定",
         repairBody: "このセッションに配信された鍵をこの端末で開けませんでした。もう一度試すか、セッションの管理者にアクセスの再準備を依頼してください。",
         retryAction: "もう一度試す",
+        contentUpdateRequiredBody: "このバージョンの Happier ではセッションの詳細を読み取れません。アプリを更新してから、セッションを開き直してください。",
         unavailableBody: "鍵は開けましたが、このセッションの内容を復号できませんでした。セッションの管理者がアクセスを再準備できます。",
         openAccessAction: "セッションのアクセスを開く",
         removedTitle: "アクセスが削除されました",

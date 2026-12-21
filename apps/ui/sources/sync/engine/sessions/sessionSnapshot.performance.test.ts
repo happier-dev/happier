@@ -703,8 +703,8 @@ it('opens an unchanged owner envelope once and retains unrelated scoped row subs
     const openValue = vi.spyOn(ownerEnvelopes, 'openSessionOwnerMetadataV1');
     // One list acquisition shares a per-domain opener (96b465aa525); count the opens it performs, calling through.
     let sharedOpens = 0;
-    const createOpener = ownerEnvelopes.createSessionOwnerMetadataOpenerV1;
-    vi.spyOn(ownerEnvelopes, 'createSessionOwnerMetadataOpenerV1').mockImplementation((...args) => {
+    const createOpener = ownerEnvelopes.createSessionOwnerMetadataResultOpenerV1;
+    vi.spyOn(ownerEnvelopes, 'createSessionOwnerMetadataResultOpenerV1').mockImplementation((...args) => {
         const opener = createOpener(...args);
         return ciphertext => { sharedOpens += 1; return opener(ciphertext); };
     });

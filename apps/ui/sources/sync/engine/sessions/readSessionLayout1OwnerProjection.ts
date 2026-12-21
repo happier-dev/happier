@@ -1,11 +1,12 @@
 import { projectSessionLayout1OwnerMetadata, type SessionLayout1OwnerMetadataRead, type SessionLayout1OwnerProjection } from '@/sync/domains/session/projectSessionLayout1OwnerMetadata';
 export { buildSessionOwnerMetadataUnavailableShell, projectSessionLayout1OwnerMetadata, type SessionLayout1OwnerMetadataRead, type SessionLayout1OwnerProjection } from '@/sync/domains/session/projectSessionLayout1OwnerMetadata';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { openAdmittedSessionOwnerMetadataEnvelopeV1, openSessionOwnerMetadataEnvelopeV1, openSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { createSessionOwnerMetadataResultOpenerV1, openAdmittedSessionOwnerMetadataEnvelopeV1, openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import {
     StoredSessionSharedMetadataV1Schema,
     validateAdmittedSessionOwnerMetadataEnvelopeForAccountModeV1,
     validateSessionOwnerMetadataEnvelopeForAccountModeV1,
+    type OpenSessionOwnerMetadataCiphertextV1Result,
     type SessionOwnerMetadataEnvelopeV1,
     type SessionSharedMetadataV1,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -71,7 +72,7 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
     /** The containing finite Account read has already bound this material to its identity. */
     readAccountMaterial?: () => AccountScopedContentCryptoMaterial | null;
     /** A finite list read can reuse the same owner-domain key across its validated ciphertexts. */
-    openAccountOwnerMetadata?: (material: AccountScopedContentCryptoMaterial, ciphertext: string) => ReturnType<typeof openSessionOwnerMetadataV1>;
+    openAccountOwnerMetadata?: (material: AccountScopedContentCryptoMaterial, ciphertext: string) => OpenSessionOwnerMetadataCiphertextV1Result;
     credentials: AuthCredentials;
     composerOptionsInput?: ComposerOptionsInputV1 | null;
     composerOptionsGrant?: ApiTokenGrantV1 | null;
@@ -136,19 +137,22 @@ export function readSessionLayout1OwnerMetadata(params: Readonly<{
             }
         })()
         : null;
-    if (validated.envelope.t === 'encrypted' && (!material ||
-        validated.envelope.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX) && !material.contentRoot)) {
-        return { kind: 'unavailable', reason: 'material_unavailable' };
+    let ownerMetadata;
+    if (validated.envelope.t === 'plain') {
+        ownerMetadata = validated.envelope.v;
+    } else {
+        const ciphertext = validated.envelope.c;
+        if (!material || (ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX) && !material.contentRoot)) {
+            return { kind: 'unavailable', reason: 'material_unavailable' };
+        }
+        // The envelope and persisted mode were admitted above. Open its ciphertext without
+        // sending the parsed envelope through the raw-input reader again.
+        const opened = params.openAccountOwnerMetadata
+            ? params.openAccountOwnerMetadata(material, ciphertext)
+            : createSessionOwnerMetadataResultOpenerV1(material)(ciphertext);
+        if (!opened.ok) return { kind: 'unavailable', reason: opened.reason };
+        ownerMetadata = opened.ownerMetadata;
     }
-    // The envelope and persisted mode were admitted above. Use the same canonical
-    // ciphertext codec without sending that parsed envelope through the raw-input reader again.
-    const ownerMetadata = validated.envelope.t === 'plain'
-        ? validated.envelope.v
-        : material ? params.openAccountOwnerMetadata
-            ? params.openAccountOwnerMetadata(material, validated.envelope.c)
-            : openSessionOwnerMetadataV1({ material, ciphertext: validated.envelope.c })
-            : null;
-    if (!ownerMetadata) return { kind: 'unavailable', reason: 'invalid_ciphertext' };
     // Reuse equal plain owner facts only under the same captured Account authority.
     if (validated.envelope.t === 'plain' && params.previousProjection?.ownerMetadataEnvelope.t === 'plain'
         && params.previousProjection.isCurrentAuthority?.(params)

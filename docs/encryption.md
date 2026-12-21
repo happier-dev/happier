@@ -10581,8 +10581,10 @@ data) reads the content fact through one UI reader,
 `encryptedContentAvailability.ts#readSessionContentAvailability`: a plain Session defaults
 to readable, while an explicit settled owner-metadata-unavailable shell stays locked even
 when its Session content is plain. An absent E2EE fact is *unsettled* — never readable and
-never a settled block. The list and exact-Session readers apply the same shell when the
-owner envelope cannot open; a later successful open replaces it with readable metadata.
+never a settled block. The list, exact-Session and socket readers keep the same blocked
+shell while owner metadata is unavailable. In 0.3 development, an authenticated owner
+payload the App cannot interpret sets `update_required`. A failed open still reports
+`encrypted_content_unavailable`. A later successful read restores the Session view.
 The device-local warm cache keeps the row's `encryptionMode` and last settled availability
 (enums only, beside the decrypted row metadata it already holds), so a cold reload shows an
 own readable Session as readable; an unsettled row persists nothing, and hydration

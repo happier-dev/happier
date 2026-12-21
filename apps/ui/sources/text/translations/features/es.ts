@@ -16154,6 +16154,7 @@ const sessionAccessTranslations = { "es": {
         setupAction: "Configurar el cifrado",
         repairBody: "La clave entregada para esta sesión no se pudo abrir en este dispositivo. Vuelve a intentarlo o pide a quien administra la sesión que prepare el acceso otra vez.",
         retryAction: "Reintentar",
+        contentUpdateRequiredBody: "Esta versión de Happier no puede leer los detalles de la sesión. Actualiza la aplicación y vuelve a abrir la sesión.",
         unavailableBody: "La clave se abrió, pero no se pudo descifrar el contenido de esta sesión. Quien administra la sesión puede preparar el acceso otra vez.",
         openAccessAction: "Abrir acceso a la sesión",
         removedTitle: "Acceso retirado",

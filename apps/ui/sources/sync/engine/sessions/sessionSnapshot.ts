@@ -416,7 +416,7 @@ export function buildRenderableFromRowAndCache(
             cachedEntry,
             undefined,
             knownContentAvailability,
-        ));
+        ), ownerMetadataRead.reason);
         return preserveSessionListRenderableStaleFields(
             existingRenderable ?? cachedRenderable,
             buildSessionListRenderableFromSession(
@@ -1080,7 +1080,7 @@ async function decryptSessionRow(
                         cachedEntry,
                         serverId,
                         contentAvailability,
-                    ));
+                    ), ownerMetadataRead.reason);
                 }
                 let metadataAuthenticationFailed = false;
                 const metadataDecryptOptions = { onAuthenticationFailure: () => { metadataAuthenticationFailed = true; } };
@@ -1157,7 +1157,7 @@ async function decryptSessionRow(
                 if (ownerProjection?.kind === 'unavailable') {
                     return buildSessionOwnerMetadataUnavailableShell(buildLockedHydratedSessionFromRow(
                         row, encryptionMode, cachedEntry, serverId, contentAvailability,
-                    ));
+                    ), ownerProjection.reason);
                 }
                 if (metadataLayoutVersion === 1 && !sharedMetadata?.success) {
                     return null;

@@ -16262,6 +16262,7 @@ const sessionAccessTranslations = { "it": {
         setupAction: "Configura la cifratura",
         repairBody: "La chiave consegnata per questa sessione non si è aperta su questo dispositivo. Riprova oppure chiedi a chi amministra la sessione di preparare di nuovo l’accesso.",
         retryAction: "Riprova",
+        contentUpdateRequiredBody: "Questa versione di Happier non può leggere i dettagli della sessione. Aggiorna l’app e riapri la sessione.",
         unavailableBody: "La chiave si è aperta, ma il contenuto di questa sessione non è stato decifrato. Chi amministra la sessione può preparare di nuovo l’accesso.",
         openAccessAction: "Apri l’accesso alla sessione",
         removedTitle: "Accesso rimosso",
