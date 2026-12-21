@@ -58,7 +58,7 @@ import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 
 import tweetnacl from 'tweetnacl';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { readProjectDaemonHomeProfile } from '../../src/testkit/daemon/projectDaemon';
 
 import {
@@ -75,8 +75,7 @@ import {
   createIrohTestControllerFromNativeAddon,
   type IrohTestController,
 } from '@happier-dev/iroh-native/test-controller';
-import { loadIrohNodeNativeAddon } from '@happier-dev/iroh-native/node';
-import { createIrohNodeNativeModule } from '@happier-dev/iroh-native/node';
+import { createIrohNodeNativeModule, createNodeIrohHomeTunnelSession, loadIrohNodeNativeAddon } from '@happier-dev/iroh-native/node';
 
 import {
   TokenStorage,
@@ -84,7 +83,7 @@ import {
   upsertAndActivateServer,
 } from '@happier-tests/ui-machine-carrier';
 
-import { createTestAuth, type TestAuth } from '../../src/testkit/auth';
+import { createPqEnrolledTestAccount, createTestAuth, type TestAuth } from '../../src/testkit/auth';
 import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { fetchJson } from '../../src/testkit/http';
@@ -102,6 +101,8 @@ import { isProcessAlive } from '../../src/testkit/process/processTree';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { repoRootDir } from '../../src/testkit/paths';
 import { createUserScopedSocketCollector, type SocketCollector } from '../../src/testkit/socketClient';
+import { createStrictHomeGatewayFixture } from '../../src/testkit/tls/strictHomeGateway';
+import { connectToStrictHomeGateway } from '../../src/testkit/tls/strictHomeGatewayClient';
 import { waitFor } from '../../src/testkit/timing';
 import { waitForRegexInFile } from '../../src/testkit/waitForRegexInFile';
 
@@ -198,6 +199,7 @@ async function startPersonalHome(params: Readonly<{
   testDir: string;
   port: number;
   canonicalServerUrl: string;
+  publicServerUrl?: string;
   anonymousSignupEnabled: boolean;
   reuseExistingDataDir: boolean;
   relayUrl: string;
@@ -221,8 +223,8 @@ async function startPersonalHome(params: Readonly<{
       assertFreshProductionIrohAddonLoad(serverDir, stagedAddonPath);
     },
     extraEnv: {
-      // The managed Personal Home runtime spec: loopback-only, canonical
-      // audience equal to the bound loopback origin, no public ingress.
+      // The managed Personal Home listener stays on loopback. A journey with
+      // public ingress supplies the real gateway URL and canonical audience.
       HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home',
       HANDY_MASTER_SECRET: undefined,
       // Exercise the signer derived by the fresh Home from its persisted
@@ -232,6 +234,7 @@ async function startPersonalHome(params: Readonly<{
       HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_PUBLIC_KEY: undefined,
       HAPPIER_PEER_MEDIATION_ROUTE_GRANT_SIGNING_EXPIRES_AT: undefined,
       HAPPIER_CANONICAL_SERVER_URL: params.canonicalServerUrl,
+      ...(params.publicServerUrl ? { HAPPIER_PUBLIC_SERVER_URL: params.publicServerUrl } : {}),
       AUTH_ANONYMOUS_SIGNUP_ENABLED: params.anonymousSignupEnabled ? 'true' : '0',
       // Ordinary automatic relay configuration pointing at the one stock
       // test relay this journey owns; the server consumes it like any other
@@ -248,12 +251,17 @@ async function startPersonalHome(params: Readonly<{
       HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: '1',
     },
   });
-  await waitForRegexInFile({
-    path: resolve(params.testDir, 'server.attempt-1.stdout.log'),
-    regex: /Ready/u,
-    timeoutMs: 120_000,
-    context: 'managed Personal Home startup completion (Iroh composition point)',
-  });
+  try {
+    await waitForRegexInFile({
+      path: resolve(params.testDir, 'server.attempt-1.stdout.log'),
+      regex: /Ready/u,
+      timeoutMs: 120_000,
+      context: 'managed Personal Home startup completion (Iroh composition point)',
+    });
+  } catch (error) {
+    await started.stop();
+    throw error;
+  }
   return started;
 }
 
@@ -518,7 +526,7 @@ describe.skipIf(!shouldRunComposedHomeIrohJourney)('core e2e: composed Personal 
       serverUrl: canonicalServerUrl,
       auth,
       mode: 'legacy',
-      homeConnectionDescriptor: authenticatedDescriptor,
+      expectedHomeServerIdentityId: authenticatedDescriptor.homeServerIdentityId,
     });
 
     // The parent-process observer talks to the managed Home's real loopback
@@ -857,4 +865,121 @@ describe.skipIf(!shouldRunComposedHomeIrohJourney)('core e2e: composed Personal 
     });
     expect(adoptedDescriptor).toEqual(restartedAuthenticatedDescriptor);
   }, 900_000);
+
+  describe('Home with a protected HTTPS origin and a verified Iroh peer', () => {
+    const testDir = run.testDir('home-iroh-dispatch-5');
+    let gateway: Awaited<ReturnType<typeof createStrictHomeGatewayFixture>> | undefined;
+    let protectedServer: StartedServer | undefined;
+    let control: StartedServer | undefined;
+    let relay: IrohTestController | undefined;
+    let protectedHome: string;
+    let relayUrl: string;
+    let gatewayDescriptor: HomeConnectionDescriptorV1;
+    let tunnelDescriptor: HomeConnectionDescriptorV1;
+
+    beforeAll(async () => {
+      const [port, protectedPort, controlPort] = await Promise.all([
+        reserveAvailablePort(), reserveAvailablePort(), reserveAvailablePort(),
+      ]);
+      protectedHome = `https://127.0.0.1:${protectedPort}/home`;
+      const startProtectedHome = async () => {
+        relay = requireIrohTestRelayController();
+        await relay.forceRelayOnly(process.env.HAPPIER_TEST_IROH_EXTERNAL_RELAY_URL);
+        const observedRelay = relay.getTestRelayUrl();
+        if (!observedRelay) throw new Error('The composed fixture did not publish its test relay');
+        relayUrl = observedRelay;
+        const settings = { testDir, port, canonicalServerUrl: protectedHome, publicServerUrl: protectedHome, relayUrl };
+        protectedServer = await startPersonalHome({ ...settings, anonymousSignupEnabled: true, reuseExistingDataDir: false });
+        return settings;
+      };
+      const [managed, proxy, ordinary] = await Promise.allSettled([
+        startProtectedHome(),
+        createStrictHomeGatewayFixture({
+          protectedPort,
+          homeUrl: `http://127.0.0.1:${port}`,
+          ordinaryHomeUrl: `http://127.0.0.1:${controlPort}`,
+        }).then(started => { gateway = started; }),
+        startServerLight({ testDir: join(testDir, 'control'), port: controlPort, dbProvider: 'sqlite' })
+          .then(started => { control = started; }),
+      ]);
+      if (managed.status === 'rejected' || proxy.status === 'rejected' || ordinary.status === 'rejected') {
+        const failures = [managed, proxy, ordinary].flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+        throw new AggregateError(failures, 'Dispatch 5 Home fixtures failed to start');
+      }
+      if (!gateway || !protectedServer) throw new Error('Dispatch 5 lost its running fixtures');
+      const settings = managed.value;
+      const withA = await connectToStrictHomeGateway(gateway, 'protected', 'A');
+      const withoutCertificate = await connectToStrictHomeGateway(gateway, 'protected');
+      expect((await withoutCertificate.send(`${protectedHome}/health`)).status).toBe(400);
+      const ordinaryClient = await connectToStrictHomeGateway(gateway, 'ordinary');
+      expect((await ordinaryClient.send(`${gateway.origins.ordinary}/health`)).status).toBe(200);
+      const features = await withA.requestJson(`${protectedHome}/v1/features`);
+      expect(features.status).toBe(200);
+      const homeId = FeaturesResponseSchema.parse(features.data).capabilities.serverIdentity.serverIdentityId;
+      if (!homeId) throw new Error('The HTTPS gateway did not expose a Home identity');
+      const { auth } = await createPqEnrolledTestAccount(protectedServer.baseUrl, homeId);
+      await protectedServer.stop();
+      protectedServer = undefined;
+      protectedServer = await startPersonalHome({ ...settings, anonymousSignupEnabled: false, reuseExistingDataDir: true });
+      const authenticated = await withA.requestJson(`${protectedHome}/v1/features/authenticated`, {
+        headers: { authorization: `Bearer ${auth.token}` },
+      });
+      expect(authenticated.status, 'A obtains the committed descriptor through protected HTTPS').toBe(200);
+      const descriptor = FeaturesResponseSchema.parse(authenticated.data).homeConnectionDescriptor;
+      if (!descriptor) throw new Error('The protected Home did not publish an authenticated descriptor');
+      expect(descriptor).toMatchObject({
+        homeServerIdentityId: homeId,
+        canonicalServerUrl: protectedHome,
+        endpoints: expect.arrayContaining([expect.objectContaining({ kind: 'https', url: protectedHome })]),
+      });
+      const publicFeatures = await withA.requestJson(`${protectedHome}/v1/features`);
+      expect(publicFeatures.status).toBe(200);
+      const publicDescriptor = FeaturesResponseSchema.parse(publicFeatures.data).homeConnectionDescriptor;
+      expect(publicDescriptor).toMatchObject({ homeServerIdentityId: homeId, revision: descriptor.revision });
+      const peer = readIrohEndpoint(publicDescriptor);
+      if (!publicDescriptor || !peer || !fixtureIrohAddonPath) {
+        throw new Error('The protected Home did not publish an independently dialable Iroh peer');
+      }
+      gatewayDescriptor = publicDescriptor;
+      expect(peer.endpointId).toBe(readIrohEndpoint(descriptor)?.endpointId);
+      expect(peer.relayUrls).toEqual([relayUrl]);
+      expect(peer).not.toHaveProperty('directAddresses');
+
+      // Prove the public peer independently of the certificate-binding CLI. This client receives
+      // the published Iroh address and the disposable relay, and presents no TLS certificate.
+      const caller = await createNodeIrohHomeTunnelSession({
+        native: createIrohNodeNativeModule(loadIrohNodeNativeAddon(fixtureIrohAddonPath)),
+        keylessEndpoint: 'fixture', relayPolicy: 'automatic', relayUrls: [relayUrl],
+      });
+      try {
+        const tunnel = await caller.ensureHomeTunnel({ descriptor: publicDescriptor });
+        expect(tunnel).toMatchObject({
+          homeServerIdentityId: homeId, endpointId: peer.endpointId, status: 'ready',
+        });
+        const peerFeatures = FeaturesResponseSchema.parse(await fetchPublicFeatures(tunnel.runtimeOrigin.replace(/\/$/u, '')));
+        expect(peerFeatures.capabilities.serverIdentity.serverIdentityId).toBe(homeId);
+        const published = peerFeatures.homeConnectionDescriptor;
+        if (!published) throw new Error('The Iroh tunnel did not expose a Home descriptor');
+        expect(readIrohEndpoint(published)?.endpointId).toBe(peer.endpointId);
+        tunnelDescriptor = published;
+      } finally {
+        await caller.shutdown();
+      }
+      console.info('[mtls-qa dispatch 5] Verified protected HTTPS, ordinary HTTPS and the Home Iroh peer independently');
+    }, 900_000);
+
+    afterAll(async () => {
+      try {
+        const stopped = await Promise.allSettled([control?.stop(), gateway?.stop(), protectedServer?.stop()]);
+        const failures = stopped.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+        if (failures.length) throw new AggregateError(failures, 'Dispatch 5 fixtures did not stop');
+      } finally {
+        await relay?.restoreAutomatic();
+      }
+    });
+
+    it('Plan 1 F6 Dispatch 5 publishes the same Home descriptor over protected HTTPS and Iroh', () => {
+      expect(tunnelDescriptor).toEqual(gatewayDescriptor);
+    });
+  });
 });
