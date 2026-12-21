@@ -5,11 +5,18 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeploymentReadControllerV1, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
+import {
+  AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS,
+  AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY,
+  AutomationDefinitionDetailsRequestSchema,
+  AutomationSavedHealthWatchersRequestV1Schema,
+} from '@happier-dev/protocol/automations/automationApiV3';
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { resetSavedSecretCatalogEngineForTests, refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { resetSavedSecretCatalogSnapshotsForTests } from '@/sync/store/settings/savedSecretCatalogSnapshot';
@@ -31,6 +38,10 @@ vi.mock('@/utils/web/reactDomCjs', async () => (await import('@/dev/testkit/mock
 vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('socket.io-client', async original => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 installDisconnectedServerSocketBoundary();
+// Load the real Settings and sync graphs during collection, before a focused case starts its clock.
+await loadSyncSingletonForTests();
+const { isUnfilteredAccountDetailCensusRequest } = await import('@/sync/ops/actions/workflowActionDeps');
+const { DeploymentEnvironmentSettingsPanel } = await import('./DeploymentEnvironmentSettingsPanel');
 
 let home: Awaited<ReturnType<typeof createSecretSettingsTestHarness>> | null = null;
 beforeEach(() => { resetSavedSecretCatalogEngineForTests(); resetSavedSecretCatalogSnapshotsForTests(); });
@@ -60,7 +71,6 @@ it('saves Environment database editing and agent access in one reviewed revision
   const context = await captureLazyActionAccountContext(home.scope.serverId);
   const { createDeploymentActions } = await import('./deploymentActions');
   const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
-  const { DeploymentEnvironmentSettingsPanel } = await import('./DeploymentEnvironmentSettingsPanel');
   detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({
     serverId: context.serverIdentityId!, dataEditorMode: 'off', dataAgentAccess: 'read',
   }) });
@@ -118,7 +128,6 @@ it('omits Database access when Database Workbench is disabled and mounts it when
   const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
   const context = await captureLazyActionAccountContext(home.scope.serverId);
   const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
-  const { DeploymentEnvironmentSettingsPanel } = await import('./DeploymentEnvironmentSettingsPanel');
   const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({
     serverId: context.serverIdentityId!, dataEditorMode: 'off', dataAgentAccess: 'read',
   }) });
@@ -298,7 +307,6 @@ it.each(['plain', 'e2ee'] as const)('saves and removes a literal candidate migra
   const { encryption } = await context.resolveAccountEncryption();
   const { createDeploymentActions } = await import('./deploymentActions');
   const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
-  const { DeploymentEnvironmentSettingsPanel } = await import('./DeploymentEnvironmentSettingsPanel');
   const { DeployOutcomeBanner } = await import('./DeploymentEnvironmentDetail');
   const { ModalProvider } = await import('@/modal');
   const initial = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: context.serverIdentityId! }) });
@@ -350,7 +358,6 @@ it.each(['plain', 'e2ee'] as const)('edits and removes registry access through t
   const { encryption } = await context.resolveAccountEncryption();
   const { createDeploymentActions } = await import('./deploymentActions');
   const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
-  const { DeploymentEnvironmentSettingsPanel } = await import('./DeploymentEnvironmentSettingsPanel');
   const { DeployOutcomeBanner } = await import('./DeploymentEnvironmentDetail');
   const { ModalProvider } = await import('@/modal');
   const { EnvironmentSecretBindingV1Schema } = await import('@happier-dev/deployments/contracts/v1');
@@ -424,7 +431,6 @@ it.each(['action_interactive_review_required', 'approval_stale', 'machine_unavai
   const { encryption } = await context.resolveAccountEncryption();
   const { createDeploymentActions } = await import('./deploymentActions');
   const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
-  const { DeploymentEnvironmentSettingsPanel } = await import('./DeploymentEnvironmentSettingsPanel');
   const recovered: string[] = [];
   const requested: string[] = [];
   const { ModalProvider } = await import('@/modal');
@@ -494,7 +500,6 @@ it('opens Environment alert setup before its first deployment instead of showing
   const context = await captureLazyActionAccountContext(home.scope.serverId);
   const { createDeploymentActions } = await import('./deploymentActions');
   const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
-  const { DeploymentEnvironmentSettingsPanel } = await import('./DeploymentEnvironmentSettingsPanel');
   const { ModalProvider } = await import('@/modal');
   const initial = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: context.serverIdentityId! }) });
   const detail = { ...initial, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
@@ -520,7 +525,6 @@ it('brings the addressed Settings section into view: Open backups lands on Backu
   const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
   const context = await captureLazyActionAccountContext(home.scope.serverId);
   const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
-  const { DeploymentEnvironmentSettingsPanel } = await import('./DeploymentEnvironmentSettingsPanel');
   const { ModalProvider } = await import('@/modal');
   const initial = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: context.serverIdentityId! }) });
   const detail = { ...initial, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
@@ -573,7 +577,6 @@ it.each([true, false])('opens configured Backups with Database route available: 
     } });
   const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
   const context = await captureLazyActionAccountContext(home.scope.serverId);
-  const { DeploymentEnvironmentSettingsPanel } = await import('./DeploymentEnvironmentSettingsPanel');
   const { ModalProvider } = await import('@/modal');
   const runtimeTargetLink = selectDeploymentRuntimeTargetLinkV1(detail)!;
   const member = runtimeTargetLink.members[0]!;
@@ -618,7 +621,10 @@ it.each([true, false])('opens configured Backups with Database route available: 
 it('defers backup schedule and history reads while Settings Backups is hidden and coalesces them to one workflow.trigger.list when presented', async () => {
   let historyBoundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
   let historyReads = 0;
-  let triggerQueries = 0;
+  let backupScheduleQueries = 0;
+  const unexpectedAutomationQueries: unknown[] = [];
+  const automationQueryPath = '/v3/automations/query';
+  const hostedDetailsPath = `${automationQueryPath}?${AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY}=1`;
   const serverIdentityId = `srv_${'d1'.repeat(16)}`;
   const base = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId }) });
   const environmentId = base.environment.id;
@@ -633,15 +639,34 @@ it('defers backup schedule and history reads while Settings Backups is hidden an
       if (path === `/v1/deployments/environments/${environmentId}`) {
         return Response.json({ ok: true, environment: detail.environment, targetLinks: detail.targetLinks.map(row => row.targetLink) });
       }
-      if (path === '/v3/automations/query') {
-        triggerQueries++;
-        return Response.json({ automations: [], nextCursor: null });
+      if (path.split('?', 1)[0] === automationQueryPath) {
+        const query: unknown = JSON.parse(String(init?.body));
+        const watchers = AutomationSavedHealthWatchersRequestV1Schema.safeParse(query);
+        if (path === automationQueryPath && watchers.success && watchers.data.savedHealthWatchers.serverId === serverIdentityId
+          && watchers.data.savedHealthWatchers.environmentId === environmentId && watchers.data.cursor === undefined) {
+          return Response.json({ savedHealthWatchers: [], nextCursor: null });
+        }
+        const details = AutomationDefinitionDetailsRequestSchema.safeParse(query);
+        if (path === hostedDetailsPath && details.success && details.data.limit === AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS) {
+          // The HTTP codec inserts the first-page size even when the caller supplied no selection.
+          const { details: _details, limit: _defaultPageSize, ...selection } = details.data;
+          if (isUnfilteredAccountDetailCensusRequest(selection)) {
+            backupScheduleQueries++;
+            return Response.json({ automations: [], nextCursor: null });
+          }
+          const { healthCheckSources, ...otherSelection } = selection;
+          if (healthCheckSources && 'environmentId' in healthCheckSources
+            && healthCheckSources.environmentId === environmentId && isUnfilteredAccountDetailCensusRequest(otherSelection)) {
+            return Response.json({ automations: [], nextCursor: null });
+          }
+        }
+        unexpectedAutomationQueries.push({ path, query });
+        return new Response(null, { status: 400 });
       }
       return historyBoundary?.handle(new URL(path, context.endpointUrl), init) ?? null;
     } });
   const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
   const context = await captureLazyActionAccountContext(home.scope.serverId);
-  const { DeploymentEnvironmentSettingsPanel } = await import('./DeploymentEnvironmentSettingsPanel');
   const { ModalProvider } = await import('@/modal');
   const runtimeTargetLink = selectDeploymentRuntimeTargetLinkV1(detail)!;
   const member = runtimeTargetLink.members[0]!;
@@ -671,13 +696,16 @@ it('defers backup schedule and history reads while Settings Backups is hidden an
     try {
       await flushHookEffects();
       expect(historyReads).toBe(0);
-      expect(triggerQueries).toBe(0);
+      expect(backupScheduleQueries).toBe(0);
+      expect(unexpectedAutomationQueries).toEqual([]);
       await screen.update(panel({ mounted: true, visible: true, focused: true }));
-      await vi.waitFor(() => expect(historyReads).toBe(1));
-      // 1 query for ChecksRows + 1 coalesced query shared by BackupRows (useDeploymentBackupFacts + DeploymentBackupScheduleRow).
-      await vi.waitFor(() => expect(triggerQueries).toBe(2));
+      await vi.waitFor(() => {
+        expect(unexpectedAutomationQueries).toEqual([]);
+        expect({ historyReads, backupScheduleQueries }).toEqual({ historyReads: 1, backupScheduleQueries: 1 });
+      });
       await flushHookEffects();
-      expect(triggerQueries).toBe(2);
+      expect({ historyReads, backupScheduleQueries }).toEqual({ historyReads: 1, backupScheduleQueries: 1 });
+      expect(unexpectedAutomationQueries).toEqual([]);
     } finally { await screen.unmount(); }
   } finally { controller.retire(); context.dispose(); }
 });
