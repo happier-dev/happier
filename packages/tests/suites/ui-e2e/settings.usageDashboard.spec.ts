@@ -15,15 +15,26 @@ import { writeExecutableShim } from '../../../../apps/cli/src/testkit/fs/executa
 import { repoRootDir } from '../../src/testkit/paths';
 import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 import { USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { z } from 'zod';
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectExternalActionMachineRuntimeDemandV1, readExternalActionRequesterAccountContentDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { allowsApiTokenContentDelegation } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createClientCredential } from '../../../sdk/src/clientCredential';
+import { connectExternalMcp, parseMcpActionExecuteResult } from '../../src/testkit/externalMcp';
+import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { recordCanvasPngText } from '../../src/testkit/uiE2e/recordCanvasPngText';
 import { createUsageWidgetPresets, flattenWidgetLayoutWidgetsV1, WidgetAreaPresetV1Schema, type UsageWidgetPresetId } from '@happier-dev/protocol/widgets';
 import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
-import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { AccountEncryptionCurrentnessResponseSchema, AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import {
   UsageSourceDismissResultV1Schema, UsageSourcesActionListV1Schema, UsageSourceResultV1Schema,
@@ -59,7 +70,7 @@ import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../src/t
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { enrollProjectDaemonHome } from '../../src/testkit/daemon/projectDaemonEnrollment';
 import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
-import { FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, fakeClaudeFixturePath, readFakeClaudeSessionMcpToolOutcome } from '../../src/testkit/fakeClaude';
 import { waitForTerminalConnectReadySurface } from '../../src/testkit/uiE2e/terminalConnectApprovalFlow';
 import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
 
@@ -68,6 +79,7 @@ const storageScope = `e2e-usage-dashboard-${run.runId}`;
 const presets = createUsageWidgetPresets();
 const overview = 'overview' satisfies UsageWidgetPresetId;
 const recap = 'recap' satisfies UsageWidgetPresetId;
+const CLIErrorCode = z.object({ code: z.string() });
 const sources = 'sources' satisfies UsageWidgetPresetId;
 
 function widget(layout: UsageWidgetPresetId, definition?: string) {
@@ -470,7 +482,18 @@ test.describe('ui e2e: usage dashboard', () => {
       }
     });
 
+    let paritySessionRuntime: ReturnType<typeof prepareNativeCustody> | undefined;
     for (const mode of ['plain', 'e2ee'] as const) {
+      test(`reads and dismisses the same source through App, CLI, SDK, both MCP origins and HTTP (${mode})`, { tag: '@usage' }, async ({ page }) => {
+        test.setTimeout(540_000);
+        if (!uiBaseUrl) throw new Error('missing Web fixture');
+        if (process.platform === 'linux') {
+          paritySessionRuntime ??= prepareNativeCustody(join(repoRootDir(), 'apps', 'cli'), undefined, { sessionTargets: false });
+          await paritySessionRuntime;
+        }
+        const { baseUrl: serverUrl } = await selectUsageHome(mode);
+        await exerciseSourceParity({ mode, serverUrl, webUrl: uiBaseUrl, page });
+      });
       test(`imports, stops and deletes one source while keeping another (${mode})`, { tag: '@usage' }, async ({ page }) => {
         test.setTimeout(540_000);
         if (!uiBaseUrl) throw new Error('missing Web fixture');
@@ -969,6 +992,235 @@ test.describe('ui e2e: usage dashboard', () => {
       });
     } catch (error) {
       throw appendBrowserDiagnostics(error, diagnostics());
+    }
+  }
+
+  async function exerciseSourceParity({ mode, serverUrl, webUrl, page }: {
+    mode: 'plain' | 'e2ee';
+    serverUrl: string;
+    webUrl: string;
+    page: Page;
+  }) {
+    const account = await createUsageAccount(serverUrl, mode);
+    if (mode === 'e2ee') {
+      const restoreUrl = new URL('/restore/manual', webUrl);
+      restoreUrl.search = new URLSearchParams({ happier_hmr: '0', server: serverUrl, returnTo: '/' }).toString();
+      await gotoDomContentLoadedWithRetries(page, restoreUrl.href);
+      const recoveryInput = page.getByTestId('restore-manual-secret-input');
+      await recoveryInput.fill(formatRecoveryKey(account.auth.accountSigningSeed));
+      await page.getByTestId('restore-manual-submit').click();
+      await recoveryInput.waitFor({ state: 'detached' });
+    } else {
+      await installAuthBootstrapStorageSnapshot(page, account.authSnapshot);
+    }
+    const testDir = run.testDir(`usage-source-surface-parity-${mode}`);
+    const cliHomeDir = join(testDir, 'cli-home');
+    const codexHome = join(testDir, 'codex-parity-source');
+    const directory = join(testDir, 'workspace');
+    await mkdir(directory, { recursive: true });
+    await mkdir(join(codexHome, 'sessions'), { recursive: true });
+    const timestamp = new Date().toISOString();
+    const events = [
+      { type: 'session_meta', timestamp, payload: { id: 'usage-source-parity' } },
+      { type: 'token_usage_record', timestamp, payload: { thread_id: 'usage-source-parity',
+        response_id: 'usage-source-parity-turn', model: 'gpt-5.4', usage: { input_tokens: 4, output_tokens: 2, total_tokens: 6 } } },
+    ];
+    await writeFile(join(codexHome, 'sessions', 'rollout-parity.jsonl'), `${events.map(row => JSON.stringify(row)).join('\n')}\n`);
+    const { machineId, serverId } = await enrollUsageTerminal(page, testDir, cliHomeDir, account);
+    const vendor = await createIsolatedFakeClaudeControlShim({
+      testDir, scenario: 'session-mcp-tool', captureEnvironmentKeys: [], logFullStdin: false,
+    });
+    const env = {
+      ...process.env, CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1', CODEX_HOME: codexHome,
+      HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_SERVER_URL: serverUrl, HAPPIER_WEBAPP_URL: webUrl,
+      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+      HAPPIER_CLAUDE_PATH: vendor.executablePath, CLAUDE_CONFIG_DIR: vendor.configDir,
+    };
+    const cliLaunch = await resolveCliTestLaunchSpec({ testDir, env }, { preferSourceEntrypoint: true });
+    const daemon = await startTestDaemon({ testDir, happyHomeDir: cliHomeDir, env, requireMachineControlReady: true, cliLaunchSpec: cliLaunch });
+    try {
+      const cliContext = { testDir, cliHomeDir, serverUrl, webappUrl: webUrl, env, cliLaunchSpec: cliLaunch };
+      const discovered = await invokeNativeUsage(cliContext, USAGE_SOURCE_DISCOVER_ACTION_ID, { serverId, machineId });
+      const inventory = UsageSourcesActionListV1Schema.parse(discovered).sources;
+      const codexSource = inventory.find(source => source.accountingSources?.includes('codex-native-accounting'));
+      if (!codexSource) throw new Error('The Machine did not discover the Codex usage source');
+      expect(codexSource.discoveredFileCount).toBe(1);
+      const { sourceId } = codexSource;
+      const machine = `${widget(sources, 'usage_sources')}.body.machine.${machineId}`;
+      const source = `${machine}.source.${sourceId}`;
+      const add = page.getByTestId(`${source}.add`);
+      const created = await runCliJson({
+        ...cliContext, label: 'usage-parity-session',
+        args: ['session', 'create', '--path', directory, '--agent', 'claude', '--machine-id', machineId,
+          '--terminal-json', '{"mode":"plain"}', '--json'],
+      });
+      if (!created.ok) throw new Error(`Session refused (${CLIErrorCode.safeParse(created.error).data?.code ?? 'unknown'})`);
+      const session = z.object({ session: z.object({ id: z.string().min(1) }) }).parse(created.data).session.id;
+      const target = { kind: 'machine', machineId } as const;
+      async function mintToken(allowEncryption: boolean) {
+        const result = await runCliJson({
+          ...cliContext, label: allowEncryption ? 'usage-parity-content-token' : 'usage-parity-action-token',
+          args: ['auth', 'api-tokens', 'create', '--label', 'Usage source parity', '--yes', '--json',
+            ...(allowEncryption ? ['--encryption'] : [])],
+        });
+        if (!result.ok) throw new Error(`API token creation refused (${CLIErrorCode.safeParse(result.error).data?.code ?? 'unknown'})`);
+        return z.object({ token: z.string().min(1) }).parse(result.data).token;
+      }
+      const token = await mintToken(mode === 'e2ee');
+      const { connect } = await import('../../../sdk/src/index.public');
+      const sdk = connect({ endpoint: serverUrl, token });
+      try {
+        const external = await connectExternalMcp({ cliLaunch, cliHome: cliHomeDir, serverBaseUrl: serverUrl, sessionId: session });
+        try {
+          type SourceAction = typeof USAGE_SOURCE_GET_ACTION_ID | typeof USAGE_SOURCE_DISMISS_ACTION_ID;
+          const inventoryTarget = { serverId, machineId };
+          const read = { ...inventoryTarget, sourceId };
+          const dismiss = { ...read, dismissed: true };
+          type SourceInput = typeof inventoryTarget | typeof read | typeof dismiss;
+          const receipt = (value: unknown) => {
+            const result = ActionExecuteResultSchema.parse(value);
+            if (!result.ok) throw new Error(`Usage Action refused (${result.errorCode})`);
+            return result.result;
+          };
+          const cli = <Action extends SourceAction>(id: Action, input: UsageSourceActionInputById[Action]) =>
+            invokeNativeUsage(cliContext, id, input);
+          const rawPlain = async (bearer: string, id: SourceAction, input: SourceInput) => {
+            const response = await fetchJson<unknown>(`${serverUrl}${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${id}`, {
+              method: 'POST', headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ v: 1, requestId: randomUUID(), input, target }),
+            });
+            expect(response.status, id).toBe(200);
+            return ExternalActionResponseEnvelopeV1Schema.parse(response.data).execution;
+          };
+          const credential = createClientCredential(token);
+          try {
+            const encryption = credential.encryption;
+            const requestHeaders = { Authorization: `Bearer ${credential.bearer}`, 'Content-Type': 'application/json' };
+            const material = encryption && await encryption.getMaterial(async () => {
+              const response = await fetchJson<unknown>(`${serverUrl}${ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1}`, {
+                method: 'POST', headers: requestHeaders, body: '{}',
+              });
+              expect(response.status).toBe(200);
+              return response.data;
+            });
+            const writePolicy = encryption && await (async () => {
+              const response = await fetchJson<unknown>(`${serverUrl}/v1/account/encryption/currentness`, { headers: requestHeaders });
+              expect(response.status).toBe(200);
+              const { mode, accountScopedWriteV2At } = AccountEncryptionCurrentnessResponseSchema.parse(response.data);
+              expect(mode).toBe('e2ee');
+              return admitAccountWritePolicy({ mode, accountScopedWriteV2At: accountScopedWriteV2At ?? null });
+            })();
+            const http = async (id: SourceAction, input: SourceInput) => {
+              if (!encryption || !material || !writePolicy) return receipt(await rawPlain(token, id, input));
+              const binding = {
+                serverIdentityId: encryption.pins.serverIdentityId, accountId: encryption.pins.accountId,
+                credentialId: encryption.pins.tokenId, actionId: id, requestId: randomUUID(), target,
+              };
+              const demand = readExternalActionRequesterAccountContentDemandV1({ actionId: id, input, target });
+              const access = allowsApiTokenContentDelegation(demand, true) ? encryption.apiTokenContentAccess(true) : null;
+              const request = sealExternalActionRequestV2({
+                binding, input, material, writePolicy, randomBytes,
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                ...(access ? { apiTokenContentAccess: access } : {}),
+              });
+              const response = await fetchJson<unknown>(`${serverUrl}${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${id}`, {
+                method: 'POST', headers: requestHeaders, body: JSON.stringify(request),
+              });
+              expect(response.status, id).toBe(200);
+              return receipt(openExternalActionResponseV2({ binding, request, material, envelope: response.data }));
+            };
+            const externalTool = async (id: SourceAction, input: SourceInput) =>
+              receipt(parseMcpActionExecuteResult(await external.client.callTool({
+                name: 'action_execute', arguments: { actionId: id, input, machineId },
+              })));
+            const sessionTool = async (id: SourceAction, input: SourceInput) => {
+              const commandId = randomUUID();
+              const prompted = await runCliJson({
+                ...cliContext,
+                label: `usage-parity-session-mcp-${commandId}`,
+                args: ['actions', 'invoke', SESSION_MESSAGE_SEND_ACTION_ID_V1, '--machine-id', machineId, '--yes', '--json',
+                  '--input-json', JSON.stringify({ sessionId: session, reply: 'none',
+                    message: JSON.stringify({ id: commandId, name: 'action_execute', arguments: { actionId: id, input } }) })],
+              });
+              expect(prompted.ok).toBe(true);
+              const find = () => readFakeClaudeSessionMcpToolOutcome(vendor.logPath, commandId);
+              await expect.poll(async () => Boolean(await find()), { timeout: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS }).toBe(true);
+              return receipt(parseMcpActionExecuteResult(CallToolResultSchema.parse((await find())?.result)));
+            };
+            const projected = (value: unknown) => {
+              const inventory = UsageSourcesActionListV1Schema.parse(value);
+              return inventory.sources.filter(entry => entry.sourceId === sourceId).map(entry => ({
+                sourceId: entry.sourceId, consent: entry.consent, status: entry.status,
+                accountingSources: entry.accountingSources,
+              }));
+            };
+            const expected = projected(await cli(USAGE_SOURCE_GET_ACTION_ID, read));
+            expect(expected).toEqual([{ sourceId, consent: 'disabled', status: 'found', accountingSources: ['codex-native-accounting'] }]);
+            const verifyDismissal = async () => {
+              const inventory = UsageSourcesActionListV1Schema.parse(await cli(USAGE_SOURCE_GET_ACTION_ID, inventoryTarget));
+              expect(inventory.sources.some(entry => entry.sourceId === sourceId)).toBe(false);
+              expect(inventory.dismissedSources?.some(entry => entry.sourceId === sourceId)).toBe(true);
+            };
+            if (mode === 'e2ee') {
+              const actionOnly = await mintToken(false);
+              expect(projected(receipt(await rawPlain(actionOnly, USAGE_SOURCE_GET_ACTION_ID, read)))).toEqual(expected);
+              expect(await rawPlain(actionOnly, USAGE_SOURCE_DISMISS_ACTION_ID, dismiss)).toMatchObject({
+                ok: false, errorCode: 'credential_scope_denied',
+              });
+              const readOnlySdk = connect({ endpoint: serverUrl, token: actionOnly });
+              try {
+                expect(projected(await readOnlySdk.actions.execute(USAGE_SOURCE_GET_ACTION_ID, read, { target }))).toEqual(expected);
+                await expect(readOnlySdk.actions.execute(USAGE_SOURCE_DISMISS_ACTION_ID, dismiss, { target }))
+                  .rejects.toMatchObject({ code: 'credential_scope_denied' });
+              } finally {
+                await readOnlySdk.close();
+              }
+              expect(projected(await cli(USAGE_SOURCE_GET_ACTION_ID, read))).toEqual(expected);
+            }
+            for (const [label, get, change] of [
+              ['CLI', () => cli(USAGE_SOURCE_GET_ACTION_ID, read), () => cli(USAGE_SOURCE_DISMISS_ACTION_ID, dismiss)],
+              ['SDK', () => sdk.actions.execute(USAGE_SOURCE_GET_ACTION_ID, read, { target }),
+                () => sdk.actions.execute(USAGE_SOURCE_DISMISS_ACTION_ID, dismiss, { target })],
+              ['HTTP', () => http(USAGE_SOURCE_GET_ACTION_ID, read), () => http(USAGE_SOURCE_DISMISS_ACTION_ID, dismiss)],
+              ['Session MCP', () => sessionTool(USAGE_SOURCE_GET_ACTION_ID, read), () => sessionTool(USAGE_SOURCE_DISMISS_ACTION_ID, dismiss)],
+              ['external MCP', () => externalTool(USAGE_SOURCE_GET_ACTION_ID, read), () => externalTool(USAGE_SOURCE_DISMISS_ACTION_ID, dismiss)],
+            ] as const) {
+              await test.step(label, async () => {
+                expect(projected(await get())).toEqual(expected);
+                expect(UsageSourceDismissResultV1Schema.parse(await change()).status).toBe('dismissed');
+                await verifyDismissal();
+                expect(UsageSourceDismissResultV1Schema.parse(await cli(USAGE_SOURCE_DISMISS_ACTION_ID,
+                  { ...read, dismissed: false })).status).toBe('restored');
+              });
+            }
+            await test.step('App', async () => {
+              const targetUrl = `${webUrl}/settings/usage?happier_hmr=0&layoutId=${sources}`;
+              await gotoDomContentLoadedWithRetries(page, targetUrl);
+              await waitForAuthenticatedRouteUi({ page, targetUrl, expectedPathname: '/settings/usage',
+                requiredTestIds: ['usage-page.header', `${widget(sources, 'usage_sources')}.frame.title`],
+              });
+              await page.getByTestId(machine).scrollIntoViewIfNeeded({ timeout: 0 });
+              await expect(add).toBeVisible();
+              await page.getByTestId(`${source}.options`).click();
+              await page.getByTestId(`${source}.notNow`).click();
+              await expect(add).toHaveCount(0);
+              await verifyDismissal();
+              await page.getByTestId(`${machine}.dismissed.toggle`).click();
+              await page.getByTestId(`${source}.restore`).click();
+              await expect(add).toBeVisible();
+              expect(projected(await cli(USAGE_SOURCE_GET_ACTION_ID, read))).toEqual(expected);
+            });
+          } finally {
+            credential.dispose();
+          }
+        } finally {
+          await external.client.close();
+        }
+      } finally {
+        await sdk.close();
+      }
+    } finally {
+      await daemon.stop();
     }
   }
 
