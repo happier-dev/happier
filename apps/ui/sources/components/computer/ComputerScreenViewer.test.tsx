@@ -121,6 +121,36 @@ describe('ComputerScreenViewer', () => {
     } finally { await screen.unmount(); }
   });
 
+  it.each([false, true])('keeps one Undo and Redo pair over a held picture (compact %s) and hangs the desktop bar from the picture foot', async compact => {
+    const { AnnotatorHistoryButtons, AnnotatorPalette } = await import('@/components/ui/media/annotation/AnnotatorPalette');
+    const source = { uri: 'data:image/png;base64,AQID', width: 800, height: 600, scale: 1 };
+    const document = { v: 1 as const, image: { width: 800, height: 600, scale: 1 }, marks: [] };
+    const live = props({ compact, presence: { kind: 'human', controlEpoch: 1, interruptedCompletion: null },
+      stream: { machineName: 'machine', input: { sourceId: 'computer-source', streamId: 'stream', send: vi.fn() },
+        playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
+          lastFrameUrl: 'data:image/jpeg;base64,AQID', decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } } });
+    const screen = await renderScreen(<ComputerScreenViewer {...live}
+      heldAnnotation={{ id: 'held', source, document, onDocumentChange: vi.fn() }} />);
+    try {
+      const held = screen.findHostByTestId('computer-held-annotation');
+      const stage = held?.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function')[0];
+      if (!stage) throw new Error('Expected the held picture viewport');
+      await act(async () => stage.props.onLayout({ nativeEvent: { layout: { width: 1000, height: 700 } } }));
+      expect(screen.root.findAllByType(AnnotatorHistoryButtons)).toHaveLength(1);
+      expect(screen.root.findByType(AnnotatorPalette).props.layout).toBe(compact ? 'phone' : 'bar');
+      const bar = screen.findHostByTestId('computer-held-annotation-bar');
+      if (compact) {
+        expect(bar).toBeNull();
+        return;
+      }
+      if (!bar) throw new Error('Expected the desktop annotation bar');
+      await act(async () => bar.props.onLayout({ nativeEvent: { layout: { width: 400, height: 44 } } }));
+      // The picture fits above the bar's room and the two stand centred as one group: 24 + 600 + 8 + 44 + 24 = 700.
+      expect(StyleSheet.flatten(screen.findHostByTestId('computer-held-annotation-picture')?.props.style)).toMatchObject({ top: 24, height: 600, width: 800, left: 100 });
+      expect(StyleSheet.flatten(screen.findHostByTestId('computer-held-annotation-bar')?.props.style)).toMatchObject({ top: 632 });
+    } finally { await screen.unmount(); }
+  });
+
   it.each(['computer_element_stale', 'point_outside_capture'] as const)('routes native %s through the Action client to fresh capture', async code => {
     // The remote daemon is the boundary; Action parsing, the client and viewer recovery stay real.
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({ runtimeActionExecute: async () =>

@@ -50,6 +50,34 @@ export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef
     }
 
     return <>
+        <ItemGroup title={t('settingsVoice.visual.observationTitle')} description={t('settingsVoice.visual.observationDescription')}>
+            <SettingAnchor setting={observationMode}>
+                <DropdownMenu
+                    testID="settings.voice.visual.observationMode"
+                    open={open === 'observationMode'}
+                    onOpenChange={next => setOpen(next ? 'observationMode' : null)}
+                    variant="selectable"
+                    search={false}
+                    selectedId={voice.visual.observationMode}
+                    matchTriggerWidth
+                    connectToTrigger
+                    rowKind="item"
+                    popoverBoundaryRef={popoverBoundaryRef}
+                    itemTrigger={{ title: t(observationMode.titleKey) }}
+                    items={VOICE_OBSERVATION_MODE_CHOICES.map(id => ({
+                        id,
+                        testID: `settings.voice.visual.observationMode:${id}`,
+                        title: t(`settingsVoice.visual.${id}`),
+                        subtitle: t(OBSERVATION_MODE_NOTE_KEYS[id]),
+                    }))}
+                    onSelect={id => {
+                        setOpen(null);
+                        const next = VOICE_OBSERVATION_MODE_CHOICES.find(option => option === id);
+                        if (next) update('observationMode', next);
+                    }}
+                />
+            </SettingAnchor>
+        </ItemGroup>
         <ItemGroup title={t('settingsVoice.visual.sharingTitle')} description={t('settingsVoice.visual.sharingDescription')}>
             <SettingAnchor setting={summonShare}>
                 <DropdownMenu
@@ -88,34 +116,6 @@ export function VoiceVisualSettingsSection({ voice, setVoice, popoverBoundaryRef
                         description: t(id === 'see' ? 'settingsVoice.visual.seeNote' : 'settingsVoice.visual.useNote'),
                     }))}
                     onChange={next => update('defaultAccess', next)}
-                />
-            </SettingAnchor>
-        </ItemGroup>
-        <ItemGroup title={t('settingsVoice.visual.observationTitle')} description={t('settingsVoice.visual.observationDescription')}>
-            <SettingAnchor setting={observationMode}>
-                <DropdownMenu
-                    testID="settings.voice.visual.observationMode"
-                    open={open === 'observationMode'}
-                    onOpenChange={next => setOpen(next ? 'observationMode' : null)}
-                    variant="selectable"
-                    search={false}
-                    selectedId={voice.visual.observationMode}
-                    matchTriggerWidth
-                    connectToTrigger
-                    rowKind="item"
-                    popoverBoundaryRef={popoverBoundaryRef}
-                    itemTrigger={{ title: t(observationMode.titleKey) }}
-                    items={VOICE_OBSERVATION_MODE_CHOICES.map(id => ({
-                        id,
-                        testID: `settings.voice.visual.observationMode:${id}`,
-                        title: t(`settingsVoice.visual.${id}`),
-                        subtitle: t(OBSERVATION_MODE_NOTE_KEYS[id]),
-                    }))}
-                    onSelect={id => {
-                        setOpen(null);
-                        const next = VOICE_OBSERVATION_MODE_CHOICES.find(option => option === id);
-                        if (next) update('observationMode', next);
-                    }}
                 />
             </SettingAnchor>
         </ItemGroup>

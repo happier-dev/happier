@@ -153,6 +153,8 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
                 testID="voice-browser-picker"
                 open={open}
                 onOpenChange={openPicker}
+                // The chooser hangs from a small button: it takes its rows' width, not the button's.
+                matchTriggerWidth={false}
                 items={Array.from(choices.values(), choice => choice.item)}
                 emptyLabel={t('voicePresence.browser.noTabs')}
                 onSelect={id => {

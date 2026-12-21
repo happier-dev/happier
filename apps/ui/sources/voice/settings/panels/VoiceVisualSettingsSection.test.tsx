@@ -67,6 +67,16 @@ describe('VoiceVisualSettingsSection', () => {
     expect(phases).toEqual(['mount']);
   });
 
+  it('orders Input and vision before Sharing, as the Voice settings design lab does', async ({ skip }) => {
+    if (!(await isVoiceVisualFeatureAvailable())) return skip();
+    const rendered = await renderSection(voiceWith({}));
+    const text = rendered.getTextContent();
+    const observation = text.indexOf(t('settingsVoice.visual.observationTitle'));
+    const sharing = text.indexOf(t('settingsVoice.visual.sharingTitle'));
+    expect(observation).toBeGreaterThanOrEqual(0);
+    expect(sharing).toBeGreaterThan(observation);
+  });
+
   it.for([
     ['none', 'auto'],
     ['active_browser_tab', 'turn_snapshot'],

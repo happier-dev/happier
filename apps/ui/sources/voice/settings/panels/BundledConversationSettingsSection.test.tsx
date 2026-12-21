@@ -311,6 +311,7 @@ describe('BundledConversationSettingsSection', () => {
     // chooser presentation at its layout boundary.
     expect(chooser?.props).toMatchObject({
       open: true,
+      matchTriggerWidth: false,
       items: [
         { subtitle: `${useLabel} · https://example.test/voice` },
         { subtitle: `${seeLabel} · https://example.test/voice` },

@@ -74,6 +74,8 @@ export function createReactNativeSkiaMock() {
         MipmapMode: { None: 'none', Nearest: 'nearest', Linear: 'linear' },
         rect: () => ({}), rrect: () => ({}),
         useImage: (source: unknown) => source == null ? null : `skia-image:${String(source)}`,
+        // Decoding raw bytes is native work; the stub yields no image, as before the data loads.
+        useRawData: () => null,
         vec: (x: number, y: number) => ({ x, y }),
     };
 }
