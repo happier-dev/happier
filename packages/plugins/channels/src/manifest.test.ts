@@ -175,7 +175,6 @@ describe('Channels core manifest', () => {
     const noUiConfirmation = new Set<string>([
       CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCreate,
       CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCancel,
-      CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingFinalize,
       CONVERSATION_MANAGEMENT_ACTION_IDS_V1.streamNoticeDismiss,
       CONVERSATION_MANAGEMENT_ACTION_IDS_V1.sessionProjectionNoticeDismiss,
     ]);
@@ -223,15 +222,19 @@ describe('Channels core manifest', () => {
       .toMatchObject({ confirmationWhen: { presentUserUi: false } });
   });
 
-  it('declares binding changes as confirmed by the person\'s own UI click only', () => {
+  it('declares binding and connection changes as confirmed by the person\'s own UI click, asking again only where an edit widens', () => {
     const parsed = parsePluginManifest(PLUGIN_MANIFEST);
     if (!parsed.ok) throw new Error(parsed.diagnostics.map(diagnostic => diagnostic.message).join('; '));
-    for (const id of [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate,
-      CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate, CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled]) {
+    const widening: readonly string[] = [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate,
+      CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled, CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionUpdate];
+    // A create started on the page was already confirmed by the page's own step.
+    const pageConfirmed: readonly string[] = [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate,
+      CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate, CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingFinalize];
+    for (const id of [...widening, ...pageConfirmed]) {
       const action = parsed.manifest.contributes.actions?.find(declaration => declaration.id === id);
       expect(action, id).toMatchObject({
         dangerLevel: 'writesLocal',
-        confirmationWhen: { presentUserUi: false },
+        confirmationWhen: { presentUserUi: widening.includes(id) ? expect.objectContaining({ op: expect.any(String) }) : false },
         confirmation: { title: expect.any(String), body: expect.any(String), confirmLabel: expect.any(String) },
       });
     }

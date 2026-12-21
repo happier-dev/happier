@@ -1236,6 +1236,24 @@ function isActiveOwnMountedAction(
         && resolveMountedPluginActionCaller(input)?.pluginId === identity.pluginId;
 }
 
+async function captureOwnMountedDeclarationAuthority(
+    serverId: string,
+    mountScope: ServerAccountScope,
+    signal?: AbortSignal,
+) {
+    const account = await captureLazyActionAccountContext(serverId, signal, undefined, mountScope);
+    try {
+        account.assertCurrent();
+        return {
+            account,
+            authority: resolveInvocationAuthority({ credential: account.credentialAuthorityKind, surface: 'ui' }),
+        };
+    } catch (error) {
+        account.dispose();
+        throw error;
+    }
+}
+
 async function contributedInvocationAuthority(
     input: DispatchPluginSurfaceActionInput,
     targetServerId?: string | null,
@@ -1357,8 +1375,21 @@ async function settleDaemonActionPresentUserIntent(
     // refusal can ask this UI for a person's decision on a fresh request.
     if (projectedAction.approvalScope === 'environment' && !requestedByDaemon) return { ok: true };
     const invocationAuthority = await contributedInvocationAuthority(input);
+    // The own-page policy is available to the person whose Account owns the mount.
+    // Saved Ask still uses the invoking authority.
+    let declarationAuthority = invocationAuthority;
+    const mountScope = input.actionAccountLifetime?.scope;
+    if (input.admissionOnly && mountScope && isActiveOwnMountedAction(input, identity, hostContext, projectedAction)) {
+        try {
+            const mounted = await captureOwnMountedDeclarationAuthority(mountScope.serverId, mountScope, input.signal);
+            declarationAuthority = mounted.authority;
+            mounted.account.dispose();
+        } catch (error) {
+            return clientActionPreparationFailure(error);
+        }
+    }
     if (!requiresContributedActionCurrentIntent(identity, invocationSurface, projectedAction, normalizedInput,
-        invocationAuthority, input.hostAction?.context, undefined, requestedByDaemon)) {
+        invocationAuthority, input.hostAction?.context, undefined, requestedByDaemon, declarationAuthority)) {
         return { ok: true };
     }
     if (input.hostAction?.context?.interactivePresentation === 'unavailable') {
@@ -1763,12 +1794,12 @@ async function executeClientContributedAction(
     let declarationAuthority = invocationAuthority;
     try {
         const needsAutomationAdmission = !preparedInput.isReadOnly && !input.readObservation && !automationInvocation;
-        if (activeOwnMountedUi && (projectedAction.personOnly === true
+        const mountScope = initial.registration.accountLifetime?.scope;
+        if (activeOwnMountedUi && mountScope && (projectedAction.personOnly === true
             || (needsAutomationAdmission && !automationContext.actionAutomationPort))) {
-            automationAccount = await captureLazyActionAccountContext(authority.serverId, input.signal);
-            if (automationAccount.accountId === initial.registration.accountLifetime?.scope.accountId) {
-                declarationAuthority = resolveInvocationAuthority({ credential: automationAccount.credentialAuthorityKind, surface: 'ui' });
-            }
+            const mounted = await captureOwnMountedDeclarationAuthority(authority.serverId, mountScope, input.signal);
+            automationAccount = mounted.account;
+            declarationAuthority = mounted.authority;
         }
         if (needsAutomationAdmission) {
             let port = automationContext.actionAutomationPort;
@@ -3665,6 +3696,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
                 try {
                     const outcome = await dispatchPluginSurfaceAction({
                         admissionOnly: true,
+                        ...(options?.activeMountedUi ? { activeMountedUi: true as const } : {}),
                         ...(input.actionAccountLifetime ? { actionAccountLifetime: input.actionAccountLifetime } : {}),
                         callerPluginId: input.surfaceContext.pluginId,
                         ...(input.hostAction ? { hostAction: input.hostAction } : {}),

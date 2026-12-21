@@ -357,7 +357,7 @@ export function bindMountedPluginUiActivity(
     handleRequest: PluginSurfaceHostApiV1['handleRequest'],
     isActive: () => boolean,
 ): PluginSurfaceHostApiV1['handleRequest'] {
-    return (request, options) => handleRequest(request, request.method === 'executeAction' && isActive()
+    return (request, options) => handleRequest(request, (request.method === 'executeAction' || request.method === 'admitAction') && isActive()
         ? { ...options, activeMountedUi: true }
         : options);
 }

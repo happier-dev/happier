@@ -10,7 +10,7 @@ import { DISCUSSION_REPLY_DESTINATION_ACTION_ID_V1, DiscussionReplyDestinationIn
   DiscussionReplyDestinationResultV1Schema, NOTIFICATION_DESTINATION_INPUT_TYPE_V1,
   NotificationDestinationSelectionV1Schema } from '@happier-dev/channels-protocol/v1';
 import { readConversationDiscussionReplyDestinationForInvocation } from './discussionReplyDestination.js';
-import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
+import type { ActionHandler, InputPredicate } from '@happier-dev/plugin-sdk/actions';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import {
   MAX_PLUGIN_TRANSCRIPT_ACTIVITY_RESOURCE_BYTES_V1,
@@ -154,6 +154,38 @@ import {
 } from './targetedContributions.js';
 
 export { CHANNELS_PROVIDER_POINT_ID } from './targetedContributions.js';
+
+/**
+ * A press on the owning plugin's own mounted page asks only when it widens who or what the Channel reaches.
+ * A predicate sees the Action's input, never the saved row, so these name the fields that can widen access and
+ * everything else is treated as narrowing: review them whenever one of these Actions gains a field.
+ * A binding is created disabled unless the input enables it, so a create widens only when it enables;
+ * enabling it later asks through set-enabled or update. A new connection and a finalized pairing always
+ * open the Channel to someone, so they always ask.
+ */
+const CHANNELS_ENABLES_INPUT: InputPredicate = { op: 'eq', path: 'enabled', value: true };
+const CHANNELS_BINDING_POLICY_WIDENS_INPUT: InputPredicate = {
+  op: 'or',
+  any: [
+    CHANNELS_ENABLES_INPUT,
+    { op: 'eq', path: 'allowBotSenders', value: true },
+    {
+      op: 'and',
+      all: [
+        { op: 'truthy', path: 'inputMode' },
+        { op: 'not', predicate: { op: 'eq', path: 'inputMode', value: 'directMentionsOnly' } },
+      ],
+    },
+    { op: 'truthy', path: 'target' },
+    { op: 'truthy', path: 'audienceSelection' },
+    // Replies to refused senders and provider link previews both reach people outside the Account.
+    { op: 'eq', path: 'senderFeedback', value: 'eligibleRefusals' },
+    { op: 'eq', path: 'linkPreviewPolicy', value: 'providerDefault' },
+    // Another approval profile can allow more without asking, and so can clearing one (explicit null).
+    { op: 'truthy', path: 'defaultApprovalProfileId' },
+    { op: 'eq', path: 'defaultApprovalProfileId', value: null },
+  ],
+};
 
 export { CHANNELS_PLUGIN_ID };
 export const CHANNELS_NATIVE_BUNDLE_ID = 'channels-app-native';
@@ -728,6 +760,8 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
+        // The page's own confirm step (Link conversation, Create, Finalize pairing) is the person's approval
+        // (OWNER-RULINGS 2026-10-30, one confirmation in place); every other caller still gets the declared default.
         confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Finalize conversation pairing?',
@@ -761,6 +795,8 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
+        // The page's own confirm step (Link conversation, Create, Finalize pairing) is the person's approval
+        // (OWNER-RULINGS 2026-10-30, one confirmation in place); every other caller still gets the declared default.
         confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Create conversation connection?',
@@ -956,7 +992,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
-        confirmationWhen: { presentUserUi: false },
+        confirmationWhen: { presentUserUi: CHANNELS_ENABLES_INPUT },
         confirmation: {
           title: 'Update conversation connection?',
           body: 'This saves the edited connection policy to this Happier Account.',
@@ -1055,6 +1091,8 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
+        // The page's own confirm step (Link conversation, Create, Finalize pairing) is the person's approval
+        // (OWNER-RULINGS 2026-10-30, one confirmation in place); every other caller still gets the declared default.
         confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: 'Create conversation binding?',
@@ -1071,7 +1109,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
-        confirmationWhen: { presentUserUi: false },
+        confirmationWhen: { presentUserUi: CHANNELS_BINDING_POLICY_WIDENS_INPUT },
         confirmation: {
           title: 'Update conversation binding?',
           body: 'This saves the edited external conversation binding policy to this Happier Account.',
@@ -1087,7 +1125,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
-        confirmationWhen: { presentUserUi: false },
+        confirmationWhen: { presentUserUi: CHANNELS_ENABLES_INPUT },
         confirmation: {
           title: 'Change conversation binding enabled state?',
           body: 'This changes whether the binding may route eligible external messages to its saved target.',

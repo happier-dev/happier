@@ -8157,7 +8157,8 @@ function BindingEditJourney(props: Readonly<{
       expectedRevision: detail.revision,
       ...(draft.targetChanged ? { target: draft.target } : {}),
       ...(draft.audienceSelection === undefined ? {} : { audienceSelection: draft.audienceSelection }),
-      ...(draft.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: draft.defaultApprovalProfileId }),
+      ...(draft.defaultApprovalProfileId === detail.binding.defaultApprovalProfileId
+        ? {} : { defaultApprovalProfileId: draft.defaultApprovalProfileId }),
       allowBotSenders: draft.allowBotSenders,
       inputMode: draft.inputMode,
       inboundDebounceMs: debounceMs,
@@ -9522,7 +9523,8 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
       expectedRevision: detail.revision,
       ...(target === undefined ? {} : { target }),
       ...(revokedPrincipalIds.length === 0 ? {} : { revokedPrincipalIds }),
-      ...(draft.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: draft.defaultApprovalProfileId }),
+      ...(draft.defaultApprovalProfileId === detail.binding.defaultApprovalProfileId
+        ? {} : { defaultApprovalProfileId: draft.defaultApprovalProfileId }),
       allowBotSenders: draft.allowBotSenders,
       inputMode: draft.inputMode,
       inboundDebounceMs: debounceMs,

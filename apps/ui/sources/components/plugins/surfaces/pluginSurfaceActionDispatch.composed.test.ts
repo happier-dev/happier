@@ -23,7 +23,7 @@ import { computeSha256HexDigest, PluginError, isPluginError, definePlugin, type 
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
-import { pluginActionDeclarationRequiresConfirmationForInput, pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
+import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, pluginActionDeclarationRequiresConfirmationForInput, pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
 import type { PluginUiHostApi, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 import {
     buildQualifiedPluginContributionKey} from '@happier-dev/protocol/plugins/contribution-key';
@@ -8012,12 +8012,17 @@ describe('client Action declared SessionTarget admission', () => {
         } finally { await activation.composition.unload(); accountLifetime.retire(); }
     });
 
+    // OG-H5: the person's own click answers a narrowing change; turning something on or letting more in still asks,
+    // so one declared predicate decides for the online and the offline editor alike.
     it.each([
-        { actionKind: 'bindingUpdate', change: 'widening', input: { bindingId: 'binding-1', expectedRevision: 5, allowBotSenders: true } },
-        { actionKind: 'bindingUpdate', change: 'narrowing', input: { bindingId: 'binding-1', expectedRevision: 5, inputMode: 'directMentionsOnly' } },
-        { actionKind: 'bindingCreate', change: 'enabled creation', input: { enabled: true } },
-        { actionKind: 'bindingSetEnabled', change: 'resuming', input: { bindingId: 'binding-1', expectedRevision: 5, enabled: true } },
-    ] as const)('uses the real Channels $actionKind click but retains ordinary Ask for agent/MCP/Plugin $change', async ({ actionKind, input }) => {
+        { actionKind: 'bindingUpdate', change: 'widening', asks: true, input: { bindingId: 'binding-1', expectedRevision: 5, allowBotSenders: true } },
+        { actionKind: 'bindingUpdate', change: 'narrowing', asks: false, input: { bindingId: 'binding-1', expectedRevision: 5, inputMode: 'directMentionsOnly' } },
+        // The page's Link conversation step already confirmed a create (one confirmation, in place).
+        { actionKind: 'bindingCreate', change: 'enabled creation', asks: false, input: { enabled: true } },
+        { actionKind: 'bindingCreate', change: 'disabled creation', asks: false, input: { enabled: false } },
+        { actionKind: 'bindingSetEnabled', change: 'resuming', asks: true, input: { bindingId: 'binding-1', expectedRevision: 5, enabled: true } },
+        { actionKind: 'bindingSetEnabled', change: 'pausing', asks: false, input: { bindingId: 'binding-1', expectedRevision: 5, enabled: false } },
+    ] as const)('uses the real Channels $actionKind click only to answer a narrowing change, and keeps ordinary Ask for agent/MCP/Plugin ($change)', async ({ actionKind, input, asks }) => {
         const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/channels/src/manifest');
         const { CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } = await import('@happier-dev/channels-protocol/v1');
         const parsed = parsePluginManifest(PLUGIN_MANIFEST);
@@ -8026,7 +8031,7 @@ describe('client Action declared SessionTarget admission', () => {
             declaration => declaration.id === CONVERSATION_MANAGEMENT_ACTION_IDS_V1[actionKind],
         );
         if (action === undefined) throw new Error('Expected the Channels binding Action');
-        expect(pluginActionDeclarationRequiresConfirmationForInput(action, 'ui', input, 'present_user')).toBe(false);
+        expect(pluginActionDeclarationRequiresConfirmationForInput(action, 'ui', input, 'present_user')).toBe(asks);
         for (const surface of ['agent', 'mcp', 'plugin'] as const) {
             expect(action.surfaces).toContain(surface);
             expect(pluginActionDeclarationRequiresConfirmationForInput(action, surface, input)).toBe(true);
@@ -12803,23 +12808,125 @@ describe('present-user confirmation for daemon-target Actions', () => {
         expect(contributed).not.toHaveBeenCalled();
     });
 
+    // OG-H5: an own active mounted surface's admission reads the declared `presentUserUi` policy, so offline
+    // Channels writes ask when they turn something on or widen who or what gets in, and are free when they only
+    // narrow. The declarations are the real Channels ones; nothing here re-derives widening.
+    it.each([
+        ['connectionUpdate', { connectionId: 'connection-1', expectedRevision: 2, enabled: false }, false],
+        ['connectionUpdate', { connectionId: 'connection-1', expectedRevision: 2, enabled: true }, true],
+        ['bindingSetEnabled', { bindingId: 'binding-1', expectedRevision: 2, enabled: false }, false],
+        ['bindingSetEnabled', { bindingId: 'binding-1', expectedRevision: 2, enabled: true }, true],
+        ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, allowBotSenders: false,
+            inputMode: 'directMentionsOnly', inboundDebounceMs: 0 }, false],
+        ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: true, allowBotSenders: false,
+            inputMode: 'directMentionsOnly' }, true],
+        ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, allowBotSenders: true,
+            inputMode: 'directMentionsOnly' }, true],
+        ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, allowBotSenders: false,
+            inputMode: 'addressedMessages' }, true],
+        ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, allowBotSenders: false,
+            inputMode: 'directMentionsOnly', target: { kind: 'session' } }, true],
+        // Changing or clearing the approval profile asks even when nothing else widens.
+        ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, allowBotSenders: false,
+            inputMode: 'directMentionsOnly', defaultApprovalProfileId: 'approval-profile-other' }, true],
+        ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, allowBotSenders: false,
+            inputMode: 'directMentionsOnly', defaultApprovalProfileId: null }, true],
+        // Replies to refused senders and provider link previews reach outsiders; keeping them off stays free.
+        ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, senderFeedback: 'eligibleRefusals' }, true],
+        ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, linkPreviewPolicy: 'providerDefault' }, true],
+        ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, senderFeedback: 'off', linkPreviewPolicy: 'suppress' }, false],
+        // An explicit confirmation on the page already approved the exact create or finalize.
+        ['bindingCreate', { connectionId: 'connection-1', expectedConnectionRevision: 2, enabled: false, target: { kind: 'session' } }, false],
+        ['bindingCreate', { connectionId: 'connection-1', expectedConnectionRevision: 2, enabled: true, target: { kind: 'session' } }, false],
+        ['connectionCreate', { selectedTransport: 'checkpointedPull' }, false],
+        ['connectionPairingFinalize', { generationId: 'generation-1', proposalId: 'proposal-1', connectionId: 'connection-1',
+            finalizeIdempotencyKey: 'finalize-1' }, false],
+        // Declared without another confirmation: the person's Accept or Discard press is the decision.
+        ['deliveryResolve', { deliveryId: 'delivery-1', expectedRevision: 2, resolution: 'discard' }, false],
+    ] as const)('admits an own active mounted Channels write by its declared policy (%s %j asks: %s)', async (action, operand, asks) => {
+        const [{ PLUGIN_MANIFEST }, { CONVERSATION_MANAGEMENT_ACTION_IDS_V1 }] = await Promise.all([
+            import('../../../../../../packages/plugins/channels/src/manifest'),
+            import('@happier-dev/channels-protocol/v1'),
+        ]);
+        const normalized = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!normalized.ok) throw new Error('Channels manifest must ingest');
+        const identity = { pluginId: normalized.manifest.id, localId: CONVERSATION_MANAGEMENT_ACTION_IDS_V1[action] };
+        const declared = normalized.manifest.contributes.actions.find(entry => entry.id === identity.localId);
+        if (!declared) throw new Error(`Expected the Channels ${action} declaration`);
+        clientActionSchemasByQualifiedId.set(`${identity.pluginId}/${identity.localId}`, { inputSchema: { type: 'object' } });
+        onTestFinished(() => { clientActionSchemasByQualifiedId.delete(`${identity.pluginId}/${identity.localId}`); });
+        const resolved = PluginProjectedActionV2Schema.parse({
+            ...resolveDaemonTargetAction(identity), scopes: ['global'], dangerLevel: declared.dangerLevel,
+            confirmation: declared.confirmation, confirmationWhen: declared.confirmationWhen,
+        });
+        const caller = mountedCallerBinding({ pluginId: identity.pluginId, contributionLocalId: 'channels-page' });
+        const home = rpcHomes.get('server-client-action')!;
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(home.id);
+        onTestFinished(() => account.dispose());
+        const admit = async (mount: 'own active mount' | 'foreign mount' | 'inactive mount', decision: 'approved' | 'rejected',
+            actionAccountLifetime = account.accountLifetime) => {
+            const requestCurrentIntent = vi.fn(async ({ fingerprint }: Readonly<{ fingerprint: string }>) => decision === 'approved'
+                ? { status: 'approved' as const, fingerprint }
+                : { status: 'rejected' as const, code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE });
+            const contributed = vi.fn<PluginSurfaceContributedActionTransport>(async () => ({ supported: true, result: { ok: true, result: {} } }));
+            const outcome = await dispatchPluginSurfaceAction({
+                admissionOnly: true, actionAccountLifetime, action: identity, input: operand as unknown as PluginUiJsonValueV1,
+                ...(mount === 'inactive mount' ? {} : { activeMountedUi: true as const }),
+                callerPluginId: mount === 'foreign mount' ? 'example.other-plugin' : caller.pluginId,
+                callerContributionLocalId: caller.contributionLocalId,
+                callerBinding: mount === 'foreign mount' ? mountedCallerBinding({ pluginId: 'example.other-plugin',
+                    contributionLocalId: caller.contributionLocalId }) : caller,
+                resolveContributedAction: () => resolved, requestCurrentIntent,
+                contributedAction: { machineId: 'machine-1', serverId: home.id, execute: contributed },
+            });
+            expect(contributed).not.toHaveBeenCalled();
+            return { outcome, asked: requestCurrentIntent.mock.calls.length };
+        };
+        expect(await admit('own active mount', 'approved')).toEqual({ outcome: { ok: true, result: { admitted: true } }, asked: asks ? 1 : 0 });
+        if (action === 'bindingCreate' && 'enabled' in operand && operand.enabled) {
+            // A mounted page retained from a different Account cannot lend its confirmation to this Account.
+            const otherAccountLifetime = { ...account.accountLifetime,
+                scope: { ...account.accountLifetime.scope, accountId: 'prior-mounted-account' } };
+            const rejected = await admit('own active mount', 'approved', otherAccountLifetime);
+            expect(rejected.outcome).toMatchObject({ ok: false, reason: 'action_account_scope_changed' });
+            expect(rejected.asked).toBe(0);
+        }
+        // Declining a prompted write admits nothing; the caller then writes nothing.
+        if (asks) expect((await admit('own active mount', 'rejected')).outcome).toMatchObject({
+            ok: false, code: 'denied', reason: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, effectAttempted: false,
+        });
+        // Only the owning plugin's own active UI is exempt; the declared default applies to every other caller.
+        expect((await admit('foreign mount', 'approved')).asked).toBe(1);
+        expect((await admit('inactive mount', 'approved')).asked).toBe(1);
+    });
+
     // A person's press on their own Board is their decision, whoever last edited the Board (Board items record no author):
     // it follows the person's policy, so the declared `presentUserUi` exemption applies and nothing asks again. A viewer
     // pressing a Board in a Session someone else owns follows their own "HTML others can change" policy. Session HTML an
     // agent runs, and an agent caller, keep the automation policy; Actions that never ask keep working from a document.
     it.each([
-        ['board_button', 'channels', 'binding/update-v1', 'runs'],
-        ['board_button', 'scm-github', 'github/releases/draft-edit', 'runs'],
-        ['board_button', 'channels', 'binding/read-v1', 'runs'],
-        ['board_button_agent_caller', 'channels', 'binding/update-v1', 'asks'],
-        ['board_button_agent_caller', 'scm-github', 'github/releases/draft-edit', 'asks'],
-        ['board_button_viewer_off', 'channels', 'binding/update-v1', 'refused'],
-        ['board_button_viewer_allowed', 'channels', 'binding/update-v1', 'runs'],
-        ['html', 'channels', 'binding/update-v1', 'asks'],
-        ['html', 'scm-github', 'github/releases/draft-edit', 'asks'],
-        ['html', 'channels', 'binding/read-v1', 'runs'],
-        ['own_page', 'channels', 'binding/update-v1', 'asks'],
-    ] as const)('settles a press in %s on the %s Action %s for who chose it (%s)', async (from, plugin, localId, outcome) => {
+        ['board_button', 'channels', 'binding/update-v1', 'runs', ''],
+        ['board_button', 'scm-github', 'github/releases/draft-edit', 'runs', ''],
+        ['board_button', 'channels', 'binding/read-v1', 'runs', ''],
+        ['board_button_agent_caller', 'channels', 'binding/update-v1', 'asks', ''],
+        ['board_button_agent_caller', 'scm-github', 'github/releases/draft-edit', 'asks', ''],
+        ['board_button_viewer_off', 'channels', 'binding/update-v1', 'refused', ''],
+        ['board_button_viewer_allowed', 'channels', 'binding/update-v1', 'runs', ''],
+        ['html', 'channels', 'binding/update-v1', 'asks', ''],
+        ['html', 'scm-github', 'github/releases/draft-edit', 'asks', ''],
+        ['html', 'channels', 'binding/read-v1', 'runs', ''],
+        ['own_page', 'channels', 'binding/update-v1', 'asks', 'narrowing'],
+        ['own_page', 'channels', 'binding/update-v1', 'asks', 'clearing the approval profile'],
+        // Full Execute retains invocation policy even when called from the action's own page.
+        ['own_page', 'channels', 'binding/create-v1', 'asks', ''],
+        ['own_page', 'channels', 'connection/create-v1', 'asks', ''],
+        ['own_page', 'channels', 'connection/create-v1', 'asks', 'durable-push continuation'],
+        ['own_page', 'channels', 'connection/pairing-finalize-v1', 'asks', ''],
+        // An agent's document also retains its caller's confirmation policy.
+        ['board_button_agent_caller', 'channels', 'binding/create-v1', 'asks', ''],
+        ['html', 'channels', 'binding/create-v1', 'asks', ''],
+    ] as const)('settles a press in %s on the %s Action %s for who chose it (%s) %s', async (from, plugin, localId, outcome, variant) => {
         const { PLUGIN_MANIFEST } = plugin === 'channels' ? await import('../../../../../../packages/plugins/channels/src/manifest')
             : await import('../../../../../../packages/plugins/scm-github/src/manifest');
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
@@ -12840,7 +12947,13 @@ describe('present-user confirmation for daemon-target Actions', () => {
             executionOrigin, hostOrigin: { ...CLIENT_ACTION_HOST_ORIGIN, serverId: home.id, executionOrigin } };
         const projection: PluginUiProjectionModel = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1, actionsById: { [qualifiedId]: action } };
         const input = localId === 'binding/update-v1' ? { bindingId: 'binding-1', expectedRevision: 2, enabled: false,
-            allowBotSenders: false, inputMode: 'directMentionsOnly' } : { bindingId: 'binding-1' };
+            allowBotSenders: false, inputMode: 'directMentionsOnly',
+            ...(variant === 'clearing the approval profile' ? { defaultApprovalProfileId: null } : {}) }
+            : localId === 'binding/create-v1' ? { connectionId: 'connection-1', expectedConnectionRevision: 2, enabled: true }
+            : localId === 'connection/create-v1' ? variant ? { selectedTransport: 'durablePush',
+                endpointContinuation: { endpointId: 'endpoint-1', registrationSecret: 'fixture-secret' } } : { selectedTransport: 'checkpointedPull' }
+            : localId === 'connection/pairing-finalize-v1' ? { generationId: 'generation-1', proposalId: 'proposal-1',
+                connectionId: 'connection-1', finalizeIdempotencyKey: 'finalize-1' } : { bindingId: 'binding-1' };
 
         // The Machine is the boundary: it answers the RPC, or the Home's confirmed-Action request.
         const effects: unknown[] = [];
@@ -12853,6 +12966,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
             accountId: home.accountId, machineId, installationId: 'document-fixture-installation', actionId: 'action.invoke',
             tokenEpoch: 0, requesterInvocation: 'optional', execute: value => settle((value as { input?: unknown }).input) });
         const viewerMode = from.startsWith('board_button_viewer_') ? from.slice('board_button_viewer_'.length) : null;
+        const approvalRequests: string[] = [];
         network.setHttpResponder(async (url, init) => {
             const request = new URL(String(url));
             if (viewerMode && request.origin === home.serverUrl && request.pathname === '/v2/account/settings'
@@ -12862,6 +12976,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
                         : { [formatQualifiedPluginActionId(identity)]: viewerMode } } });
                 return Response.json({ content: { t: 'plain', v: { actionsSettingsV1 } }, version: 1 });
             }
+            if (init?.method === 'POST' && request.pathname.startsWith('/v1/artifacts')) approvalRequests.push(request.pathname);
             return await boundary.handle(request, init) ?? createEmptyAccountBootstrapHttpResponse(request.pathname, init);
         });
 
@@ -12925,11 +13040,15 @@ describe('present-user confirmation for daemon-target Actions', () => {
             };
         } else {
             const requestSurface = { ...COMPOSED_SURFACE, pluginId: identity.pluginId, contributionId: 'channels-page' };
+            const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+            const account = await captureLazyActionAccountContext(home.id);
+            onTestFinished(() => account.dispose());
+            expect(account.credentialAuthorityKind).toBe('account');
             const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
+                actionAccountLifetime: account.accountLifetime,
                 callerBinding: mountedCallerBinding({ pluginId: identity.pluginId, contributionLocalId: requestSurface.contributionId, machineId, materializationId }),
                 resolveContributedAction: () => action,
-                contributedAction: { machineId, serverId: home.id, execute: async (_machine, options) => ({
-                    supported: true, result: { ok: true, result: settle(options.input) } }) } });
+                contributedAction: { machineId, serverId: home.id } });
             const carrier = await physicalHostApiCarrier('react-native', host, () => true, 'plain', requestSurface, true);
             onTestFinished(async () => { await carrier.dispose(); host.dispose?.(); });
             press = () => carrier.api.executeAction(identity, input);
@@ -12943,11 +13062,52 @@ describe('present-user confirmation for daemon-target Actions', () => {
             expect(readPresentationNotice()).toMatchObject({ severity: 'error' });
             return;
         }
-        if (outcome !== 'asks') return;
+        if (outcome !== 'asks') { expect(approvalRequests).toEqual([]); return; }
         confirms = true;
         await press();
         expect(shown).toHaveBeenCalledTimes(2);
         expect(effects).toEqual([input]);
+        expect(approvalRequests).toEqual([]);
+    });
+
+    it.each([
+        ['a press on its active page, narrowing', true, { enabled: false }, 0],
+        ['a press on its active page, clearing the approval profile', true, { enabled: false, defaultApprovalProfileId: null }, 1],
+        ['a request from its page while inactive, narrowing', false, { enabled: false }, 1],
+    ] as const)('admits a Channels Save through the mounted host handoff (%s)', async (_label, active, change, prompts) => {
+        const [{ PLUGIN_MANIFEST }, { CONVERSATION_MANAGEMENT_ACTION_IDS_V1 }] = await Promise.all([
+            import('../../../../../../packages/plugins/channels/src/manifest'),
+            import('@happier-dev/channels-protocol/v1'),
+        ]);
+        const normalized = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!normalized.ok) throw new Error('Channels manifest must ingest');
+        const identity = { pluginId: normalized.manifest.id, localId: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate };
+        const declared = normalized.manifest.contributes.actions.find(entry => entry.id === identity.localId);
+        if (!declared) throw new Error('Expected the Channels binding update declaration');
+        clientActionSchemasByQualifiedId.set(`${identity.pluginId}/${identity.localId}`, { inputSchema: { type: 'object' } });
+        onTestFinished(() => { clientActionSchemasByQualifiedId.delete(`${identity.pluginId}/${identity.localId}`); });
+        const resolved = PluginProjectedActionV2Schema.parse({
+            ...resolveDaemonTargetAction(identity), scopes: ['global'], dangerLevel: declared.dangerLevel,
+            confirmation: declared.confirmation, confirmationWhen: declared.confirmationWhen,
+        });
+        const shown = vi.fn((approve: () => void) => approve());
+        nestedActionConfirmation.onShow = shown;
+        onTestFinished(() => { nestedActionConfirmation.onShow = null; });
+        const requestSurface = { ...COMPOSED_SURFACE, pluginId: identity.pluginId, contributionId: 'channels-page' };
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const home = rpcHomes.get('server-client-action')!;
+        const account = await captureLazyActionAccountContext(home.id);
+        onTestFinished(() => account.dispose());
+        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface, actionAccountLifetime: account.accountLifetime,
+            callerBinding: mountedCallerBinding({ pluginId: identity.pluginId, contributionLocalId: requestSurface.contributionId }),
+            resolveContributedAction: () => resolved,
+            contributedAction: { machineId: 'machine-1', execute: vi.fn<PluginSurfaceContributedActionTransport>() } });
+        const carrier = await physicalHostApiCarrier('react-native', host, () => true, 'plain', requestSurface, active);
+        try {
+            await expect(carrier.api.admitAction(identity, { bindingId: 'binding-1', expectedRevision: 2,
+                allowBotSenders: false, inputMode: 'directMentionsOnly', ...change })).resolves.toBe(true);
+            expect(shown).toHaveBeenCalledTimes(prompts);
+        } finally { await carrier.dispose(); host.dispose?.(); }
     });
 
     it('admits a cold mounted Channels Account connection save from its selected declaration without invoking the stopped Machine', async () => {
@@ -14351,7 +14511,7 @@ async function physicalHostApiCarrier(transport: 'hosted-web' | 'react-native',
 }
 
 describe('mounted Design hosted-web confirmation', () => {
-    it.each(['person', 'agent', 'mcp', 'cli', 'automation', 'cross-plugin', 'inactive', 'destructive', 'explicit Ask'] as const)(
+    it.each(['person', 'agent', 'mcp', 'cli', 'automation', 'cross-plugin', 'inactive', 'destructive', 'explicit Ask', 'previous Account'] as const)(
         'applies the Design write policy for %s', async mode => {
             const { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } = await import('../../../../../../packages/plugins/design/src/actions/designActionIds');
             const { plugin } = await import('../../../../../../packages/plugins/design/src/manifest');
@@ -14360,7 +14520,12 @@ describe('mounted Design hosted-web confirmation', () => {
             expect(authored).toBeDefined();
             const declaration = PluginActionContributionV2Schema.parse({ ...authored, id: localId,
                 ...(mode === 'destructive' ? { dangerLevel: 'destructive', confirmationWhen: undefined } : {}) });
-            const lifetime = clientAccountLifetime(rpcHomes.get('server-client-action')!.id);
+            const home = rpcHomes.get('server-client-action')!;
+            const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+            const account = await captureLazyActionAccountContext(home.id);
+            onTestFinished(() => account.dispose());
+            const lifetime = mode === 'previous Account' ? { ...account.accountLifetime,
+                scope: { ...account.accountLifetime.scope, accountId: 'previous-mounted-account' } } : account.accountLifetime;
             const pluginId = DESIGN_PLUGIN_ID;
             const effects = vi.fn(async () => ({ artifactId: 'new-design' }));
             const activation = createClientActionActivation({ pluginId, localId, accountPlacement: true, accountLifetime: lifetime,
@@ -14401,6 +14566,15 @@ describe('mounted Design hosted-web confirmation', () => {
                     });
                     const carrier = await physicalHostApiCarrier('hosted-web', host, () => true, 'plain', requestSurface, mode !== 'inactive');
                     try {
+                        if (mode === 'previous Account') {
+                            await expect(carrier.api.executeAction(target, input)).rejects.toMatchObject({
+                                code: 'unavailable',
+                                diagnostics: [{ code: 'action_account_scope_changed', severity: 'error' }],
+                            });
+                            expect(effects).not.toHaveBeenCalled();
+                            expect(prompts).not.toHaveBeenCalled();
+                            return;
+                        }
                         await expect(carrier.api.executeAction(target, input)).resolves.toEqual({ artifactId: 'new-design' });
                     } finally { await carrier.dispose(); host.dispose?.(); }
                 }
@@ -15100,7 +15274,10 @@ describe('mounted person-only Action admission', () => {
     it.each([
         ['account', false], ['account', true], ['client', false], ['client', true],
     ] as const)('admits the owning person and refuses delegated callers for %s (readOnly=%s)', async (placement, readOnly) => {
-        const lifetime = clientAccountLifetime(rpcHomes.get('server-client-action')!.id);
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(rpcHomes.get('server-client-action')!.id);
+        onTestFinished(() => account.dispose());
+        const lifetime = account.accountLifetime;
         const effects = vi.fn(async () => ({ completed: true }));
         const activation = createClientActionActivation({ pluginId: 'acme.person-only', localId: 'export',
             personOnly: true, accountPlacement: placement === 'account', accountLifetime: lifetime,
