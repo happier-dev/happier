@@ -13,7 +13,7 @@ import { applyCliRuntimeLaunchProvenanceEnv, resolveCliRuntimeLaunchSpec } from 
 import { sourceDaemonCommandEnv } from '../../../../../apps/stack/scripts/runtime/launch/sourceDaemonCommandEnv.mjs';
 import { readSelectedSourceRuntimeRecord } from '../../../../../apps/stack/scripts/runtime/shared/source_bundle_record.mjs';
 import { assertCanonicalManagedStackName } from '../../../../../apps/stack/scripts/utils/stack/names.mjs';
-import { createPqEnrolledTestAccount } from '../auth.ts';
+import { createPqEnrolledTestAccount, createTestAuth, createTestTerminalAuth } from '../auth.ts';
 import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../cliAuth.ts';
 import { startTestDaemon } from '../daemon/daemon.ts';
 import { buildCredentialsAuthBootstrapStorageSnapshot } from '../uiE2e/buildAuthBootstrapStorageSnapshot.ts';
@@ -104,7 +104,8 @@ export async function attestDatabaseWorkbenchRuntime({ app, home, values }) {
     return homeId;
 }
 
-export async function withDatabaseWorkbenchAccount({ app, home, values }, run) {
+export async function withDatabaseWorkbenchAccount({ app, home, values }, run, { accountMode = 'e2ee' } = {}) {
+    assert.ok(accountMode === 'e2ee' || accountMode === 'plain');
     const capture = await readSelectedSourceRuntimeRecord({ stackBaseDir: values['daemon-stack'], component: 'daemon' });
     assert.equal(capture.sourceCapture.revision, values['loaded-sha']);
     assert.ok(!capture.sourceCapture.overlayDigest, 'Use an origin-backed daemon capture');
@@ -120,13 +121,21 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run) {
     let auth;
     let daemon;
     try {
-        const enrolled = await createPqEnrolledTestAccount(home, homeId);
-        auth = enrolled.auth;
+        let terminal;
+        if (accountMode === 'plain') {
+            auth = await createTestAuth(home, { allowPlain: true });
+            terminal = await createTestTerminalAuth(home, auth);
+        } else {
+            const enrolled = await createPqEnrolledTestAccount(home, homeId);
+            auth = enrolled.auth;
+            terminal = enrolled.terminal;
+        }
         const accountId = readAccountIdFromToken(auth.token);
         assert.ok(accountId);
-        const account = { mode: 'dataKey', auth };
+        const mode = accountMode === 'plain' ? 'tokenOnly' : 'dataKey';
+        const account = { mode, auth };
         const signed = await seedCliAuthForTestAccount({
-            cliHome, serverUrl: home, expectedHomeServerIdentityId: homeId, mode: 'dataKey', auth: enrolled.terminal,
+            cliHome, serverUrl: home, expectedHomeServerIdentityId: homeId, mode, auth: terminal,
         });
         const env = await sourceDaemonCommandEnv({ cliHomeDir: cliHome, cliLaunchSpec: spec,
             env: applyCliRuntimeLaunchProvenanceEnv({ cliLaunchSpec: spec, env: {
@@ -148,16 +157,17 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run) {
             return response.data;
         }
         let storage;
-        const browserStep = async (operation, { restoreAccount = false } = {}) => {
+        const browserStep = async (operation, { restoreAccount = false, bootstrapAccount } = {}) => {
             const browser = await chromium.launch({ args: ['--renderer-process-limit=3'] });
             try {
+                const useStoredBrowserState = storage && !restoreAccount && !bootstrapAccount;
                 const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, locale: 'en-US',
-                    ...(storage && !restoreAccount ? { storageState: storage } : {}) });
+                    ...(useStoredBrowserState ? { storageState: storage } : {}) });
                 const page = await context.newPage();
                 page.setDefaultTimeout(65_000);
-                if (!storage && !restoreAccount) {
+                if (bootstrapAccount || (!storage && !restoreAccount)) {
                     await installAuthBootstrapStorageSnapshot(page, buildCredentialsAuthBootstrapStorageSnapshot({
-                        serverUrl: home, credentials: buildTestAccountCliAuthCredentials(account),
+                        serverUrl: home, credentials: buildTestAccountCliAuthCredentials(bootstrapAccount ?? account),
                         serverIdentityId: homeId, storageScope: values['storage-scope'],
                     }));
                 }
@@ -167,7 +177,7 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run) {
                     return gotoCommittedWithRetries(page, url.href);
                 };
                 await operation(page, open);
-                storage = await context.storageState();
+                if (!bootstrapAccount) storage = await context.storageState();
             } finally {
                 await browser.close();
             }
