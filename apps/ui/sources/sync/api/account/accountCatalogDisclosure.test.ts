@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import type { Socket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -73,7 +74,7 @@ it.each([
     const finalAuthority: string[] = [];
     const afterCommitRequests: string[] = [];
     const record = ProfileRecordV1Schema.parse({ v: 1, id: 'private-profile', enabled: true, promptStack: [], secretBindings: {},
-        definition: { kind: 'inline', profile: { v: 2, id: 'private-profile', name: 'Privately opened', createdAt: 1, updatedAt: 1 } } });
+        definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: 'private-profile', name: 'Privately opened', createdAt: 1, updatedAt: 1 } } });
     setRuntimeFetch(async (rawUrl, init) => {
         const path = new URL(String(rawUrl)).pathname;
         if (committed) afterCommitRequests.push(`${init?.method ?? 'GET'} ${path}`);

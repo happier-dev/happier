@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AiLaunchProfile} from '@happier-dev/protocol/profiles/read';
-import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
+import { SESSION_PRESET_BODY_VERSION, type LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 
 import { DEFAULT_PROFILES, getBuiltInProfile } from '@/sync/domains/profiles/profileUtils';
 
@@ -8,7 +8,7 @@ import { resolveLaunchProfileSave } from './launchProfileSave';
 import { buildSlimProfileSave } from './slimProfileDraft';
 
 const saved: LaunchProfileV2 = {
-    v: 2,
+    v: SESSION_PRESET_BODY_VERSION,
     id: 'profile-a',
     name: 'Profile A',
     extraEnvironmentVariables: [],
