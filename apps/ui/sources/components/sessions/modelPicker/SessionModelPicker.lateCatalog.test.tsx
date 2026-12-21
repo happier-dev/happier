@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { createProviderModelProjectionGroupFixture } from '@/dev/testkit/harness/providerSettingsHarness';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } =
@@ -102,6 +103,15 @@ const unavailableDeepSeek = createProviderModelProjectionGroupFixture({
   ],
 });
 
+/** A source that refuses its key (live: "Saved Secret unavailable"): its one row folds into "Unavailable (1)". */
+const refusedDeepSeek = createProviderModelProjectionGroupFixture({
+  connectionId: 'pc_deepseek',
+  providerName: 'DeepSeek',
+  connectionName: 'DeepSeek',
+  authorization: { authorized: false, error: createProviderErrorV1('provider_endpoint_unreachable') },
+  rows: [deepSeekRow('deepseek-v4.1-flash', 'DeepSeek V4.1 Flash')],
+});
+
 function drawnOptions(screen: Awaited<ReturnType<typeof renderScreen>>) {
   return collectRenderedTestIds(screen.tree.toJSON()).filter((id) =>
     id.startsWith('model-picker-overlay-option:['),
@@ -144,6 +154,24 @@ describe('SessionModelPicker when the Machine catalog answers after the list is 
       const after = drawnLayout(screen);
       expect(after.slice(0, before.length)).toEqual(before);
       expect(after.slice(before.length).flatMap((section) => section.options).join(' ')).toContain('deepseek-v4.1-flash');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('adds late Built-in models to their own group, above the folded Unavailable line that closes the list', async () => {
+    const screen = await renderScreen(picker(cliSettings, [refusedDeepSeek]));
+    try {
+      const before = drawnLayout(screen);
+      // The folded line names itself with the owner's word, whatever the locale.
+      expect(before.at(-1)!.title.startsWith((await import('@/text')).t('common.unavailable'))).toBe(true);
+      await screen.update(picker(machineCatalog, [refusedDeepSeek]));
+      const after = drawnLayout(screen);
+      // One Built-in group, its drawn row first; no second heading, and the folded line still ends the list.
+      expect(after.map((section) => section.title)).toEqual(before.map((section) => section.title));
+      expect(after[0]!.options.slice(0, before[0]!.options.length)).toEqual(before[0]!.options);
+      expect(after[0]!.options.length).toBe(before[0]!.options.length + 10);
+      expect(drawnOptions(screen)).toContain(optionId('opencode/model-9'));
     } finally {
       await screen.unmount();
     }
