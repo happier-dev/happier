@@ -5,6 +5,8 @@ import { spawnBackgroundSync } from '../process/spawnBackgroundSync.js';
 import { userInfo } from 'node:os';
 
 import { commandExistsOnPath } from '../process/index.js';
+import { execFileWithDeadline } from '../process/execFileWithDeadline.js';
+import { readLaunchdLoadedStatus } from './discovery/readLaunchdLoadedStatus.js';
 import { runWindowsScheduledTaskQuery } from './runWindowsScheduledTaskQuery.js';
 import { buildLaunchdPlistXml } from './launchd.js';
 import { mergeServiceEnvWithPath } from './path.js';
@@ -75,6 +77,7 @@ export type PlannedCommand = Readonly<{
   expectedFailure?: 'service-absent';
   completePlanOnExpectedFailure?: boolean;
   fallbackCommands?: readonly PlannedCommand[];
+  waitForLaunchdExit?: boolean;
 }>;
 export type ServiceDefinitionRemoval = Readonly<{ path: string; beforeCommandIndex: number; recursive?: boolean }>;
 export type ServicePlan = Readonly<{
@@ -376,14 +379,14 @@ export function planServiceAction(params: Readonly<{
     if (action === 'uninstall' || action === 'stop' || action === 'quarantine') {
       if (bootstrapDomain && serviceDomain) {
         if (action === 'uninstall') {
-          commands.push({ cmd: 'launchctl', args: ['bootout', serviceDomain], expectedFailure: 'service-absent' });
+          commands.push({ cmd: 'launchctl', args: ['bootout', serviceDomain], expectedFailure: 'service-absent', waitForLaunchdExit: true });
           commands.push({ cmd: 'launchctl', args: ['disable', serviceDomain], expectedFailure: 'service-absent' });
         } else if (action === 'quarantine') {
           commands.push({ cmd: 'launchctl', args: ['disable', serviceDomain], allowFail: true });
           commands.push({ cmd: 'launchctl', args: ['bootout', bootstrapDomain, definitionPath], allowFail: true });
           commands.push({ cmd: 'launchctl', args: ['remove', label], allowFail: true });
         } else {
-          commands.push({ cmd: 'launchctl', args: ['bootout', serviceDomain], allowFail: true });
+          commands.push({ cmd: 'launchctl', args: ['bootout', serviceDomain], expectedFailure: 'service-absent', waitForLaunchdExit: true });
         }
       } else {
         commands.push({
@@ -556,11 +559,73 @@ export async function prepareServicePlanCopies(
   }));
 }
 
-export async function applyServicePlan(plan: ServicePlan, options: Readonly<{
-  runCommands?: boolean;
+type ServiceCommandBudget = Readonly<{
   commandTimeoutMs?: number;
   deadlineMs?: number;
   deadlineError?: (command: PlannedCommand) => Error;
+  signal?: AbortSignal;
+}>;
+
+function remainingServiceDeadline(command: PlannedCommand, options: ServiceCommandBudget): number | undefined {
+  if (options.deadlineMs === undefined) return undefined;
+  const remainingMs = options.deadlineMs - Date.now();
+  if (remainingMs <= 0) {
+    throw options.deadlineError?.(command) ?? new Error(`[service] command deadline elapsed: ${command.cmd}`);
+  }
+  return remainingMs;
+}
+
+function serviceCommandTimeout(command: PlannedCommand, options: ServiceCommandBudget): number | undefined {
+  const remainingMs = remainingServiceDeadline(command, options);
+  return remainingMs === undefined ? options.commandTimeoutMs : Math.min(options.commandTimeoutMs ?? Infinity, remainingMs);
+}
+
+/** A successful bootout accepts the stop. The previously running process owns completion. */
+export async function runLaunchdBootoutWithExit<T>(
+  command: PlannedCommand,
+  runBootout: () => T,
+  accepted: (result: T) => boolean,
+  options: ServiceCommandBudget = {},
+): Promise<T> {
+  options.signal?.throwIfAborted();
+  const args = ['print', command.args[1]!];
+  const timeout = serviceCommandTimeout(command, options);
+  const status = spawnBackgroundSync(command.cmd, args, {
+    encoding: 'utf8',
+    ...(timeout === undefined ? {} : { timeout }),
+  });
+  if (status.error) throw status.error;
+  if (status.status !== 0 && !isBenignServiceAbsenceFailure({
+    cmd: command.cmd, args, status: status.status, stdout: status.stdout, stderr: status.stderr,
+  })) {
+    throw new Error(`[service] could not read launchd service PID for ${args[1]}: ${String(status.stderr ?? '').trim()}`);
+  }
+  const pid = status.status === 0 ? readLaunchdLoadedStatus({ output: status.stdout }).pid : null;
+
+  options.signal?.throwIfAborted();
+  const result = runBootout();
+  if (pid === null || pid <= 0 || !accepted(result)) return result;
+
+  // macOS's built-in watcher exits on DISPATCH_PROC_EXIT, including an already exited PID.
+  // Its idle-sleep assertion lasts only while this observer is running.
+  try {
+    await execFileWithDeadline('/usr/bin/caffeinate', ['-w', String(pid)], {
+      encoding: 'utf8',
+      signal: options.signal,
+      timeout: remainingServiceDeadline(command, options),
+    });
+  } catch (error) {
+    options.signal?.throwIfAborted();
+    if (error instanceof Error && 'killed' in error && error.killed === true) {
+      remainingServiceDeadline(command, options);
+    }
+    throw error;
+  }
+  return result;
+}
+
+export async function applyServicePlan(plan: ServicePlan, options: ServiceCommandBudget & Readonly<{
+  runCommands?: boolean;
 }> = {}): Promise<void> {
   let launchdUsedLegacyLoadFallback = false;
   const preparedCopies = await prepareServicePlanCopies(plan.copies);
@@ -578,13 +643,8 @@ export async function applyServicePlan(plan: ServicePlan, options: Readonly<{
   for (let commandIndex = 0; commandIndex < plan.commands.length; commandIndex += 1) {
     await applyRemovals(commandIndex);
     const c = plan.commands[commandIndex]!;
-    const remainingMs = options.deadlineMs === undefined ? undefined : options.deadlineMs - Date.now();
-    if (remainingMs !== undefined && remainingMs <= 0) {
-      throw options.deadlineError?.(c) ?? new Error(`[service] command deadline elapsed: ${c.cmd}`);
-    }
-    const timeout = remainingMs === undefined
-      ? options.commandTimeoutMs
-      : Math.min(options.commandTimeoutMs ?? Infinity, remainingMs);
+    options.signal?.throwIfAborted();
+    remainingServiceDeadline(c, options);
     if (launchdUsedLegacyLoadFallback && c.cmd === 'launchctl') {
       const first = Array.isArray(c.args) ? String(c.args[0] ?? '').trim() : '';
       if (first === 'enable' || first === 'kickstart') {
@@ -594,11 +654,18 @@ export async function applyServicePlan(plan: ServicePlan, options: Readonly<{
     if (!commandExistsOnPath(c.cmd, { path: process.env.PATH })) {
       throw new Error(`[service] command not found: ${c.cmd}`);
     }
-    let res = spawnBackgroundSync(c.cmd, [...c.args], {
-      encoding: 'utf8',
-      env: buildServiceCommandEnv({ cmd: c.cmd, args: c.args, env: process.env }),
-      ...(timeout === undefined ? {} : { timeout }),
-    });
+    const run = () => {
+      const timeout = serviceCommandTimeout(c, options);
+      return spawnBackgroundSync(c.cmd, c.args, {
+        encoding: 'utf8',
+        env: buildServiceCommandEnv({ cmd: c.cmd, args: c.args, env: process.env }),
+        ...(timeout === undefined ? {} : { timeout }),
+      });
+    };
+    let res = c.waitForLaunchdExit
+      ? await runLaunchdBootoutWithExit(c, run, (result) => !result.error && (result.status === 0
+          || isBenignServiceAbsenceFailure({ ...result, cmd: c.cmd, args: c.args })), options)
+      : run();
     if (res.error) {
       if (c.allowFail) continue;
       throw new Error(`[service] failed to run ${c.cmd}: ${res.error.message}`);

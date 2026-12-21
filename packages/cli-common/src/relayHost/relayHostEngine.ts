@@ -1951,6 +1951,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       ...(purpose ? { purpose } : {}),
       version,
       runServiceCommands: policy.runServiceCommands !== false,
+      signal: parsed.signal,
       skipHealthCheck: policy.skipHealthCheck === true,
       cleanupLegacyServiceBeforeInstall,
       ...(assertPersonalHomeMutationPrecondition ? { assertPersonalHomeMutationPrecondition } : {}),
@@ -2097,6 +2098,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     const uninstallRuntime = async (): Promise<void> => {
       await applyServicePlan(plan, {
         runCommands: true,
+        signal: parsed.signal,
       });
       const terminalServiceState = resolveLocalServiceState({
         backend,
@@ -2545,7 +2547,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
             taskName: `Happier\\${serviceName}`,
             persistent: parsed.action === 'activate' || parsed.action === 'quarantine',
           });
-          await applyServicePlan(plan, { runCommands: true });
+          await applyServicePlan(plan, { runCommands: true, signal: parsed.signal });
           await ensureLocalRelayHealthy();
           if (parsed.action === 'stop') {
             const terminalServiceState = resolveLocalServiceState({ backend, label: serviceName });

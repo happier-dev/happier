@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { spawnBackgroundSync } from '@happier-dev/cli-common/process';
 import { readDaemonServiceCommandV1, readDaemonServiceProcessV1 } from '@happier-dev/protocol/ssh/commandFailure';
 
-import { applyServicePlan, buildServiceCommandEnv, isBenignServiceAbsenceFailure } from '@happier-dev/cli-common/service';
+import { applyServicePlan, buildServiceCommandEnv, isBenignServiceAbsenceFailure, runLaunchdBootoutWithExit } from '@happier-dev/cli-common/service';
 
 import type { DaemonServiceInstallPlan, DaemonServiceUninstallPlan, DaemonServicePlannedCommand } from './plan';
 import { commandExistsInPath } from './commandExistsInPath';
@@ -252,6 +252,22 @@ export function runDaemonServiceCommands(
   if (failures.length > 1) {
     throw new AggregateError(failures, failures.map((failure) => failure.message).join('\n'));
   }
+}
+
+export async function runDaemonServiceStopCommands(
+  commands: readonly DaemonServicePlannedCommand[],
+  deadlineMs?: number,
+): Promise<void> {
+  const run = () => runDaemonServiceCommands(commands, { failureMode: 'strict', deadlineMs });
+  const command = commands[0];
+  if (commands.length === 1 && command?.waitForLaunchdExit) {
+    await runLaunchdBootoutWithExit(command, run, () => true, {
+      deadlineMs,
+      deadlineError: (expired) => serviceStartupTimeout(expired),
+    });
+    return;
+  }
+  run();
 }
 
 export async function applyDaemonServiceInstallPlan(

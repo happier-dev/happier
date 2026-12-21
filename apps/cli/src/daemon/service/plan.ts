@@ -722,7 +722,13 @@ export function planDaemonServiceLifecycle(params: Readonly<{
     if (params.action === 'stop') {
       return {
         platform: 'darwin',
-        commands: [{ cmd: 'launchctl', args: ['bootout', `gui/${uid}/${label}`] }],
+        commands: planServiceAction({
+          backend: 'launchd-user',
+          action: 'stop',
+          label,
+          definitionPath: plistPath,
+          uid,
+        }).commands,
       };
     }
 

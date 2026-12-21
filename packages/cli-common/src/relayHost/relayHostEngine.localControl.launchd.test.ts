@@ -1,6 +1,7 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import * as nodeOs from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -41,12 +42,91 @@ describe('RelayHostEngine (local launchd control)', () => {
 
   beforeEach(async () => {
     testHomeDir = await mkdtemp(join(nodeOs.tmpdir(), 'relay-host-launchd-control-'));
+    await writeFile(join(testHomeDir, 'launchctl'), '', { mode: 0o755 });
+    vi.stubEnv('PATH', [testHomeDir, process.env.PATH].join(delimiter));
     vi.doMock('node:os', () => ({ ...nodeOs, homedir: () => testHomeDir }));
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     vi.doUnmock('node:os');
     await rm(testHomeDir, { recursive: true, force: true });
+  });
+
+  it('waits for the launchd service PID to exit before checking the stop postcondition', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const getuid = Object.getOwnPropertyDescriptor(process, 'getuid');
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    Object.defineProperty(process, 'getuid', { value: () => 501, configurable: true });
+    const target = 'gui/501/happier-server';
+    const pid = 123;
+    let recordBootout!: () => void;
+    const bootout = new Promise<void>((resolve) => { recordBootout = resolve; });
+    let recordProcessExit!: () => void;
+    const processExit = new Promise<void>((resolve) => { recordProcessExit = resolve; });
+    let alive = true;
+    let probedWhileAlive = false;
+    const stopCalls: string[] = [];
+
+    vi.doMock('node:child_process', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('node:child_process')>();
+      return {
+        ...actual,
+        spawnSync: (cmd: string, args: readonly string[]) => {
+          if (cmd === 'launchctl' && (args[0] === 'print' || args[0] === 'bootout')) {
+            stopCalls.push([cmd, ...args].join(' '));
+          }
+          if (cmd === 'launchctl' && args[0] === 'bootout') recordBootout();
+          if (cmd === 'launchctl' && (args[0] === 'list' || (args[0] === 'print' && args[1] === target))) {
+            if (!alive) return { status: 113, stdout: '', stderr: 'Could not find service "happier-server"' };
+            if (args[0] === 'list') {
+              probedWhileAlive = true;
+              return { status: 0, stdout: `${pid}\t0\thappier-server`, stderr: '' };
+            }
+            return { status: 0, stdout: `state = running\npid = ${pid}\n`, stderr: '' };
+          }
+          return { status: 0, stdout: '', stderr: '' };
+        },
+        execFile: (cmd: string, args: readonly string[], _options: unknown, callback: (error: null, stdout: string, stderr: string) => void) => {
+          stopCalls.push([cmd, ...args].join(' '));
+          const child = new EventEmitter();
+          void processExit.then(() => {
+            callback(null, '', '');
+            child.emit('close', 0);
+          });
+          return child;
+        },
+      };
+    });
+
+    try {
+      const { createRelayHostEngine } = await import('./relayHostEngine.js');
+      const engine = createRelayHostEngine({
+        resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+        runRemoteText: async () => ({ status: 0, stdout: '', stderr: '' }),
+        copyLocalDirectoryToRemote: async () => {},
+        installRemoteComponent: async () => ({ binaryPath: '/tmp/happier-server', versionId: 'test' }),
+      });
+      const stopping = engine.control({ target: { kind: 'local' }, mode: 'user', channel: 'stable', action: 'stop' });
+      const outcome = stopping.then(() => 'resolved' as const, (error: unknown) => error);
+      await Promise.race([bootout, outcome]);
+      const beforeExit = await Promise.race([
+        outcome,
+        new Promise<'pending'>((resolve) => setImmediate(() => resolve('pending'))),
+      ]);
+      alive = false;
+      recordProcessExit();
+      expect(beforeExit).toBe('pending');
+      await expect(stopping).resolves.toBeUndefined();
+      expect(probedWhileAlive).toBe(false);
+      expect(stopCalls).toEqual([`launchctl print ${target}`, `launchctl bootout ${target}`, `/usr/bin/caffeinate -w ${pid}`]);
+    } finally {
+      Object.defineProperty(process, 'platform', platform);
+      if (getuid) Object.defineProperty(process, 'getuid', getuid);
+      else Reflect.deleteProperty(process, 'getuid');
+      vi.doUnmock('node:child_process');
+      vi.resetModules();
+    }
   });
 
   it('bootstraps the launchd service when starting the local relay runtime', async () => {

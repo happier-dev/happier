@@ -9486,6 +9486,12 @@ An explicitly supplied containing service deadline still bounds every command.
 `HAPPIER_DAEMON_SERVICE_COMMAND_TIMEOUT_MS` no longer imposes a competing limit.
 This does not change daemon shutdown grace or the service ownership readiness wait.
 
+In development source, a macOS service stop captures the service PID with
+`launchctl print` before `bootout` and waits for the captured process's exit
+notification before returning. Relay Host checks its terminal service state after
+that wait. The native observer holds an idle-sleep assertion while it runs and
+uses the containing operation's cancellation and deadline, when supplied.
+
 Managed enrollment consumes service CLI failures from their `--json` stdout through
 the protocol's guest-failure selector. The retained cause carries the service step,
 safe command program/action and native exit status, signal or process error code

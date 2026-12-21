@@ -1327,6 +1327,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
     version?: string | null;
     serviceNameOverride?: string;
     runServiceCommands?: boolean;
+    signal?: AbortSignal;
     skipHealthCheck?: boolean;
     purpose?: ManagedRelayPurpose;
     runMigrationCommand?: (params: Readonly<{
@@ -1593,6 +1594,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             });
             await applyServicePlan(stopPlan, {
                 runCommands: true,
+                signal: params.signal,
             });
         }
         await params.assertPersonalHomeStopped?.();

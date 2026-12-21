@@ -16,7 +16,7 @@ import { resolveJavaScriptRuntimeExecutable } from '@/packagedRuntime/js/resolve
 import { readPositiveIntEnv } from '@/utils/readPositiveIntEnv';
 import { defaultNameFromUrl, defaultWebappUrlFromServerUrl } from '@/cli/commands/server/commandUtilities';
 import { isServerIdFilesystemSafe } from '@/server/serverId';
-import { applyDaemonServiceInstallPlan, assertDaemonServiceCommandsAvailable, runDaemonServiceCommands } from './apply';
+import { applyDaemonServiceInstallPlan, assertDaemonServiceCommandsAvailable, runDaemonServiceCommands, runDaemonServiceStopCommands } from './apply';
 import {
   buildReadWindowsScheduledTaskStatusPowerShellCommand,
   buildServiceCommandEnv,
@@ -2491,7 +2491,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       expectedServiceLabel: paths.label,
       action: 'stop',
     });
-    runDaemonServiceCommands(plan.commands, { failureMode: 'strict', deadlineMs: ownershipDeadlineMs });
+    await runDaemonServiceStopCommands(plan.commands, ownershipDeadlineMs);
 
     if (flags.json) {
       await printJson({
@@ -2503,9 +2503,6 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       });
       return;
     }
-    // `stop` runs bootout (which deregisters the service synchronously at
-    // launchctl-api level even though the process teardown is async). Past
-    // tense reflects what the user can observe via `launchctl list`.
     const pastTense = action === 'stop' ? 'stopped' : action === 'start' ? 'started' : action === 'restart' ? 'restarted' : `${action}ed`;
     process.stdout.write(`✓ Background service ${pastTense}.\n`);
     if (stopOwnershipNote) {
