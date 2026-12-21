@@ -61,8 +61,8 @@ export async function retireLiveUsageAccount({ accountId, request }) {
     return erasure;
 }
 
-/** Enroll a disposable Account and own its signed CLI, daemon and Sessions. */
-export async function withLiveUsageAccount({ app, home, label, emit, prepareDaemon }, run) {
+/** Own a disposable signed Account from recovery custody through verified retirement. */
+export async function withLiveUsageAccountLifetime({ home, label, emit }, run) {
     // Older workers silently ignore an extra provisioning option. Require the entry point
     // whose contract is to await recovery custody before sending Account creation.
     const provision = testAuth.createTestAuthWithRecoveryCustody;
@@ -71,18 +71,22 @@ export async function withLiveUsageAccount({ app, home, label, emit, prepareDaem
             code: 'fixture_provisioning_unsupported',
         });
     }
-    const repo = repoRootDir();
     const scratch = await mkdtemp(join(tmpdir(), `${label}-`));
-    const cliHomeDir = join(scratch, 'cli');
-    const cliEntry = join(repo, 'apps/cli/src/index.ts');
-    const sourceLoader = pathToFileURL(join(repo, 'packages/cli-common/registerSourceRuntime.mjs')).href;
-    const ownedSessions = new Set();
     let auth;
     let accountId;
-    let daemon;
-    let invoke;
     let recoveryDirectory;
     let recoveryPath;
+    let retirementFailed = false;
+    let accountErased = false;
+    const retire = async (owner, effect) => {
+        try { await effect(); }
+        catch (error) {
+            const accountFailure = error instanceof AccountRetirementError ? error : undefined;
+            emit('fixture_retirement_failed', { owner, ...accountFailure?.details,
+                ...(owner === 'account' ? { locator: recoveryPath } : {}) });
+            retirementFailed = true;
+        }
+    };
     const request = (path, method = 'GET', body) => fetch(new URL(path, home), { method, redirect: 'error', headers: {
         ...(auth ? { authorization: `Bearer ${auth.token}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}),
     }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -112,6 +116,42 @@ export async function withLiveUsageAccount({ app, home, label, emit, prepareDaem
         auth = (await testAuth.createPqEnrolledTestAccount(home.origin, serverId, auth)).auth;
         auth = await testAuth.createTestAccountRecoveryAuth(home.origin, auth, 'ml-dsa-65');
         assert.equal((await (await request('/v1/account/encryption')).json()).mode, 'e2ee');
+        return await run({ auth, accountId, serverId, scratch, request }, retire);
+    } finally {
+        // A dropped provisioning reply may still have created the Account.
+        if (recoveryPath && !accountId) retirementFailed = true;
+        await retire('account', async () => {
+            if (!auth || !accountId) return;
+            const erasure = await retireLiveUsageAccount({ accountId, request });
+            if (erasure.status !== 'deleted') throw new AccountRetirementError({ stage: 'erasure', ...erasure });
+            accountErased = true;
+            emit('fixture_account_erasure_result', erasure);
+        });
+        await retire('recovery', async () => {
+            if (accountErased || (!recoveryPath && recoveryDirectory)) {
+                await rm(recoveryDirectory, { recursive: true, force: true });
+            }
+        });
+        if (!retirementFailed) {
+            await retire('scratch', async () => {
+                await removeRetiredReviewFixture(scratch);
+                emit('fixture_retired');
+            });
+        }
+    }
+}
+
+/** Enroll a disposable Account and own its signed CLI, daemon and Sessions. */
+export async function withLiveUsageAccount({ app, home, label, emit, prepareDaemon }, run) {
+    return withLiveUsageAccountLifetime({ home, label, emit }, async (account, retire) => {
+        const { auth, accountId, serverId, scratch, request } = account;
+        const repo = repoRootDir();
+        const cliHomeDir = join(scratch, 'cli');
+        const cliEntry = join(repo, 'apps/cli/src/index.ts');
+        const sourceLoader = pathToFileURL(join(repo, 'packages/cli-common/registerSourceRuntime.mjs')).href;
+        const ownedSessions = new Set();
+        let daemon;
+        let invoke;
         const env = { PATH: process.env.PATH, NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS,
             HOME: scratch, HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_NO_BROWSER_OPEN: '1',
             CLAUDE_CONFIG_DIR: join(scratch, 'claude-home'), CODEX_HOME: join(scratch, 'codex-home'),
@@ -121,88 +161,59 @@ export async function withLiveUsageAccount({ app, home, label, emit, prepareDaem
             HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: cliEntry, HAPPIER_CLI_SUBPROCESS_PREFER_TSX: '0',
             HAPPIER_CLI_SUBPROCESS_ALLOW_TSX_FALLBACK: '0', TSX_TSCONFIG_PATH: join(repo, 'apps/cli/tsconfig.runtime.json'),
             NODE_OPTIONS: `--conditions=happier-source --import=${sourceLoader}` };
-        const prepared = await prepareDaemon({ scratch, env });
-        const cliLaunchSpec = { command: process.execPath, cwd: scratch, args: ['--conditions=happier-source', cliEntry] };
-        const launch = (args, stdin) => runCliJson({ testDir: scratch, cliHomeDir, serverUrl: home.origin,
-            webappUrl: app.origin, env, cliLaunchSpec, label: randomUUID(), args: [...args, '--json'], stdin,
-            timeoutMs: null, acceptedExitCodes: [1] });
-        const cli = (...args) => launch(args);
-        const login = await launch(['auth', 'recovery-key', 'login', '--secrets-json-stdin'],
-            JSON.stringify({ v: 1, secrets: { recoveryKey } }) + '\n');
-        assert(login.ok && login.data?.accountId === accountId, 'Signed CLI must enroll the disposable Account');
-        emit('disposable_account_enrolled');
         try {
-            daemon = await startTestDaemon({ testDir: scratch, happyHomeDir: cliHomeDir, env, cliLaunchSpec, requireMachineControlReady: true });
-        } catch (error) {
-            const message = error instanceof Error ? error.message : '';
-            const field = (name, pattern) => new RegExp(`(?:^| )${name}=(${pattern})(?: |$)`, 'u').exec(message)?.[1];
-            emit('disposable_machine_start_failed', {
-                phase: field('phase', '[a-zA-Z]+'),
-                state: field('daemonStateExists', 'yes|no'),
-                processStatus: field('processStatus', 'alive|not-alive|not-spawned'),
-                failureCodes: [...new Set(message.match(/\b(?:ERR_[A-Z_]{3,}|MODULE_NOT_FOUND|EADDRINUSE|ECONNREFUSED|agent_isolation_unavailable|metadata_unavailable)\b/gu) ?? [])],
-            });
-            throw error;
-        }
-        const status = await cli('auth', 'status');
-        const machineId = status.data?.machineId;
-        assert(status.ok && status.data.accountId === accountId && machineId, 'Use the enrolled disposable Machine');
-        emit('disposable_machine_ready');
-        invoke = async (id, fields, approved = false) => {
-            let result;
+            const prepared = await prepareDaemon({ scratch, env });
+            const cliLaunchSpec = { command: process.execPath, cwd: scratch, args: ['--conditions=happier-source', cliEntry] };
+            const launch = (args, stdin) => runCliJson({ testDir: scratch, cliHomeDir, serverUrl: home.origin,
+                webappUrl: app.origin, env, cliLaunchSpec, label: randomUUID(), args: [...args, '--json'], stdin,
+                timeoutMs: null, acceptedExitCodes: [1] });
+            const cli = (...args) => launch(args);
+            const login = await launch(['auth', 'recovery-key', 'login', '--secrets-json-stdin'],
+                JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(auth.accountSigningSeed) } }) + '\n');
+            assert(login.ok && login.data?.accountId === accountId, 'Signed CLI must enroll the disposable Account');
+            emit('disposable_account_enrolled');
             try {
-                result = await cli('actions', 'invoke', id, '--server-id', serverId, '--machine-id', machineId,
-                    '--input-json', JSON.stringify(fields), ...(approved ? ['--yes'] : []));
+                daemon = await startTestDaemon({ testDir: scratch, happyHomeDir: cliHomeDir, env, cliLaunchSpec, requireMachineControlReady: true });
             } catch (error) {
-                const outcome = readLoggedCommandProcessOutcome(error);
-                if (outcome) emit('signed_cli_process_failed', { id, ...outcome });
+                const message = error instanceof Error ? error.message : '';
+                const field = (name, pattern) => new RegExp(`(?:^| )${name}=(${pattern})(?: |$)`, 'u').exec(message)?.[1];
+                emit('disposable_machine_start_failed', {
+                    phase: field('phase', '[a-zA-Z]+'),
+                    state: field('daemonStateExists', 'yes|no'),
+                    processStatus: field('processStatus', 'alive|not-alive|not-spawned'),
+                    failureCodes: [...new Set(message.match(/\b(?:ERR_[A-Z_]{3,}|MODULE_NOT_FOUND|EADDRINUSE|ECONNREFUSED|agent_isolation_unavailable|metadata_unavailable)\b/gu) ?? [])],
+                });
                 throw error;
             }
-            const payload = result.data?.result ?? result.data;
-            if (!result.ok || payload?.ok === false) {
-                const code = result.error?.code ?? payload?.errorCode;
-                if (typeof code === 'string' && /^[a-zA-Z0-9_.-]{1,65}$/u.test(code)) emit('signed_action_refused', { id, code });
-                throw new Error('signed_action_refused');
-            }
-            return payload?.data ?? payload;
-        };
-        return await run({ auth, accountId, serverId, machineId, scratch, prepared, cli, act: invoke, ownedSessions, request });
-    } finally {
-        // A dropped provisioning reply may still have created the Account.
-        let retirementFailed = Boolean(recoveryPath && !accountId);
-        let accountErased = false;
-        for (const [owner, retire] of [
-            ['sessions', async () => {
+            const status = await cli('auth', 'status');
+            const machineId = status.data?.machineId;
+            assert(status.ok && status.data.accountId === accountId && machineId, 'Use the enrolled disposable Machine');
+            emit('disposable_machine_ready');
+            invoke = async (id, fields, approved = false) => {
+                let result;
+                try {
+                    result = await cli('actions', 'invoke', id, '--server-id', serverId, '--machine-id', machineId,
+                        '--input-json', JSON.stringify(fields), ...(approved ? ['--yes'] : []));
+                } catch (error) {
+                    const outcome = readLoggedCommandProcessOutcome(error);
+                    if (outcome) emit('signed_cli_process_failed', { id, ...outcome });
+                    throw error;
+                }
+                const payload = result.data?.result ?? result.data;
+                if (!result.ok || payload?.ok === false) {
+                    const code = result.error?.code ?? payload?.errorCode;
+                    if (typeof code === 'string' && /^[a-zA-Z0-9_.-]{1,65}$/u.test(code)) emit('signed_action_refused', { id, code });
+                    throw new Error('signed_action_refused');
+                }
+                return payload?.data ?? payload;
+            };
+            return await run({ auth, accountId, serverId, machineId, scratch, prepared, cli, act: invoke, ownedSessions, request });
+        } finally {
+            await retire('sessions', async () => {
                 const outcomes = await Promise.allSettled([...ownedSessions].map(sessionId => invoke('session.stop', { sessionId }, true)));
                 assert(outcomes.every(result => result.status === 'fulfilled'), 'Retire fixture Sessions before stopping the daemon');
-            }], ['daemon', () => daemon?.stop()], ['account', async () => {
-                if (!auth || !accountId) return;
-                const erasure = await retireLiveUsageAccount({ accountId, request });
-                if (erasure.status !== 'deleted') throw new AccountRetirementError({ stage: 'erasure', ...erasure });
-                accountErased = true;
-                emit('fixture_account_erasure_result', erasure);
-            }], ['recovery', async () => {
-                if (accountErased || (!recoveryPath && recoveryDirectory)) {
-                    await rm(recoveryDirectory, { recursive: true, force: true });
-                }
-            }],
-        ]) {
-            try { await retire(); }
-            catch (error) {
-                const accountFailure = error instanceof AccountRetirementError ? error : undefined;
-                emit('fixture_retirement_failed', { owner, ...accountFailure?.details,
-                    ...(owner === 'account' ? { locator: recoveryPath } : {}) });
-                retirementFailed = true;
-            }
+            });
+            await retire('daemon', () => daemon?.stop());
         }
-        if (!retirementFailed) {
-            try {
-                await removeRetiredReviewFixture(scratch);
-                emit('fixture_retired');
-            }
-            catch {
-                emit('fixture_retirement_failed', { owner: 'scratch' });
-            }
-        }
-    }
+    });
 }

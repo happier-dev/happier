@@ -6,7 +6,9 @@ import { test } from 'node:test';
 import { parseRecoveryKey } from '@happier-dev/protocol';
 import tweetnacl from 'tweetnacl';
 
-import { withLiveUsageAccount } from './usageLiveAccount.mjs';
+import * as liveUsage from './usageLiveAccount.mjs';
+
+const { withLiveUsageAccount } = liveUsage;
 
 if (process.env.USAGE_FIXTURE_TEST_LEGACY_AUTH === '1') {
     test('a worker with the older testkit refuses before creating an Account', async t => {
@@ -39,6 +41,48 @@ if (process.env.USAGE_FIXTURE_TEST_LEGACY_AUTH === '1') {
         assert.equal(outcome?.code, 'fixture_provisioning_unsupported');
     });
 } else {
+    test('an Account-only fixture retains recovery custody when the provisioning reply is lost', async t => {
+        const fixtureRoot = await mkdtemp(join(tmpdir(), 'usage-account-only-test-'));
+        t.after(() => rm(fixtureRoot, { recursive: true, force: true }));
+        for (const key of ['HAPPIER_STACK_HOME_DIR', 'TMPDIR']) {
+            const previous = process.env[key];
+            process.env[key] = fixtureRoot;
+            t.after(() => {
+                if (previous === undefined) delete process.env[key];
+                else process.env[key] = previous;
+            });
+        }
+        const home = new URL('http://usage-account.fixture.invalid');
+        const replyLost = new Error('provisioning reply lost at the transport');
+        const events = [];
+        let locator;
+        const requests = [];
+        t.mock.method(globalThis, 'fetch', async input => {
+            const path = new URL(input).pathname;
+            requests.push(path);
+            if (path === '/v1/features') {
+                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_usageFixture' } } });
+            }
+            assert.equal(path, '/v1/auth');
+            assert.ok(locator, 'the recovery locator must exist before provisioning');
+            assert.ok(await stat(locator));
+            throw replyLost;
+        });
+
+        assert.equal(typeof liveUsage.withLiveUsageAccountLifetime, 'function', 'give signed HTTP fixtures their own entry');
+        await assert.rejects(liveUsage.withLiveUsageAccountLifetime({
+            home,
+            label: 'usage-account-only',
+            emit(step, facts) {
+                if (step === 'fixture_recovery_locator') locator = facts.path;
+                events.push(step);
+            },
+        }, () => assert.fail('an unconfirmed Account must not reach the caller')), error => error === replyLost);
+        assert.deepEqual(requests, ['/v1/features', '/v1/auth']);
+        assert.deepEqual(events, ['fixture_recovery_locator']);
+        assert.ok(await stat(locator), 'the Account may have been created even when its reply was lost');
+    });
+
     for (const { status, body, diagnostic, formerProfileStatus = 401 } of [
         { status: 503, body: { error: 'database_transaction_timeout', statusCode: 503 },
             diagnostic: { code: 'database_transaction_timeout' } },
