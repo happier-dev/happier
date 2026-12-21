@@ -14,7 +14,7 @@ import { dispatchOriginalAccountAction, projectChildExternalActionRequesterInvoc
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1, type EnvironmentSavedHealthReadInputV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import type { SavedHealthCheckSourceRead } from './readSavedHealthCheckSource';
+import { readSavedHealthCheckSourceForHost, type SavedHealthCheckSourceRead } from './readSavedHealthCheckSource';
 import { HealthCheckSetupPreviewResultV1Schema, type HealthCheckSetupPreviewInputV1, type HealthCheckSetupPreviewResultV1, type HealthCheckSourceConfigV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { HealthChecksService, HealthCheckKindCatalogV1, JsonValue } from '@happier-dev/plugin-sdk';
 import { z } from 'zod/mini';
@@ -180,9 +180,43 @@ export function createSavedHealthChecksHost(input: Readonly<{
             };
             type SaveRequest = Parameters<HealthChecksService['setup']>[0];
             type SetupOptions = Parameters<HealthChecksService['setup']>[1];
+            type SetupAlerts = NonNullable<HealthCheckSourceConfigV1['alerts']>;
             type PreviewRequest = Readonly<{ sourceInstanceId: string; sourceConfig: HealthCheckSetupPreviewInputV1 }>;
             function isPreviewRequest(request: PreviewRequest | SaveRequest): request is PreviewRequest {
                 return 'mode' in request.sourceConfig;
+            }
+            async function readSetupSource(sourceInstanceId: string, environment: DeploymentEnvironmentHeaderV1 | undefined, signal: AbortSignal) {
+                const requesterIsOutsideInstalledAccount = seed.admittedRequesterAccountId !== undefined
+                    && seed.admittedRequesterAccountId !== input.sourceAccountId;
+                const saved = environment && requesterIsOutsideInstalledAccount
+                    ? await readSavedHealthCheckSourceForHost({ sourceInstanceId, environmentId: environment.id, signal }, {
+                        list: request => (services.actions.execute as (actionId: string, input: unknown, options?: Readonly<{ signal?: AbortSignal }>) => Promise<unknown>)('workflow.trigger.list', request, { signal }),
+                    })
+                    : await input.readSavedSource?.(sourceInstanceId, signal);
+                signal.throwIfAborted();
+                if (saved?.kind === 'unavailable') return unavailable(saved.code, saved, 'deployment.health_check.saved_source.read');
+                return saved?.kind === 'available' ? saved : undefined;
+            }
+            async function resolveSetupAlerts(environment: DeploymentEnvironmentHeaderV1 | undefined,
+                retained: HealthCheckSourceConfigV1 | undefined, signal: AbortSignal): Promise<SetupAlerts> {
+                const phases: SetupAlerts['phases'] = ['open', 'recovered'];
+                if (retained?.alerts) return retained.alerts;
+                if (environment) {
+                    const prepared = DeploymentEnvironmentUpdateResultV1Schema.parse(await services.actions.execute('deployments.environments.update', {
+                        serverId: environment.serverId, environmentId: environment.id, expectedRevision: environment.revision,
+                        contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
+                        contentBodyVersion: environment.contentBodyVersion, mode: 'preview', defaultsFor: 'alerts',
+                    }, { signal }));
+                    if (!prepared.ok) return unavailable(prepared.error, prepared, 'deployment.health_check.alerts.prepare');
+                    if (!prepared.creationDefaults) return unavailable('account_settings_unavailable');
+                    return { channels: prepared.creationDefaults.values.alertChannels ?? [], phases };
+                }
+                const account = await input.readAccountSettings?.(signal);
+                if (!account) return unavailable('account_settings_unavailable');
+                const defaults = resolveDeploymentCreationDefaultsV1({ projectOwner: { kind: 'account', accountId: account.accountId },
+                    account: { accountId: account.accountId, defaults: account.settings.deploymentDefaultsV1 },
+                    target: { kind: 'ownServer', machines: [] } });
+                return { channels: defaults.values.alertChannels ?? [], phases };
             }
             function setup(request: PreviewRequest, options?: SetupOptions): Promise<HealthCheckSetupPreviewResultV1>;
             function setup(request: SaveRequest, options?: SetupOptions): Promise<HealthCheckSourceConfigV1>;
@@ -193,33 +227,10 @@ export function createSavedHealthChecksHost(input: Readonly<{
                     const caller = seed.resolveCurrentPluginMaterializationRef?.();
                     if (!seed.isOccurrenceCurrent() || !caller) return unavailable('source_unavailable');
                     const { mode, ...draft } = request.sourceConfig;
-                    const saved = await input.readSavedSource?.(request.sourceInstanceId, signal);
-                    signal.throwIfAborted();
-                    if (saved?.kind === 'unavailable') return unavailable(saved.code, saved, 'deployment.health_check.saved_source.read');
-                    const retained = saved?.kind === 'available' ? saved : undefined;
-                    const sourceConfig = { ...(retained?.source ?? {}), ...draft };
                     const environment = draft.subject.kind === 'environment' ? await readEnvironment(draft.subject.environmentId, signal) : undefined;
-                    if (sourceConfig.alerts === undefined) {
-                        let channels: NonNullable<HealthCheckSourceConfigV1['alerts']>['channels'] | undefined;
-                        if (environment) {
-                            const header = environment.environment;
-                            const prepared = DeploymentEnvironmentUpdateResultV1Schema.parse(await services.actions.execute('deployments.environments.update', {
-                                serverId: header.serverId, environmentId: header.id, expectedRevision: header.revision,
-                                contentArtifactId: header.contentArtifactId, contentHeaderVersion: header.contentHeaderVersion,
-                                contentBodyVersion: header.contentBodyVersion, mode: 'preview', defaultsFor: 'alerts',
-                            }, { signal }));
-                            if (!prepared.ok) return unavailable(prepared.error, prepared, 'deployment.health_check.alerts.prepare');
-                            if (!prepared.creationDefaults) return unavailable('account_settings_unavailable');
-                            channels = prepared.creationDefaults.values.alertChannels;
-                        } else {
-                            const account = await input.readAccountSettings?.(signal);
-                            if (!account) return unavailable('account_settings_unavailable');
-                            channels = resolveDeploymentCreationDefaultsV1({ projectOwner: { kind: 'account', accountId: account.accountId },
-                                account: { accountId: account.accountId, defaults: account.settings.deploymentDefaultsV1 },
-                                target: { kind: 'ownServer', machines: [] } }).values.alertChannels;
-                        }
-                        sourceConfig.alerts = { channels: channels ?? [], phases: ['open', 'recovered'] };
-                    }
+                    const retained = await readSetupSource(request.sourceInstanceId, environment?.environment, signal);
+                    const alerts = draft.alerts ?? await resolveSetupAlerts(environment?.environment, retained?.source, signal);
+                    const sourceConfig = { ...retained?.source, ...draft, alerts };
                     signal.throwIfAborted();
                     const usesControllerProbe = sourceConfig.checks === undefined || sourceConfig.checks.some(builtin);
                     const machineId = environment && usesControllerProbe ? environment.environment.controllerMachineId
@@ -241,9 +252,10 @@ export function createSavedHealthChecksHost(input: Readonly<{
                     const caller = seed.resolveCurrentPluginMaterializationRef?.();
                     if (!seed.isOccurrenceCurrent() || !caller) return unavailable('source_unavailable');
                     const kinds = input.readKinds?.() ?? [];
-                    for (const check of request.sourceConfig.checks) if (!builtin(check)) contributed(check, kinds);
-                    if (request.sourceConfig.subject.kind === 'environment') {
-                        const environment = await readEnvironment(request.sourceConfig.subject.environmentId, signal);
+                    let sourceConfig = request.sourceConfig;
+                    for (const check of sourceConfig.checks) if (!builtin(check)) contributed(check, kinds);
+                    if (sourceConfig.subject.kind === 'environment') {
+                        const environment = await readEnvironment(sourceConfig.subject.environmentId, signal);
                         const domains = new Map<string, Promise<Awaited<ReturnType<typeof readDomain>>>>();
                         for (const check of request.sourceConfig.checks) {
                             if (check.binding.kind === 'healthCheck') continue;
@@ -256,19 +268,25 @@ export function createSavedHealthChecksHost(input: Readonly<{
                                 check.binding.domainId, check.binding.targetLinkId, signal));
                         }
                         await Promise.all(domains.values());
+                        if (sourceConfig.alerts === undefined) {
+                            const retained = await readSetupSource(request.sourceInstanceId, environment.environment, signal);
+                            const alerts = await resolveSetupAlerts(environment.environment, retained?.source, signal);
+                            signal.throwIfAborted();
+                            sourceConfig = { ...sourceConfig, alerts };
+                        }
                     }
                     const capabilityContribution = (check: HealthCheckDefinitionV1) => check.kind.pluginId !== seed.plugin.id ? undefined
                         : check.kind.localId === 'heartbeat' ? request.heartbeatContributionId
                             : request.capabilityWebhookContributions?.[check.kind.localId];
-                    if (!request.sourceConfig.checks.some(check => capabilityContribution(check))) {
-                        return request.sourceConfig;
+                    if (!sourceConfig.checks.some(check => capabilityContribution(check))) {
+                        return sourceConfig;
                     }
 
                     const enroll = input.enrollHeartbeat;
                     if (!enroll) return PLUGIN_SERVICE_DESCRIPTORS.healthChecks.createUnavailable('setup_unavailable').setup(request, options);
                     const heartbeatDraft = z.partial(HealthCheckHeartbeatConfigV1Schema, { webhookEndpointId: true });
                     // Validate the whole explicit setup before creating any endpoint.
-                    const configured = request.sourceConfig.checks.map(check => {
+                    const configured = sourceConfig.checks.map(check => {
                         const contribution = capabilityContribution(check);
                         if (!contribution) return { check };
                         if (check.kind.localId !== 'heartbeat') {
@@ -290,7 +308,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
                         return { ...check, config: check.kind.localId === 'heartbeat' ? HealthCheckHeartbeatConfigV1Schema.parse(mapped)
                             : { ...mapped, observingSince: (input.now ?? Date.now)() } };
                     }));
-                    return { ...request.sourceConfig, checks };
+                    return { ...sourceConfig, checks };
             }
             return Object.freeze({
                 async listKinds(options?: Parameters<HealthChecksService['listKinds']>[0]) {

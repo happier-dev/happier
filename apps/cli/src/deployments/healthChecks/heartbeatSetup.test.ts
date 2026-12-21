@@ -8,11 +8,24 @@ import type { PluginInvocationServicesSeed } from '@/plugins/runtime/invocation/
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { plugin } from '../../../../../packages/plugins/machine-services/src/manifest';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readSavedHealthCheckSourceForHost } from './readSavedHealthCheckSource';
 import { createSavedHealthChecksHost } from './savedHealthChecks';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 
 describe('explicit saved heartbeat enrollment', () => {
+    it('keeps the typed Home refusal when reading an Environment check source', async () => {
+        const failureCause = { phase: 'workflow.feature.availability', errorClass: 'Error',
+            errorCode: 'storage_unavailable', httpStatus: 503 } as const;
+        const result = await readSavedHealthCheckSourceForHost({ sourceInstanceId: 'environment-health',
+            environmentId: 'environment' }, {
+            async list() {
+                throw createActionExecuteFailureError({ ok: false, errorCode: 'storage_unavailable',
+                    error: 'The Home is unavailable', failureCause });
+            },
+        });
+        expect(result).toEqual({ kind: 'unavailable', code: 'storage_unavailable', failureCause });
+    });
     it('previews contributed checks from their saved observer or selected Machine and keeps built-ins on the app controller', async () => {
         const caller = { pluginId: 'happier.machine.services', machineId: 'configure-machine', materializationId: 'installed' };
         const environment = createDeploymentEnvironmentHeaderV1({ id: 'environment', serverId: 'server', controllerMachineId: 'app-machine' });
@@ -148,43 +161,91 @@ describe('explicit saved heartbeat enrollment', () => {
         } finally { await kit.dispose(); }
     });
 
-    it('uses the Environment P40 preview once and preserves Project Off over Account alert defaults', async () => {
+    it.each(['owner', 'other-account'])('uses one Environment defaults read and preserves the requester’s settings (%s)', async installedAccountId => {
         const caller = { pluginId: 'happier.machine.services', machineId: 'observer', materializationId: 'installed' };
         const environment = createDeploymentEnvironmentHeaderV1({ id: 'environment', serverId: 'portable-home', controllerMachineId: 'controller' });
+        const subject = { kind: 'environment' as const, environmentId: environment.id };
+        const sourceInstanceId = createHealthCheckSourceInstanceIdV1(subject);
+        let configured: HealthCheckSourceConfigV1 | undefined;
+        let sourceReads = 0;
+        let canManage = true;
         const requests: unknown[] = [];
         const defaults = resolveDeploymentCreationDefaultsV1({ projectSourceId: environment.projectSourceId, projectOwner: { kind: 'account', accountId: 'owner' },
             projectDefaults: { projectSourceId: environment.projectSourceId, deploymentDefaults: { alertChannels: [] } },
             account: { accountId: 'owner', defaults: { alertChannels: [{ channelId: 'account-provider' }] } },
             target: { kind: 'ownServer', machines: ['controller'] } });
-        // Deployment Actions are the SDK transport boundary; their typed metadata and the real P40 resolver stay intact.
+        const readSource = () => {
+            sourceReads++;
+            return { sets: [], healthSources: configured ? [{ sourceInstanceId, revision: 'saved-revision', enabled: true,
+                source: configured, observer: null, automationId: 'saved-health', triggerId: '11111111-1111-4111-8111-111111111111' }] : [] };
+        };
+        // The Actions SDK transport is the boundary. Keep the P40 defaults resolver and the saved-source codecs real.
         const actions = { async execute(action: string, input: unknown) {
+            if (action === 'workflow.trigger.list') {
+                expect(input).toEqual({ healthSource: { environmentId: environment.id } });
+                return readSource();
+            }
             requests.push({ action, input });
-            if (action === 'deployments.environments.get') return { ok: true, environment, targetLinks: [] };
+            if (action === 'deployments.environments.get') return { ok: true,
+                environment: { ...environment, capabilities: { ...environment.capabilities, manage: canManage } }, targetLinks: [] };
             if (action === 'deployments.environments.update') return { ok: true, environmentId: environment.id,
                 revision: environment.revision, creationDefaults: defaults };
             throw new Error('Preview must not request Domain content or mutate a source');
         } } as unknown as ActionsService;
-        const host = createSavedHealthChecksHost({ serverId: 'profile-home', homeServerIdentityId: 'portable-home',
+        const host = createSavedHealthChecksHost({ serverId: 'profile-home', homeServerIdentityId: 'portable-home', sourceAccountId: installedAccountId,
             resolveAdoptedDefinitionSet() { throw new Error('Preview must not scan adopted sources'); },
             readObserver: () => null, openDomainArtifact: async () => { throw new Error('Preview must not open Domain artifacts'); },
             readAccountSettings: async () => { throw new Error('Environment preview must reuse P40 defaults admission'); },
+            readSavedSource: (id, signal) => readSavedHealthCheckSourceForHost({ sourceInstanceId: id, signal }, {
+                async list() {
+                    expect(installedAccountId).toBe('owner');
+                    return readSource();
+                },
+            }),
         });
         const seed = { plugin: { id: caller.pluginId, version: '0.0.0' }, occurrenceId: 'active', correlationId: 'environment-preview',
             contribution: { id: 'health/setup', qualifiedId: `${caller.pluginId}/actions/health/setup` }, surface: 'agent',
+            admittedRequesterAccountId: 'owner',
             signal: new AbortController().signal, isOccurrenceCurrent: () => true,
             resolveCurrentPluginMaterializationRef: () => caller } satisfies PluginInvocationServicesSeed;
         const services = host.bind(seed, { actions, http: createUnavailablePluginServices().http });
         if (!services) throw new Error('Missing health service');
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { healthChecks: services } });
         try {
-            expect(await kit.invokeAction('health/setup', { v: 1, mode: 'preview', subject: { kind: 'environment', environmentId: environment.id } }))
-                .toMatchObject({ mode: 'preview', sourceConfig: { alerts: { channels: [], phases: ['open', 'recovered'] } },
+            const projectAlerts = { channels: [], phases: ['open', 'recovered'] };
+            expect(await kit.invokeAction('health/setup', { v: 1, mode: 'preview', subject }))
+                .toMatchObject({ mode: 'preview', sourceConfig: { alerts: projectAlerts },
                     destinationSelectionContext: { serverId: 'portable-home', machineId: 'controller' } });
-            expect(requests).toEqual([
+            const defaultsReads = [
                 { action: 'deployments.environments.get', input: { serverId: 'portable-home', environmentId: environment.id } },
                 { action: 'deployments.environments.update', input: expect.objectContaining({ serverId: 'portable-home',
                     environmentId: environment.id, mode: 'preview', defaultsFor: 'alerts', expectedRevision: environment.revision }) },
-            ]);
+            ];
+            expect(requests.splice(0)).toEqual(defaultsReads);
+            expect(sourceReads).toBe(1);
+
+            const draft: HealthCheckSourceConfigV1 = { v: 1, subject, checks: [{ checkId: 'http',
+                kind: { pluginId: caller.pluginId, localId: 'http' }, binding: { kind: 'healthCheck' },
+                config: { endpoint: 'https://app.example', expectStatus: 200 }, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 }] };
+            expect(await kit.invokeAction('health/setup', draft)).toMatchObject({ sourceConfig: { alerts: projectAlerts } });
+            expect(requests.splice(0)).toEqual(defaultsReads);
+            expect(sourceReads).toBe(2);
+
+            const savedAlerts = { channels: [{ channelId: 'saved-channel' }], phases: ['open' as const] };
+            configured = { ...draft, alerts: savedAlerts };
+            expect(await kit.invokeAction('health/setup', draft)).toMatchObject({ sourceConfig: { alerts: savedAlerts } });
+            expect(requests.splice(0)).toEqual(defaultsReads.slice(0, 1));
+            expect(sourceReads).toBe(3);
+
+            expect(await kit.invokeAction('health/setup', { ...draft, alerts: projectAlerts }))
+                .toMatchObject({ sourceConfig: { alerts: projectAlerts } });
+            expect(requests.splice(0)).toEqual(defaultsReads.slice(0, 1));
+            expect(sourceReads).toBe(3);
+
+            canManage = false;
+            await expect(kit.invokeAction('health/setup', draft)).rejects.toMatchObject({ code: 'deployment_access_denied' });
+            expect(requests).toEqual(defaultsReads.slice(0, 1));
+            expect(sourceReads).toBe(3);
         } finally { await kit.dispose(); }
     });
 
