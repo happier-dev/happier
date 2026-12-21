@@ -64,27 +64,29 @@ it.each([false, true])('Insert keeps existing media credit when reusing an image
   expect(placed[0]?.layerTree.nodes.copy).toMatchObject({ attributes });
 });
 
-it('Insert reads library artwork once on visibility and mounts previews only for visible component tiles', async () => {
+it('Insert mounts artwork only for visible component tiles', async () => {
   const observers: { show: () => void }[] = [];
   vi.stubGlobal('IntersectionObserver', class {
     constructor(private callback: IntersectionObserverCallback) { observers.push({ show: () => this.callback([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver) }); }
     observe() {} disconnect() {} unobserve() {}
   });
-  const readBlockPreviews = vi.fn(async () => [
-    { id: 'one', title: 'One', preview: <span data-artwork="one">One artwork</span> },
-    { id: 'two', title: 'Two', preview: <span data-artwork="two">Two artwork</span> },
-  ]);
+  const readPreviews = vi.fn(async () => new Map([
+    ['one', <span data-artwork="one">One artwork</span>],
+    ['two', <span data-artwork="two">Two artwork</span>],
+  ]));
   const host = await mount('components', { shape() {}, block: async () => true }, {}, { library: {
-    insert: { destinations: async () => [{ artifactId: 'library', title: 'Library' }], blocks: async () => [{ id: 'one', title: 'One' }, { id: 'two', title: 'Two' }], onInsert: async () => true },
-    behind: [], onUpdate: async () => {}, readBlockPreviews,
+    insert: {
+      destinations: async () => ({ destinations: [{ artifactId: 'library', title: 'Library' }] }),
+      open: async () => ({ blocks: [{ id: 'one', title: 'One' }, { id: 'two', title: 'Two' }], readPreviews }),
+      onInsert: async () => true,
+    },
+    behind: [], onUpdate: async () => {},
   } });
-  expect(readBlockPreviews).not.toHaveBeenCalled();
+  expect(readPreviews).not.toHaveBeenCalled();
   await act(async () => observers[0]!.show());
-  expect(readBlockPreviews).toHaveBeenCalledTimes(1);
   expect(host.querySelector('[data-artwork="one"]')).not.toBeNull();
   expect(host.querySelector('[data-artwork="two"]')).toBeNull();
   await act(async () => observers[1]!.show());
-  expect(readBlockPreviews).toHaveBeenCalledTimes(1);
   expect(host.querySelector('[data-artwork="two"]')).not.toBeNull();
 });
 

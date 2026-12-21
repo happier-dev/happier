@@ -6,6 +6,7 @@
  * basis, and a refused save keeps the draft on screen until the person chooses to refresh from disk.
  */
 import type { PluginUiOpenResourceAnchorV1 } from '@happier-dev/plugin-sdk/protocol';
+import type { ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 import { DesignLintResultV1Schema, decodeBase64, encodeBase64, pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
@@ -14,7 +15,7 @@ import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happie
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi, PluginUiActionExecutionOptions, RenderContext } from '@happier-dev/plugin-sdk/ui';
-import { ArtifactActionOutputSchemasV1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
+import { ArtifactActionOutputSchemasV1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
   type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema,
   DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
@@ -31,7 +32,7 @@ import { listDesignArtifacts, readDesignSystemDocument, type DesignStoreCopy } f
 import { designLibraryPreviews } from './editor/designLibraryPreviews.js';
 import { DesignStoreUpdate, type DesignStoreUpdatePresentation } from './DesignStoreUpdate.js';
 import { readDesignCatalogPage, type DesignCatalogRow } from './native/designCatalog.js';
-import type { DesignLibraryDestination, DesignLibraryInsertItem, DesignLibrarySaveRequest } from './editor/DesignLibrary.js';
+import type { DesignLibraryContents, DesignLibraryDestination, DesignLibraryDestinationPage, DesignLibraryInsertItem, DesignLibrarySaveRequest } from './editor/DesignLibrary.js';
 import {
   designLibrarySystemIds, projectDesignLibraryPlacements, type DesignLibraryPlacement, type DesignLibrarySnapshot,
 } from './editor/designLibraryPlacements.js';
@@ -1279,8 +1280,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
    * Read each placed System through the Library Action and refresh it when the host signals a revision change.
    * Keep the observation scoped to the current Work's placements.
    */
-  const libraries = new Map<string, DesignLibrarySnapshot>();
-  const libraryReads = new Map<string, Promise<DesignLibrarySnapshot>>();
+  type OpenedLibrary = DesignLibrarySnapshot & DesignLibraryContents;
+  const libraries = new Map<string, OpenedLibrary>();
+  const libraryReads = new Map<string, Promise<OpenedLibrary>>();
   const libraryWatches = new Map<string, AbortController>();
   let libraryBasis: DesignWorkV1 | undefined;
   let libraryPlacements: readonly DesignLibraryPlacement[] = [];
@@ -1337,13 +1339,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   function swapTargetsForSystem(systemId: string) {
     const library = libraries.get(systemId);
-    if (!library) return [];
-    return library.blocks.map((block) => ({
-      systemId,
-      blockId: block.id,
-      title: block.title,
-      ...(block.category ? { category: block.category } : {}),
-    }));
+    if (!library) return;
+    return {
+      targets: library.blocks.map(block => ({
+        systemId,
+        blockId: block.id,
+        title: block.title,
+        ...(block.category ? { category: block.category } : {}),
+      })),
+      readPreviews: library.readPreviews,
+    };
   }
 
   function refreshLibraryPlacement(
@@ -1440,13 +1445,52 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return { blocks: result.blocks.map(readLibraryBlock).filter(block => block !== undefined) };
   }
 
-  function readLibrary(artifactId: string): Promise<DesignLibrarySnapshot> {
+  function openLibrary(artifactId: string, blocks: DesignLibrarySnapshot['blocks'], revision: ArtifactRevisionV1): OpenedLibrary {
+    let document: ReturnType<typeof readDesignSystemDocument> | undefined;
+    const previews = new Map<number | '100%', Promise<ReadonlyMap<string, ReactNode>>>();
+    function readDocument() {
+      if (document) return document;
+      const binary = input.binary?.read && input.binary.releaseRead
+        ? { read: input.binary.read, releaseRead: input.binary.releaseRead }
+        : undefined;
+      document = readDesignSystemDocument(input.executeAction, binary, artifactId, { revision, includeAssets: true }, options).catch(error => {
+        document = undefined;
+        throw error;
+      });
+      return document;
+    }
+    return {
+      blocks,
+      bodyVersion: revision.bodyVersion,
+      readPreviews(height) {
+        const previous = previews.get(height);
+        if (previous) return previous;
+        const projection = readDocument().then(opened =>
+          new Map(designLibraryPreviews(opened, height).map(row => [row.id, row.preview])),
+        ).catch(error => {
+          previews.delete(height);
+          throw error;
+        });
+        previews.set(height, projection);
+        return projection;
+      },
+      async readImages() {
+        const opened = await readDocument();
+        const resolve = designImageResolver(() => opened.media?.assets);
+        return [...opened.media?.assets.values() ?? []].filter(asset => DESIGN_IMAGE_MIME_TYPES.some(mime => mime === asset.mime))
+          .map(asset => ({ assetId: asset.assetId, title: opened.system.assetRoles?.[asset.assetId]?.label ?? asset.assetId,
+            preview: <img src={resolve(asset.assetId) ?? undefined} alt="" /> }));
+      },
+    };
+  }
+
+  function readLibrary(artifactId: string): Promise<OpenedLibrary> {
     const pending = libraryReads.get(artifactId);
     if (pending) return pending;
     const read = input.executeAction(DESIGN_BLOCK_ACTION_IDS.list, {
       ref: { serverId: input.serverId, artifactId }, includeLayerTrees: false,
     }, options).then(result => {
-      const snapshot = readLibrarySnapshot(result);
+      const snapshot = openLibrary(artifactId, readLibrarySnapshot(result).blocks, readRevision(result));
       if (libraryReads.get(artifactId) === read) libraries.set(artifactId, snapshot);
       return libraries.get(artifactId) ?? snapshot;
     }).catch(error => {
@@ -1505,41 +1549,80 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       entry ? { label: 'Undo', run: async () => { await replay('undo', entry); } } : undefined);
   }
 
-  /** Every page of readable Systems, ordered with the attached Project and personal library first. */
-  async function listLibrarySystems(signal: AbortSignal) {
-    const rows: DesignCatalogRow[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = readDesignCatalogPage('system', await listDesignArtifacts(input.executeAction, DESIGN_SYSTEM_ARTIFACT_KIND_V1,
-        cursor ? { cursor } : {}, { signal }), 'Your design systems could not be listed.');
-      rows.push(...page.rows);
-      cursor = page.cursor;
-    } while (cursor);
-    return rows;
-  }
-
-  async function libraryCatalog(signal: AbortSignal) {
-    const [rows, projectSystemId] = await Promise.all([
-      listLibrarySystems(signal),
-      input.readProjectLibrary?.(signal),
-    ]);
-    const attached = rows.find(row => row.id === projectSystemId);
-    const personal = rows.find(row => row.personalLibrary);
-    const toEntry = (row: DesignCatalogRow) => ({
+  function describeLibrary(row: DesignCatalogRow, projectSystemId?: string) {
+    const attached = row.id === projectSystemId;
+    return {
       destination: {
         artifactId: row.id,
         title: row.title,
-        ...(row === attached ? { context: 'Project library' }
+        ...(attached ? { context: 'Project library' }
           : row.team ? { context: 'Shared with Team' } : row.projectKey ? { context: 'Linked to a Project' } : {}),
       },
       writable: row.writable,
       personal: row.personalLibrary,
-      attached: row === attached,
-    });
-    const catalog = rows.filter(row => row !== attached && row !== personal).map(toEntry);
-    if (personal && personal !== attached) catalog.unshift(toEntry(personal));
-    if (attached) catalog.unshift(toEntry(attached));
-    return catalog;
+      attached,
+    };
+  }
+
+  const libraryListFailure = 'Your design systems could not be listed.';
+  async function listLibraryPage(signal: AbortSignal, cursor?: string, limit?: number) {
+    return readDesignCatalogPage('system', await listDesignArtifacts(input.executeAction, DESIGN_SYSTEM_ARTIFACT_KIND_V1,
+      { ...(cursor ? { cursor } : {}), ...(limit === undefined ? {} : { limit }) }, { signal }), libraryListFailure);
+  }
+
+  function orderDefaultLibraries(rows: readonly DesignCatalogRow[], projectSystemId?: string) {
+    const attached = rows.find(row => row.id === projectSystemId);
+    const personal = rows.find(row => row.personalLibrary);
+    const ordered = rows.filter(row => row !== attached && row !== personal);
+    if (personal && personal !== attached) ordered.unshift(personal);
+    if (attached) ordered.unshift(attached);
+    return ordered;
+  }
+
+  async function listLibrarySystems(signal: AbortSignal, defaultFound?: (row: DesignCatalogRow) => boolean) {
+    const rows: DesignCatalogRow[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await listLibraryPage(signal, cursor, defaultFound ? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 : undefined);
+      rows.push(...page.rows);
+      cursor = page.cursor;
+      if (defaultFound && page.rows.some(defaultFound)) break;
+    } while (cursor);
+    return { rows, cursor };
+  }
+
+  async function libraryCatalog(signal: AbortSignal) {
+    const [{ rows }, projectSystemId] = await Promise.all([listLibrarySystems(signal), input.readProjectLibrary?.(signal)]);
+    return orderDefaultLibraries(rows, projectSystemId).map(row => describeLibrary(row, projectSystemId));
+  }
+
+  async function openLibraryDestinations(signal: AbortSignal): Promise<DesignLibraryDestinationPage> {
+    const projectSystemId = await input.readProjectLibrary?.(signal);
+    function destinationPage(rows: readonly DesignCatalogRow[], next?: DesignLibraryDestinationPage['next']): DesignLibraryDestinationPage {
+      return {
+        destinations: rows.map(row => describeLibrary(row, projectSystemId).destination),
+        ...(next ? { next } : {}),
+      };
+    }
+    const nextPage = (cursor?: string, exclude?: string) => async (request: AbortSignal): Promise<DesignLibraryDestinationPage> => {
+      const page = await listLibraryPage(request, cursor, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
+      return destinationPage(page.rows.filter(row => row.id !== exclude), page.cursor ? nextPage(page.cursor, exclude) : undefined);
+    };
+    if (projectSystemId) {
+      // Exact header lookup keeps the attached System independent of inventory position.
+      const listed = await input.executeAction('artifact.list', { artifactIds: [projectSystemId] }, { signal }).catch(error => {
+        if (!isPluginError(error) || error.code !== 'content_unavailable') throw error;
+        return { items: [] };
+      });
+      const items = isRecord(listed) && Array.isArray(listed.items)
+        ? listed.items.filter(item => isRecord(item) && isRecord(item.header) && item.header.kind === DESIGN_SYSTEM_ARTIFACT_KIND_V1)
+        : undefined;
+      const attached = readDesignCatalogPage('system', { items }, libraryListFailure).rows.find(row => row.id === projectSystemId);
+      if (attached) return destinationPage([attached], nextPage(undefined, attached.id));
+    }
+    // Personal membership is private header metadata and cannot be selected by title.
+    const { rows, cursor } = await listLibrarySystems(signal, row => row.personalLibrary === true || row.id === projectSystemId);
+    return destinationPage(orderDefaultLibraries(rows, projectSystemId), cursor ? nextPage(cursor) : undefined);
   }
 
   /** Save to library reads the saved Work, so it runs after this Work's pending writes. */
@@ -1580,7 +1663,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (libraryId && !artifactId) folderWarning = await fileDesignArtifact(folderHost, folderId, libraryId, input.signal);
       const block = readLibraryBlock(result.block);
       if (libraryId && block && !request.forkFromId) {
-        const snapshot = { blocks: [...blocks, block] };
+        const snapshot = openLibrary(libraryId, [...blocks, block], readRevision(result));
         libraryReads.set(libraryId, Promise.resolve(snapshot));
         libraries.set(libraryId, snapshot);
         libraryBasis = undefined;
@@ -1591,31 +1674,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     input.onStatus(folderWarning ? `${saved} ${folderWarning}` : saved);
   }
 
-  async function readBlockPreviews(systemId: string, height: number | '100%' = 48) {
-    const binary = input.binary?.read && input.binary.releaseRead
-      ? { read: input.binary.read, releaseRead: input.binary.releaseRead }
-      : undefined;
-    const opened = await readDesignSystemDocument(input.executeAction, binary, systemId, { includeAssets: true }, options);
-    return designLibraryPreviews(opened, height);
-  }
-
   const libraryInsert = {
-    async destinations(signal: AbortSignal) {
-      return (await libraryCatalog(signal)).map(row => row.destination);
-    },
-    async blocks(destination: DesignLibraryDestination) {
-      return destination.artifactId ? (await readLibrary(destination.artifactId)).blocks : [];
-    },
-    async images(destination: DesignLibraryDestination) {
-      if (!destination.artifactId) return [];
-      const binary = input.binary?.read && input.binary.releaseRead
-        ? { read: input.binary.read, releaseRead: input.binary.releaseRead } : undefined;
-      const opened = await readDesignSystemDocument(input.executeAction, binary, destination.artifactId, { includeAssets: true }, options);
-      const resolve = designImageResolver(() => opened.media?.assets);
-      return [...opened.media?.assets.values() ?? []].filter(asset => DESIGN_IMAGE_MIME_TYPES.some(mime => mime === asset.mime))
-        .map(asset => ({ assetId: asset.assetId, title: opened.system.assetRoles?.[asset.assetId]?.label ?? asset.assetId,
-          preview: <img src={resolve(asset.assetId) ?? undefined} alt="" /> }));
-    },
+    destinations: openLibraryDestinations,
+    open: readLibrary,
     async onInsert(target: DesignLayerInsertTarget, block: DesignLibraryInsertItem) {
       let landed = false;
       await enqueue(async (_snapshot, refuse) => {
@@ -2142,7 +2203,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
                   await refreshLibraryPlacement(placement, 'swap', target);
                 },
                 swapTargets: swapTargetsForSystem,
-                readBlockPreviews,
                 ...(librarySave ? { save: librarySave } : {}),
                 insert: libraryInsert,
               },

@@ -17,7 +17,7 @@ import {
   acquireDesignMedia, useDesignMediaSearch, useDesignMediaSources,
   type DesignBrowseMedia, type DesignMediaCollection, type DesignMediaItem, type DesignMediaKind, type DesignMediaSource,
 } from './designInsertSources.js';
-import type { DesignLibraryControls, DesignLibraryDestination, DesignLibraryImage, DesignLibraryInsertItem } from './DesignLibrary.js';
+import type { DesignLibraryControls, DesignLibraryImage, DesignLibraryInsertItem } from './DesignLibrary.js';
 import { DESIGN_TEXTURES, designTextureBytes, designTextureUrl } from './designTextures.js';
 
 export type DesignInsertCategory = 'templates' | 'components' | 'photos' | 'icons' | 'illustrations' | 'stickers' | 'textures' | 'uploads';
@@ -449,7 +449,8 @@ function TemplatesPane({ templates, place, onInsert, autoFocus }: {
 /* ───────── components ───────── */
 
 type LibraryInsert = NonNullable<DesignLibraryControls['insert']>;
-type LibraryBlock = Awaited<ReturnType<LibraryInsert['blocks']>>[number];
+type LibraryContents = Awaited<ReturnType<LibraryInsert['open']>>;
+type LibraryBlock = LibraryContents['blocks'][number];
 
 function ComponentTile({ block, place, late, work, onPress, readPreview }: {
   block: LibraryBlock;
@@ -471,76 +472,100 @@ function ComponentTile({ block, place, late, work, onPress, readPreview }: {
   </Tile></div>;
 }
 
-function ComponentsPane({ insert, behind, work, place, onInsert, autoFocus, readBlockPreviews }: {
+function ComponentsPane({ insert, behind, work, place, onInsert, autoFocus }: {
   insert: LibraryInsert;
   behind: DesignLibraryControls['behind'];
-  readBlockPreviews: DesignLibraryControls['readBlockPreviews'];
   work: DesignWorkV1;
   place: Place;
   onInsert: NonNullable<DesignInsertCommands['block']>;
   autoFocus: boolean;
 }) {
-  const [libraries, setLibraries] = useState<readonly DesignLibraryDestination[]>();
+  const [catalog, setCatalog] = useState<Awaited<ReturnType<LibraryInsert['destinations']>>>();
+  const [paging, setPaging] = useState<Readonly<{ loading: boolean; error?: string }>>({ loading: false });
+  const catalogRequest = useRef<AbortController>(undefined);
   const [chosen, setChosen] = useState<string>();
-  const [blocks, setBlocks] = useState<Readonly<{ libraryId: string; rows: readonly LibraryBlock[] }>>();
+  const [blocks, setBlocks] = useState<Readonly<{ libraryId: string; contents: LibraryContents }>>();
   const [error, setError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState<'blocks' | 'images'>('blocks');
-  const [images, setImages] = useState<Readonly<{ libraryId: string; rows: readonly DesignLibraryImage[] }>>();
+  const [images, setImages] = useState<Readonly<{ contents: LibraryContents; rows: readonly DesignLibraryImage[] }>>();
   const readers = useRef(insert);
   readers.current = insert;
+  const libraries = catalog?.destinations;
   const library = libraries?.find(row => row.artifactId === chosen) ?? libraries?.[0];
   const libraryId = library?.artifactId;
-  const artwork = useRef<{ libraryId: string; read: Promise<readonly LibraryBlock[]> }>(undefined);
-  const readPreview = async (blockId: string) => {
-    if (!libraryId || !readBlockPreviews) return undefined;
-    if (artwork.current?.libraryId !== libraryId) artwork.current = { libraryId, read: readBlockPreviews(libraryId, '100%') };
-    return (await artwork.current.read).find(row => row.id === blockId)?.preview;
-  };
   useEffect(() => {
     const request = new AbortController();
+    catalogRequest.current = request;
+    setPaging({ loading: false });
     setError(undefined);
-    void readers.current.destinations(request.signal).then(rows => { if (!request.signal.aborted) setLibraries(rows); }, (reason: unknown) => {
+    void readers.current.destinations(request.signal).then(page => { if (!request.signal.aborted) setCatalog(page); }, (reason: unknown) => {
       if (!request.signal.aborted) setError(errorMessage(reason, 'Your libraries could not be listed.'));
     });
     return () => request.abort();
   }, [attempt]);
+  async function showMore() {
+    const request = catalogRequest.current;
+    if (!catalog?.next || !request || request.signal.aborted || paging.loading) return;
+    setPaging({ loading: true });
+    try {
+      const page = await catalog.next(request.signal);
+      if (request.signal.aborted) return;
+      setCatalog({ ...page, destinations: [...catalog.destinations, ...page.destinations] });
+      setPaging({ loading: false });
+    } catch (reason) {
+      if (!request.signal.aborted) setPaging({ loading: false, error: errorMessage(reason, 'Other libraries could not be listed.') });
+    }
+  }
   useEffect(() => {
-    if (!library || !libraryId) return;
+    if (!libraryId) return;
     let active = true;
     setError(undefined);
-    const read = kind === 'images' && readers.current.images
-      ? readers.current.images(library).then(rows => { if (active) setImages({ libraryId, rows }); })
-      : readers.current.blocks(library).then(rows => { if (active) setBlocks({ libraryId, rows }); });
-    void read.catch((reason: unknown) => {
+    void readers.current.open(libraryId).then(contents => { if (active) setBlocks({ libraryId, contents }); }, (reason: unknown) => {
       if (active) setError(errorMessage(reason, 'The library could not be opened.'));
     });
     return () => { active = false; };
-    // One library is read once per choice, not per listing identity.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [libraryId, attempt, kind]);
-  const rows = blocks && blocks.libraryId === libraryId ? blocks.rows : undefined;
+  }, [libraryId, attempt]);
+  const contents = blocks?.libraryId === libraryId ? blocks?.contents : undefined;
+  useEffect(() => {
+    if (kind !== 'images' || !contents?.readImages) return;
+    let active = true;
+    void contents.readImages().then(rows => { if (active) setImages({ contents, rows }); }, (reason: unknown) => {
+      if (active) setError(errorMessage(reason, 'The library could not be opened.'));
+    });
+    return () => { active = false; };
+  }, [kind, contents, attempt]);
+  const rows = contents?.blocks;
   const needle = query.trim().toLowerCase();
-  const imageRows = images?.libraryId === libraryId ? images?.rows : undefined;
+  const imageRows = images?.contents === contents ? images?.rows : undefined;
   const shownImages = imageRows?.filter(image => !needle || image.title.toLowerCase().includes(needle));
   const categories = new Map<string, LibraryBlock[]>();
   for (const block of rows ?? []) {
     const category = block.category ?? 'Components';
     if (needle && !block.title.toLowerCase().includes(needle) && !category.toLowerCase().includes(needle)) continue;
-    categories.set(category, [...categories.get(category) ?? [], block]);
+    const bucket = categories.get(category);
+    if (bucket) bucket.push(block);
+    else categories.set(category, [block]);
   }
   return (
     <>
-      {libraries && libraries.length > 1 ? (
+      {libraries && (libraries.length > 1 || catalog?.next && libraries.length > 0) ? (
         <div className={`dce-seg${libraries.length > 3 ? ' dci-many' : ''}`} role="radiogroup" aria-label="Library">
           {libraries.map(row => <button key={row.artifactId} type="button" role="radio" aria-checked={row === library} title={row.context ?? row.title}
             className={row === library ? 'on' : ''} onClick={() => setChosen(row.artifactId)}>{row.title}</button>)}
         </div>
       ) : null}
-      {insert.images ? <div className="dce-seg" role="radiogroup" aria-label="Library content">
+      {paging.error ? <Failure message={paging.error} retry={() => void showMore()} />
+        : catalog?.next ? <button type="button" className="dce-btn secondary dci-more" disabled={paging.loading} onClick={() => void showMore()}>
+          {paging.loading ? <i className="dce-spin" /> : null}Show more libraries</button> : null}
+      {contents?.readImages ? <div className="dce-seg" role="radiogroup" aria-label="Library content">
         {(['blocks', 'images'] as const).map(value => <button key={value} type="button" role="radio" aria-checked={kind === value}
-          className={kind === value ? 'on' : ''} onClick={() => setKind(value)}>{value === 'blocks' ? 'Components' : 'Images'}</button>)}
+          className={kind === value ? 'on' : ''} onClick={() => {
+          if (kind === value) return;
+          setError(undefined);
+          setKind(value);
+        }}>{value === 'blocks' ? 'Components' : 'Images'}</button>)}
       </div> : null}
       {(kind === 'images' ? imageRows?.length : rows?.length) ? <SearchField value={query} onChange={setQuery} label={kind === 'images' ? 'Search library images' : 'Search components'} autoFocus={autoFocus} /> : null}
       <div className="dci-scroll">
@@ -560,8 +585,8 @@ function ComponentsPane({ insert, behind, work, place, onInsert, autoFocus, read
                   <Section key={category} title={category} count={entries.length} grid="two">
                     {entries.map(block => {
                       const late = behind.filter(row => row.systemId === libraryId && row.blockId === block.id);
-                      return <ComponentTile key={`${libraryId}:${block.id}`} block={block} late={late} work={work} place={place}
-                        readPreview={() => readPreview(block.id)}
+                      return <ComponentTile key={`${libraryId}:${contents?.bodyVersion}:${block.id}`} block={block} late={late} work={work} place={place}
+                        readPreview={async () => (await contents?.readPreviews?.('100%'))?.get(block.id)}
                         onPress={() => place.run(block.id, block.title, () => onInsert({ systemId: libraryId!, blockId: block.id }))} />;
                     })}
                   </Section>
@@ -782,7 +807,7 @@ export function DesignInsertPanel(props: {
   switch (category) {
     case 'templates': pane = sources.templates && commands.template
       ? <TemplatesPane templates={sources.templates} place={place} onInsert={commands.template} autoFocus={dock && focusSearch} /> : null; break;
-    case 'components': pane = props.library?.insert && commands.block ? <ComponentsPane insert={props.library.insert} behind={props.library.behind} readBlockPreviews={props.library.readBlockPreviews}
+    case 'components': pane = props.library?.insert && commands.block ? <ComponentsPane insert={props.library.insert} behind={props.library.behind}
       work={work} place={place} onInsert={commands.block} autoFocus={dock && focusSearch} /> : null; break;
     case 'textures': pane = (
       <div className="dci-scroll">

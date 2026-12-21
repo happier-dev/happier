@@ -57,11 +57,22 @@ export type DesignLibraryImage = Readonly<{ assetId: string; title: string; prev
 
 type LibraryBlock = Readonly<{ id: string; title: string; category?: string; preview?: ReactNode }>;
 
+export type DesignLibraryContents = Readonly<{
+  blocks: readonly LibraryBlock[];
+  bodyVersion?: number;
+  readPreviews?(height: number | '100%'): Promise<ReadonlyMap<string, ReactNode>>;
+  readImages?(): Promise<readonly DesignLibraryImage[]>;
+}>;
+
+export type DesignLibraryDestinationPage = Readonly<{
+  destinations: readonly (DesignLibraryDestination & { artifactId: string })[];
+  next?(signal: AbortSignal): Promise<DesignLibraryDestinationPage>;
+}>;
+
 export type DesignLibraryControls = Readonly<{
   insert?: Readonly<{
-    destinations(signal: AbortSignal): Promise<readonly DesignLibraryDestination[]>;
-    blocks(destination: DesignLibraryDestination): Promise<readonly LibraryBlock[]>;
-    images?(destination: DesignLibraryDestination): Promise<readonly DesignLibraryImage[]>;
+    destinations(signal: AbortSignal): Promise<DesignLibraryDestinationPage>;
+    open(artifactId: string): Promise<DesignLibraryContents>;
     onInsert(target: DesignLayerInsertTarget, item: DesignLibraryInsertItem): Promise<boolean>;
   }>;
   behind: readonly DesignLibraryPlacement[];
@@ -81,8 +92,10 @@ export type DesignLibraryControls = Readonly<{
     target: Readonly<{ systemId: string; blockId: string }>,
   ): Promise<void>;
   /** Available replacement blocks for a placed instance's system (from the already-loaded library snapshot). */
-  swapTargets?(systemId: string): readonly DesignLibrarySwapTarget[];
-  readBlockPreviews?(systemId: string, height?: number | '100%'): Promise<readonly LibraryBlock[]>;
+  swapTargets?(systemId: string): Readonly<{
+    targets: readonly DesignLibrarySwapTarget[];
+    readPreviews: DesignLibraryContents['readPreviews'];
+  }> | undefined;
   save?: Readonly<{
     presentation: Pick<RenderContext, 'hostApi' | 'surface'>;
     /** The writable and readable System choices, read together when the sheet opens. */
@@ -467,10 +480,13 @@ export function DesignLibraryBlockSection({
 }) {
   const [busy, setBusy] = useState<'update' | 'reset' | 'detach' | 'swap' | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [artwork, setArtwork] = useState<Readonly<{ systemId: string; blocks: ReadonlyMap<string, ReactNode> }>>();
+  const swap = useMemo(() => library.swapTargets?.(placement.systemId), [library, placement.systemId]);
+  const currentArtworkRead = useRef(swap?.readPreviews);
+  currentArtworkRead.current = swap?.readPreviews;
+  const [artwork, setArtwork] = useState<Readonly<{ read: DesignLibraryContents['readPreviews']; blocks: ReadonlyMap<string, ReactNode> }>>();
   const targets = useMemo(
-    () => (library.swapTargets?.(placement.systemId) ?? []).filter((candidate) => candidate.blockId !== placement.blockId),
-    [library, placement.blockId, placement.systemId],
+    () => (swap?.targets ?? []).filter((candidate) => candidate.blockId !== placement.blockId),
+    [swap, placement.blockId],
   );
   const runAction = (
     kind: 'update' | 'reset' | 'detach' | 'swap',
@@ -525,10 +541,9 @@ export function DesignLibraryBlockSection({
             triggerLabel="Swap block"
             role="menu"
             onOpen={() => {
-              const systemId = placement.systemId;
-              setArtwork(undefined);
-              void library.readBlockPreviews?.(systemId, 48).then(
-                blocks => setArtwork({ systemId, blocks: new Map(blocks.map(row => [row.id, row.preview])) }),
+              const read = swap?.readPreviews;
+              void read?.(48).then(
+                blocks => { if (currentArtworkRead.current === read) setArtwork({ read, blocks }); },
                 () => undefined,
               );
             }}
@@ -557,7 +572,7 @@ export function DesignLibraryBlockSection({
                     );
                   }}
                 >
-                  {artwork?.systemId === target.systemId && artwork.blocks.has(target.blockId) ? (
+                  {artwork && artwork.read === swap?.readPreviews && artwork.blocks.has(target.blockId) ? (
                     <span className="dce-libswap-art" aria-hidden>{artwork.blocks.get(target.blockId)}</span>
                   ) : null}
                   <span className="t">

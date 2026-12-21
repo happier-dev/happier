@@ -5,7 +5,7 @@ import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
-import { ArtifactActionInputSchemasV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ArtifactActionInputSchemasV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
 import {
   DESIGN_ACTION_IDS,
@@ -288,6 +288,7 @@ describe('Studio component library', () => {
     const work = createPricingWork();
     const savedBlock = vi.fn(async () => ({
       artifactId: 'new-library',
+      revision: { headerVersion: 1, bodyVersion: 1 },
       block: { id: 'hero', revision: 1, title: 'Hero' },
     }));
     const { host } = await mount(work, async (id, value) => {
@@ -361,7 +362,7 @@ describe('Studio component library', () => {
     { option: 'Fork a library', forkFrom: { serverId: 'home', artifactId: 'partner' } },
   ])('saves a layer to a named System via $option', async ({ option, forkFrom }) => {
     const put = vi.fn(async (_value: unknown) => ({ artifactId: 'new-library',
-      block: { id: 'hero', revision: 1, title: 'Hero' } }));
+      revision: { headerVersion: 1, bodyVersion: 1 }, block: { id: 'hero', revision: 1, title: 'Hero' } }));
     const { host, statuses } = await mount(createPricingWork(), async (id, value) => {
       if (id === 'discussion.list' || id === 'comments/list') return emptyDiscussions;
       if (id === 'artifact.list') return { items: [
@@ -402,7 +403,7 @@ describe('Studio component library', () => {
     const placedWork = placed(work, nodeId, 3, 2);
     const systems = [
       { artifactId: 'personal', header: { title: 'Personal library' } },
-      { artifactId: 'acme', header: { title: 'Acme' } },
+      { artifactId: 'acme', header: { title: 'Acme', kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1 } },
     ];
     const insert = vi.fn(async (_input: unknown) => ({
       artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 },
@@ -412,7 +413,13 @@ describe('Studio component library', () => {
     const readProjectLibrary = vi.fn(async () => 'acme');
     const { host } = await mount(work, async (id, value) => {
       if (id === 'discussion.list') return emptyDiscussions;
-      if (id === 'artifact.list') return catalog.promise;
+      if (id === 'artifact.list') {
+        if (ArtifactActionInputSchemasV1['artifact.list'].parse(value).artifactIds) {
+          const result = await catalog.promise;
+          return { ...result, items: result.items.filter(row => row.artifactId === 'acme') };
+        }
+        return catalog.promise;
+      }
       if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision, blocks: [{ id: 'cta', title: 'Hero CTA', revision: 3, category: 'Marketing' }] };
       if (id === DESIGN_BLOCK_ACTION_IDS.insert) return insert(value);
       throw new Error(id);
@@ -426,6 +433,7 @@ describe('Studio component library', () => {
     const projectReadsBeforeCatalog = readProjectLibrary.mock.calls.length;
     await act(async () => catalog.resolve({ items: systems, nextCursor: null }));
     expect(projectReadsBeforeCatalog).toBe(1);
+    await act(async () => button(panel, 'Show more libraries')!.click());
     expect([...panel.querySelectorAll('[role="radiogroup"][aria-label="Library"] [role="radio"]')]
       .map(item => item.textContent)).toEqual(['Acme', 'Personal library']);
     expect(panel.querySelector('section[aria-label=Marketing]')?.textContent).toContain('Hero CTA');
@@ -435,6 +443,79 @@ describe('Studio component library', () => {
     }));
     expect(panel.querySelector('[role=status]')?.textContent).toContain('Added Hero CTA.');
     expect(host.querySelector<HTMLButtonElement>('button[aria-label="Undo"]')?.disabled).toBe(false);
+  });
+
+  it('opens the attached library before paging through other Systems on demand', async () => {
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const attached = { artifactId: 'acme', header: { title: 'Acme', kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1 } };
+    const personal = { artifactId: 'personal', access: 'owner', header: { title: 'Personal library' } };
+    const another = { artifactId: 'later', header: { title: 'Another System' } };
+    const reads: unknown[] = [];
+    let inventoryUnavailable = false;
+    const { host } = await mount(createPricingWork(), async (id, value) => {
+      if (id === 'discussion.list') return emptyDiscussions;
+      if (id === 'artifact.list') {
+        reads.push(value);
+        const request = ArtifactActionInputSchemasV1['artifact.list'].parse(value);
+        if ('artifactIds' in request) return { items: [attached], nextCursor: null };
+        if (request.cursor) {
+          if (inventoryUnavailable) throw new Error('Other libraries could not be listed.');
+          return { items: [another], nextCursor: null };
+        }
+        return { items: [personal, attached], nextCursor: 'another-page' };
+      }
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision, blocks: [{ id: 'hero', revision: 1, title: 'Hero card' }] };
+      throw new Error(id);
+    }, { readProjectLibrary: async () => 'acme' });
+    const panel = await openInsertPanel(host, 'components');
+    expect(reads).toEqual([{ artifactIds: ['acme'] }]);
+    expect(insertChoice(panel, 'Hero card')).toBeDefined();
+    await act(async () => button(panel, 'Show more libraries')!.click());
+    const names = () => [...panel.querySelectorAll('[aria-label="Library"] [role="radio"]')].map(row => row.textContent);
+    expect(names()).toEqual(['Acme', 'Personal library']);
+    inventoryUnavailable = true;
+    await act(async () => button(panel, 'Show more libraries')!.click());
+    expect(insertChoice(panel, 'Hero card')).toBeDefined();
+    expect(names()).toEqual(['Acme', 'Personal library']);
+    inventoryUnavailable = false;
+    await act(async () => button(panel, 'Try again')!.click());
+    expect(names()).toEqual(['Acme', 'Personal library', 'Another System']);
+    const page = { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 };
+    expect(reads).toEqual([{ artifactIds: ['acme'] }, page,
+      { ...page, cursor: 'another-page' }, { ...page, cursor: 'another-page' }]);
+  });
+
+  it('stops inventory reads when the personal library is found and keeps the remaining page available', async () => {
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const catalogReads: (string | undefined)[] = [];
+    const blockReads: unknown[] = [];
+    const { host } = await mount(createPricingWork(), async (id, value) => {
+      if (id === 'discussion.list') return emptyDiscussions;
+      if (id === 'artifact.list') {
+        const { cursor, limit } = ArtifactActionInputSchemasV1['artifact.list'].parse(value);
+        expect(limit).toBe(ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
+        catalogReads.push(cursor);
+        if (!cursor) return { items: [{ artifactId: 'other', header: { title: 'Recent System' } }], nextCursor: 'personal-page' };
+        if (cursor === 'personal-page') return {
+          items: [{ artifactId: 'personal', access: 'owner', header: { title: 'Renamed library', designPersonalLibrary: true } }],
+          nextCursor: 'later-page',
+        };
+        return { items: [{ artifactId: 'later', header: { title: 'Later System' } }], nextCursor: null };
+      }
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) {
+        blockReads.push(value);
+        return { revision, blocks: [{ id: 'hero', revision: 1, title: 'Personal component' }] };
+      }
+      throw new Error(id);
+    });
+    const panel = await openInsertPanel(host, 'components');
+    expect(catalogReads).toEqual([undefined, 'personal-page']);
+    expect(blockReads).toEqual([{ ref: home('personal'), includeLayerTrees: false }]);
+    expect(insertChoice(panel, 'Personal component')).toBeDefined();
+    await act(async () => button(panel, 'Show more libraries')!.click());
+    expect(catalogReads).toEqual([undefined, 'personal-page', 'later-page']);
+    expect(panel.textContent).toContain('Later System');
+    expect(blockReads).toHaveLength(1);
   });
 
   it('reopens the selected component library when the first read fails', async () => {
@@ -568,7 +649,7 @@ describe('Studio component library', () => {
     const { host } = await mount(placed(work, nodeId, revision), async (id, value) => {
       if (id === DESIGN_BLOCK_ACTION_IDS.list) {
         reads.push((value as { ref: { artifactId: string } }).ref.artifactId);
-        return { blocks: [{ id: 'cta', title: 'Call to action', revision }] };
+        return { revision: { headerVersion: 1, bodyVersion: revision }, blocks: [{ id: 'cta', title: 'Call to action', revision }] };
       }
       return emptyDiscussions;
     }, { onStatus: () => {}, ...liveLibrary });
@@ -596,7 +677,7 @@ describe('Studio component library', () => {
       if (id === 'artifact.list') return { items: [{ artifactId: 'acme', access: 'owner', header: { title: 'Acme web' } }], nextCursor: null };
       if (id === DESIGN_BLOCK_ACTION_IDS.list) {
         reads.push(revision);
-        return { blocks: [{ id: 'cta', title: 'Call to action', revision }] };
+        return { revision: { headerVersion: 1, bodyVersion: revision }, blocks: [{ id: 'cta', title: 'Call to action', revision }] };
       }
       if (id === DESIGN_BLOCK_ACTION_IDS.insert) return { revision: { headerVersion: 1, bodyVersion: 2 }, frameRevision: 2, inverse: [] };
       if (id === DESIGN_ACTION_IDS.read) return { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 }, header: { title: 'Pricing' }, work: placed(work, nodeId, 2, 2) };
@@ -928,7 +1009,7 @@ describe('Studio component library', () => {
     expect(editCount).toBe(2);
   });
 
-  it('Insert renders saved component artwork lazily through the real System document reader', async () => {
+  it('Insert renders artwork from the System revision admitted for its rows even after another writer saves', async () => {
     const visible: (() => void)[] = [];
     vi.stubGlobal('IntersectionObserver', class {
       constructor(private callback: IntersectionObserverCallback) { visible.push(() => this.callback([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver)); }
@@ -936,31 +1017,49 @@ describe('Studio component library', () => {
     });
     const revision = { headerVersion: 1, bodyVersion: 1 };
     const blocks = [{ id: 'one', title: 'One', revision: 1 }, { id: 'two', title: 'Two', revision: 1 }];
-    let systemReads = 0;
-    const { host } = await mount(createPricingWork(), async (id, value) => {
+    const newerRevision = { ...revision, bodyVersion: 2 };
+    let currentRevision = revision;
+    const systemReads: unknown[] = [];
+    const base = createPricingWork();
+    const work = placed(base, layerIdByName(base, frameId, 'Start a Team'), 2);
+    let publish!: (event: 'invalidated' | 'unavailable') => void;
+    const { host } = await mount(work, async (id, value) => {
       if (id === 'discussion.list') return emptyDiscussions;
       if (id === 'artifact.list') return { items: [{ artifactId: 'acme', header: { title: 'Acme' } }], nextCursor: null };
-      if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision, blocks };
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision: currentRevision, blocks };
       if (id === 'artifact.get') {
-        expect(value).toEqual({ artifactId: 'acme' });
-        systemReads++;
-        return { artifact: { artifactId: 'acme', revision, ownerAccountId: 'designer', access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
+        systemReads.push(value);
+        const requested = ArtifactActionInputSchemasV1['artifact.get'].parse(value).revision;
+        const openedRevision = requested?.bodyVersion === revision.bodyVersion ? revision : currentRevision;
+        const label = openedRevision === revision ? 'saved artwork' : 'different artwork';
+        return { artifact: { artifactId: 'acme', revision: openedRevision, ownerAccountId: 'designer', access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
           header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Artwork' },
           body: JSON.stringify({ v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [], provenance: [], specimens: [], assets: [],
-            blocks: blocks.map(block => ({ ...block, layerTree: { roots: ['label'], nodes: { label: { kind: 'text', text: `${block.title} saved artwork` } } } })) }),
+            blocks: blocks.map(block => ({ ...block, layerTree: { roots: ['label'], nodes: { label: { kind: 'text', text: `${block.title} ${label}` } } } })) }),
         } };
       }
       throw new Error(id);
-    });
-    const panel = await openInsertPanel(host, 'components');
-    expect(systemReads).toBe(0);
+    }, { async watchLibrary(_id, onEvent) {
+      publish = onEvent;
+      return { dispose() {} };
+    } });
+    let panel = await openInsertPanel(host, 'components');
+    expect(systemReads).toHaveLength(0);
+    currentRevision = newerRevision;
     await act(async () => visible[0]!());
     const artwork = (name: string) => Array.from(insertChoice(panel, name).querySelectorAll('div')).map(node => node.shadowRoot?.textContent ?? '').join('');
     expect(artwork('One')).toContain('One saved artwork');
     expect(artwork('Two')).toBe('');
     await act(async () => visible[1]!());
     expect(artwork('Two')).toContain('Two saved artwork');
-    expect(systemReads).toBe(1);
+    expect(systemReads).toEqual([{ artifactId: 'acme', revision }]);
+    await act(async () => panel.querySelector<HTMLButtonElement>('button[aria-label="Close insert"]')!.click());
+    await act(async () => publish('invalidated'));
+    const nextObserver = visible.length;
+    panel = await openInsertPanel(host, 'components');
+    await act(async () => visible[nextObserver]!());
+    expect(artwork('One')).toContain('One different artwork');
+    expect(systemReads).toEqual([{ artifactId: 'acme', revision }, { artifactId: 'acme', revision: newerRevision }]);
   });
 
   it('renders saved component artwork when the Swap picker opens', async () => {
@@ -974,12 +1073,18 @@ describe('Studio component library', () => {
       roots: ['label'],
       nodes: { label: { kind: 'text', text: 'Start a free trial' } },
     };
+    const visible: (() => void)[] = [];
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: IntersectionObserverCallback) { visible.push(() => this.callback([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver)); }
+      observe() {} disconnect() {} unobserve() {}
+    });
     let systemReads = 0;
     const { host } = await mount(work, async (id, value) => {
       if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+      if (id === 'artifact.list') return { items: [{ artifactId: 'acme', header: { title: 'Acme' } }], nextCursor: null };
       if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision, blocks: [source, target] };
       if (id === 'artifact.get') {
-        expect(value).toEqual({ artifactId: 'acme' });
+        expect(value).toEqual({ artifactId: 'acme', revision });
         systemReads++;
         return { artifact: {
           artifactId: 'acme',
@@ -1007,7 +1112,57 @@ describe('Studio component library', () => {
     const artwork = (row: ParentNode | undefined) => Array.from(row?.querySelectorAll('div') ?? [])
       .map(node => node.shadowRoot?.textContent ?? '').join('');
     expect(artwork(option)).toContain('Start a free trial');
+    await act(async () => swap.click());
+    const panel = await openInsertPanel(host, 'components');
+    await act(async () => visible.at(-1)!());
+    expect(artwork(insertChoice(panel, 'Secondary CTA'))).toContain('Start a free trial');
     expect(systemReads).toBe(1);
+  });
+
+  it('keeps new Swap artwork when an earlier revision finishes later', async () => {
+    const base = createPricingWork();
+    const nodeId = layerIdByName(base, frameId, 'Start a Team');
+    const work = placed(base, nodeId, 2);
+    const first = { headerVersion: 1, bodyVersion: 4 };
+    const second = { headerVersion: 1, bodyVersion: 5 };
+    const finishFirst = Promise.withResolvers<void>();
+    let revision = first;
+    let publish!: (event: 'invalidated' | 'unavailable') => void;
+    const source = { id: 'cta', title: 'Call to action', revision: 2 };
+    const target = { id: 'cta-alt', title: 'Secondary CTA', revision: 1 };
+    const { host } = await mount(work, async (id) => {
+      if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision, blocks: [source, target] };
+      if (id === 'artifact.get') {
+        const opened = revision;
+        if (opened === first) await finishFirst.promise;
+        const layerTree = { roots: ['label'], nodes: { label: { kind: 'text', text: opened === first ? 'Earlier artwork' : 'Latest artwork' } } };
+        return { artifact: { artifactId: 'acme', revision: opened, ownerAccountId: 'designer', access: 'owner',
+          publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
+          header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Buttons' },
+          body: JSON.stringify({ v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [],
+            provenance: [], specimens: [], assets: [], blocks: [{ ...source, layerTree }, { ...target, layerTree }] }),
+        } };
+      }
+      throw new Error(id);
+    }, {
+      editorOptions: { initialSelection: { frameId, layerId: nodeId } },
+      async watchLibrary(_id, onEvent) {
+        publish = onEvent;
+        return { dispose() {} };
+      },
+    });
+    const swap = () => host.querySelector<HTMLButtonElement>('button[aria-label="Swap block"]')!;
+    const artwork = () => [...host.querySelectorAll('[role=menu][aria-label="Swap block"] div')]
+      .map(node => node.shadowRoot?.textContent ?? '').join('');
+    await act(async () => swap().click());
+    await act(async () => swap().click());
+    revision = second;
+    await act(async () => publish('invalidated'));
+    await act(async () => swap().click());
+    expect(artwork()).toContain('Latest artwork');
+    await act(async () => finishFirst.resolve());
+    expect(artwork()).toContain('Latest artwork');
   });
 
   it('shows edited placement fields and resets only the chosen field through the Work edit', async () => {
@@ -1200,9 +1355,13 @@ it('carries real library revisions into Layers and matching tiles, focuses child
       return { artifactId: update.artifactId, revision: row.revision };
     } } },
   } as unknown as PluginAccountActionContext;
+  const studioSystemReads: unknown[] = [];
   const run = async (id: string, value: unknown) => {
     if (id === 'discussion.list') return emptyDiscussions;
-    if (id === 'artifact.get') return context.services.actions.execute(id, value as never);
+    if (id === 'artifact.get') {
+      if (ArtifactActionInputSchemasV1['artifact.get'].parse(value).artifactId === 'acme') studioSystemReads.push(value);
+      return context.services.actions.execute(id, value as never);
+    }
     if (id === 'artifact.list') return { items: [{ artifactId: 'acme', header: rows.get('acme')!.header }], nextCursor: null };
     const action = { ...designActions, ...designBlockActions }[id as keyof typeof designActions | keyof typeof designBlockActions];
     if (!action) throw new Error(id);
@@ -1296,6 +1455,7 @@ it('carries real library revisions into Layers and matching tiles, focuses child
   expect([...libraryContent.querySelectorAll('[role="radio"]')].map(radio => [radio.textContent, radio.getAttribute('aria-checked'), radio.classList.contains('on')]))
     .toEqual([['Components', 'false', false], ['Images', 'true', true]]);
   await vi.waitFor(() => expect(insertChoice(images, 'Sand texture')).toBeDefined());
+  expect(studioSystemReads.at(-1)).toEqual({ artifactId: 'acme', revision: rows.get('acme')!.revision });
   await act(async () => insertChoice(images, 'Sand texture').click());
   await vi.waitFor(async () => expect(Object.values((await read()).work.frames[frameId]!.layerTree.nodes).some(node => node.kind === 'element' && node.tag === 'img' && node.assetId === image.assetId)).toBe(true));
   const imageWork = await read();

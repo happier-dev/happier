@@ -34,7 +34,7 @@ export type DesignArtifactBinary = Pick<
 export function listDesignArtifacts(
   execute: DesignArtifactExecute,
   kind: string,
-  page: Readonly<{ projectKey?: string; cursor?: string }>,
+  page: Readonly<{ projectKey?: string; cursor?: string; limit?: number }>,
   options: ReadOptions,
 ) {
   return execute(
@@ -43,6 +43,7 @@ export function listDesignArtifacts(
       kind,
       ...(page.projectKey ? { projectKey: page.projectKey } : {}),
       ...(page.cursor ? { cursor: page.cursor } : {}),
+      ...(page.limit === undefined ? {} : { limit: page.limit }),
     },
     options,
   );

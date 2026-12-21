@@ -9,6 +9,7 @@ export {
     ANALYTICS_VIEW_DOCUMENT_ID,
     ANALYTICS_VIEW_ARTIFACT_KIND_V1,
     ANALYTICS_VIEWS_PLUGIN_ID,
+    ARTIFACT_LIST_PAGE_MAX_ITEMS_V1,
     ASSET_PACK_ARTIFACT_KIND_V1,
     ArtifactAccessActionOutputSchemasV1,
     ArtifactActionInputSchemasV1,
