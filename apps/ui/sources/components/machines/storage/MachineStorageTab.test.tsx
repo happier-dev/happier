@@ -560,6 +560,83 @@ describe('MachineStorageTab', () => {
             .toEqual([{ source, remoteSessionId: row.remoteSessionId }]);
     });
 
+    it.each([
+        { cards: 2, dismissBeforeLastWrite: false, changes: true },
+        { cards: 5, dismissBeforeLastWrite: false, changes: true },
+        { cards: 2, dismissBeforeLastWrite: true, changes: true },
+        { cards: 1, dismissBeforeLastWrite: false, changes: false },
+    ])('refreshes History for a $cards-card review only once if it changed ($dismissBeforeLastWrite dismissal, $changes changes)', async ({
+        cards, dismissBeforeLastWrite, changes,
+    }) => {
+        const source = { agentId: 'claude', sourceKey: 'claudeConfig::' };
+        const dueAt = Date.now() - 10_000;
+        const rows: LocalHistorySessionRowV1[] = Array.from({ length: cards }, (_, i) => ({
+            source, remoteSessionId: `review-${i}`, title: `Native Session ${i}`, project: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 0, linkedSessionId: null,
+            leavesAtMs: Date.now() + 60_000, kept: true, ref: null, item: null,
+        }));
+        const lastWrite = createDeferred<void>();
+        let savedCards = 0;
+        let startedWrites = 0;
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {
+            metadata: { ...machine().metadata!, keptDueAtMs: dueAt },
+        }, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return {
+                sources: [{ source, label: 'Claude Code', storage: 'files', canKeep: true, retention: null,
+                    olderThanDays: null, count: cards, sizeBytes: cards * GB }],
+                keptDueAtMs: dueAt,
+            } satisfies LocalHistoryStatusResultV1;
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows, nextCursor: null, totalCount: cards };
+            if (rpc.method === LOCAL_HISTORY_ACTION.due) return { rows: rows.slice(savedCards) };
+            if (rpc.method === LOCAL_HISTORY_ACTION.keep) {
+                startedWrites += 1;
+                const settle = () => {
+                    if (changes) savedCards += 1;
+                    return { changed: changes ? 1 : 0 };
+                };
+                return dismissBeforeLastWrite && startedWrites === cards ? lastWrite.promise.then(settle) : settle();
+            }
+        });
+        const reads = () => {
+            const methods = transport.rpc.mock.calls.map(([rpc]) => rpc.method);
+            return [LOCAL_HISTORY_ACTION.status, LOCAL_HISTORY_ACTION.list, LOCAL_HISTORY_ACTION.due]
+                .map(method => methods.filter(actual => actual === method).length);
+        };
+        await vi.waitFor(() => expect(screen.findByTestId('local-history-due-review')).not.toBeNull());
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(rows[0]!.title));
+        await screen.pressByTestIdAsync('local-history-due-review');
+        const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as {
+            component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown>;
+        };
+        const Sheet = shown.component;
+        const sheet = await renderScreen(<Sheet {...shown.props} onClose={() => {}} />);
+        const before = reads();
+        for (let i = 0; i < cards - 1; i++) {
+            await sheet.pressByTestIdAsync('keep-stack-keep');
+            await vi.waitFor(() => expect(savedCards).toBe(i + 1));
+        }
+        const beforeLastCard = reads();
+        await sheet.pressByTestIdAsync('keep-stack-keep');
+        await vi.waitFor(() => expect(startedWrites).toBe(cards));
+        if (dismissBeforeLastWrite) {
+            await sheet.unmount();
+            expect(savedCards).toBe(cards - 1);
+            await act(async () => lastWrite.resolve());
+        } else {
+            await vi.waitFor(() => expect(sheet.findByTestId('keep-or-let-go-all-set')).not.toBeNull());
+            await sheet.unmount();
+        }
+        if (changes) {
+            await vi.waitFor(() => expect(screen.findByTestId('local-history-due-review')).toBeNull());
+        } else {
+            expect(screen.findByTestId('local-history-due-review')).not.toBeNull();
+        }
+        expect(beforeLastCard.map((count, i) => count - before[i]!)).toEqual([0, 0, 0]);
+        const expectedReadCount = changes ? 1 : 0;
+        expect(reads().map((count, i) => count - before[i]!)).toEqual(Array(3).fill(expectedReadCount));
+    });
+
     it('sets Never from the Keep review for that card’s native source', async () => {
         const source = { agentId: 'claude', sourceKey: 'claudeConfig::' };
         const unrelated = { agentId: 'claude', sourceKey: 'claudeConfig::work' };
