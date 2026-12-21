@@ -14,6 +14,49 @@ const nativeRef = <T>(value: T) => ({
 const reportResult = async () => {};
 
 describe('managed provider effect host', () => {
+    it.each([
+        { preparationGuest: { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: '/opt/happier' }, binary: '/opt/happier/bin/happier' },
+        { preparationGuest: undefined, binary: 'happier' },
+    ] as const)('uses $binary for installation facts and native commands', async ({ preparationGuest, binary }) => {
+        const { default: tweetnacl } = await import('tweetnacl');
+        const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+        const seed = new Uint8Array(32).fill(17);
+        const recipient = await createXWingDraft11Recipient(seed);
+        recipient.secretKey.fill(0);
+        const identity = { installationId: 'guest-installation',
+            installationEd25519Pk: encodeBase64(tweetnacl.sign.keyPair.fromSeed(seed).publicKey, 'base64url'),
+            installationXWingPk: encodeBase64(recipient.publicKey, 'base64url') };
+        // Native process execution is the boundary; a prepared guest has no CLI on PATH.
+        const exec = vi.fn(async (input: { argv: string[] }) => {
+            const found = input.argv[0] === binary;
+            const output = input.argv.includes('installation-public-key') ? JSON.stringify(identity) : 'native-ok';
+            return { stdoutBase64: found ? encodeBase64(new TextEncoder().encode(output)) : '',
+                stderrBase64: found ? '' : encodeBase64(new TextEncoder().encode("failed to run command 'happier'")),
+                stdoutTruncated: false, stderrTruncated: false,
+                termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: found ? 0 : 127 } } };
+        });
+        const plugin: Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'] = { manifest: { id: policy.pluginId, contributes: { actions: [{ id: 'options', inputSchema: { type: 'object', properties: { templateId: { type: 'string' } }, additionalProperties: false } }], machineProvisioners: [{
+            id: policy.localId, actions: { acquire: 'acquire', options: 'options' },
+            launchSchema: { type: 'object', properties: { templateId: { type: 'string' } }, required: ['templateId'], additionalProperties: false },
+            bootstrapTransport: { kind: 'native', exec: 'exec' },
+        }] } }, activateAccount(api) {
+            api.actions.register('acquire', async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'prepared' }) }));
+            api.actions.register('exec', exec);
+            api.actions.register('options', async () => ({ base: { launch: { templateId: 'prepared' } },
+                dimensions: { size: [], location: [], network: [], duration: [], image: [{ id: 'prepared', title: 'Prepared image',
+                    assignments: [{ path: 'templateId', value: 'prepared' }], nativeFacts: { preparationGuest } }] } }));
+        } };
+        const provision = runManagedMachineProviderSandboxProvision({ ...policy, plugin, reportResult,
+            bindMaterializer: () => policy.materialize, fetch: vi.fn<typeof globalThis.fetch>(),
+            choices: { templateId: 'prepared' }, managedId: 'managed-prepared', requireRestrictedInstallation: true });
+        await expect(provision).resolves.toMatchObject({ installation: identity });
+        const result = await provision;
+        await expect(result.nativeExecutor.runHappierText(['--version'])).resolves.toMatchObject({ status: 0, stdout: 'native-ok' });
+        expect(exec.mock.calls.map(([input]) => input.argv)).toEqual([
+            [binary, 'machine', 'installation-public-key', '--format=installation'], [binary, '--version'],
+        ]);
+    });
+
     it('reconciles an unreported submitted create without acquiring again', async () => {
         const key = new Uint8Array(32).fill(13);
         const acquire = vi.fn(async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'duplicate' }) }));

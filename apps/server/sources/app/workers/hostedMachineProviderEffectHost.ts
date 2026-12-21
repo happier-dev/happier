@@ -1,3 +1,6 @@
+import { posix } from 'node:path';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { mintManagedMachineSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { inTx } from '@/storage/inTx';
@@ -14,7 +17,8 @@ import { createHappierJsonExecutorFromTextRunner } from '@happier-dev/cli-common
 import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { MachineInstallationPublicFactsV1Schema, type MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { RetentionV1 } from '@happier-dev/protocol/machines/managed/retentionV1';
-import { MachineProvisionerNativeExecResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { MachineProvisionerNativeExecResultV1Schema, MachineProvisionerOptionsResultV1Schema,
+    projectMachineProvisionerSelectionV1, readMachineProvisionerSelectionForLaunchV1, type MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 
 const UTF8_DECODER = new TextDecoder();
 
@@ -64,7 +68,8 @@ export function createManagedMachineProviderEffectContext(input: Policy & Readon
 }
 
 type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonly<{
-    machineProvisioners?: readonly Readonly<{ id: string; actions?: Readonly<{ acquire: string; destroy?: string; power?: string; renew?: string; inspect?: string }>;
+    actions?: readonly Readonly<{ id: string; inputSchema?: MachineProvisionerContributionV1['launchSchema'] }>[];
+    machineProvisioners?: readonly Readonly<{ id: string; launchSchema?: MachineProvisionerContributionV1['launchSchema']; actions?: Readonly<{ acquire: string; options?: string; destroy?: string; power?: string; renew?: string; inspect?: string }>;
         reconciliation?: Readonly<{ action: string }>;
         bootstrapTransport?: Readonly<{ kind: string; exec: string }> }>[] }> }>;
     activateAccount: (api: PluginAccountApi, target?: Readonly<{ artifactId: string; exportName: string }>) => void }>;
@@ -221,10 +226,22 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
     }
     const nativeResource = parsedResource.data;
     const transport = provisioner.bootstrapTransport;
+    let remoteHomeDir: string | undefined;
+    if (provisioner.actions.options) {
+        const action = input.plugin.manifest.contributes.actions?.find(item => item.id === provisioner.actions?.options);
+        if (!action?.inputSchema || !provisioner.launchSchema) throw new PluginError({ code: 'provider_unavailable' });
+        const selectors = createStoredReadSchema(createPluginJsonSchemaZodValueAdapter(action.inputSchema)).parse(input.choices);
+        const options = MachineProvisionerOptionsResultV1Schema.parse(await invoke(provisioner.actions.options, selectors));
+        const projection = projectMachineProvisionerSelectionV1({ options, launchSchema: provisioner.launchSchema,
+            selection: readMachineProvisionerSelectionForLaunchV1(options, input.choices) });
+        if (projection.kind !== 'ready') throw new PluginError({ code: 'provider_unavailable' });
+        remoteHomeDir = projection.nativeFacts.preparationGuest?.remoteHomeDir;
+    }
+    const binary = remoteHomeDir ? posix.join(remoteHomeDir, 'bin', 'happier') : 'happier';
     const nativeExecutor = createHappierJsonExecutorFromTextRunner(async (args, options) => {
         options?.signal?.throwIfAborted();
         const execution = MachineProvisionerNativeExecResultV1Schema.safeParse(await invoke(transport.exec, {
-            resource: nativeResource, argv: ['happier', ...args], allowWake: false,
+            resource: nativeResource, argv: [binary, ...args], allowWake: false,
             ...(options?.input === undefined ? {} : { inputBase64: encodeBase64(Buffer.from(options.input)) }),
         }));
         if (!execution.success || 'kind' in execution.data || execution.data.termination.requestedBy.kind !== 'none'
@@ -237,8 +254,8 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
             stderr: options?.includeStdoutInError === false ? '' : UTF8_DECODER.decode(decodeBase64(execution.data.stderrBase64)) };
     });
     const argv = input.requireRestrictedInstallation
-        ? ['happier', 'machine', 'installation-public-key', '--format=installation']
-        : ['happier', 'machine', 'installation-public-key'];
+        ? [binary, 'machine', 'installation-public-key', '--format=installation']
+        : [binary, 'machine', 'installation-public-key'];
     const executed = await invoke(provisioner.bootstrapTransport.exec, { resource: nativeResource, argv, allowWake: false });
     let stdoutBase64: string;
     if (input.requireRestrictedInstallation) {
