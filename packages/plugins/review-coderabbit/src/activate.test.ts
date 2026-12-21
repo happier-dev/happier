@@ -1,7 +1,8 @@
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { readSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import type { AgentExecutionRunEvent, AgentExecutionRunOpenRequest, AgentRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
-import type { PluginProcessOutput } from '@happier-dev/plugin-sdk/exec';
+import type { PluginProcessOutput, PluginProcessObservedTermination } from '@happier-dev/plugin-sdk/exec';
 import { describe, expect, it, vi } from 'vitest';
 
 import { activate } from './activate.js';
@@ -25,7 +26,7 @@ function request(options: Record<string, unknown> = {}, scope: Record<string, un
   };
 }
 
-async function runFixture(params: { assertSingleShot?: boolean; cleanupFailure?: boolean; launchEnvironment?: AgentExecutionRunOpenRequest['launchEnvironment']; records: readonly unknown[]; engineId?: string; exitCode?: number; options?: Record<string, unknown>; scope?: Record<string, unknown>; cancel?: boolean; raw?: string; changeType?: 'committed' | 'uncommitted' }) {
+async function runFixture(params: { assertSingleShot?: boolean; processFailure?: Extract<PluginProcessObservedTermination, { kind: 'failed' }>['diagnostic']; cleanupFailure?: boolean; launchEnvironment?: AgentExecutionRunOpenRequest['launchEnvironment']; records: readonly unknown[]; engineId?: string; exitCode?: number; options?: Record<string, unknown>; scope?: Record<string, unknown>; cancel?: boolean; raw?: string; changeType?: 'committed' | 'uncommitted' }) {
   const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
   const factory = activation.registration('agents', 'coderabbit')?.factory;
   if (!factory) throw new Error('Expected CodeRabbit factory');
@@ -53,7 +54,8 @@ async function runFixture(params: { assertSingleShot?: boolean; cleanupFailure?:
         for (let offset = 0; offset < bytes.length; offset++) listener?.({ sequence: offset, stream: 'stdout', data: bytes.slice(offset, offset + 1) });
         return { termination: params.cancel
           ? { observed: { kind: 'signal' as const, signal: 'SIGTERM' }, requestedBy: { kind: 'abort' as const } }
-          : { observed: { kind: 'exit' as const, exitCode: params.exitCode ?? 0 }, requestedBy: { kind: 'none' as const } },
+          : { observed: params.processFailure ? { kind: 'failed' as const, diagnostic: params.processFailure }
+            : { kind: 'exit' as const, exitCode: params.exitCode ?? 0 }, requestedBy: { kind: 'none' as const } },
           stdout: bytes, stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
       },
     };
@@ -92,6 +94,27 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
   it('completes one review and refuses follow-up input', async () => {
     const result = await runFixture({ records: [complete], assertSingleShot: true });
     expect(result.events.at(-1)).toMatchObject({ kind: 'run-complete' });
+  });
+  const hostProcessDiagnostic = {
+    code: 'agent_isolation_unavailable',
+    severity: 'error' as const,
+    message: 'Native execution was unavailable; retry the command',
+  };
+
+  it('preserves the host process diagnostic through the finite review runtime', async () => {
+    const result = await runFixture({ records: [], processFailure: hostProcessDiagnostic });
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: hostProcessDiagnostic });
+    expect(result.output).toMatchObject({ error: { code: hostProcessDiagnostic.code }, diagnostics: [hostProcessDiagnostic] });
+  });
+
+  it('preserves the host process diagnostic beside native findings', async () => {
+    const result = await runFixture({ records: [finding, { ...complete, findings: 1 }], processFailure: hostProcessDiagnostic });
+    expect(result.events.at(-1)?.kind).toBe('run-complete');
+    expect(result.output).toMatchObject({
+      reviewOutcome: 'partial',
+      findings: [expect.objectContaining({ title: 'Validate redirect' })],
+      diagnostics: [hostProcessDiagnostic],
+    });
   });
   it('preserves native findings when process cleanup fails', async () => {
     const result = await runFixture({ cleanupFailure: true, records: [finding, { ...complete, findings: 1 }] });
@@ -203,6 +226,48 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
     expect(result.output).toMatchObject({ reviewOutcome: 'failed', findings: [] });
     expect(result.output.overviewMarkdown).toContain('quota');
     expect(result.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  // CodeRabbit 0.9.5 agent-mode events (research-closed-source-agent-limits.md Agent 11 §2-3).
+  it('reports the on-demand credits prompt the CLI emits instead of an error', async () => {
+    const result = await runFixture({ records: [{ type: 'action_required', status: 'awaiting_confirmation',
+      action: 'rerun_with_use_credits', command: 'coderabbit review --agent --use-credits' }], exitCode: 1 });
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'coderabbit_action_required' } });
+    expect(result.output.overviewMarkdown).toContain('--use-credits');
+    expect(result.output.overviewMarkdown).not.toContain('did not provide valid terminal review evidence');
+  });
+
+  it('states the rate-limit reset from the CLI wait time without publishing native text', async () => {
+    const result = await runFixture({ records: [{ type: 'error', errorType: 'rate_limit', message: 'Review limit reached',
+      recoverable: true, metadata: { waitTime: '4 minutes and 30 seconds', policyGuidance: 'Org private guidance' } }], exitCode: 1 });
+    expect(result.output.overviewMarkdown).toContain('about 5 minutes');
+    expect(JSON.stringify(result.output)).not.toContain('Org private guidance');
+    // The run failure carries the limit and its wait as typed facts for the account pool; the vendor may meter the
+    // organization, so no account scope is claimed.
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'coderabbit_rate_limit', details: {
+      source: 'usage_limit', usageLimit: { limitCategory: 'usage_limit', quotaScope: 'unknown', retryAfterMs: 270_000 },
+    } } });
+  });
+
+  it('types the on-demand credits prompt as a reached limit and a re-sign-in as an authentication failure', async () => {
+    const credits = await runFixture({ records: [{ type: 'action_required', status: 'awaiting_confirmation',
+      action: 'rerun_with_use_credits', command: 'coderabbit review --agent --use-credits' }], exitCode: 1 });
+    expect(credits.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { details: {
+      source: 'usage_limit', usageLimit: { limitCategory: 'usage_limit', quotaScope: 'unknown' } } } });
+    const auth = await runFixture({ records: [{ type: 'error', errorType: 'auth', code: 'reauthentication_required', retryable: false }], exitCode: 1 });
+    const terminal = auth.events.at(-1);
+    expect(terminal).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'coderabbit_auth', details: { source: 'auth_error' } } });
+    expect(readSessionRuntimeFailureCause(terminal?.kind === 'run-failed' ? terminal.diagnostic : undefined))
+      .toMatchObject({ phase: 'turn', failureReason: 'authentication_required' });
+  });
+
+  it.each([
+    [{ type: 'error', errorType: 'auth', code: 'reauthentication_required', retryable: false }, 'coderabbit_auth', 'coderabbit auth login'],
+    [{ type: 'error', errorType: 'connection', retryable: true }, 'coderabbit_connection', 'temporary'],
+  ])('distinguishes authentication from transient failures %#', async (record, code, guidance) => {
+    const result = await runFixture({ records: [record], exitCode: 1 });
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code } });
+    expect(result.output.overviewMarkdown).toContain(guidance);
   });
 
   it('keeps native account and organization text out of review status and diagnostics', async () => {

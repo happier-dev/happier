@@ -65,3 +65,17 @@ export function buildAgentResumeStateMissingDiagnostic(input: Readonly<{ provide
     },
   };
 }
+
+/** A provider authentication failure; the host attributes it only when the Agent declares single-account requests. */
+export function buildAgentProviderAuthDiagnostic(message: string): PluginDiagnosticData {
+  return {
+    code: 'provider_endpoint_auth_required',
+    severity: 'error',
+    message,
+    details: {
+      v: 1,
+      source: 'auth_error',
+      failureCause: { phase: 'turn', failureReason: 'authentication_required', providerErrorMessage: message },
+    },
+  };
+}

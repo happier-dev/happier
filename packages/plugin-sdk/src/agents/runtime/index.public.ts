@@ -76,7 +76,7 @@ export type { AgentAcpRequestExtension } from '../../agentRuntime/projections.js
 export type { AgentAcpRuntimeComposer } from '../../agentRuntime/projections.js';
 export type { AgentAcpRuntimeDefinition } from '../../agentRuntime/projections.js';
 export type { AgentAcpTerminalEvidence } from '../../agentRuntime/projections.js';
-export { buildAgentProviderLimitDiagnostic, buildAgentResumeStateMissingDiagnostic, type AgentProviderLimitDiagnosticInput } from '../../agentRuntime/providerFailureDiagnostic.js';
+export { buildAgentProviderAuthDiagnostic, buildAgentProviderLimitDiagnostic, buildAgentResumeStateMissingDiagnostic, type AgentProviderLimitDiagnosticInput } from '../../agentRuntime/providerFailureDiagnostic.js';
 export type { AgentAcpUsageLimitDiagnosticDefinition } from '../../agentRuntime/projections.js';
 export type { AgentAcpRuntimeExtensions } from '../../agentRuntime/projections.js';
 export type { AgentAcpRuntimeOptions } from '../../agentRuntime/projections.js';
