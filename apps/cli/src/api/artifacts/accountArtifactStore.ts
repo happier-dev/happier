@@ -1661,11 +1661,12 @@ export function createAccountArtifactStore(params: Readonly<{
     input.signal?.throwIfAborted();
     const nextHeader = withArtifactExcerptV1(prepareArtifactHeaderForBodyV1(input.header, content.body), content.body);
     const header = codec.encode(nextHeader);
-    // Home uses these kinds to authorize signed publication independently of query hints.
-    const requiresPublicationKind = nextHeader.kind === SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1
+    // Home validates Review metadata and authorizes signed publication by stored kind independently of query hints.
+    const requiresCreateKind = (nextHeader.kind === REVIEW_ARTIFACT_KIND_V1 && input.reviewMetadata !== undefined)
+      || nextHeader.kind === SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1
       || input.authorizationHeaders && (nextHeader.kind === REPORT_SNAPSHOT_ARTIFACT_KIND_V1
         || nextHeader.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 && input.artifactId !== undefined);
-    const kind = requiresPublicationKind ? deriveArtifactStoredKindV1(nextHeader) : await writeKind(nextHeader);
+    const kind = requiresCreateKind ? deriveArtifactStoredKindV1(nextHeader) : await writeKind(nextHeader);
     const body = codec.encode({ body: content.body });
     const provenance = (await writeProvenance({ artifactId, header: nextHeader, bodyVersion: 1, savedBy: input.savedBy, source: input.source, signal: input.signal, authorizationHeaders: input.authorizationHeaders,
       readOwnerSealRecipient: readCreateOwnerSealRecipient }, undefined, codec)).wire;
