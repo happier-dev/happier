@@ -86,6 +86,7 @@ export type MachineProvisionerPickerProps = Readonly<{
     onSetUpThisComputer?: () => void;
     /** Local presentation handoff to the same configurator, without navigation or acquisition. */
     onSelectProvisioner?: (selection: ManagedProvisionerSelection) => void;
+    onSelectSetupOnly?: (serverId: string) => void;
     /**
      * The one-off flow's first step (lab machine-pick-1204 o-1): the cards become choice tiles, and the flow sheet's
      * footer ("Nothing is created until you start" · Continue) is published here; Continue takes the chosen card's step.
@@ -472,6 +473,12 @@ function MachineProvisionerCatalog(props: MachineProvisionerPickerProps) {
         key: 'approval.open', title: t('approvals.details'), invoke: openApproval,
     }] : []);
     return <View testID="managed-picker">
+        {props.onSelectSetupOnly ? <ItemGroup surface="none">
+            <Item testID="managed-picker.setup-only" title={t('machinePresets.setup.title')}
+                subtitle={t('machinePresets.setupOnlyPurpose')} subtitleLines={0}
+                disabled={!catalog.binding}
+                onPress={() => { if (catalog.binding?.isCurrent()) props.onSelectSetupOnly?.(props.serverId); }} />
+        </ItemGroup> : null}
         {approval.approvalId ? <AttentionBanner testID="managed-picker.approval" title={t('approvals.title')} description={t('approvals.status.open')}
             action={{ label: t('approvals.details'), onPress: openApproval }} /> : null}
         {(props.presetOnly || !scope.hasCandidates) && !shown && catalog.error ? <SurfaceStateCard testID="managed-picker.unavailable" kind="error"

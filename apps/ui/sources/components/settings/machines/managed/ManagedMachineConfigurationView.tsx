@@ -259,8 +259,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const compact = useViewportClass() === 'compact';
     const machineListSettled = useIsMachineListSettled(props.serverId);
     const [draft, setDraft] = React.useState<ManagedConfiguratorDraft | null>(null);
-    // A setup-only preset (no creation part) is edited in this same editor: only its name and setup, no provider.
-    const setupOnlyEdit = props.presetOnly === true && !!props.presetId && !props.provisioner;
+    // A setup-only preset uses this editor for its name and setup, with no provider.
+    const setupOnlyEdit = props.presetOnly === true && !props.provisioner && (!!props.presetId || !!props.presetContinuation);
+    const createsSetupOnly = setupOnlyEdit && !props.presetId;
     const [setupOnlyDraft, setSetupOnlyDraft] = React.useState<MachinePresetEditDraft | null>(null);
     const [preset, setPreset] = React.useState<OpenedManagedMachinePresetV1 | null>(null);
     const creationPreset = hasOpenedManagedMachinePresetCreationV1(preset) ? preset : undefined;
@@ -305,7 +306,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const catalog = useManagedConfigurationProvisioners({ serverId: props.serverId, provisionerKey: props.provisioner,
         catalogContributionKey: props.provisioner, onApprovalPending,
         presetOnly: props.presetOnly === true, standalone: !props.presetOnly && !props.presetId, pooled: pooledDraft,
-        enabled: !setupOnlyEdit && (!delegatedPreset || props.presetOnly === true) && (!props.presetId || !!creationPreset),
+        enabled: !setupOnlyEdit && !delegatedPreset && (!props.presetId || !!creationPreset),
         controllerCandidate, controllerIsNamed: scope.controllerIsNamed });
     const { accountAcquire, accountHost, hostAvailability, requestedController, catalogController, catalogPlacementAvailable,
         provisioner: catalogProvisioner } = catalog;
@@ -651,6 +652,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
 
     React.useEffect(() => {
         if (teamDenied) return;
+        if (createsSetupOnly) {
+            if (continuationSetup?.ok) setSetupOnlyDraft(current => current ?? continuationSetup.draft);
+            else if (continuationSetup?.ok === false) setError('machine_setup_conflict', 'save');
+            return;
+        }
         const row = presetQuery.state.value;
         if (row) {
             const creationRow = hasOpenedManagedMachinePresetCreationV1(row) ? row : undefined;
@@ -676,7 +682,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 preset: { ...current.preset, revision: row.revision, name: row.name } } : current);
         }
         if (presetQuery.state.error) setError(presetQuery.state.error);
-    }, [presetQuery.state.value, presetQuery.state.error, props.provisioner, teamDenied, continuation, continuationSeed, continuationSetup, setError]);
+    }, [presetQuery.state.value, presetQuery.state.error, props.provisioner, teamDenied, createsSetupOnly, continuation, continuationSeed, continuationSetup, setError]);
 
     const readOptions = React.useCallback(() => {
         optionsAbort.current?.abort();
@@ -1000,7 +1006,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         } catch { if (!abort.signal.aborted) failed('unavailable', 'save'); }
         return false;
     };
-    const maySaveSetupOnly = !!setupOnlyDraft && !!preset && preset.archivedAt === undefined && !!presetClient
+    const maySaveSetupOnly = !!setupOnlyDraft?.name.trim() && (createsSetupOnly || !!preset && preset.archivedAt === undefined) && !!presetClient
         && teamWritable && !!activeBinding?.isCurrent() && !busy;
     const completeCreation = (managedId: string) => {
         if (!activeBinding?.isCurrent()) return;
@@ -1368,7 +1374,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             const name = await Modal.prompt(t('managedMachines.receipt.rename'), undefined, { defaultValue: setupOnlyDraft.name });
             if (name?.trim() && activeBinding.isCurrent()) setSetupOnlyDraft(current => current ? { ...current, name: name.trim() } : current);
         };
-        const name = setupOnlyDraft?.name ?? preset?.name ?? t('machinePresets.title');
+        const name = setupOnlyDraft?.name || preset?.name || t('machinePresets.title');
         const setupMark = preset ? (size: number) => <ManagedPresetMark serverId={props.serverId} preset={preset} size={size} /> : () => null;
         return <ManagedMachineConfigurator title={name} description={t('machinePresets.setupOnlyEditNote')}
             mark={setupMark(MANAGED_PROVISIONER_MARK_SIZE.header)} compact={compact} testID="managed-config"
