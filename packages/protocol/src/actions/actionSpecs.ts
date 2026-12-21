@@ -187,6 +187,7 @@ import {
   PLUGIN_SURFACE_EXCLUSION_REASONS,
   PluginInvocableActionIdSchema,
   isPluginSurfaceExcludedActionId,
+  isWorkflowStepOnlyActionIdV1,
   type HumanSecretApiExcludedActionId,
   type InternalActionId,
   type PluginInvocableActionId,
@@ -2403,7 +2404,9 @@ export function isWorkflowStepActionSpecV1(spec: Readonly<{
   surfaces: Readonly<{ agent: boolean }>;
   executionPlacement?: ActionSpec['executionPlacement'];
 }>): boolean {
-  if (!spec.surfaces.agent || spec.executionPlacement === 'client') return false;
+  if (spec.executionPlacement === 'client') return false;
+  if (isWorkflowStepOnlyActionIdV1(spec.id)) return true;
+  if (!spec.surfaces.agent) return false;
   return parseQualifiedPluginActionId(spec.id)
     ? spec.executionPlacement === 'machine' || spec.executionPlacement === 'account'
     : !isWorkflowRunActionIdV1(spec.id) || isWorkflowRunSummaryActionIdV1(spec.id);

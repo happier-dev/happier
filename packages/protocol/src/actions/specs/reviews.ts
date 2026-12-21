@@ -115,9 +115,7 @@ function createReviewActionSpecs(): readonly [
     title: 'Finish Review round', safety: 'safe', sideEffectClass: 'external', placements: [],
     description: 'Settle one admitted Review round from its host-published reviewer outcomes.',
     inputHints: { description: 'Finish the round using the results submitted by its reviewers.', fields: [], },
-    surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: false },
-    bindings: { mcpToolName: 'review_settle_round', voiceClientToolName: 'review_settle_round' },
-    cli: { acceptsServerId: true, commands: [{ path: ['review', 'settle-round'], visibility: 'canonical' }] },
+    surfaces: { ui: false, cli: false, agent: false, mcp: false, voice: false, rpc: false },
     inputSchema: ReviewSettleRoundInputV1Schema, outputSchema: ReviewRoundBindingV1Schema,
   } satisfies PreNormalizedActionSpec,
   {

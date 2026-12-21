@@ -747,7 +747,6 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "review.new_round",
   "review.prepare_round",
   "review.reviewers.set",
-  "review.settle_round",
   "review.start",
   "review.verdict.submit",
   "review.walkthrough",
@@ -3453,7 +3452,6 @@ export type GeneratedActions = Readonly<{
     readonly reviewers: Readonly<{
       readonly set: (input: PublicActionInputById["review.reviewers.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.reviewers.set">>;
     }> ;
-    readonly settleRound: (input: PublicActionInputById["review.settle_round"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.settle_round">>;
     readonly start: (input: PublicActionInputById["review.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.start">>;
     readonly verdict: Readonly<{
       readonly submit: (input: PublicActionInputById["review.verdict.submit"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.verdict.submit">>;
@@ -7171,7 +7169,6 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         reviewers: {
           set: (input: PublicActionInputById["review.reviewers.set"], options?: ActionExecutionOptions) => execute("review.reviewers.set", input, options),
         },
-        settleRound: (input: PublicActionInputById["review.settle_round"], options?: ActionExecutionOptions) => execute("review.settle_round", input, options),
         start: (input: PublicActionInputById["review.start"], options?: ActionExecutionOptions) => execute("review.start", input, options),
         verdict: {
           submit: (input: PublicActionInputById["review.verdict.submit"], options?: ActionExecutionOptions) => execute("review.verdict.submit", input, options),

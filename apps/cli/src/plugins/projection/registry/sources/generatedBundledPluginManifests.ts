@@ -2848,7 +2848,6 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "reviewers",
       "verdict",
       "prepare-round",
-      "settle-round",
       "new-round",
       "get",
       "history",

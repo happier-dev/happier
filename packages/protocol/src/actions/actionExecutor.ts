@@ -576,7 +576,7 @@ import { executeDeploymentAction, executeEnvironmentMaintenance } from './execut
 import { readDeploySuggestionCatalogV1 } from './executor/deploySuggestions.js';
 import { DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1, DEPLOYMENT_SUGGESTIONS_CHECK_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, isDeploymentBrokerCredentialActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { checkDeploySuggestionV1 } from '../deployments/suggestions/deploySuggestionsV1.js';
-import { isInternalActionId } from './pluginActionSurface.js';
+import { isInternalActionId, isWorkflowStepOnlyActionIdV1 } from './pluginActionSurface.js';
 import {
   ManagedSessionHookActionInputV1Schema,
   PluginSessionHookInstallActionInputV1Schema,
@@ -1338,7 +1338,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       // from an exact lookup or invocation and explain it to the person.
       ...(isMemoryWriteActionV1(spec.id) && !(surface === 'voice' && purpose === 'catalog_search')
         ? { sessionMemoryEnabled: deps.readSessionMemoryEnabled?.(ctx) } : {}),
-      ...(hostInternal || boundRpcCarrier ? { hostInternal: true } : {}),
+      ...(hostInternal || boundRpcCarrier
+        || (ctx.actionCaller?.kind === 'workflowRun' && isWorkflowStepOnlyActionIdV1(spec.id))
+        ? { hostInternal: true } : {}),
       ...(hostInternal ? { placement: ctx.placement } : {}),
     });
   }
@@ -7633,7 +7635,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 query: typeof data.query === 'string' ? data.query : '',
                 limit: data.limit === null || typeof data.limit === 'number' ? data.limit : undefined,
                 isActionEnabled: (id) => !credentialScopeFailure(id, discoveryContext, undefined, true)
-                  && (purpose === 'automation' ? isHostInternalActionEnabled(getActionSpec(id), discoveryContext, readInvocationSettings)
+                  && (purpose === 'automation' || (purpose === 'workflow_step' && isWorkflowStepOnlyActionIdV1(id))
+                    ? isHostInternalActionEnabled(getActionSpec(id), discoveryContext, readInvocationSettings)
                     : resolveAvailabilityForContext(getActionSpec(id), discoveryContext, false, 'catalog_search', readInvocationSettings)?.available === true),
                 additionalDefinitions: listContributedActionDefinitions().filter((definition) => (
                   isContributedActionDefinitionEnabled(definition, discoveryContext, readInvocationSettings)
@@ -7675,7 +7678,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             if (credentialFailure) return credentialFailure;
             // Workflow preparation reads the same published contract through the
             // app relay, including for steps with no direct app dispatch.
-            const workflowStepRead = ctx.surface === 'ui' && isWorkflowStepActionSpecV1(requestedSpec);
+            const workflowStepRead = ctx.surface === 'ui' && isWorkflowStepActionSpecV1(requestedSpec)
+              || ctx.workflowActionContractRead === true && isWorkflowStepOnlyActionIdV1(requestedId);
             const requestedAvailability = resolveAvailabilityForContext(requestedSpec, ctx, workflowStepRead);
             if ((ctx.surface === 'voice' && !getActionSpecForCatalogSurface({
               id: requestedSpec.id as ActionId, surface: 'voice', voiceTransport: ctx.voiceActionTransport ?? 'named_only',

@@ -685,6 +685,8 @@ export type AdmittedClientActionContext = ActionExecutorContext & Readonly<{
 }>;
 
 export type ActionExecutorContext = Readonly<{
+  /** Host-local declaration read for Workflow materialization. Grants no execution authority. */
+  workflowActionContractRead?: true;
   /** Host-only handoff from an admitted Board source to the signed Workflow Usage writer. */
   retainBoardDigestSourceUsage?: (usage: Promise<import('../../workflows/workflowProgressV1.js').WorkflowPaidWorkSourceV1 | undefined>) => void;
   /** Host-local tool adaptation. The placement owner supplies its current declaration. */

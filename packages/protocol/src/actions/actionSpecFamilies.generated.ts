@@ -1743,7 +1743,6 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["review_human_get", "review.human.get"],
   ["review_reviewers_set", "review.reviewers.set"],
   ["review_prepare_round", "review.prepare_round"],
-  ["review_settle_round", "review.settle_round"],
   ["review_new_round", "review.new_round"],
   ["reviews_list", "reviews.list"],
   ["review_get", "review.get"],

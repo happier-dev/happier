@@ -982,7 +982,6 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"review.reviewers.set","path":["review","reviewers","set"],"visibility":"canonical","pattern":["review","reviewers","set"]},
   {"actionId":"review.verdict.submit","path":["review","verdict","submit"],"visibility":"canonical","pattern":["review","verdict","submit"]},
   {"actionId":"review.prepare_round","path":["review","prepare-round"],"visibility":"canonical","pattern":["review","prepare-round"]},
-  {"actionId":"review.settle_round","path":["review","settle-round"],"visibility":"canonical","pattern":["review","settle-round"]},
   {"actionId":"review.new_round","path":["review","new-round"],"visibility":"canonical","pattern":["review","new-round"]},
   {"actionId":"reviews.list","path":["reviews","list"],"visibility":"canonical","pattern":["reviews","list"]},
   {"actionId":"review.get","path":["review","get"],"visibility":"canonical","pattern":["review","get"]},

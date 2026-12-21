@@ -710,10 +710,11 @@ type ActionSurfaceSearchParams = ActionCatalogScope & Readonly<{
 function rankActionSpecsForSurface(params: ActionSurfaceSearchParams): readonly ActionDefinitionSearchCandidate[] {
   const catalog = params.purpose === 'automation' ? { ...params, surface: null }
     : params.purpose === 'workflow_step' ? { ...params, surface: 'agent' as const } : params;
-  const specs = listActionSpecsForCatalogSurface(catalog);
-  const hostDefinitions = specs
-    .filter(spec => params.purpose !== 'workflow_step' || isWorkflowStepActionSpecV1(spec))
-    .map((spec) => getHostActionSearchSummary(spec, params));
+  const specs = params.purpose === 'workflow_step'
+    ? listActionSpecs().filter(spec => isWorkflowStepActionSpecV1(spec)
+      && (params.isActionEnabled?.(spec.id as ActionId) ?? true))
+    : listActionSpecsForCatalogSurface(catalog);
+  const hostDefinitions = specs.map(spec => getHostActionSearchSummary(spec, params));
   const hostIds = new Set(hostDefinitions.map((summary) => summary.id));
   const additionalDefinitions = (params.additionalDefinitions ?? [])
     .filter((definition) => (

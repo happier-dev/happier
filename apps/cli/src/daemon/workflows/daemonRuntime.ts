@@ -413,6 +413,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             read: async input => {
               const result = await actionExecutor.execute('action.spec.get', input, {
                 surface: contributed ? 'agent' : 'cli', authority: 'account_automation',
+                workflowActionContractRead: true,
                 externalActionTarget: { kind: 'machine', machineId: target.machineId, project: { machineId: target.machineId, directory: target.directory } },
                 ...(target.signal ? { signal: target.signal } : {}),
               });

@@ -487,7 +487,6 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "review_new_round",
   "review_prepare_round",
   "review_reviewers_set",
-  "review_settle_round",
   "review_start",
   "review_walkthrough",
   "reviews_comments_bulkTransition",

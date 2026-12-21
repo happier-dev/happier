@@ -3,7 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 import {
   ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ACTION_IDS, ActionIdSchema, MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1,
-  SESSION_WAKE_ACTION_IDS_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1, type ActionId } from './actionIds.js';
+  REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_WAKE_ACTION_IDS_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 
@@ -27,6 +27,7 @@ export const INTERNAL_ACTION_REASONS = Object.freeze({
   [DISCUSSION_REACTION_MUTATE_ACTION_ID_V1]: 'A person reacts from a mounted Discussion with its content key.',
   [MCP_APP_RESOURCE_READ_ACTION_ID_V1]: 'Only the mounted Session tool item opens its MCP App resource.',
   [MCP_APP_TOOL_CALL_ACTION_ID_V1]: 'Only the live Session MCP App host admits its guest tool calls.',
+  [REVIEW_SETTLE_ROUND_ACTION_ID_V1]: 'Only an admitted Workflow step settles the Review round from reviewer receipts.',
   'teams.invitations.accept.prepareApproval': 'Authenticated host preparation exchanges an invitation bearer for Account-bound deferred-approval custody; callers invoke teams.invitations.accept.',
 } as const satisfies Readonly<Partial<Record<ActionId, string>>>);
 
@@ -40,6 +41,10 @@ const INTERNAL_ACTION_ID_SET = new Set<ActionId>(INTERNAL_ACTION_IDS);
 
 export function isInternalActionId(actionId: string): actionId is InternalActionId {
   return INTERNAL_ACTION_ID_SET.has(actionId as ActionId);
+}
+
+export function isWorkflowStepOnlyActionIdV1(actionId: string): boolean {
+  return actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1;
 }
 
 /** Interactive Account operations whose inputs or outputs contain human credentials. */
