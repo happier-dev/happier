@@ -2980,7 +2980,7 @@ describe('serverProfiles', () => {
         const sharedStorage = globalThis.window.localStorage;
         const originalGetItem = sharedStorage.getItem.bind(sharedStorage);
         let interleaved = false;
-        let tabAWrite: Promise<void> | null = null;
+        let tabAWrite: ReturnType<typeof tabA.setAccountServiceEndpoint> | null = null;
 
         sharedStorage.getItem = (key: string): string | null => {
             const captured = originalGetItem(key);

@@ -22,7 +22,7 @@ import type { ServerSelectionGroup } from './selection/serverSelectionTypes';
 import { withHomeMutationAuthority, type HomeMutationAuthority } from './homeMutationLock';
 import { parseHomeAddressSelection, readHomeAddressSelection, resolveHomeConnectionAddress, type HomeAddressSelection } from './homeAddressSelection';
 import { readOrganizationPolicy, assertOrganizationHomeSelectionAllowed } from '@/sync/domains/organizationPolicy/organizationPolicy';
-import { assertOrganizationPolicyActionAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { assertOrganizationPolicyEndpointAllowed, getOrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
@@ -2089,14 +2089,18 @@ export function subscribeAccountServiceEndpoint(listener: (endpoint: AccountServ
     return () => accountServiceEndpointListeners.delete(listener);
 }
 
-export function setAccountServiceEndpoint(endpoint: AccountServiceEndpointV1): Promise<void> {
-    assertOrganizationPolicyActionAllowed(readOrganizationPolicy(), 'accountService');
+export function setAccountServiceEndpoint(endpoint: AccountServiceEndpointV1): Promise<'managed' | 'saved'> {
+    const policy = readOrganizationPolicy();
+    assertOrganizationPolicyEndpointAllowed(policy, 'accountService', endpoint.url);
     const parsed = parseAccountServiceEndpoint(endpoint);
     if (!parsed) throw new Error('Invalid Account Service endpoint');
+    // The policy already selects this service. Keep the underlying preference for policy removal.
+    if (getOrganizationPolicyLock(policy, 'accountService')) return Promise.resolve('managed');
     return withPersistedStateMutation(() => {
         const state = readPersistedState();
         writePersistedState({ ...state, accountServiceEndpoint: parsed });
         notifyIndependentListeners(accountServiceEndpointListeners, [parsed], 'account_service_endpoint_changed');
+        return 'saved' as const;
     });
 }
 

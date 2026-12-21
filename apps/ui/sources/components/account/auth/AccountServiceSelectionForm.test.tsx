@@ -10,6 +10,7 @@ const network = vi.hoisted(() => ({ request: vi.fn() }));
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
 import { selectAccountServiceEndpoint } from '@/sync/ops/accountDirectory/selectAccountServiceEndpoint';
+import { getAccountServiceEndpointSnapshot } from '@/sync/domains/server/serverProfiles';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -41,7 +42,7 @@ describe('AccountServiceSelectionForm', () => {
         vi.unstubAllGlobals();
     });
 
-    it('offers the managed service and explains why a different service is disabled', async () => {
+    it('continues with the managed service while a different service remains disabled', async () => {
         vi.stubGlobal('isTauri', true);
         vi.stubGlobal('document', {});
         vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn(), __HAPPIER_WEB_RUNTIME_CONFIG__: {
@@ -49,11 +50,15 @@ describe('AccountServiceSelectionForm', () => {
                 supportUrl: 'https://support.example.test',
                 accountService: { url: 'https://directory.example.test', locked: true } }),
         } });
+        network.request.mockImplementation(async (_endpoint: string, requestPath: string) => requestPath === '/v1/auth/entry'
+            ? authEntryResponse() : Response.json(supportedAccountService('srv_managed_service')));
         const onBack = vi.fn();
+        const onSelect = vi.fn(selectAccountServiceEndpoint);
+        const selectedPreference = getAccountServiceEndpointSnapshot();
         const { AccountServiceSelectionForm } = await import('./AccountServiceSelectionForm');
         const screen = await renderScreen(<AccountServiceSelectionForm
             currentEndpoint={{ url: 'https://directory.example.test', source: 'default' }}
-            onBack={onBack} onSelect={vi.fn()}
+            onBack={onBack} onSelect={onSelect}
         />);
         expect(screen.findByTestId('account-service-current-choice')?.props.disabled).toBe(false);
         expect(screen.getTextContent()).toContain('organizationPolicy.lockedExplanation');
@@ -61,6 +66,12 @@ describe('AccountServiceSelectionForm', () => {
         expect(screen.findByTestId('account-service-url-input')).toBeNull();
         expect(screen.findByTestId('organization-policy-accountService')).not.toBeNull();
         expect(screen.findByTestId('organization-policy-accountService-support')).not.toBeNull();
+        await screen.pressByTestIdAsync('account-service-current-choice');
+        await expect(onSelect.mock.results[0]?.value).resolves.toEqual({ kind: 'selected' });
+        expect(getAccountServiceEndpointSnapshot()).toEqual(selectedPreference);
+        expect(screen.findByTestId('account-service-url-error')).toBeNull();
+        expect(screen.findByTestId('account-service-url-input')).toBeNull();
+
         await screen.pressByTestIdAsync('unauth-shell-back-chevron');
         expect(onBack).toHaveBeenCalledOnce();
     });

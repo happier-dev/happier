@@ -313,8 +313,8 @@ export function AccountServiceSettingsSection(): React.ReactElement {
     }, [invalidateAttempts, serviceKey]);
 
     // Reads the stored sign-in for the service's identity: the one this device already recorded,
-    // or, for a service chosen before its identity was known, the one discovery observes (which
-    // is then recorded).
+    // or the one discovery observes. User selections record the observed identity.
+    // Managed selections continue to use discovery for that identity.
     const recordedIdentity = endpoint.serverIdentityId?.trim() || null;
     const serviceIdentity = recordedIdentity ?? discovery?.serverIdentityId ?? null;
     React.useEffect(() => {
@@ -334,8 +334,8 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                 });
                 if (cancelled) return;
                 if (!recordedIdentity) {
-                    await setAccountServiceEndpoint({ ...endpoint, serverIdentityId: serviceIdentity });
-                    return;
+                    const selection = await setAccountServiceEndpoint({ ...endpoint, serverIdentityId: serviceIdentity });
+                    if (cancelled || selection === 'saved') return;
                 }
                 setCredentialView((current) => (
                     current.kind === 'credential_expired' && current.serviceKey === requestedServiceKey
