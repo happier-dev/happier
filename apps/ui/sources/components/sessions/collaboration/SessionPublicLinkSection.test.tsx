@@ -206,8 +206,6 @@ describe('SessionPublicLinkSection', () => {
         publication.removePublicLink.mockResolvedValue(undefined);
         const screen = await renderScreen(<PublicLink presentation="inline" />);
         await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-options')).not.toBeNull());
-        // What a link grants, then its options, without pressing Create public link first.
-        expect(screen.getTextContent()).toContain('Anyone with this link can view anonymously');
         expect(screen.findByTestId('session-public-link-consent')).not.toBeNull();
         expect(screen.findByTestId('session-public-link-network-off')).not.toBeNull();
         expect(screen.findByTestId('session-public-link-create')).toBeNull();

@@ -39,7 +39,7 @@ export function showSessionShareSheet(request: SessionShareRequest & Readonly<{ 
         component: SessionShareModal,
         props,
         title: t('shareSheet.documents.shareTitle', { name: t('session.untitled') }),
-        subtitle: `${t('session.sharing.session')} · ${request.target.sessionId}`,
+        subtitle: t('session.sharing.session'),
         testID: 'session-share-modal',
         ...(anchor ? { anchor } : {}),
     });

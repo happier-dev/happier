@@ -571,7 +571,7 @@ describe('SessionCollaborationSurface', () => {
             title = chrome?.kind === 'card' ? chrome.title : undefined;
         });
         await vi.waitFor(() => expect(title).toBe(t('shareSheet.documents.shareTitle', { name: 'Release notes' })));
-        expect(readPresentedSessionShare()?.chrome?.subtitle).toBe(`${t('session.sharing.session')} · same-id`);
+        expect(readPresentedSessionShare()?.chrome?.subtitle).toBe(t('session.sharing.session'));
         await sheet.unmount();
         await pane.unmount();
     });
