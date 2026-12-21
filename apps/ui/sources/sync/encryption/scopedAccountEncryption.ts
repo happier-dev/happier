@@ -42,7 +42,7 @@ type AccountEncryptionOwner = {
     pending: Promise<Encryption | null>;
     identityInvalidated: boolean;
     checkingIdentity: Promise<Encryption | null> | null;
-    readIdentity: ((onAdmission?: HomeAdmissionReadObservation) => Promise<AccountEncryptionIdentity>) | null;
+    readIdentity: ((onAdmission?: HomeAdmissionReadObservation, seedSocketBootWitness?: true) => Promise<AccountEncryptionIdentity>) | null;
     unsubscribeMode: () => void;
 };
 
@@ -131,6 +131,8 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
     credentials: AuthCredentials;
     onAdmission?: HomeAdmissionReadObservation;
     observedIdentity?: AccountEncryptionIdentity;
+    /** Opt-in for active socket-boot connection attempts (syncInit / switchServer) immediately followed by apiSocket.initialize. */
+    seedSocketBootWitness?: true;
 }>): Promise<Encryption | null> {
     const serverId = resolveServerProfileScopeIdForIdentifier(params.serverId);
     const serverUrl = canonicalizeServerUrl(params.serverUrl);
@@ -148,7 +150,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
             previous.checkingIdentity = previous.pending.then(async encryption => {
                 previous.identityInvalidated = false;
                 if (!previous.readIdentity) throw new AccountEncryptionMaterialUnavailableError();
-                const identity = await previous.readIdentity(params.onAdmission);
+                const identity = await previous.readIdentity(params.onAdmission, params.seedSocketBootWitness);
                 if (!isOwnerCurrent(previous)) {
                     throw new AccountEncryptionMaterialUnavailableError('Captured Account encryption material was retired');
                 }
@@ -205,7 +207,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                 // Re-admit on demand; invalidation alone cannot retire material.
                 owner.identityInvalidated = true;
             }, serverId);
-            owner.readIdentity = async (onAdmission) => {
+            owner.readIdentity = async (onAdmission, seedSocketBootWitness) => {
                 // Material survives access renewal. Use the current bearer for each demanded identity read.
                 const credentials = owner.requestCredentials;
                 const observation = captureAccountEncryptionObservationForHome({ serverId, endpointUrl: serverUrl, credentials });
@@ -231,7 +233,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                         request,
                         readTransport: transport,
                         usage: 'identity',
-                        seedSocketBootWitness: true,
+                        ...(seedSocketBootWitness ? { seedSocketBootWitness: true } : {}),
                         ...(onAdmission?.signal ? { signal: onAdmission.signal } : {}),
                     });
                     onAdmission?.publish({ kind: 'ready' });
@@ -247,7 +249,7 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                     throw error;
                 }
             };
-            const identity = params.observedIdentity ?? await owner.readIdentity(params.onAdmission);
+            const identity = params.observedIdentity ?? await owner.readIdentity(params.onAdmission, params.seedSocketBootWitness);
             if (!isOwnerCurrent(owner)) {
                 throw new AccountEncryptionMaterialUnavailableError('Captured Account encryption material was retired');
             }

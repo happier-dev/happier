@@ -4211,7 +4211,7 @@ class Sync {
         try {
             const encryption = await resolveScopedAccountEncryption({
                 serverId: encryptionTarget.serverId, serverUrl: encryptionTarget.serverUrl, credentials: preparedCredentials,
-                onAdmission: target?.onHomeAdmission,
+                onAdmission: target?.onHomeAdmission, seedSocketBootWitness: true,
             });
 
             assertSyncServerTargetCurrent(target);
@@ -17314,7 +17314,7 @@ async function syncInit(credentials: AuthCredentials, restore: boolean, target?:
     try {
         const encryption = await resolveScopedAccountEncryption({
             serverId: encryptionTarget.serverId, serverUrl: encryptionTarget.serverUrl, credentials: preparedCredentials,
-            onAdmission: target?.onHomeAdmission,
+            onAdmission: target?.onHomeAdmission, seedSocketBootWitness: true,
         }).catch((error: unknown) => {
             // A locked device starts no Sync, but its shell must still reach Account
             // encryption settings, where this device reclassifies its keys.

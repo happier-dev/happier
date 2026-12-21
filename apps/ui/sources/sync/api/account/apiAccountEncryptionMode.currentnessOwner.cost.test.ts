@@ -410,11 +410,12 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
             credentials,
             profile: { serverUrl: home.serverUrl },
         });
-        // 1. Warm Reopen caller #1: resolveScopedAccountEncryption before socket init -> 1 GET.
+        // 1. Warm Reopen caller #1: resolveScopedAccountEncryption (with syncInit/switchServer seedSocketBootWitness: true) before socket init -> 1 GET.
         const encryption = await resolveScopedAccountEncryption({
             serverId: home.id,
             serverUrl: home.serverUrl,
             credentials,
+            seedSocketBootWitness: true,
         });
         expect(encryption).toBeNull();
         expect(currentnessCalls).toBe(1);
@@ -885,19 +886,21 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
         }
     });
 
-    it("never lets a finite v1 read outside any connection attempt mask v2 on a later first-ever socket connection", async () => {
+    it("never lets a cold finite resolveScopedAccountEncryption v1 read mask v2 on a later first-ever socket connection", async () => {
         vi.stubEnv("EXPO_PUBLIC_HAPPY_STORAGE_SCOPE", `curr-owner-cold-finite-v2-${crypto.randomUUID()}`);
         const { upsertAndActivateServer } = await import("@/sync/domains/server/serverRuntime");
-        const { createCapturedServerReadTransport } = await import("@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport");
+        const { resolveScopedAccountEncryption } = await import("@/sync/encryption/scopedAccountEncryption");
         const {
             createSocketAccountEncryptionObservation,
-            fetchAccountEncryptionIdentity,
-            fetchOperationAccountEncryptionIdentity,
             invalidateAccountEncryptionModeCache,
         } = await import("./apiAccountEncryptionMode");
 
         const home = await upsertAndActivateServer({ serverUrl: "https://curr-owner-cold-finite-v2.example.test", name: "Curr Owner Cold Finite V2" });
-        const credentials = { token: "e30.eyJzdWIiOiJhY2N0LWNvbGQtZmluaXRlLXYyIn0.sig" };
+        const credentials = {
+            token: "e30.eyJzdWIiOiJhY2N0LWNvbGQtZmluaXRlLXYyIn0.sig",
+            secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            custody: "historical" as const,
+        };
 
         let version = 1;
         setRuntimeFetch(async (url) => {
@@ -915,14 +918,13 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
         });
 
         const rawRequest = createServerFetchAtEndpoint({ endpointUrl: home.serverUrl, serverId: home.id, credentials });
-        const profile = createCapturedServerReadTransport({
+        // 1. Cold finite scoped reader (like resolveServerAccountRequestContext, without seedSocketBootWitness) observes v1.
+        const encryption = await resolveScopedAccountEncryption({
             serverId: home.id,
+            serverUrl: home.serverUrl,
             credentials,
-            profile: { serverUrl: home.serverUrl },
         });
-        // 1. Cold finite read outside any connection attempt observes v1.
-        const w1 = await fetchOperationAccountEncryptionIdentity(credentials, { request: rawRequest, readTransport: profile });
-        expect(w1.updatedAt).toBe(1);
+        expect(encryption).toBeNull();
 
         // 2. Server moves to v2 before any socket has ever been constructed.
         version = 2;
@@ -940,7 +942,7 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
         try {
             firstSocket.connected();
             const w2 = await firstSocket.binding.read();
-            expect(w2.updatedAt, "first-ever socket connection must observe v2, not stale v1 from prior cold finite read").toBe(2);
+            expect(w2.updatedAt, "first-ever socket connection must observe v2, not stale v1 from prior cold finite scoped read").toBe(2);
         } finally {
             firstSocket.dispose();
             invalidateAccountEncryptionModeCache();
