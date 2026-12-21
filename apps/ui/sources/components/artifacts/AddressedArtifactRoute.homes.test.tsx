@@ -256,7 +256,7 @@ describe('A link naming a Home', () => {
     await page.unmount();
   });
 
-  it('names the phone header by its kind once a signed-out Home settles its link, never blank (G3b)', async () => {
+  it('names the phone header and the tab by its kind once a signed-out Home settles its link, never blank (G3b)', async () => {
     const { other, current, serverId } = await createHomes(document);
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     await TokenStorage.removeCredentialsForServerUrl(other.url, { serverId });
@@ -265,7 +265,11 @@ describe('A link naming a Home', () => {
     const { ArtifactDetailScreen } = await import('@/app/(app)/artifacts/[id]');
     const { t } = await import('@/text');
     const chromeTitles: (string | null | undefined)[] = [];
-    const publisher = { setTitle: (value: string | null | undefined) => { chromeTitles.push(value); } };
+    const pageTitles: (string | null | undefined)[] = [];
+    const publisher = {
+      setTitle: (value: string | null | undefined) => { chromeTitles.push(value); },
+      setPageTitle: (value: string | null | undefined) => { pageTitles.push(value); },
+    };
     const url = new URL(artifactViewRoute(ID, { serverId }), 'https://app.test');
     navigation.params = { id: ID, ...Object.fromEntries(url.searchParams) };
     const page = await current.fixture.render(<NavigationTitleChromeProvider showsTitle publisher={publisher}>
@@ -273,6 +277,8 @@ describe('A link naming a Home', () => {
     </NavigationTitleChromeProvider>);
     expect(await settledText(page)).toContain(t('homeGovernance.signedOutTitle'));
     await vi.waitFor(() => expect(chromeTitles.at(-1)).toBe(t('artifacts.kind')), WAIT);
+    // The desktop tab has no row to name it either; the settled refusal names it by its kind.
+    expect(pageTitles.at(-1)).toBe(t('artifacts.kind'));
     await page.unmount();
   });
 

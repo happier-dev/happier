@@ -204,11 +204,13 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     // A state standing in for the page names the phone header itself (its route title is only the parent's "Artifacts"):
     // nothing while the Artifact is unknown, then what the page is, an Artifact, once it settles, so the header never
     // repeats the state the body says (G3b). A pane leaves its host's title.
-    const titled = (title: string | null, node: React.ReactElement) => props.presentation === 'page'
-        ? <><NavigationChromeTitle title={title} />{node}</> : node;
+    // A settled state also names its desktop tab, which has no row or census to name a cold link (the tab's
+    // missing-Artifact title, "Artifact not found", or its kind).
+    const titled = (title: string | null, node: React.ReactElement, pageTitle?: string) => props.presentation === 'page'
+        ? <><NavigationChromeTitle title={title} pageTitle={pageTitle} />{node}</> : node;
     if (artifact === null || body.state === 'missing') {
         if (body.state === 'loading') return titled(null, <View style={styles.bodyPlaceholder} testID="artifact:bodyLoading" />);
-        if (failure) return titled(t('artifacts.kind'), failure);
+        if (failure) return titled(t('artifacts.kind'), failure, t('artifacts.kind'));
         return titled(t('artifacts.kind'),
             <SurfaceStateCard
                 testID="artifact:notFound"
@@ -221,6 +223,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
                     ? { label: t('artifacts.backToArtifacts'), onPress: () => router.push('/artifacts' as never) }
                     : undefined}
             />,
+            t('artifacts.notFound'),
         );
     }
     if (artifact.isDecrypted === false) {

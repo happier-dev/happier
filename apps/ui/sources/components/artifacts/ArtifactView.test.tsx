@@ -1428,18 +1428,24 @@ describe('Artifact composed view reads', () => {
         }
     });
 
-    it.each([{ status: 404, state: 'artifacts.notFound' }, { status: 403, state: 'artifacts.error' }] as const)('names the phone header by its kind once a cold Artifact fails to open, never blank and never the state its body already says (G3b, HTTP $status)', async ({ status, state }) => {
+    it.each([{ status: 404, state: 'artifacts.notFound', tab: 'artifacts.notFound' }, { status: 403, state: 'artifacts.error', tab: 'artifacts.kind' }] as const)('names the phone header by its kind once a cold Artifact fails to open, and its tab by what settled, never blank (G3b, HTTP $status)', async ({ status, state, tab }) => {
         await setup('document', undefined, false,
             request => request.path === '/v1/artifacts/document'
                 ? Response.json({ error: status === 404 ? 'not_found' : 'forbidden' }, { status }) : undefined, true);
         const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
         const { t } = await import('@/text');
         const chromeTitles: (string | null | undefined)[] = [];
-        const publisher = { setTitle: (value: string | null | undefined) => { chromeTitles.push(value); } };
+        const pageTitles: (string | null | undefined)[] = [];
+        const publisher = {
+            setTitle: (value: string | null | undefined) => { chromeTitles.push(value); },
+            setPageTitle: (value: string | null | undefined) => { pageTitles.push(value); },
+        };
         const screen = await renderScreen(<NavigationTitleChromeProvider showsTitle publisher={publisher}><OpenView id="document" /></NavigationTitleChromeProvider>);
         try {
             await vi.waitFor(() => expect(chromeTitles.at(-1)).toBe(t('artifacts.kind')), { timeout: 10_000 });
             expect(screen.getTextContent()).toContain(t(state));
+            // A desktop tab has no row or census to name a cold missing Artifact; the settled page names it (1440 blank tab).
+            expect(pageTitles.at(-1)).toBe(t(tab));
         } finally {
             await screen.unmount();
         }

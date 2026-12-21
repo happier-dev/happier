@@ -30,5 +30,5 @@ export function AddressedArtifactRoute(props: Readonly<{
     const card = <UnboundSessionHomeScopeCard testIDPrefix="addressed-artifact" serverId={props.serverId} resolution={resolution} />;
     // Until the Home answers the header stays unnamed (G3b); a settled refusal names what the page is, the card says why.
     return props.refusalTitle !== undefined && resolution.kind !== 'resolving'
-        ? <><NavigationChromeTitle title={props.refusalTitle} />{card}</> : card;
+        ? <><NavigationChromeTitle title={props.refusalTitle} pageTitle={props.refusalTitle} />{card}</> : card;
 }
