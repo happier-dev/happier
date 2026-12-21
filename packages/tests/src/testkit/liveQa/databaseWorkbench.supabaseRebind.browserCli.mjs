@@ -11,6 +11,8 @@ import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/databas
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 
 import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
+import { databaseWorkbenchHistoryMenu } from './databaseWorkbenchHistoryMenu.ts';
+import { replaySupabasePairedHistory } from './databaseWorkbench.supabasePairedHistory.mjs';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 import { databaseWorkbenchConnectedAccount } from './databaseWorkbenchConnectedAccount.mjs';
 import { openWorkbenchFromPalette } from './databaseWorkbenchPaletteReplay.mjs';
@@ -119,22 +121,23 @@ async function replaySupabaseLastLook(resources, { projectSourceId, environmentI
     console.log('PASS Supabase selected Last look remains populated after reopening and explains restricted statistics');
 }
 
-async function replay(resources, fixture, { rebindOnly, lastLook, palette }) {
+async function replay(resources, fixture, { rebindOnly, lastLook, palette, pairedHistory }) {
     const { accountId, homeId: serverId, signed, reviewed, cli } = resources;
     const { machineId } = signed;
     const { projectRef, providerAccountId, marker, token, writer, directReader, poolerReader } = fixture;
     const owned = { environmentId: null, projectSourceId: null, linkId: null, connection: null };
     const name = 'DBW Supabase replay ' + randomUUID();
-    const address = () => ({ serverId, environmentId: owned.environmentId });
+    const placements = [];
+    const address = (placement = owned) => ({ serverId, environmentId: placement.environmentId });
     const action = (id, input, options = {}) => reviewed(id,
         resources.action(id, input, options).then(unwrap), args => Object.entries(input).every(([key, value]) =>
             typeof value === 'object' || args?.[key] === value));
     const update = { change: true };
     const homeOnly = { onMachine: false };
     const updateHome = { ...update, ...homeOnly };
-    const environment = async () => {
-        const current = await action('deployments.environments.get', address(), homeOnly);
-        assert.equal(current.environment.projectSourceId, owned.projectSourceId);
+    const environment = async (placement = owned) => {
+        const current = await action('deployments.environments.get', address(placement), homeOnly);
+        assert.equal(current.environment.projectSourceId, placement.projectSourceId);
         assert.equal(current.environment.controllerMachineId, machineId);
         return current;
     };
@@ -149,63 +152,88 @@ async function replay(resources, fixture, { rebindOnly, lastLook, palette }) {
         assert(secret.secretRef && (secret.resourceRevision ?? secret.updatedAt));
         return { title, source: { kind: 'secret', ref: secret.secretRef, resourceRevision: secret.resourceRevision ?? secret.updatedAt } };
     };
-    const bind = async (role, source) => action('deployments.bindings.set', { ...address(),
-        expectedRevision: (await environment()).environment.revision,
-        set: [{ purpose: 'dataRole', targetLinkId: owned.linkId, role, source }], remove: [] }, update);
-    const retire = async () => {
-        if (owned.environmentId) {
-            let current = await environment();
-            const link = current.targetLinks.map(row => row.targetLink ?? row).find(row => row.id === owned.linkId && !row.deletedAtMs);
+    const bind = async (role, source, placement = owned) => action('deployments.bindings.set', { ...address(placement),
+        expectedRevision: (await environment(placement)).environment.revision,
+        set: [{ purpose: 'dataRole', targetLinkId: placement.linkId, role, source }], remove: [] }, update);
+    const retire = async placement => {
+        if (placement.environmentId) {
+            let current = await environment(placement);
+            const link = current.targetLinks.map(row => row.targetLink ?? row).find(row => row.id === placement.linkId && !row.deletedAtMs);
             if (link) {
-                await action('deployments.targets.unlink', { ...address(), expectedRevision: current.environment.revision,
+                await action('deployments.targets.unlink', { ...address(placement), expectedRevision: current.environment.revision,
                     targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: randomUUID(), detachKeepRunning: true }, update);
-                current = await environment();
+                current = await environment(placement);
             }
-            await action('deployments.environments.delete', { ...address(), expectedRevision: current.environment.revision,
+            await action('deployments.environments.delete', { ...address(placement), expectedRevision: current.environment.revision,
                 requestKey: randomUUID(), detachKeepRunning: true }, updateHome);
         }
-        if (owned.projectSourceId) {
-            const scope = { serverId, sourceId: owned.projectSourceId };
-            const { source } = await action('projects.sources.read', scope, homeOnly);
-            assert.equal(source.owner.accountId, accountId);
-            await action('projects.sources.delete', { ...scope, expectedRevision: source.revision }, updateHome);
-        }
+    };
+
+    const linkPlacement = async (placement, placementName, selectedProjectRef) => {
+        placements.push(placement);
+        const created = await action('deployments.environments.create', { serverId, name: placementName, requestKey: randomUUID(),
+            ...(owned.projectSourceId ? { projectSourceId: owned.projectSourceId }
+                : { newProject: { name: placementName, requestKey: randomUUID(), owner: { kind: 'account', accountId } } }),
+            definition: { from: 'compose', document: JSON.stringify({ services: { placeholder: { image: 'postgres:17' } } }),
+                services: ['placeholder'], profiles: [] },
+            protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', retainPreviousDeployments: 1,
+            controllerMachineId: machineId, buildMachineId: machineId }, update);
+        Object.assign(placement, { environmentId: created.environmentId, projectSourceId: created.projectSourceId ?? owned.projectSourceId });
+        assert(placement.environmentId && placement.projectSourceId);
+        const { pluginId } = supabase;
+        const principal = { kind: 'account', accountId,
+            purpose: { consumer: { pluginId, localId: 'projects-link' }, purpose: 'deploy-manage' },
+            target: { kind: 'account', account: owned.connection } };
+        const expectedRevision = (await environment(placement)).environment.revision;
+        const prepared = await action(pluginId + '/actions/projects-link', { ...address(placement), v: 1, expectedRevision,
+            projectRef: selectedProjectRef, providerAccountId, providerEnvironment: { kind: 'native', selection: { branchId: selectedProjectRef } },
+            credentialRef: owned.connection, credentialPrincipal: principal }, update);
+        assert(prepared.ready && prepared.providerIdentity.providerResourceId === selectedProjectRef);
+        const linked = await action('deployments.targets.link', { ...address(placement), expectedRevision, requestKey: randomUUID(),
+            role: 'data', machines: [], targetId: 'supabase-database', targetKind: 'supabase',
+            source: { kind: 'plugin', contribution: { pluginId, localId: 'database' } }, provider: {
+                credentialPrincipal: principal, providerIdentity: prepared.providerIdentity, providerEnvironment: prepared.providerEnvironment,
+                data: { engine: 'postgres', providerConsole: prepared.providerConsole } } }, update);
+        placement.linkId = linked.targetLinkId;
+        assert(placement.linkId);
+        const { targets } = await action(DATABASE_TARGETS_LIST_ACTION_ID_V1, { scope: { kind: 'environment',
+            environment: { ...address(placement), projectSourceId: placement.projectSourceId }, selection: { kind: 'managed_link', targetLinkId: placement.linkId } } });
+        const matches = targets.map(row => row.target).filter(target => target.kind === 'managed_deployment' && target.targetLinkId === placement.linkId
+            && target.platformProjectId === selectedProjectRef && target.branchId === selectedProjectRef && target.database === 'postgres');
+        assert.equal(matches.length, 1);
+        return matches[0];
     };
 
     let failed = false;
     try {
         ({ connection: owned.connection } = await databaseWorkbenchConnectedAccount(resources, supabase, { operation: 'connect', providerAccountId, token }));
         assert.deepEqual(owned.connection.service, supabase);
-        const created = await action('deployments.environments.create', { serverId, name, requestKey: randomUUID(),
-            newProject: { name, requestKey: randomUUID(), owner: { kind: 'account', accountId } },
-            definition: { from: 'compose', document: JSON.stringify({ services: { placeholder: { image: 'postgres:17' } } }),
-                services: ['placeholder'], profiles: [] },
-            protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', retainPreviousDeployments: 1,
-            controllerMachineId: machineId, buildMachineId: machineId }, update);
-        Object.assign(owned, { environmentId: created.environmentId, projectSourceId: created.projectSourceId });
-        assert(owned.environmentId && owned.projectSourceId);
-        const { pluginId } = supabase;
-        const principal = { kind: 'account', accountId,
-            purpose: { consumer: { pluginId, localId: 'projects-link' }, purpose: 'deploy-manage' },
-            target: { kind: 'account', account: owned.connection } };
-        const expectedRevision = (await environment()).environment.revision;
-        const prepared = await action(pluginId + '/actions/projects-link', { ...address(), v: 1, expectedRevision,
-            projectRef, providerAccountId, providerEnvironment: { kind: 'native', selection: { branchId: projectRef } },
-            credentialRef: owned.connection, credentialPrincipal: principal }, update);
-        assert(prepared.ready && prepared.providerIdentity.providerResourceId === projectRef);
-        const linked = await action('deployments.targets.link', { ...address(), expectedRevision, requestKey: randomUUID(),
-            role: 'data', machines: [], targetId: 'supabase-database', targetKind: 'supabase',
-            source: { kind: 'plugin', contribution: { pluginId, localId: 'database' } }, provider: {
-                credentialPrincipal: principal, providerIdentity: prepared.providerIdentity, providerEnvironment: prepared.providerEnvironment,
-                data: { engine: 'postgres', providerConsole: prepared.providerConsole } } }, update);
-        owned.linkId = linked.targetLinkId;
-        assert(owned.linkId);
-        const { targets } = await action(DATABASE_TARGETS_LIST_ACTION_ID_V1, { scope: { kind: 'environment',
-            environment: { ...address(), projectSourceId: owned.projectSourceId }, selection: { kind: 'managed_link', targetLinkId: owned.linkId } } });
-        const matches = targets.map(row => row.target).filter(target => target.kind === 'managed_deployment' && target.targetLinkId === owned.linkId
-            && target.platformProjectId === projectRef && target.branchId === projectRef && target.database === 'postgres');
-        assert.equal(matches.length, 1);
-        const target = matches[0];
+        const target = await linkPlacement(owned, name, projectRef);
+        if (pairedHistory) {
+            const { peer, historyReader, historyFirstMarker, historyAfterMarker } = fixture;
+            const sibling = { environmentId: null, projectSourceId: null, linkId: null };
+            assert.notEqual(peer.projectRef, projectRef);
+            await linkPlacement(sibling, name + ' sibling', peer.projectRef);
+            assert.equal(sibling.projectSourceId, owned.projectSourceId);
+            assert.notEqual(sibling.environmentId, owned.environmentId);
+            assert.notEqual(sibling.linkId, owned.linkId);
+            await bind('readOnlyPassword', (await saveSecret('History primary reader', historyReader)).source);
+            await bind('readOnlyPassword', (await saveSecret('History sibling reader', peer.poolerReader)).source, sibling);
+            const databaseRole = login => decodeURIComponent(new URL(login).username).split('.')[0];
+            await resources.browserStep((page, open) => replaySupabasePairedHistory({ page,
+                visitFirst: () => open('/deployments/' + encodeURIComponent(owned.projectSourceId), {
+                    deploymentEnvironment: owned.environmentId, deploymentService: owned.linkId,
+                }),
+                visitSecond: () => open('/deployments/' + encodeURIComponent(sibling.projectSourceId), {
+                    deploymentEnvironment: sibling.environmentId, deploymentService: sibling.linkId,
+                }),
+                firstMarker: historyFirstMarker, afterMarker: historyAfterMarker, secondMarker: peer.marker,
+                firstRole: databaseRole(historyReader), secondRole: databaseRole(peer.poolerReader),
+                focusMonaco: focusMonacoEditor, historyMenuFor: databaseWorkbenchHistoryMenu,
+            }));
+            console.log('PASS Supabase paired History clears only the selected Link and retains the draft and new query across reopen');
+            return;
+        }
 
         if (palette) {
             await bind('readOnlyPassword', (await saveSecret('Palette reader', fixture.paletteReader)).source);
@@ -242,11 +270,16 @@ async function replay(resources, fixture, { rebindOnly, lastLook, palette }) {
         failed = true;
         throw error;
     } finally {
-        const cleanup = [retire()];
-        if (owned.connection) cleanup.push(cleanup[0].catch(() => undefined).then(() => databaseWorkbenchConnectedAccount(resources, supabase, {
+        const results = await Promise.allSettled(placements.map(retire));
+        if (owned.projectSourceId) results.push(...await Promise.allSettled([(async () => {
+            const scope = { serverId, sourceId: owned.projectSourceId };
+            const { source } = await action('projects.sources.read', scope, homeOnly);
+            assert.equal(source.owner.accountId, accountId);
+            await action('projects.sources.delete', { ...scope, expectedRevision: source.revision }, updateHome);
+        })()]));
+        if (owned.connection) results.push(...await Promise.allSettled([databaseWorkbenchConnectedAccount(resources, supabase, {
             operation: 'revoke', connection: owned.connection,
-        })));
-        const results = await Promise.allSettled(cleanup);
+        })]));
         if (results.some(result => result.status === 'rejected')) {
             console.error('Owned Supabase link, Environment, Project or Account connection retirement incomplete');
             if (!failed) throw new Error('Disposable Supabase fixture retirement failed');
@@ -255,17 +288,20 @@ async function replay(resources, fixture, { rebindOnly, lastLook, palette }) {
 }
 
 const config = databaseWorkbenchConfiguration({ 'fixture-file': { type: 'string' }, 'rebind-only': { type: 'boolean' },
-    'last-look': { type: 'boolean' }, palette: { type: 'boolean' } });
+    'last-look': { type: 'boolean' }, palette: { type: 'boolean' }, 'paired-history': { type: 'boolean' } });
 assert(config.values['fixture-file'], 'Pass the private read-only Supabase fixture description');
-const { 'rebind-only': rebindOnly, 'last-look': lastLook, palette } = config.values;
-assert([rebindOnly, lastLook, palette].filter(Boolean).length <= 1, 'Select one Supabase replay');
+assert(['rebind-only', 'last-look', 'palette', 'paired-history'].filter(name => config.values[name]).length <= 1);
 if (config.values['check-config']) console.log('config parsed');
 else {
     const fixture = JSON.parse(await readFile(config.values['fixture-file'], 'utf8'));
-    const logins = palette ? [fixture.paletteReader]
-        : lastLook ? [fixture.statsReader]
-        : [fixture.writer, fixture.directReader, fixture.poolerReader];
-    assert([fixture.projectRef, fixture.providerAccountId, fixture.token, fixture.marker, ...logins]
+    const lastLook = config.values['last-look'];
+    const pairedHistory = config.values['paired-history'];
+    const palette = config.values.palette;
+    const witnesses = palette ? [fixture.marker, fixture.paletteReader]
+        : pairedHistory ? [fixture.historyReader, fixture.historyFirstMarker, fixture.historyAfterMarker,
+        fixture.peer?.projectRef, fixture.peer?.poolerReader, fixture.peer?.marker]
+        : lastLook ? [fixture.marker, fixture.statsReader] : [fixture.marker, fixture.writer, fixture.directReader, fixture.poolerReader];
+    assert([fixture.projectRef, fixture.providerAccountId, fixture.token, ...witnesses]
         .every(value => typeof value === 'string' && value.trim()), 'Supply the fixture credentials and expected marker');
-    await withDatabaseWorkbenchAccount(config, resources => replay(resources, fixture, { rebindOnly, lastLook, palette }));
+    await withDatabaseWorkbenchAccount(config, resources => replay(resources, fixture, { rebindOnly: config.values['rebind-only'], lastLook, palette, pairedHistory }));
 }
