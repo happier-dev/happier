@@ -277,7 +277,7 @@ describe('the site surface', () => {
     } finally { await owner.dispose(); }
   });
 
-  it.each(['vendor failure', 'declined Ask'] as const)('withdraws old Keyword Gap additions after a changed search (%s)', async (secondOutcome) => {
+  it.each(['vendor failure', 'declined Ask'] as const)('withdraws old Keyword Gap additions and stale provider feedback after a changed search (%s)', async (secondOutcome) => {
     const site = {
       ...SITES[0]!,
       keywordAttachments: [{ listId: 'launch', targets: [] }],
@@ -287,6 +287,7 @@ describe('the site surface', () => {
     const paidSearch = vi.fn(async (_input: unknown) => json({
       keywords: [{ keyword: 'usage-based pricing', searchVolume: 40, cpc: null, competition: null, difficulty: null }],
     }));
+    const vendorFailure = 'The provider could not read the submitted comparison.';
     const save = vi.fn();
     const requests: unknown[] = [];
     mounted = await mountSeo(() => <SeoSiteSurface siteId={site.id} initialSite={site} now={NOW} />, {
@@ -310,7 +311,7 @@ describe('the site surface', () => {
               throw new PluginError({ code: 'plugin_action_current_intent_rejected' });
             }
             await paidSearch(input);
-            throw new PluginError({ code: 'dataforseo_unavailable' });
+            throw new PluginError({ code: 'dataforseo_unavailable', message: vendorFailure });
           }
         }
         return boundary.executeAction(call);
@@ -342,6 +343,12 @@ describe('the site surface', () => {
     expect(await mounted.queryByRole('button', add)).toBeUndefined();
     expect(mounted.text()).not.toContain('usage-based pricing');
     expect(save).not.toHaveBeenCalled();
+    if (secondOutcome === 'vendor failure') {
+      expect(mounted.text()).toContain(vendorFailure);
+      await act(async () => changeResearchField('Competitor domain', 'third.example'));
+      expect(mounted.text()).not.toContain(vendorFailure);
+      expect(paidSearch).toHaveBeenCalledTimes(2);
+    }
   });
 
   it('reads the selected deploy’s Search impact on demand and keeps missing top rows distinct', async () => {
