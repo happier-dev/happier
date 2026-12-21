@@ -133,6 +133,33 @@ test('signed Usage opens bound the full App catalog by decoded bytes and count i
   ]);
 });
 
+test('large Recap bounds unchanged bootstrap bodies independently of HTTP transfer overhead', () => {
+  const flow = 'usageRecap';
+  const check = requests => checkCensusBudgets({ flows: {
+    [flow]: { status: 'ok', ...summarizeCensusFlow({ flow, requests }) },
+  } }, registeredBudgets('large', [flow]));
+  const requests = [
+    ['GET', '/v2/cursor', 79, 32],
+    ['GET', '/v2/account/session-delivery-mutes', 81, 13],
+    ['GET', '/v1/account/authoring-memory', 71, 11],
+    ['POST', '/v1/machines/managed/actions/list', 77, 15],
+    ['GET', '/v1/kv', 77, 12],
+    ['GET', '/v2/account/session-follows', 80, 14],
+    ['GET', '/v1/machines/managed/sign-in-occurrences', 60, 18],
+    ['POST', '/v3/automations/runs/workflow-storage', 168, 139],
+    ['GET', '/v3/automations/runs', 91, 29],
+  ].map(([method, path, encodedBytes, decodedBytes]) => ({ method, url: 'https://home.test' + path, encodedBytes, decodedBytes }));
+
+  assert.deepEqual(check(requests).failures, []);
+  for (const request of requests) {
+    const route = `${request.method} ${new URL(request.url).pathname}`;
+    assert.deepEqual(check([{ ...request, decodedBytes: request.decodedBytes + 1 }]).failures, [
+      { flow, metric: `routeBytes:${route}:decoded`, budget: request.decodedBytes, observed: request.decodedBytes + 1 },
+    ]);
+    assert.ok(check([request, request]).failures.some(failure => failure.metric === `routes:${route}`));
+  }
+});
+
 test('large How You Work gates cold transcript reads by exact demand and keeps the retained byte cap', () => {
   const flow = 'usageHowYouWork';
   const route = 'POST /v2/usage/session-evidence';
