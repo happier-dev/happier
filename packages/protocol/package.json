@@ -680,6 +680,7 @@
     "zod-to-json-schema": "^3.25.1"
   },
   "devDependencies": {
+    "@types/semver": "^7.7.0",
     "@types/tr46": "^5.0.1",
     "esbuild": "^0.28.2",
     "typescript": "^5.9.2"
