@@ -26311,6 +26311,29 @@ export type ActionDtoShape_6dd10ee298105ca0 = [
         snapshotIds: string[];
     }
 ][0];
+export type ActionDtoShape_6dd8ccaa2db39a57 = [
+    {
+        id: string;
+        revision: number;
+        enabled: boolean;
+        createdAt: number;
+        updatedAt: number;
+        sourceStatus: ActionDtoShape_4b87f5d4613cd587;
+        sourceCatalogStatus: ActionDtoShape_2c64c4fa1a273ee2;
+        kind: 'pluginEvent';
+        eventRef: ActionDtoShape_ced0351403049665;
+        sourceSelectorId: string;
+        sourceContractVersion: number;
+        observation: ActionDtoShape_37c1b50cefde4ee2;
+        triggerDefinitionEnvelope: string;
+        webhookRenewalWarning?: 'mcp_webhook_subscription_expiring_machine_required' | undefined;
+        webhookDeliveryAttention?: 'historyGap' | 'terminated' | undefined;
+        payloadSchema?: PluginJsonSchemaV2 | null | undefined;
+        subject?: ActionDtoShape_fe6c8aacc7bf204d;
+        defaultApprovalProfileId?: null | string | undefined;
+        approvalProfileUnavailable?: true | undefined;
+    }
+][0];
 export type ActionDtoShape_6dd9d4acd5aa4b60 = [
     {
         targetId: string;
@@ -40551,6 +40574,9 @@ export type ActionDtoShape_aabc441c8413a0a8 = [
         machineId: string;
     }
 ][0];
+export type ActionDtoShape_aabd9f74397be489 = [
+    ActionDtoShape_49283aa3605855fa | ActionDtoShape_42a4ab58a6ffa9c5 | ActionDtoShape_465870bf498f9b12 | ActionDtoShape_6dd8ccaa2db39a57 | ActionDtoShape_a9b0cf02640aaf3f | ActionDtoShape_f911329b14835e1b | ActionDtoShape_08ac82816ec92f5c
+][0];
 export type ActionDtoShape_aad38ec4b043e468 = [
     Readonly<ActionDtoShape_45f8b7340371d61f> | undefined
 ][0];
@@ -41151,9 +41177,6 @@ export type ActionDtoShape_ad09a6d2d360e382 = [
         blobId: string;
         provider: string;
     }
-][0];
-export type ActionDtoShape_ad0e73f3b7dd1fe3 = [
-    ActionDtoShape_49283aa3605855fa | ActionDtoShape_42a4ab58a6ffa9c5 | ActionDtoShape_465870bf498f9b12 | ActionDtoShape_fd7ec5bdbd2b7aec | ActionDtoShape_a9b0cf02640aaf3f | ActionDtoShape_f911329b14835e1b | ActionDtoShape_08ac82816ec92f5c
 ][0];
 export type ActionDtoShape_ad16c166add6b160 = [
     undefined | ActionDtoShape_db1c3615ffaac186
@@ -60018,28 +60041,6 @@ export type ActionDtoShape_fd79e6c2a9e65aaf = [
     {
         status: 'rejected';
         code: 'attachment_unavailable' | 'model_not_granted' | 'permission_mode_not_granted' | 'session_access_forbidden' | 'session_input_archived' | 'session_input_cancelled' | 'session_input_encryption_mode_mismatch' | 'session_input_idempotency_conflict' | 'session_input_invalid' | 'session_input_machine_binding_unavailable' | 'session_input_muted' | 'session_input_permission_ceiling_rejected' | 'session_input_recovery_stale' | 'session_input_source_authority_mismatch' | 'session_input_storage_unavailable' | 'session_input_target_unavailable' | 'session_input_target_update_required' | 'session_input_unauthorized' | 'session_input_untrusted_assertion' | 'session_model_transition_apply_failed' | 'session_team_credential_binding_rejected' | 'team_credential_binding_not_current';
-    }
-][0];
-export type ActionDtoShape_fd7ec5bdbd2b7aec = [
-    {
-        id: string;
-        revision: number;
-        enabled: boolean;
-        createdAt: number;
-        updatedAt: number;
-        sourceStatus: ActionDtoShape_4b87f5d4613cd587;
-        sourceCatalogStatus: ActionDtoShape_2c64c4fa1a273ee2;
-        kind: 'pluginEvent';
-        eventRef: ActionDtoShape_ced0351403049665;
-        sourceSelectorId: string;
-        sourceContractVersion: number;
-        observation: ActionDtoShape_37c1b50cefde4ee2;
-        triggerDefinitionEnvelope: string;
-        webhookRenewalWarning?: 'mcp_webhook_subscription_expiring_machine_required' | undefined;
-        payloadSchema?: PluginJsonSchemaV2 | null | undefined;
-        subject?: ActionDtoShape_fe6c8aacc7bf204d;
-        defaultApprovalProfileId?: null | string | undefined;
-        approvalProfileUnavailable?: true | undefined;
     }
 ][0];
 export type ActionDtoShape_fd8483a5e4799f8c = [
