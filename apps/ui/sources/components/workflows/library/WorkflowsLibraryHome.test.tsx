@@ -147,6 +147,9 @@ it('offers a checkout, a Machine first, before discovering repository workflows'
     await act(async () => { await sync.refreshMachines(); });
     await vi.waitFor(() => expect(screen.findHostByTestId('agent-input-machine-chip')).not.toBeNull(), { timeout: 3000 });
     expect(screen.findHostByTestId('workflow-repository:choose:needs-machine')).toBeNull();
+    // A page section states its checkout as a chip row, the way page context reads; labelled field rows belong to forms.
+    expect(screen.findHostByTestId('workflow-repository:choose-where-chips')).not.toBeNull();
+    expect(screen.findHostByTestId('workflow-repository:choose-machine-row')).toBeNull();
     const folder = () => screen.findAllByTestId('agent-input-path-chip').find((node) => typeof node.props.accessibilityLabel === 'string');
     expect(folder()?.props.disabled).toBe(true);
     const { WorkflowProjectTargetControl } = await import('../editor/WorkflowProjectTargetControl');
