@@ -219,12 +219,17 @@ export type TerminalByteStreamAckRequest = Readonly<{
 
 export type TerminalByteStreamAckResponse = Readonly<{ ok: true }> | Readonly<{ ok: false; code: string; message: string }>;
 
+type TerminalGuardTiming = Readonly<{ afterMs: number; warnBeforeMs: number }>;
+type TerminalGuardWarning = Readonly<{ timing: TerminalGuardTiming } & (
+  { kind: 'pending'; state: TerminalGuardStateV1 } | { kind: 'unavailable' }
+)>;
+
 export type TerminalPtySessionManager = Readonly<{
   list: () => DaemonTerminalListEntryV1[];
   get: (terminalId: string) => DaemonTerminalListEntryV1 | undefined;
   getLiveWorkProducer: () => LiveWorkProducerV1;
   readGuardResources(): readonly TerminalGuardResource[];
-  setGuardState(input: Readonly<{ terminalId: string; expectedLastActivityAtMs: number; state?: TerminalGuardStateV1; failedPolicy?: Readonly<{ afterMs: number; warnBeforeMs: number }> }>): boolean;
+  setGuardState(input: Readonly<{ terminalId: string; expectedLastActivityAtMs: number; warning?: TerminalGuardWarning }>): boolean;
   clearGuardWarningFailures(): void;
   keepGuardRunning(input: Readonly<{ terminalId: string; expectedLastActivityAtMs: number }>): boolean;
   closeGuardIdle(input: Readonly<{ terminalId: string; expectedLastActivityAtMs: number; signal: AbortSignal; verifyCurrent(): Promise<boolean> }>): Promise<SimpleOk | ErrorResult>;
@@ -265,8 +270,7 @@ export type TerminalGuardResource = Readonly<{
   terminalId: string; terminalKey: string; pid: number; foregroundPid: number; cwd: string; sessionId?: string;
   custody?: TerminalPtyCustody; lastActivityAtMs: number; ended: boolean;
   finiteHold: boolean; stopPending: boolean; stopUnconfirmed: boolean;
-  terminalGuardStateV1?: TerminalGuardStateV1;
-  guardWarningFailedPolicy?: Readonly<{ afterMs: number; warnBeforeMs: number }>;
+  guardWarning?: TerminalGuardWarning;
 }>;
 
 function okDisabled(errorCode: DaemonTerminalErrorCode): ErrorResult {
@@ -330,8 +334,7 @@ type PtySession = {
   ended: boolean;
   exit: Readonly<{ exitCode: number | null; signal: number | null }> | null;
   lastActivityAtMs: number;
-  terminalGuardStateV1?: TerminalGuardStateV1;
-  guardWarningFailedPolicy?: Readonly<{ afterMs: number; warnBeforeMs: number }>;
+  guardWarning?: TerminalGuardWarning;
   urlDetector?: ReturnType<typeof createTerminalUrlDetector>;
   decoder?: ReturnType<typeof createUtf8StreamDecoder>;
   controlFrames: SequencedTerminalControlFrame[];
@@ -555,8 +558,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
   const recordIo = (session: PtySession) => {
     wakeByteStreamReads(session);
     session.lastActivityAtMs = now();
-    delete session.terminalGuardStateV1;
-    delete session.guardWarningFailedPolicy;
+    delete session.guardWarning;
     // I/O renews only the local idle deadline; it is not a work transition.
   };
   const getLiveWorkProducer = (): LiveWorkProducerV1 => ({
@@ -1621,7 +1623,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
     ...(session.sessionId ? { sessionId: session.sessionId } : {}),
     ended: session.ended,
     exit: session.exit ? { ...session.exit } : null,
-    ...(session.terminalGuardStateV1 ? { terminalGuardStateV1: session.terminalGuardStateV1 } : {}),
+    ...(session.guardWarning?.kind === 'pending' ? { terminalGuardStateV1: session.guardWarning.state } : {}),
   });
 
   return {
@@ -1634,29 +1636,26 @@ export function createTerminalPtySessionManager(params: Readonly<{
       ...(session.sessionId ? { sessionId: session.sessionId } : {}), ...(session.custody ? { custody: session.custody } : {}),
       lastActivityAtMs: session.lastActivityAtMs, ended: session.ended, finiteHold: session.finiteHold,
       stopPending: session.stopPending, stopUnconfirmed: session.stopUnconfirmed,
-      ...(session.terminalGuardStateV1 ? { terminalGuardStateV1: session.terminalGuardStateV1 } : {}),
-      ...(session.guardWarningFailedPolicy ? { guardWarningFailedPolicy: session.guardWarningFailedPolicy } : {}),
+      ...(session.guardWarning ? { guardWarning: session.guardWarning } : {}),
     })),
     setGuardState: input => {
-      const session = input.state ? guardCurrent(input) : getSession(input.terminalId);
+      const session = input.warning?.kind === 'pending' ? guardCurrent(input) : getSession(input.terminalId);
       if (!session || session.lastActivityAtMs !== input.expectedLastActivityAtMs) return false;
-      if (session.terminalGuardStateV1?.stopAt === input.state?.stopAt && !input.failedPolicy && !session.guardWarningFailedPolicy) return true;
-      if (input.state) session.terminalGuardStateV1 = input.state;
-      else delete session.terminalGuardStateV1;
-      if (input.failedPolicy) session.guardWarningFailedPolicy = input.failedPolicy;
-      else delete session.guardWarningFailedPolicy;
+      if (!input.warning && !session.guardWarning) return true;
+      if (input.warning) session.guardWarning = input.warning;
+      else delete session.guardWarning;
       notifyLiveWorkChanged(); return true;
     },
     clearGuardWarningFailures: () => {
       let changed = false;
-      for (const session of allSessions()) if (session.guardWarningFailedPolicy) {
-        delete session.guardWarningFailedPolicy; changed = true;
+      for (const session of allSessions()) if (session.guardWarning?.kind === 'unavailable') {
+        delete session.guardWarning; changed = true;
       }
       if (changed) notifyLiveWorkChanged();
     },
     keepGuardRunning: input => {
       const session = guardCurrent(input);
-      if (!session?.terminalGuardStateV1) return false;
+      if (session?.guardWarning?.kind !== 'pending') return false;
       recordIo(session); return true;
     },
     closeGuardIdle: async input => {

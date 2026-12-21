@@ -28,6 +28,30 @@ describe('Idle terminal policy at the actual PTY owner', () => {
     expect(f.terminals.list()).toEqual([]);
     expect(f.processes[0]?.kills).toBe(1);
   });
+  it('withdraws a foreground warning and refuses its captured close when the idle timeout is extended', async () => {
+    const f = await fixture(); f.enable(); f.foreground(102);
+    await f.terminals.ensure({ terminalKey: 'longer-timeout', cwd: '/project', custody });
+    f.now(90_000);
+    await (await f.readPlan()).run?.();
+    expect(f.deliveries[0]?.[2]).toMatchObject({ stopAt: epoch + 120_000 });
+
+    f.now(120_000);
+    const capturedClose = await f.readPlan();
+    expect(capturedClose.run).toBeDefined();
+    f.enable(30_000, 240_000);
+    await capturedClose.run?.();
+    expect(f.processes[0]?.kills).toBe(0);
+    expect((await f.readPlan()).nextAt).toBe(epoch + 210_000);
+    expect(f.terminals.list()[0]).not.toHaveProperty('terminalGuardStateV1');
+
+    f.now(210_000);
+    await (await f.readPlan()).run?.();
+    expect(f.deliveries[1]?.[2]).toMatchObject({ stopAt: epoch + 240_000 });
+    f.now(240_000);
+    await (await f.readPlan()).run?.();
+    expect(f.processes[0]?.kills).toBe(1);
+    expect(f.terminals.list()).toEqual([]);
+  });
   it('reports no close when its final native admission loses foreground evidence', async () => {
     const f = await fixture(); f.enable();
     await f.terminals.ensure({ terminalKey: 'changed-final-target', cwd: '/project', custody });
