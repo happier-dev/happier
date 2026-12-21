@@ -18,7 +18,7 @@ describe('review launcher submission', () => {
             for (const explicit of [undefined, false, true]) {
                 const input = makeDraft(explicit);
                 const expected = explicit ?? (preference.mode === 'unlimited');
-                const [cost] = readReviewLauncherCostConsents(input, choices, preference);
+                const [cost] = readReviewLauncherCostConsents(input, choices, undefined, preference);
                 expect(cost?.accepted).toBe(expected);
                 const compiled = compileReviewLauncherInput(input, 'Inspect', null, { choices, preference });
                 expect(ReviewStartInputSchema.parse(compiled).reviewers).toMatchObject([{ options: { acceptCharge: expected } }]);
