@@ -16,6 +16,9 @@ import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogV1Schema, MCP_SERVER_
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, PROVIDER_CONNECTIONS_ACCOUNT_CIPHER_KIND_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogRecordV1Schema, NOTIFICATION_CHANNELS_CIPHER_KIND_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { ListSessionFollowRulesResponseV1Schema, SESSION_FOLLOW_RULES_ROUTE_V1, SESSION_FOLLOW_RULE_CIPHER_KIND_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
+import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
@@ -409,12 +412,39 @@ it('turns encryption off from Settings for an enrolled Account with purposes', a
         const { scope, request, credentials } = fixture;
         expect(await readConnectedAccountCatalog(scope, 'purposes')).toMatchObject({ status: 'ready' });
         await withEncryptionSettings(fixture, async (toggle, alert) => {
-            await toggle(false);
+            const catalogPaths = new Set([
+                AUTHORING_MEMORY_ROUTE_V1,
+                SESSION_FOLLOW_RULES_ROUTE_V1,
+                `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`,
+                WORKSPACE_EXECUTION_CONFIG_ROUTE_V1,
+            ]);
+            const observedPaths = new Set<string>();
+            let inFlight = 0;
+            let peakInFlight = 0;
+            setRuntimeFetch(async (input, init) => {
+                const path = new URL(String(input)).pathname;
+                if (!catalogPaths.has(path)) return homeFetch(input, init);
+                observedPaths.add(path);
+                inFlight += 1;
+                peakInFlight = Math.max(peakInFlight, inFlight);
+                try {
+                    return await homeFetch(input, init);
+                } finally {
+                    inFlight -= 1;
+                }
+            });
+            try {
+                await toggle(false);
+            } finally {
+                setRuntimeFetch(homeFetch);
+            }
             expect(migrations, JSON.stringify({ alerts: alert.mock.calls, requests: homeRequests.slice(-30) })).toEqual([200]);
             const downgraded = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
             if (!downgraded) throw new Error('Conversion did not retain the device credential');
             expect(downgraded.token).toBe(credentials.token);
             await expect(fetchAccountEncryptionCurrentness(downgraded, { request })).resolves.toMatchObject({ mode: 'plain' });
+            expect(observedPaths).toEqual(catalogPaths);
+            expect(peakInFlight, 'the independent migration reads overlap at the Home transport').toBe(catalogPaths.size);
         });
     });
 });

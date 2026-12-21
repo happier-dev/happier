@@ -502,19 +502,14 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 sessionDraftScope,
             )
             : [];
-        const authoringMemory = await fetchAccountEncryptionAuthoringMemoryMigrationCandidates({
-            storage: sourceStorage,
-            request: homeRequest,
-        });
-        const sessionFollowRules = await fetchAccountEncryptionSessionFollowRulesMigrationCandidates({
-            storage: sourceStorage, request: homeRequest, assertCurrent: requireCurrentScope,
-        });
-        const projectRows = await fetchAccountEncryptionProjectRowsMigrationCandidates({
-            storage: sourceStorage, request: homeRequest,
-        });
-        const workspaceExecutionConfig = await fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates({
-            storage: sourceStorage, request: homeRequest,
-        });
+        const [authoringMemory, sessionFollowRules, projectRows, workspaceExecutionConfig] = await Promise.all([
+            fetchAccountEncryptionAuthoringMemoryMigrationCandidates({ storage: sourceStorage, request: homeRequest }),
+            fetchAccountEncryptionSessionFollowRulesMigrationCandidates({
+                storage: sourceStorage, request: homeRequest, assertCurrent: requireCurrentScope,
+            }),
+            fetchAccountEncryptionProjectRowsMigrationCandidates({ storage: sourceStorage, request: homeRequest }),
+            fetchAccountEncryptionWorkspaceExecutionConfigMigrationCandidates({ storage: sourceStorage, request: homeRequest }),
+        ]);
         const profileRows = await readProfileCatalog(capturedRequest.scope);
         const promptLibraryProjection = await readPromptLibraryCatalogProjection(capturedRequest.scope);
         requireCurrentScope();
