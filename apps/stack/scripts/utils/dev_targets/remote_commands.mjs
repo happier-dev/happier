@@ -17,7 +17,7 @@ import { DEFAULT_LOAD_PROBE_TTL_MS } from './config.mjs';
 import { resolveRemoteStackStorageDir } from './stack_paths.mjs';
 import { collectWorkspacePackageJsonPaths, isYarnWorkspace } from '../proc/workspace_package_manifests.mjs';
 import { resolveDependencyRefreshLockPath } from '../proc/dependency_refresh.mjs';
-import { readNativeTestPreparationDemand } from '../fs/nativeTestInputs.mjs';
+import { nativeTestPreparationDeclaration, readNativeTestPreparationDemand } from '../fs/nativeTestInputs.mjs';
 import { resolveWorkspaceTypeScriptCompilerArgs } from '../../../../../packages/cli-common/workspaceChildBuildEnv.mjs';
 import { resolveCliPublicationBuildSteps } from '../../../../cli/scripts/buildPublication.mjs';
 import { isCliTestBuildSkipped } from '../../../../cli/scripts/vitestPreparation.mjs';
@@ -793,7 +793,9 @@ function playwrightUiClass(facts, repoRoot) {
 }
 
 /** Shared demand for the host helpers used by daemon Sessions in composed tests. */
-export function resolveSessionTestPreparation(facts, policy, { repoRoot, toolsRepoRoot = repoRoot, env, launchesCliFromSource }) {
+export function resolveSessionTestPreparation(facts, policy, {
+  repoRoot, toolsRepoRoot = repoRoot, env, launchesCliFromSource, readTestSources,
+}) {
   const root = 'packages/tests';
   const packageDir = resolve(repoRoot, facts.component);
   const inTestPackage = packageDir === resolve(repoRoot, root);
@@ -832,7 +834,8 @@ export function resolveSessionTestPreparation(facts, policy, { repoRoot, toolsRe
   if (!coreSlow && policy.kind !== 'source-test') return {};
   if (coreSlow) Object.assign(sourceEnv, resolveCoreSlowSourceModeDefaults(sourceEnv));
   const sourceVitest = launchesCliFromSource ?? shouldUseCliSourceEntrypoint(sourceEnv);
-  return sourceVitest ? hostPreparation() : {};
+  const hostNative = sourceVitest || selectsHostNativeVitestFile(facts.vitestArguments, packageDir, readTestSources);
+  return hostNative ? hostPreparation() : {};
 }
 
 function isDirectShellCommand(args) {
@@ -880,7 +883,7 @@ export function resolveDirectVitestConfig(args, component, cwd = component) {
 }
 
 export function resolveExactTreeRunnerPlacement(commandArgs, options) {
-  const { resourceClass: declaredClass } = options;
+  const { resourceClass: declaredClass, readTestSources } = options;
   const component = options.cwd?.split('/').slice(0, 2).join('/');
   const validationClass = declaredClass ?? ({ 'apps/ui': 'focused-validation-ui', 'apps/cli': 'focused-validation-cli' }[component]
     ?? 'focused-validation');
@@ -922,7 +925,7 @@ export function resolveExactTreeRunnerPlacement(commandArgs, options) {
   // Sparse callers can omit apps/cli. The coordinating launcher supplies
   // the tool declaration used for placement before the judged tree is installed.
   const { preparationScope, resourceClass, requiredTools = policy.requiredTools } = resolveSessionTestPreparation(facts, policy, {
-    repoRoot: options.repoRoot, toolsRepoRoot: COMMAND_REPO_ROOT, env: options.env,
+    repoRoot: options.repoRoot, toolsRepoRoot: COMMAND_REPO_ROOT, env: options.env, readTestSources,
   });
   return { resourceClass: resourceClass ? largestHeavyweightClass(resourceClass, declaredClass)
     : declaredClass ?? compilerClass ?? validationClass, requiredTools,
@@ -1064,6 +1067,40 @@ const LOCAL_TEST_VALUE_OPTIONS = new Set(['-t', '--testNamePattern', '-c', '--co
 const LOCAL_TEST_SUBCOMMANDS = new Set(['run', 'watch', 'dev', 'related', 'test']);
 const LOCAL_TEST_RUNNER_ENTRIES = new Set(['vitest.mjs', 'run-vitest-with-heartbeat.mjs', 'run-playwright-with-heartbeat.mjs']);
 
+function namedTestPositionals(tokens) {
+  const positional = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (token === '--') continue;
+    if (token.startsWith('-')) {
+      if (!token.includes('=') && LOCAL_TEST_VALUE_OPTIONS.has(token)) index++;
+      continue;
+    }
+    if (LOCAL_TEST_RUNNER_ENTRIES.has(commandBasename(token))) continue;
+    if (!positional.length && LOCAL_TEST_SUBCOMMANDS.has(token)) continue;
+    positional.push(token);
+  }
+  return positional;
+}
+
+function readTestFileSource(path) {
+  try { return [readFileSync(path, 'utf8')]; }
+  catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error.code)) return [];
+    throw error;
+  }
+}
+
+function selectsHostNativeVitestFile(args, packageDir, readTestSources = readTestFileSource) {
+  return namedTestPositionals(args).some(filter => {
+    const path = resolve(packageDir, filter.replace(/:\d+(?::\d+)?$/u, ''));
+    const fromPackage = relative(packageDir, path);
+    if (fromPackage === '..' || fromPackage.startsWith(`..${sep}`) || isAbsolute(fromPackage)
+      || !/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(fromPackage)) return false;
+    return readTestSources(path).some(source => nativeTestPreparationDeclaration(path, source) === 'host-native');
+  });
+}
+
 /** @returns {Promise<{ files: string[] } | { refusal: string }>} repo-relative files, or why the selection is not one. */
 export async function resolveLocalTestSelection(commandArgs, { repoRoot = COMMAND_REPO_ROOT, cwd = process.cwd() } = {}) {
   let args = commandArgs.map(String);
@@ -1088,18 +1125,7 @@ export async function resolveLocalTestSelection(commandArgs, { repoRoot = COMMAN
     if (manifest?.packageDir) base = resolve(repoRoot, manifest.packageDir);
     tokens = facts.scriptArguments;
   }
-  const positional = [];
-  for (let index = 0; index < tokens.length; index++) {
-    const token = tokens[index];
-    if (token === '--') continue;
-    if (token.startsWith('-')) {
-      if (!token.includes('=') && LOCAL_TEST_VALUE_OPTIONS.has(token)) index++;
-      continue;
-    }
-    if (LOCAL_TEST_RUNNER_ENTRIES.has(commandBasename(token))) continue;
-    if (!positional.length && LOCAL_TEST_SUBCOMMANDS.has(token)) continue;
-    positional.push(token);
-  }
+  const positional = namedTestPositionals(tokens);
   if (!positional.length) return { refusal: 'a run without named test files is a suite' };
   if (positional.length > LOCAL_TEST_FILE_LIMIT) return { refusal: `at most ${LOCAL_TEST_FILE_LIMIT} named test files` };
   const root = resolve(repoRoot);

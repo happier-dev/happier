@@ -648,6 +648,23 @@ test('reserves host helpers when the effective core Vitest command launches the 
   assert.equal(input(['node', 'some-other-script.mjs', '--config=vitest.core.slow.config.ts']).requiredTools, undefined);
 });
 
+test('exact composed custody demand reads the submitted tree instead of the controller file', t => {
+  const component = 'packages/tests';
+  const file = 'source-daemon.test.ts';
+  const { repo, git, baseTree } = fixture(t, { component, setupSource(root) {
+    writeFileSync(join(root, component, file), 'export {};\n');
+  } });
+  const input = (...flags) => prepareExactTreeInput(repo, ['--base', baseTree, '--component', component, ...flags,
+    '--', 'pnpm', 'exec', 'vitest', 'run', '--config=vitest.core.config.ts', file]);
+  writeFileSync(join(repo, component, file), '// @happier-test-preparation host-native\nexport {};\n');
+  assert.deepEqual(pickPreparation(input()), {}, 'an unsubmitted declaration has no effect on placement');
+  const patch = join(repo, 'host-native.patch');
+  writeFileSync(patch, git('diff', '--binary', 'HEAD', '--', join(component, file)) + '\n');
+  rmSync(join(repo, component, file));
+  assert.deepEqual(pickPreparation(input('--patch', patch)), { requiredTools: 'go', preparationScope: 'host-native' });
+  assert.deepEqual(pickPreparation(input('--red-patch', patch)), { requiredTools: 'go', preparationScope: 'host-native' });
+});
+
 test('prepares host Session helpers for the browser journeys whose daemon launches Sessions', t => {
   const component = 'packages/tests';
   const { repo, baseTree } = fixture(t, { component });

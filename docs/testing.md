@@ -89,6 +89,12 @@ a malformed present declaration fails visibly. Current CLI source declares Go.
 Routed `packages/tests` Vitest source tests that opt into the CLI source
 entrypoint also consume the CLI's tool declaration and prepare its host custody
 executables before the test runner starts.
+For focused runs, a suite whose fixture launches the CLI from source can declare
+this dependency with `// @happier-test-preparation host-native` on its first
+line. Pass the suite's file path in the Vitest command after `--` in
+`hstack-exec` or the exact-tree runner. For a broader selection through `vitest.core.config.ts`,
+use `env HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=1` when it runs source
+daemons.
 On POSIX, public source-test preparation (`prepareNativeCustody` in
 `apps/cli/src/test-setup.ts`) makes this Machine's Go process-custody helper and
 Rust Session holder current, each keyed on its recorded input identity and output

@@ -5,6 +5,9 @@ import cliDistBuildManifest from '../../../../../packages/cli-common/cliDistBuil
 import { collectInternalWorkspaceDependencyNames } from '../../../../../scripts/workspaces/workspacePackageDependencies.mjs';
 
 export function nativeTestPreparationDeclaration(path, source) {
+  if (/\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(path) && /^\/\/ @happier-test-preparation host-native\r?\n/u.test(source)) {
+    return 'host-native';
+  }
   return /\.test\.mjs$/.test(path)
     ? /^\/\/ @happier-test-preparation (source|source-condition)\r?\n/.exec(source)?.[1] : undefined;
 }
@@ -39,7 +42,8 @@ export function readNativeTestPreparationDemand(repoDir, entryPath, { sourceCond
     catch { return null; }
     // The suite owns its preparation declaration. `source-condition` holds only
     // when the run selects authored exports (--conditions=happier-source).
-    const declared = entries.has(path) ? nativeTestPreparationDeclaration(path, source) : undefined;
+    const declaration = entries.has(path) ? nativeTestPreparationDeclaration(path, source) : undefined;
+    const declared = declaration === 'host-native' ? undefined : declaration;
     if (declared === 'source-condition' && !sourceCondition) return null;
     // A loader or NODE_OPTIONS can change module loading, so only the suite's
     // own declaration (never graph discovery) decides preparation then.

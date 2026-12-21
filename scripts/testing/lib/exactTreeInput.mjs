@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { basename, isAbsolute, join, posix, resolve } from 'node:path';
+import { basename, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { sourceTestNativeScope } from '../../../apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs';
@@ -133,9 +133,10 @@ function exactGitEnv() {
 }
 
 function exactGitAt(folder, env = exactGitEnv()) {
-  return (args, settings = {}) => execFileSync('git', args, {
-    cwd: folder, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...settings,
-  }).trim();
+  return (args, { trimOutput = true, ...settings } = {}) => {
+    const output = execFileSync('git', args, { cwd: folder, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...settings });
+    return trimOutput ? output.trim() : output;
+  };
 }
 
 export function prepareExactTreeInput(cwd, argv) {
@@ -218,7 +219,20 @@ export function prepareExactTreeInput(cwd, argv) {
   }
   if (windowsTarget) return { repo, base, green, component, windowsTarget, command };
   const preparationComponent = component.startsWith('apps/') ? component.split('/').slice(0, 2).join('/') : component;
-  const placement = resolveExactTreeRunnerPlacement(command, { repoRoot: repo, cwd: component, env, resourceClass: values.class });
+  const judgedTrees = new Set([green, red].filter(Boolean));
+  const readTestSources = path => {
+    const file = relative(repo, path).split(sep).join('/');
+    const sources = [];
+    // Both phases use the same placement. A declaration in either phase needs
+    // a worker with that host tool, even if the submitting checkout is sparse.
+    for (const tree of judgedTrees) {
+      try { sources.push(git(['cat-file', 'blob', `${tree}:${file}`], { trimOutput: false })); }
+      catch (error) { if (error.status !== 128) throw error; }
+    }
+    return sources;
+  };
+  const placement = resolveExactTreeRunnerPlacement(command, { repoRoot: repo, cwd: component, env,
+    resourceClass: values.class, readTestSources });
   let uiPairLayoutChanged;
   if (red && preparationComponent === 'apps/ui' && placement.validationKind !== 'typecheck') {
     const { error, status } = spawnSync('git', exactTreeLayoutDiff(red, green), {

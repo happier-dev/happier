@@ -5647,20 +5647,28 @@ test('a direct node run of the e2e Vitest heartbeat wrapper is admitted like its
 
 test('source CLI composed replay admits host native preparation before the daemon starts', async () => {
   const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
-  const file = 'suites/core-layer/databaseWorkbench.capture.F7.composed.test.ts';
+  const service = 'suites/core-layer/databaseWorkbench.capture.F7.composed.test.ts';
+  const session = 'suites/core-e2e/sessionFolders.tree.composed.test.ts';
+  const contract = 'suites/contracts/releasedV021.clientReaders.test.ts';
   const cwd = join(repoRoot, 'packages/tests');
   const { resolveCliNativeCustodyOptions } = await import('./native_custody_preparation.mjs');
-  for (const [args, env] of [
-    [['pnpm', 'run', 'test:core', file], { HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1' }],
+  for (const [args, env, source] of [
+    [['pnpm', 'run', 'test:core', service], { HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1' }, true],
     [['env', 'HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=1', 'node', 'scripts/run-vitest-with-heartbeat.mjs',
-      '--config', 'vitest.core.config.ts', file], {}],
-    [['pnpm', 'run', 'test:core', file], {}],
+      '--config', 'vitest.core.config.ts', service], {}, true],
+    [['node', 'scripts/run-vitest-with-heartbeat.mjs', '--config', 'vitest.core.config.ts', session], {}, true],
+    [['pnpm', 'exec', 'vitest', 'run', '--config', 'vitest.core.config.ts', service], {}, true],
+    [['pnpm', 'run', 'test:core', service], {}, true],
+    [['pnpm', 'run', 'test:core', contract], {}, false],
+    [['pnpm', 'run', 'test:core', contract, '-t', session], {}, false],
   ]) {
     const policy = await commandPolicy.resolvePackageCommandPolicy(args, { repoRoot, cwd, env });
-    const source = env.HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT === '1' || args[0] === 'env';
     const native = resolveCliNativeCustodyOptions({ validationKind: policy.kind, componentRelativeDir: policy.component,
       requiredTools: policy.requiredTools, preparationScope: policy.preparationScope });
     assert.deepEqual(native, source ? { sessionTargets: false } : null, args.join(' '));
+    const exact = commandPolicy.resolveExactTreeRunnerPlacement(args, { repoRoot, cwd, env });
+    assert.equal(exact.preparationScope, source ? 'host-native' : undefined, args.join(' '));
+    assert.equal(exact.requiredTools, source ? 'go' : '', args.join(' '));
   }
 });
 
