@@ -55,8 +55,9 @@ export function useInstalledApps(input: StoreInstalledInput, demand: StoreDemand
         ? [...projectKeysBySource].filter(([, keys]) => keys.has(input.projectKey!)).map(([id]) => id) : null,
     [projectKeysBySource, input.projectKey]);
     const nativeDemand = React.useMemo(() => ({ mounted: demand.presented, visible: demand.presented, focused: demand.presented }), [demand.presented]);
+    // Installed needs a membership page. The opened Environment owns its live health observation.
     const read = useDeploymentInventory(sources?.length === 0 ? null : admitted.binding, nativeDemand,
-        { machineId: input.machine?.machineId, ...(sources?.length === 1 ? { projectSourceId: sources[0] } : {}) });
+        { machineId: input.machine?.machineId, ...(sources?.length === 1 ? { projectSourceId: sources[0] } : {}) }, true);
     const navigation = React.useMemo(() => ({ hasNextPage: read.hasNextPage, hasPreviousPage: read.hasPreviousPage,
         nextPage: read.nextPage, previousPage: read.previousPage, refresh: read.refresh }),
     [read.hasNextPage, read.hasPreviousPage, read.nextPage, read.previousPage, read.refresh]);
