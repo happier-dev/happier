@@ -121,7 +121,7 @@ const store = createSharedSubscriptionStore<
             signal,
         });
         return (current: LocalServicePublicPreviewState) => result.ok
-            ? applyLocalServicePublicPreviewSnapshot(current, result.snapshot)
+            ? applyLocalServicePublicPreviewSnapshot(current, result.snapshot, state.exposuresById)
             : current.generatedAt !== receivedAt ? current : applyLocalServicePublicPreviewRefreshFailed(current);
     },
     failRefresh: (state) => applyLocalServicePublicPreviewRefreshFailed(state),

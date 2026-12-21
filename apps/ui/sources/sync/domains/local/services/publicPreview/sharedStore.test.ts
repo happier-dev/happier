@@ -20,6 +20,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
 import {
     getLocalServicePublicPreviewState,
     invalidateLocalServicePublicPreviewStore,
+    publishLocalServicePublicPreviewCreation,
     publishLocalServicePublicPreviewSnapshot,
     resetLocalServicePublicPreviewStoreForTests,
     subscribeLocalServicePublicPreviewStore,
@@ -41,6 +42,12 @@ const exposure = {
     expiresAt: 601_000,
     auditEventIds: ['audit_1'],
     rateLimitProfileId: 'default',
+} satisfies LocalServicePublicExposureV1;
+
+const { rateLimitProfileId: _homePolicy, ...binding } = exposure;
+const nativeExposure = { ...binding, exposureId: 'native_share', mode: 'tailnet',
+    publicUrl: 'https://machine.fixture.ts.net/', issuedAt: 3_000, auditEventIds: [],
+    temporaryRoute: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false },
 } satisfies LocalServicePublicExposureV1;
 
 function snapshot(input: Readonly<{
@@ -230,11 +237,6 @@ describe('shared local-service public-preview store', () => {
         const key = { machineId: exposure.machineId, serverId: 'server_1' };
         const pinnedKey = { ...key, previewId: exposure.previewId, exposureId: 'native_share' };
         const otherKey = { ...key, previewId: 'different_preview' };
-        const { rateLimitProfileId: _homePolicy, ...binding } = exposure;
-        const nativeExposure = { ...binding, exposureId: 'native_share', mode: 'tailnet',
-            publicUrl: 'https://machine.fixture.ts.net/', issuedAt: 3_000, auditEventIds: [],
-            temporaryRoute: { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false },
-        } satisfies LocalServicePublicExposureV1;
         rpc.machine.mockResolvedValueOnce({ protocolVersion: 1, snapshot: snapshot() })
             .mockResolvedValueOnce({ protocolVersion: 1, snapshot: snapshot({ previewId: exposure.previewId, exposures: [] }) })
             .mockResolvedValueOnce({ protocolVersion: 1, snapshot: snapshot({ previewId: otherKey.previewId, exposures: [] }) });
@@ -266,6 +268,31 @@ describe('shared local-service public-preview store', () => {
             expect(rpc.machine.mock.calls.map(([call]) => call.method)).toEqual([RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_CREATE]);
         } finally {
             for (const unsubscribe of release) unsubscribe();
+        }
+    });
+
+    it('keeps a Share created during a status read until a later read can retire it', async () => {
+        const key = { machineId: exposure.machineId, serverId: 'server_1' };
+        const pending = createDeferred<unknown>();
+        rpc.machine.mockReturnValueOnce(pending.promise);
+        const unsubscribe = subscribeLocalServicePublicPreviewStore(key, () => {});
+        try {
+            await flushMicrotasks();
+            expect(rpc.machine).toHaveBeenCalledTimes(1);
+            publishLocalServicePublicPreviewCreation(key, nativeExposure);
+            expect(selectLocalServicePublicPreviewRows(getLocalServicePublicPreviewState(key))).toEqual([nativeExposure]);
+
+            pending.resolve({ protocolVersion: 1, snapshot: snapshot() });
+            await flushMicrotasks();
+            expect(selectLocalServicePublicPreviewRows(getLocalServicePublicPreviewState(key))).toEqual([exposure, nativeExposure]);
+            expect(rpc.machine).toHaveBeenCalledTimes(1);
+
+            rpc.machine.mockResolvedValueOnce({ protocolVersion: 1, snapshot: snapshot({ generatedAt: 4_000 }) });
+            invalidateLocalServicePublicPreviewStore(key);
+            await flushMicrotasks();
+            expect(selectLocalServicePublicPreviewRows(getLocalServicePublicPreviewState(key))).toEqual([exposure]);
+        } finally {
+            unsubscribe();
         }
     });
 
