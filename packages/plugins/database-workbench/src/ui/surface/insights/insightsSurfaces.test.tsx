@@ -43,6 +43,7 @@ import {
   createPluginUiActionControlTestHost,
   createPluginUiTestkit,
   createSurfaceContextFixture,
+  type PluginUiTestkit,
   type PluginUiTestkitExecuteActionInput,
   type PluginUiTestkitHostHandlers,
   type PluginUiTestkitSelectActionInputInput,
@@ -207,7 +208,7 @@ function daemon(observation: () => DatabaseStatsObservationV1) {
 }
 
 /** Opens the quieter actions of a finding or a statement. */
-async function openMore(page: Awaited<ReturnType<typeof createPluginUiTestkit>>) {
+async function openMore(page: PluginUiTestkit) {
   await act(async () => { await page.press(await page.getByRole('button', { name: 'More' })); });
   await settle();
 }

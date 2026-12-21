@@ -306,7 +306,7 @@ describe('RowDetail scoped draft & targetKey isolation (mounted React)', () => {
                     kind: 'update',
                     key: row1.identity!.key,
                     values: [{ column: 'col_1', value: { kind: 'value', cell: { type: 'text', value: 'val_1_X' } } }],
-                    original: [{ column: 'col_1', value: { kind: 'value', cell: { type: 'text', value: 'val_1_1' } } }],
+                    original: [{ column: 'col_1', value: { type: 'text', value: 'val_1_1' } }],
                 },
             };
             await act(async () => {

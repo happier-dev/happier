@@ -1039,7 +1039,7 @@ describe('saved queries in the Databases catalogue', () => {
       label: 'Matching query', connectionRef, visibility: 'private', status: 'draft', access: 'owner',
       parameters: [], contentDigest: 'a'.repeat(64),
     };
-    const { page, consoleReads } = await mountConsole({ sql: '', readRailPage: async input => {
+    const { page, consoleReads } = await mountConsole({ sql: '', readRailPage: async (input): Promise<JsonValue> => {
       calls.push(input);
       const { cursor } = input;
       return cursor === undefined
