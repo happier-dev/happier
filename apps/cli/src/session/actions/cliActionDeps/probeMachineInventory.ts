@@ -2,7 +2,7 @@ import type { ActionExecutorContext, ActionExecutorDeps, BackendTargetRefV2 } fr
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readCapabilityInvokeFailure } from '@happier-dev/protocol/capabilities';
-import { NATIVE_INVENTORY_ACTION_BY_PROBE, type NativeInventoryProbe } from './nativeInventoryProbeActions';
+import { NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1, type NativeInventoryCapabilityProbeV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { z } from 'zod/mini';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
@@ -19,7 +19,7 @@ export function createMachineInventoryProbe(params: Pick<Parameters<typeof creat
     context?: ActionExecutorContext;
     agentId: string;
     backendTarget: BackendTargetRefV2 | null;
-    method: NativeInventoryProbe;
+    method: NativeInventoryCapabilityProbeV1;
     schema: z.ZodMiniType<T>;
   }>): Promise<T | ActionExecuteFailure | null> => {
     if (!input.args.machineId) return null;
@@ -84,7 +84,7 @@ export function createMachineInventoryProbe(params: Pick<Parameters<typeof creat
       const response = cloud ? await readHosted(cloud) : await callMachineAction?.({ machineId: input.args.machineId,
         serverId: input.args.serverId ?? input.context?.serverId ?? params.serverId, method: RPC_METHODS.CAPABILITIES_INVOKE,
         request: { id: `cli.${input.agentId}`, method: input.method, params: request }, context: input.context,
-        effectActionId: NATIVE_INVENTORY_ACTION_BY_PROBE[input.method],
+        effectActionId: NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1[input.method],
         ...(signal ? { signal } : {}),
         ...(transportTimeoutMs === undefined ? {} : { timeoutMs: transportTimeoutMs }),
       });

@@ -1,8 +1,9 @@
-import { readProjectExecutionOutputMachineAdmissionMethodV1, readSessionAgentReadinessChildActionV1, resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
+import { readProjectExecutionOutputMachineAdmissionMethodV1, readSessionAgentReadinessChildActionV1, resolveCapabilityInvocationExternalActionEffectV1, resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { readHostAdmittedReviewedChildV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { CliActionDepsParams } from './types';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACTION_ID_FAMILIES_V1, ActionIdSchema, ACTION_INVOKE_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId, isLocalServiceStopActionIdV1, isReviewScmPreparationEffectV1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { isProjectWorkspaceSyncOpenActionV1, SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
@@ -34,7 +35,6 @@ import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/execut
 import { readContextRetainedVerifiedExternalActionRequester, readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { canUseAuthenticatedLocalRequesterForScmRpc } from '@/scm/actions/placement';
-import { readNativeInventoryProbeActionId } from './nativeInventoryProbeActions';
 
 export { executionRunAuthorityCeiling } from '@/session/transport/rpc/machineRpc';
 
@@ -91,7 +91,9 @@ export type CliMachineActionServerScopeCurrent = (input: Readonly<{
   }>) => Promise<boolean>;
 
 /** The native phases an issued Session root may spend on its own Machine. */
-function isIssuedSessionRootNativePhase(actionId: string, method: string, request: unknown): boolean {
+function isIssuedSessionRootNativePhase(binding: ExternalActionExecutionAuthorizationV1['binding'], method: string,
+  request: unknown): boolean {
+  const actionId = binding.actionId;
   const body = request !== null && typeof request === 'object' ? request as Record<string, unknown> : null;
   if (actionId === 'session.open') {
     // A managing Session's headless Resume of its child.
@@ -103,7 +105,7 @@ function isIssuedSessionRootNativePhase(actionId: string, method: string, reques
     return method === RPC_METHODS.DAEMON_MCP_SERVERS_PREVIEW;
   }
   return method === RPC_METHODS.CAPABILITIES_INVOKE && typeof body?.method === 'string'
-    && readNativeInventoryProbeActionId(body.method) === actionId;
+    && resolveCapabilityInvocationExternalActionEffectV1(body.method, binding) === actionId;
 }
 
 function isQuotaRefreshPreparation(input: Parameters<CliMachineActionCall>[0]): boolean {
@@ -397,7 +399,7 @@ export function createCliMachineActionTransport(
       && managedBinding?.actionId !== undefined && input.effectActionId === managedBinding.actionId
       && managedBinding.sessionActionOrigin !== undefined && input.context?.actionCaller?.kind === 'session'
       && managedBinding.sessionActionOrigin.caller.sessionId === input.context.actionCaller.sessionId
-      && isIssuedSessionRootNativePhase(managedBinding.actionId, input.method, input.request);
+      && isIssuedSessionRootNativePhase(managedBinding, input.method, input.request);
     if (signedRollbackWake && !admittedRollbackWake) {
       throw new RpcError('The admitted rollback Session Machine is unavailable.', 'target_unavailable');
     }

@@ -1219,6 +1219,28 @@ export function readSessionOperationGetRpcMethodV1(actionId: string | undefined,
 }
 
 /** Proof-aware effect projection; raw resume never becomes public fresh-spawn input. */
+/** The inventory Action each native capability probe (a `capabilities.invoke` method) answers. */
+export const NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1 = Object.freeze({
+  probeModels: 'agents.models.list',
+  probeModes: 'agents.session_modes.list',
+  probeConfigOptions: 'agents.config_options.list',
+} as const satisfies Record<string, ActionId>);
+
+export type NativeInventoryCapabilityProbeV1 = keyof typeof NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1;
+
+/**
+ * The Action a signed root spends for one native capability invocation on its
+ * own Machine. Only the root's own inventory probe resolves; Home's method-level
+ * resolver above is unchanged.
+ */
+export function resolveCapabilityInvocationExternalActionEffectV1(invocationMethod: string,
+  binding?: ExternalActionExecutionAuthorizationV1['binding']): ActionId | null {
+  if (!binding || !Object.hasOwn(NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1, invocationMethod)) return null;
+  const actionId = NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1[invocationMethod as NativeInventoryCapabilityProbeV1];
+  return binding.actionId === actionId && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+    ? actionId : null;
+}
+
 export function resolveMachineRpcExternalActionEffectV1(method: string,
   binding?: ExternalActionExecutionAuthorizationV1['binding'],
   selectedTarget?: Readonly<{ machineId: string; installationId: string }>,

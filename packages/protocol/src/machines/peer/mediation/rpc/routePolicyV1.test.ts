@@ -158,6 +158,22 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(resolve(method, { ...binding, target: { kind: 'machine', machineId: 'other' } })).toBeNull();
     expect(resolve(method, binding, { machineId: 'machine', installationId: 'other' })).toBeNull();
   });
+  it('derives the inventory Action a native capability probe answers from its signed root', async () => {
+    const { resolveCapabilityInvocationExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'models-root', binding: {
+      accountId: 'member', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+      actionId: 'agents.models.list', requestId: 'models', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'machine' },
+    } }).binding;
+    expect(resolve('probeModels', binding)).toBe('agents.models.list');
+    expect(resolve('probeModes', { ...binding, actionId: 'agents.session_modes.list' })).toBe('agents.session_modes.list');
+    expect(resolve('probeConfigOptions', { ...binding, actionId: 'agents.config_options.list' })).toBe('agents.config_options.list');
+    expect(resolve('probeConfigOptions', binding)).toBeNull();
+    expect(resolve('install', binding)).toBeNull();
+    expect(resolve('probeModels')).toBeNull();
+    expect(resolve('probeModels', { ...binding, target: { kind: 'machine', machineId: 'other' } })).toBeNull();
+  });
   it('spends only the exact fresh-spawn root on its private directory preflight', async () => {
     const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
     const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'spawn-root', binding: {
