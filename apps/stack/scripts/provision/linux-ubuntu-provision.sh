@@ -185,10 +185,8 @@ Description=Happier session jobs
 [Slice]
 CPUWeight=50
 IOWeight=50
-# Reclaim and throttle disposable session work before it can starve the guest
-# OS and the protected Happier control plane. This is deliberately soft: jobs
-# can exceed it under pressure and are never OOM-killed by this policy.
-MemoryHigh=80%
+# Worker admission uses live host memory and the measured job peak.
+# A static throttle here could slow jobs that admission already accepted.
 EOF
   chmod 0644 "${unit_dir}/happier-jobs.slice"
 

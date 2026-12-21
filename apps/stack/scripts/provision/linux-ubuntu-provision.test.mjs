@@ -438,8 +438,7 @@ test('linux provision consumes its companion Bun pin and installs browser tools 
   assert.match(happierJobsSliceUnit, /^\[Slice\]$/m);
   assert.match(happierJobsSliceUnit, /^CPUWeight=50$/m);
   assert.match(happierJobsSliceUnit, /^IOWeight=50$/m);
-  assert.match(happierJobsSliceUnit, /^MemoryHigh=80%$/m);
-  assert.doesNotMatch(happierJobsSliceUnit, /^(?:MemoryMax|TasksMax|OOM\w*)=/mu);
+  assert.doesNotMatch(happierJobsSliceUnit, /^(?:MemoryHigh|MemoryMax|TasksMax|OOM\w*)=/mu);
 
   const npmOut = await readIfExists(npmLog);
 
@@ -622,9 +621,8 @@ test('resource-only provisioning installs the existing policy in the worker home
   const critical = await readFile(join(directory, 'happier-critical.slice'), 'utf8');
   assert.match(jobs, /^CPUWeight=50$/mu);
   assert.match(jobs, /^IOWeight=50$/mu);
-  assert.match(jobs, /^MemoryHigh=80%$/mu);
   assert.match(critical, /^MemoryLow=4G$/mu);
-  assert.doesNotMatch(jobs + critical, /^(?:MemoryMax|TasksMax|OOM\w*)=/mu);
+  assert.doesNotMatch(jobs + critical, /^(?:MemoryHigh|MemoryMax|TasksMax|OOM\w*)=/mu);
   const repeated = spawnSync('bash', [join(__dirname, 'linux-ubuntu-provision.sh'), '--profile=resources'], {
     env: { ...process.env, HOME: home, PATH: `${binDir}:${process.env.PATH}`, DBUS_SESSION_BUS_ADDRESS: '' },
     encoding: 'utf8',
