@@ -19,8 +19,17 @@ test('App seat placement prefers a roomy worker and preserves explicit targeting
     ssh: `for arg; do case "$arg" in nl1|nl3|nl4|nl2) host=$arg;; esac; command=$arg; done
 if [ "\${TEST_FALLBACK:-}" = yes ] && [ "$host" != nl4 ]; then exit 1; fi
 export TEST_HOST=$host
+checking_disk=false
+disk_command=
 while IFS= read -r line; do
-  case "$line" in *worker_disk_budget.mjs*) bash -c "$line" || exit $?;; esac
+  case "$line" in
+    'sudo -n tailscale serve status >/dev/null') checking_disk=true ;;
+    'sudo -n tailscale status --json '*)
+      bash -c "$disk_command" || exit $?
+      break ;;
+    *) if $checking_disk; then disk_command="$disk_command
+$line"; fi ;;
+  esac
 done <<EOF
 $command
 EOF
@@ -47,7 +56,10 @@ fi`,
     systemctl: 'echo MemoryMax=77309411328',
     df: `free=30000000
 if [ "\${TEST_DISK_PRESSURE:-}" = yes ]; then
-  case "$TEST_HOST" in nl1) free=19531250;; nl3) free=19531249;; esac
+  case "$TEST_HOST" in nl3) free=19531249;; esac
+fi
+if [ "\${TEST_SEAT_FOOTPRINT:-}" = yes ] && [ "$TEST_HOST" = nl2 ]; then
+  free=21183228
 fi
 printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 40000000 0 %s 0%% /\n' "$free"`,
   })) writeFileSync(join(bin, command), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
@@ -78,6 +90,13 @@ printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 40000
   delete env.TEST_FALLBACK;
   env.TEST_OTHER = 'yes';
   assert.equal(flow().stdout.trim(), 'nl2');
+  env.TEST_SEAT_FOOTPRINT = 'yes';
+  const withSeatFootprint = flow();
+  assert.equal(withSeatFootprint.stdout.trim(), 'nl3', 'skip nl2 when only its base disk floor fits');
+  const pinnedFootprint = flow('--target=nl2');
+  assert.notEqual(pinnedFootprint.status, 0);
+  assert.match(pinnedFootprint.stderr, /HSTACK_WORKER_DISK_REFUSED .*freeBytes=21691625472 floorBytes=20000000000 requiredAdditionalBytes=7757864960/);
+  delete env.TEST_SEAT_FOOTPRINT;
   delete env.TEST_OTHER;
   env.TEST_HOSTNAME = execFileSync('hostname', { encoding: 'utf8' }).trim();
   env.TEST_CONTROLLER_FIRST = 'yes';

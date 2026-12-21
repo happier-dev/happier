@@ -1,7 +1,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
-import { dirname, posix } from 'node:path';
+import { dirname } from 'node:path';
 import { promisify } from 'node:util';
 import { loadDevTargetExecutionConfig } from '../utils/dev_targets/config.mjs';
 import { resolveDevTargetSshConfigFile } from '../utils/dev_targets/mutagen_runtime.mjs';
@@ -19,6 +19,7 @@ const observedSeatPeakBytes = {
   both: 15_392_083_968, // record-current-1220
 };
 const worker = readFileSync(new URL('./app-seat-worker.sh', import.meta.url), 'utf8');
+const admission = readFileSync(new URL('./app-seat-admission.mjs', import.meta.url), 'utf8');
 const [operation, targetName, reuse, mode = 'both'] = process.argv.slice(2);
 if (operation !== 'configured' && !Object.hasOwn(observedSeatPeakBytes, mode)) {
   throw new Error(`Unknown App seat mode: ${mode}`);
@@ -41,12 +42,13 @@ function fields(target) {
   return [target.name, target.ssh, sshConfig || '-', target.cliHomeDir];
 }
 
+function admissionTarget(target) {
+  return [target.executorRepoDir ?? target.repoDir, String(target.hostDiskFloorBytes ?? '-')];
+}
+
 function diskCheck(target) {
-  const owner = posix.join(target.executorRepoDir ?? target.repoDir, 'apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs');
-  const args = ['node', owner, '--check', '--class=runtime-build',
-    `--repo=${posix.join(target.cliHomeDir, 'app-seats')}`, `--cache=${posix.join(target.cliHomeDir, 'cache')}`];
-  if (target.hostDiskFloorBytes !== undefined) args.push(`--minimum-free-bytes=${target.hostDiskFloorBytes}`);
-  return `${args.map(quote).join(' ')} >/dev/null`;
+  const args = [admission, '--', ...admissionTarget(target), '--check', target.cliHomeDir];
+  return `node --input-type=module -e ${args.map(quote).join(' ')} >/dev/null`;
 }
 
 const jobsLimitsCommand = ['--user', 'show', 'happier-jobs.slice', '-p', 'MemoryHigh', '-p', 'MemoryMax'];
@@ -141,5 +143,5 @@ if (operation === 'configured') {
   if (!selected) throw new Error('No eligible App seat worker');
   const { target, dns, memoryHigh, memoryMax } = selected;
   console.log([...fields(target), dns, memoryHigh, memoryMax,
-    target.executorRepoDir ?? target.repoDir, target.hostDiskFloorBytes ?? '-'].join('\t'));
+    ...admissionTarget(target)].join('\t'));
 }

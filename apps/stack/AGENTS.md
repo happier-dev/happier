@@ -94,10 +94,11 @@ and Tailscale Serve access. The room required for a new seat is based on the
 highest measured cgroup memory peak for its mode across the workers, rounded
 up to a whole MiB. Home with `--with-ui` uses the paired Home and App
 measurement. Use `placement --only=home` or `placement --only=app` to check a
-standalone seat. The default checks a pair. Room is the smaller of available host memory above the target's
-reserve and space below the calculated QA slice throttle. The worker disk
-budget checks the target's configured disk floor for the seat's write
-filesystems before selection. If every worker refuses, the launcher exits
+standalone seat. The default checks a pair. Room is the smaller of available
+host memory above the target's reserve and space below the calculated QA
+slice throttle. Before selection, the worker disk budget checks the seat's
+measured installed footprint against the target's disk floor on the same
+write filesystems as the startup grant. If every worker refuses, the launcher exits
 with the reasons. It does not queue a seat request. Placement tries eligible
 dedicated workers before the controller host. Among dedicated workers it
 prefers load below one per CPU, then ranks by room. Use
