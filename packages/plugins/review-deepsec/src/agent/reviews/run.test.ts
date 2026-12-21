@@ -401,6 +401,34 @@ describe('runDeepSecReview', () => {
     expect(cleanup).toHaveBeenCalledOnce();
   });
 
+  it('reports the DeepSec 2.3.16 batch failure when the nested Claude SDK warns on stderr', async () => {
+    // Recorded native process output with a deliberately missing nested executable.
+    const encoder = new TextEncoder();
+    const processOutput = {
+      ...processResult(1),
+      stdout: encoder.encode([
+        'Direct process project qa-loopback',
+        '    Agent SDK error: Claude Code process exited with code 127',
+        '  Batch 1/1 failed: Claude Agent SDK produced no result after 3 attempt(s). Last error: Claude Code process exited with code 127. (0 in flight, 1/1 done)',
+        'Processing complete. Run: 20261221171902-2248baacbc0a1a03',
+      ].join('\n')),
+      stderr: encoder.encode('(node:3214793) [CLAUDE_SDK_SETTINGS_ARGV_DEPRECATED] DeprecationWarning: This app starts its own Claude Code'),
+    };
+
+    const result = await runDeepSecReview({
+      cwd: '/repo', mode: 'working_tree',
+      exec: { systemTools: { resolve: async () => resolvedTool }, run: async () => processOutput },
+      tempFiles: createTempFiles(),
+    });
+
+    expect(result).toMatchObject({ status: 'failed', diagnostic: {
+      code: 'deepsec_process_failed',
+      message: expect.stringContaining('Claude Code process exited with code 127'),
+      details: { phase: 'process', exitCode: 1 },
+    } });
+    if (result.status === 'failed') expect(result.diagnostic.message).not.toContain('DeprecationWarning');
+  });
+
   it('cleans temporary artifacts when execution rejects', async () => {
     const cleanup = vi.fn(async () => {});
 

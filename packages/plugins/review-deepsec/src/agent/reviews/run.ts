@@ -203,7 +203,12 @@ function processFailureDiagnostic(
 ): PluginDiagnosticData {
   if (result.termination.observed.kind === 'failed') return result.termination.observed.diagnostic;
   const termination = readTermination(result);
-  const reason = new TextDecoder().decode(result.stderr).trim() || new TextDecoder().decode(result.stdout).trim();
+  const decoder = new TextDecoder();
+  const stdout = stripVTControlCharacters(decoder.decode(result.stdout)).trim();
+  // DeepSec writes failed batches to stdout while the nested Claude SDK can
+  // emit a launcher deprecation to stderr during the same process.
+  const batchFailure = phase === 'process' ? /^[ \t]*Batch \d+\/\d+ failed: (.+)$/mu.exec(stdout)?.[1]?.trim() : undefined;
+  const reason = batchFailure || decoder.decode(result.stderr).trim() || stdout;
   const message = reason ? `DeepSec ${phase} failed: ${projectPluginFailureText(new Error(reason))}`
     : termination.signal ? `DeepSec ${phase} stopped with signal ${termination.signal}.`
       : `DeepSec ${phase} exited with code ${termination.exitCode}.`;
