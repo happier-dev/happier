@@ -390,13 +390,13 @@ test('retained admitted app replay reports an incomplete compiler as unavailable
   assert.match(result.stderr, /apps\/cli .*incomplete exit=9/u);
 });
 
-test('simultaneous rolling scopes select distinct warm worktrees before transferring Git objects', async t => {
+test('simultaneous checks of the same rolling scope never share its warm worktree', async t => {
   const { repo } = await workspace(t);
   const state = join(repo, '.rolling-state');
   await mkdir(state);
   const tree = execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: repo, encoding: 'utf8' }).trim();
   const workers = ['nl1', 'nl3', 'linux1'];
-  const selected = new Map();
+  const selected = new Set();
   const worker = {
     repo, state, workers, activeWorkers: new Map(), log: () => {},
     env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_WORKERS: workers.join(',') },
@@ -407,17 +407,17 @@ test('simultaneous rolling scopes select distinct warm worktrees before transfer
       push: async () => ({ status: 0 }),
       dispatch: (host, argv) => {
         const scope = argv.find(arg => arg.startsWith('--scope=')).slice('--scope='.length);
-        selected.set(scope, host);
+        selected.add(host);
         return { status: 0, stdout: 'HAPPIER_ROLLING_ROWS ' + JSON.stringify({ [tree]: { [scope]: [] } }) };
       },
     },
   };
-  const scopes = ['apps/ui', 'apps/server', 'apps/cli'];
-  await Promise.all(scopes.map(async scope => {
+  const scope = 'apps/ui';
+  await Promise.all(workers.map(async () => {
     const rows = await workerTreeRows({ ...worker, scope })(tree, [scope], 'head');
     assert.deepEqual(rows.get(scope), []);
   }));
-  assert.deepEqual(scopes.map(scope => selected.get(scope)), workers);
+  assert.deepEqual(selected, new Set(workers));
   assert.equal(worker.activeWorkers.size, 0);
 });
 
@@ -2669,6 +2669,8 @@ if (project !== 'tsconfig.json') {
 async function replayWorkerFixture(t) {
   const fixture = await exactTreeWorkerFixture(t, { verifyCompiler: false });
   const { write, git, source } = fixture;
+  await write('pnpm-lock.yaml', "lockfileVersion: '9.0'\nimporters: {'.': {}, 'apps/cli': {}, 'packages/leaf': {}}\n");
+  git('add', '--', 'pnpm-lock.yaml');
   await write('pnpm-workspace.yaml', 'packages:\n  - apps/cli\n  - packages/leaf\n');
   await write('apps/cli/package.json', JSON.stringify({ name: '@fixture/cli', scripts: {
     'typecheck:source:finite': 'node ../../scripts/workspaces/runTypeScriptCli.mjs -p tsconfig.json',
@@ -2676,8 +2678,12 @@ async function replayWorkerFixture(t) {
   await write('apps/cli/src/index.ts', 'export const value = 41;');
   await write('scripts/workspaces/runTypeScriptCli.mjs', 'process.exitCode = 0;');
   await write('apps/stack/scripts/utils/dev_targets/remote_dependency_bootstrap.mjs', `
-    import { symlinkSync } from 'node:fs';
-    symlinkSync(${JSON.stringify(join(source, 'node_modules'))}, 'node_modules', 'dir');
+    import { copyFileSync, mkdirSync, symlinkSync } from 'node:fs';
+    mkdirSync('node_modules/.pnpm', { recursive: true });
+    copyFileSync('pnpm-lock.yaml', 'node_modules/.pnpm/lock.yaml');
+    for (const name of ['yaml', 'typescript', '@typescript', 'tsrs']) {
+      symlinkSync(${JSON.stringify(join(source, 'node_modules'))} + '/' + name, 'node_modules/' + name, 'dir');
+    }
   `);
   git('commit', '-qam', 'prepare app and package compiler fixture');
   await write('packages/leaf/src/index.ts', 'export const value = 42;');
