@@ -77,6 +77,25 @@ function fixture(values: readonly (number | null)[], endMs: number, byAgent = tr
 }
 
 describe('Daily period chart', () => {
+  it('draws the recorded 30-day Home skyline and distinguishes the running Usage day', async () => {
+    const now = start + 29 * day + 3_600_000;
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const props = fixture(Array.from({ length: 30 }, (_, index) => 100 + index), now,
+      true, 'day', undefined, false, { relative: '30days' });
+    const screen = await renderControls(
+      <WidgetPresentationProvider value={{ size: 'wide', footprint: { columns: 2, columnSpan: 2, rowSpan: 1, width: 'full', height: 'regular' },
+        geometry: { width: 900, height: 240 } }}>
+        <UsageDailyWidget {...props} />
+      </WidgetPresentationProvider>,
+    );
+    expect(screen.findHostByTestId('daily.chart-bar-0-0-dots')).toBeTruthy();
+    expect(screen.findHostByTestId('daily.chart-bar-29-0-current-dots')).toBeTruthy();
+    // Like every Home card it leads with its figure: the running day's total beside the skyline.
+    expect(screen.getTextContent()).toMatch(/129\s*tokens today/);
+    await screen.pressByTestIdAsync('daily.chart-values-toggle');
+    expect(screen.findHostByTestId('daily.chart-values-row-29')?.props.accessibilityLabel).toContain('129');
+  });
+
   it.each(['tokens', 'cost'] as const)('leaves recorded single-Agent %s bars eligible for peaks in incomplete history', async metric => {
     const endMs = start + 5 * day;
     vi.spyOn(Date, 'now').mockReturnValue(endMs + day);

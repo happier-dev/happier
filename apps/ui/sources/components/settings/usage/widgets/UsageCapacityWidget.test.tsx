@@ -13,6 +13,7 @@ import { serveAccountHomes, type ServedHomeRequest } from '@/dev/testkit/harness
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getUsageQueryResourceStore, invalidateUsageQueryResources } from '@/sync/api/account/usageQueryResource';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { UsageWidgetBody } from './UsageWidgetBody';
 import { useUsageWidgetModel } from './usageWidgetBatch';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -27,6 +28,7 @@ import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-d
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { ChartDatum, IntervalTimeline } from '@happier-dev/plugin-ui/presentation';
 import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
+import type { UsageBodyProps } from './usageBodyKit';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { ProviderAccountUsageDaySummaryBatchReadV1Schema, type ProviderAccountUsageDaySummaryBatchFrameV1, type ProviderAccountUsageDaySummaryBatchQueryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
@@ -54,7 +56,6 @@ function serveAllowanceBatch(request: ServedHomeRequest, frames: (query: Provide
 
 it('loads exact PlanFit history only while existing plan details are expanded', async () => {
   const { buildProviderAccountUsageDaySummaryV1 } = await import('@happier-dev/protocol/connect/providerAccountUsageDaySummary');
-  const { UsageWidgetBody } = await import('./UsageWidgetBody');
   const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
   const day = 86_400_000, now = Date.now(), today = Math.floor(now / day) * day;
   const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'plan-drill' };
@@ -1168,6 +1169,166 @@ async function renderPooledLimits(fixture: ReturnType<typeof pooledLimitsSlice>,
   return { screen, captions };
 }
 
+it('fits equal Limits rows in severity and remaining-quota order and unfolds all 20 accounts', async () => {
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
+  const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+  const fixture = pooledLimitsSlice(Object.fromEntries(Array.from({ length: 20 }, (_, index) => {
+    const number = index + 1;
+    return [`plan-${number}`, { used: number * 5, limit: 100, label: `Plan ${number}` }];
+  })));
+  home = await serveAccountHomes({ homes: [{ key: 'limits', serverUrl: 'https://usage-limits-fold.test', accountId: 'limit-account' }],
+    route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+  const server = home.homes.limits!;
+  publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 }, true);
+  const screen = await renderMountedCurrentUiContext(
+    <WidgetFrameBodyRowsContext.Provider value={4}>
+      <WidgetPresentationProvider value={{ size: 'medium', footprint: { columns: 2, columnSpan: 1, rowSpan: 2, width: 'half', height: 'regular' } }}>
+        <UsageCapacityWidget id="usage_capacity" {...fixture} serverId={server.id} testID="capacity" />
+      </WidgetPresentationProvider>
+    </WidgetFrameBodyRowsContext.Provider>
+  );
+  const first = screen.getTextContent();
+  // The card leads with the shared summary, like every Home card (plan 07 M1), and each account is one line.
+  const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
+  expect(screen.findAllByType(WidgetSummary).map(summary => summary.props.figure)).toEqual([expect.stringMatching(/%$/)]);
+  // Every plan is fresh and each row says its own reset: the summary says nothing more (review 9.2).
+  expect(screen.findByType(WidgetSummary).props.sentence).toBeUndefined();
+  expect(screen.findHostByTestId('capacity.account.plan-20')?.props.accessibilityLabel).toMatch(/^Plan 20.*0% left/);
+  expect(screen.findHostByTestId('capacity.account.plan-20.reset')).not.toBeNull();
+  expect(screen.findHostByTestId('capacity.account.plan-20')).not.toBeNull();
+  expect(screen.findHostByTestId('capacity.account.plan-1')).toBeNull();
+  expect(first.indexOf('Plan 20')).toBeLessThan(first.indexOf('Plan 19'));
+  await screen.pressByTestIdAsync('capacity.accounts.overflow.toggle');
+  expect(screen.findHostByTestId('capacity.account.plan-1')).not.toBeNull();
+});
+
+it('says a failed Limits card with its failure and retry alone, and tints a row at risk from one tone (U7b D-3, D-4)', async () => {
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const query = normalizeUsageQuery({});
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
+  const { MeterBar } = await import('@/components/ui/lists/MeterBar');
+  const card = (slice: UsageBodyProps['slice']) => <InjectedAuthProvider credentials={null}>
+    <WidgetFrameBodyRowsContext.Provider value={4}>
+      <WidgetPresentationProvider value={{ size: 'medium', footprint: { columns: 2, columnSpan: 1, rowSpan: 2, width: 'half', height: 'regular' },
+        geometry: { width: 520, height: 320 } }}>
+        <UsageCapacityWidget id="usage_capacity" slice={slice} query={query} serverId="home" testID="capacity"
+          model={{ refresh: async () => {} }} />
+      </WidgetPresentationProvider>
+    </WidgetFrameBodyRowsContext.Provider>
+  </InjectedAuthProvider>;
+  // Every allowance read failed: the card says so with its retry, never "Show all · 8" over no rows.
+  const empty = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: [] } }, bundledUsageModelPriceCatalog).results[0]!;
+  const failed = { ...empty, sources: [...empty.sources, ...Array.from({ length: 8 }, (_, index) => ({
+    source: `quota:${createCanonicalJsonSigningInput({ bindingKind: 'account', ref: { service, accountId: `acct${index}` } })}`, status: 'error' as const }))] };
+  const failedCard = await renderScreen(card(failed));
+  expect(failedCard.findHostByTestId('capacity.accounts')).toBeNull();
+  expect(failedCard.findHostByTestId('capacity.accounts.overflow')).toBeNull();
+  await failedCard.unmount();
+  // A plan nearly used up reads at risk in one tone: its meter and its figure agree.
+  const read = pooledLimitsSlice({ low: { used: 92, limit: 100 }, roomy: { used: 20, limit: 100 } });
+  const atRisk = await renderScreen(card(read.slice));
+  const low = atRisk.findHostByTestId('capacity.account.low');
+  expect(low).not.toBeNull();
+  const tones = atRisk.findAllByType(MeterBar).map(bar => bar.props.tone);
+  expect(tones).toContain('warning');
+  expect(tones).not.toContain('danger');
+});
+
+it('draws Limits on Overview and Plans as the one list of equal rows under the Usage hero, colour only at risk, the switching order kept on Plans (plan 07 row 6)', async () => {
+  const decision = selectConnectedServiceAuthGroupCandidate({
+    nowMs: Date.now(), activeProfileId: 'max', allowCurrentProfileRetry: true,
+    policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority' },
+    members: [{ profileId: 'max', priority: 2, createdAtMs: 1, enabled: true }, { profileId: 'pro', priority: 1, createdAtMs: 1, enabled: true }],
+    memberStatesByProfileId: new Map(),
+  });
+  const fixture = pooledLimitsSlice({ max: { used: 26, limit: 100 }, pro: { used: 150, limit: 200 }, plus: { used: 10, limit: 100 } }, decision);
+  const { slice } = fixture;
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const { UsagePageCaptionHost } = await import('./usageBodyKit');
+  const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
+  const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
+  const { MeterBar } = await import('@/components/ui/lists/MeterBar');
+  const page = (layoutId: 'overview' | 'plans') => <InjectedAuthProvider credentials={null}>
+    <WidgetFrameBodyRowsContext.Provider value={8}>
+      <WidgetPresentationProvider value={layoutId === 'overview'
+        ? { size: 'medium', footprint: { columns: 2, columnSpan: 1, rowSpan: 2, width: 'half', height: 'regular' }, geometry: { width: 520, height: 320 } }
+        : { size: 'large', footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'regular' }, geometry: { width: 1040, height: 320 } }}>
+        <UsagePageCaptionHost period={null} metric={null} basisSaid={false} layoutId={layoutId}>
+          <UsageCapacityWidget id="usage_capacity" model={fixture.model} slice={slice} query={fixture.query} serverId="home" testID="capacity" />
+        </UsagePageCaptionHost>
+      </WidgetPresentationProvider>
+    </WidgetFrameBodyRowsContext.Provider>
+  </InjectedAuthProvider>;
+  for (const layoutId of ['overview', 'plans'] as const) {
+    const screen = await renderScreen(page(layoutId));
+    // One list, a row per account in risk order (Pro has the least left), never the pooled bar or pool-grouped cells.
+    expect(screen.findHostByTestId('capacity.accounts'), layoutId).not.toBeNull();
+    const text = screen.getTextContent();
+    expect(['pro', 'max', 'plus'].map(id => screen.findHostByTestId(`capacity.account.${id}`) !== null), layoutId).toEqual([true, true, true]);
+    expect(text.indexOf('25%'), layoutId).toBeLessThan(text.lastIndexOf('74%'));
+    expect(['max', 'pro', 'plus'].filter(id => screen.findHostByTestId(`capacity.segment.${id}`) !== null
+      || screen.findHostByTestId(`capacity.cell.${id}`) !== null), layoutId).toEqual([]);
+    expect(screen.findHostByTestId('capacity.pool.duo'), layoutId).toBeNull();
+    // Colour only at risk: no meter takes its provider's colour.
+    expect(screen.findAllByType(MeterBar).map(bar => bar.props.fillColor).filter(Boolean), layoutId).toEqual([]);
+    // The page keeps the Usage hero; the card summary is Home's.
+    expect(screen.findAllByType(WidgetSummary), layoutId).toEqual([]);
+    // Plans still says which account the pool uses first, under the rows.
+    if (layoutId === 'plans') expect(screen.findHostByTestId('capacity.usedFirst.duo')).not.toBeNull();
+    await screen.unmount();
+  }
+});
+
+it('leads with the next reset and limits Medium to one week of Usage daybreaks without trimming Full', async () => {
+  const { UsageResetPlannerWidget } = await import('./UsageResetPlannerWidget');
+  const day = 86_400_000;
+  const firstDaybreak = new Date(2026, 9, 8).getTime();
+  const weekEnd = new Date(2026, 9, 15).getTime();
+  const now = firstDaybreak + 3_600_000;
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  const fixture = pooledLimitsSlice({
+    later: { used: 50, limit: 100, label: 'Later plan', resetAfterMs: 8 * day },
+    sooner: { used: 30, limit: 100, label: 'Sooner plan', resetAfterMs: 2 * day },
+  });
+  const render = (size: 'medium' | 'full') => <InjectedAuthProvider credentials={null}>
+    <WidgetPresentationProvider value={{ size, footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'regular' },
+      geometry: { width: 900, height: 450 } }}>
+      <UsageResetPlannerWidget id="usage_resets" {...fixture} query={{ ...fixture.query, timeZoneOffsetMinutes: 840 }}
+        serverId="home" testID="reset" />
+    </WidgetPresentationProvider>
+  </InjectedAuthProvider>;
+  const screen = await renderScreen(render('medium'));
+  expect(screen.getTextContent()).toContain('Sooner plan');
+  // The card leads like every Home card: the countdown as its figure, whose plan starts over as its unit.
+  const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
+  expect(screen.findByType(WidgetSummary).props).toMatchObject({ figure: '2d 0h', unit: 'until Sooner plan starts over' });
+  expect(screen.findByType(IntervalTimeline).props.domain).toEqual({ start: firstDaybreak, end: weekEnd });
+  expect(screen.findByType(IntervalTimeline).props.intervals).toMatchObject([{ start: now + 2 * day }]);
+  await screen.update(render('full'));
+  expect(screen.findByType(IntervalTimeline).props.intervals).toMatchObject([{ start: now + 2 * day }, { start: now + 8 * day }]);
+});
+
+it('lists the resets after the one its summary leads with when the card has no room for lanes', async () => {
+  const { UsageResetPlannerWidget } = await import('./UsageResetPlannerWidget');
+  const day = 86_400_000;
+  vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 9, 8, 11));
+  const fixture = pooledLimitsSlice({
+    later: { used: 50, limit: 100, label: 'Later plan', resetAfterMs: 8 * day },
+    sooner: { used: 30, limit: 100, label: 'Sooner plan', resetAfterMs: 2 * day },
+  });
+  // Without a calendar size or lane room, the Resets body is the list under its summary.
+  const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+    <UsageResetPlannerWidget id="usage_resets" {...fixture} serverId="home" testID="reset" />
+  </InjectedAuthProvider>);
+  const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
+  expect(screen.findByType(WidgetSummary).props.unit).toBe('until Sooner plan starts over');
+  // The summary draws the next reset; the exact-values list still reads it first, then goes on from the one after it.
+  expect(screen.findByTestId('reset.list.0')?.props.accessibilityLabel).toContain('Sooner plan');
+  expect(screen.findByTestId('reset.list.1')?.props.accessibilityLabel).toContain('Later plan');
+});
+
 it.each([1440, 390])('keeps one Next line through an admitted selector change at %i px (Q43)', async (width) => {
   const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
   const { UsagePageCaptionHost } = await import('./usageBodyKit');
@@ -1270,6 +1431,33 @@ it('leads Limits with the pool\'s remaining over its summed caps, across its cou
   expect(['max', 'pro', 'plus'].filter(id => screen.findHostByTestId(`capacity.cell.${id}`) !== null)).toEqual(['max', 'pro']);
   expect(screen.findHostByTestId('capacity.cell.max')?.props.accessibilityLabel).toContain('74%');
   expect(String(screen.findHostByTestId('capacity.others')?.props.children)).toBe(t('usage.board.plans.limitsOthers', { count: 1, usedUp: 0 }));
+});
+
+it('keeps the settled Plans clock idle without a displayed reset or freshness deadline', async () => {
+  const { installTimerCensus } = await import('@/dev/testkit/performance/timerCensus');
+  const { sessionListRuntimeClock } = await import('@/hooks/session/sessionListRuntimeClock');
+  const { useUsagePlans } = await import('./plans/useUsagePlans');
+  const { renderHook } = await import('@/dev/testkit');
+  const query = normalizeUsageQuery({ includeQuota: true, includeAccounting: false });
+  const slice = resolveUsagePageAggregation({ queries: [query], nowMs: Date.now() }, bundledUsageModelPriceCatalog).results[0]!;
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const census = installTimerCensus(stack => stack.includes('/sessionListRuntimeClock.ts:') ? 'plans clock' : null);
+  const otherReader = {};
+  try {
+    const hook = await renderHook(() => useUsagePlans(slice, async () => {}));
+    try {
+      const observedAt = hook.getCurrent().nowMs;
+      expect(census.read().filter(timer => timer.consumer === 'plans clock')).toEqual([]);
+      sessionListRuntimeClock.requestWake(otherReader, Date.now() + 60_000);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(hook.getCurrent().nowMs).toBe(observedAt);
+      expect(census.read().filter(timer => timer.consumer === 'plans clock')).toEqual([]);
+    } finally { await hook.unmount(); }
+  } finally {
+    sessionListRuntimeClock.clearWake(otherReader);
+    census.stop();
+    vi.useRealTimers();
+  }
 });
 
 it.each([

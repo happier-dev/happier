@@ -36,7 +36,7 @@ import {
 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
-import { BurnUpChart, ChartDatum, HappierDataMetric, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { BurnUpChart, ChartDatum, HAPPIER_DATA_METRICS, HappierDataMetric, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -53,6 +53,7 @@ import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import { formatUsageCalendarDate } from '@/sync/domains/usage/usageCalendarPresentation';
 import { getUsagePeriodDefinition } from '@/sync/api/account/usagePeriods';
 import { recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
@@ -516,6 +517,40 @@ it('leads Plans with the allowance the opened usage notice names, and with none 
   expect(screen.findHostByTestId('cap.capacity')).not.toBeNull();
 });
 
+it('lends the admitted run-out to the Home catalogue frame and its hairline', async () => {
+  const now = Date.now();
+  const quota = quotaRead('fast', now, [{ meterId: 'weekly', label: 'Weekly', usedPct: 94,
+    resetAtMs: now + 5 * DAY, windowDurationMs: 7 * DAY }]);
+  const read = projectProviderAccountUsageQuotaReadV1({ input: { source: quota.source }, current: quota.current!, nowMs: now });
+  const pace = read.pace[0]?.value;
+  if (pace?.status !== 'available' || pace.depletesAtMs == null) throw new Error('Expected the quota owner to project run-out');
+  const { WidgetFrame } = await import('@/components/widgets/frame/WidgetFrame');
+  const { UsageProjectionsWidget } = await import('../UsageProjectionsWidget');
+  const frame = (reads: readonly ConnectedServiceQuotaGetResultV1[], placement: 'home' | 'board' = 'home') => wrap(
+    <WidgetFrame testID="catalogue" placement={placement} frameStyle="plain" grouped title="Will it last?"
+      body={{ kind: 'content', children: <UsageProjectionsWidget {...bodyProps(reads)} id="usage_projections"
+        presentation={{ style: 'list' }} testID="pace" /> }} />,
+  );
+  const screen = await renderScreen(frame([read]));
+  expect(screen.findHostByTestId('pace.projections')).toBeTruthy();
+  expect.soft(screen.findHostByTestId('catalogue.summary')).toBeTruthy();
+  expect.soft(screen.findHostByTestId('catalogue.summary.hairline')?.props.style).toMatchObject({ backgroundColor: expect.any(String) });
+  const reading = screen.findHostByTestId('catalogue.summary')?.findAll(node =>
+    typeof node.type === 'string' && typeof node.props.accessibilityLabel === 'string')
+    .map(node => node.props.accessibilityLabel as string).join(' ');
+  expect.soft(reading).toContain(formatMoment(pace.depletesAtMs, now));
+  expect.soft(reading).toContain('Weekly');
+  await screen.update(frame([]));
+  expect(screen.findByTestId('pace.projections')).toBeFalsy();
+  expect(screen.findHostByTestId('catalogue.summary')).toBeNull();
+  expect(screen.findHostByTestId('catalogue.summary.hairline')).toBeNull();
+  await screen.update(frame([read]));
+  expect.soft(screen.findHostByTestId('catalogue.summary')).toBeTruthy();
+  await screen.update(frame([read], 'board'));
+  expect(screen.findHostByTestId('pace.projections')).toBeTruthy();
+  expect(screen.findHostByTestId('catalogue.summary')).toBeNull();
+});
+
 it('names the reset on the same line as the run-out in a phone projection', async () => {
   const now = Date.now();
   const resetAtMs = now + 5 * DAY + HOUR / 2;
@@ -838,36 +873,78 @@ it('collapses to one line while no plan has a price, even when ended windows wer
 });
 
 it.each([
-  { nowIso: '2026-03-29T12:00:00+02:00', tickIsos: ['2026-03-30T00:00:00+02:00', '2026-03-31T00:00:00+02:00'] },
-  { nowIso: '2026-10-25T12:00:00+01:00', tickIsos: ['2026-10-26T00:00:00+01:00', '2026-10-27T00:00:00+01:00'] },
-  { nowIso: '2026-08-15T12:00:00+02:00', tickIsos: ['2026-08-16T00:00:00+02:00', '2026-08-17T00:00:00+02:00'] },
-])('places Resets ticks at local midnight after $nowIso', async ({ nowIso, tickIsos }) => {
+  {
+    clockChange: 'spring forward', nowIso: '2026-03-28T12:00:00+01:00',
+    tickIsos: ['2026-03-29T00:00:00+01:00', '2026-03-30T00:00:00+02:00'],
+    nearWeekEnd: '2026-04-04T00:30:00+02:00', outsideWeek: true,
+  },
+  {
+    clockChange: 'fall back', nowIso: '2026-10-24T12:00:00+02:00',
+    tickIsos: ['2026-10-25T00:00:00+02:00', '2026-10-26T00:00:00+01:00'],
+    nearWeekEnd: '2026-10-30T23:30:00+01:00', outsideWeek: false,
+  },
+])('keeps the Resets week at local midnight through $clockChange', async ({ nowIso, tickIsos, nearWeekEnd, outsideWeek }) => {
   const now = Date.parse(nowIso);
   const ticks = tickIsos.map(iso => Date.parse(iso));
-  const justAfterMidnight = ticks[0]! + 60_000;
-  const last = ticks[1]! + HOUR;
-  const restore = vi.spyOn(Date, 'now').mockReturnValue(now);
+  const readClock = vi.spyOn(Date, 'now').mockReturnValue(now);
   vi.stubEnv('TZ', 'Europe/Amsterdam');
   try {
+    expect(new Date(now).getTimezoneOffset()).not.toBe(new Date(ticks[1]!).getTimezoneOffset());
     const read = quotaRead('work', now, [
-      { meterId: 'daily', label: 'Daily', usedPct: 25, resetAtMs: justAfterMidnight, windowDurationMs: DAY },
-      { meterId: 'weekly', label: 'Weekly', usedPct: 30, resetAtMs: last, windowDurationMs: 7 * DAY },
+      { meterId: 'daily', label: 'Daily', usedPct: 25, resetAtMs: ticks[0]! + 60_000, windowDurationMs: DAY },
+      { meterId: 'long', label: 'Long', usedPct: 30, resetAtMs: Date.parse(nearWeekEnd), windowDurationMs: 7 * DAY },
     ]);
     const { UsageResetPlannerWidget } = await import('../UsageResetPlannerWidget');
     const { IntervalTimeline } = await import('@happier-dev/plugin-ui/presentation');
-    const screen = await renderPlanAccessibility(
-      <WidgetPresentationProvider value={{ size: 'full',
+    const resets = <UsageResetPlannerWidget
+      {...bodyProps([read], undefined, normalizeUsageQuery({ timeZoneOffsetMinutes: -new Date(now).getTimezoneOffset() }))}
+      id="usage_resets" testID="clock-resets" />;
+    const renderSize = (size: 'full' | 'wide') => (
+      <WidgetPresentationProvider value={{ size,
         footprint: { columns: 2, columnSpan: 2, rowSpan: 1, width: 'full', height: 'regular' },
-        geometry: { width: 900, height: 320 } }}>
-        <UsageResetPlannerWidget {...bodyProps([read])} id="usage_resets" testID="reset" />
-      </WidgetPresentationProvider>,
+        geometry: { width: 900, height: 320 } }}>{resets}</WidgetPresentationProvider>
     );
-    const timeline = screen.findByType(IntervalTimeline);
-    expect(timeline.props.ticks).toEqual(ticks);
-    expect(timeline.props.intervals).toEqual(expect.arrayContaining([expect.objectContaining({ start: justAfterMidnight })]));
+    const screen = await renderPlanAccessibility(renderSize('full'));
+    expect(screen.findByType(IntervalTimeline).props.ticks.slice(0, 2)).toEqual(ticks);
+    const wide = await renderPlanAccessibility(renderSize('wide'));
+    expect(Boolean(wide.findHostByTestId('clock-resets.week.later'))).toBe(outsideWeek);
+  } finally {
+    readClock.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});
+
+it('gives a single plan the chart width and a reset lead on Plans', async () => {
+  const now = Date.UTC(2026, 11, 15, 10);
+  const reset = Date.UTC(2026, 11, 15, 15);
+  const restore = vi.spyOn(Date, 'now').mockReturnValue(now);
+  try {
+    const read = quotaRead('work', now, [
+      { meterId: 'five', label: 'Five-hour', usedPct: 25, resetAtMs: reset, windowDurationMs: 5 * HOUR },
+    ]);
+    const { UsageResetPlannerWidget } = await import('../UsageResetPlannerWidget');
+    const { UsagePageCaptionHost } = await import('../usageBodyKit');
+    const { IntervalTimeline } = await import('@happier-dev/plugin-ui/presentation');
+    const screen = await renderPlanAccessibility(
+      <UsagePageCaptionHost layoutId="plans" period={null} metric={null} basisSaid={false}>
+        <WidgetPresentationProvider value={{ size: 'full',
+          footprint: { columns: 2, columnSpan: 2, rowSpan: 1, width: 'full', height: 'regular' },
+          geometry: { width: 1100, height: 320 } }}>
+          <UsageResetPlannerWidget {...bodyProps([read], undefined, normalizeUsageQuery({ timeZoneOffsetMinutes: 0 }))}
+            id="usage_resets" testID="plan-resets" />
+        </WidgetPresentationProvider>
+      </UsagePageCaptionHost>,
+    );
+    expect(screen.findHostByTestId('plan-resets.next')).not.toBeNull();
+    expect(screen.findHostByTestId('plan-resets.timeline-lane-label-0')).not.toBeNull();
+    const plot = screen.findByType(IntervalTimeline);
+    const dayStart = new Date(now);
+    dayStart.setHours(0, 0, 0, 0);
+    const dayEnd = new Date(dayStart);
+    dayEnd.setDate(dayEnd.getDate() + 1);
+    expect(plot.props.domain).toEqual({ start: dayStart.getTime(), end: dayEnd.getTime() });
   } finally {
     restore.mockRestore();
-    vi.unstubAllEnvs();
   }
 });
 
@@ -889,6 +966,41 @@ it('keys Resets marks only when two kinds share the lanes: each window mark alre
   expect(screen.getTextContent()).not.toContain(t('usage.board.plans.legendWindowReset'));
 });
 
+it('draws Resets at Wide as the week strip, one mark per service a day with its count, never a lane per plan (U7b D-2)', async () => {
+  const now = Date.now();
+  // Three plans of one service start over the same coming day, one starts over tomorrow, one after the week.
+  const sameDay = now + 2 * DAY;
+  const reads = [
+    quotaRead('lab', now, [{ meterId: 'five', label: 'Five-hour', usedPct: 96, resetAtMs: now + HOUR, windowDurationMs: 5 * HOUR }]),
+    ...['work', 'team', 'pro'].map(accountId => quotaRead(accountId, now, [{ meterId: 'weekly', label: 'Weekly', usedPct: 40,
+      resetAtMs: sameDay, windowDurationMs: 7 * DAY }])),
+    quotaRead('cursor', now, [{ meterId: 'monthly', label: 'Monthly', usedPct: 10, resetAtMs: now + 20 * DAY, windowDurationMs: 30 * DAY }]),
+  ];
+  const { UsageResetPlannerWidget } = await import('../UsageResetPlannerWidget');
+  const { IntervalTimeline } = await import('@happier-dev/plugin-ui/presentation');
+  // Home's Wide card: wide enough for side labels, so only the size can choose the strip.
+  const screen = await renderPlanAccessibility(
+    <WidgetPresentationProvider value={{ size: 'wide',
+      footprint: { columns: 2, columnSpan: 2, rowSpan: 1, width: 'full', height: 'compact' },
+      geometry: { width: 1100, height: 144 } }}>
+      <UsageResetPlannerWidget {...bodyProps(reads)} id="usage_resets" testID="reset" />
+    </WidgetPresentationProvider>,
+  );
+  expect(screen.findAllByType(IntervalTimeline), 'Wide draws no lanes').toHaveLength(0);
+  expect(screen.findByTestId('reset.next')).not.toBeNull();
+  expect(screen.findByTestId('reset.week')).not.toBeNull();
+  await act(async () => screen.findByTestId('reset.week.plot')!.props.onLayout({ nativeEvent: { layout: { width: 700, height: 60 } } }));
+  // The three plans that start over the same day are one mark that says how many.
+  const marks = new Set(screen.findAll(node => /^reset\.week\.mark\./.test(String(node.props.testID ?? '')))
+    .map(node => String(node.props.testID)).filter(id => !id.endsWith('.count')));
+  expect(marks.size).toBe(2);
+  expect(screen.getTextContent()).toContain('×3');
+  // What falls after the week is one line: how many, and the first of them.
+  const later = collectNodeText(screen.findByTestId('reset.week.later')!).join('');
+  expect(later).toContain(formatWithCachedDateTimeFormatter(now + 20 * DAY, getPreferredLanguage(), { day: 'numeric', month: 'short' }));
+  expect(later).toMatch(/^1 later: .*cursor/i);
+});
+
 it('names reset rows as the exact-values path and includes hidden precision without extra focus targets', async () => {
   const now = Date.now();
   const read = quotaRead('work', now, [{ meterId: 'weekly', label: 'Weekly', usedPct: 30.125,
@@ -903,6 +1015,34 @@ it('names reset rows as the exact-values path and includes hidden precision with
   expect(screen.findAllByType(ChartDatum).map(node => String(node.props.datum.value)).join(' ')).not.toContain(new Date(now + DAY + 123).toISOString());
   expect(screen.findAllByType(ChartDatum).every(node => node.props.datum.keyboard === false)).toBe(true);
   expect(screen.findAll(node => typeof node.type === 'string' && node.props.testID === 'reset.list.0.detail')[0]?.props.focusable).toBe(false);
+});
+
+it.each([1100, 358])('leads the Plans Resets body with the next reset its quota reads produce at %i px', async (width) => {
+  const now = Date.now();
+  // No schedule fixture: the provider quota reads are the producer. The plans projection turns their meters' resetAtMs
+  // into the next reset that the lead and the list read.
+  const later = quotaRead('later', now, [{ meterId: 'weekly', label: 'Weekly', usedPct: 40, resetAtMs: now + 3 * DAY, windowDurationMs: 7 * DAY }]);
+  const sooner = quotaRead('sooner', now, [{ meterId: 'session', label: 'Five-hour', usedPct: 20, resetAtMs: now + 2 * HOUR,
+    windowDurationMs: 5 * HOUR }]);
+  const { UsageResetPlannerWidget } = await import('../UsageResetPlannerWidget');
+  const { UsagePageCaptionHost } = await import('../usageBodyKit');
+  const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
+  const screen = await renderPlanAccessibility(<WidgetPresentationProvider value={{ size: 'full',
+    footprint: { columns: 1, columnSpan: 1, rowSpan: 2, width: 'full', height: 'regular' }, geometry: { width, height: 640 } }}>
+    <UsagePageCaptionHost period={null} metric={null} basisSaid={false} layoutId="plans">
+      <UsageResetPlannerWidget {...bodyProps([later, sooner])} id="usage_resets" testID="reset" />
+    </UsagePageCaptionHost>
+  </WidgetPresentationProvider>);
+  expect(String(screen.findByType(WidgetSummary).props.unit)).toContain('Account sooner');
+  if (width >= HAPPIER_DATA_METRICS.laneSideLabelMinWidthPx) {
+    // Full keeps a lane per plan under the lead.
+    expect(screen.findByTestId('reset.timeline')).not.toBeNull();
+    return;
+  }
+  // A phone column is the agenda under the lead: the next reset is read there, and the drawn rows go on from the one after.
+  expect(screen.findByTestId('reset.timeline')).toBeNull();
+  expect(screen.findByTestId('reset.list.0')?.props.accessibilityLabel).toContain('Account sooner');
+  expect(screen.findByTestId('reset.list.1')?.props.accessibilityLabel).toContain('Account later');
 });
 
 it('shows the canonical capacity weather and insufficient model/reset basis inside the existing plan fit body', async () => {
@@ -2404,12 +2544,13 @@ it('shows one connect scene across Plans for an online Machine and an Account wi
   const { UsageResetPlannerWidget } = await import('../UsageResetPlannerWidget');
   const { UsagePlanFitWidget } = await import('../UsagePlanFitWidget');
   const body = { model, slice, query, serverId: mountedHome!.homes.mounted!.id };
-  const screen = await renderScreen(wrap(<>
+  const { UsagePageCaptionHost } = await import('../usageBodyKit');
+  const screen = await renderScreen(wrap(<UsagePageCaptionHost layoutId="plans" period={null} metric={null} basisSaid={false}>
     <UsageCapacityWidget {...body} id="usage_capacity" testID="cap" />
     <UsageProjectionsWidget {...body} id="usage_projections" testID="proj" />
     <UsageResetPlannerWidget {...body} id="usage_resets" testID="resets" />
     <UsagePlanFitWidget {...body} id="usage_plan_fit" testID="fit" />
-  </>));
+  </UsagePageCaptionHost>));
   const cause = t('usage.board.plans.capacitySignInTitle');
   expect(screen.getTextContent().split(cause).length - 1).toBe(1);
   // Plan fit can stand on a view without Limits (Costs), so it keeps its one dependency line rather than a title-only
@@ -2417,6 +2558,11 @@ it('shows one connect scene across Plans for an online Machine and an Account wi
   const titles = screen.findAllByType(SurfaceStateCard).map((state) => state.props.title);
   expect(titles).toEqual([cause, t('usage.board.plans.planFitNoneConnected')]);
   expect(screen.findAllByType(SurfaceStateCard).map((state) => state.props.scene ?? null)).toEqual(['connectAccount', null]);
+
+  await screen.update(wrap(
+    <UsageResetPlannerWidget {...body} id="usage_resets" testID="home-resets" />,
+  ));
+  expect(screen.findHostByTestId('home-resets.none')).not.toBeNull();
 });
 
 it('asks whose order to show when several Machines are in scope, instead of calling the order unreadable (QA U2)', async () => {

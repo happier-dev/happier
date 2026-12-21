@@ -20,7 +20,7 @@ import {
   UsageMeterRow,
   UsageMeterStack,
 } from '@/components/settings/connectedServices/usage/UsageMeterRow';
-import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { useWidgetFrameBodyCaption, useWidgetFrameBodySummary } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { NoticeLine } from '@/components/ui/lists/NoticeLine';
@@ -34,6 +34,7 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { useUsageChartDetails } from './usageMountedControls';
 import { usageSignatureAccent } from '../usageAccent';
 import {
+  joinUsageCaption,
   leadingUsageRows,
   UsageBodyInsufficient,
   UsageBodyReading,
@@ -319,18 +320,6 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
   ] : []);
   const chooseWindow = React.useCallback((key: string) => { void windowCommands.invoke(key); }, [windowCommands.invoke]);
   const details = useUsageChartDetails(t(`usage.widgets.${props.id}`), !list && Boolean(focus?.window.pace), true);
-  if (accounts.length === 0) {
-    return (
-      <View style={styles.body}>
-        <UsagePlansNothingRead
-          testID={`${props.testID}.none`}
-          slice={props.slice}
-          noPlansConnected={projection.noPlansConnected}
-          onRetry={props.model.refresh}
-        />
-      </View>
-    );
-  }
   const stacked = width !== null && width < STACKED_BELOW_PX;
   // A window's row stacks where the shared meter has no room for its projection beside the bar (a half column).
   const rowsStacked = width !== null && width < HAPPIER_PAGE_METRICS.rowStackBelowWidthPx;
@@ -370,6 +359,31 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
   // The chart says where this window stands and where this pace lands at the point it draws them (lab p2burn B1).
   const burnMarks = pace ? readBurnUpMarks(series, pace.depletesAtMs, projectionNowMs) : undefined;
   const depletingStatement = depleting ? planWindowStatement(depleting.window, projectionNowMs) : null;
+  const runOutAt = depleting?.window.pace?.depletesAtMs;
+  const forecast = focus && pace && pace.depletesAtMs === null ? planWindowStatement(focus.window, projectionNowMs) : null;
+  useWidgetFrameBodySummary(depleting && runOutAt != null && depletingStatement ? {
+    figure: formatMoment(runOutAt, projectionNowMs),
+    unit: t('usage.board.plans.projectionRunsOutLabel'),
+    sentence: joinUsageCaption(depleting.name.title, depleting.window.label, depletingStatement.text) || undefined,
+    tone: 'danger',
+  } : focus && focusName && forecast?.kind === 'at_reset' ? {
+    figure: t('common.yes'),
+    unit: t('usage.board.plans.burnProjected'),
+    sentence: joinUsageCaption(focusName.title, focus.window.label, forecast.text, focus.window.resetAtMs === null
+      ? null : t('usage.board.plans.capacityResets', { time: formatMoment(focus.window.resetAtMs, projectionNowMs) })) || undefined,
+  } : null);
+  if (accounts.length === 0) {
+    return (
+      <View style={styles.body}>
+        <UsagePlansNothingRead
+          testID={`${props.testID}.none`}
+          slice={props.slice}
+          noPlansConnected={projection.noPlansConnected}
+          onRetry={props.model.refresh}
+        />
+      </View>
+    );
+  }
   const depletingNote = depleting && depletingStatement ? (
     <NoticeLine
       testID={`${props.testID}.ahead`}

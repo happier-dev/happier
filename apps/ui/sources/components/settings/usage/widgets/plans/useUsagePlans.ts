@@ -4,6 +4,7 @@ import type { UsageWidgetBodyModel } from '../../useUsageWidgetResource';
 import { useShallow } from 'zustand/react/shallow';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { qualifyUsagePoolHeadline } from '@happier-dev/protocol/usage/usagePoolHeadline';
+import { projectUsageScheduledEvents } from '@happier-dev/protocol/usage/usageCalendarExport';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { useConnectedServiceAccountIdentityPresentation } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
@@ -19,7 +20,9 @@ import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames
 import { useMachinePresenceSummaries, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
-import { SESSION_LIST_RELATIVE_TIME_CLOCK_INTERVAL_MS, useSessionListRuntimeDeadlineNowMs, useSessionListRuntimeNowMs } from '@/hooks/session/sessionListRuntimeClock';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
+import { resolveQuotaReadingExpiry } from '@/sync/domains/connectedServices/accountUsage/quotaReadingExpiry';
+import { readResetCountdownWakeAtMs } from '@/sync/domains/connectedServices/formatResetCountdown';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { resolveConnectedServiceRegistryEntryDisplayName, resolveQualifiedConnectedServiceRegistryDisplayName, resolveQualifiedConnectedServiceRegistryEntry } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
@@ -29,6 +32,7 @@ import { t } from '@/text';
 import { isUsageQuotaOwnershipUnproven } from '../usageBodyKit';
 import {
   projectUsagePlans,
+  readUsagePlanReadingExpiry,
   type UsagePlanAccount,
   type UsagePlansProjection,
 } from './usagePlansModel';
@@ -60,18 +64,35 @@ const USAGE_PLANS_CONNECTED_GROUPS_SCOPE: StorageSubscriptionScope = Object.free
   profile: Object.freeze(['connectedAccountGroupsV4']),
 });
 
-const usageMinute = (nowMs: number) => Math.floor(nowMs / SESSION_LIST_RELATIVE_TIME_CLOCK_INTERVAL_MS)
-  * SESSION_LIST_RELATIVE_TIME_CLOCK_INTERVAL_MS;
-const noPlansClockDeadline = () => null;
+type PlanClockBoundary = Readonly<{ atMs: number; countdown: boolean }>;
 
-/** Use the shared clock's instant without scheduling work for idle Plans. */
-export function useUsagePlansNowMs(enabled = true): number {
+export function readUsagePlansClockBoundaries({ quota, sharedQuota }: Pick<UsageQueryResultSlice, 'quota' | 'sharedQuota'>): readonly PlanClockBoundary[] {
+  const boundaries: PlanClockBoundary[] = projectUsageScheduledEvents(quota ?? []).map(event => ({ atMs: event.atMs, countdown: true }));
+  for (const read of quota ?? []) {
+    const expiresAt = readUsagePlanReadingExpiry(read.current);
+    if (expiresAt !== null) boundaries.push({ atMs: expiresAt, countdown: false });
+  }
+  for (const shared of sharedQuota ?? []) {
+    const expiresAt = resolveQuotaReadingExpiry(shared.freshness?.capturedAtMs, shared.freshness?.staleAfterMs);
+    if (expiresAt !== null) boundaries.push({ atMs: expiresAt, countdown: false });
+    for (const window of shared.windows) if (window.resetsAt !== null) boundaries.push({ atMs: window.resetsAt, countdown: true });
+  }
+  return boundaries;
+}
+
+/** Use the shared clock for the next countdown or a change to admitted plan evidence. */
+export function useUsagePlansNowMs(boundaries: readonly PlanClockBoundary[], enabled = true): number {
   const presented = useLayoutPresentationActive();
   const viewed = useHostActivelyViewed();
-  // Another surface can hold the clock at an earlier tick while this view opens.
-  const openedAtMs = useSessionListRuntimeDeadlineNowMs(noPlansClockDeadline, false);
-  const nowMs = useSessionListRuntimeNowMs(enabled && presented && viewed);
-  return Math.max(openedAtMs, nowMs);
+  const nextBoundary = React.useCallback((nowMs: number) => {
+    let wakeAt = Infinity;
+    for (const boundary of boundaries) {
+      const wake = boundary.countdown ? readResetCountdownWakeAtMs(nowMs, boundary.atMs) : boundary.atMs;
+      if (wake !== null && wake > nowMs) wakeAt = Math.min(wakeAt, wake);
+    }
+    return Number.isFinite(wakeAt) ? wakeAt : null;
+  }, [boundaries]);
+  return useSessionListRuntimeDeadlineNowMs(nextBoundary, enabled && presented && viewed);
 }
 
 /**
@@ -89,9 +110,10 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
   nowMs: number;
   projectionNowMs: number;
 }> {
-  const nowMs = useUsagePlansNowMs(observeClock);
-  const quota = slice.quota;
-  const projectionNowMs = usageMinute(nowMs);
+  const { quota, sharedQuota } = slice;
+  const boundaries = React.useMemo(() => observeClock ? readUsagePlansClockBoundaries({ quota, sharedQuota }) : [], [observeClock, quota, sharedQuota]);
+  const nowMs = useUsagePlansNowMs(boundaries, observeClock);
+  const projectionNowMs = nowMs;
   const baseProjection = React.useMemo(
     () => projectUsagePlans(quota, projectionNowMs, slice.pools, slice.sources, slice.sharedQuota),
     [quota, projectionNowMs, slice.pools, slice.sources, slice.sharedQuota],

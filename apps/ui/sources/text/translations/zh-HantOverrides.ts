@@ -15615,6 +15615,7 @@ settingsSession: {
             endedUnusedInsufficient: '已採納且額度可比較的歷史記錄不足，無法衡量未用容量。',
             endedUnusedPartial: '目前僅顯示已傳回的歷史記錄頁面；還有更多歷史記錄可供查看。',
         }, howYouWork: {
+            laterToday: '今天稍後',
             nightStart: '夜間開始時間',
             nightEnd: '夜間結束時間',
             nightChooseHour: '選擇小時',
@@ -15636,7 +15637,7 @@ settingsSession: {
           usage_outcomes: "成果",
           usage_coach: "教練",
           usage_rhythm: "節奏",
-          usage_parallel: "並行工作",
+          usage_parallel: "今天",
           usage_human_loop: "人工參與",
           usage_night_shift: "夜間工作",
           usage_recap: "回顧",

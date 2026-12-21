@@ -5,6 +5,10 @@ import { withUsageAccentAlpha } from '../usageAccent';
 import type { UsageHowYouWork } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { getPreferredLanguage, t } from '@/text';
+import { resolveUsageCalendarInstant } from '@happier-dev/protocol/usage/usageCalendar';
+import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
+import type { ScheduledWorkflowRow } from '@/components/workflows/triggers/scheduledWorkflowRows';
+import { describeTriggerTarget } from '@/components/workflows/triggers/sessionTriggerGroups';
 import { formatUsageDuration as formatSharedUsageDuration, formatUsageDurationCompact as formatSharedUsageDurationCompact,
   formatUsageUtcOffset, type UsageDurationLabels } from '@happier-dev/protocol/usage/usageFormatting';
 export { formatUsageUtcOffset } from '@happier-dev/protocol/usage/usageFormatting';
@@ -21,6 +25,25 @@ export function formatUsageClockMinutes(minutes: number): string {
   if (!Number.isFinite(minutes)) return t('usage.board.howYouWork.notRecorded');
   const whole = Math.round(minutes);
   return `${String(Math.floor(whole / 60)).padStart(2, '0')}:${String(whole % 60).padStart(2, '0')}`;
+}
+
+/** Use the calendar day shown by Usage and the Workflow owner's admitted next occurrences. */
+export function selectUsageLaterToday(rows: readonly ScheduledWorkflowRow[], nowMs: number, timeZoneOffsetMinutes: number) {
+  const { bucketStartMs, bucketEndMs } = resolveUsageCalendarInstant(nowMs, timeZoneOffsetMinutes);
+  return rows.flatMap(({ key, set, trigger }) => {
+    const at = trigger.nextRunAt;
+    if (at === null || at <= nowMs || at >= bucketEndMs) return [];
+    const start = (at - bucketStartMs) / MINUTE_MS;
+    return [{ id: key, set, start }];
+  }).reverse();
+}
+
+export function presentUsageSchedulePoint(point: ReturnType<typeof selectUsageLaterToday>[number],
+  resolveWorkflowTitle: (ref: string) => string | null): IntervalTimelineInterval {
+  const { id, set, start } = point;
+  const label = workflowTriggerDisplayNameV1({ name: set.name }) ?? describeTriggerTarget(set.target, resolveWorkflowTitle);
+  const timeLabel = formatUsageClockMinutes(Math.floor(start));
+  return { id, label, kind: 'point', start, end: null, startLabel: timeLabel, datum: { label, value: timeLabel } };
 }
 
 /** "3 h 12 min", "18 min", "40 s": a measured duration. A measured nothing reads "0 s", never blank. */

@@ -47,7 +47,7 @@ import { t } from '@/text';
 import { usageCostBasisLabel } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { UsageFilterBar, usageTokensCostMetricOptions } from './UsageFilterBar';
 import { omitUsagePlanDependentPlacements, readUsagePagePlansFold, readUsageOutcomesPlacementAbsence, readUsagePlanFitPlacementAbsence, usagePagePlacementAbsenceReason, type UsagePageCardRef, type UsagePagePlacementAbsence } from './widgets/plans/usagePlansPagePlacements';
-import { useUsagePlansNowMs } from './widgets/plans/useUsagePlans';
+import { readUsagePlansClockBoundaries, useUsagePlansNowMs } from './widgets/plans/useUsagePlans';
 import { readUsageChartAgentIds, UsageAgentColorProvider, useUsageAgentSeriesColor } from './usageAccent';
 import { isUsageScopeFilterNarrowed, clearedUsageScope, USAGE_SCOPE_CLEAR_COMMAND, USAGE_SCOPE_FILTER_ALL, USAGE_SESSION_CLEAR_COMMAND, useUsageWidgetPageFilters, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
 import { useUsageAppEnvironments } from './useUsageAppEnvironments';
@@ -340,7 +340,10 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   // With plans but no paced window, Projections folds into Limits the same way (82B B3).
   const holdsLimits = rows.some(row => row.instance.definition.kind === 'builtin' && row.instance.definition.id === 'usage_capacity');
   const costsView = ready?.preset?.id === 'costs';
-  const plansNowMs = useUsagePlansNowMs(holdsLimits || costsView);
+  const selectPlanBoundaries = React.useCallback((slices: readonly UsageQueryResultSlice[]) =>
+    holdsLimits || costsView ? slices.flatMap(readUsagePlansClockBoundaries) : [], [holdsLimits, costsView]);
+  const planBoundaries = useUsageWidgetBatchSelection(selectPlanBoundaries, sameStrictJsonValue);
+  const plansNowMs = useUsagePlansNowMs(planBoundaries, holdsLimits || costsView);
   const selectPlansFold = React.useCallback((slices: readonly UsageQueryResultSlice[]) =>
     holdsLimits ? readUsagePagePlansFold(slices, plansNowMs) : 'unknown', [holdsLimits, plansNowMs]);
   const plansReading = useUsageWidgetBatchSelection(selectPlansFold, Object.is);

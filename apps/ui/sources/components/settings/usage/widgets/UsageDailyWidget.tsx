@@ -13,6 +13,7 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { useWidgetFrameBodySpareRoom } from '@/components/widgets/frame/widgetFrameBody';
+import { WidgetSummary } from '@/components/widgets/frame/WidgetSummary';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 import { agentIdFromEngineKey, USAGE_MODEL_MIX_OTHER_KEY } from '@/sync/api/account/usageAnalytics';
@@ -47,6 +48,7 @@ import {
   UsageBodyNoUsage,
   UsageBodyNoUsageLine,
   joinUsageCaption, useUsageCardCaptionFacts,
+  useUsagePageLayoutId,
 } from './usageBodyKit';
 
 
@@ -60,6 +62,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const chartTheme = useUsagePluginTheme();
   const view = useUsageAnalyticsView(props.slice, props.query);
   const presentation = useWidgetPresentation();
+  const layoutId = useUsagePageLayoutId();
   const phone = useDeviceType() === 'phone';
   const metric = UsageAccountingMetricSchema.parse(props.query.metric);
   const currency = view?.pageCost.selection?.currency ?? 'USD';
@@ -157,8 +160,8 @@ export function UsageDailyWidget(props: UsageBodyProps) {
   const gapLabel = usageSeriesGapLabel(metric);
   // The lab's typical-day box compares today's observed total with the mean of known,
   // completed active days. It is neither a forecast nor a distribution/confidence band.
-  const { partialIds, hatchIds, ...dailyContext } = React.useMemo(() => {
-    const empty = { reference: undefined, barRanges: [], bucketShading: [] };
+  const { partialIds, hatchIds, currentBucketId, ...dailyContext } = React.useMemo(() => {
+    const empty = { reference: undefined, barRanges: [], bucketShading: [], currentBucketId: null };
     const incompleteTrend = metric === 'cost'
       ? costTrend?.filter(point => point.partialCost)
       : view?.trend.filter(point => point.tokensFromParts);
@@ -192,13 +195,14 @@ export function UsageDailyWidget(props: UsageBodyProps) {
     const completed = days.filter(bucket => bucket.bucketEndMs <= now
       && (!range || ((range.startMs ?? bucket.bucketStartMs) <= bucket.bucketStartMs && range.endMs >= bucket.bucketEndMs))
       && bucket.total !== null && Number.isFinite(bucket.total) && bucket.total > 0);
-    if (completed.length === 0) return { ...empty, ...peak, bucketShading };
+    const current = days.find(bucket => bucket.bucketStartMs <= now && now < bucket.bucketEndMs);
+    const currentBucketId = current?.id ?? null;
+    if (completed.length === 0) return { ...empty, ...peak, bucketShading, currentBucketId };
     const value = completed.reduce((sum, bucket) => sum + bucket.total! / completed.length, 0);
     const reference = { value, label: t('usage.board.page.average') };
-    const current = days.find(bucket => bucket.bucketStartMs <= now && now < bucket.bucketEndMs);
     const barRanges = current?.total !== null && current?.total !== undefined && current.total < value
       ? [{ bucketId: current.id, lower: current.total, upper: value, label: reference.label }] : [];
-    return { reference, barRanges, bucketShading, ...peak };
+    return { reference, barRanges, bucketShading, currentBucketId, ...peak };
   }, [series, byAgent, range, props.query.granularity, props.query.timeZoneOffsetMinutes, metric, bucketFacts, costTrend, view?.trend]);
   const weekly = range?.granularity === 'week';
   const axisTicks = React.useMemo(() => {
@@ -264,11 +268,18 @@ export function UsageDailyWidget(props: UsageBodyProps) {
       ...(index === 0 && partialIds.has(point.id) ? { annotation: t('usage.board.charts.coveragePartialShort') } : {}),
     })),
   })), [series, bucketLabel, byAgent, measuredZeroWeek, partialIds]);
+  // Home's Wide 30-day card is the lab's skyline: the running day's total leads beside it, like every Home card's figure.
+  const skyline = layoutId !== 'overview' && layoutId !== 'coach'
+    && presentation?.size === 'wide' && props.query.granularity === 'day' && count === 30;
+  const todayIndex = skyline && currentBucketId !== null ? (series[0]?.points.findIndex(point => point.id === currentBucketId) ?? -1) : -1;
+  const today = todayIndex < 0 ? null : series.reduce<number | null>((sum, entry) => {
+    const value = entry.points[todayIndex]?.y;
+    return typeof value === 'number' && Number.isFinite(value) ? (sum ?? 0) + value : sum;
+  }, null);
   if (!drawsChart)
     // Until the first read answers, the body holds the settled chart's shape (its plot, axis and legend room).
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} readingShape={shape} onRetry={props.model.refresh} />;
-  return (
-    <View testID={`${props.testID}.drawn`} style={fill > 0 ? { marginBottom: -fill } : undefined}>
+  const chart = (
     <UsageDailyChart theme={chartTheme} gap={theme.space.s10} testID={props.testID} chart={{
         ...details,
         label: `${seriesTitle} · ${caption}`,
@@ -276,6 +287,7 @@ export function UsageDailyWidget(props: UsageBodyProps) {
         size: compact ? 'tile' : 'full',
         viewportHeight: height,
         ...usageDailyBarGeometry(count),
+        ...(skyline ? { barDotColumns: { currentBucketId } } : {}),
         axisTicks,
         ...(leads ? { leads } : {}),
         // Money scales to the data: a small-data week's $0.002 days stand as bars, never flattened under a cent floor
@@ -323,6 +335,19 @@ export function UsageDailyWidget(props: UsageBodyProps) {
         onRetry={props.model.refresh}
         testID={`${props.testID}.coverage`}
       />} />
+  );
+  return (
+    <View testID={`${props.testID}.drawn`} style={fill > 0 ? { marginBottom: -fill } : undefined}>
+      {skyline && today !== null ? (
+        // A phone has no room for the skyline beside its figure: the figure stands over it.
+        <View style={phone ? { gap: theme.space.s16 } : { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s24 }}>
+          <View style={phone ? null : { flex: 1, minWidth: 0 }}>
+            <WidgetSummary testID={`${props.testID}.summary`} hairline={false} figure={format(today)}
+              unit={metric === 'cost' ? t('usage.board.page.spentToday') : t('usage.board.page.tokensToday')} />
+          </View>
+          <View style={phone ? null : { flex: 2, minWidth: 0 }}>{chart}</View>
+        </View>
+      ) : chart}
     </View>
   );
 }

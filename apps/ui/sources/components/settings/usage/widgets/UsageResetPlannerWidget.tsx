@@ -8,8 +8,12 @@ import { ChartDatum, HAPPIER_DATA_METRICS, IntervalTimeline, formatHappierDataEx
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { AccountUsageResetsLine } from '@/components/settings/connectedServices/usage/AccountUsageFacts';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { WidgetSummary } from '@/components/widgets/frame/WidgetSummary';
+import { visuallyHiddenStyle } from '@/components/ui/accessibility/visuallyHiddenStyle';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { Modal } from '@/modal';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -23,6 +27,7 @@ import {
   UsageBodyInsufficient,
   UsageShowAllRows,
   useUsagePluginTheme,
+  useUsagePageLayoutId,
   type UsageBodyProps,
 } from './usageBodyKit';
 import { adviseUsageBankedReset, type UsagePlanAccount, type UsagePlanEvent } from './plans/usagePlansModel';
@@ -48,6 +53,14 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import { summarizeConnectedServiceQuotaRecoveryCredits } from '@/sync/domains/connectedServices/connectedServiceQuotaGauge';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
+// Resets are real future events. Advance through the reader's calendar as on the
+// existing reset lanes; analytics query offsets describe fixed accounting buckets.
+function resetLocalDayStart(atMs: number, daysAhead = 0): number {
+  const local = new Date(atMs);
+  local.setDate(local.getDate() + daysAhead);
+  return local.setHours(0, 0, 0, 0);
+}
 
 function eventText(event: UsagePlanEvent): string {
   switch (event.kind) {
@@ -83,12 +96,22 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
   const plans = useUsagePlans(props.slice, props.model.refresh);
   const { projection, nameOf, nowMs } = plans;
   const presentation = useWidgetPresentation();
+  const layoutId = useUsagePageLayoutId();
+  const useCalendarSizes = layoutId !== 'overview' && layoutId !== 'coach';
   // A tile keeps to the shared timeline, whose own rows are the exact list at that size.
   const tile = presentation?.size === 'small';
   // With room for a lane per plan the planner is the timeline across the coming days (lab `p2reset`, p2sheet-D); a
   // narrow column (a phone, lab p2sheet-P) lists the next resets first with the rest one press away.
   const width = presentation?.geometry?.width ?? null;
-  const lanes = !tile && width !== null && width >= HAPPIER_DATA_METRICS.laneSideLabelMinWidthPx;
+  const week = useCalendarSizes && presentation?.size === 'medium';
+  const calendar = useCalendarSizes && (presentation?.size === 'full' || presentation?.size === 'tall' || presentation?.size === 'large');
+  // Wide is the next reset beside the coming week as one strip (Home's default Resets, lab final Home): the size
+  // chooses it, never the card's pixel width, which on Home always has room for a lane per plan.
+  const strip = useCalendarSizes && presentation?.size === 'wide';
+  const laneRoom = width !== null && width >= HAPPIER_DATA_METRICS.laneSideLabelMinWidthPx;
+  // Full is the calendar where lanes keep their side labels; a phone column is the agenda under the same lead.
+  const lanes = week || (calendar && (width === null || laneRoom)) || (!tile && !strip && laneRoom);
+  const phone = useDeviceType() === 'phone';
   const [expanded, setExpanded] = React.useState(false);
   const [retainedWallets, setRetainedWallets] = React.useState<ReadonlySet<string>>(() => new Set());
   const retainWallet = React.useCallback((accountKey: string, retain: boolean) => {
@@ -113,6 +136,7 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
           testID={`${props.testID}.none`}
           slice={props.slice}
           noPlansConnected={projection.noPlansConnected}
+          promise={layoutId === null ? t('usage.board.plans.resetsNoneConnected') : undefined}
           onRetry={props.model.refresh}
         />
       </View>
@@ -137,6 +161,13 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
     <WalletRows accounts={withCredits} nameOf={nameOf} nowMs={nowMs} onApplied={settle}
       retainWallet={retainWallet} testID={props.testID} />
   ) : null;
+  const nextReset = useCalendarSizes ? projection.events.find(event => event.kind === 'reset') : undefined;
+  const dayStartMs = resetLocalDayStart(nowMs);
+  const dayEndMs = resetLocalDayStart(dayStartMs, 1);
+  const weekEnd = week ? resetLocalDayStart(dayStartMs, 7) : undefined;
+  const stripDaybreaks = strip ? Array.from({ length: 8 }, (_, day) => resetLocalDayStart(dayStartMs, day)) : null;
+  const chartEvents = weekEnd === undefined ? projection.events : projection.events.filter(event => event.atMs < weekEnd);
+  const outsideWeek = weekEnd === undefined ? [] : projection.events.slice(chartEvents.length);
   return (
     <View style={styles.body} testID={`${props.testID}.resets`}>
       {projection.hasSettledEmptySchedule ? (
@@ -146,21 +177,41 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
           title={t('usage.board.plans.resetsNone')}
           reason={t('usage.board.plans.resetsNoneReason')}
         />
+      ) : projection.events.length > 0 && stripDaybreaks ? (
+        // A phone has no room for the strip beside the figure: the figure stands over it.
+        <View style={phone ? styles.body : styles.stripRow}>
+          {nextReset ? <View style={phone ? null : styles.stripLead}>
+            <ResetSummary accounts={projection.accounts} event={nextReset} nameOf={nameOf} nowMs={nowMs} hairline={false}
+              testID={`${props.testID}.next`} />
+          </View> : null}
+          <View style={phone ? null : styles.stripPlot}>
+            <ResetWeekStrip accounts={projection.accounts} events={projection.events} nameOf={nameOf} nowMs={nowMs}
+              daybreaks={stripDaybreaks} nextKey={nextReset?.key ?? null} testID={`${props.testID}.week`} />
+          </View>
+        </View>
       ) : projection.events.length > 0 ? (
         <>
+          {nextReset ? <ResetSummary accounts={projection.accounts} event={nextReset} nameOf={nameOf} nowMs={nowMs}
+            testID={`${props.testID}.next`} /> : null}
           {tile || lanes ? <ResetTimeline
             accounts={projection.accounts}
-            events={projection.events}
+            events={chartEvents}
             nameOf={nameOf}
             nowMs={nowMs}
             lanes={lanes}
+            dayStartMs={dayStartMs}
+            dayEndMs={dayEndMs}
+            weekEnd={weekEnd}
             testID={`${props.testID}.timeline`}
           /> : (() => {
-            const lead = leadingUsageRows(projection.events, expanded);
+            // The summary already shows the next reset, so the visible list goes on from the one after it. The list stays the
+            // exact-values path for every reset: the next one keeps its row there for assistive tech, drawn by the summary.
+            const lead = leadingUsageRows(nextReset ? projection.events.filter(event => event !== nextReset) : projection.events, expanded);
             return <>
               <ResetList
                 accounts={projection.accounts}
-                events={lead.rows}
+                events={nextReset ? [nextReset, ...lead.rows] : lead.rows}
+                shownAbove={nextReset?.key ?? null}
                 nameOf={nameOf}
                 nowMs={nowMs}
                 testID={`${props.testID}.list`}
@@ -169,9 +220,17 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
                 hidden={lead.hidden} expanded={expanded} onToggle={() => setExpanded((value) => !value)} />
             </>;
           })()}
+          {outsideWeek.length > 0 ? <>
+            {expanded ? <ResetList accounts={projection.accounts} events={outsideWeek} nameOf={nameOf} nowMs={nowMs}
+              testID={`${props.testID}.later`} /> : null}
+            <UsageShowAllRows label={t('usage.widgets.usage_resets')} testID={`${props.testID}.showAll`}
+              total={projection.events.length} hidden={outsideWeek.length} expanded={expanded}
+              onToggle={() => setExpanded(current => !current)} />
+          </> : null}
         </>
       ) : null}
-      {selectedEvents.length > 0 ? <UsageCalendarExportButton input={{ query: props.query, selectedEvents }}
+      {/* The strip is a glance; the calendar sizes and the Usage page keep the export. */}
+      {selectedEvents.length > 0 && !strip ? <UsageCalendarExportButton input={{ query: props.query, selectedEvents }}
         serverId={props.serverId} testID={`${props.testID}.calendarExport`} /> : null}
       {withCredits.length > 0 ? (
         <View style={styles.waiting} testID={`${props.testID}.wallet`}>
@@ -328,6 +387,9 @@ function ResetTimeline(
     nowMs: number;
     /** A lane per plan across the coming days, each moment its marker (lab `p2reset`). */
     lanes?: boolean;
+    dayStartMs: number;
+    dayEndMs: number;
+    weekEnd?: number;
     testID: string;
   }>,
 ) {
@@ -335,23 +397,25 @@ function ResetTimeline(
   const text = usePlanText();
   const presentation = useWidgetPresentation();
   const last = Math.max(props.nowMs, ...props.events.map(event => event.atMs));
-  // A lane's last marker sits whole inside the plot rather than half past its edge.
-  const end = props.lanes ? last + (last - props.nowMs) * 0.03 : last;
+  const singlePlanLane = props.lanes && props.accounts.length === 1;
+  // A lone plan shows at least its current calendar day, with the name beside the marks.
+  // Leave the last marker inside the plot when it extends beyond today's domain.
+  const laneEnd = last + (last - props.dayStartMs) * 0.03;
+  const end = props.weekEnd ?? (singlePlanLane ? Math.max(laneEnd, props.dayEndMs)
+    : props.lanes ? last + (last - props.nowMs) * 0.03 : last);
   // The lanes read as days (lab p2sheet-D): the plot opens at today's midnight with now drawn across it, and each
   // coming midnight is a tick named by its day; the timeline drops ticks that would crowd.
-  const day = new Date(props.nowMs);
-  const start = props.lanes ? day.setHours(0, 0, 0, 0) : props.nowMs;
+  const start = props.lanes ? props.dayStartMs : props.nowMs;
   const ticks: number[] = [];
   if (props.lanes) {
-    for (;;) {
-      day.setDate(day.getDate() + 1);
-      const midnight = day.setHours(0, 0, 0, 0);
-      if (!(midnight < last)) break;
+    for (let day = 1; ; day += 1) {
+      const midnight = resetLocalDayStart(start, day);
+      if (midnight >= (props.weekEnd ?? last)) break;
       ticks.push(midnight);
     }
   }
   const dayLabel = (value: number) => value === start ? t('usage.today')
-    : value === end ? null : formatWithCachedDateTimeFormatter(new Date(value), getPreferredLanguage(), { weekday: 'short', day: 'numeric' });
+    : value === end ? null : formatWithCachedDateTimeFormatter(value, getPreferredLanguage(), { weekday: 'short', day: 'numeric' });
   const byKey = new Map(props.accounts.map(account => [account.key, account]));
   const eventsByKey = new Map(props.events.map(event => [event.key, event]));
   const kinds = [...new Set(props.events.map(event => event.kind))];
@@ -359,7 +423,7 @@ function ResetTimeline(
     domain={{ start, end }}
     size={presentation?.size === 'small' ? 'tile' : 'full'}
     {...(props.lanes ? { layout: 'lanes' as const, ticks, laneLabel: t('usage.widgets.usage_capacity'), formatTick: dayLabel,
-      now: { at: props.nowMs, label: t('usage.board.plans.burnNow') } } : { geometry: presentation?.geometry })}
+      ...(singlePlanLane ? { laneLabelPlacement: 'beside' as const } : {}), now: { at: props.nowMs, label: t('usage.board.plans.burnNow') } } : { geometry: presentation?.geometry })}
     startLabel={t('common.start')}
     valuesLabel={`${t('usage.widgets.usage_resets')}: ${t('usage.board.charts.showValues')}`}
     valuesCollapseLabel={t('usage.board.charts.hideValues')}
@@ -402,11 +466,195 @@ const LEGEND_KEYS = {
   credit_expires: 'usage.board.plans.eventCredit',
 } as const satisfies Record<UsagePlanEvent['kind'], string>;
 
+/** Mark rows a day can stack before the rest of that day is counted ("+2"). */
+const WEEK_STRIP_MARK_LINES = 2;
+/** The "×3" beside a mark: room for two digits in the detail face. */
+const WEEK_STRIP_COUNT_WIDTH = 18;
+/** The `inline` ConnectedServiceMark's box, which the strip stacks its marks by. */
+const MARK_SIZE = 16;
+
+type WeekStripMark = { readonly key: string; readonly day: number; readonly events: UsagePlanEvent[]; readonly name: UsagePlanAccountName | null };
+
+/**
+ * Resets at Wide (lab home-widgets-1212 r2 `weekPic`, the final Home's Wide card): the coming seven days as one strip.
+ * Each day holds its moments as one mark per service, with "×3" when that service starts over more than once that day;
+ * a daybreak on the horizon marks each moment, the next reset lit. What falls after the week is one line: how many,
+ * and the first of them.
+ */
+function ResetWeekStrip(
+  props: Readonly<{
+    accounts: readonly UsagePlanAccount[];
+    events: readonly UsagePlanEvent[];
+    nameOf: (account: UsagePlanAccount) => UsagePlanAccountName;
+    nowMs: number;
+    daybreaks: readonly number[];
+    nextKey: string | null;
+    testID: string;
+  }>,
+) {
+  const { theme } = useUnistyles();
+  const text = usePlanText();
+  const accent = usageSignatureAccent(theme);
+  const [width, setWidth] = React.useState(0);
+  const byKey = new Map(props.accounts.map(account => [account.key, account]));
+  const nameOfEvent = (event: UsagePlanEvent) => {
+    const account = byKey.get(event.accountKey);
+    return account ? props.nameOf(account) : null;
+  };
+  const { daybreaks } = props;
+  const days = daybreaks.slice(0, -1);
+  const dayStart = daybreaks[0]!;
+  const weekEnd = daybreaks[daybreaks.length - 1]!;
+  const inWeek = props.events.filter(event => event.atMs < weekEnd);
+  const later = props.events.filter(event => event.atMs >= weekEnd);
+  // One mark per service a day, in the order its first moment comes.
+  const marks: WeekStripMark[] = [];
+  for (const event of inWeek) {
+    const name = nameOfEvent(event);
+    const day = Math.max(0, daybreaks.findIndex(midnight => midnight > event.atMs) - 1);
+    const service = name?.service ? `${name.service.pluginId}/${name.service.localId}` : name?.legacyServiceId ?? name?.serviceLabel ?? '';
+    const key = `${day}:${service}`;
+    const mark = marks.find(candidate => candidate.key === key);
+    if (mark) mark.events.push(event);
+    else marks.push({ key, day, events: [event], name });
+  }
+  const markSize = MARK_SIZE;
+  const lineHeight = markSize + theme.space.s8;
+  const plotHeight = WEEK_STRIP_MARK_LINES * lineHeight + theme.space.s12;
+  const inset = theme.space.s6;
+  const x = (atMs: number) => inset + ((atMs - dayStart) / (weekEnd - dayStart)) * Math.max(0, width - inset * 2);
+  const nowX = x(props.nowMs);
+  const placed: { mark: WeekStripMark; left: number; line: number }[] = [];
+  const hiddenByDay = new Map<number, number>();
+  if (width > 0) {
+    for (let day = 0; day < days.length; day += 1) {
+      const mine = marks.filter(mark => mark.day === day);
+      if (mine.length === 0) continue;
+      const start = day === 0 ? Math.max(x(mine[0]!.events[0]!.atMs) - markSize / 2, nowX + 4) : x(days[day]!) + 4;
+      const end = x(daybreaks[day + 1]!) - 2;
+      let left = start;
+      let line = 0;
+      for (const mark of mine) {
+        const markWidth = markSize + (mark.events.length > 1 ? WEEK_STRIP_COUNT_WIDTH : 4);
+        if (left + markWidth > end && left > start) { line += 1; left = start; }
+        if (line >= WEEK_STRIP_MARK_LINES) { hiddenByDay.set(day, (hiddenByDay.get(day) ?? 0) + mark.events.length); continue; }
+        placed.push({ mark, left, line });
+        left += markWidth;
+      }
+    }
+  }
+  const tickColor = theme.colors.border.default;
+  const quiet = theme.colors.text.tertiary;
+  const dayLabel = (day: number) => day === 0 ? t('usage.today')
+    : formatWithCachedDateTimeFormatter(days[day]!, getPreferredLanguage(), { weekday: 'short' });
+  const firstLater = later[0];
+  const laterName = firstLater ? nameOfEvent(firstLater) : null;
+  return (
+    <View testID={props.testID} style={styles.week} accessibilityRole="list"
+      accessibilityLabel={`${t('usage.widgets.usage_resets')}: ${t('usage.board.charts.showValues')}`}>
+      {firstLater ? (
+        <Text testID={`${props.testID}.later`} numberOfLines={1} style={[styles.listEvent, text.detail, styles.weekLater]}>
+          {t('usage.board.plans.resetsLater', { count: later.length, name: laterName?.title ?? '',
+            when: formatWithCachedDateTimeFormatter(firstLater.atMs, getPreferredLanguage(), { day: 'numeric', month: 'short' }) })}
+        </Text>
+      ) : null}
+      <View testID={`${props.testID}.plot`} style={{ height: plotHeight }} onLayout={event => setWidth(event.nativeEvent.layout.width)}>
+        {width > 0 ? <>
+          {/* Now, across the strip, as the lanes draw it. */}
+          <View pointerEvents="none" style={[styles.weekNow, { left: nowX, borderColor: quiet }]} />
+          {/* The horizon, each midnight a tick on it. */}
+          <View pointerEvents="none" style={[styles.weekHorizon, { left: 0, right: 0, backgroundColor: tickColor }]} />
+          {days.slice(1).map(midnight => (
+            <View key={midnight} pointerEvents="none"
+              style={[styles.weekTick, { left: x(midnight), backgroundColor: tickColor }]} />
+          ))}
+          {inWeek.map(event => {
+            const lead = event.key === props.nextKey;
+            const radius = lead ? 6 : 3.5;
+            return <View key={event.key} pointerEvents="none" style={[styles.weekDawn, {
+              left: x(event.atMs) - radius, width: radius * 2, height: radius,
+              borderTopLeftRadius: radius, borderTopRightRadius: radius,
+              backgroundColor: lead ? accent : quiet, opacity: lead ? 1 : 0.5,
+            }]} />;
+          })}
+          {placed.map(({ mark, left, line }) => {
+            const names = [...new Set(mark.events.map(event => nameOfEvent(event)?.title).filter(Boolean))].join(', ');
+            const when = mark.events.map(event => {
+              const remaining = event.kind === 'reset' ? event.window?.remainingFraction : null;
+              return [formatMoment(event.atMs, props.nowMs), eventText(event),
+                remaining == null ? null : t('usage.board.plans.listLeftNow', { percent: formatPlanPercent(remaining) })].filter(Boolean).join(' · ');
+            }).join('; ');
+            const markTestID = `${props.testID}.mark.${mark.key}`;
+            return (
+              <ChartDatum key={mark.key} datum={{ keyboard: false, label: names, value: when }}>
+                <View testID={markTestID} accessible accessibilityLabel={`${names}, ${when}`}
+                  style={[styles.weekMark, { left, bottom: theme.space.s8 + line * lineHeight, height: markSize }]}>
+                  <ConnectedServiceMark service={mark.name?.service} legacyServiceId={mark.name?.legacyServiceId ?? null} size="inline" />
+                  {mark.events.length > 1 ? (
+                    <Text testID={`${markTestID}.count`} style={[styles.listEvent, text.detail]}>{`×${mark.events.length}`}</Text>
+                  ) : null}
+                </View>
+              </ChartDatum>
+            );
+          })}
+          {[...hiddenByDay].map(([day, count]) => (
+            <Text key={`hidden:${day}`} style={[styles.listEvent, text.detail, styles.weekHidden,
+              { left: x(days[day]!) + 4 }]}>{`+${count}`}</Text>
+          ))}
+        </> : null}
+      </View>
+      <View style={[styles.weekDays, { height: text.detail.lineHeight }]} pointerEvents="none">
+        {days.map((midnight, day) => (
+          <Text key={midnight} numberOfLines={1} style={[styles.listEvent, text.detail, styles.weekDay,
+            { width: x(daybreaks[day + 1]!) - x(midnight), left: x(midnight) }, day === 0 ? styles.weekToday : null]}>
+            {dayLabel(day)}
+          </Text>
+        ))}
+      </View>
+    </View>
+  );
+}
+
 /** The planner as a list (lab `p2reset` R4): when, whose, which window, and what it has left now. */
+/**
+ * A Home card's lead (Home widgets r5): how long until the next window starts over as the figure, whose plan as its
+ * unit, and when, which window and what is left now as its sentence. The timeline under the hairline draws the rest.
+ */
+function ResetSummary(
+  props: Readonly<{
+    accounts: readonly UsagePlanAccount[];
+    event: UsagePlanEvent;
+    nameOf: (account: UsagePlanAccount) => UsagePlanAccountName;
+    nowMs: number;
+    /** Beside the week strip the summary has no line under it (as Daily use's figure beside its skyline). */
+    hairline?: boolean;
+    testID: string;
+  }>,
+) {
+  const { event, nowMs } = props;
+  const account = props.accounts.find((candidate) => candidate.key === event.accountKey);
+  const name = account ? props.nameOf(account).title : null;
+  const when = formatMoment(event.atMs, nowMs);
+  const left = event.window?.remainingFraction != null
+    ? t('usage.board.plans.listLeftNow', { percent: formatPlanPercent(event.window.remainingFraction) })
+    : null;
+  return (
+    <WidgetSummary
+      testID={props.testID}
+      figure={formatPlanCountdown(event.atMs, nowMs) ?? when}
+      {...(name ? { unit: t('usage.board.plans.resetsSummaryUnit', { name }) } : {})}
+      sentence={[when, eventText(event), left].filter(Boolean).join(' · ')}
+      {...(props.hairline === false ? { hairline: false } : {})}
+    />
+  );
+}
+
 function ResetList(
   props: Readonly<{
     accounts: readonly UsagePlanAccount[];
     events: readonly UsagePlanEvent[];
+    /** The event a summary above already draws: its row is read, never drawn twice. */
+    shownAbove?: string | null;
     nameOf: (account: UsagePlanAccount) => UsagePlanAccountName;
     nowMs: number;
     testID: string;
@@ -414,6 +662,7 @@ function ResetList(
 ) {
   const text = usePlanText();
   const byKey = new Map(props.accounts.map((account) => [account.key, account]));
+  const firstDrawn = props.events[0] !== undefined && props.events[0].key === props.shownAbove ? 1 : 0;
   return (
     <View testID={props.testID} accessibilityRole="list"
       accessibilityLabel={`${t('usage.widgets.usage_resets')}: ${t('usage.board.charts.showValues')}`}>
@@ -432,7 +681,7 @@ function ResetList(
           <View
             key={event.key}
             testID={`${props.testID}.${index}`}
-            style={[styles.listRow, index > 0 ? styles.listDivider : null]}
+            style={event.key === props.shownAbove ? visuallyHiddenStyle : [styles.listRow, index > firstDrawn ? styles.listDivider : null]}
             accessible
             accessibilityLabel={[when, countdown, name?.title, what, datum?.value].filter(Boolean).join(', ')}
           >
@@ -538,6 +787,20 @@ function WaitingRow(
 
 const styles = StyleSheet.create((theme) => ({
   body: { gap: theme.space.s16 },
+  stripRow: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s24 },
+  stripLead: { flex: 1, minWidth: 0 },
+  stripPlot: { flex: 2, minWidth: 0 },
+  week: { gap: theme.space.s4 },
+  weekLater: { textAlign: 'right' },
+  weekNow: { position: 'absolute', top: 0, bottom: 0, width: 0, borderLeftWidth: 1, borderStyle: 'dotted', opacity: 0.5 },
+  weekHorizon: { position: 'absolute', bottom: 0, height: StyleSheet.hairlineWidth },
+  weekTick: { position: 'absolute', bottom: -3, width: StyleSheet.hairlineWidth, height: 6 },
+  weekDawn: { position: 'absolute', bottom: 0 },
+  weekMark: { position: 'absolute', flexDirection: 'row', alignItems: 'center', gap: 2 },
+  weekHidden: { position: 'absolute', top: 0 },
+  weekDays: { position: 'relative' },
+  weekDay: { position: 'absolute', top: 0, textAlign: 'center' },
+  weekToday: { color: theme.colors.text.secondary },
   timeline: { gap: theme.space.s8 },
   legend: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s16, rowGap: theme.space.s4 },
   legendKey: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },

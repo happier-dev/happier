@@ -253,6 +253,57 @@ const model: UsageWidgetBodyModel = {
 };
 const props = { model, slice, query, serverId: 'home' };
 
+describe('Home catalogue frame summaries', () => {
+  it.each(['cost', 'shipped', 'week'] as const)('lends admitted %s evidence to the summary and hairline', async card => {
+    const { WidgetFrame } = await import('@/components/widgets/frame/WidgetFrame');
+    const { UsageCostFactsWidget } = await import('./UsageCostFactsWidget');
+    const { formatUsageDurationCompact } = await import('./usageHowYouWorkPresentation');
+    const displayedQuery = normalizeUsageQuery({
+      ...query, period: { startMs: 0, endMs: 7_200_000 }, includeActivity: true, includeSessionEvidence: true,
+      includeWorkEvidence: true, workProjection: 'detail',
+    });
+    const witness = evidence('s1', 't1', 2493);
+    const [admitted] = resolveUsagePageAggregation({
+      queries: [displayedQuery], nowMs: 7_200_000,
+      accounting: [{ query: displayedQuery, status: 'available', value: slice.accounting! }],
+      work: [{ query: displayedQuery, status: 'available', asOfMs: 7_200_000, pullRequestReadSessions: ['s1', 's2'],
+        evidence: [{ ...witness, pullRequest: { ...witness.pullRequest, mergedAtMs: 6_000_000 } }] }],
+      howYouWork: [{ query: displayedQuery, asOfMs: 7_200_000, detail: { status: 'available', facts: [
+        { kind: 'busy', workId: 's1-t1', evidenceId: 't1', agentId: 'claude', machineId: 'machine', startMs: 0, endMs: 5_400_000 },
+      ] } }],
+    }, bundledUsageModelPriceCatalog).results;
+    if (!admitted) throw new Error('Expected the Usage aggregation owner to deliver the slice');
+    const [absent] = resolveUsagePageAggregation({ queries: [displayedQuery], nowMs: 7_200_000 }, bundledUsageModelPriceCatalog).results;
+    if (!absent) throw new Error('Expected the Usage aggregation owner to deliver the unanswered slice');
+    const common = { ...props, query: displayedQuery, testID: 'usage' };
+    const [renderBody, bodyTestId, expected] = ({
+      cost: [(result: UsageQueryResultSlice) => <UsageCostFactsWidget {...common} slice={result} id="usage_cost_facts" />,
+        'usage.costFacts', [formatUsageCost(9, 'USD'), usageCostKindPhrase('reported')]],
+      shipped: [(result: UsageQueryResultSlice) => <UsageOutcomesWidget {...common} slice={result} id="usage_outcomes" presentation={{ style: 'shipped' }} />,
+        'usage.shipped', ['1', t('usage.board.page.mergedPrs')]],
+      week: [(result: UsageQueryResultSlice) => <UsagePeriodSummaryWidget {...common} slice={result} id="usage_period_summary" />,
+        'usage.summary', [formatUsageDurationCompact(5_400_000), t('usage.board.page.agentTime')]],
+    } as const)[card];
+    const renderFrame = (placement: 'home' | 'board', result = admitted) => <WidgetFrame testID="catalogue" placement={placement} frameStyle="card"
+      title="Usage" body={{ kind: 'content', children: renderBody(result) }} />;
+    const screen = await renderScreen(renderFrame('home'));
+    expect(screen.findByTestId(bodyTestId)).toBeTruthy();
+    expect.soft(screen.findHostByTestId('catalogue.summary')).toBeTruthy();
+    expect.soft(screen.findHostByTestId('catalogue.summary.hairline')).toBeTruthy();
+    const reading = screen.findHostByTestId('catalogue.summary')?.findAll(node =>
+      typeof node.type === 'string' && typeof node.props.accessibilityLabel === 'string')
+      .map(node => node.props.accessibilityLabel as string).join(' ');
+    for (const phrase of expected) expect.soft(reading).toContain(phrase);
+    await screen.update(renderFrame('home', absent));
+    expect(screen.findByTestId(bodyTestId)).toBeFalsy();
+    expect(screen.findHostByTestId('catalogue.summary')).toBeNull();
+    expect(screen.findHostByTestId('catalogue.summary.hairline')).toBeNull();
+    await screen.update(renderFrame('board'));
+    expect(screen.findByTestId(bodyTestId)).toBeTruthy();
+    expect(screen.findHostByTestId('catalogue.summary')).toBeNull();
+  });
+});
+
 describe('Work and Coach widget bodies', () => {
   it('updates Work amounts when accounting corrects a contribution without changing the link', async () => {
     const corrected = { ...slice, accounting: { ...slice.accounting!, contributions: [
@@ -587,6 +638,63 @@ describe('Work and Coach widget bodies', () => {
       await act(async () => { setScreenSharingPrivacyActive(false); });
       expect(JSON.stringify(intervals())).toContain('Renamed parallel project');
     } finally { setScreenSharingPrivacyActive(false); await screen.unmount(); storage.setState(previous, true); }
+  });
+
+  it('leads the Today card with agent work and draws one labelled bar per Session, latest start on top', async () => {
+    const previous = storage.getState();
+    const server = actionHome!.homes.work!;
+    storage.getState().applyServerScopedSessionListRows(server.id, [
+      createSessionListRenderableSessionFixture({ id: 's1', metadata: { name: 'Morning summary', path: '/a', host: 'host', machineId: 'machine' } }),
+      createSessionListRenderableSessionFixture({ id: 's2', metadata: { name: 'Fix the redirect', path: '/b', host: 'host', machineId: 'machine' } }),
+    ], { source: 'rowOnly', mode: 'append' });
+    const minute = 60_000;
+    const period = { startMs: 5 * 60 * minute, endMs: 9 * 60 * minute };
+    const timelineQuery = normalizeUsageQuery({ ...query, period, timeZoneOffsetMinutes: 0 });
+    const busy = (session: string, from: number, to: number) => ({ workId: JSON.stringify([session, 't']), evidenceId: `${session}-t`,
+      agentId: 'claude', machineId: 'machine', kind: 'busy' as const, startMs: from * minute, endMs: to * minute });
+    const howYouWork = resolveUsageHowYouWork({ period, timeZoneOffsetMinutes: 0, nowMs: 8 * 60 * minute,
+      detail: { status: 'available', facts: [busy('s1', 5 * 60 + 10, 5 * 60 + 40), busy('s2', 6 * 60, 7 * 60)] } });
+    const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
+    const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
+    const screen = await renderScreen(<WidgetFrameBodyRowsContext.Provider value={6}>
+      <UsageParallelWidget {...props} serverId={server.id} slice={{ ...slice, shownQuery: timelineQuery, howYouWork }}
+        presentation={{ style: 'timeline' }} id="usage_parallel" testID="today" />
+    </WidgetFrameBodyRowsContext.Provider>);
+    try {
+      await act(async () => {});
+      expect(screen.findAllByType(WidgetSummary).map(summary => summary.props)).toEqual([expect.objectContaining({
+        figure: '1 h 30 min', unit: t('usage.board.howYouWork.agentWorkToday') })]);
+      const timeline = screen.findAllByType(IntervalTimeline)[0]!.props;
+      expect(timeline.layout).toBe('lanes');
+      expect([...new Set(timeline.intervals.map((interval: { lane?: string }) => interval.lane))]).toEqual(['Fix the redirect', 'Morning summary']);
+      expect(screen.findAllByType(HappierDataMetric).filter(metric => metric.props.size === 'stat')).toHaveLength(0);
+    } finally { await screen.unmount(); storage.setState(previous, true); }
+  });
+
+  it('fits as many Session bars as a six-row Today card holds before its fold', async () => {
+    const previous = storage.getState();
+    const server = actionHome!.homes.work!;
+    const minute = 60_000;
+    const period = { startMs: 5 * 60 * minute, endMs: 9 * 60 * minute };
+    const timelineQuery = normalizeUsageQuery({ ...query, period, timeZoneOffsetMinutes: 0 });
+    const facts = Array.from({ length: 16 }, (_, index) => ({ workId: JSON.stringify([`s${index}`, 't']), evidenceId: `s${index}-t`,
+      agentId: 'claude', machineId: 'machine', kind: 'busy' as const,
+      startMs: (5 * 60 + index * 10) * minute, endMs: (5 * 60 + index * 10 + 8) * minute }));
+    const howYouWork = resolveUsageHowYouWork({ period, timeZoneOffsetMinutes: 0, nowMs: 8 * 60 * minute, detail: { status: 'available', facts } });
+    const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
+    const screen = await renderScreen(<WidgetFrameBodyRowsContext.Provider value={6}>
+      <UsageParallelWidget {...props} serverId={server.id} slice={{ ...slice, shownQuery: timelineQuery, howYouWork }}
+        presentation={{ style: 'timeline' }} id="usage_parallel" testID="today" />
+    </WidgetFrameBodyRowsContext.Provider>);
+    try {
+      await act(async () => {});
+      const lanes = new Set(screen.findAllByType(IntervalTimeline)[0]!.props.intervals.map((interval: { lane?: string }) => interval.lane));
+      // Untitled Sessions keep a bar each (review 10.4), and a bar is a caption line, not a list row: six rows hold more
+      // bars than one per row (3 after the summary and the fold).
+      expect([...lanes].every(lane => String(lane).startsWith(t('usage.board.howYouWork.unnamedRun')))).toBe(true);
+      expect(lanes.size).toBeGreaterThan(3);
+      expect(lanes.size).toBeLessThan(16);
+    } finally { await screen.unmount(); storage.setState(previous, true); }
   });
 
   it('reveals exact row money in its own basis when the ledger cannot share one numeric money column', async () => {

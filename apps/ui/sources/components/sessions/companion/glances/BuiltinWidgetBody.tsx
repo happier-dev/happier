@@ -8,6 +8,8 @@ import { isUsageBuiltinWidgetId } from '@/components/settings/usage/widgets/usag
 import { YourHomeWidgetBody } from '@/components/hub/yourHome/YourHomeWidgetBody';
 import { isMachineBuiltinWidgetId } from '@/components/machines/widgets/machineBuiltinWidgetId';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import { WidgetFrameLoadingBody } from '@/components/widgets/frame/WidgetFrameLoadingBody';
+import { t } from '@/text';
 
 const LazyProjectBuiltinWidgetBody = retryableLazy(async () => ({
     default: (await import('@/components/projects/widgets/ProjectBuiltinWidgetBodyHost')).ProjectBuiltinWidgetBody,
@@ -42,7 +44,7 @@ export function BuiltinWidgetBody(props: Readonly<{ id: BuiltinWidgetIdV1;
     // App reads: Usage definitions resolve no Session/Workspace target; their admitted input is the query.
     if (props.target.kind === 'app' && isUsageBuiltinWidgetId(props.id)) {
         return (
-            <React.Suspense fallback={null}>
+            <React.Suspense fallback={<WidgetFrameLoadingBody testID={`${props.testID}.loading`} accessibilityLabel={t('usage.board.page.loading')} />}>
                 <LazyUsageWidgetBody id={props.id} input={props.input} serverId={props.serverId} testID={props.testID}
                     widgetSurface={props.widgetSurface} widgetInstanceId={props.widgetInstanceId} isWidgetCurrent={props.isWidgetCurrent} />
             </React.Suspense>

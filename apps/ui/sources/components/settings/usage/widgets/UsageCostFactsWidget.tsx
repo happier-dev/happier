@@ -5,7 +5,7 @@ import type { UsageAnalyticsCostFactKind } from '@happier-dev/protocol/usage/usa
 import { isMonetaryUsageFact, vendorApiEquivalentUsageCostSource } from '@happier-dev/protocol/usage/usageCostFacts';
 import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { ChartDatum, formatHappierDataExactValue, HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
-import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { useWidgetFrameBodyCaption, useWidgetFrameBodySummary } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { getPreferredLanguage, t } from '@/text';
 import {
@@ -114,17 +114,25 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   // On a page the header already says "Partial history" once, with its Details.
   const coverageSummarized = useUsageWidgetPageHasCoverageDetail() || props.coveragePresentation === 'summary';
   const showSharedPartial = partialOnce && !coverageSummarized;
+  // The accounting coverage owner decides whether the lead is exact, a lower bound, or partial.
+  const bound = readUsageCoverageTotalBound(props.slice.accounting?.coverage, 'cost');
+  const qualifier = bound === 'at_least' ? t('usage.board.page.atLeast') : undefined;
+  const formatLead = (value: number) => formatUsageCost(value, total!.selection.currency);
+  const leadFigureText = total ? [qualifier, formatLead(total.amountUsd)].filter(Boolean).join(' ') : null;
+  const invoice = total && leadKind !== 'invoice' ? facts.find(fact =>
+    fact.kind === 'invoice' && fact.currency === total.selection.currency && fact.complete) : undefined;
+  useWidgetFrameBodySummary(leadFigureText !== null && leadKind ? {
+    figure: leadFigureText,
+    unit: t('usage.cost'),
+    sentence: joinUsageCaption(usageCostKindPhrase(leadKind, appCalls), bound === 'partial' ? usagePartialHistoryLabel() : null,
+      invoice?.amountUsd != null ? `${t('usage.board.page.youPaid')} ${formatUsageCost(invoice.amountUsd, invoice.currency)}` : null) || undefined,
+  } : null);
   if (!props.slice.accounting)
     return <UsageBodyNoUsage slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />;
-  // How far the lead can be claimed, from the accounting coverage owner: a lower bound says "at least", a total that may
-  // be off either way keeps "Partial history" and makes no exact claim (design clarity 1203 §3.3).
   const { coverage, totals } = props.slice.accounting;
-  const bound = readUsageCoverageTotalBound(coverage, 'cost');
   const tokens = resolveUsageMeasuredTokens(totals.tokens).total;
   const tokenFloor = tokens !== null && readUsageCoverageTotalBound(coverage, 'tokens') === 'at_least'
     ? t('usage.board.recap.tokensValue', { value: `${t('usage.board.page.atLeast')} ${formatTokenCount(tokens)}` }) : null;
-  const qualifier = bound === 'at_least' ? t('usage.board.page.atLeast') : undefined;
-  const formatLead = (value: number) => formatUsageCost(value, total!.selection.currency);
   // The basis chip under the lead says what the money is, which prices made it and what they left out: it leads the
   // prices line, in place of its words, beside the editor.
   const basisChip = total && !basisOnPage ? (() => {
@@ -143,7 +151,7 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
     if (shownFacts.length > 0) notes.push(t('usage.board.page.factsOverlap'));
     if (shownFacts.some(fact => fact.kind === 'unpriced')) notes.push(t('usage.board.page.factUnpricedOverlap'));
     return <UsageCostBasisChip slice={props.slice} kind={leadKind ?? total.selection.kind}
-      appCalls={appCalls} figure={[qualifier, formatLead(total.amountUsd)].filter(Boolean).join(' ')}
+      appCalls={appCalls} figure={leadFigureText!}
       pricedTokens={pricedTokens} pricesBehind={shownFacts.some((fact) => fact.kind === 'api_equivalent'
         && !fact.sources.includes(vendorApiEquivalentUsageCostSource))} notes={notes}
       testID={`${props.testID}.total.basis`} />;

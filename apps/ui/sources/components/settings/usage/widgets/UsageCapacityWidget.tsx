@@ -1,10 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { fitWidgetBodyRows, useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { ChartDatum, formatHappierDataExactShare, HAPPIER_DATA_METRICS, HappierDataMetric, HappierDataRows, HappierDataValuesToggle, HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodyMeta } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { WidgetFrameBodyRowsContext } from '@/components/widgets/frame/widgetFrameBody';
+import { WidgetSummary } from '@/components/widgets/frame/WidgetSummary';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { useUsageOpenView } from '../usageDrill';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
@@ -25,6 +27,7 @@ import {
 import {
   useUsagePageLayoutId,
   useUsagePluginTheme,
+  UsageShowAllRows,
   type UsageBodyProps,
 } from './usageBodyKit';
 import { capacityMeterTone as capacityTone, type UsagePlanAccount, type UsagePlanPool, type UsagePlanWindow } from './plans/usagePlansModel';
@@ -256,7 +259,13 @@ function runKey(run: Run): string {
 }
 
 export function UsageCapacityWidget(props: UsageBodyProps) {
-  const isPlans = useUsagePageLayoutId() === 'plans';
+  const layoutId = useUsagePageLayoutId();
+  const isPlans = layoutId === 'plans';
+  const bodyRows = React.useContext(WidgetFrameBodyRowsContext);
+  // Limits is one list of equal rows wherever it has a frame: Home, Overview and Plans alike (plan 07 row 6). A card leads
+  // with the frame's summary; the Usage page keeps its own hero above the rows.
+  const equalRows = bodyRows !== null;
+  const cardLead = equalRows && layoutId === null;
   const chartTheme = useUsagePluginTheme();
   const { theme } = useUnistyles();
   const [valuesOpen, setValuesOpen] = React.useState(false);
@@ -267,12 +276,15 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   const tile = presentation?.size === 'small';
   const text = usePlanText();
   const fillOf = useCapacityFill();
-  const plans = useUsagePlans(props.slice, props.model.refresh);
+  const pooled = POOLED_SIZES.has(presentation?.size ?? '');
+  // The pooled percentage owns its expiry. Its measured window has no countdown while capacity remains.
+  const admittedHeadline = props.slice.pooledHeadline;
+  const pooledClockOwnsWindow = pooled && admittedHeadline?.kind === 'available' && admittedHeadline.remainingFraction > 0;
+  const plans = useUsagePlans(props.slice, props.model.refresh, !pooledClockOwnsWindow);
   const { projection, selectionPools, nameOf, nowMs } = plans;
   const qualifiedPooledHeadline = useUsagePooledHeadline(props.slice, projection.pooledHeadline);
   const selections = useUsagePoolSelections(props.slice, projection.accounts);
   const router = useRouter();
-  const pooled = POOLED_SIZES.has(presentation?.size ?? '');
   // Beside other widgets the next move is Plans: the full view is one press from the figure (lab d2views-OV).
   const openPlans = useUsageOpenView('plans');
   const plansLink = React.useMemo(() => pooled && !tile
@@ -500,7 +512,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   const listed = !pooled && width !== null && [...runs.filter(run => isFramedRun(run, runs)).map(run => run.cells.length), looseCells]
     .some(count => count > 1 && width < 2 * CELL_READABLE_MIN_WIDTH_PX);
   // Pools whose outline carries their head (name, rule, Why): the order below lists only the others.
-  const headedPools = new Set(pooled ? [] : runs.flatMap(run => run.pool && run.pool.name && isFramedRun(run, runs) ? [run.pool.key] : []));
+  const headedPools = new Set(pooled || equalRows ? [] : runs.flatMap(run => run.pool && run.pool.name && isFramedRun(run, runs) ? [run.pool.key] : []));
   // A run longer than one line keeps one column width for every cell, the last line's included.
   const columnWidth = (run: Run) => {
     if (listed || width === null || run.cells.length * CELL_READABLE_MIN_WIDTH_PX <= width) return undefined;
@@ -522,6 +534,46 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       testID={`${props.testID}.cell.${cell.account.accountId}`}
     />
   ));
+  const nextStepButton = loneUsedUp ? (
+    <View style={styles.nextStep}>
+      <RoundButton testID={`${props.testID}.nextStep`} size="small" display="inverted"
+        title={t('usage.board.plans.capacityAddAccount')}
+        onPress={() => { void nextStep.invoke('addAccount'); }} />
+    </View>
+  ) : null;
+  // A card leads with the frame's one summary owner, as every Home card does (plan 07 M1): the same fact the hero
+  // says on the Usage page, with the reset and the read state in its sentence.
+  // The card's sentence speaks only when the person needs it: an old or pending reading, or when work resumes. Each row
+  // says its own reset, so a healthy card adds nothing (review 9.2). It starts as a sentence.
+  const cardSentence = (parts: readonly (string | null)[]) => {
+    const said = parts.filter(Boolean).join(' · ');
+    return said === '' ? undefined : said.charAt(0).toLocaleUpperCase(getPreferredLanguage()) + said.slice(1);
+  };
+  const cardSummary = !cardLead ? null : spentRetry !== null && retryTime !== null ? (
+    <WidgetSummary testID={`${props.testID}.firstBack`} figure={retryTime}
+      unit={t('usage.board.plans.capacityNextKnownRetry', { account: nameOf(spentRetry.account).title })}
+      sentence={cardSentence([formatPlanCountdown(spentRetry.retryAtMs, nowMs),
+        oldestReadMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(oldestReadMs, nowMs) }) : null])} />
+  ) : pooledHeadline !== null && pooledPercent !== null && pooledUnit !== null ? (
+    <ChartDatum testID={`${props.testID}.pooledHeadline.datum`}
+      datum={{ keyboard: false, label: pooledHeadline.windowLabel,
+        value: formatHappierDataExactShare(pooledHeadline.remainingFraction, getPreferredLanguage()), subtitle: pooledUnit }}>
+      <WidgetSummary testID={`${props.testID}.pooledHeadline`} figure={`${pooledPercent}%`} unit={pooledUnit}
+        sentence={cardSentence([provisionalReading ? t('usage.board.plans.capacityReading', { count: pendingAccounts }) : null, pooledLine])} />
+    </ChartDatum>
+  ) : tightest && tightestName && heroPercent !== null ? (
+    <ChartDatum testID={`${props.testID}.tightest-datum`}
+      datum={{ keyboard: false, label: `${tightestName.title} · ${tightest.window.label}`,
+        value: formatHappierDataExactShare(tightest.window.remainingFraction!, getPreferredLanguage()),
+        subtitle: tightest.window.resetAtMs === null ? undefined : formatPlanResetPhrase(tightest.window.resetAtMs, nowMs) ?? undefined }}>
+      <WidgetSummary testID={`${props.testID}.tightest`} figure={`${heroPercent}%`} unit={heroUnit}
+        {...(capacityTone(tightest.window, tightestBlocked) === 'warning' ? { tone: 'warning' as const } : {})}
+        sentence={cardSentence([
+          provisionalReading ? t('usage.board.plans.capacityReading', { count: pendingAccounts }) : null,
+          oldestReadMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(oldestReadMs, nowMs) }) : null,
+        ])} />
+    </ChartDatum>
+  ) : null;
   return (
     <View style={styles.body} testID={`${props.testID}.capacity`}>
       <UsageResetCelebration
@@ -530,7 +582,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         testID={`${props.testID}.resetBurst`}
       />
       {isPlans ? <UsagePlanFocusedAllowance accounts={projection.accounts} nameOf={nameOf} nowMs={nowMs} testID={`${props.testID}.focus`} /> : null}
-      {spentRetry !== null && retryTime !== null ? (
+      {cardSummary !== null ? <>{cardSummary}{nextStepButton}</> : spentRetry !== null && retryTime !== null ? (
         <View style={styles.hero} testID={`${props.testID}.firstBack`}>
           {/* The hero is the fact (when work can resume), one line at every width; the account is its caption, as
               "4% left on <account>" is (acceptance 11-22 #29). */}
@@ -621,13 +673,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
               .join(' · ')}
           </Text>}
           </View>
-          {loneUsedUp ? (
-            <View style={styles.nextStep}>
-              <RoundButton testID={`${props.testID}.nextStep`} size="small" display="inverted"
-                title={t('usage.board.plans.capacityAddAccount')}
-                onPress={() => { void nextStep.invoke('addAccount'); }} />
-            </View>
-          ) : null}
+          {nextStepButton}
         </View>
       ) : reading ? (
         <CapacityHeroReading count={pendingAccounts} testID={`${props.testID}.reading`} />
@@ -649,7 +695,10 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
           {nextPoolAccount ? nextLine(nextPoolAccount) : `${t('common.next')} · ${t('usage.board.plans.hintLoading')}`}
         </Text>
       ) : null}
-      {pooledCells !== null && pooled ? (
+      {/* With no allowance read the account states below say the failure and its retry alone (U7b D-3). */}
+      {equalRows && drawn.length > 0 ? <LimitsAccountRows accounts={projection.accounts} nameOf={nameOf} nowMs={nowMs} rows={bodyRows}
+        narrow={width !== null && width < 2 * CELL_READABLE_MIN_WIDTH_PX}
+        testID={`${props.testID}.accounts`} instanceTestID={props.testID} /> : pooledCells !== null && pooled ? (
         // Beside other widgets the bar is the pool's counted members, one segment each, so the figure and the bar say
         // the same accounts. In a view of its own (Plans) the per-account grid below already meters each member.
         <CapacityPooledBar runs={[{ pool: null, cells: pooledCells }]} nameOf={nameOf} nowMs={nowMs} staleSaidOnce={everyStale}
@@ -708,12 +757,12 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         })}
       </View>
       ) : null}
-      {compactLine ?? pooledLine ? (
+      {!equalRows && (compactLine ?? pooledLine) ? (
         <Text style={[styles.subline, text.detail]} testID={`${props.testID}.others`}>{compactLine ?? pooledLine}</Text>
       ) : null}
       {/* The count at rest, the names one press away: a long list of unread accounts ran two lines inside the hero
           (acceptance 11-22 #45). Under the pooled bar the count joins its one line. */}
-      {unreadNames.length > 0 && !compact && !(pooledHeadline !== null && pooled) ? (
+      {unreadNames.length > 0 && !equalRows && !compact && !(pooledHeadline !== null && pooled) ? (
         <UsagePlanDisclosure title={t('usage.board.plans.capacityNotRead', { count: unreadNames.length })} testID={`${props.testID}.unread`}>
           <Text style={[styles.subline, text.detail]}>{unreadNames.join(', ')}</Text>
         </UsagePlanDisclosure>
@@ -770,6 +819,69 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   );
 }
 
+const LIMIT_RISK_ORDER: Readonly<Record<MeterTone, number>> = { danger: 0, warning: 1, neutral: 2, success: 2 };
+
+function LimitsAccountRows(props: Readonly<{
+  accounts: readonly UsagePlanAccount[];
+  nameOf: ReturnType<typeof useUsagePlans>['nameOf'];
+  nowMs: number;
+  rows: number;
+  narrow: boolean;
+  testID: string;
+  instanceTestID: string;
+}>) {
+  const [expanded, setExpanded] = React.useState(false);
+  const text = usePlanText();
+  const { theme } = useUnistyles();
+  const ordered = React.useMemo(() => props.accounts.map(account => ({ account, tone: account.headline?.tone ?? 'neutral' as const,
+    remaining: account.headline?.remainingFraction ?? Infinity })).sort((left, right) =>
+    LIMIT_RISK_ORDER[left.tone] - LIMIT_RISK_ORDER[right.tone] || left.remaining - right.remaining), [props.accounts]);
+  const fit = fitWidgetBodyRows({ count: ordered.length, allowance: props.rows, rowHeight: 1, leadingHeight: 1, overflowHeight: 1 });
+  const shown = expanded ? ordered : ordered.slice(0, fit.count);
+  return <>
+    <View testID={props.testID} accessibilityRole="list">
+      {shown.map(({ account, tone }) => {
+        const remaining = account.headline?.remainingFraction;
+        const risk = tone === 'danger' || tone === 'warning';
+        const name = props.nameOf(account);
+        const resetAtMs = account.headline?.resetAtMs ?? null;
+        const left = remaining == null ? t('usage.board.plans.cellUnknown') : formatPlanPercent(remaining);
+        // One line per account, columns shared down the list: identity, meter, what is left, when it starts over. Without
+        // room for two readable columns (a phone) the meter moves under its line, which keeps the name whole.
+        // At risk is one tone, amber, said by the meter and the figure alike (U7b D-4); the order above keeps danger first.
+        const meter = <CapacityMeter window={account.headline} stale={account.stale} fillColor={undefined} tone={risk ? 'warning' : 'neutral'} height={5} />;
+        // An account with no reported allowance says so once across both columns, quietly: it is not a figure.
+        const figures = remaining == null ? <Text style={[text.detail, styles.limitsUnknown]} numberOfLines={1}>{left}</Text> : <>
+          <Text style={[text.title, styles.limitsCell, styles.limitsFigure, risk ? styles.warning : null]} numberOfLines={1}>{left}</Text>
+          <Text testID={`${props.instanceTestID}.account.${account.accountId}.reset`} style={[text.detail, styles.limitsCell, styles.limitsReset]} numberOfLines={1}>
+            {resetAtMs === null ? '' : formatMoment(resetAtMs, props.nowMs)}
+          </Text>
+        </>;
+        return <View key={account.key} testID={`${props.instanceTestID}.account.${account.accountId}`} role="listitem" accessible
+          accessibilityLabel={[name.title, remaining == null ? left : t('usage.board.plans.cellLeft', { percent: left }),
+            resetAtMs === null ? null : t('usage.board.plans.capacityResets', { time: formatMoment(resetAtMs, props.nowMs) })]
+            .filter(Boolean).join(' · ')}
+          style={props.narrow ? { gap: theme.space.s4, minWidth: 0, paddingVertical: theme.space.s8 }
+            : { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minWidth: 0, paddingVertical: theme.space.s8 }}>
+          {props.narrow ? <>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minWidth: 0 }}>
+              <View style={{ flex: 1, minWidth: 0 }}><UsagePlanIdentity name={name} compact /></View>
+              {figures}
+            </View>
+            {meter}
+          </> : <>
+            <View style={{ flex: 1, minWidth: 0 }}><UsagePlanIdentity name={name} compact /></View>
+            <View style={{ flex: 1, minWidth: 0 }}>{meter}</View>
+            {figures}
+          </>}
+        </View>;
+      })}
+    </View>
+    <UsageShowAllRows label={t('usage.widgets.usage_capacity')} total={ordered.length} hidden={ordered.length - fit.count}
+      expanded={expanded} onToggle={() => setExpanded(current => !current)} testID={`${props.testID}.overflow`} />
+  </>;
+}
+
 /**
  * A Limits meter: what is left, plain (lab d2top-A "Capacity left"). A window's even-pace tick and projected remainder are
  * Projections' to draw, so one window is never metered twice on a page (82E N2).
@@ -777,10 +889,10 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
 const CAPACITY_METER_HEIGHT = 8;
 
 function CapacityMeter(props: Readonly<{ window: UsagePlanWindow | null; fillColor: string | undefined;
-  stale: boolean; testID?: string }>) {
+  stale: boolean; tone?: MeterTone; height?: number; testID?: string }>) {
   const remaining = props.window?.remainingFraction ?? null;
   if (remaining === null) return null;
-  return <MeterBar height={CAPACITY_METER_HEIGHT} tone="neutral" fillColor={props.fillColor}
+  return <MeterBar height={props.height ?? CAPACITY_METER_HEIGHT} tone={props.tone ?? 'neutral'} fillColor={props.fillColor}
     fillFraction={remaining} {...(props.stale ? { fillOpacity: 0.45 } : {})} {...(props.testID ? { testID: props.testID } : {})} />;
 }
 
@@ -1196,4 +1308,11 @@ const styles = StyleSheet.create((theme) => ({
   pooledLabels: { flexDirection: 'row', gap: theme.space.s4 },
   warning: { color: theme.colors.state.warning.textForeground },
   undrawn: { opacity: 0 },
+  // A Limits row's figure and reset share one right-aligned column down the list.
+  limitsCell: { width: HAPPIER_DATA_METRICS.intervalRowValueWidthPx, textAlign: 'right', fontVariant: ['tabular-nums'] },
+  // The figure a person compares is ink; when the plan starts over stays quiet.
+  limitsFigure: { color: theme.colors.text.primary },
+  limitsReset: { color: theme.colors.text.secondary },
+  limitsUnknown: { width: 2 * HAPPIER_DATA_METRICS.intervalRowValueWidthPx + theme.space.s12, textAlign: 'right',
+    color: theme.colors.text.secondary },
 }));

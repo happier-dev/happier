@@ -2384,10 +2384,13 @@ describe('mounted Usage page scope commands', () => {
             await waitForHomeGovernance(() => {
                 const visible = screen.getTextContent();
                 expect(visible).toContain('98%');
-                const cell = screen.findAll(node => typeof node.type === 'string'
-                    && node.props.testID?.endsWith(`.cell.${resourceId}`))[0];
-                expect(cell?.props.accessibilityLabel).toContain('Weekly');
-                expect(cell?.props.accessibilityLabel).toContain('Rolling 5h · 100%');
+                // Limits is one equal row per account (plan 07 row 6): the Session's Team plan reads as its row, named,
+                // with what its tightest window has left. The row draws that window only, so the roomier one stays off it.
+                const rows = screen.findAll(node => typeof node.type === 'string' && node.props.role === 'listitem'
+                    && /\.account\.[^.]+$/.test(String(node.props.testID ?? '')));
+                expect(rows).toHaveLength(1);
+                expect(String(rows[0]!.props.accessibilityLabel)).toMatch(new RegExp(`^[^·]+ · ${t('usage.board.plans.cellLeft', { percent: '98%' })}`));
+                expect(String(rows[0]!.props.accessibilityLabel)).not.toContain('Rolling 5h');
                 expect(visible).not.toContain(t('usage.board.plans.capacitySignInTitle'));
             });
             expect(scopedReads).toEqual([sessionId]);
