@@ -14,12 +14,12 @@ import { analyticsViewDocumentResource } from './viewWidget.js';
 const HOUR_MS = 3_600_000;
 
 /** The saved View's real Read Action and widget document, from a collector trend or a breakdown by person. */
-async function renderProductView(operation: 'trend' | 'breakdown') {
+async function readProductView(operation: 'trend' | 'breakdown', breakdownKey = 'Ada Lovelace') {
     const artifactId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
     const input = { serverId: 'home', environmentId: 'prod', since: 0, until: HOUR_MS };
     const query = operation === 'trend'
         ? { operation, input: { ...input, bucketMs: HOUR_MS } }
-        : { operation, input: { ...input, dimension: { kind: 'service' }, limit: 10 } };
+        : { operation, input: { ...input, dimension: { kind: 'property', key: 'customer' }, limit: 10 } };
     const execute = async (action: unknown) => {
         if (action === 'artifact.get') return ArtifactActionOutputSchemasV1['artifact.get'].parse({ artifact: {
             artifactId, ownerAccountId: 'viewer', access: 'owner', publicAudience: 'none',
@@ -33,7 +33,7 @@ async function renderProductView(operation: 'trend' | 'breakdown') {
             ? TELEMETRY_EVENTS_TREND_ACTION_ID_V1 : TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1));
         return operation === 'trend'
             ? TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse({ totalEvents: 10, uniqueActors: 8, buckets: [{ at: 0, events: 10, uniqueActors: 8 }] })
-            : TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.result.parse({ rows: [{ key: 'Ada Lovelace', events: 10, uniqueActors: 8 }], hasMore: false });
+            : TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.result.parse({ rows: [{ key: breakdownKey, events: 10, uniqueActors: 8 }], hasMore: false });
     };
     const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
@@ -46,17 +46,29 @@ async function renderProductView(operation: 'trend' | 'breakdown') {
                 executeWithExecutionOrigin: unavailable, executeAdmittedTargetedOperationWithExecutionOrigin: unavailable,
             } },
         });
-        const context = createTestResourceInvocationContext({
-            context: { kind: 'surface', mountInstanceKey: `text-${operation}`, launchInput: { artifactId } },
-            readAction: async () => ({ ok: true as const, result }),
-        });
-        return JSON.parse(String(await analyticsViewDocumentResource.runtime.read(context))) as { root: unknown };
+        return { artifactId, result };
     } finally {
         await kit.dispose();
     }
 }
 
+async function renderProductView(operation: 'trend' | 'breakdown') {
+    const { artifactId, result } = await readProductView(operation);
+    const context = createTestResourceInvocationContext({
+        context: { kind: 'surface', mountInstanceKey: `text-${operation}`, launchInput: { artifactId } },
+        readAction: async () => ({ ok: true as const, result }),
+    });
+    return JSON.parse(String(await analyticsViewDocumentResource.runtime.read(context))) as { root: unknown };
+}
+
 describe('Analytics View widget documents and the text they show', () => {
+    it('retains the empty property label and its count through the registered ordinary Read Action', async () => {
+        const { result } = await readProductView('breakdown', '');
+        expect(result).toMatchObject({
+            chart: { style: 'bar', rows: [{ key: '', value: 10, partial: false }], hasMore: false },
+        });
+    });
+
     it('marks a trend over time as a period axis, so a digest can send it', async () => {
         const document = await renderProductView('trend');
         expect(pluginDeclarativeDocumentShowsTextV1(document.root)).toBe(false);

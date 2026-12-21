@@ -49,13 +49,24 @@ export const AnalyticsViewSeriesMappingV1Schema = defineProtocolObject({
 }, closed);
 export type AnalyticsViewSeriesMappingV1 = ProtocolSchemaOutput<typeof AnalyticsViewSeriesMappingV1Schema>;
 
+const analyticsViewChartPointFields = {
+    value: defineProtocolNumber(),
+    partial: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]),
+};
+const chartHasMore = defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]);
 export const AnalyticsViewChartPreviewV1Schema = defineProtocolObject({
     style: defineProtocolLiteral('line'),
-    rows: defineProtocolArray(defineProtocolObject({
-        key: id, value: defineProtocolNumber(), partial: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]),
-    }, closed)),
-    hasMore: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]),
+    rows: defineProtocolArray(defineProtocolObject({ key: id, ...analyticsViewChartPointFields }, closed)),
+    hasMore: chartHasMore,
 }, closed);
+export const AnalyticsViewReadChartV1Schema = defineProtocolUnion([
+    AnalyticsViewChartPreviewV1Schema,
+    defineProtocolObject({
+        style: defineProtocolLiteral('bar'),
+        rows: defineProtocolArray(defineProtocolObject({ key: defineProtocolString(), ...analyticsViewChartPointFields }, closed)),
+        hasMore: chartHasMore,
+    }, closed),
+]);
 export type AnalyticsViewChartPreviewV1 = ProtocolSchemaOutput<typeof AnalyticsViewChartPreviewV1Schema>;
 
 const DatabaseTablePresentationV1Schema = defineProtocolObject({

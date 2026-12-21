@@ -1,13 +1,17 @@
-import { AnalyticsViewReadInputV1Schema, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
+import { AnalyticsViewReadChartV1Schema, AnalyticsViewReadInputV1Schema, AnalyticsViewSourceEstimateV1Schema,
+    DataViewRefV1Schema, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, type ActionsService, type PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
-import type { DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseOperationResultV1Schema, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     defineProtocolLiteral,
+    defineProtocolNumber,
     defineProtocolObject,
     defineProtocolString,
+    defineProtocolUnion,
     projectNativeJsonValueForTransport,
+    ProtocolActionApprovalRequestCreatedResultSchema,
 } from '@happier-dev/plugin-sdk/protocol';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_WIDGET_ID } from './actionIds.js';
 import {
@@ -21,7 +25,7 @@ import { projectFailedViewSourceResult, retainViewSourceBillingOperand } from '.
 import { projectDatabaseViewChart } from './viewChart.js';
 import { createAnalyticsViewAccountActions, runViewStatement } from './viewAccountActions.js';
 import { AnalyticsViewArtifactIdV1Schema } from './viewInput.js';
-import { readProductAnalyticsChart } from './viewProductAnalytics.js';
+import { collectorViewUnavailable, readProductAnalyticsChart } from './viewProductAnalytics.js';
 import { observeAnalyticsView } from './viewObservation.js';
 import {
     consentToHostedAnalyticsView, listAnalyticsViews, readAnalyticsView, updateAnalyticsView,
@@ -34,6 +38,18 @@ type ActionContext = Pick<PluginInvocationContext, 'signal' | 'invokedAtMs' | 'c
 const text = defineProtocolString({ minLength: 1 });
 const closed = { policy: 'closed' } as const;
 const artifactRef = { artifactId: AnalyticsViewArtifactIdV1Schema };
+const viewResult = { title: text, source: DataViewRefV1Schema };
+const observedView = { ...viewResult, observedAtMs: defineProtocolNumber() };
+const preserve = { policy: 'additive-open/preserve' } as const;
+const readResult = defineProtocolUnion([
+    ProtocolActionApprovalRequestCreatedResultSchema,
+    AnalyticsViewSourceEstimateV1Schema,
+    defineProtocolObject({ ...observedView, result: DatabaseOperationResultV1Schema }, preserve),
+    defineProtocolObject({ ...observedView, chart: AnalyticsViewReadChartV1Schema }, preserve),
+    defineProtocolObject({ ...viewResult, unavailable: defineProtocolLiteral(collectorViewUnavailable) }, closed),
+    // Workbench owns the typed failure. Keep the optional private billing input until Workflow settlement.
+    defineProtocolObject({ ok: defineProtocolLiteral(false), code: text, status: text }, preserve),
+]);
 
 const common = {
     execution: { target: 'daemon' }, scopes: ['global'], surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'],
@@ -62,6 +78,7 @@ export function createAnalyticsViewActions(queryReadAction: PluginContributionRe
         [ANALYTICS_VIEW_ACTION_IDS.read]: {
             ...readOnly, title: 'Read analytics view',
             inputSchema: AnalyticsViewReadInputV1Schema,
+            resultSchema: readResult,
             observeRead(input: ReturnType<typeof AnalyticsViewReadInputV1Schema.parse>, invalidate: PluginActionReadInvalidation, context: PluginInvocationContext) {
                 if ('artifactId' in input) return observeAnalyticsView(input.artifactId, queryReadAction, invalidate, context);
                 return { dispose() {} };
