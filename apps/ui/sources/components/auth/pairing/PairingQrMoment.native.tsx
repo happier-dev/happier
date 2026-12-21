@@ -22,7 +22,6 @@ export const PairingQrMomentCanvas = React.memo(function PairingQrMomentCanvas(p
     latestEnv.current = env;
     const { layers, motion, sampled } = usePairingGlyphScene(props, dpr, env !== null);
     const [previous, setPrevious] = React.useState<SkPicture | null>(null);
-    const retired = React.useRef<SkPicture | null>(null);
     const drawnScene = React.useRef<QrMomentScene | null>(null);
     const [opacity] = React.useState(() => new Animated.Value(0));
     const composePicture = React.useCallback((drawGlyphs: (canvas: SkCanvas) => void, last: SkPicture | null) => {
@@ -52,15 +51,13 @@ export const PairingQrMomentCanvas = React.memo(function PairingQrMomentCanvas(p
         }, bounds);
     }, [mark, reducedMotion, sampled, scene, size]);
     React.useLayoutEffect(() => {
-        retired.current?.dispose();
-        retired.current = previous;
         if (!previous) return;
         opacity.setValue(1);
         const fade = Animated.timing(opacity, { toValue: 0, duration: motionTokens.atmosphere.reducedCrossFadeMs, useNativeDriver: true });
         fade.start(({ finished }) => { if (finished) setPrevious(null); });
         return () => fade.stop();
     }, [opacity, previous]);
-    React.useEffect(() => () => { retired.current?.dispose(); retired.current = null; }, []);
+    // Let Skia release the published overlay after its last native draw.
     const boxStyle = React.useMemo(() => ({ width: size, height: size }), [size]);
     const overlayStyle = React.useMemo(() => [StyleSheet.absoluteFill, { opacity }], [opacity]);
     return <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={boxStyle}>

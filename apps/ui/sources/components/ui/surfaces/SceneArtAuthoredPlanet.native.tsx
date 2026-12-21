@@ -17,7 +17,7 @@ export const SceneArtAuthoredPlanet = React.memo(function SceneArtAuthoredPlanet
         if (scene.cells.length && (!regular || !strong)) return null;
         return createPicture(canvas => paintNativeSceneArtPlanet(canvas, scene, regular, strong), { width: box.width, height: box.height });
     }, [box.height, box.width, regular, scene, strong]);
-    React.useEffect(() => () => { picture?.dispose(); }, [picture]);
+    // Skia retains the published picture until its native renderer finishes with it.
     const canvasStyle = React.useMemo(() => ({ width: box.width, height: box.height }), [box.height, box.width]);
     return <Canvas pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={canvasStyle}>
         {picture ? <Picture picture={picture} /> : null}

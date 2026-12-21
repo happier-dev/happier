@@ -41,7 +41,7 @@ export const PlanetCanvas = React.memo(function PlanetCanvas(props: PlanetCanvas
             paint.dispose();
         }
     }, { width: box.width, height: box.height }), [box.height, box.width, dots, ink, scale]);
-    React.useEffect(() => () => { picture.dispose(); }, [picture]);
+    // The native renderer can still draw the previous picture after React hides or replaces this subtree.
     const style = React.useMemo(
         () => [props.style, { width: box.width, height: box.height }],
         [box.height, box.width, props.style],
