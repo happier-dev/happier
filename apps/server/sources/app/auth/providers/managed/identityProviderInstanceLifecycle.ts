@@ -5,6 +5,7 @@ import type { ProviderCatalogContext } from "@/app/auth/providers/providerRefere
 import { resolveDeploymentProviderSnapshot } from "@/app/auth/providers/providerModules";
 import { resolveAuthMethodRegistry } from "@/app/auth/methods/registry";
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { getActivePrismaRuntime } from "@/storage/prisma";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthenticationReadCapture';
 import { acquireAccountSessionOwnerMetadataFencesInTx, type AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
@@ -107,21 +108,19 @@ export async function acquireIdentityProviderMutationAdmissionInTx(
     tx: Tx,
     input: Readonly<{ owner: ProviderCatalogContext; id?: string; additionalAccountIds?: readonly string[]; additionalTeamIds?: readonly string[]; intent?: AccountAdmissionIntent }>,
 ): Promise<() => Promise<void>> {
-    const readTeamIds = async () => {
-        const [referenced, authenticationContext] = await Promise.all([
+    const readAudience = async () => {
+        const [referenced, authenticationTeamIds] = await Promise.all([
             input.id ? readIdentityProviderTeamIdsInTx(tx, input.id) : Promise.resolve([]),
             input.id && input.intent !== "content"
                 ? readProviderAuthenticationContextTeamIdsInTx(tx, input.id) : Promise.resolve([]),
         ]);
-        return [...new Set([...(input.additionalTeamIds ?? []), ...(input.owner.kind === "team" ? [input.owner.teamId] : []), ...referenced, ...authenticationContext])].sort();
-    };
-    const readAudience = async () => {
+        const teamIds = [...new Set([...(input.additionalTeamIds ?? []), ...(input.owner.kind === "team" ? [input.owner.teamId] : []),
+            ...referenced, ...authenticationTeamIds])].sort();
         const [home, teams, linked, authenticationContext] = await Promise.all([
             input.owner.kind === "home" ? readHomeGovernanceChangeAccountIdsInTx(tx) : Promise.resolve([]),
-            readTeamChangePublicationAudienceInTx(tx, { teamIds: await readTeamIds() }),
+            readTeamChangePublicationAudienceInTx(tx, { teamIds }),
             input.id ? readProviderLinkedAccountIdsInTx(tx, input.id) : Promise.resolve([]),
-            input.id && input.intent !== "content"
-                ? readProviderAuthenticationContextChangeAudienceInTx(tx, input.id) : Promise.resolve([]),
+            readTeamSessionAuthenticationContextChangeAudienceInTx(tx, { teamIds: authenticationTeamIds }),
         ]);
         return [...new Set([...(input.additionalAccountIds ?? []), ...home, ...teams, ...linked, ...authenticationContext])];
     };
@@ -146,7 +145,10 @@ async function readProviderAuthenticationContextTeamIdsInTx(
             where: { providerInstanceId },
             select: { id: true, teamId: true },
         }),
-        tx.team.findMany({ select: { id: true, authenticationPolicy: true } }),
+        tx.team.findMany({
+            where: { authenticationPolicy: { not: getActivePrismaRuntime().DbNull } },
+            select: { id: true, authenticationPolicy: true },
+        }),
     ]);
     const connectionIdsByTeam = new Map<string, Set<string>>();
     for (const connection of connections) {
@@ -168,14 +170,6 @@ async function readProviderAuthenticationContextTeamIdsInTx(
             : [];
     });
     return affectedTeamIds;
-}
-
-export async function readProviderAuthenticationContextChangeAudienceInTx(
-    tx: Tx,
-    providerInstanceId: string,
-): Promise<readonly string[]> {
-    return readTeamSessionAuthenticationContextChangeAudienceInTx(tx,
-        { teamIds: await readProviderAuthenticationContextTeamIdsInTx(tx, providerInstanceId) });
 }
 
 async function applyProviderAuthenticationContextEffectsInTx(
