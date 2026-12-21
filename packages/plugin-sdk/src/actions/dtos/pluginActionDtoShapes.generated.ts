@@ -24211,14 +24211,6 @@ export type ActionDtoShape_655f768bd337bd52 = [
         contentBase64: string;
     }
 ][0];
-export type ActionDtoShape_65672027935b45f9 = [
-    {
-        layout: ActionDtoShape_efb01b292e9ddb40;
-        sections: (ActionDtoShape_12e42cb64d7d103a)[];
-        availableWidgetIds: string[];
-        hiddenSetupStepIds: string[];
-    }
-][0];
 export type ActionDtoShape_656c6da009780065 = [
     undefined | ActionDtoShape_b083671013f64be8[]
 ][0];
@@ -40916,6 +40908,15 @@ export type ActionDtoShape_ac1049cb91b44119 = [
         source: 'connected';
         selection: 'profile';
         profileId: string;
+    }
+][0];
+export type ActionDtoShape_ac270a8b2f2eeeb3 = [
+    {
+        layout: ActionDtoShape_efb01b292e9ddb40;
+        sections: (ActionDtoShape_12e42cb64d7d103a)[];
+        availableWidgetIds: string[];
+        hiddenSetupStepIds: string[];
+        artifactRevision?: ActionDtoShape_fd53b42ff78cf321;
     }
 ][0];
 export type ActionDtoShape_ac2893d9d8eebbf1 = [
