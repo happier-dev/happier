@@ -19,9 +19,10 @@ export function SessionAboutResources(props: AboutResourcesProps) {
     if (target.status === 'ready') {
         return <MachineSessionAboutResources {...props} machineId={target.machineId} />;
     }
+    // While the Machine is still being worked out there is no answer yet: the row waits without a value.
     const hostless = target.status === 'unavailable';
     return <Item testID="session-info-resources" title={t('session.rightPanel.tabs.resources')}
-        detail={hostless ? t('session.rightPanel.resources.notApplicable') : '—'} showChevron={false} />;
+        {...(hostless ? { detail: t('session.rightPanel.resources.notApplicable') } : {})} showChevron={false} />;
 }
 
 function MachineSessionAboutResources({ serverId, sessionId, machineId, onOpen }: AboutResourcesProps &
@@ -92,6 +93,10 @@ export function SessionAboutResourcesItem({ resources, machineName, onPress }: R
     const figures = readSessionResourceFigures(resources, machineName);
     // With no figure the reason is the answer (lab r3b `info-states` "No reading"): one message, not a "—" beside it.
     const noFigure = figures.detail === '—' && figures.reason !== undefined;
+    // Nothing explains a missing reading yet: the first one is still on its way (lab r3b `info-states` "Measuring…").
+    const firstReadingPending = resources.reading === undefined && !resources.held && !resources.offline
+        && !resources.failure && !resources.refused;
+    const detail = firstReadingPending ? t('session.rightPanel.resources.measuring') : figures.detail;
     return <Item testID="session-info-resources" title={t('session.rightPanel.tabs.resources')}
-        {...(noFigure ? {} : { detail: figures.detail })} subtitle={figures.reason} onPress={onPress} />;
+        {...(noFigure ? {} : { detail })} subtitle={figures.reason} onPress={onPress} />;
 }
