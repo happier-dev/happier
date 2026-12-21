@@ -90,5 +90,20 @@
   "machineServices.healthSetup.saveChanges": "Сохранить изменения",
   "machineServices.healthSetup.saved.heartbeat.waiting": "Ожидание первого сигнала",
   "machineServices.healthSetup.saved.heartbeat.late": "Сигнал задерживается",
-  "machineServices.healthSetup.saved.heartbeat.current": "Сигналы поступают"
+  "machineServices.healthSetup.saved.heartbeat.current": "Сигналы поступают",
+  "machineServices.healthSetup.more": "Другие проверки",
+  "machineServices.healthSetup.heartbeat.about": "После добавления проверки Happier выдаст задаче адрес для отправки пингов. Пропущенный пинг считается сбоем.",
+  "machineServices.healthSetup.every.heartbeat": "Ожидать пинг каждые",
+  "machineServices.healthSetup.every": "Интервал",
+  "machineServices.healthSetup.grace": "Время ожидания",
+  "machineServices.healthSetup.alertAfter": "Оповещать после",
+  "machineServices.healthSetup.duration.none": "Без ожидания",
+  "machineServices.healthSetup.duration.minute": "1 минута",
+  "machineServices.healthSetup.duration.fiveMinutes": "5 минут",
+  "machineServices.healthSetup.duration.fifteenMinutes": "15 минут",
+  "machineServices.healthSetup.duration.hour": "1 час",
+  "machineServices.healthSetup.failures.first": "Первый сбой",
+  "machineServices.healthSetup.failures.consecutive": "{count} сбоя подряд",
+  "machineServices.healthSetup.failures.five": "5 сбоев подряд",
+  "machineServices.healthSetup.add": "Добавить проверку"
 }

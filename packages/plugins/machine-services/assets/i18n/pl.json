@@ -90,5 +90,20 @@
   "machineServices.healthSetup.saveChanges": "Zapisz zmiany",
   "machineServices.healthSetup.saved.heartbeat.waiting": "Oczekiwanie na pierwszy sygnał",
   "machineServices.healthSetup.saved.heartbeat.late": "Spóźniony sygnał",
-  "machineServices.healthSetup.saved.heartbeat.current": "Odbieranie sygnałów"
+  "machineServices.healthSetup.saved.heartbeat.current": "Odbieranie sygnałów",
+  "machineServices.healthSetup.more": "Więcej kontroli",
+  "machineServices.healthSetup.heartbeat.about": "Po dodaniu kontroli Happier poda zadaniu adres do wysyłania pingów. Brak pingu liczy się jako niepowodzenie.",
+  "machineServices.healthSetup.every.heartbeat": "Oczekuj pingu co",
+  "machineServices.healthSetup.every": "Co",
+  "machineServices.healthSetup.grace": "Czas tolerancji",
+  "machineServices.healthSetup.alertAfter": "Powiadom po",
+  "machineServices.healthSetup.duration.none": "Bez czasu tolerancji",
+  "machineServices.healthSetup.duration.minute": "1 minuta",
+  "machineServices.healthSetup.duration.fiveMinutes": "5 minut",
+  "machineServices.healthSetup.duration.fifteenMinutes": "15 minut",
+  "machineServices.healthSetup.duration.hour": "1 godzina",
+  "machineServices.healthSetup.failures.first": "Pierwsze niepowodzenie",
+  "machineServices.healthSetup.failures.consecutive": "{count} niepowodzenia z rzędu",
+  "machineServices.healthSetup.failures.five": "5 niepowodzeń z rzędu",
+  "machineServices.healthSetup.add": "Dodaj kontrolę"
 }

@@ -90,5 +90,20 @@
   "machineServices.healthSetup.saveChanges": "保存更改",
   "machineServices.healthSetup.saved.heartbeat.waiting": "等待首次心跳",
   "machineServices.healthSetup.saved.heartbeat.late": "心跳已延迟",
-  "machineServices.healthSetup.saved.heartbeat.current": "正在接收心跳"
+  "machineServices.healthSetup.saved.heartbeat.current": "正在接收心跳",
+  "machineServices.healthSetup.more": "更多检查",
+  "machineServices.healthSetup.heartbeat.about": "添加检查后，Happier 会为作业提供一个发送 ping 的地址。未收到 ping 会计为一次失败。",
+  "machineServices.healthSetup.every.heartbeat": "预期 ping 间隔",
+  "machineServices.healthSetup.every": "间隔",
+  "machineServices.healthSetup.grace": "宽限时间",
+  "machineServices.healthSetup.alertAfter": "告警条件",
+  "machineServices.healthSetup.duration.none": "无宽限时间",
+  "machineServices.healthSetup.duration.minute": "1 分钟",
+  "machineServices.healthSetup.duration.fiveMinutes": "5 分钟",
+  "machineServices.healthSetup.duration.fifteenMinutes": "15 分钟",
+  "machineServices.healthSetup.duration.hour": "1 小时",
+  "machineServices.healthSetup.failures.first": "首次失败",
+  "machineServices.healthSetup.failures.consecutive": "连续失败 {count} 次",
+  "machineServices.healthSetup.failures.five": "连续失败 5 次",
+  "machineServices.healthSetup.add": "添加检查"
 }

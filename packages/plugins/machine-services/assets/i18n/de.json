@@ -90,5 +90,20 @@
   "machineServices.healthSetup.saveChanges": "Änderungen speichern",
   "machineServices.healthSetup.saved.heartbeat.waiting": "Warten auf das erste Ping",
   "machineServices.healthSetup.saved.heartbeat.late": "Heartbeat verspätet",
-  "machineServices.healthSetup.saved.heartbeat.current": "Pings werden empfangen"
+  "machineServices.healthSetup.saved.heartbeat.current": "Pings werden empfangen",
+  "machineServices.healthSetup.more": "Weitere Prüfungen",
+  "machineServices.healthSetup.heartbeat.about": "Nach dem Hinzufügen der Prüfung erhält dein Job von Happier eine Adresse für seine Pings. Ein ausgebliebener Ping zählt als Fehler.",
+  "machineServices.healthSetup.every.heartbeat": "Ping erwartet alle",
+  "machineServices.healthSetup.every": "Alle",
+  "machineServices.healthSetup.grace": "Karenzzeit",
+  "machineServices.healthSetup.alertAfter": "Warnen nach",
+  "machineServices.healthSetup.duration.none": "Keine Karenzzeit",
+  "machineServices.healthSetup.duration.minute": "1 Minute",
+  "machineServices.healthSetup.duration.fiveMinutes": "5 Minuten",
+  "machineServices.healthSetup.duration.fifteenMinutes": "15 Minuten",
+  "machineServices.healthSetup.duration.hour": "1 Stunde",
+  "machineServices.healthSetup.failures.first": "Beim ersten Fehler",
+  "machineServices.healthSetup.failures.consecutive": "{count} Fehler in Folge",
+  "machineServices.healthSetup.failures.five": "5 Fehler in Folge",
+  "machineServices.healthSetup.add": "Prüfung hinzufügen"
 }

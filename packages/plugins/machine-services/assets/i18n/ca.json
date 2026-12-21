@@ -90,5 +90,20 @@
   "machineServices.healthSetup.saveChanges": "Desa els canvis",
   "machineServices.healthSetup.saved.heartbeat.waiting": "Esperant el primer ping",
   "machineServices.healthSetup.saved.heartbeat.late": "Batec endarrerit",
-  "machineServices.healthSetup.saved.heartbeat.current": "Rebent pings"
+  "machineServices.healthSetup.saved.heartbeat.current": "Rebent pings",
+  "machineServices.healthSetup.more": "Més comprovacions",
+  "machineServices.healthSetup.heartbeat.about": "Quan afegeixis la comprovació, Happier donarà al procés una adreça on enviar pings. Si no arriba un ping, compta com un error.",
+  "machineServices.healthSetup.every.heartbeat": "Espera un ping cada",
+  "machineServices.healthSetup.every": "Cada",
+  "machineServices.healthSetup.grace": "Marge",
+  "machineServices.healthSetup.alertAfter": "Avisa després de",
+  "machineServices.healthSetup.duration.none": "Sense marge",
+  "machineServices.healthSetup.duration.minute": "1 minut",
+  "machineServices.healthSetup.duration.fiveMinutes": "5 minuts",
+  "machineServices.healthSetup.duration.fifteenMinutes": "15 minuts",
+  "machineServices.healthSetup.duration.hour": "1 hora",
+  "machineServices.healthSetup.failures.first": "El primer error",
+  "machineServices.healthSetup.failures.consecutive": "{count} errors consecutius",
+  "machineServices.healthSetup.failures.five": "5 errors consecutius",
+  "machineServices.healthSetup.add": "Afegeix la comprovació"
 }

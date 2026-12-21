@@ -197,7 +197,10 @@ describe('finite heartbeat Home client', () => {
     respond(404, { error: 'feature_unavailable' });
     await expect(transport.enroll(enrollRequest)).rejects.toMatchObject({
       code: 'feature_unavailable',
-      data: { message: 'Plugin webhooks are off on this Home. A Home owner can turn them on in Home settings, under Features.' },
+      data: {
+        message: 'Plugin webhooks are off on this Home. A Home owner can turn them on in Home settings, under Features.',
+        failureCause: { phase: 'heartbeat.endpoint.enroll', errorCode: 'feature_unavailable', httpStatus: 404 },
+      },
     });
     respond(404, { error: 'not_found' });
     await expect(transport.enroll(enrollRequest)).rejects.toMatchObject({

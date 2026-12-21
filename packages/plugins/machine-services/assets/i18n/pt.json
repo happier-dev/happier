@@ -90,5 +90,20 @@
   "machineServices.healthSetup.saveChanges": "Salvar alterações",
   "machineServices.healthSetup.saved.heartbeat.waiting": "A aguardar o primeiro ping",
   "machineServices.healthSetup.saved.heartbeat.late": "Heartbeat atrasado",
-  "machineServices.healthSetup.saved.heartbeat.current": "A receber pings"
+  "machineServices.healthSetup.saved.heartbeat.current": "A receber pings",
+  "machineServices.healthSetup.more": "Mais verificações",
+  "machineServices.healthSetup.heartbeat.about": "Depois de adicionar a verificação, o Happier dá à tarefa um endereço para enviar pings. Se um ping não chegar, conta como falha.",
+  "machineServices.healthSetup.every.heartbeat": "Esperar um ping a cada",
+  "machineServices.healthSetup.every": "A cada",
+  "machineServices.healthSetup.grace": "Tolerância",
+  "machineServices.healthSetup.alertAfter": "Alertar após",
+  "machineServices.healthSetup.duration.none": "Sem tolerância",
+  "machineServices.healthSetup.duration.minute": "1 minuto",
+  "machineServices.healthSetup.duration.fiveMinutes": "5 minutos",
+  "machineServices.healthSetup.duration.fifteenMinutes": "15 minutos",
+  "machineServices.healthSetup.duration.hour": "1 hora",
+  "machineServices.healthSetup.failures.first": "A primeira falha",
+  "machineServices.healthSetup.failures.consecutive": "{count} falhas consecutivas",
+  "machineServices.healthSetup.failures.five": "5 falhas consecutivas",
+  "machineServices.healthSetup.add": "Adicionar verificação"
 }

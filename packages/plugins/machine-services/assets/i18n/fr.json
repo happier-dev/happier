@@ -90,5 +90,20 @@
   "machineServices.healthSetup.saveChanges": "Enregistrer les modifications",
   "machineServices.healthSetup.saved.heartbeat.waiting": "En attente du premier ping",
   "machineServices.healthSetup.saved.heartbeat.late": "Signal de vie en retard",
-  "machineServices.healthSetup.saved.heartbeat.current": "Réception des pings"
+  "machineServices.healthSetup.saved.heartbeat.current": "Réception des pings",
+  "machineServices.healthSetup.more": "Autres vérifications",
+  "machineServices.healthSetup.heartbeat.about": "Après l’ajout de la vérification, Happier donne à votre tâche une adresse à laquelle envoyer des pings. Un ping manquant compte comme un échec.",
+  "machineServices.healthSetup.every.heartbeat": "Attendre un ping toutes les",
+  "machineServices.healthSetup.every": "Toutes les",
+  "machineServices.healthSetup.grace": "Délai de grâce",
+  "machineServices.healthSetup.alertAfter": "Alerter après",
+  "machineServices.healthSetup.duration.none": "Aucun délai de grâce",
+  "machineServices.healthSetup.duration.minute": "1 minute",
+  "machineServices.healthSetup.duration.fiveMinutes": "5 minutes",
+  "machineServices.healthSetup.duration.fifteenMinutes": "15 minutes",
+  "machineServices.healthSetup.duration.hour": "1 heure",
+  "machineServices.healthSetup.failures.first": "Le premier échec",
+  "machineServices.healthSetup.failures.consecutive": "{count} échecs consécutifs",
+  "machineServices.healthSetup.failures.five": "5 échecs consécutifs",
+  "machineServices.healthSetup.add": "Ajouter la vérification"
 }

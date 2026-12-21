@@ -90,5 +90,20 @@
   "machineServices.healthSetup.saveChanges": "Guardar cambios",
   "machineServices.healthSetup.saved.heartbeat.waiting": "Esperando el primer ping",
   "machineServices.healthSetup.saved.heartbeat.late": "Latido retrasado",
-  "machineServices.healthSetup.saved.heartbeat.current": "Recibiendo pings"
+  "machineServices.healthSetup.saved.heartbeat.current": "Recibiendo pings",
+  "machineServices.healthSetup.more": "Más comprobaciones",
+  "machineServices.healthSetup.heartbeat.about": "Cuando añadas la comprobación, Happier le dará a tu tarea una dirección a la que enviar pings. Si no llega un ping, cuenta como un fallo.",
+  "machineServices.healthSetup.every.heartbeat": "Esperar un ping cada",
+  "machineServices.healthSetup.every": "Cada",
+  "machineServices.healthSetup.grace": "Margen",
+  "machineServices.healthSetup.alertAfter": "Avisar después de",
+  "machineServices.healthSetup.duration.none": "Sin margen",
+  "machineServices.healthSetup.duration.minute": "1 minuto",
+  "machineServices.healthSetup.duration.fiveMinutes": "5 minutos",
+  "machineServices.healthSetup.duration.fifteenMinutes": "15 minutos",
+  "machineServices.healthSetup.duration.hour": "1 hora",
+  "machineServices.healthSetup.failures.first": "El primer fallo",
+  "machineServices.healthSetup.failures.consecutive": "{count} fallos consecutivos",
+  "machineServices.healthSetup.failures.five": "5 fallos consecutivos",
+  "machineServices.healthSetup.add": "Añadir comprobación"
 }

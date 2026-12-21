@@ -90,5 +90,20 @@
   "machineServices.healthSetup.saveChanges": "Save changes",
   "machineServices.healthSetup.saved.heartbeat.waiting": "Waiting for first ping",
   "machineServices.healthSetup.saved.heartbeat.late": "Heartbeat late",
-  "machineServices.healthSetup.saved.heartbeat.current": "Receiving pings"
+  "machineServices.healthSetup.saved.heartbeat.current": "Receiving pings",
+  "machineServices.healthSetup.more": "More checks",
+  "machineServices.healthSetup.heartbeat.about": "After you add the check, Happier gives your job an address to ping. A missed ping counts as a failure.",
+  "machineServices.healthSetup.every.heartbeat": "Expect a ping every",
+  "machineServices.healthSetup.every": "Every",
+  "machineServices.healthSetup.grace": "Grace",
+  "machineServices.healthSetup.alertAfter": "Alert after",
+  "machineServices.healthSetup.duration.none": "No grace",
+  "machineServices.healthSetup.duration.minute": "1 minute",
+  "machineServices.healthSetup.duration.fiveMinutes": "5 minutes",
+  "machineServices.healthSetup.duration.fifteenMinutes": "15 minutes",
+  "machineServices.healthSetup.duration.hour": "1 hour",
+  "machineServices.healthSetup.failures.first": "The first failure",
+  "machineServices.healthSetup.failures.consecutive": "{count} failures in a row",
+  "machineServices.healthSetup.failures.five": "5 failures in a row",
+  "machineServices.healthSetup.add": "Add check"
 }

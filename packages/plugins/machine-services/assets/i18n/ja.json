@@ -90,5 +90,20 @@
   "machineServices.healthSetup.saveChanges": "変更を保存",
   "machineServices.healthSetup.saved.heartbeat.waiting": "最初の ping を待機中",
   "machineServices.healthSetup.saved.heartbeat.late": "ハートビートが遅延しています",
-  "machineServices.healthSetup.saved.heartbeat.current": "ping を受信中"
+  "machineServices.healthSetup.saved.heartbeat.current": "ping を受信中",
+  "machineServices.healthSetup.more": "その他のチェック",
+  "machineServices.healthSetup.heartbeat.about": "チェックを追加すると、Happier がジョブに ping の送信先アドレスを発行します。ping が届かない場合は失敗として数えます。",
+  "machineServices.healthSetup.every.heartbeat": "ping の間隔",
+  "machineServices.healthSetup.every": "間隔",
+  "machineServices.healthSetup.grace": "猶予時間",
+  "machineServices.healthSetup.alertAfter": "アラートの条件",
+  "machineServices.healthSetup.duration.none": "猶予なし",
+  "machineServices.healthSetup.duration.minute": "1 分",
+  "machineServices.healthSetup.duration.fiveMinutes": "5 分",
+  "machineServices.healthSetup.duration.fifteenMinutes": "15 分",
+  "machineServices.healthSetup.duration.hour": "1 時間",
+  "machineServices.healthSetup.failures.first": "最初の失敗",
+  "machineServices.healthSetup.failures.consecutive": "{count} 回連続で失敗",
+  "machineServices.healthSetup.failures.five": "5 回連続で失敗",
+  "machineServices.healthSetup.add": "チェックを追加"
 }

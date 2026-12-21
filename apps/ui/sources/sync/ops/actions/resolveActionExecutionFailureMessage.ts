@@ -21,6 +21,7 @@ import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES } from '@happier-de
 import { readDeploymentInstallationReplacementRefusalV1, readDeploymentMoveStorageFailureDetailsV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { FeatureDecisionSchema } from '@happier-dev/protocol/features/decision';
 import { readTeamCreationPolicyRefusalV1 } from '@happier-dev/protocol/teams';
+import { PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1, PLUGIN_WEBHOOK_HEARTBEAT_ENROLL_FAILURE_PHASE_V1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { teamsCreateRefusalText } from '@/components/settings/teams/collection/teamsCreateGuidanceText';
 
 import { t, tLoose } from '@/text';
@@ -193,15 +194,20 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
     if (isDemoUnavailable(value)) return t('common.demo.notInDemoReason');
     const record = asRecord(value);
     if (!record) return null;
+    const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
+    if (code === PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1.error
+        && readActionFailureCauseV1(record.failureCause).phase === PLUGIN_WEBHOOK_HEARTBEAT_ENROLL_FAILURE_PHASE_V1) {
+        return t('errors.heartbeatPluginWebhooksDisabled');
+    }
     const settings = describeActionAccountSettingsRefusal({
-        errorCode: record.errorCode ?? record.code ?? record.rpcErrorCode,
+        errorCode: code,
         details: options?.detailsAudience === 'recipient' ? undefined : record.details,
         failureCause: record.failureCause,
         reviewStart: options?.reviewStart,
     });
     if (settings) return t(settings.messageKey);
     if (options?.closedCodesOnly) return readFailureFallbackMessage({
-        errorCode: record.errorCode ?? record.code ?? record.rpcErrorCode,
+        errorCode: code,
         // Only the runtime refusal's closed reason is read from it; its text never becomes the sentence here.
         error: record.error,
         details: options.detailsAudience === 'recipient' ? undefined : record.details,
@@ -217,7 +223,6 @@ function readFailureMessage(value: unknown, options?: FailurePresentationOptions
     const authoredMessage = pluginError ? value.data.message
         : !(value instanceof Error) && isFailedResult(record) ? record.message : undefined;
     const message = typeof authoredMessage === 'string' ? authoredMessage.trim() : '';
-    const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
     const remediation = pluginError ? readPluginActionFailureAuthorPayload(value.data).remediation
         : PluginDiagnosticRemediationV1Schema.safeParse(record.remediation).data;
     // A bare machine token in the message slot ("outcome_unknown") is a code, not the author's words: the typed code says it.

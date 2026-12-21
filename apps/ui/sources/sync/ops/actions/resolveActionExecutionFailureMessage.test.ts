@@ -12,12 +12,31 @@ import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionExecutionResult';
 
-import { t } from '@/text';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 
 import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage, resolveActionExecutionFailureTitle } from './resolveActionExecutionFailureMessage';
 import { resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('localizes a typed webhook enrollment refusal and preserves other feature refusals', async () => {
+        await preloadTranslations('de');
+        const previous = getPreferredLanguage();
+        const failure = { ok: false as const, errorCode: 'feature_unavailable',
+            message: 'Plugin webhooks are off on this Home. A Home owner can turn them on in Home settings, under Features.' };
+        const failureCause = { phase: 'heartbeat.endpoint.enroll', errorClass: 'HttpStatusError' as const,
+            errorCode: failure.errorCode, httpStatus: 404 };
+        try {
+            setPreferredLanguageFromSettings('de');
+            expect(presentActionExecutionFailure({ ...failure, failureCause }).reason).toBe(
+                'Plugin-Webhooks sind auf diesem Home ausgeschaltet. Ein Home-Eigentümer kann sie in den Home-Einstellungen unter Funktionen einschalten.',
+            );
+            expect(presentActionExecutionFailure({ ...failure, failureCause: { ...failureCause, phase: 'deployment.feature.read' } }).reason)
+                .toBe(failure.message);
+            expect(presentActionExecutionFailure(failure).reason).toBe(failure.message);
+        } finally {
+            setPreferredLanguageFromSettings(previous);
+        }
+    });
     it('explains why an approval could not be saved and preserves its typed cause', () => {
         const failure = {
             ok: false as const,

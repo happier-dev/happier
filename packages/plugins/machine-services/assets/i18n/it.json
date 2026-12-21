@@ -90,5 +90,20 @@
   "machineServices.healthSetup.saveChanges": "Salva modifiche",
   "machineServices.healthSetup.saved.heartbeat.waiting": "In attesa del primo ping",
   "machineServices.healthSetup.saved.heartbeat.late": "Heartbeat in ritardo",
-  "machineServices.healthSetup.saved.heartbeat.current": "Ricezione dei ping"
+  "machineServices.healthSetup.saved.heartbeat.current": "Ricezione dei ping",
+  "machineServices.healthSetup.more": "Altri controlli",
+  "machineServices.healthSetup.heartbeat.about": "Dopo aver aggiunto il controllo, Happier fornisce al processo un indirizzo a cui inviare i ping. Un ping mancante conta come un errore.",
+  "machineServices.healthSetup.every.heartbeat": "Attendi un ping ogni",
+  "machineServices.healthSetup.every": "Ogni",
+  "machineServices.healthSetup.grace": "Periodo di tolleranza",
+  "machineServices.healthSetup.alertAfter": "Avvisa dopo",
+  "machineServices.healthSetup.duration.none": "Nessuna tolleranza",
+  "machineServices.healthSetup.duration.minute": "1 minuto",
+  "machineServices.healthSetup.duration.fiveMinutes": "5 minuti",
+  "machineServices.healthSetup.duration.fifteenMinutes": "15 minuti",
+  "machineServices.healthSetup.duration.hour": "1 ora",
+  "machineServices.healthSetup.failures.first": "Il primo errore",
+  "machineServices.healthSetup.failures.consecutive": "{count} errori consecutivi",
+  "machineServices.healthSetup.failures.five": "5 errori consecutivi",
+  "machineServices.healthSetup.add": "Aggiungi controllo"
 }

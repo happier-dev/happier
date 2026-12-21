@@ -270,6 +270,8 @@ export type BundledPluginTranslationKey =
     | 'machineServices.events.rollbackCompleted.description'
     | 'machineServices.events.rollbackCompleted.setupTitle'
     | 'machineServices.events.rollbackCompleted.title'
+    | 'machineServices.healthSetup.add'
+    | 'machineServices.healthSetup.alertAfter'
     | 'machineServices.healthSetup.alerts'
     | 'machineServices.healthSetup.alerts.addDestination'
     | 'machineServices.healthSetup.alerts.both'
@@ -291,8 +293,20 @@ export type BundledPluginTranslationKey =
     | 'machineServices.healthSetup.alerts.turnOff'
     | 'machineServices.healthSetup.checkName'
     | 'machineServices.healthSetup.checkName.placeholder'
+    | 'machineServices.healthSetup.duration.fifteenMinutes'
+    | 'machineServices.healthSetup.duration.fiveMinutes'
+    | 'machineServices.healthSetup.duration.hour'
+    | 'machineServices.healthSetup.duration.minute'
+    | 'machineServices.healthSetup.duration.none'
     | 'machineServices.healthSetup.endpointGroup'
     | 'machineServices.healthSetup.endpointName'
+    | 'machineServices.healthSetup.every'
+    | 'machineServices.healthSetup.every.heartbeat'
+    | 'machineServices.healthSetup.failures.consecutive'
+    | 'machineServices.healthSetup.failures.first'
+    | 'machineServices.healthSetup.failures.five'
+    | 'machineServices.healthSetup.grace'
+    | 'machineServices.healthSetup.heartbeat.about'
     | 'machineServices.healthSetup.heartbeat.address'
     | 'machineServices.healthSetup.heartbeat.conflict'
     | 'machineServices.healthSetup.heartbeat.copyGet'
@@ -316,6 +330,7 @@ export type BundledPluginTranslationKey =
     | 'machineServices.healthSetup.monitor.about'
     | 'machineServices.healthSetup.monitor.gatusTemplate'
     | 'machineServices.healthSetup.monitorId'
+    | 'machineServices.healthSetup.more'
     | 'machineServices.healthSetup.moreSettings'
     | 'machineServices.healthSetup.requiredFields'
     | 'machineServices.healthSetup.saveChanges'
@@ -6254,6 +6269,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.events.rollbackCompleted.description",
   "machineServices.events.rollbackCompleted.setupTitle",
   "machineServices.events.rollbackCompleted.title",
+  "machineServices.healthSetup.add",
+  "machineServices.healthSetup.alertAfter",
   "machineServices.healthSetup.alerts",
   "machineServices.healthSetup.alerts.addDestination",
   "machineServices.healthSetup.alerts.both",
@@ -6275,8 +6292,20 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.healthSetup.alerts.turnOff",
   "machineServices.healthSetup.checkName",
   "machineServices.healthSetup.checkName.placeholder",
+  "machineServices.healthSetup.duration.fifteenMinutes",
+  "machineServices.healthSetup.duration.fiveMinutes",
+  "machineServices.healthSetup.duration.hour",
+  "machineServices.healthSetup.duration.minute",
+  "machineServices.healthSetup.duration.none",
   "machineServices.healthSetup.endpointGroup",
   "machineServices.healthSetup.endpointName",
+  "machineServices.healthSetup.every",
+  "machineServices.healthSetup.every.heartbeat",
+  "machineServices.healthSetup.failures.consecutive",
+  "machineServices.healthSetup.failures.first",
+  "machineServices.healthSetup.failures.five",
+  "machineServices.healthSetup.grace",
+  "machineServices.healthSetup.heartbeat.about",
   "machineServices.healthSetup.heartbeat.address",
   "machineServices.healthSetup.heartbeat.conflict",
   "machineServices.healthSetup.heartbeat.copyGet",
@@ -6300,6 +6329,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineServices.healthSetup.monitor.about",
   "machineServices.healthSetup.monitor.gatusTemplate",
   "machineServices.healthSetup.monitorId",
+  "machineServices.healthSetup.more",
   "machineServices.healthSetup.moreSettings",
   "machineServices.healthSetup.requiredFields",
   "machineServices.healthSetup.saveChanges",
