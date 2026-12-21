@@ -18,7 +18,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readCohortSignupsInTx } from './operatorEconomicsCohorts';
 import {
     projectOperatorEconomicsSubjects,
-    readOperatorEconomicsAccountsWithPositiveRevenue,
+    readOperatorEconomicsAccountsWithPositiveRevenueInTx,
     readOperatorEconomicsPeriodInTx,
 } from './operatorEconomicsRead';
 
@@ -220,6 +220,55 @@ async function groupByCohort(tx: Tx, subjects: ReadonlyMap<string | null, Subjec
 /** Projects the admitted tab from the same corrected period facts as Account detail and CSV.
  * Account rankings include their display profiles from the same read snapshot.
  */
+export function readOperatorEconomicsAnalysisInTx(
+    tx: Tx, input: HomeEconomicsAnalysisInputV1 & { view: 'byPlan' | 'cohorts' }, env: NodeJS.ProcessEnv,
+): Promise<Extract<HomeEconomicsAnalysisV1, { view: 'byPlan' | 'cohorts' }>>;
+export function readOperatorEconomicsAnalysisInTx(
+    tx: Tx, input: HomeEconomicsAnalysisInputV1, env: NodeJS.ProcessEnv,
+): Promise<HomeEconomicsAnalysisV1>;
+export async function readOperatorEconomicsAnalysisInTx(
+    tx: Tx, input: HomeEconomicsAnalysisInputV1, env: NodeJS.ProcessEnv,
+): Promise<HomeEconomicsAnalysisV1> {
+    const { fromDay, toDay, view } = input;
+    if (view === 'overview') {
+        const accountsWithPositiveRevenue = await readOperatorEconomicsAccountsWithPositiveRevenueInTx(tx, fromDay, toDay);
+        return { view, accountsWithPositiveRevenue };
+    }
+    const period = await readOperatorEconomicsPeriodInTx(tx, fromDay, toDay, undefined, view === 'byPlan', { includeFixedCosts: false });
+    const subjects = projectOperatorEconomicsSubjects(period);
+    switch (view) {
+        case 'byPlan':
+            return { view, groups: await groupByPlan(tx, subjects, env) };
+        case 'cohorts':
+            return { view, groups: await groupByCohort(tx, subjects, fromDay, toDay) };
+        case 'accounts': {
+            const accounts: RankedAccount[] = [];
+            const { incomparableAccounts } = compareCostsToRevenue(subjects, accounts);
+            accounts.sort((a, b) => b.lossCents - a.lossCents || a.accountId.localeCompare(b.accountId));
+            const orderedIds = accounts.map(account => account.accountId);
+            const profiles = new Map<string, NonNullable<RankedAccount['profile']>>();
+            for (const ids of portableQueryChunks({ values: orderedIds, bindingsPerValue: 1, fixedBindings: 0 })) {
+                // oxlint-disable-next-line perf-wall/no-prisma-await-in-loop -- One set read per provider bind-limit chunk.
+                const rows = await tx.account.findMany({
+                    where: { id: { in: [...ids] } },
+                    select: ACCOUNT_DISPLAY_PROFILE_SELECT,
+                });
+                for (const row of rows) profiles.set(row.id, projectAccountDisplayProfileV1(row));
+            }
+            return {
+                view,
+                accounts: accounts.map(account => {
+                    const profile = profiles.get(account.accountId);
+                    return profile ? { ...account, profile } : account;
+                }),
+                incomparableAccounts,
+            };
+        }
+        case 'alerts':
+            return { view, ...compareCostsToRevenue(subjects) };
+    }
+}
+
 export function readOperatorEconomicsAnalysis(
     input: HomeEconomicsAnalysisInputV1 & { view: 'byPlan' | 'cohorts' }, env: NodeJS.ProcessEnv,
 ): Promise<Extract<HomeEconomicsAnalysisV1, { view: 'byPlan' | 'cohorts' }>>;
@@ -229,44 +278,8 @@ export function readOperatorEconomicsAnalysis(
 export async function readOperatorEconomicsAnalysis(
     input: HomeEconomicsAnalysisInputV1, env: NodeJS.ProcessEnv,
 ): Promise<HomeEconomicsAnalysisV1> {
-    const { fromDay, toDay, view } = input;
-    if (view === 'overview') {
-        const accountsWithPositiveRevenue = await readOperatorEconomicsAccountsWithPositiveRevenue(fromDay, toDay);
-        return { view, accountsWithPositiveRevenue };
-    }
-    return await inReadSnapshot(async tx => {
-        const period = await readOperatorEconomicsPeriodInTx(tx, fromDay, toDay, undefined, view === 'byPlan', { includeFixedCosts: false });
-        const subjects = projectOperatorEconomicsSubjects(period);
-        switch (view) {
-            case 'byPlan':
-                return { view, groups: await groupByPlan(tx, subjects, env) };
-            case 'cohorts':
-                return { view, groups: await groupByCohort(tx, subjects, fromDay, toDay) };
-            case 'accounts': {
-                const accounts: RankedAccount[] = [];
-                const { incomparableAccounts } = compareCostsToRevenue(subjects, accounts);
-                accounts.sort((a, b) => b.lossCents - a.lossCents || a.accountId.localeCompare(b.accountId));
-                const orderedIds = accounts.map(account => account.accountId);
-                const profiles = new Map<string, NonNullable<RankedAccount['profile']>>();
-                for (const ids of portableQueryChunks({ values: orderedIds, bindingsPerValue: 1, fixedBindings: 0 })) {
-                    // oxlint-disable-next-line perf-wall/no-prisma-await-in-loop -- One set read per provider bind-limit chunk.
-                    const rows = await tx.account.findMany({
-                        where: { id: { in: [...ids] } },
-                        select: ACCOUNT_DISPLAY_PROFILE_SELECT,
-                    });
-                    for (const row of rows) profiles.set(row.id, projectAccountDisplayProfileV1(row));
-                }
-                return {
-                    view,
-                    accounts: accounts.map(account => {
-                        const profile = profiles.get(account.accountId);
-                        return profile ? { ...account, profile } : account;
-                    }),
-                    incomparableAccounts,
-                };
-            }
-            case 'alerts':
-                return { view, ...compareCostsToRevenue(subjects) };
-        }
-    });
+    return await inReadSnapshot(
+        tx => readOperatorEconomicsAnalysisInTx(tx, input, env),
+        input.view === 'overview' ? { singleStatementRead: true } : undefined,
+    );
 }

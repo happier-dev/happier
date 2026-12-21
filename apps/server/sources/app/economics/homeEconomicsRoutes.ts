@@ -24,11 +24,12 @@ import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from '@/app/fe
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
 import { inReadSnapshot } from '@/storage/inTx';
 
-import { readOperatorEconomicsOverview, readOperatorEconomicsPeriod } from './operatorEconomicsRead';
-import { readOperatorEconomicsAnalysis } from './operatorEconomicsAnalysis';
-import { applyOperatorCostRates, readOperatorCostRateHistory } from './operatorCosts';
+import { readOperatorEconomicsOverviewInTx, readOperatorEconomicsPeriodInTx } from './operatorEconomicsRead';
+import { readOperatorEconomicsAnalysisInTx } from './operatorEconomicsAnalysis';
+import { applyOperatorCostRates, readOperatorCostRateHistoryInTx } from './operatorCosts';
 import { buildOperatorEconomicsCsv, buildOperatorEconomicsGroupCsv } from './operatorEconomicsCsv';
-import { applyOperatorFixedCost, readOperatorFixedCosts } from './operatorFixedCosts';
+import { applyOperatorFixedCost, readOperatorFixedCostsInTx } from './operatorFixedCosts';
+import type { Tx } from '@/storage/inTx';
 
 const errorSchema = z.object({ error: z.string() });
 
@@ -36,14 +37,20 @@ const errorSchema = z.object({ error: z.string() });
 export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv = process.env): void {
     const config = { rateLimit: resolveApiHotEndpointRateLimit(env, 'account.settings') };
     const responses = { 400: errorSchema, 403: errorSchema, 404: errorSchema };
-    async function admitEconomicsRead(request: FastifyRequest) {
-        const authorized = await inReadSnapshot(async tx => (await authorizeHomeGovernanceMutationInTx(tx, {
-            actorAccountId: request.userId, request: { operation: 'manage_home_settings' },
-        })).status !== 'rejected', { singleStatementRead: true });
-        if (!authorized) return { status: 403, error: 'home_governance_forbidden' } as const;
+    async function readEconomicsInSnapshot<T>(
+        request: FastifyRequest,
+        read: (tx: Tx, effectiveEnv: NodeJS.ProcessEnv) => Promise<T>,
+    ) {
         const effectiveEnv = await readHomeEffectiveEnv({ env, request });
-        if (!isServerFeatureEnabledForRequest('plans.paid', effectiveEnv)) return { status: 404, error: 'not_found' } as const;
-        return { status: 200, effectiveEnv } as const;
+        const plansPaid = isServerFeatureEnabledForRequest('plans.paid', effectiveEnv);
+        return await inReadSnapshot(async tx => {
+            const authorized = (await authorizeHomeGovernanceMutationInTx(tx, {
+                actorAccountId: request.userId, request: { operation: 'manage_home_settings' },
+            })).status !== 'rejected';
+            if (!authorized) return { status: 403, error: 'home_governance_forbidden' } as const;
+            if (!plansPaid) return { status: 404, error: 'not_found' } as const;
+            return { status: 200, value: await read(tx, effectiveEnv) } as const;
+        });
     }
     app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
@@ -54,10 +61,10 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         if (request.validationError || request.body.toDay <= request.body.fromDay) {
             return await reply.code(400).send({ error: 'invalid_home_input' });
         }
-        const access = await admitEconomicsRead(request);
-        if (access.status !== 200) return await reply.code(access.status).send({ error: access.error });
-        return await reply.send(await readOperatorEconomicsPeriod(
-            request.body.fromDay, request.body.toDay, request.body.accountId));
+        const outcome = await readEconomicsInSnapshot(request, tx => readOperatorEconomicsPeriodInTx(
+            tx, request.body.fromDay, request.body.toDay, request.body.accountId));
+        if (outcome.status !== 200) return await reply.code(outcome.status).send({ error: outcome.error });
+        return await reply.send(outcome.value);
     });
     app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
@@ -68,9 +75,10 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         if (request.validationError || request.body.toDay <= request.body.fromDay) {
             return await reply.code(400).send({ error: 'invalid_home_input' });
         }
-        const access = await admitEconomicsRead(request);
-        if (access.status !== 200) return await reply.code(access.status).send({ error: access.error });
-        return await reply.send(await readOperatorEconomicsOverview(request.body.fromDay, request.body.toDay));
+        const outcome = await readEconomicsInSnapshot(request, tx => readOperatorEconomicsOverviewInTx(
+            tx, request.body.fromDay, request.body.toDay));
+        if (outcome.status !== 200) return await reply.code(outcome.status).send({ error: outcome.error });
+        return await reply.send(outcome.value);
     });
     app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
@@ -80,9 +88,10 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         if (request.validationError || request.body.toDay <= request.body.fromDay) {
             return await reply.code(400).send({ error: 'invalid_home_input' });
         }
-        const access = await admitEconomicsRead(request);
-        if (access.status !== 200) return await reply.code(access.status).send({ error: access.error });
-        return await reply.send(await readOperatorEconomicsAnalysis(request.body, access.effectiveEnv));
+        const outcome = await readEconomicsInSnapshot(request, (tx, effectiveEnv) =>
+            readOperatorEconomicsAnalysisInTx(tx, request.body, effectiveEnv));
+        if (outcome.status !== 200) return await reply.code(outcome.status).send({ error: outcome.error });
+        return await reply.send(outcome.value);
     });
     app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
@@ -93,14 +102,13 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         if (request.validationError || request.body.toDay <= request.body.fromDay) {
             return await reply.code(400).send({ error: 'invalid_home_input' });
         }
-        const access = await admitEconomicsRead(request);
-        if (access.status !== 200) return await reply.code(access.status).send({ error: access.error });
         const { fromDay, toDay, view } = request.body;
         const fileName = `economics-${view ? view + '-' : ''}${fromDay}-to-${toDay}.csv`;
-        const csv = view
-            ? buildOperatorEconomicsGroupCsv(await readOperatorEconomicsAnalysis({ fromDay, toDay, view }, access.effectiveEnv))
-            : buildOperatorEconomicsCsv(await readOperatorEconomicsPeriod(fromDay, toDay));
-        return await reply.send({ fileName, csv });
+        const outcome = await readEconomicsInSnapshot(request, async (tx, effectiveEnv) => view
+            ? buildOperatorEconomicsGroupCsv(await readOperatorEconomicsAnalysisInTx(tx, { fromDay, toDay, view }, effectiveEnv))
+            : buildOperatorEconomicsCsv(await readOperatorEconomicsPeriodInTx(tx, fromDay, toDay, undefined)));
+        if (outcome.status !== 200) return await reply.code(outcome.status).send({ error: outcome.error });
+        return await reply.send({ fileName, csv: outcome.value });
     });
     app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_RATES_READ_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
@@ -109,9 +117,9 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         config: { ...config, allowAdmittedRemoteMcpAction: true },
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' });
-        const access = await admitEconomicsRead(request);
-        if (access.status !== 200) return await reply.code(access.status).send({ error: access.error });
-        return await reply.send(await readOperatorCostRateHistory());
+        const outcome = await readEconomicsInSnapshot(request, tx => readOperatorCostRateHistoryInTx(tx));
+        if (outcome.status !== 200) return await reply.code(outcome.status).send({ error: outcome.error });
+        return await reply.send(outcome.value);
     });
     app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_RATES_APPLY_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
@@ -132,9 +140,9 @@ export function registerHomeEconomicsRoutes(app: Fastify, env: NodeJS.ProcessEnv
         config: { ...config, allowAdmittedRemoteMcpAction: true },
     }, async (request, reply) => {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' });
-        const access = await admitEconomicsRead(request);
-        if (access.status !== 200) return await reply.code(access.status).send({ error: access.error });
-        return await reply.send(await readOperatorFixedCosts(request.body.monthKey));
+        const outcome = await readEconomicsInSnapshot(request, tx => readOperatorFixedCostsInTx(tx, request.body.monthKey));
+        if (outcome.status !== 200) return await reply.code(outcome.status).send({ error: outcome.error });
+        return await reply.send(outcome.value);
     });
     app.post(homeDomainActionPathForMethod(HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,

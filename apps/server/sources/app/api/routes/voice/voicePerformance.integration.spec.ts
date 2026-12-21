@@ -5,6 +5,8 @@ import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationH
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { pruneExpiredVoiceSessionLeases } from "@/app/voice/pruneExpiredVoiceSessionLeases";
+import { sweepHostedVoiceLeasesWithNextDeadline } from "@/app/voice/hostedVoiceLeaseSweeper";
+import { voiceReconnectWindowMs } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { registerVoiceMintRoute } from "./registerVoiceMintRoute";
 import { registerVoiceBridgeLeaseRoutes } from "./registerVoiceBridgeLeaseRoutes";
 import { registerVoiceSessionReleaseRoute } from "./registerVoiceSessionReleaseRoute";
@@ -217,5 +219,49 @@ describe("Voice database cost contracts", () => {
             expect(leaseRead).toHaveBeenCalledTimes(1);
             expect(conversationRead.mock.calls.filter(([args]) => args.where.leaseId)).toHaveLength(0);
         } finally { await app.close(); }
+    });
+
+    it("computes the earliest unsettled voice lease recovery deadline in one SQL query (5 -> 1)", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const now = new Date();
+        const endedAt = new Date(now.getTime() - 5_000);
+        const expectedDeadlineMs = endedAt.getTime() + voiceReconnectWindowMs;
+        await db.voiceSessionLease.createMany({ data: [
+            {
+                accountId: account.id, periodKey: "2026-12", grantedBy: "free",
+                providerId: hostedRealtimeBridgeProviderId, reservedSeconds: 120,
+                expiresAt: new Date(now.getTime() + 120_000),
+            },
+            {
+                accountId: account.id, periodKey: "2026-12", grantedBy: "free",
+                providerId: hostedRealtimeBridgeProviderId, providerConversationId: "sweep-live-1",
+                claimedAt: new Date(now.getTime() - 10_000), lastHeartbeatAt: new Date(now.getTime() - 2_000),
+                reservedSeconds: 120, expiresAt: new Date(now.getTime() + 110_000),
+            },
+            {
+                accountId: account.id, periodKey: "2026-12", grantedBy: "free",
+                providerId: hostedRealtimeBridgeProviderId, providerConversationId: "sweep-ended-1",
+                claimedAt: new Date(now.getTime() - 15_000), endedAt,
+                reservedSeconds: 120, expiresAt: new Date(now.getTime() + 100_000),
+            },
+        ] });
+        let deadlineQueries = 0;
+        const stop = observePrismaRequests(db, {
+            before(request) {
+                if (request.model === "VoiceSessionLease" && request.action === "findFirst") {
+                    deadlineQueries += 1;
+                } else if (request.action === "queryRaw" && request.rawSql && /MIN\s*\(/i.test(request.rawSql) && /VoiceSessionLease/.test(request.rawSql)) {
+                    deadlineQueries += 1;
+                }
+            },
+        });
+        try {
+            const result = await sweepHostedVoiceLeasesWithNextDeadline(now);
+            expect(result.hasRemaining).toBe(true);
+            expect(result.nextSweepAt?.getTime()).toBe(expectedDeadlineMs);
+            expect(deadlineQueries).toBe(1);
+        } finally {
+            stop();
+        }
     });
 });

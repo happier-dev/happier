@@ -56,11 +56,10 @@ export async function readOperatorEconomicsPeriod(
     return await readPeriod(fromDay, toDay, accountId);
 }
 
-/** Aggregate at the source without transporting per-Account rows to Overview. */
-export async function readOperatorEconomicsOverview(
-    fromDay: string, toDay: string,
+export async function readOperatorEconomicsOverviewInTx(
+    tx: Tx, fromDay: string, toDay: string,
 ): Promise<HomeEconomicsOverviewV1 & { accountsWithPositiveRevenue: number }> {
-    const period = await readPeriod(fromDay, toDay, null);
+    const period = await readOperatorEconomicsPeriodInTx(tx, fromDay, toDay, null);
     const [{ accountId: _accountId, ...cost } = { accountId: null }] = period.costs;
     return {
         revenue: period.revenue.map(({ accountId: _accountId, ...totals }) => totals),
@@ -71,22 +70,36 @@ export async function readOperatorEconomicsOverview(
     };
 }
 
-/** Single-statement count of Accounts with positive recognized gross revenue for analysis overview. */
-export async function readOperatorEconomicsAccountsWithPositiveRevenue(
+/** Aggregate at the source without transporting per-Account rows to Overview. */
+export async function readOperatorEconomicsOverview(
     fromDay: string, toDay: string,
+): Promise<HomeEconomicsOverviewV1 & { accountsWithPositiveRevenue: number }> {
+    return await inReadSnapshot(tx => readOperatorEconomicsOverviewInTx(tx, fromDay, toDay));
+}
+
+export async function readOperatorEconomicsAccountsWithPositiveRevenueInTx(
+    tx: Tx, fromDay: string, toDay: string,
 ): Promise<number> {
     const start = dayBounds(fromDay).start;
     const end = dayBounds(toDay).start;
     if (end <= start) throw new Error('invalid_operator_cost_period');
-    return await inReadSnapshot(async tx => {
-        const { sql, id, revenueAccountsCtes } = buildRevenueAccountsCtes(start, end, null, false);
-        const rows = await tx.$queryRaw<Array<{ accountsWithPositiveRevenue: SqlNumericValue }>>(sql.sql`
-            WITH ${revenueAccountsCtes}
-            SELECT COUNT(DISTINCT ${id('accountId')}) AS ${id('accountsWithPositiveRevenue')}
-            FROM revenue_accounts
-            WHERE ${id('grossCents')} > 0`);
-        return sqlNumber(rows[0]?.accountsWithPositiveRevenue ?? 0);
-    }, { singleStatementRead: true });
+    const { sql, id, revenueAccountsCtes } = buildRevenueAccountsCtes(start, end, null, false);
+    const rows = await tx.$queryRaw<Array<{ accountsWithPositiveRevenue: SqlNumericValue }>>(sql.sql`
+        WITH ${revenueAccountsCtes}
+        SELECT COUNT(DISTINCT ${id('accountId')}) AS ${id('accountsWithPositiveRevenue')}
+        FROM revenue_accounts
+        WHERE ${id('grossCents')} > 0`);
+    return sqlNumber(rows[0]?.accountsWithPositiveRevenue ?? 0);
+}
+
+/** Single-statement count of Accounts with positive recognized gross revenue for analysis overview. */
+export async function readOperatorEconomicsAccountsWithPositiveRevenue(
+    fromDay: string, toDay: string,
+): Promise<number> {
+    return await inReadSnapshot(
+        tx => readOperatorEconomicsAccountsWithPositiveRevenueInTx(tx, fromDay, toDay),
+        { singleStatementRead: true },
+    );
 }
 
 async function readPeriod(

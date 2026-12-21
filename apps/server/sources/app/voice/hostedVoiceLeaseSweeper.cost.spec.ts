@@ -16,7 +16,8 @@ const dbMocks = createDbMocks({
     voiceSessionLease: ["findMany", "findFirst", "updateMany"],
 } as const);
 const executeRaw = vi.fn();
-const db = { ...dbMocks.db, $executeRaw: executeRaw };
+const queryRaw = vi.fn();
+const db = { ...dbMocks.db, $executeRaw: executeRaw, $queryRaw: queryRaw };
 installDbModuleMock({ db });
 
 vi.mock("./inHostedVoiceWrite", () => ({ inHostedVoiceWrite }));
@@ -36,7 +37,13 @@ describe("hostedVoiceLeaseSweeper cost contract", () => {
         dbMocks.db.voiceSessionLease.findMany
             .mockResolvedValueOnce([]) // stale candidates
             .mockResolvedValueOnce([]); // ready-to-settle candidates
-        dbMocks.db.voiceSessionLease.findFirst.mockResolvedValueOnce(null);
+        queryRaw.mockResolvedValueOnce([{
+            remainingCount: 0,
+            minEndedAt: null,
+            minLastHeartbeatAt: null,
+            minClaimedOnlyAt: null,
+            minRelevantExpiresAt: null,
+        }]);
 
         const hasRemaining = await sweepHostedVoiceLeases(new Date("2026-12-06T12:00:00.000Z"));
 
@@ -72,7 +79,8 @@ describe("hostedVoiceLeaseSweeper cost contract", () => {
         expect(hasRemaining).toBe(true);
         expect(inHostedVoiceWrite).toHaveBeenCalledTimes(1);
         expect(executeRaw.mock.calls.length + dbMocks.db.voiceSessionLease.updateMany.mock.calls.length).toBe(1);
-        // Full batch already proves more work may remain; no extra remaining findFirst scan needed.
+        // Full batch already proves more work may remain; no extra remaining aggregate scan needed.
+        expect(queryRaw).not.toHaveBeenCalled();
         expect(dbMocks.db.voiceSessionLease.findFirst).not.toHaveBeenCalled();
     });
 });

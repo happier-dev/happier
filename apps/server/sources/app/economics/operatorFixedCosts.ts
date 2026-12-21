@@ -3,9 +3,16 @@ import type { HomeEconomicsFixedCostsApplyInputV1 } from '@happier-dev/protocol/
 import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
 import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { inTx, type Tx } from '@/storage/inTx';
 
 const editableFields = { id: true, monthKey: true, category: true, amountCents: true, currency: true } as const;
+
+export async function readOperatorFixedCostsInTx(tx: Tx, monthKey: string) {
+    const entries = await tx.operatorFixedCostEntry.findMany({
+        where: { monthKey }, orderBy: [{ category: 'asc' }, { id: 'asc' }], select: editableFields,
+    });
+    return { entries };
+}
 
 export async function readOperatorFixedCosts(monthKey: string) {
     const entries = await db.operatorFixedCostEntry.findMany({
