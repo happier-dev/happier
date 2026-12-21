@@ -66,6 +66,8 @@ export type MainScreenSearch = Readonly<{
    * every other main page keeps its search behind the magnifier (ruling 11-13).
    */
   open?: boolean;
+  /** Reuse the controller of the toolbar that can also open or close this field. */
+  disclosure?: HappierSearchDisclosure;
 }>;
 
 export type MainScreenHeaderProps = Readonly<{
@@ -130,7 +132,8 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
   const create = props.create ?? null;
   usePublishPageCreateAction(create);
   const search = props.search ?? null;
-  const searchState = useMainScreenSearch(search);
+  const localSearchState = useMainScreenSearch(search?.disclosure === undefined ? search : null);
+  const searchState = search?.disclosure ?? localSearchState;
   const standingOpen = search?.open === true;
   const searchOpen = standingOpen || searchState.open;
   const headRef = React.useRef<View>(null);

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { reviewStateLabel } from './reviewStateLabel';
 import type { CollectionConditionBindings, HappierCollectionConditionValuePicker } from '@happier-dev/plugin-ui/components';
+import { useHappierSearchDisclosure } from '@happier-dev/plugin-ui/presentation';
 import { createDefaultCollectionSpaceV1, getDefaultCollectionSpaceIdV1, type CollectionSpaceV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 import type {
   EntityDragScopeV1,
@@ -170,14 +171,6 @@ export function useReviewsCollectionView(
     return subjects;
   }, [artifactIds, openedSubjects]);
   useCurrentUiContextLocalCommands(focused && commandOwner ? [{
-    key: 'reviews.query',
-    title: t('common.search'),
-    description: 'reviews.query — Search the loaded Review rows with {value: string}.',
-    invoke: input => {
-      if (!isJsonObject(input) || typeof input.value !== 'string') return false;
-      setSearchQuery(input.value);
-    },
-  }, {
     key: 'reviews.view',
     title: t('sessionsList.filterButton'),
     description: 'reviews.view — Replace this Review collection view with a ReviewListFilterV1 object.',
@@ -220,6 +213,35 @@ export function useReviewsCollectionView(
 }
 
 export type ReviewsCollectionView = ReturnType<typeof useReviewsCollectionView>;
+
+/** The visible Reviews toolbar offers its own search controls through the mounted command. */
+export function useReviewsSearch(
+  { focused, searchQuery, setSearchQuery }: ReviewsCollectionView,
+  { commandOwner = true, held = false, disclosureAvailable = true }: Readonly<{
+    commandOwner?: boolean;
+    held?: boolean;
+    disclosureAvailable?: boolean;
+  }> = {},
+) {
+  const clear = React.useCallback(() => setSearchQuery(''), [setSearchQuery]);
+  const disclosure = useHappierSearchDisclosure(searchQuery, clear, held);
+  useCurrentUiContextLocalCommands(focused && commandOwner ? [{
+    key: 'reviews.query',
+    title: t('common.search'),
+    description: disclosureAvailable
+      ? 'reviews.query — Search the loaded Review rows with {value: string}, or set the search disclosure with {disclosure: "open" | "close"}.'
+      : 'reviews.query — Search the loaded Review rows with {value: string}.',
+    invoke: input => {
+      if (!isJsonObject(input)) return false;
+      if (typeof input.value === 'string') return setSearchQuery(input.value);
+      if (!disclosureAvailable) return false;
+      if (input.disclosure === 'open') return disclosure.show();
+      if (input.disclosure !== 'close') return false;
+      if (disclosure.open) disclosure.close();
+    },
+  }] : []);
+  return disclosure;
+}
 
 /** The canonical membership Action for one Review; the server decides the Account's association. */
 export function useReviewSpaceMembership() {

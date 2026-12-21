@@ -1,5 +1,5 @@
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
-import { CollectionFoldedSearchContext, useHappierSearchDisclosure, type HappierSearchDisclosureToggle } from './searchDisclosure.js';
+import { CollectionFoldedSearchContext, useHappierSearchDisclosure, type HappierSearchDisclosure, type HappierSearchDisclosureToggle } from './searchDisclosure.js';
 import {
   HappierColumnLeadContext,
   HappierColumnScrollHeadContext,
@@ -138,6 +138,8 @@ export type HappierCollectionListSearch = Readonly<{
    * header), so the header is one row. A query keeps it open; closing it clears the query.
    */
   collapsible?: boolean;
+  /** Reuse the controller of the toolbar that can also open or close this field. */
+  disclosure?: HappierSearchDisclosure;
   /**
    * A collapsible field stays open while what it carries is in use: its funnel's menu, opened from elsewhere (View
    * options' Filter…), stands on the field it ends.
@@ -880,7 +882,13 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
   const clearSearch = useCallback(() => onSearchChange?.(''), [onSearchChange]);
   // The one search-behind-a-magnifier rule, shared with every main screen's head.
   const searchHeld = search?.held === true;
-  const searchDisclosure = useHappierSearchDisclosure(search?.value ?? '', searchCollapses ? clearSearch : undefined, searchHeld);
+  const ownsSearchDisclosure = search?.disclosure === undefined;
+  const localSearchDisclosure = useHappierSearchDisclosure(
+    ownsSearchDisclosure ? search?.value ?? '' : '',
+    ownsSearchDisclosure && searchCollapses ? clearSearch : undefined,
+    ownsSearchDisclosure && searchHeld,
+  );
+  const searchDisclosure = search?.disclosure ?? localSearchDisclosure;
   const searchOpen = !searchCollapses || searchDisclosure.open || searchHeld;
   const listRef = useRef<View>(null);
   const revealSearch = searchDisclosure.reveal;

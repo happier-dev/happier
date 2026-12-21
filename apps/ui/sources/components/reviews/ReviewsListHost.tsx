@@ -47,6 +47,7 @@ import {
     reviewSubjectLabel,
     useReviewSpaceMembership,
     useReviewsCollectionView,
+    useReviewsSearch,
     useReviewsSpaceHeader,
     type ReviewsCollectionView,
 } from './list/useReviewsCollectionView';
@@ -92,9 +93,10 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
     const besideColumn = surface === 'home' && columnVisible;
     const overview = surface === 'hub';
     const pathname = usePathname();
+    const columnOwnsCommands = surface === 'column' && columnVisible && pathname === REVIEWS_ROUTE;
     const view = useReviewsCollectionView(focused, surface === 'home', {
         homePreview: overview,
-        openLatest: besideColumn || surface === 'column' && columnVisible && pathname === REVIEWS_ROUTE,
+        openLatest: besideColumn || columnOwnsCommands,
     });
     const { list } = view;
     const router = useRouter();
@@ -236,7 +238,8 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
         relevantServerIds={relevantServerIds}>{null}</HomeReachabilityGate>;
     const startWithReviews = scope && list.items?.length ? startReview : undefined;
     if (surface === 'column') return <CoreCollectionScope>
-        <ReviewsColumnList view={view} add={add} notices={<>{homeNotice}{list.items?.length ? failure : null}</>}>{collection}</ReviewsColumnList>
+        <ReviewsColumnList view={view} add={add} commandOwner={columnOwnsCommands}
+            notices={<>{homeNotice}{list.items?.length ? failure : null}</>}>{collection}</ReviewsColumnList>
     </CoreCollectionScope>;
     // Keep a partial result or a read failure reachable. The first Review invitation belongs to /reviews (U7b D-7).
     if (surface === 'hub') return loading || view.isFirstRun ? null : <CoreCollectionScope>
@@ -312,16 +315,17 @@ type ReviewsAdd = Readonly<{ start: () => void; importSaved: () => void; opener:
  * view is the title; search behind its magnifier ends in the funnel; View options opens the same filter editor; the "+"
  * opens the two ways to add. The spaces take the band under the title, and the notices stand under the head.
  */
-function ReviewsColumnList({ view, add, notices, children }: Readonly<{
-    view: ReviewsCollectionView; add?: ReviewsAdd; notices: React.ReactNode; children: React.ReactNode;
+function ReviewsColumnList({ view, add, commandOwner, notices, children }: Readonly<{
+    view: ReviewsCollectionView; add?: ReviewsAdd; commandOwner: boolean; notices: React.ReactNode; children: React.ReactNode;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const header = useReviewsSpaceHeader(view, 'reviews-space', 'section');
     const { searchQuery, setSearchQuery } = view;
+    const disclosure = useReviewsSearch(view, { commandOwner, held: header.searchHeld });
     const search = React.useMemo(() => ({
         value: searchQuery, onChangeText: setSearchQuery, placeholder: t('reviewWalkthrough.collection.search'),
-        testID: 'reviews:search', collapsible: true, trailing: header.filterButton, held: header.searchHeld,
-    }), [header.filterButton, header.searchHeld, searchQuery, setSearchQuery]);
+        testID: 'reviews:search', collapsible: true, trailing: header.filterButton, held: header.searchHeld, disclosure,
+    }), [disclosure, header.filterButton, header.searchHeld, searchQuery, setSearchQuery]);
     const openFilters = header.openFilters;
     const viewOptions = React.useMemo(() => (
         <CollectionColumnsMenuTrigger testID="reviews:view-menu" iconName="sliders-horizontal" label={t('sessionsList.viewOptions')}>
@@ -349,10 +353,11 @@ function ReviewsColumnList({ view, add, notices, children }: Readonly<{
 function ReviewsPhoneHead({ view, add }: Readonly<{ view: ReviewsCollectionView; add?: ReviewsAdd }>): React.ReactElement {
     const header = useReviewsSpaceHeader(view, 'reviews-space', 'page');
     const { searchQuery, setSearchQuery } = view;
+    const disclosure = useReviewsSearch(view, { disclosureAvailable: !view.isFirstRun });
     const search = React.useMemo(() => ({
         value: searchQuery, onChangeText: setSearchQuery, placeholder: t('reviewWalkthrough.collection.search'),
-        testID: 'reviews:search', trailing: header.filterButton,
-    }), [header.filterButton, searchQuery, setSearchQuery]);
+        testID: 'reviews:search', trailing: header.filterButton, disclosure,
+    }), [disclosure, header.filterButton, searchQuery, setSearchQuery]);
     if (view.isFirstRun) return <MainScreenHeader testID="reviews:header" title={t('homeSettings.groups.reviews')} />;
     return <>
         <MainScreenHeader testID="reviews:header" title={t('homeSettings.groups.reviews')} titleControl={header.titleControl}
@@ -384,22 +389,20 @@ function ReviewsSearchScope(): React.ReactElement {
 /** A wide page's controls, one line under its title: the saved view, its spaces, then the filter and search. */
 function ReviewsControls({ view }: Readonly<{ view: ReviewsCollectionView }>): React.ReactElement {
     const header = useReviewsSpaceHeader(view, 'reviews-space', 'section');
-    const [searchOpen, setSearchOpen] = React.useState(false);
-    const searching = searchOpen || view.searchQuery.length > 0;
-    const closeSearch = React.useCallback(() => { setSearchOpen(false); view.setSearchQuery(''); }, [view]);
+    const disclosure = useReviewsSearch(view);
     return <>
         <View testID="reviews:scope-line" style={styles.controlLine}>
             {header.titleControl}
             <View style={styles.strip}>{header.strip}</View>
             {header.filterButton}
             <CollectionSearchToggle testID="reviews:search:toggle" accessibilityLabel={t('reviewWalkthrough.collection.search')}
-                open={searching} onPress={() => (searching ? closeSearch() : setSearchOpen(true))} />
+                open={disclosure.open} onPress={disclosure.toggle} controlRef={disclosure.toggleRef} />
         </View>
-        {searching ? <View style={styles.searchLine}>
+        {disclosure.open ? <View style={styles.searchLine}>
             <CompactSearchField testID="reviews:search" accessibilityLabel={t('reviewWalkthrough.collection.search')}
                 placeholder={t('reviewWalkthrough.collection.search')} value={view.searchQuery}
-                onChangeText={view.setSearchQuery} autoFocus
-                onKeyPress={event => { if (event.nativeEvent.key === 'Escape') closeSearch(); }} />
+                onChangeText={view.setSearchQuery} autoFocus={disclosure.focusOnOpen}
+                onKeyPress={disclosure.onKeyPress} />
             {view.searchQuery.trim() ? <ReviewsSearchScope /> : null}
         </View> : null}
         {header.conditionRow ? <View style={styles.stripLine}>{header.conditionRow}</View> : null}

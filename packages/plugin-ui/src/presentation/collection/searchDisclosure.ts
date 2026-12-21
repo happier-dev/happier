@@ -1,4 +1,4 @@
-import { createContext, useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { createContext, useCallback, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Platform } from 'react-native';
 
 /** A mounted, folded search has no visible funnel anchor until the disclosure opens. */
@@ -26,6 +26,8 @@ export type HappierSearchDisclosure = Readonly<{
   /** The field was opened by a press and is still empty: it takes focus. A restored query never steals it. */
   focusOnOpen: boolean;
   toggle: () => void;
+  /** Show the search field without toggling an already visible field closed. */
+  show: () => void;
   /** A folded search action needs a visible anchor and owns its own focus. */
   reveal: () => void;
   close: () => void;
@@ -107,10 +109,11 @@ export function useHappierSearchDisclosure(
     focusOnReturn.current ??= 'released';
     if (toggleInstance.current !== null) toggleRef(toggleInstance.current);
   }, [held, open, toggleRef]);
+  const show = useCallback(() => setOpened('search'), []);
   const toggle = useCallback(() => {
     if (open) close();
-    else setOpened('search');
-  }, [close, open]);
+    else show();
+  }, [close, open, show]);
   const reveal = useCallback(() => setOpened('action'), []);
   const onKeyPress = useCallback(
     (event: Readonly<{ nativeEvent?: Readonly<{ key?: string }> }>) => {
@@ -121,14 +124,16 @@ export function useHappierSearchDisclosure(
   const onBlur = useCallback((event: unknown, container: unknown) => {
     if (value.length === 0 && happierSearchBlurLeftContainer(event, container)) setOpened(null);
   }, [value]);
-  return {
+  const focusOnOpen = opened === 'search' && value.length === 0;
+  return useMemo(() => ({
     open,
-    focusOnOpen: opened === 'search' && value.length === 0,
+    focusOnOpen,
     toggle,
+    show,
     reveal,
     close,
     onKeyPress,
     toggleRef,
     onBlur,
-  };
+  }), [close, focusOnOpen, onBlur, onKeyPress, open, reveal, show, toggle, toggleRef]);
 }
