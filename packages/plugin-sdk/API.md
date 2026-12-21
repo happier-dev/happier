@@ -3401,6 +3401,7 @@
 | `./resources` | `ANALYTICS_VIEW_ACTION_IDS` | value | any |
 | `./resources` | `ANALYTICS_VIEW_ARTIFACT_KIND_V1` | value | any |
 | `./resources` | `ANALYTICS_VIEW_DOCUMENT_ID` | value | any |
+| `./resources` | `ARTIFACT_LIST_PAGE_MAX_ITEMS_V1` | value | any |
 | `./resources` | `ASSET_PACK_ARTIFACT_KIND_V1` | value | any |
 | `./resources` | `ArtifactAccessActionOutputSchemasV1` | value | any |
 | `./resources` | `ArtifactActionInputSchemasV1` | value | any |
