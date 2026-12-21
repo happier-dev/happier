@@ -9627,6 +9627,9 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       authRequired: "Dostawca wymaga danych uwierzytelniających. Dodaj je przed ponownym wysłaniem wiadomości.",
       unauthorized: "Dostawca odrzucił dane uwierzytelniające. Zaktualizuj je przed ponownym wysłaniem wiadomości.",
     },
+    runtimeFailure: {
+      cursorPaymentMethodRequired: "Cursor wymaga metody płatności.",
+    },
     startFailure: {
       editAndResend: 'Edytuj i wyślij ponownie',
       continueWithHistory: "Kontynuuj z historią",
@@ -18229,6 +18232,7 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryStopped: "Odzyskiwanie dostawcy zatrzymane; brak automatycznych ponownych prób",
     eventActionOpenLink: "Otwórz link",
     eventActionVerifyAccount: "Zweryfikuj konto",
+    eventActionOpenCursorBilling: "Otwórz rozliczenia Cursor",
     unknownTime: "nieznany czas",
   },
 

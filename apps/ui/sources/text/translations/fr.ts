@@ -9627,6 +9627,9 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       authRequired: "Le provider exige un identifiant. Ajoute-en un avant de renvoyer le message.",
       unauthorized: "Le provider a refusé l’identifiant. Mets-le à jour avant de renvoyer le message.",
     },
+    runtimeFailure: {
+      cursorPaymentMethodRequired: "Cursor nécessite un moyen de paiement.",
+    },
     startFailure: {
       editAndResend: 'Modifier et renvoyer',
       continueWithHistory: "Continuer avec l’historique",
@@ -18271,6 +18274,7 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryStopped: "La récupération du fournisseur est arrêtée ; aucune nouvelle tentative automatique",
     eventActionOpenLink: "Ouvrir le lien",
     eventActionVerifyAccount: "Vérifier le compte",
+    eventActionOpenCursorBilling: "Ouvrir la facturation de Cursor",
     unknownTime: "heure inconnue",
   },
 

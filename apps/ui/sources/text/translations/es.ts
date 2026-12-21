@@ -9787,6 +9787,9 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       authRequired: "El proveedor requiere una credencial. Añade una antes de volver a enviar el mensaje.",
       unauthorized: "El proveedor rechazó la credencial. Actualízala antes de volver a enviar el mensaje.",
     },
+    runtimeFailure: {
+      cursorPaymentMethodRequired: "Cursor requiere un método de pago.",
+    },
     startFailure: {
       editAndResend: 'Editar y reenviar',
       continueWithHistory: "Continuar con el historial",
@@ -18396,6 +18399,7 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryStopped: "La recuperación del proveedor se detuvo; no se reintentará automáticamente",
     eventActionOpenLink: "Abrir enlace",
     eventActionVerifyAccount: "Verificar cuenta",
+    eventActionOpenCursorBilling: "Abrir facturación de Cursor",
     unknownTime: "tiempo desconocido",
   },
 

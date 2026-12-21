@@ -1,4 +1,5 @@
 import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
+import { SESSION_OPEN_URL_ACTION_LABEL_KEYS } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentConnectedAccountLaunchContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { CURSOR_API_KEY_ENV } from './auth/status.js';
@@ -39,7 +40,7 @@ export function projectCursorAccountOutputFailure(text: string) {
         resetsAtMs: null,
         quotaScope: 'account',
         planType: null,
-        action: { kind: 'open_url', url: CURSOR_ACCOUNT_DASHBOARD_URL },
+        action: { kind: 'open_url', labelKey: SESSION_OPEN_URL_ACTION_LABEL_KEYS.cursorBilling, url: CURSOR_ACCOUNT_DASHBOARD_URL },
         source: 'stable_provider_message',
       },
     },

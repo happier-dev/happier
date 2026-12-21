@@ -10620,6 +10620,9 @@ const enSession = {
     authRequired: "The provider requires a credential. Add one before sending again.",
     unauthorized: "The provider rejected the credential. Update it before sending again.",
   },
+  runtimeFailure: {
+    cursorPaymentMethodRequired: 'Cursor requires a payment method.',
+  },
   startFailure: {
     editAndResend: 'Edit and resend',
     continueWithHistory: "Continue with history",
@@ -21167,6 +21170,7 @@ const enMessage = {
   connectedServiceRuntimeAuthRecoveryStopped: 'Provider recovery stopped; it will not retry automatically',
   eventActionOpenLink: 'Open link',
   eventActionVerifyAccount: 'Verify account',
+  eventActionOpenCursorBilling: 'Open Cursor billing',
   unknownTime: 'unknown time',
 };
 

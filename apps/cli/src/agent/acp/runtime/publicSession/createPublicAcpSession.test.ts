@@ -2646,7 +2646,7 @@ describe('createPublicAcpSession', () => {
                     } });
                     const issue = classifyPrimarySessionRuntimeIssue({ provider: 'cursor', cause: 'session_error', error: failure.diagnostic });
                     expect(issue).toMatchObject({ code: 'cursor_payment_method_required', status: 'failed', usageLimit: {
-                      quotaScope: 'account', action: { kind: 'open_url', url: 'https://cursor.com/dashboard' },
+                      quotaScope: 'account', action: { kind: 'open_url', labelKey: 'cursor_billing', url: 'https://cursor.com/dashboard' },
                     } });
                   }
                 }

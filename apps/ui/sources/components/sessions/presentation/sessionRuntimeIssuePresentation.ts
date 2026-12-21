@@ -524,6 +524,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const directTranscriptCopy = providerCode.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[providerCode.data] : undefined;
     const carriedCauseCode = directTranscriptCopy ? undefined : issue?.failureCause?.code;
     const carriedProviderCode = carriedCauseCode ? ProviderErrorCodeV1Schema.safeParse(carriedCauseCode) : undefined;
+    const cursorBillingCause = issue?.code === 'cursor_payment_method_required'
+        ? t('session.runtimeFailure.cursorPaymentMethodRequired') : null;
     const transcriptCopy = directTranscriptCopy
         ?? (carriedProviderCode?.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[carriedProviderCode.data] : undefined);
     const nestedProviderCode = ProviderErrorCodeV1Schema.safeParse(`provider_${issue?.failureCause?.providerErrorCode}`);
@@ -545,7 +547,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const withoutRestart = modelTransition && context?.sessionRestart === 'unavailable'
         ? t(MODEL_TRANSITION_FAILURE_WITHOUT_RESTART[modelTransition]) : null;
     const transitionTitle = modelTransition && !withoutRestart ? t('session.modelTransitionFailure.title') : null;
-    const localized = withoutRestart ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const localized = cursorBillingCause ?? withoutRestart ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : presentSessionContinuationFailure(issue)?.message ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined));
     const message = transitionTitle ? formatSessionFailureLine([transitionTitle, localized])
         : presentSessionStartupFailureRecovery([issue?.code])?.message ?? localized ?? issue?.sanitizedPreview ?? null;
@@ -573,7 +575,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         recoveryAction,
         ...(providerFailure ? { providerFailure } : {}),
         summary,
-        transcriptSummary: transcriptCopy ? t(transcriptCopy) : null,
+        transcriptSummary: cursorBillingCause ?? (transcriptCopy ? t(transcriptCopy) : null),
         unexplained: summary === t('errors.agentStoppedWithError'),
         cause: message,
         details: issue ? [raw !== summary ? raw : null, issue.code, issue.failureCause?.code, issue.failureCause?.providerErrorCode,

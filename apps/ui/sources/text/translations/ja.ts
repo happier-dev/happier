@@ -10096,6 +10096,9 @@ localTailscale: {
       authRequired: "このプロバイダーには認証情報が必要です。追加してからメッセージを再送信してください。",
       unauthorized: "プロバイダーが認証情報を拒否しました。更新してからメッセージを再送信してください。",
     },
+    runtimeFailure: {
+      cursorPaymentMethodRequired: "Cursor にはお支払い方法が必要です。",
+    },
     startFailure: {
       editAndResend: '編集して再送信',
       continueWithHistory: "履歴を引き継いで続ける",
@@ -18677,6 +18680,7 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryStopped: "プロバイダーの復旧は停止しました。自動再試行は行われません",
     eventActionOpenLink: "リンクを開く",
     eventActionVerifyAccount: "アカウントを確認",
+    eventActionOpenCursorBilling: "Cursor の請求ページを開く",
     unknownTime: "不明な時間",
   },
 

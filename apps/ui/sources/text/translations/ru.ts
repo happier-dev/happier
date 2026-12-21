@@ -10309,6 +10309,9 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       authRequired: "Провайдеру нужны данные для входа. Добавьте их перед повторной отправкой сообщения.",
       unauthorized: "Провайдер отклонил данные для входа. Обновите их перед повторной отправкой сообщения.",
     },
+    runtimeFailure: {
+      cursorPaymentMethodRequired: "Cursor требует указать способ оплаты.",
+    },
     startFailure: {
       editAndResend: 'Изменить и отправить снова',
       continueWithHistory: "Продолжить с историей",
@@ -18318,6 +18321,7 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryStopped: "Восстановление провайдера остановлено; автоматических повторов не будет",
     eventActionOpenLink: "Открыть ссылку",
     eventActionVerifyAccount: "Подтвердить аккаунт",
+    eventActionOpenCursorBilling: "Открыть раздел оплаты Cursor",
     unknownTime: "неизвестное время",
   },
 

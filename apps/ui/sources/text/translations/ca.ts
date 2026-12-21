@@ -9094,6 +9094,9 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           authRequired: "El proveïdor requereix una credencial. Afegeix-ne una abans de tornar a enviar el missatge.",
           unauthorized: "El proveïdor ha rebutjat la credencial. Actualitza-la abans de tornar a enviar el missatge.",
         },
+        runtimeFailure: {
+          cursorPaymentMethodRequired: "Cursor requereix un mètode de pagament.",
+        },
         startFailure: {
           editAndResend: 'Edita i torna a enviar',
           continueWithHistory: "Continua amb l’historial",
@@ -17325,6 +17328,7 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryStopped: "La recuperació del proveïdor s’ha aturat; no es tornarà a intentar automàticament",
         eventActionOpenLink: "Obre l’enllaç",
         eventActionVerifyAccount: "Verifica el compte",
+        eventActionOpenCursorBilling: "Obre la facturació de Cursor",
         unknownTime: 'temps desconegut',
     },
 

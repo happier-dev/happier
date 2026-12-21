@@ -9893,6 +9893,9 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       authRequired: "O provedor exige uma credencial. Adicione uma antes de enviar a mensagem novamente.",
       unauthorized: "O provedor rejeitou a credencial. Atualize-a antes de enviar a mensagem novamente.",
     },
+    runtimeFailure: {
+      cursorPaymentMethodRequired: "O Cursor requer um método de pagamento.",
+    },
     startFailure: {
       editAndResend: 'Editar e reenviar',
       continueWithHistory: "Continuar com o histórico",
@@ -18507,6 +18510,7 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryStopped: "Recuperação do provedor interrompida; não haverá nova tentativa automática",
     eventActionOpenLink: "Abrir link",
     eventActionVerifyAccount: "Verificar conta",
+    eventActionOpenCursorBilling: "Abrir faturação do Cursor",
     unknownTime: "horário desconhecido",
   },
 

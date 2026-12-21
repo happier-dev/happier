@@ -17,6 +17,7 @@ export type SessionOpenUrlActionV1 = z.infer<typeof SessionOpenUrlActionV1Schema
 
 export const SESSION_OPEN_URL_ACTION_LABEL_KEYS = {
   verifyAccount: 'verify_account',
+  cursorBilling: 'cursor_billing',
 } as const;
 
 /**

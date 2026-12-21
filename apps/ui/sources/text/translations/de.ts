@@ -9818,6 +9818,9 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           authRequired: "Der Provider benötigt Zugangsdaten. Füge sie hinzu, bevor du die Nachricht erneut sendest.",
           unauthorized: "Der Provider hat die Zugangsdaten abgelehnt. Aktualisiere sie, bevor du die Nachricht erneut sendest.",
         },
+        runtimeFailure: {
+          cursorPaymentMethodRequired: "Cursor benötigt eine Zahlungsmethode.",
+        },
         startFailure: {
           editAndResend: 'Bearbeiten und erneut senden',
           continueWithHistory: "Mit Verlauf fortsetzen",
@@ -18553,6 +18556,7 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryStopped: "Provider-Wiederherstellung beendet; kein automatischer neuer Versuch",
         eventActionOpenLink: "Link öffnen",
         eventActionVerifyAccount: "Konto bestätigen",
+        eventActionOpenCursorBilling: "Cursor-Abrechnung öffnen",
         unknownTime: 'unbekannte Zeit',
     },
 

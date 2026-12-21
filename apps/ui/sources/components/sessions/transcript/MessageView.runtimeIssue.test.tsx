@@ -288,14 +288,28 @@ describe('MessageView runtime failure rows', () => {
         expect(screen.findByTestId('transcriptEvent.openUrlAction')?.props.accessibilityLabel).toBe('message.eventActionVerifyAccount');
     });
 
-    it('opens the exact typed Cursor repair and keeps the failure Details dismissible', async () => {
+    it('headlines the typed Cursor billing cause and keeps its raw preview behind Details', async () => {
+        const { MessageView } = await import('./MessageView');
+        const failure = cursorFailureRow({ kind: 'open_url', url: cursorDashboard });
+        const screen = await renderScreen(<MessageView message={failure} metadata={null} sessionId="s1" />);
+        expect(screen.getTextContent()).toContain('session.runtimeFailure.cursorPaymentMethodRequired');
+        expect(screen.getTextContent()).not.toContain('errors.agentStoppedWithError');
+        expect(screen.getTextContent()).not.toContain(cursorFailureText);
+        await screen.pressByTestIdAsync('transcript-event-runtime-issue-details-toggle');
+        expect(screen.getTextContent()).toContain(cursorFailureText);
+    });
+
+    it('opens the exact typed Cursor repair using its billing label and keeps Details dismissible', async () => {
         const { MessageView } = await import('./MessageView');
         const restoreAuth = installSignedOutAuthForTest();
         const opened = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
         try {
-            const failure = cursorFailureRow({ kind: 'open_url', url: cursorDashboard });
+            const failure = cursorFailureRow({ kind: 'open_url', labelKey: 'cursor_billing', url: cursorDashboard });
             const screen = await renderScreen(<MessageView message={failure} metadata={null} sessionId="s1" />);
-            expect(screen.findHostByTestId('transcriptEvent.openUrlAction')?.props.accessibilityRole).toBe('link');
+            expect(screen.findHostByTestId('transcriptEvent.openUrlAction')?.props).toMatchObject({
+                accessibilityRole: 'link',
+                accessibilityLabel: 'message.eventActionOpenCursorBilling',
+            });
             expect(opened).not.toHaveBeenCalled();
             await screen.pressByTestIdAsync('transcriptEvent.openUrlAction');
             await vi.waitFor(() => expect(opened).toHaveBeenCalledExactlyOnceWith(cursorDashboard));
@@ -309,6 +323,16 @@ describe('MessageView runtime failure rows', () => {
             opened.mockRestore();
             restoreAuth();
         }
+    });
+
+    it('keeps the generic link usable when a typed repair carries an unfamiliar label', async () => {
+        const { MessageView } = await import('./MessageView');
+        const failure = cursorFailureRow({ kind: 'open_url', labelKey: 'future_repair_label', url: cursorDashboard });
+        const screen = await renderScreen(<MessageView message={failure} metadata={null} sessionId="s1" />);
+        expect(screen.findHostByTestId('transcriptEvent.openUrlAction')?.props).toMatchObject({
+            accessibilityRole: 'link',
+            accessibilityLabel: 'message.eventActionOpenLink',
+        });
     });
 
     it.each([

@@ -9474,6 +9474,9 @@ export const zhHans: TranslationStructure = {
       authRequired: "此提供商需要凭据。请添加凭据后再重新发送消息。",
       unauthorized: "提供商拒绝了凭据。请更新凭据后再重新发送消息。",
     },
+    runtimeFailure: {
+      cursorPaymentMethodRequired: "Cursor 需要付款方式。",
+    },
     startFailure: {
       editAndResend: '编辑并重新发送',
       continueWithHistory: "带着历史记录继续",
@@ -18048,6 +18051,7 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryStopped: "提供商恢复已停止；不会自动重试",
     eventActionOpenLink: "打开链接",
     eventActionVerifyAccount: "验证帐号",
+    eventActionOpenCursorBilling: "打开 Cursor 账单",
     unknownTime: "未知时间",
   },
 

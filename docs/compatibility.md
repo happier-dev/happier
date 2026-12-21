@@ -13397,6 +13397,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In 0.3 development, the existing V1 Session open-URL action can carry
+`cursor_billing` in its optional presentation label. The runtime usage-limit
+details and open-URL action stay closed. The label is still a nonempty string,
+and the action's kind and HTTP(S) destination retain their current validation.
+Earlier readers that render typed repair links keep the action and use their
+generic label. The new label changes only the displayed text.
+
 In unreleased 0.3, the closed plugin UI V1 `review.start` composition request
 accepts an optional `capturedSubjectLabel` for a caller-bound subject. The App
 validates the label and displays it read-only. The label never enters the

@@ -199,7 +199,11 @@ function stripTrailingActionUrl(message: string, url: string): string {
 function TranscriptOpenUrlAction(props: Readonly<{ action: SessionOpenUrlActionV1 }>) {
     const { theme } = useUnistyles();
     const verifiesAccount = props.action.labelKey === SESSION_OPEN_URL_ACTION_LABEL_KEYS.verifyAccount;
-    const label = verifiesAccount ? t('message.eventActionVerifyAccount') : t('message.eventActionOpenLink');
+    const label = verifiesAccount
+        ? t('message.eventActionVerifyAccount')
+        : props.action.labelKey === SESSION_OPEN_URL_ACTION_LABEL_KEYS.cursorBilling
+          ? t('message.eventActionOpenCursorBilling')
+          : t('message.eventActionOpenLink');
     return (
         <Pressable
             testID="transcriptEvent.openUrlAction"

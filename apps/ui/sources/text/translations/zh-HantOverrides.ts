@@ -8122,6 +8122,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             authRequired: "此提供者需要憑證。請先新增憑證，再重新傳送訊息。",
             unauthorized: "提供者拒絕了憑證。請先更新憑證，再重新傳送訊息。",
           },
+          runtimeFailure: {
+            cursorPaymentMethodRequired: 'Cursor 需要付款方式。',
+          },
           startFailure: {
             editAndResend: '編輯並重新傳送',
             continueWithHistory: "帶著歷史記錄繼續",
@@ -15190,6 +15193,7 @@ settingsSession: {
         connectedServiceRuntimeAuthRecoveryStopped: '供應商復原已停止；不會自動重試',
         eventActionOpenLink: '開啟連結',
         eventActionVerifyAccount: '驗證帳號',
+        eventActionOpenCursorBilling: '開啟 Cursor 帳單',
         unknownTime: '未知時間',
     },
 

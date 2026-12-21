@@ -10016,6 +10016,9 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       authRequired: "Il provider richiede una credenziale. Aggiungine una prima di inviare di nuovo il messaggio.",
       unauthorized: "Il provider ha rifiutato la credenziale. Aggiornala prima di inviare di nuovo il messaggio.",
     },
+    runtimeFailure: {
+      cursorPaymentMethodRequired: "Cursor richiede un metodo di pagamento.",
+    },
     startFailure: {
       editAndResend: 'Modifica e invia di nuovo',
       continueWithHistory: "Continua con la cronologia",
@@ -18775,6 +18778,7 @@ settingsSession: {
     connectedServiceRuntimeAuthRecoveryStopped: "Ripristino del provider interrotto; nessun nuovo tentativo automatico",
     eventActionOpenLink: "Apri link",
     eventActionVerifyAccount: "Verifica account",
+    eventActionOpenCursorBilling: "Apri la fatturazione di Cursor",
     unknownTime: "ora sconosciuta",
   },
 
