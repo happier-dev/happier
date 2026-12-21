@@ -18,7 +18,6 @@ export type WizardAdvanceEvent =
         isDesktopShell?: boolean;
         activeServerMatchesSelectedRelay?: boolean;
         cloudRelay?: WizardCloudRelay | null;
-        relayUrlForIntent?: string | null;
     }>
     | Readonly<{
         type: 'saveCustomRelayUrl';
@@ -38,10 +37,6 @@ export type WizardAdvanceEffect =
     | Readonly<{
         type: 'setRelaySelection';
         relaySelection: WizardRelaySelection;
-    }>
-    | Readonly<{
-        type: 'persistOnboardingIntent';
-        relayUrl: string | null;
     }>
     | Readonly<{ type: 'clearRelayAccessDraft' }>;
 
@@ -77,22 +72,15 @@ function resolveRelaySelectAdvance(
     event: Extract<WizardAdvanceEvent, { type: 'primary' }>,
 ): WizardAdvanceResolution {
     const selection = state.context.relaySelection;
-    const relayUrlForIntent =
-        event.relayUrlForIntent === undefined
-            ? undefined
-            : (event.relayUrlForIntent === null ? null : trimmed(event.relayUrlForIntent));
-    const intentEffect = relayUrlForIntent === undefined
-        ? []
-        : [{ type: 'persistOnboardingIntent' as const, relayUrl: relayUrlForIntent || null }];
 
     if (selection.choiceId === 'customUrl') {
         // A new address is connected in the Welcome's connect step; a saved Home is selected here.
         const serverUrl = trimmed(selection.serverUrl);
         if (!selection.relayProfileId || !serverUrl) {
-            return { nextStepId: 'connect_home', effects: intentEffect };
+            return { nextStepId: 'connect_home', effects: [] };
         }
 
-        const effects: WizardAdvanceEffect[] = [...intentEffect];
+        const effects: WizardAdvanceEffect[] = [];
         if (event.activeServerMatchesSelectedRelay === false) {
             effects.push({
                 type: 'activateServerUrl',
@@ -109,14 +97,11 @@ function resolveRelaySelectAdvance(
                 locked: selection.locked,
             },
         });
-        if (relayUrlForIntent === undefined) {
-            effects.push({ type: 'persistOnboardingIntent', relayUrl: serverUrl });
-        }
         return { nextStepId: authStepFor(state), effects };
     }
 
     if (selection.choiceId === 'cloud') {
-        const effects: WizardAdvanceEffect[] = [...intentEffect];
+        const effects: WizardAdvanceEffect[] = [];
         if (event.cloudRelay && event.activeServerMatchesSelectedRelay === false) {
             effects.push({
                 type: 'activateServerProfile',
@@ -138,15 +123,15 @@ function resolveRelaySelectAdvance(
     if (selection.choiceId === 'thisComputer') {
         return {
             nextStepId: event.isDesktopShell ? 'host_relay_local' : 'desktop_handoff',
-            effects: intentEffect,
+            effects: [],
         };
     }
 
     if (selection.choiceId === 'remoteComputer') {
-        return { nextStepId: 'host_relay_remote', effects: intentEffect };
+        return { nextStepId: 'host_relay_remote', effects: [] };
     }
 
-    return { nextStepId: 'auth', effects: intentEffect };
+    return { nextStepId: 'auth', effects: [] };
 }
 
 /** The web "this computer" handoff: the address of the Home this computer runs, then its background service. */
@@ -172,7 +157,6 @@ function resolveSaveCustomRelayUrl(
                     locked: false,
                 },
             },
-            { type: 'persistOnboardingIntent', relayUrl },
         ],
     };
 }

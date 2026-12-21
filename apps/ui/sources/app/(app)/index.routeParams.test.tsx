@@ -8,9 +8,10 @@ import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/prompt
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { HomeHub } from '@/components/hub/HomeHub';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { beginHomeArrival, cancelHomeArrival, finishHomeArrival, readHomeArrival } from '@/components/hub/homeArrival';
-import { clearPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
+import { clearPendingSetupIntent, getPendingSetupIntent, setPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
 import { captureActiveServerRuntimeTarget, getActiveServerSnapshot, publishActiveServerRuntimeOrigin, setActiveServer } from '@/sync/domains/server/serverRuntime';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
@@ -76,9 +77,9 @@ async function renderRoot(handleMcpRequest?: (url: URL, init?: RequestInit) => R
             return null;
         },
     });
+    clearPendingSetupIntent();
     await prepareHome?.();
     await prepareSessionDraftPersistenceStorage();
-    clearPendingSetupIntent();
     const credentials = await TokenStorage.getCredentialsForServerUrl(homeOrigin);
     if (!credentials) throw new Error('Expected fixture Home credentials');
     return renderScreen(<InjectedAuthProvider credentials={credentials}>
@@ -175,6 +176,29 @@ it('does not reinterpret another destination global id as a root Session deep li
     route.global = { id: 'machine-a', serverId: 'other-home' };
     await renderRoot();
     expect(route.replace).not.toHaveBeenCalled();
+});
+
+it.each(['awaiting_auth', 'post_auth'] as const)('lands on Home after consuming an old local setup ticket in %s', async phase => {
+    await openBrowser(`${homeOrigin}/`);
+    const screen = await renderRoot(undefined, async () => {
+        setPendingSetupIntent({ branch: 'thisComputer', phase, relayUrl: homeOrigin });
+    });
+
+    expect(route.replace).not.toHaveBeenCalled();
+    expect(getPendingSetupIntent()).toBeNull();
+    // The landing owner hands off to Home before its independent inventory is ready.
+    expect(screen.findAllByType(HomeHub)).toHaveLength(1);
+});
+
+it('still resumes a stored remote-machine setup after sign-in', async () => {
+    await openBrowser(`${homeOrigin}/`);
+    await renderRoot(undefined, async () => {
+        setPendingSetupIntent({ branch: 'remoteMachine', phase: 'awaiting_auth', relayUrl: homeOrigin,
+            machineId: null, remoteSetupIntent: 'remoteMachine' });
+    });
+
+    expect(route.replace).toHaveBeenCalledWith('/settings/machines/add?path=ssh');
+    expect(getPendingSetupIntent()).toBeNull();
 });
 
 it('still follows the root own legacy Session/message link with its exact Home and child', async () => {

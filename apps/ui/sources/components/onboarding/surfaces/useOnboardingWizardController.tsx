@@ -61,9 +61,6 @@ import { ConfirmSwitchRelayStep, type RelaySwitchDecision } from '../steps/Confi
 import { resolveReverseQrTargetProfileId, useLoginLeadsWithLink } from '@/components/onboarding/restore/loginWays';
 import { canUseCurrentDeviceQrScanner } from '@/utils/platform/qrScannerSupport';
 import { useEndpointReadinessMap } from '../hooks/useEndpointReadinessMap';
-import {
-    setOnboardingWizardAwaitingAuthResumeIntent,
-} from '../state/wizardResume';
 import { getWizardStepDefinition, wizardStepRegistry } from '../state/wizardStepRegistry';
 import {
     resolveWizardAdvance,
@@ -336,19 +333,19 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
     const applyWizardAdvanceResolution = React.useCallback(async (
         resolution: WizardAdvanceResolution,
         onAddressFailure?: (message: string) => void,
-    ): Promise<boolean> => {
+    ): Promise<void> => {
         let connectedProfile: ServerProfile | null = null;
         for (const effect of resolution.effects) {
             switch (effect.type) {
                 case 'activateServerUrl':
                     connectedProfile = await connectAndFocusHomeAddress(effect.serverUrl, onAddressFailure);
-                    if (!connectedProfile) return false;
+                    if (!connectedProfile) return;
                     break;
                 case 'activateServerProfile':
                     if (await setActiveServerAndSwitch({
                         serverId: effect.serverId,
                         scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
-                    }) === 'blocked') return false;
+                    }) === 'blocked') return;
                     break;
                 case 'setRelaySelection':
                     dispatch({
@@ -362,9 +359,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                             : effect.relaySelection,
                     });
                     break;
-                case 'persistOnboardingIntent':
-                    setOnboardingWizardAwaitingAuthResumeIntent(connectedProfile?.serverUrl ?? effect.relayUrl);
-                    break;
                 case 'clearRelayAccessDraft':
                     relayAccessRunnerRef.current = undefined;
                     relayAccessRemoteHostRef.current = undefined;
@@ -377,7 +371,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         if (resolution.nextStepId) {
             dispatch({ type: 'wizard/goToStep', stepId: resolution.nextStepId });
         }
-        return true;
     }, [connectAndFocusHomeAddress, dispatch, state.context.mode]);
 
     const stepId = state.currentStepId;
@@ -760,7 +753,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                 ? isSameServerUrl(activeSnapshot.serverUrl, cloudRelay.serverUrl)
                 : undefined;
 
-        return await applyWizardAdvanceResolution(resolveWizardAdvance(
+        await applyWizardAdvanceResolution(resolveWizardAdvance(
             stateForAdvance,
             wizardStepRegistry,
             {
@@ -1098,7 +1091,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         const selection = state.context.relaySelection;
         const relayUrl = selection.serverUrl ? String(selection.serverUrl).trim() : '';
         if (selection.choiceId === 'customUrl' && relayUrl.length > 0) {
-            setOnboardingWizardAwaitingAuthResumeIntent(relayUrl);
             dispatch({ type: 'wizard/goToStep', stepId: state.context.authIntent === 'restore' ? 'auth_restore' : 'auth' });
             return;
         }
@@ -1215,29 +1207,6 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         dispatch({ type: 'wizard/goToStep', stepId: 'auth_service_select' });
     }, []);
 
-    const handleRelaySelectAdvance = React.useCallback(async () => {
-        const isManualRelayEntry =
-            state.context.relaySelection.choiceId === 'customUrl'
-            && !state.context.relaySelection.relayProfileId
-            && !String(state.context.relaySelection.serverUrl ?? '').trim();
-        const relayUrl = isManualRelayEntry
-            ? null
-            : (selectedRelayFooterUrl || snapshotRelayUrl || null);
-        const choiceId = state.context.relaySelection.choiceId;
-        const settingUpHome = choiceId === 'remoteComputer' || (choiceId === 'thisComputer' && props.isDesktopShell);
-        if (await handleAdvance() && !settingUpHome) {
-            setOnboardingWizardAwaitingAuthResumeIntent(relayUrl);
-        }
-    }, [
-        handleAdvance,
-        props.isDesktopShell,
-        selectedRelayFooterUrl,
-        snapshotRelayUrl,
-        state.context.relaySelection.choiceId,
-        state.context.relaySelection.relayProfileId,
-        state.context.relaySelection.serverUrl,
-    ]);
-
     const handleRelayAccessAdvance = React.useCallback(async () => {
         if (preparedPersonalHome) {
             if (await connectAndFocusHomeAddress(preparedPersonalHome.serverUrl)) {
@@ -1304,7 +1273,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                 : stepId === 'relay_enter_url'
                     ? handleSaveCustomRelayUrl
                     : stepId === 'relay_select'
-                        ? handleRelaySelectAdvance
+                        ? handleAdvance
                     : stepId === 'desktop_handoff'
                         ? () => {
                             dispatch({ type: 'wizard/setRelaySelection', relaySelection: { choiceId: 'thisComputer', serverUrl: null, relayProfileId: null, locked: false } });
@@ -1365,11 +1334,9 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                                             locked: false,
                                         },
                                     });
-                                    setOnboardingWizardAwaitingAuthResumeIntent(profile.serverUrl);
                                 } else {
                                     const fallbackSelection = buildDefaultRelaySelection();
                                     dispatch({ type: 'wizard/setRelaySelection', relaySelection: fallbackSelection });
-                                    setOnboardingWizardAwaitingAuthResumeIntent(fallbackSelection.serverUrl);
                                 }
 
                                 dispatch({ type: 'wizard/setRelaySwitchConfirmationPending', pending: false });

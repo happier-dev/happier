@@ -154,9 +154,12 @@ export function Home() {
                 }), { tag: 'Home.askHappierAuthContinuation' }));
                 return;
             }
+            // Discard the old implicit Machine Add written by the wizard.
             clearPendingSetupIntent();
-            apply(buildMachineAddHref({ path: pendingSetup.branch === 'remoteMachine' ? 'ssh' : 'thisComputer' }));
-            return;
+            if (pendingSetup.branch === 'remoteMachine') {
+                apply(buildMachineAddHref({ path: 'ssh' }));
+                return;
+            }
         }
 
         if (!homeVisible) {

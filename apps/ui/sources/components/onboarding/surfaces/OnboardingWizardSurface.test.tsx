@@ -1236,7 +1236,7 @@ describe('OnboardingWizardSurface', () => {
         else process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = originalStorageScope;
     });
 
-    it('stores an awaiting-auth resume intent when continuing past relay selection', async () => {
+    it('continues past relay selection without scheduling Machine Setup after sign-in', async () => {
         const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
         const screen = await renderScreen(
             React.createElement(OnboardingWizardSurface, {
@@ -1249,11 +1249,7 @@ describe('OnboardingWizardSurface', () => {
 
         await screen.pressByTestIdAsync('onboarding-wizard-primary');
 
-        expect(getPendingSetupIntent()).toEqual({
-            branch: 'thisComputer',
-            phase: 'awaiting_auth',
-            relayUrl: 'https://api.happier.dev',
-        });
+        expect(getPendingSetupIntent()).toBeNull();
     });
 
     it('treats the header start action as an alias for the primary welcome action', async () => {
@@ -2399,9 +2395,7 @@ describe('OnboardingWizardSurface', () => {
         await vi.waitFor(() => expect(getOnboardingStepId(screen)).toBe('auth'));
         expectFocusedHome(shareUrl);
         expect(profiles.listServerProfiles().find((profile) => profile.serverUrl === shareUrl)?.serverIdentityId).toBe(serverIdentityId);
-        expect(getPendingSetupIntent()).toEqual(expect.objectContaining({
-            relayUrl: 'https://remote-share.example.test',
-        }));
+        expect(getPendingSetupIntent()).toBeNull();
     });
 
     it('blocks switching to an unreachable tailscale relay until desktop remediation succeeds', async () => {
