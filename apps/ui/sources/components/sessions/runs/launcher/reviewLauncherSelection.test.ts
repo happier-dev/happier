@@ -26,7 +26,7 @@ describe('review launcher submission', () => {
         }
     });
 
-    it('defaults a new engine to the first supported existing member runner, independent of standalone reviewers', () => {
+    it("uses the new engine's Machine login while preserving other and explicitly selected reviewer routes", () => {
         const codex = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
         const claude = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
         const choices = resolveExecutionRunLauncherBackendChoices({ intent: 'review', enabledAgentIds: ['codex', 'claude'], executionRunsBackends: {},
@@ -38,18 +38,16 @@ describe('review launcher submission', () => {
                 ] },
             ] });
         const member = { kind: 'engine', engineId: 'roborev', runnerAgentTarget: claude };
+        const native = { kind: 'engine', engineId: 'deepsec', modelSelection: null, connectedServices: null };
+        const explicit = { kind: 'engine', engineId: 'deepsec', runnerAgentTarget: codex };
         expect(selectReviewLauncherEngines({ reviewers: [member] }, ['roborev', 'deepsec'], choices).reviewers)
-            .toEqual([member, { kind: 'engine', engineId: 'deepsec', runnerAgentTarget: claude }]);
-        expect(selectReviewLauncherEngines({ reviewers: [] }, ['deepsec'], choices.map(choice => choice.backendId === 'codex'
-            ? { ...choice, disabled: true } : choice)).reviewers)
-            .toEqual([{ kind: 'engine', engineId: 'deepsec', runnerAgentTarget: codex }]);
-        expect(selectReviewLauncherEngines({ reviewers: [] }, ['deepsec'], choices.filter(choice => choice.backendId === 'deepsec')).reviewers)
-            .toEqual([{ kind: 'engine', engineId: 'deepsec', runnerAgentTarget: codex }]);
-        expect(selectReviewLauncherEngines({ reviewers: [{ kind: 'engine', engineId: 'deepsec' }] }, ['deepsec'], choices).reviewers)
-            .toEqual([{ kind: 'engine', engineId: 'deepsec', runnerAgentTarget: codex }]);
-        expect(selectReviewLauncherEngines({ reviewers: [member] }, ['roborev', 'deepsec'], choices.filter(choice => choice.backendId === 'deepsec')).reviewers)
-            .toEqual([member, { kind: 'engine', engineId: 'deepsec', runnerAgentTarget: claude }]);
+            .toEqual([member, native]);
+        expect(selectReviewLauncherEngines({ reviewers: [explicit] }, ['deepsec'], choices).reviewers)
+            .toEqual([explicit]);
+        expect(selectReviewLauncherEngines({ reviewers: [] }, ['codex'], choices).reviewers)
+            .toEqual([{ kind: 'engine', engineId: 'codex' }]);
     });
+
     it('changes the runner without carrying the previous Agent account or model into the next invocation', () => {
         const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
         const changed = selectReviewLauncherRunner({ roleId: 'reviewer', modelId: 'sonnet',

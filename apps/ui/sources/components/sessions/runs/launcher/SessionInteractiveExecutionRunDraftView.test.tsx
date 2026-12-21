@@ -1023,7 +1023,12 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         if (!engine) throw new Error('Expected the panel reviewer');
         await screen.pressByTestIdAsync(`contextual-start-change:${engine.id}`);
         await waitFor(() => expect(screen.findByTestId('review-runner-add-member')).not.toBeNull());
-        const ref = { agentTargetKey: canonicalTargetKey('codex'), providerConnectionId: null, modelId: 'gpt-6.1-luna' };
+        const runnerKey = canonicalTargetKey('codex');
+        const runnerMenu = screen.findAllByType(DropdownMenu).find(node =>
+            node.props.items.some((item: { id: string }) => item.id === runnerKey));
+        if (!runnerMenu) throw new Error('Expected the runner picker');
+        await act(async () => runnerMenu.props.onSelect(runnerKey));
+        const ref = { agentTargetKey: runnerKey, providerConnectionId: null, modelId: 'gpt-6.1-luna' };
         const modelId = `model-picker-overlay-option:${JSON.stringify([ref.agentTargetKey, null, ref.modelId])}`;
         await waitFor(() => expect(screen.findByTestId(modelId)).not.toBeNull());
         await screen.pressByTestIdAsync(modelId);
@@ -1145,64 +1150,72 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(relayedReviewStarts).toMatchObject([{ reviewers: [{ engineId, options: after }] }]);
     });
 
-    it('keeps the retained native panel visible and disabled when a runner is selected', async () => {
+    it.each(['normal selection', 'retained explicit runner'] as const)(
+        'submits a native panel using Machine login from %s', async initialSelection => {
         const engineId = 'roborev';
         const { PLUGIN_MANIFEST: manifest } = await import('../../../../../../../packages/plugins/review-panels/src/manifest');
         const profile = manifest.contributes.executionRunProfiles?.find(item => item.id === 'review');
         if (!profile) throw new Error('Expected the RoboRev Review profile');
         const profileId = buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: profile.id });
-        const guidance = profile.optionsInputHints?.fields.find(field => field.path === 'panel')?.description;
-        if (!guidance) throw new Error('Expected the RoboRev panel guidance');
         const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+        const runnerKey = canonicalTargetKey('codex');
         backends[engineId] = { available: true, intents: ['review'] };
         reviewProfileIds = { [engineId]: profileId };
-        executionRunProfiles = [{
-            ...profile, id: profileId, compatibleAgents: [engineId],
+        executionRunProfiles = [{ ...profile, id: profileId, compatibleAgents: [engineId],
             sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' },
-            available: true,
-        }];
-        const launch = { intent: 'review' as const,
-            initialActionInput: { scope: 'changes', reviewers: [{ kind: 'engine', engineId, options: { panel: 'old-panel' } }] } };
+            available: true }];
+        reviewRunners = { [engineId]: { runnerSelection: 'perMember',
+            runnerAgents: [{ agentTarget: runnerAgentTarget, providerProtocols: ['openai-responses'] }] } };
         const panel = () => screen.findAllByType(HappierTextField).find(field => field.props.label === 'Panel');
+        const runnerMenu = () => screen.findAllByType(DropdownMenu).find(node =>
+            node.props.items.some((item: { testID?: string }) => item.testID === `review-runner:${runnerKey}`));
         async function openReviewer() {
             const row = agentRows().find(option => option.testID === `contextual-start-agent:${engineId}`);
             if (!row) throw new Error('Expected the selected RoboRev reviewer');
             await screen.pressByTestIdAsync(`contextual-start-change:${row.id}`);
         }
+        const existing = initialSelection === 'retained explicit runner' ? {
+            runnerAgentTarget, modelSelection: { agentTargetKey: runnerKey, providerConnectionId: 'saved-account', modelId: 'saved-model' },
+            options: { panel: 'repository-panel' },
+        } : {};
+        const launch = { intent: 'review' as const,
+            initialActionInput: { scope: 'changes', reviewers: initialSelection === 'normal selection'
+                ? [{ kind: 'engine', engineId: 'claude' }]
+                : [{ kind: 'engine', engineId, ...existing }] } };
         await mount(launch);
+        if (initialSelection === 'normal selection') {
+            await screen.pressByTestIdAsync(`contextual-start-agent:${engineId}`);
+            await screen.pressByTestIdAsync('contextual-start-agent:claude');
+            await settle();
+        }
         await openReviewer();
-        expect(panel()?.props).toMatchObject({ value: 'old-panel', disabled: false });
-        await act(async () => panel()!.props.onChangeText('repository-panel'));
+        if (initialSelection === 'normal selection') {
+            expect(panel()?.props.disabled, 'the engine must not acquire an explicit runner on selection').toBe(false);
+            await act(async () => panel()!.props.onChangeText('repository-panel'));
+        } else {
+            expect(panel()?.props).toMatchObject({ value: 'repository-panel', disabled: true });
+            const machineLogin = runnerMenu()?.props.items.find((item: { testID?: string }) => item.testID === 'review-runner:machine-login');
+            expect(machineLogin, 'the person needs a way to remove the explicit account').toBeDefined();
+            await act(async () => runnerMenu()!.props.onSelect(machineLogin!.id));
+        }
+        expect(panel()?.props).toMatchObject({ value: 'repository-panel', disabled: false });
         const draftKey = composer().launcherDraftKey;
         if (!draftKey) throw new Error('Expected the retained Review draft');
-        const readRetainedReviewer = () => getSessionDraftDocumentField(getSessionDraftSnapshot(
-            { serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' })?.document ?? null,
-            executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value;
-        await waitFor(() => expect(readRetainedReviewer()).toMatchObject({
-            actionInput: { reviewers: [{ engineId, options: { panel: 'repository-panel' } }] },
-        }));
-        await screen.unmount();
-        reviewRunners = { [engineId]: { runnerSelection: 'perMember', runnerAgents: [{ agentTarget: runnerAgentTarget, providerProtocols: ['openai-responses'] }] } };
-        await mount(launch);
-        await openReviewer();
-        const runnerKey = canonicalTargetKey('codex');
-        const runnerMenu = screen.findAllByType(DropdownMenu).find(node =>
-            node.props.items.some((item: { testID?: string }) => item.testID === `review-runner:${runnerKey}`));
-        if (!runnerMenu) throw new Error('Expected the mounted runner picker to offer Codex');
-        await act(async () => runnerMenu.props.onSelect(runnerKey));
-        const reviewer = { engineId, runnerAgentTarget, options: { panel: 'repository-panel' } };
-        await waitFor(() => expect(readRetainedReviewer()).toMatchObject({ actionInput: { reviewers: [reviewer] } }));
-
+        const readRetainedReviewers = () => {
+            const field = getSessionDraftDocumentField(getSessionDraftSnapshot(
+                { serverId, accountId: 'account_1' }, { kind: 'session', sessionId: 'session_1' })?.document ?? null,
+                executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value;
+            return record(record(field).actionInput).reviewers;
+        };
+        const expected = { kind: 'engine', engineId, modelSelection: null, connectedServices: null, options: { panel: 'repository-panel' } };
+        await waitFor(() => expect(readRetainedReviewers()).toEqual([expected]));
         await screen.unmount();
         await mount(launch);
         await openReviewer();
-        expect(panel()?.props.value).toBe('repository-panel');
-        expect(panel()?.props.disabled).toBe(true);
-        expect(screen.getTextContent()).toContain(guidance);
-        expect(JSON.stringify(readRetainedReviewer())).not.toContain('reviewRunnerSelected');
-        await send('Review with the retained options');
-        expect(relayedReviewStarts).toMatchObject([{ reviewers: [reviewer] }]);
-        expect(relayedReviewStarts[0]?.reviewers[0]).not.toHaveProperty('options.reviewRunnerSelected');
+        expect(panel()?.props).toMatchObject({ value: 'repository-panel', disabled: false });
+        await send('Review with the repository panel');
+        expect(relayedReviewStarts).toHaveLength(1);
+        expect(relayedReviewStarts[0]?.reviewers).toEqual([expected]);
     });
 
     it('requests the selected reviewer Profile and custody from the Review launcher draft', async () => {

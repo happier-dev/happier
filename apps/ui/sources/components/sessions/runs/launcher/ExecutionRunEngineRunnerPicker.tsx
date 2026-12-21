@@ -9,6 +9,8 @@ import { selectReviewLauncherRunner } from './executionRunChildChoice';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import { ReviewRunnerPickerPresentation } from './ReviewRunnerPickerPresentation';
 
+const MACHINE_LOGIN_OPTION_ID = 'machine-login';
+
 /** Engine rows delegate model/account authoring to the same picker as ordinary Agent rows. */
 export function ExecutionRunEngineRunnerPicker(props: Readonly<{
     engine: ExecutionRunLauncherBackendChoice;
@@ -24,14 +26,20 @@ export function ExecutionRunEngineRunnerPicker(props: Readonly<{
     const target = AgentExecutionTargetV1Schema.safeParse(props.actionInput.runnerAgentTarget);
     const selectedKey = target.success ? buildBackendTargetKeyV2(target.data) : null;
     const selected = runners.find(runner => runner.choice.targetKey === selectedKey);
-    return <ReviewRunnerPickerPresentation selectedId={selectedKey}
+    return <ReviewRunnerPickerPresentation selectedId={selectedKey ?? MACHINE_LOGIN_OPTION_ID}
             // One runner per engine row: the singular Agent label, and each runner with its mark as in the Who list.
             title={t('newSession.wizardSection.agent')}
-            options={runners.map(({ choice }) => ({ id: choice.targetKey, title: choice.title, disabled: choice.disabled,
-                icon: <SessionAgentCatalogIdentityIcon agentId={choice.agentId} machineId={props.machineId}
-                    serverId={props.serverId} size={ICON_SIZE.md} />,
-                subtitle: choice.unavailableReason, testID: `review-runner:${choice.targetKey}` }))}
+            options={[{ id: MACHINE_LOGIN_OPTION_ID, title: t('profiles.machineLogin.title'),
+                subtitle: t('connectedServices.authModal.nativeAuthSubtitle'), testID: `review-runner:${MACHINE_LOGIN_OPTION_ID}` },
+                ...runners.map(({ choice }) => ({ id: choice.targetKey, title: choice.title, disabled: choice.disabled,
+                    icon: <SessionAgentCatalogIdentityIcon agentId={choice.agentId} machineId={props.machineId}
+                        serverId={props.serverId} size={ICON_SIZE.md} />,
+                    subtitle: choice.unavailableReason, testID: `review-runner:${choice.targetKey}` }))]}
             onSelect={key => {
+                if (key === MACHINE_LOGIN_OPTION_ID) {
+                    props.setActionInput(previous => selectReviewLauncherRunner(previous, null));
+                    return;
+                }
                 const runner = runners.find(candidate => candidate.choice.targetKey === key);
                 if (!runner) return;
                 props.setActionInput(previous => selectReviewLauncherRunner(previous, runner.agentTarget));

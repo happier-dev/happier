@@ -1,7 +1,6 @@
 import * as React from 'react';
 import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resolveReviewCostConsentDefaultV1 } from '@happier-dev/protocol/reviews/reviewEngines';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import {
@@ -29,28 +28,21 @@ export function readReviewLauncherEngineIds(input: Record<string, unknown>): str
     return readReviewLauncherReviewers(input).flatMap(reviewer => reviewer.kind === 'engine' ? [reviewer.engineId] : []);
 }
 
+/** The engine's own login must not inherit the attached Session's model or account. */
+export const reviewLauncherMachineLogin = { modelSelection: null, connectedServices: null } as const;
+
 export function selectReviewLauncherEngines(input: Record<string, unknown>, engineIds: readonly string[],
     choices: readonly ExecutionRunLauncherBackendChoice[]): Record<string, unknown> {
     const reviewers = readReviewLauncherReviewers(input);
     const selected = new Set(engineIds);
     const kept = reviewers.filter(reviewer => reviewer.kind !== 'engine' || selected.has(reviewer.engineId));
     const existing = new Set(reviewers.flatMap(reviewer => reviewer.kind === 'engine' ? [reviewer.engineId] : []));
-    const firstRunner = reviewers.flatMap(reviewer => reviewer.kind === 'engine' && reviewer.runnerAgentTarget
-        ? [reviewer.runnerAgentTarget] : [])[0];
-    const firstRunnerKey = firstRunner ? buildBackendTargetKeyV2(firstRunner) : null;
-    const added: ReviewReviewerSelectionV1[] = engineIds.filter(engineId => !existing.has(engineId)).map(engineId => ({ kind: 'engine', engineId }));
-    let defaulted = false;
-    const next = [...kept, ...added].map(reviewer => {
-        if (reviewer.kind !== 'engine' || reviewer.runnerAgentTarget) return reviewer;
-        const engine = choices.find(choice => (choice.reviewEngineId ?? choice.backendId) === reviewer.engineId);
-        const runners = engine?.reviewRunnerChoices ?? [];
-        const runner = runners.find(candidate => candidate.choice.targetKey === firstRunnerKey) ?? runners[0];
-        if (!runner) return reviewer;
-        defaulted = true;
-        return { ...reviewer, runnerAgentTarget: runner.agentTarget };
+    const added: ReviewReviewerSelectionV1[] = engineIds.filter(engineId => !existing.has(engineId)).map(engineId => {
+        const choice = choices.find(candidate => (candidate.reviewEngineId ?? candidate.backendId) === engineId);
+        return { kind: 'engine', engineId, ...(choice?.reviewInventoryItem?.runnerAgents?.length ? reviewLauncherMachineLogin : {}) };
     });
-    return !defaulted && added.length === 0 && kept.length === reviewers.length ? input
-        : synchronizeReviewLauncherSteps({ ...input, reviewers: next });
+    return added.length === 0 && kept.length === reviewers.length ? input
+        : synchronizeReviewLauncherSteps({ ...input, reviewers: [...kept, ...added] });
 }
 
 /** Native refusals address the original roster position, including repeated engine selections. */

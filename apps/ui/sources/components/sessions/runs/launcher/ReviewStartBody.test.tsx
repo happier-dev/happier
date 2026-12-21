@@ -204,7 +204,7 @@ it('names each panel member and its own runner and model in the Who summary', as
     await screen.unmount();
 });
 
-it('selects a newly checked engine with its first available declared runner', async () => {
+it('selects a newly checked engine on its Machine login', async () => {
     let input: Record<string, unknown> = { reviewers: [] };
     const screen = await renderScreen(<ReviewStartBody input={input} onChange={update => {
         input = typeof update === 'function' ? update(input) : update;
@@ -213,7 +213,7 @@ it('selects a newly checked engine with its first available declared runner', as
             { id: runnerChoices[2]!.targetKey, testID: 'select-panel', label: 'roborev', onSelect: () => undefined },
         ] } }] }} choices={runnerChoices} transcriptAvailable={false} walkthrough={false} disabled={false} />);
     await screen.pressByTestIdAsync('select-panel');
-    expect(input.reviewers).toEqual([{ kind: 'engine', engineId: 'roborev', runnerAgentTarget: codexTarget }]);
+    expect(input.reviewers).toEqual([{ kind: 'engine', engineId: 'roborev', modelSelection: null, connectedServices: null }]);
     await screen.unmount();
 });
 it('removes one configured engine occurrence while retaining the other occurrence and person', async () => {

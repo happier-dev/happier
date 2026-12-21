@@ -150,10 +150,7 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
 
     React.useEffect(() => {
         if (!catalogReady || !machineAnswered) return;
-        if (params.intent === 'review' && readReviewLauncherReviewers(params.actionInput).length > 0) {
-            params.setActionInput(previous => selectReviewLauncherEngines(previous, readReviewLauncherEngineIds(previous), backendChoices));
-            return;
-        }
+        if (params.intent === 'review' && readReviewLauncherReviewers(params.actionInput).length > 0) return;
         const valueOf = (choice: typeof backendChoices[number]) => params.intent === 'review' ? choice.reviewEngineId ?? choice.backendId : choice.targetKey;
         // A saved choice that is not ready on the Machine stays chosen (it says why); defaults pick only fresh ones.
         const keptValues = backendChoices.filter((choice) => !choice.disabled).map(valueOf);

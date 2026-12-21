@@ -7,7 +7,7 @@ import type { QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/pro
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '@happier-dev/protocol/account/settings/connected-services';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 
-import { updateReviewLauncherEngineConfiguration } from './reviewLauncherSelection';
+import { reviewLauncherMachineLogin, updateReviewLauncherEngineConfiguration } from './reviewLauncherSelection';
 
 /** The part of a refused start a chooser reads: an Action result, or one member of a fan-out. */
 export type ExecutionRunStartRefusal = Readonly<{ ok: boolean; error?: string; errorCode?: string; details?: unknown }>;
@@ -53,9 +53,9 @@ export function clearExecutionRunChildSelection<T extends Record<string, unknown
 }
 
 /** Switching runners drops the preceding Agent's model, account and native options. */
-export function selectReviewLauncherRunner(input: Record<string, unknown>, runnerAgentTarget: AgentExecutionTargetV1): Record<string, unknown> {
-    const { sessionConfigOptionOverrides: _config, ...rest } = clearChildConfiguration(input);
-    return { ...rest, runnerAgentTarget };
+export function selectReviewLauncherRunner(input: Record<string, unknown>, runnerAgentTarget: AgentExecutionTargetV1 | null): Record<string, unknown> {
+    const { runnerAgentTarget: _runner, sessionConfigOptionOverrides: _config, ...rest } = clearChildConfiguration(input);
+    return { ...rest, ...(runnerAgentTarget ? { runnerAgentTarget } : reviewLauncherMachineLogin) };
 }
 
 /** A start input carrying exactly one child choice: the Agent's Account default or an exact model. */

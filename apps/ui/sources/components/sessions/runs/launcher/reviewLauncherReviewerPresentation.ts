@@ -75,6 +75,10 @@ export function presentReviewLauncherReviewer(reviewer: ReviewEngineReviewerSele
     const runnerKey = reviewer.runnerAgentTarget ? buildBackendTargetKeyV2(reviewer.runnerAgentTarget) : null;
     const runner = runnerKey ? choice.reviewRunnerChoices
         ?.find(candidate => candidate.choice.targetKey === runnerKey)?.choice : null;
+    if (!runnerKey && reviewer.modelSelection === null && reviewer.connectedServices === null
+        && choice.reviewInventoryItem?.runnerAgents?.length) {
+        return { label, subtitle: reason ?? t('profiles.machineLogin.title') };
+    }
     const agent = runner ?? (choice.reviewInventoryItem?.runnerAgents?.length ? null : choice);
     const agentId = agent?.agentId ?? (reviewer.runnerAgentTarget
         ? resolveBundledAgentIdFromContributionIdentity(reviewer.runnerAgentTarget.identity) : null);
