@@ -27,7 +27,18 @@ import {
 type ViewStorageContext = Readonly<{
     services: Readonly<{ actions: Pick<ActionsService, 'execute'> }>;
     signal: AbortSignal;
+    caller?: PluginInvocationContext['caller'];
+    requesterAccount?: Readonly<{ accountId?: string }>;
 }>;
+
+const inFlightAnalyticsViewReads = new Map<string, Promise<ReturnType<typeof openAnalyticsViewArtifact>>>();
+
+function analyticsViewReadScopeKey(context: ViewStorageContext, artifactId: string): string | null {
+    const accountId = context.requesterAccount?.accountId
+        ?? (context.caller && 'accountId' in context.caller && typeof context.caller.accountId === 'string'
+            ? context.caller.accountId : undefined);
+    return accountId ? `${accountId}\0${artifactId}` : null;
+}
 
 export function listAnalyticsViews(context: ViewStorageContext, selection: Readonly<{
     audience?: 'received';
@@ -41,11 +52,25 @@ export async function readAnalyticsView(
     context: ViewStorageContext,
     artifactId: string,
 ) {
-    const result = await context.services.actions.execute('artifact.get', { artifactId }, { signal: context.signal });
-    if (isPluginActionApprovalRequestCreated(result)) {
-        throw new PluginError({ code: 'analytics_view_artifact_approval_required', details: result });
+    const scopeKey = analyticsViewReadScopeKey(context, artifactId);
+    const existing = scopeKey ? inFlightAnalyticsViewReads.get(scopeKey) : undefined;
+    if (existing) return existing;
+    const pending = (async () => {
+        const result = await context.services.actions.execute('artifact.get', { artifactId }, { signal: context.signal });
+        if (isPluginActionApprovalRequestCreated(result)) {
+            throw new PluginError({ code: 'analytics_view_artifact_approval_required', details: result });
+        }
+        return openAnalyticsViewArtifact(result.artifact);
+    })();
+    if (!scopeKey) return pending;
+    inFlightAnalyticsViewReads.set(scopeKey, pending);
+    try {
+        return await pending;
+    } finally {
+        if (inFlightAnalyticsViewReads.get(scopeKey) === pending) {
+            inFlightAnalyticsViewReads.delete(scopeKey);
+        }
     }
-    return openAnalyticsViewArtifact(result.artifact);
 }
 
 async function writeAnalyticsView(

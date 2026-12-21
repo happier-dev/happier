@@ -10,6 +10,7 @@ import { ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
 import { plugin } from './manifest.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from './viewArtifact.js';
 import { projectAnalyticsViewSeries } from './viewSeries.js';
+import { readAnalyticsView } from './viewStorage.js';
 import { analyticsViewDocumentResource } from './viewWidget.js';
 
 const HOUR_MS = 3_600_000;
@@ -237,5 +238,60 @@ describe('analytics-views performance cost contracts', () => {
         expect(large.fromEntriesCalls).toBe(0);
         expect(large.fromEntriesCalls - small.fromEntriesCalls).toBe(0);
         expect(large.objectStringifyCalls - small.objectStringifyCalls).toBe(0);
+    });
+
+    it('coalesces concurrent readAnalyticsView calls for the same requester and artifactId (2W -> W) without cross-account sharing', async () => {
+        const artifactIds = [
+            '11111111-1111-4111-8111-111111111111',
+            '22222222-2222-4222-8222-222222222222',
+            '33333333-3333-4333-8333-333333333333',
+        ];
+        let artifactGetCalls = 0;
+        const makeContext = (accountId: string) => ({
+            signal: new AbortController().signal,
+            requesterAccount: { accountId },
+            services: {
+                actions: {
+                    execute: (async (action: unknown, operand: { artifactId: string }) => {
+                        expect(action).toBe('artifact.get');
+                        artifactGetCalls += 1;
+                        await new Promise(resolve => setTimeout(resolve, 10));
+                        return ArtifactActionOutputSchemasV1['artifact.get'].parse({
+                            artifact: {
+                                artifactId: operand.artifactId,
+                                ownerAccountId: accountId,
+                                access: 'owner',
+                                publicAudience: 'none',
+                                revision: { headerVersion: 1, bodyVersion: 1 },
+                                header: { kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: `View ${operand.artifactId}` },
+                                body: JSON.stringify({
+                                    v: 1,
+                                    source: { kind: 'database-query', savedQuery: queryRef },
+                                    presentation: { kind: 'table' },
+                                }),
+                                seq: 1,
+                                createdAt: 1,
+                                updatedAt: 1,
+                            },
+                        });
+                    }) as ActionsService['execute'],
+                },
+            },
+        });
+
+        // Simulate Board opening W=3 widgets where observe + read overlap concurrently for the same requester.
+        await Promise.all(artifactIds.flatMap(id => [
+            readAnalyticsView(makeContext('viewer-a'), id),
+            readAnalyticsView(makeContext('viewer-a'), id),
+        ]));
+        expect(artifactGetCalls).toBe(3);
+
+        // Distinct requesters never share an in-flight artifact.get.
+        artifactGetCalls = 0;
+        await Promise.all([
+            readAnalyticsView(makeContext('viewer-a'), artifactIds[0]),
+            readAnalyticsView(makeContext('viewer-b'), artifactIds[0]),
+        ]);
+        expect(artifactGetCalls).toBe(2);
     });
 });
