@@ -140,6 +140,34 @@ describe('browser extension tab groups', () => {
     } finally { vi.restoreAllMocks(); ext.dispose(); }
   });
 
+  it('reconciles scroll colour in the active group and reconciles every group when the popup opens', async () => {
+    const ext = await connectExtension();
+    try {
+      const handle = await ext.open();
+      await ext.open('https://example.test/other', 'Other session', 'sess-other');
+      const [activeGroup, otherGroup] = (await ext.daemonGroups())!;
+      ext.mock.groups.get(activeGroup!.groupId)!.color = 'purple';
+      ext.mock.groups.get(otherGroup!.groupId)!.color = 'orange';
+      ext.mock.chrome.tabGroups.get.mockClear();
+
+      for (let index = 0; index < 3; index++) {
+        await ext.bridge.dispatchPageCommand({ ...handle, method: 'Input.dispatchMouseEvent',
+          params: { type: 'mouseWheel', x: 10, y: 20, deltaX: 0, deltaY: 10 }, requester: ext.requester });
+      }
+      expect(ext.mock.chrome.tabGroups.get.mock.calls).toEqual(Array.from({ length: 3 }, () => [activeGroup!.groupId]));
+      expect(await ext.daemonGroups()).toMatchObject([
+        { color: 'purple', lastStep: { kind: 'scroll' } }, { color: 'blue' },
+      ]);
+
+      const close = ext.mock.openPopup(() => {});
+      try {
+        await vi.waitFor(async () => expect(await ext.daemonGroups()).toMatchObject([
+          { color: 'purple' }, { color: 'orange' },
+        ]));
+      } finally { close(); }
+    } finally { ext.dispose(); }
+  });
+
   it('connects for the popup that woke a sleeping worker, before its stored tabs were read', async () => {
     const mock = createMockChrome();
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');

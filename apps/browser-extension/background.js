@@ -341,10 +341,10 @@ export function createExtensionController(chromeApi) {
     return groups;
   }
 
-  /** Chrome 145 changes a group's colour without sending `tabGroups.onUpdated`, so it is also read when the groups are looked at or used. */
-  async function readGroupColors() {
+  /** Chrome 145 can change a colour without `tabGroups.onUpdated`. Reconcile the groups being viewed or used. */
+  async function readGroupColors(groups = sessionGroups.values()) {
     let changed = false;
-    await Promise.all([...sessionGroups.values()].map(async (group) => {
+    await Promise.all([...groups].map(async (group) => {
       // The group may have closed meanwhile; its tabs then report their own removal.
       const color = (await chromeApi.tabGroups?.get(group.groupId).catch(() => null))?.color;
       if (!color || color === group.color) return;
@@ -354,8 +354,8 @@ export function createExtensionController(chromeApi) {
     return changed;
   }
 
-  function followGroupColors() {
-    void readGroupColors().then((changed) => { if (changed) publishTabGroups(); });
+  function followGroupColors(groups) {
+    void readGroupColors(groups).then((changed) => { if (changed) publishTabGroups(); });
   }
 
   function publishTabGroups() {
@@ -376,7 +376,7 @@ export function createExtensionController(chromeApi) {
       && Date.now() - group.lastStep.at < TAB_GROUP_RECENT_STEP_MS) return;
     group.lastStepTabId = record.tabId;
     group.lastStep = { kind, ...(target ? { target } : {}), at: Date.now() };
-    followGroupColors();
+    followGroupColors([group]);
     publishTabGroups();
   }
 
