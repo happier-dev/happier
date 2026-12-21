@@ -455,6 +455,7 @@ function createAgentCatalogActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'agents.models.list', executionPlacement: 'machine', approval: {result: 'required'},
+    originalExecution: { machineAdmission: 'requester_use' },
     title: 'List agent models',
     sideEffectClass: 'read',
     description: `List available models for an agent backend. With purpose "llm_task_runner" and a task (${LLM_TASK_IDS_V1.join(', ')}), report which Agent and model that background task runs on the machine: the stored choice when one is set, otherwise what Auto picks among the ready Agents, or why nothing is ready. Omit serverId; the authenticated host binds the Home.`,
@@ -489,6 +490,7 @@ function createAgentCatalogActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'agents.config_options.list', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
+    originalExecution: { machineAdmission: 'requester_use' },
     title: 'List agent config options',
     sideEffectClass: 'read',
     description: 'List configurable option definitions for an agent backend without exposing current values. Supply modelId to include that model’s declared options and allowed values alongside session-wide options. Omit serverId; the authenticated host binds the Home.',
@@ -696,7 +698,7 @@ function createAgentInventoryActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'machines.agents.list', executionPlacement: 'machine', approval: {result: 'required'},
-    originalExecution: { requesterCredentials: 'none' },
+    originalExecution: { requesterCredentials: 'none', machineAdmission: 'requester_use' },
     title: 'List agents on a machine',
     sideEffectClass: 'read',
     description: 'Read daemon-owned Agent installation, sign-in, platform and update facts for a machine.',

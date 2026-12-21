@@ -2164,10 +2164,6 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       if (request.action === 'cancel' || !root?.selectedProviderConnection) {
         return rpcHandler(request, { signal: context.signal, accountScope: scope });
       }
-      const selected = root.selectedProviderConnection;
-      if (request.machineId !== selected.machineId || request.connectionId !== selected.catalog.connections[0]?.id) {
-        return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }) };
-      }
       const operation = createInvocationSavedSecretOperationContextV1({
         credentials: root.credentials, machineAdmission: root.machineAdmission, secretSources: root.secretSources,
         serverHttpBaseUrl: root.serverHttpBaseUrl, snapshot: readProviderProjectionSnapshot(root), isCurrent: root.isCurrent,

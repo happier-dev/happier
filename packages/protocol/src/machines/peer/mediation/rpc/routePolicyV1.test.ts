@@ -500,6 +500,21 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(resolve(RPC_METHODS.SPAWN_HAPPY_SESSION, scoped)).toBeNull();
     expect(resolve(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE, scoped)).toBeNull();
   });
+  it('projects the signed model transition only from the model Action bound to a Session', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const method = SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION;
+    const scoped = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-model', binding: {
+      accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: `srv_${'a'.repeat(32)}`, machineId: 'native', installationId: 'native-installation',
+      custodianAccountId: 'custodian', actionId: 'session.model.set', requestId: 'model-request', requestEnvelopeDigest: 'b'.repeat(43),
+      target: { kind: 'session', sessionId: 'exact-session' },
+    } }).binding;
+    expect(resolve(method, scoped)).toBe('session.model.set');
+    expect(resolve(method, { ...scoped, target: { kind: 'machine', machineId: 'native' } })).toBeNull();
+    // Each signed Session method spends only its own declared Action.
+    expect(resolve(method, { ...scoped, actionId: SESSION_RPC_METHODS.SESSION_ROLLBACK })).toBeNull();
+    expect(resolve(SESSION_RPC_METHODS.SESSION_ROLLBACK, scoped)).toBeNull();
+  });
   it('spends only the matching filesystem transfer direction and exact Machine root', async () => {
     const { resolveMachineRpcExternalActionEffectV1 } = await import('./routePolicyV1');
     const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-transfer', binding: {

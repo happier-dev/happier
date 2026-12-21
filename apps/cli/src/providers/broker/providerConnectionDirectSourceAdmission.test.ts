@@ -234,7 +234,7 @@ describe('Provider direct source admits its shared Saved Secret before preparati
     vi.unstubAllGlobals();
   });
 
-  it.each(['source capture', 'request materialization'])('opens a different Account’s broker test with a cold catalog at %s', async (phase) => {
+  it.each(['source capture', 'request materialization', 'warm revoked catalog'] as const)('uses the custodian’s admitted secret for a different Account’s broker test at %s', async (phase) => {
     const coldSnapshot = () => {
       resetActiveAccountSettingsSnapshotForTests();
       setActiveAccountSettingsSnapshot({ source: 'network', settings, providerConnectionsCatalog,
@@ -271,8 +271,16 @@ describe('Provider direct source admits its shared Saved Secret before preparati
       if (phase === 'request materialization') coldSnapshot();
       const request = opened.projection.access.request;
       if (!request) throw new Error('Expected the broker transport');
+      if (phase === 'warm revoked catalog') {
+        vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [] } });
+      }
       const sending = request({ method: 'POST', pathAndQuery: '/v1/responses',
         headers: { authorization: 'Bearer requester-must-not-cross' } });
+      if (phase === 'warm revoked catalog') {
+        await expect(sending).rejects.toMatchObject({ failure: { reasonCode: 'provider_secret_missing' } });
+        expect(upstream).not.toHaveBeenCalled();
+        return;
+      }
       await expect(sending).resolves.toMatchObject({ status: 200 });
       const response = await sending;
       await response.body?.cancel();

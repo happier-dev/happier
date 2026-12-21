@@ -9,7 +9,7 @@ import { measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executo
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { isProviderActionIdV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
-import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
+import { readSignedSessionActionRpcV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { createOriginDaemonApprovalOutcomePublisher } from './approvals/publishOutcome';
 import { timeApprovalPhase, withApprovalActionTrace } from '@/daemon/externalActions/webLatencyTrace';
 import { createSessionReadStateActionDeps } from '@/api/sessionReadStateActionDeps';
@@ -2128,8 +2128,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           // Message input uses its live publisher or the Machine enqueue/resume
           // path. Retained Session effects bind the exact Session before signing.
           target = reconciliation.kind === 'ready' && (reconciliation.sessionPlacementFromTarget
-            || spec.originalExecution?.nativePurpose === 'session_board_write' || actionId === SESSION_ROLLBACK_ACTION_ID_V1
-            || readRetainedSessionActionRpcMethodV1(actionId) !== undefined)
+            || spec.originalExecution?.nativePurpose === 'session_board_write'
+            || readSignedSessionActionRpcV1(actionId) !== undefined)
             ? { kind: 'session', sessionId: sessionDispatch.sessionId }
             : actionId === 'session.message.send' ? resolveProtectedSessionInputActionTarget(sessionDispatch)
               : { kind: 'machine', machineId: sessionDispatch.machineId };
@@ -2588,8 +2588,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           // That Machine runs the Session without this sign-in. What the CLI does itself, over the Home and the
           // Session's own channel, continues below; work declared for the Machine stays refused.
           const spec = isActionRefusedWithoutRequesterSignInV1(result) ? await loadActionSpec(ActionIdSchema.parse(actionId)) : null;
-          if (spec?.executionPlacement !== 'session' || spec.originalExecution?.machineAdmission
-            || spec.originalExecution?.accountRoot) return result;
+          const machineAdmission = spec?.originalExecution?.machineAdmission;
+          if (spec?.executionPlacement !== 'session' || machineAdmission === 'requester_own_work'
+            || machineAdmission === 'custodian_only' || spec.originalExecution?.accountRoot) return result;
         }
         const signal = combineInvocationSignals(invocationSignal, context?.signal);
         let sessionMemoryEnabled: boolean | undefined;

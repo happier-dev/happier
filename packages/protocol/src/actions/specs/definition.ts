@@ -486,9 +486,11 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
      * Home admits it with Use (owner ruling 2026-11-23 ~15:10Z) instead of its private raw route's policy;
      * the receiving daemon's placement owner and the Action's domain owner still decide isolation and
      * whose Session or server it is. Custodian-only Actions use the Machine custodian's identity.
-     * Never serialized.
+     * Requester use/manage admit the signed Action at the declared role. The raw RPC
+     * retains its own route policy. Never serialized.
      */
-    machineAdmission: z.optional(z.enum(['requester_own_work', 'custodian_only'])),
+    machineAdmission: z.optional(z.enum(['requester_own_work', 'requester_use', 'requester_manage', 'custodian_only'])),
+    selectedProviderConnectionInputKey: z.optional(z.enum(['connectionId', 'sourceConnectionId'])),
   })),
   /** Explicit host-stamped caller authority for a Plugin Action. */
   pluginCallerPolicy: z.optional(ActionPluginCallerPolicySchema),

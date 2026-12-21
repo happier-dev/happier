@@ -1,11 +1,15 @@
 import { connect } from 'node:net';
+import axios from 'axios';
+import tweetnacl from 'tweetnacl';
+import { onTestFinished, vi } from 'vitest';
 import {
   IROH_MACHINE_ADMISSION_PATH,
   IROH_MACHINE_APPLICATION_CAPABILITY_HEADER,
   IROH_MACHINE_APPLICATION_PORT_HEADER,
   IROH_MACHINE_REMOTE_ENDPOINT_HEADER,
 } from '@happier-dev/iroh-native/node';
-import { encodeProviderBrokerAuthorityV1, type SignedProviderBrokerModelRouteGrantV1 } from '@happier-dev/protocol';
+import { encodeProviderBrokerAuthorityV1, formatSharedSavedSecretRefV1, type SignedProviderBrokerModelRouteGrantV1 } from '@happier-dev/protocol';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import type { IrohProviderBrokerHandshake } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/contributions';
 import type { ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
@@ -16,6 +20,48 @@ import type { ProviderContributionRegistryView } from '@/providers/registry';
 import { createPeerMediationLoopbackApp } from '@/daemon/peer/mediation/loopback/server';
 import type { DirectRouteGrantTrustRoot } from '@/daemon/peer/mediation/verifyRouteGrantSignature';
 import type { DaemonProviderBrokerRuntime } from './daemonProviderBrokerRuntime';
+import * as persistence from '@/persistence';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot,
+  type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+
+/** Use the real Account and Saved Secret owners with a simulated Home and credential store. */
+export function installBrokerSavedSecretHome(
+  token: string,
+  readSnapshot: () => ActiveAccountSettingsSnapshot,
+): void {
+  const { publicKey, secretKey: machineKey } = tweetnacl.box.keyPair();
+  const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+  const initial = readSnapshot();
+  if (initial.scopeKey !== scopeKey) throw new Error('Saved Secret fixture scope must match its credentials');
+  setActiveAccountSettingsSnapshot({ ...initial, savedSecretResources: [] });
+  const credentials = vi.spyOn(persistence, 'readStoredCredentials')
+    .mockResolvedValue({ token, encryption: { type: 'dataKey', machineKey, publicKey } });
+  const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    if (!String(url).endsWith('/v1/account/saved-secrets/resources/materials')
+      || config?.headers?.Authorization !== `Bearer ${token}`) throw new Error('Unexpected Saved Secret Home request');
+    const resources = (readSnapshot().savedSecretResources ?? []).map(resource => ({
+      resourceId: resource.resourceId,
+      encryptionMode: resource.encryptionMode,
+      storedContent: resource.storedContent,
+      recipientEnvelope: resource.resourceDataKey ? {
+        encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy',
+          dataKey: resource.resourceDataKey, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes })).toString('base64'),
+        recipientContentPublicKeyFingerprint: 'broker-test-content-key',
+      } : null,
+      entry: { ref: formatSharedSavedSecretRefV1(resource.resourceId), source: 'shared_resource',
+        relationship: resource.relationship ?? 'owner', name: resource.displayName, kind: resource.kind,
+        ownerAccountId: resource.ownerAccountId, revision: resource.revision, materialStatus: resource.materialStatus,
+        capabilities: { use: resource.capabilities?.use ?? true, rename: false, rotate: false, manageAccess: false, delete: false } },
+    }));
+    return { status: 200, data: { resources } };
+  });
+  onTestFinished(() => {
+    get.mockRestore();
+    credentials.mockRestore();
+    resetActiveAccountSettingsSnapshotForTests();
+  });
+}
 
 export async function admitProviderBrokerTestStream(
   runtime: DaemonProviderBrokerRuntime,

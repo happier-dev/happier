@@ -21,17 +21,14 @@ import { readProjectExecutionOutputMachineAdmissionMethodV1, readSessionOperatio
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { isPrivateSessionSpawnRpcMethodV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/governanceV1';
-import { isRequesterProjectExecutionActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
-import { isProjectWorkerCopyInspectActionIdV1, PROJECT_WORKER_STATUS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import { isDeploymentActionIdV1, isStoredDeploymentExecutionActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { getActionSpec, SignedRootActionIdSchema, PluginPublicationActionOutputSchemas } from '@happier-dev/protocol/actions/actionSpecs';
-import { ActionIdSchema, isLiveAgentInventoryActionIdV1, isMachineAgentInventoryReadActionIdV1, RuntimeActionIdV1Schema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, RuntimeActionIdV1Schema, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isBrowserRuntimeActionId } from '@happier-dev/protocol/actions/executor/browser';
 import { isComputerRuntimeActionId } from '@happier-dev/protocol/actions/executor/computer';
 import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions';
 import { NpmRegistryProfileActionOutputSchemasV1 } from '@happier-dev/protocol/actions/npmRegistryProfileActionFamily';
 import { isProviderActionIdV1, resolveProviderActionRpcRouteV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
-import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { readMachineIrohEndpointAuthorityV1, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
@@ -1179,15 +1176,11 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
     // Keep its signed root while consuming the existing spawn role/isolation policy.
     const operationActionId = input.actionId === 'template.instantiate' ? 'session.spawn_new' : input.actionId;
     const spawnSetup = input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && input.sessionSpawnAdmission?.machineSetupRequested === true;
-    const requesterCopyPreview = !input.rpcMethod && isProjectWorkerCopyInspectActionIdV1(input.actionId);
     let requiredRole = spawnSetup ? 'manage' : input.requiredRole ?? 'use';
-    if (requesterCopyPreview) requiredRole = 'manage';
     const runtimeAction = RuntimeActionIdV1Schema.safeParse(input.actionId);
     const browserAction = runtimeAction.success && isBrowserRuntimeActionId(runtimeAction.data);
     if (input.actionId && requiredMachineRoleForBrowserAction(input.actionId) === 'manage') requiredRole = 'manage';
     let method = input.rpcMethod;
-    const requesterProviderRole = method ? undefined : readRequesterProviderMachineActionRoleV1(input.actionId);
-    if (requesterProviderRole === 'manage') requiredRole = 'manage';
     // A signed requester own-work Action (its spec declares it: Session create/open/fork/message,
     // the requester's own MCP server Test) is admitted with Use under the owner ruling of
     // 2026-11-23 ~15:10Z; its domain owner and the receiving daemon's placement owner decide
@@ -1197,13 +1190,10 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
     const declaredAdmission = operationAction?.success === true
         ? getActionSpec(operationAction.data).originalExecution?.machineAdmission : undefined;
     if (declaredAdmission === 'custodian_only' && !access.owned) return { kind: 'denied', code: 'custodian_only' };
-    const requesterOwnWork = declaredAdmission === 'requester_own_work'
-        || !method && input.externalSessionCloud === true;
-    // Requester own work (Project definitions included, by their spec declaration), worker status
-    // and copy review use signed Account admission and native requester custody. Their raw RPCs
-    // stay custodian-only.
-    const requesterActionIngress = requesterOwnWork || requesterCopyPreview || requesterProviderRole !== undefined
-        || input.actionId === PROJECT_WORKER_STATUS_ACTION_ID_V1;
+    const requesterActionIngress = declaredAdmission === 'requester_own_work'
+        || !method && (declaredAdmission === 'requester_use' || declaredAdmission === 'requester_manage'
+            || input.externalSessionCloud === true);
+    if (!method && declaredAdmission === 'requester_manage') requiredRole = 'manage';
     if (input.actionId && !method) {
         const actionId = SignedRootActionIdSchema.safeParse(input.actionId);
         const spec = actionId.success ? getActionSpec(actionId.data) : null;
@@ -1225,10 +1215,8 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
         // Runtime Browser Actions use the signed Action executor rather than a
         // raw RPC binding. Its role owner above and the receiver's profile owner
         // govern guest access; absence of a raw binding is not a custody refusal.
-        // Agent inventory roots also use signed Action ingress, with no private RPC binding.
         const deploymentRoot = isDeploymentActionIdV1(input.actionId);
-        if (!method && !access.owned && !requesterActionIngress && !browserAction && !isRequesterProjectExecutionActionV1(input.actionId)
-            && !isMachineAgentInventoryReadActionIdV1(input.actionId) && !isLiveAgentInventoryActionIdV1(input.actionId) && !deploymentRoot) {
+        if (!method && !access.owned && !requesterActionIngress && !browserAction && !deploymentRoot) {
             return { kind: 'denied', code: 'unsupported_operation' };
         }
         // A grantee runs deployment roots with Manage. Use keeps only a stored,

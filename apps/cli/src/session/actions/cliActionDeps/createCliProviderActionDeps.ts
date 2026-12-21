@@ -104,19 +104,16 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
   const scopeKey = runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(params.credentials));
   const readDescribeProjection = (context: ActionExecutorContext) =>
     readExternalActionRequesterPolicy(PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1, context)?.providerDescribe;
-  const usesSignedModelManagement = (context: ActionExecutorContext, request: ProviderActionRequestV1): boolean => {
+  const readForeignRequesterRootRole = (context: ActionExecutorContext) => {
     const root = context.externalActionExecutionAuthorization?.binding;
-    return !!root && root.accountId !== root.custodianAccountId
-      && root.target.kind === 'machine' && isProviderModelLoadActionRequestV1(request)
-      && root.target.machineId === request.input.machineId && root.actionId === request.actionId
-      && params.operationContext !== undefined && params.executeProviderForAccount !== undefined
-      && (request.actionId === PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.cancel
-        || params.operationContext.selectedProviderConnection !== undefined);
+    return root && root.accountId !== root.custodianAccountId && root.target.kind === 'machine'
+      ? readRequesterProviderMachineActionRoleV1(root.actionId) : undefined;
   };
   const execute = createProviderActionExecuteV1({
     assertCurrent: (context, request) => {
       context.signal?.throwIfAborted();
-      if (usesSignedModelManagement(context, request)) return;
+      if (request.actionId === PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.cancel
+        && readForeignRequesterRootRole(context) && params.operationContext && params.executeProviderForAccount) return;
       if (selectedProviderConnectionInputKeyV1(request.actionId) && params.operationContext?.selectedProviderConnection) return;
       if (request.actionId === PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 && readDescribeProjection(context)) return;
       const active = params.operationContext ? params.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
@@ -199,7 +196,9 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
         && params.operationContext?.selectedProviderConnection) {
         return params.projectModelsForAccount!({ ...request.input, machineId }, context);
       }
-      if (requesterModelLoad && usesSignedModelManagement(context, request)) {
+      if (requesterModelLoad && requesterAction && readForeignRequesterRootRole(context)
+        && (request.actionId === PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.cancel
+          || params.operationContext?.selectedProviderConnection)) {
         return params.executeProviderForAccount!(request, context);
       }
       if (params.operationContext && (requesterProjection || requesterAction)) {

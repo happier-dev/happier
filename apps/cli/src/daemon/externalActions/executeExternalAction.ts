@@ -1,4 +1,5 @@
 import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
+import { selectedProviderConnectionInputKeyV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
@@ -933,6 +934,15 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
       execution: reconciliation.execution,
     });
+  }
+  const selectedProviderConnection = invocation?.selectedProviderConnection;
+  if (selectedProviderConnection) {
+    const key = selectedProviderConnectionInputKeyV1(actionId.data);
+    if (!key || readRecord(decodedInput)[key] !== selectedProviderConnection.catalog.connections[0]?.id) {
+      return prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId,
+        execution: { ok: false, errorCode: 'provider_authorization_changed',
+          error: 'provider_authorization_changed', effectAttempted: false } });
+    }
   }
   const savedDescribeCodec = executionAuthorization?.success && executionAuthorization.data.providerDescribeCodec;
   const providerDescribe = invocation?.requesterPolicy?.providerDescribe;

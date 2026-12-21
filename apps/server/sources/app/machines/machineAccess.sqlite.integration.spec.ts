@@ -361,6 +361,31 @@ describe('Machine current access (real SQLite)', () => {
             .toMatchObject({ kind: 'denied', code: 'unsupported_operation' });
     });
 
+    // One spec declaration decides requester ingress for every migrated family; Providers project
+    // their Action owner's role into it. A requester who is not the Machine owner is admitted at the
+    // declared role only, a person without that role is refused, and an outsider's own Manage grant
+    // on another Machine never reaches this one.
+    it.each([
+        ['projects.worker.status', 'use'], ['projects.open', 'use'], ['projects.trust.list', 'use'], ['projects.trust.revoke', 'use'],
+        ['machines.agents.list', 'use'], ['agents.models.list', 'use'], ['agents.config_options.list', 'use'],
+        ['review.engines.list', 'use'], ['providers.models.list', 'use'], ['providers.usage.refresh', 'use'],
+        ['projects.worker.copy.inspect', 'manage'],
+    ] as const)('admits declared requester ingress for %s at %s only', async (actionId, role) => {
+        const f = await fixture();
+        const other = await fixture();
+        const requester = await account();
+        const lacking = await account();
+        const outsider = await account();
+        await grant(f.owner.id, f.machine.id, requester.id, role === 'manage' ? 'admin' : 'view');
+        if (role === 'manage') await grant(f.owner.id, f.machine.id, lacking.id, 'view');
+        await grant(other.owner.id, other.machine.id, outsider.id, 'admin');
+        const admit = (actorAccountId: string) => access.resolveMachineAdmission({ actorAccountId, machineId: f.machine.id, actionId });
+        expect(await admit(requester.id), actionId)
+            .toMatchObject({ kind: 'admitted', actorAccountId: requester.id, custodianAccountId: f.owner.id, role });
+        expect(await admit(lacking.id), actionId).toMatchObject({ kind: 'denied', code: 'access_denied' });
+        expect(await admit(outsider.id), actionId).toMatchObject({ kind: 'denied', code: 'access_denied' });
+    });
+
     it('admits a granted requester to read native models through signed Action ingress', async () => {
         const { owner, machine } = await fixture();
         const requester = await account();

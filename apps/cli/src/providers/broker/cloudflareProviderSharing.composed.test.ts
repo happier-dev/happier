@@ -12,7 +12,7 @@ import { createProviderConnectionHttpTransport } from './providerConnectionHttpT
 import { openPinnedHttpStream, type PinnedHttpStreamRequest } from '@/network/pinnedHttp';
 import { createTeamCredentialBrokerSourceOwner } from './teamCredentialBrokerSourceOwner';
 import { startDaemonProviderBrokerRuntime } from './daemonProviderBrokerRuntime';
-import { admitProviderBrokerTestStream } from './providerBroker.testkit';
+import { admitProviderBrokerTestStream, installBrokerSavedSecretHome } from './providerBroker.testkit';
 import { PROVIDER_BROKER_ENDPOINT_PATH_HEADER, PROVIDER_BROKER_MODEL_ID_HEADER,
   PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH } from './providerBrokerPrivateProtocol';
 import { createTeamCredentialExternalModelCatalog } from './teamCredentialModelCatalog';
@@ -39,6 +39,7 @@ import {
 import type { ProviderSettingsV1 } from '@happier-dev/protocol';
 import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { createProviderProbeHttpClient } from '@/providers/probe/client';
@@ -55,6 +56,7 @@ const baseUrl = 'https://gateway.ai.cloudflare.com/v1/account/gateway/openai';
 const machineId = 'custodian-machine';
 const agentTargetKey = 'agent:happier.agent.codex/codex';
 const token = 'cf-u3-synthetic-custodian-token';
+const custodianHomeToken = 'cloudflare-custodian';
 const application = { agentTargetKey,
   implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
   endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' as const };
@@ -120,7 +122,7 @@ async function sourceFixture(sourceMachineId = machineId, encrypted = false, reg
     ? sealSavedSecretResourceStoredContentV1({ resourceId: 'cloudflare-secret', mode: 'e2ee', resourceDataKey,
       randomBytes: length => new Uint8Array(length).fill(19), content: secretContent })
     : sealSavedSecretResourceStoredContentV1({ resourceId: 'cloudflare-secret', mode: 'plain', content: secretContent });
-  const buildSnapshot = (): ActiveAccountSettingsSnapshot => ({ source: 'cache', scopeKey: 'cloudflare-custodian',
+  const buildSnapshot = (): ActiveAccountSettingsSnapshot => ({ source: 'cache', scopeKey: resolveAccountSettingsScopeKeyForToken(custodianHomeToken),
     settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
     providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(settings).catalog },
     savedSecretCatalogState: 'ready', savedSecretResources: secretPresent ? [{ resourceId: 'cloudflare-secret',
@@ -393,6 +395,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
       active: true, kind: 'persistent', metadata: '{}', operationProtocolCapabilitiesRevision: 1,
       operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId: 'a'.repeat(64) } } } });
     const fixture = await sourceFixture(home.broker.id, false, true, 'openai-responses', sourceKind);
+    installBrokerSavedSecretHome(custodianHomeToken, fixture.snapshot);
     const shared = await inTx(tx => createTeamCredentialResourceInTx(tx, { actorAccountId: home.custodian.id,
       authentication: teamAuthentication, resourceId: crypto.randomUUID(), teamId: home.team.id,
       displayName: plainPrivateLabel('Cloudflare source'), source: fixture.source, deliveryPolicy: { preferredAllowedModes: ['brokered'] },

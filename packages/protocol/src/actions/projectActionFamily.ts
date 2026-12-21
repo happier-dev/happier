@@ -389,7 +389,9 @@ function row<const Id extends ProjectActionIdV1>(id: Id) {
           && choice.destination.machineId !== workspace.machineId;
       } },
     } : {}),
-    originalExecution: { accountRoot: 'allowed' }, title: PROJECT_ACTION_COPY[id][0],
+    originalExecution: { accountRoot: 'allowed',
+      ...(isRequesterProjectExecutionActionV1(id) ? { machineAdmission: 'requester_use' as const } : {}) },
+    title: PROJECT_ACTION_COPY[id][0],
     approvalPresentation: {
       ...(id === 'projects.script.run' || id === 'projects.compute.exec' ? { referenceForField: (path: string, value: unknown, input: unknown) => {
         if (typeof value !== 'string') return undefined;

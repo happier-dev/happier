@@ -46,6 +46,8 @@ export type SocketRpcSessionWriteClassificationV1 = Readonly<{
   machineScope?: true;
   /** New provider work or workspace mutation requires the Session owner's current Machine access at RPC admission. */
   startsAgentWork?: true;
+  /** Exact signed Session route. Retained custody opens the addressed Session's own material. */
+  signedSessionEffect?: 'exact' | 'retained_custody';
   /** Token calls are admitted only when the canonical row declares an Action. */
   actionId?: ActionId;
   serverMintedContext?: 'session.read' | 'session.permission.respond' | 'session.presentation.origin' | 'session.mcpApp';
@@ -69,7 +71,7 @@ type RpcMethodValue = (typeof RPC_METHODS)[keyof typeof RPC_METHODS]
   | Extract<(typeof import('./methods.js'))[keyof typeof import('./methods.js')], string>;
 type DeclaredSessionRpcMethod = (typeof SESSION_RPC_METHODS)[keyof typeof SESSION_RPC_METHODS];
 type DeclaredSessionRpcAuthority = SocketRpcSessionWriteAuthorityV1 | (
-  Pick<SocketRpcSessionWriteClassificationV1, 'authority' | 'actionId' | 'machineScope' | 'startsAgentWork' | 'serverMintedContext' | 'sessionIdParam'>
+  Pick<SocketRpcSessionWriteClassificationV1, 'authority' | 'actionId' | 'machineScope' | 'startsAgentWork' | 'serverMintedContext' | 'sessionIdParam' | 'signedSessionEffect'>
   & Partial<Pick<SocketRpcSessionWriteClassificationV1, 'routeToSessionOwnerDaemon' | 'optionalSessionScope'>>
 ) | null;
 
@@ -108,7 +110,7 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   [SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION]: 'sessionOwner',
   [SESSION_RPC_METHODS.SESSION_GUARD_NOTICE]: 'sessionOwner',
   [SESSION_RPC_METHODS.SESSION_PROVIDER_CLI_ATTACH_PREPARE]: 'sessionOwner',
-  [SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION]: { authority: 'submitAgentInput', actionId: SESSION_MODEL_SET_ACTION_ID_V1 },
+  [SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION]: { authority: 'submitAgentInput', actionId: SESSION_MODEL_SET_ACTION_ID_V1, signedSessionEffect: 'retained_custody' },
   [SESSION_RPC_METHODS.SESSION_ROLE_SET]: 'submitAgentInput',
   [SESSION_RPC_METHODS.SESSION_ROLES_CONFIGURATION_SET]: 'submitAgentInput',
   [SESSION_RPC_METHODS.SESSION_ROLES_OVERRIDE_SET]: 'submitAgentInput',
@@ -157,7 +159,7 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   [SESSION_RPC_METHODS.EXECUTION_RUN_WAIT]: { authority: 'readTranscript', machineScope: true },
   [SESSION_RPC_METHODS.EXECUTION_RUN_BROKER_AUTHORITY_RESOLVE_V1]: 'sessionOwner',
   [SESSION_RPC_METHODS.EXECUTION_RUN_ACTION]: { authority: 'sessionOwner', machineScope: true, startsAgentWork: true },
-  [SESSION_RPC_METHODS.SESSION_ROLLBACK]: { authority: 'submitAgentInput', actionId: SESSION_ROLLBACK_ACTION_ID_V1, startsAgentWork: true },
+  [SESSION_RPC_METHODS.SESSION_ROLLBACK]: { authority: 'submitAgentInput', actionId: SESSION_ROLLBACK_ACTION_ID_V1, startsAgentWork: true, signedSessionEffect: 'exact' },
   [SESSION_RPC_METHODS.SESSION_CHECKPOINT_CODE_ROLLBACK]: { authority: 'submitAgentInput', startsAgentWork: true },
   [SESSION_RPC_METHODS.SESSION_CHECKPOINT]: { authority: 'submitAgentInput', startsAgentWork: true },
   [SESSION_RPC_METHODS.SESSION_RESTORE]: { authority: 'submitAgentInput', startsAgentWork: true },
@@ -339,10 +341,18 @@ export function resolveSocketRpcSessionAuthorization(
   return SOCKET_RPC_SESSION_WRITE_AUTHORIZATION.get(normalized) ?? null;
 }
 
-/** A signed model change spends the registered native effect's Session authority. */
+const signedSessionEffectsByActionId = new Map<string, SocketRpcSessionWriteClassificationV1>(
+  [...SOCKET_RPC_SESSION_WRITE_AUTHORIZATION.values()].flatMap(rule =>
+    rule.signedSessionEffect && rule.actionId ? [[rule.actionId, rule] as const] : []),
+);
+
+export function readSignedSessionActionRpcV1(actionId: string): SocketRpcSessionWriteClassificationV1 | undefined {
+  return signedSessionEffectsByActionId.get(actionId);
+}
+
 export function readRetainedSessionActionRpcMethodV1(actionId: string): string | undefined {
-  const method = SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION;
-  return SOCKET_RPC_SESSION_WRITE_AUTHORIZATION.get(method)?.actionId === actionId ? method : undefined;
+  const rule = readSignedSessionActionRpcV1(actionId);
+  return rule?.signedSessionEffect === 'retained_custody' ? rule.method : undefined;
 }
 
 /** These read-only routes may prove Session ownership without acquiring new work authority. */

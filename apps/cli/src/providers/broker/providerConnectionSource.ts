@@ -431,51 +431,43 @@ async function admitProviderConnectionSourceSavedSecrets(
   }
 }
 
-/** A broker projection can encounter a withdrawn ambient catalog even after
- * the Home admitted the Team request. Admit the exact source references in
- * the custodian's Account before inspecting or rendering them again. */
+/** A new broker open or request acquires the custodian's selected references
+ * before using the catalog. Native installation supplies an admitted snapshot. */
 async function projectBrokerSourceWithSavedSecretAdmission(input: Readonly<{
   source: ProviderConnectionSource;
   machineId: string;
   snapshot: ActiveAccountSettingsSnapshot;
-  getAccountSettingsSnapshot: () => ActiveAccountSettingsSnapshot | null;
   brokerSignal?: AbortSignal;
   captureOnly?: true;
-  readTransport: () => ProviderCredentialTransportV1 | undefined;
+  transport?: ProviderCredentialTransportV1;
   project(snapshot: ActiveAccountSettingsSnapshot, materializer: SavedSecretMaterializerV1): ResolveResult;
 }>) {
-  const project = (snapshot: ActiveAccountSettingsSnapshot, isCurrent?: () => boolean) => {
-    const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, {
-      reuseOpenedContents: !input.captureOnly,
-      isCurrent,
-    });
-    return { result: input.project(snapshot, materializer), snapshot, materializer };
-  };
-  const initial = project(input.snapshot, input.captureOnly ? () => !input.brokerSignal?.aborted : undefined);
+  let snapshot = input.snapshot;
   const expectedScopeKey = input.snapshot.scopeKey;
   const signal = input.brokerSignal;
-  if (initial.result.ok || initial.result.error.savedSecretReason !== 'reference_unavailable' || !signal || !expectedScopeKey) {
-    return initial;
-  }
   const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
-  const isCurrent = () => !signal.aborted
-    && getActiveAccountSettingsSnapshotLifetimeToken() === lifetime
-    && input.getAccountSettingsSnapshot()?.scopeKey === expectedScopeKey;
-  const admitted = await admitProviderConnectionSourceSavedSecrets({
-    source: input.source, machineId: input.machineId, expectedScopeKey, signal,
-  }, input.snapshot, input.readTransport());
-  if (!admitted.ok) return { ...initial, result: admitted };
-  if (!isCurrent()) {
-    return { ...initial, result: fail('provider_authorization_changed', input.source, input.machineId) };
+  if (signal) {
+    if (!expectedScopeKey) return fail('provider_authorization_changed', input.source, input.machineId);
+    const admitted = await admitProviderConnectionSourceSavedSecrets({
+      source: input.source, machineId: input.machineId, expectedScopeKey, signal,
+    }, snapshot, input.transport);
+    if (!admitted.ok) return admitted;
+    // Keep connection and grant facts fixed for this projection.
+    snapshot = {
+      ...snapshot,
+      savedSecretResources: admitted.snapshot.savedSecretResources,
+      savedSecretCatalogState: admitted.snapshot.savedSecretCatalogState,
+      settingsSecretsReadKeys: admitted.snapshot.settingsSecretsReadKeys,
+    };
   }
-  // Keep the connection and grant facts from this projection. Only the Saved
-  // Secret owner's newly admitted data replaces the initial snapshot fields.
-  return project({
-    ...input.snapshot,
-    savedSecretResources: admitted.snapshot.savedSecretResources,
-    savedSecretCatalogState: admitted.snapshot.savedSecretCatalogState,
-    settingsSecretsReadKeys: admitted.snapshot.settingsSecretsReadKeys,
-  }, isCurrent);
+  const isCurrent = signal ? () => !signal.aborted
+    && getActiveAccountSettingsSnapshotLifetimeToken() === lifetime : undefined;
+  const materializer = createSavedSecretMaterializerFromSnapshotV1(snapshot, {
+    reuseOpenedContents: !input.captureOnly,
+    isCurrent,
+  });
+  const result = input.project(snapshot, materializer);
+  return result.ok ? { ok: true as const, source: result.snapshot, snapshot, materializer } : result;
 }
 
 /** Direct material captures plaintext and therefore pins the exact Saved
@@ -608,9 +600,8 @@ export async function materializeProviderConnectionBrokerSource(input: Readonly<
     source: input.expected.source,
     machineId: input.expected.machineId,
     snapshot: accountSnapshot,
-    getAccountSettingsSnapshot: input.getAccountSettingsSnapshot,
     brokerSignal: input.brokerSignal,
-    readTransport: () => input.expected.credentialRef.transport,
+    transport: input.expected.credentialRef.transport,
     project: (snapshot, savedSecretMaterializer) => resolveProviderConnectionBrokerSource({
       source: input.expected.source, machineId: input.expected.machineId,
       endpointTemplateId: input.expected.endpoint.endpointTemplateId,
@@ -630,13 +621,12 @@ export async function materializeProviderConnectionBrokerSource(input: Readonly<
         : {}),
     }),
   });
-  const current = projected.result;
-  if (!current.ok) return current;
-  if (input.requireContribution && !current.snapshot.provider) {
+  if (!projected.ok) return projected;
+  if (input.requireContribution && !projected.source.provider) {
     return fail('provider_authorization_changed', input.expected.source, input.expected.machineId);
   }
   return resolveRuntimeProviderCredential({
-    credentialRef: current.snapshot.credentialRef,
+    credentialRef: projected.source.credentialRef,
     // Broker source selection already refused native external material.
     // Render through the same Saved Secret owner and its request-local opens.
     resolveSavedSecretMaterializer: async () => projected.materializer,
@@ -769,14 +759,13 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
       // only the protocol, so refuse ambiguity rather than guessing among
       // same-protocol Provider destinations.
       if (endpoints.length !== 1) return unavailable('endpoint_selection_unavailable');
-      const { result: resolved } = await projectBrokerSourceWithSavedSecretAdmission({
+      const resolved = await projectBrokerSourceWithSavedSecretAdmission({
         source: request.source,
         machineId: input.machineId,
         snapshot: accountSnapshot,
-        getAccountSettingsSnapshot: input.getAccountSettingsSnapshot,
         brokerSignal: request.signal,
         captureOnly: true,
-        readTransport: () => exactSelection?.credentialTransport ?? selectCredential({
+        transport: exactSelection?.credentialTransport ?? selectCredential({
           record: resolution.record, protocol: request.application.protocol,
         })?.transport,
         project: (snapshot, savedSecretMaterializer) => projectProviderConnectionBrokerSource({
@@ -796,10 +785,10 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
         preserveBrokerSourceHealthFailure(resolved.error);
         return unavailable('source_selection_unavailable');
       }
-      if (resolved.snapshot.provider && resolved.snapshot.activationOccurrenceId === null) {
+      if (resolved.source.provider && resolved.source.activationOccurrenceId === null) {
         return unavailable('activation_occurrence_unavailable');
       }
-      let endpoint = resolved.snapshot.endpoint;
+      let endpoint = resolved.source.endpoint;
       // Configuration-only grants can resolve a source without network evidence.
       // The daemon's pinned HTTP transport needs the addresses admitted for dispatch.
       if (endpoint.resolvedAddresses.length === 0) {
@@ -816,7 +805,7 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
         }
         endpoint = { ...endpoint, resolvedAddresses: dispatch.addresses };
       }
-      return { snapshot: { ...resolved.snapshot, endpoint }, registry, dnsEvidenceByEndpointUrl, applicationBaseUrl, scopeKey: captured.scopeKey };
+      return { snapshot: { ...resolved.source, endpoint }, registry, dnsEvidenceByEndpointUrl, applicationBaseUrl, scopeKey: captured.scopeKey };
     }).catch(error => {
       preserveBrokerSourceHealthFailure(error);
       return unavailable('source_currentness_unknown', error);

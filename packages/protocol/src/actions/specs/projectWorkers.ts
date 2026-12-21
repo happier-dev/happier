@@ -221,11 +221,12 @@ export const PROJECT_WORKER_ACTION_SPECS: ActionSpecArrayConcat<readonly [
     executionPlacement: machine ? 'machine' : 'account', placements: [],
     ...(retire || isProjectWorkerCopyInspectActionIdV1(id) ? {
       originalExecution: { accountRoot: 'allowed',
-        ...(isProjectWorkerCopyInspectActionIdV1(id) ? { requesterCredentials: 'none' as const } : {}),
+        ...(isProjectWorkerCopyInspectActionIdV1(id) ? { requesterCredentials: 'none' as const, machineAdmission: 'requester_manage' as const } : {}),
         ...(retire ? { daemonIngressSurfaces: ['cli', 'ui'] } : {}) },
       // Physical removal opens the selected checkout's private setup on the requester’s controller.
       ...(retire ? { requesterAccountContentDemandForInput: (input: unknown) => readRecord(input).removeTargetCopy !== undefined } : {}),
     } : {}),
+    ...(id === 'projects.worker.status' ? { originalExecution: { machineAdmission: 'requester_use' as const } } : {}),
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true,
       rpc: machine },
     bindings: { mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_'),
