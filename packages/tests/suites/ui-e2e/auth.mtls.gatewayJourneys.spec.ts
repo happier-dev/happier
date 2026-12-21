@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import {
-  expect, test, type Browser, type BrowserContext, type BrowserContextOptions, type Page, type Request,
+  errors, expect, test, type Browser, type BrowserContext, type BrowserContextOptions, type Locator, type Page, type Request,
 } from '@playwright/test';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -187,6 +187,15 @@ function certificateChoice(page: Page) {
   return page.getByTestId('welcome-mtls-primary').or(page.getByTestId('welcome-mtls-login')).filter({ visible: true });
 }
 
+async function requireCertificateEntry(control: Locator, reason: string, timeout?: number, presence = control) {
+  try {
+    await control.waitFor({ state: 'visible', timeout });
+  } catch (error) {
+    if (error instanceof errors.TimeoutError && await presence.count() === 0) test.fail(true, reason);
+    throw error;
+  }
+}
+
 async function previewCertificateConnection(page: Page, intent: 'connect' | 'replace', identity: 'A' | 'B') {
   const action = intent === 'connect' ? page.getByTestId('settings-account-identity-mtls-connect')
     : page.getByRole('button', { name: 'Replace certificate' });
@@ -201,11 +210,20 @@ async function confirmCertificateConnection(page: Page, intent: 'connect' | 'rep
   await page.getByRole('dialog').getByRole('button', { name: button }).click();
 }
 
-async function confirmCertificateSignIn(page: Page, trigger: () => Promise<void>, navigationTimeout?: number) {
+async function confirmCertificateSignIn(
+  page: Page, trigger: () => Promise<void>, navigationTimeout?: number, missingEntryReason?: string,
+) {
   const requests = certificateSignInRequests(page);
   const signInResponse = page.waitForResponse(response =>
     [directPath, claimPath].some(path => isHomeRequest(response.request(), path, 'POST')),
-  { timeout: navigationTimeout });
+  { timeout: navigationTimeout }).catch(async error => {
+    if (missingEntryReason && error instanceof errors.TimeoutError && requests.length === 0) {
+      await waitForInitialAppUi({ page, reloadOnFailure: false, timeoutMs: navigationTimeout });
+      await expect(page.getByTestId('welcome-server-unavailable')).toHaveCount(0);
+      test.fail(true, missingEntryReason);
+    }
+    throw error;
+  });
   const [, response] = await Promise.all([trigger(), signInResponse]);
   console.info(`[mtls-qa] Certificate sign-in returned HTTP ${response.status()}`);
   expect(response.ok()).toBe(true);
@@ -245,6 +263,7 @@ test('Plan 2 F3 | same-origin automatic entry once, explicit sign-out survives r
     try {
       const unrelatedAccount = await createTestAuth(ordinary.baseUrl);
       const controlPage = await control.newPage();
+      const unrelatedCertificateRequests = certificateSignInRequests(controlPage);
       const ordinaryEndpoint = gateway.origins.ordinary;
       await installAuthBootstrapStorageSnapshot(controlPage, buildAuthBootstrapStorageSnapshot({
         serverUrl: ordinaryEndpoint, auth: unrelatedAccount, mode: 'legacy', storageScope,
@@ -252,13 +271,29 @@ test('Plan 2 F3 | same-origin automatic entry once, explicit sign-out survives r
       }));
       await gotoDomContentLoadedWithRetries(controlPage, ordinaryEndpoint);
       await expectSignedIn(controlPage);
+      expect(unrelatedCertificateRequests).toHaveLength(0);
+
+      const signedInControl = await gatewayBrowser(browser);
+      try {
+        const existing = await createTestAuth(home.baseUrl, { allowPlain: true });
+        const before = certificateAccountState(home);
+        const existingPage = await signedInControl.newPage();
+        const existingCertificateRequests = certificateSignInRequests(existingPage);
+        await useIndependentAccount(existingPage, existing, await resolveCanonicalServerIdForUi(home.baseUrl));
+        await open(existingPage);
+        await expectSignedIn(existingPage);
+        expect(existingCertificateRequests, 'an existing independent sign-in does not start certificate entry').toHaveLength(0);
+        expect(certificateAccountState(home)).toEqual(before);
+      } finally {
+        await signedInControl.close();
+      }
 
       const page = await client.newPage();
       const discovery = await client.request.get(`${endpoint}/v1/features`);
       expect(discovery.status(), 'the browser credential reaches the protected Home').toBe(200);
       console.info('[mtls-qa F3] Ordinary Home opened and protected discovery returned HTTP 200');
-      test.fail(true, 'MTLS-ACCOUNT U2 owns automatic entry and deliberate sign-out; U1 admits the gateway proof');
-      const accountId = await confirmCertificateSignIn(page, () => open(page), testInfo.project.use.navigationTimeout);
+      const accountId = await confirmCertificateSignIn(page, () => open(page), testInfo.project.use.navigationTimeout,
+        'MTLS-ACCOUNT U2 has no automatic certificate start on this Home');
       console.info('[mtls-qa F3] Automatic entry opened the certificate Account');
       const afterSignIn = certificateSignInRequests(page);
       await open(page);
@@ -275,6 +310,7 @@ test('Plan 2 F3 | same-origin automatic entry once, explicit sign-out survives r
       expect(await confirmCertificateSignIn(page, () => certificateChoice(page).click())).toBe(accountId);
       await controlPage.reload();
       await expectSignedIn(controlPage);
+      expect(unrelatedCertificateRequests).toHaveLength(0);
       expect(certificateAccountState(home)).toMatchObject({
         identities: [{ accountId, providerUserId: 'A' }],
       });
@@ -307,13 +343,27 @@ test('Plan 2 F4 | cancel, connect, replace and disconnect a certificate on the s
     await open(page, securityPath);
     await expect(page.getByTestId('settings-account-recovery-key-not-applicable')).toBeVisible({ timeout: 120_000 });
     const original = certificateAccountState(home);
-    const expectRetiredCertificate = async (browserContext: BrowserContext) => {
+    const expectUnlinkedCertificateRefusal = async (browserContext: BrowserContext) => {
       const refused = await browserContext.request.post(`${endpoint}${directPath}`, { data: {} });
-      expect(refused.status(), 'the formerly linked certificate no longer signs in').toBe(403);
+      expect(refused.status(), 'an unlinked certificate cannot sign in when provisioning is closed').toBe(403);
       expect(await refused.json()).toMatchObject({ error: 'not-eligible' });
     };
-    test.fail(true, 'MTLS-ACCOUNT U3 owns certificate-specific Account security operations and confirmation');
-    console.info('[mtls-qa F4] Plain Account Security loaded');
+    await expectUnlinkedCertificateRefusal(firstBrowser);
+    expect(certificateAccountState(home)).toEqual(original);
+    if (!gateway) throw new Error('The certificate browser gateway is unavailable');
+    const independentRoute = await connectToStrictHomeGateway(gateway, 'protected', 'B');
+    const recoverIndependently = async () => {
+      const recovered = await createTestAccountRecoveryAuth(endpoint, account, 'ed25519', independentRoute.requestJson);
+      const profile = await independentRoute.requestJson(`${endpoint}${profilePath}`, {
+        headers: { authorization: `Bearer ${recovered.token}` },
+      });
+      expect(profile.status).toBe(200);
+      expect(profile.data).toMatchObject({ id: accountId });
+    };
+    await recoverIndependently();
+    console.info('[mtls-qa F4] Unlinked A was refused and independent recovery returned to the Plain Account');
+    await requireCertificateEntry(page.getByTestId('settings-account-identity-mtls-connect'),
+      'MTLS-ACCOUNT U3 and MTLS-UI have no signed-in Connect certificate entry on this Home');
     const preview = await previewCertificateConnection(page, 'connect', 'A');
     await preview.getByRole('button', { name: 'Cancel', exact: true }).click();
     expect(certificateAccountState(home)).toEqual(original);
@@ -334,7 +384,7 @@ test('Plan 2 F4 | cancel, connect, replace and disconnect a certificate on the s
     await expect.poll(() => certificateAccountState(home)).toEqual({
       accounts: original.accounts, identities: [{ accountId, providerUserId: 'B' }],
     });
-    await expectRetiredCertificate(firstBrowser);
+    await expectUnlinkedCertificateRefusal(firstBrowser);
 
     const freshCertificateBrowser = await gatewayBrowser(browser, 'B');
     try {
@@ -370,29 +420,65 @@ test('Plan 2 F4 | cancel, connect, replace and disconnect a certificate on the s
     await replacement.getByTestId('settings-account-identity-mtls-disconnect').click();
     await replacement.getByRole('button', { name: 'Disconnect', exact: true }).click();
     await expect.poll(() => certificateAccountState(home)).toEqual({ accounts: accountsBeforeDisconnect, identities: [] });
-    await expectRetiredCertificate(replacementBrowser);
-    if (!gateway) throw new Error('The certificate browser gateway is unavailable');
-    const independentRoute = await connectToStrictHomeGateway(gateway, 'protected', 'B');
-    const recovered = await createTestAccountRecoveryAuth(endpoint, account, 'ed25519', independentRoute.requestJson);
-    const profile = await fetchJson<unknown>(`${home.baseUrl}${profilePath}`, {
-      headers: { authorization: `Bearer ${recovered.token}` },
-    });
-    expect(profile.status).toBe(200);
-    expect(profile.data).toMatchObject({ id: accountId });
+    await expectUnlinkedCertificateRefusal(replacementBrowser);
+    await recoverIndependently();
   } finally {
     await Promise.all([firstBrowser.close(), replacementBrowser.close(), home.stop()]);
   }
 });
 
+const encryptedCertificateHome = {
+  ...configuredCertificateHome,
+  HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: '1',
+  HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '0',
+  HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'required_e2ee',
+  HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
+};
+
+async function openManualRecovery(page: Page): Promise<void> {
+  const input = page.getByTestId('restore-manual-secret-input');
+  const manual = page.getByTestId('restore-open-manual');
+  await expect(input.or(manual).first()).toBeVisible();
+  if (await manual.isVisible()) await manual.click();
+  await expect(input).toBeVisible();
+}
+
+async function submitManualRecovery(page: Page, recoveryKey: string) {
+  const response = page.waitForResponse(async candidate => {
+    if (!isHomeRequest(candidate.request(), '/v1/auth', 'POST')) return false;
+    if (candidate.status() !== 401) return true;
+    // The discovery suite can retry an invalid signature with the existing Account's legacy proof.
+    const body = await candidate.json() as { error?: string };
+    return body.error !== 'Invalid signature';
+  });
+  await page.getByTestId('restore-manual-secret-input').fill(recoveryKey);
+  await page.getByTestId('restore-manual-submit').click();
+  return response;
+}
+
+async function refuseUnknownRecoveryKey(page: Page) {
+  const wrongKey = randomBytes(32);
+  try {
+    const response = await submitManualRecovery(page, formatRecoveryKey(wrongKey));
+    expect(response.status()).toBe(401);
+    expect(await response.json()).toMatchObject({ error: 'account-not-found' });
+  } finally {
+    wrongKey.fill(0);
+  }
+  await expect(page.getByTestId('restore-manual-secret-input')).toBeVisible();
+}
+
+async function restoreWithIndependentKey(page: Page, recoveryKey: string, accountId: string) {
+  const response = await submitManualRecovery(page, recoveryKey);
+  expect(response.status()).toBe(200);
+  const { token } = await response.json() as { token?: string };
+  expect(token ? readAccountIdFromToken(token) : null).toBe(accountId);
+  await expectSignedIn(page);
+}
+
 test('Plan 2 F5 | new certificate Account is encrypted, and a fresh browser needs its independent recovery key', async ({ browser }, testInfo) => {
   test.setTimeout(300_000);
-  const home = await startHome('encrypted-enrollment', {
-    ...configuredCertificateHome,
-    HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: '1',
-    HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '0',
-    HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'required_e2ee',
-    HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
-  });
+  const home = await startHome('encrypted-enrollment', encryptedCertificateHome);
   const enrollment = await gatewayBrowser(browser);
   const fresh = await gatewayBrowser(browser);
   try {
@@ -403,8 +489,11 @@ test('Plan 2 F5 | new certificate Account is encrypted, and a fresh browser need
     expect(discovered.status()).toBe(200);
     await waitForInitialAppUi({ page, reloadOnFailure: false });
 
-    test.fail(true, 'MTLS-ACCOUNT U3 owns keyed certificate enrollment and restore refusal');
     console.info('[mtls-qa F5] Protected discovery and signed-out UI loaded');
+    await requireCertificateEntry(certificateChoice(page),
+      'MTLS-ACCOUNT U3 and MTLS-UI have no signed-out keyed certificate enrollment entry on this Home',
+      testInfo.project.use.navigationTimeout,
+      page.getByTestId(/^(welcome-mtls-primary|welcome-mtls-login)$/));
     const witness = 'Certificate enrollment encrypted witness';
     const { accountId, recoveryKey, sessionId } = await test.step('enroll with A and save the independent recovery key', async () => {
       const requests: string[] = [];
@@ -461,34 +550,13 @@ test('Plan 2 F5 | new certificate Account is encrypted, and a fresh browser need
       const [, denied] = await Promise.all([choice.click(), refusal]);
       expect(denied.status()).toBe(409);
       expect(await denied.json()).toEqual({ error: 'restore-required' });
-      const input = restored.getByTestId('restore-manual-secret-input');
-      const manual = restored.getByTestId('restore-open-manual');
-      await expect(input.or(manual).first()).toBeVisible();
-      if (await manual.isVisible()) await manual.click();
-      const wrongKey = randomBytes(32);
-      const rejected = restored.waitForResponse(response => isHomeRequest(response.request(), '/v1/auth', 'POST'));
-      try {
-        await input.fill(formatRecoveryKey(wrongKey));
-      } finally {
-        wrongKey.fill(0);
-      }
-      await restored.getByTestId('restore-manual-submit').click();
-      const response = await rejected;
-      expect(response.status()).toBe(401);
-      expect(await response.json()).toMatchObject({ error: 'account-not-found' });
-      await expect(input).toBeVisible();
+      await openManualRecovery(restored);
+      await refuseUnknownRecoveryKey(restored);
       expect(certificateAccountState(home)).toEqual(enrolled);
     });
 
     await test.step('restore the same Account and decrypt its saved session', async () => {
-      const accepted = restored.waitForResponse(response => isHomeRequest(response.request(), '/v1/auth', 'POST'));
-      await restored.getByTestId('restore-manual-secret-input').fill(recoveryKey);
-      await restored.getByTestId('restore-manual-submit').click();
-      const response = await accepted;
-      expect(response.status()).toBe(200);
-      const { token } = await response.json() as { token?: string };
-      expect(token ? readAccountIdFromToken(token) : null).toBe(accountId);
-      await expectSignedIn(restored);
+      await restoreWithIndependentKey(restored, recoveryKey, accountId);
       await open(restored, `/session/${sessionId}`);
       await expect(restored.getByText(witness, { exact: true }).first()).toBeVisible();
       expect(certificateAccountState(home)).toEqual(enrolled);
