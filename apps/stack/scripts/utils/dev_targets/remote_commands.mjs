@@ -1040,7 +1040,13 @@ function resolveCommandPolicyContext(commandArgs, { cwd = '.', repoRoot = COMMAN
       && facts.nativeTestPaths.length > 0;
     const directNodeVitest = directVitestFacts(commandArgs, cwd) && facts.resolverOverride === '0'
       && facts.config === 'vitest.config.ts';
-    if (directNode || directNodeVitest) policy.uiAssetPreparation = 'source-modules';
+    if (directNode || directNodeVitest) {
+      // The default Vitest resolver loads authored locale modules. Its native
+      // and Expo Router overrides select platform siblings with compiled maps.
+      const testEnv = { ...env, ...facts.commandEnvironment };
+      policy.uiAssetPreparation = directNodeVitest && !testEnv.HAPPIER_UI_TEST_NATIVE_PLATFORM && !testEnv.HAPPIER_UI_TEST_REAL_EXPO_ROUTER
+        ? 'source-modules-authored' : 'source-modules';
+    }
   }
   return { policy: { ...policy, component: normalizeCommandPath(facts.component) }, facts, skipCompilerSetup };
 }

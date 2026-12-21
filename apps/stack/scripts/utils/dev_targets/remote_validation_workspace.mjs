@@ -52,9 +52,10 @@ async function prepareTypecheckBatch({ repoDir, componentRelativeDirs, batchRead
 
 // These Node configs resolve localeBundleLoaders.ts, which imports authored
 // translations. Only its .native and .web siblings load the compiled maps.
-// Keep generated worklets, browser modules and grammar imports in all three.
-function usesAuthoredTranslations(repoDir, component, config) {
+// Keep generated worklets, browser modules and grammar imports in all cases.
+function usesAuthoredTranslations(repoDir, component, config, uiAssetPreparation) {
   const known = (component === 'apps/cli' && (config === 'vitest.config.ts' || config === 'vitest.source.integration.config.ts'))
+    || (component === 'apps/ui' && config === 'vitest.config.ts' && uiAssetPreparation === 'source-modules-authored')
     || (component === 'packages/tests' && config === 'vitest.core.slow.config.ts');
   return known && existsSync(join(repoDir, component, config));
 }
@@ -76,7 +77,7 @@ async function prepareUiSourceAssets({
     [resolve(repoDir, 'apps/ui/scripts/prepareSourceUiAssets.mjs'), 'prepareSourceUiAssets', {
       uiPackageDir, outputDir, recordPath: join(outputDir, SOURCE_UI_ASSET_RECORD_FILENAME),
       pairedPreparation: pairedUiAssets, includeLocaleBundles,
-      includePublicBrowserWorkers: uiAssetPreparation !== 'source-modules',
+      includePublicBrowserWorkers: !['source-modules', 'source-modules-authored'].includes(uiAssetPreparation),
     }],
   ].filter(([module]) => existsSync(module));
   if (!steps.length) return;
@@ -159,7 +160,7 @@ export async function prepareRemoteValidationWorkspace({
     });
     if (nativeCustody) await prepareCliSourceNativeCustody(repoDir, env, nativeCustody);
     if (componentLoadsUiSource(repoDir, normalizedComponentPath)) {
-      const authored = focusedTest && usesAuthoredTranslations(repoDir, normalizedComponentPath, vitestConfig);
+      const authored = focusedTest && usesAuthoredTranslations(repoDir, normalizedComponentPath, vitestConfig, uiAssetPreparation);
       await prepareUiSourceAssets({ repoDir, env, signal, focusedTest, pairedUiAssets,
         includeLocaleBundles: !authored,
         // Direct CLI Node suites import UI modules but never serve the public worker URLs.

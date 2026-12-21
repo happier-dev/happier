@@ -62,7 +62,7 @@ test('UI suite preparation publishes usable source assets on cold, warm and miss
     { cwd: ui, repoRoot: fixture.root });
   await prepareRemoteValidationWorkspace({ repoDir: fixture.root, componentRelativeDir: nodePolicy.component,
     validationKind: nodePolicy.kind, uiAssetPreparation: nodePolicy.uiAssetPreparation });
-  assert.ok(existsSync(output), 'Node tests still import the generated locale map');
+  assert.ok(existsSync(output), 'without a confirmed focused resolver, keep both locale maps');
   assert.deepEqual(Object.keys(workerEntries).filter(path => existsSync(join(ui, path))), []);
   await prepare();
   const contents = readFileSync(output, 'utf8');
@@ -337,12 +337,15 @@ test('focused Node configs use authored translations while retaining generated U
   const unit = 'vitest.config.ts';
   const integration = 'vitest.source.integration.config.ts';
   const slow = 'vitest.core.slow.config.ts';
-  for (const [component, config] of [[cli, unit], [cli, integration], [core, slow]]) {
+  for (const [component, config] of [[cli, unit], [cli, integration], [core, slow], ['apps/ui', unit]]) {
     put(fixture.path(component, config), readFileSync(new URL(`../../../../../${component}/${config}`, import.meta.url)));
   }
-  const prepare = (componentRelativeDir, args) => prepareRemoteValidationWorkspace({
+  const prepare = async (componentRelativeDir, args, env = process.env) => prepareRemoteValidationWorkspace({
     repoDir: fixture.root, componentRelativeDir, validationKind: 'source-test', focusedTest: true,
     vitestConfig: resolveDirectVitestConfig(args, componentRelativeDir),
+    uiAssetPreparation: (await resolvePackageCommandPolicy(args, {
+      repoRoot: fixture.root, cwd: fixture.path(componentRelativeDir), env,
+    })).uiAssetPreparation,
   });
   const map = join(ui, SOURCE_UI_ASSET_OUTPUT_PATHS.locales);
   put(join(ui, 'sources/text/_all.ts'), "export const SUPPORTED_LANGUAGE_CODES = ['en', 'fr'];");
@@ -350,13 +353,15 @@ test('focused Node configs use authored translations while retaining generated U
   put(join(ui, 'sources/text/bundledPluginTranslations/fr.generated.ts'), 'export const BUNDLED_PLUGIN_TRANSLATIONS = {};');
   // Node consumes the worklet and grammar inventory alongside authored copy.
   for (const [component, args] of [
+    ['apps/ui', ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1', 'sources/text/i18n.integrity.test.ts']],
     [cli, ['pnpm', 'exec', 'vitest', 'run', 'src/daemon/agentRuntime/nativeSessionMessaging.composed.test.ts']],
     [cli, ['vitest', 'run', '--config', integration]],
     [core, ['node', 'scripts/run-vitest-with-heartbeat.mjs', '--config=./' + slow]],
   ]) {
     await prepare(component, args);
     assert.equal(existsSync(map), false);
-    if (component === cli) assert.equal(existsSync(publicWorker), false, 'CLI Node tests do not serve public workers');
+    assert.equal(existsSync(join(ui, SOURCE_UI_ASSET_OUTPUT_PATHS.localesWeb)), false);
+    if (component !== core) assert.equal(existsSync(publicWorker), false, 'Node tests do not serve public workers');
     assert.match(readFileSync(join(ui, SOURCE_UI_ASSET_OUTPUT_PATHS.atmosphereWorklet), 'utf8'), /createAtmosphereWorkletCore/);
     assert.match(readFileSync(join(ui, SOURCE_UI_ASSET_OUTPUT_PATHS.shiki), 'utf8'), /SHIKI_LANGUAGE_ASSETS/);
   }
@@ -365,7 +370,7 @@ test('focused Node configs use authored translations while retaining generated U
     [cli, ['vitest', 'run', '--root=elsewhere']],
     [cli, ['pnpm', '--dir', '../other', 'exec', 'vitest', 'run']],
     [cli, ['vitest', 'run', '--config=../other/vitest.config.ts']],
-    ['apps/ui', ['vitest', 'run']],
+    ['apps/ui', ['vitest', 'run', '--config=vitest.gesture-web.config.ts']],
   ]) {
     await prepare(component, args);
     const bundle = join(dirname(map), /require\("([^"\n]+)"\)/u.exec(readFileSync(map, 'utf8'))[1]);
@@ -373,5 +378,16 @@ test('focused Node configs use authored translations while retaining generated U
     assert.match(readFileSync(publicWorker, 'utf8'), /workerMarker=1/);
     unlinkSync(publicWorker);
     unlinkSync(map);
+  }
+  unlinkSync(join(ui, SOURCE_UI_ASSET_OUTPUT_PATHS.localesWeb));
+  for (const [command, env] of [
+    [['env', 'HAPPIER_UI_TEST_NATIVE_PLATFORM=ios', 'vitest', 'run']],
+    [['vitest', 'run'], { HAPPIER_UI_TEST_REAL_EXPO_ROUTER: '1' }],
+  ]) {
+    await prepare('apps/ui', command, env);
+    assert.match(readFileSync(map, 'utf8'), /locale\.bundle/);
+    assert.match(readFileSync(join(ui, SOURCE_UI_ASSET_OUTPUT_PATHS.localesWeb), 'utf8'), /web\.locale\.bundle/);
+    unlinkSync(map);
+    unlinkSync(join(ui, SOURCE_UI_ASSET_OUTPUT_PATHS.localesWeb));
   }
 });
