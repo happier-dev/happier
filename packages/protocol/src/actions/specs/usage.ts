@@ -97,6 +97,7 @@ function createUsageActionSpecs(): UsageActionSpecs {
       { path: 'sources', title: 'Accounting source ids', widget: 'text_list', listSeparator: 'newline' },
     ] } },
   { ...common, id: USAGE_CALENDAR_EXPORT_ACTION_ID_V1, returnsContent: 'none', approval: {result: 'none'}, title: 'Export usage calendar',
+    requesterAccountContentDemandForInput: () => 'own-account',
     description: 'Return calendar file bytes for explicitly selected admitted quota resets and subscription renewals. This does not connect to or write a calendar service.',
     bindings: { mcpToolName: 'usage_calendar_export' }, inputSchema: UsageCalendarExportInputSchema, outputSchema: UsageFileResultSchema,
     inputHints: { description: 'Export selected quota resets and subscription renewals as a calendar file.', fields: [{ path: 'query', title: 'Usage query', widget: 'json', required: true, inputType: { hostType: 'usageQuery' } },

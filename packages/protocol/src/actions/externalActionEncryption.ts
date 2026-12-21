@@ -15,7 +15,7 @@ import {
 } from '../crypto/accountScopedCipherEnvelope.js';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
-import { StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { projectNativeJsonValueForTransport, StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { measurePluginJsonUtf8Bytes, measureSerializedValidatedStrictPluginJsonUtf8Bytes } from '../plugins/contributions/strictJsonValue.js';
 import type { savedProviderDescribeTargetV1 } from '../sessions/creation/sessionRequesterBootstrapV1.js';
 import type { ActionExecuteResult } from './actionExecutionResult.js';
@@ -199,7 +199,8 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(params.machineServiceLogsGeneration ? { machineServiceLogsGeneration: params.machineServiceLogsGeneration } : {}),
     ...(params.registryThemeContent ? { registryThemeContent: params.registryThemeContent } : {}),
     ...(params.selectedActionInputDigest ? { selectedActionInputDigest: params.selectedActionInputDigest } : {}) };
-  const payload = RequestSchema.parse({ ...params.binding, v: 2, direction: 'request', input: params.input, ...operands,
+  const payload = RequestSchema.parse({ ...params.binding, v: 2, direction: 'request',
+    input: projectNativeJsonValueForTransport(params.input), ...operands,
     ...(params.apiTokenContentAccess ? { apiTokenContentAccess: params.apiTokenContentAccess } : {}) });
   // Independently keyed invocations use their existing transport frame.
   const writeRule = params.writePolicy === 'invocation' ? 'predecessor' : params.writePolicy.writeRule;

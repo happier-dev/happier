@@ -653,7 +653,9 @@ export function createAccountServerActionDeps(input: Readonly<{
     return null;
   };
   const createQuotaReader = (requirePublishedQuotaSource?: true, quotaAccountRead?: ReturnType<
-    typeof import('@/session/actions/connectedServiceActionDeps')['createCliConnectedServiceQuotaAccountRead']>) => {
+    typeof import('@/session/actions/connectedServiceActionDeps')['createCliConnectedServiceQuotaAccountRead']>,
+    readCredentials = credentials,
+  ) => {
     let quotaAction: Promise<ReturnType<typeof import('@/session/actions/connectedServiceActionDeps')['createCliConnectedServiceAction']>> | undefined;
     return async (
       request: Parameters<NonNullable<NonNullable<ActionExecutorDeps['usageActions']>['readQuota']>>[0], context: ActionExecutorContext,
@@ -667,7 +669,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           const runQuota = await (quotaAction ??= import('@/session/actions/connectedServiceActionDeps').then(({ createCliConnectedServiceAction }) => createCliConnectedServiceAction({
             ...(requirePublishedQuotaSource ? { requirePublishedQuotaSource } : {}),
             ...(quotaAccountRead ? { quotaAccountRead } : {}),
-            credentials: input.credentials?.token === input.token ? input.credentials : { token: input.token, encryption: null },
+            credentials: readCredentials,
             serverId, serverHttpBaseUrl,
             resolveHeaders: (caller, actionId, read) => {
               const authorization = resolveRequestHeaders({ context: caller, effectActionId: actionId, ...read });
@@ -797,8 +799,15 @@ export function createAccountServerActionDeps(input: Readonly<{
           })),
         });
       },
-      readQuota: async (request, context) =>
-        await admitUsageAccountRead(context) ?? await standaloneQuotaRead(request, context),
+      readQuota: async (request, context) => {
+        const admissionFailure = await admitUsageAccountRead(context);
+        if (admissionFailure) return admissionFailure;
+        const authorization = context.externalActionExecutionAuthorization;
+        if (!authorization) return await standaloneQuotaRead(request, context);
+        const requester = requireSignedRequesterAccountContentCredentials(authorization);
+        if (!requester.ok) return requester;
+        return await createQuotaReader(undefined, undefined, requester.credentials)(request, context);
+      },
       readPublicProfile: async (context) => {
         const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
         const mismatch = await accountServerTargetMismatch(context);
