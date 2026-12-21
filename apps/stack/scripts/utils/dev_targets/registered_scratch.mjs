@@ -9,7 +9,7 @@ import {
   readHappierTempDirOwnerForDirectory, readHappierTempDirOwnerLiveness,
 } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
 import { reapCompletedCommandTempRoot, reapHistoricalTempRoots } from './historical_temp_roots.mjs';
-import { CONTROLLER_DISK_FLOOR_BYTES } from '../../../../../scripts/workspaces/commitGateDiskFloor.mjs';
+import { CONTROLLER_DISK_FLOOR_BYTES } from '../../../../../scripts/workspaces/controllerDiskFloorBytes.mjs';
 
 const scratchPurposes = new Set(['commit-scratch', 'export-scratch', 'hstack-qa-browser']);
 const nativeCustody = fileURLToPath(new NodeURL('./remote_execution_custody.sh', import.meta.url));

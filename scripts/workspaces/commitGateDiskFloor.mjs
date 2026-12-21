@@ -1,16 +1,8 @@
 import { hostname } from 'node:os';
 import { observeWorkerFilesystem } from '../../apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs';
+import { CONTROLLER_DISK_FLOOR_BYTES } from './controllerDiskFloorBytes.mjs';
 
-// The controller keeps 5 GB of emergency headroom beyond measured gate scratch.
-const controllerHostReserveBytes = 5_000_000_000;
-// The controller sampler observed this allocated scratch peak on 2026-12-07.
-// Apply the cold-memory sizing rule (1.5×) to the measured retained peak for
-// each of the two speculative slots and one repair slot (17:07–17:08 UTC).
-const peakRetainedPreparationBytes = 804_335_616;
-const measuredPreparationSlots = 3;
-
-export const CONTROLLER_DISK_FLOOR_BYTES = controllerHostReserveBytes
-  + Math.ceil(peakRetainedPreparationBytes * 1.5) * measuredPreparationSlots;
+export { CONTROLLER_DISK_FLOOR_BYTES };
 
 export const COMMIT_GATE_DISK_LOW = 'COMMIT_GATE_DISK_LOW';
 
