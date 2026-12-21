@@ -246,7 +246,12 @@ function RuntimeComposition(props: RuntimeProps): React.ReactElement {
     </owners.InjectedAuthProvider>;
 }
 
-async function mount(props: RuntimeProps, machineIds: readonly string[] = [], serverIdentityId = 'srv_authenticated_runtime') {
+async function mount(
+    props: RuntimeProps,
+    machineIds: readonly string[] = [],
+    serverIdentityId = 'srv_authenticated_runtime',
+    { preloadMachineRoster = true }: Readonly<{ preloadMachineRoster?: boolean }> = {},
+) {
     if (host.desktop) {
         // The sync singleton can load the real SDK outside Vitest's module graph.
         // Model its actual native IPC/callback boundary so both import paths agree.
@@ -298,12 +303,12 @@ async function mount(props: RuntimeProps, machineIds: readonly string[] = [], se
     const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
     const { storage } = await import('@/sync/domains/state/storage');
     const { sync } = await import('@/sync/sync');
-    // This fixture waits for Machine rows before rendering any inventory reader.
-    const releaseInventory = machineIds.length > 0 ? sync.acquireAccountInventories(['machines']) : undefined;
+    const initialMachineIds = preloadMachineRoster ? machineIds : [];
+    const releaseInventory = initialMachineIds.length > 0 ? sync.acquireAccountInventories(['machines']) : undefined;
     try {
         await waitForHomeGovernance(() => {
             expect(storage.getState().profile?.id).toBe(accountId);
-            for (const machineId of machineIds) {
+            for (const machineId of initialMachineIds) {
                 expect(storage.getState().machines[machineId]).toMatchObject({
                     storageMode: 'plain', availability: { kind: 'available' },
                     access: { resourceMode: 'plain', accessState: 'ready' },
@@ -313,10 +318,16 @@ async function mount(props: RuntimeProps, machineIds: readonly string[] = [], se
     } finally {
         releaseInventory?.();
     }
-    // HTTP inventory and the daemon's first liveness push are different inputs.
-    storage.getState().applyMachineActivityUpdates(machines.map(({ id, active, activeAt }) => ({ id, active, activeAt })), {
-        sourceServerId: connection.serverId,
-    });
+    if (preloadMachineRoster) {
+        // HTTP inventory and the daemon's first liveness push are different inputs.
+        storage.getState().applyMachineActivityUpdates(machines.map(({ id, active, activeAt }) => ({ id, active, activeAt })), {
+            sourceServerId: connection.serverId,
+        });
+    } else {
+        // A heartbeat also introduces a Machine, so offer rows only at the HTTP boundary.
+        expect(storage.getState().machines).toEqual({});
+        expect(homes.requestsFor('/v1/machines')).toHaveLength(0);
+    }
     const screen = await (await import('@/dev/testkit')).renderScreen(<RuntimeComposition {...props} />);
     return screen;
 }
@@ -935,4 +946,34 @@ describe('AuthenticatedAppRuntimeMounts', () => {
             realSocketBoundary.dispose();
         }
     }, 90_000);
+
+    it('serves the CLI command palette on Home before another surface reads the Machine roster', async () => {
+        vi.stubGlobal('window', { location: new URL('/', homeUrl), addEventListener() {}, removeEventListener() {} });
+        const machineId = 'machine-home-command-palette';
+        const method = machineId + ':' + RPC_METHODS.UI_ACTION_EXECUTE;
+        const contextRoom = machineId + ':' + currentUiContextReadClientRpcMethod();
+        const command = { id: 'home-command', title: 'Home command' };
+        const { registerCommandPaletteActionCatalog } = await import('@/components/appShell/commandPalette/commandPaletteActionRuntime');
+        const releaseCatalog = registerCommandPaletteActionCatalog(() => [{ ...command, action: () => {} }]);
+        try {
+            await mount({ isAuthenticated: true, isDesktopShell: false }, [machineId], undefined, { preloadMachineRoster: false });
+            const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+            await waitForHomeGovernance(() => expect(emittedMethods(SOCKET_RPC_EVENTS.REGISTER)).toEqual(
+                expect.arrayContaining([method, contextRoom])));
+
+            const receive = sockets.find(socket => socket.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0)
+                ?.listeners(SOCKET_RPC_EVENTS.REQUEST)[0];
+            if (!receive) throw new Error('The restored Account has no inbound Socket SDK listener');
+            const request = UiActionDispatchRequestV1Schema.parse({ v: 1, actionId: 'ui.command_palette.list', input: {},
+                context: { surface: 'cli', authority: 'account_automation' } });
+            const callId = '7423456789abcdef0123456789abcdef';
+            const params = await socketRpcCodec.encodeParams({ mode: 'plain' }, request, { method, callId });
+            const ack = await new Promise<unknown>(resolve => { receive({ method, params }, resolve); });
+            const result = UiActionDispatchResultV1Schema.parse(await socketRpcCodec.decodeResult(
+                { mode: 'plain' }, { ok: true, result: ack }, callId));
+            expect(result.execution).toMatchObject({ ok: true, result: { commands: [command] } });
+        } finally {
+            releaseCatalog();
+        }
+    });
 });

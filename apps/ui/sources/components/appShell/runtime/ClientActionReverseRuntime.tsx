@@ -5,6 +5,7 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { storage, useStorage } from '@/sync/domains/state/storage';
+import { useAccountInventoryDemand } from '@/sync/store/hooks';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { StorageState } from '@/sync/store/types';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -139,6 +140,7 @@ const subscribeToNoWindowSurfaces = () => () => {};
 export function ClientActionReverseRuntime({ sideChatOnly = false }: Readonly<{ sideChatOnly?: boolean }>): null {
     const { serverId, generation } = useActiveServerSnapshot();
     const accountId = useStorage(selectClientActionReverseProfileId, CLIENT_ACTION_REVERSE_PROFILE_ID_SCOPE);
+    useAccountInventoryDemand(['machines'], !sideChatOnly);
     const { selectableMachineIds } = useMachinePresenceMembership(serverId);
     const pluginUiProjection = useAppShellPluginUiDeclarationProjection();
     const actionsById = sideChatOnly ? undefined : pluginUiProjection?.actionsById;
