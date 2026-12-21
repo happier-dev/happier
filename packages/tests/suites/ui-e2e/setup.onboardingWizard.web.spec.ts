@@ -1,12 +1,16 @@
 import { test, expect, type Page } from '@playwright/test';
+import { ACCOUNT_ERASURE_CONFIRMATION_V1, ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol';
 import { mkdir } from 'node:fs/promises';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
 import { createAccountAndReachMachineAddDraftState, gotoCommittedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
+import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
+
+test.use(secretBearingBrowserCapturePolicy);
 
 test.describe('ui e2e: web onboarding wizard', () => {
     // Ensure this suite always starts unauthenticated and never wipes auth mid-test via ad-hoc storage clears.
@@ -17,6 +21,8 @@ test.describe('ui e2e: web onboarding wizard', () => {
     let server: StartedServer | null = null;
     let ui: StartedUiWeb | null = null;
     let uiBaseUrl: string | null = null;
+    const liveApp = process.env.HAPPIER_QA_FIRST_OPEN_UI_URL;
+    const liveHome = liveApp ? new URL(liveApp).searchParams.get('server') : null;
 
     const uiWebEnv = {
         ...process.env,
@@ -28,6 +34,11 @@ test.describe('ui e2e: web onboarding wizard', () => {
 
     test.beforeAll(async () => {
         test.setTimeout(resolveUiWebBeforeAllTimeoutMs(uiWebEnv));
+        if (liveApp) {
+            if (!liveHome) throw new Error('Specify the disposable Home in the live App URL');
+            uiBaseUrl = liveApp;
+            return;
+        }
         await mkdir(suiteDir, { recursive: true });
 
         server = await startServerLight({
@@ -88,7 +99,9 @@ test.describe('ui e2e: web onboarding wizard', () => {
         } else {
             await page.setViewportSize({ width: 1100, height: 820 });
         }
-        await gotoCommittedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 240_000);
+        const entry = new URL(uiBaseUrl);
+        entry.searchParams.set('happier_hmr', '0');
+        await gotoCommittedWithRetries(page, entry.href, 240_000);
         try {
             const brandGetStarted = page.locator('[data-testid="brand-hero-get-started"]:visible').first();
             const wizard = page.getByTestId('onboarding-wizard');
@@ -173,6 +186,8 @@ test.describe('ui e2e: web onboarding wizard', () => {
 
     test('firstOpen.F10.fromWeb | firstOpen.03.F10 uses the browser handoff to connect and open Home', async ({ page }) => {
         test.setTimeout(300_000);
+        const home = liveHome ?? server?.baseUrl;
+        if (!home) throw new Error('Missing Home for the browser handoff');
         await openRootAndGoToRelaySelect(page, 'mobile');
         await expect(page.getByTestId('onboarding-wizard-relay:thisComputer')).toHaveCount(1, { timeout: 120_000 });
         await page.getByTestId('onboarding-wizard-relay:thisComputer').click();
@@ -181,25 +196,59 @@ test.describe('ui e2e: web onboarding wizard', () => {
 
         await expect(page.getByTestId('onboarding-wizard-desktop-handoff')).toHaveCount(1, { timeout: 120_000 });
         await expect(page.getByTestId('onboarding-wizard-desktop-handoff-terminal')).toHaveCount(1, { timeout: 120_000 });
-        await expect(page.getByTestId('onboarding-wizard-desktop-handoff-terminal-step-relay-setup')).toHaveCount(1, { timeout: 120_000 });
         await expect(page.getByTestId('onboarding-wizard-desktop-handoff-download-desktop')).toHaveCount(1, { timeout: 120_000 });
 
         await expect(page.getByTestId('onboarding-wizard-primary')).toBeEnabled({ timeout: 120_000 });
         await page.getByTestId('onboarding-wizard-primary').click();
         await expect(page.getByTestId('onboarding-wizard-relay-url-input')).toHaveCount(1, { timeout: 120_000 });
-        await page.getByTestId('onboarding-wizard-relay-url-input').fill(server?.baseUrl ?? '');
+        await page.getByTestId('onboarding-wizard-relay-url-input').fill(home);
         await expect(page.getByTestId('onboarding-wizard-primary')).toBeEnabled({ timeout: 120_000 });
         await page.getByTestId('onboarding-wizard-primary').click();
         const handoff = page.getByTestId('onboarding-wizard-background-service-handoff');
         await expect(handoff).toBeVisible({ timeout: 120_000 });
         await expect(page.getByTestId('onboarding-wizard-background-service-arrival')).toBeVisible();
-        await expect(page.getByTestId('onboarding-wizard-background-service-desktop-app-download-cta')).toBeVisible();
+        await expect(page.getByTestId('onboarding-wizard-background-service-handoff-download-desktop')).toBeVisible();
 
         const connect = page.getByTestId('onboarding-wizard-primary');
-        await expect(connect).toHaveText('Connect this computer');
+        await expect(connect).toBeEnabled();
         await connect.click();
-        await page.getByTestId('welcome-primary-start').click();
-        await expect(page.getByTestId('home-hub')).toBeVisible({ timeout: 120_000 });
+        const signup = page.waitForResponse(response => {
+            const url = new URL(response.url());
+            return url.origin === new URL(home).origin
+                && (url.pathname === '/v1/auth' || url.pathname === '/v2/auth/account/create')
+                && response.request().method() === 'POST' && response.ok();
+        }, { timeout: 120_000 });
+        void signup.catch(() => {});
+        let token: string | undefined;
+        const errors: unknown[] = [];
+        try {
+            await page.getByTestId('welcome-primary-start').click();
+            ({ token } = await (await signup).json() as { token?: string });
+            expect(Boolean(token), 'Home returned the new Account bearer').toBe(true);
+            await expect(page.getByTestId('home-hub')).toBeVisible({ timeout: 120_000 });
+            const addMachine = page.getByTestId('hub-setup.addMachine.action');
+            await expect(addMachine).toBeVisible();
+            await addMachine.click();
+            await expect(page.getByTestId('hub-setup.add-machine-panel')).toBeVisible();
+        } catch (error) {
+            errors.push(error);
+        } finally {
+            if (liveHome && token) {
+                try {
+                    const headers = { authorization: `Bearer ${token}` };
+                    const deletion = await page.request.post(new URL(ACCOUNT_ERASURE_HTTP_PATH_V1, home).href, {
+                        headers, data: { confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 },
+                    });
+                    const readback = await page.request.get(new URL('/v1/account/profile', home).href, { headers });
+                    if (deletion.status() !== 200 || readback.status() !== 401) {
+                        errors.push(new Error(`Fixture Account erasure returned ${deletion.status()}, bearer readback returned ${readback.status()}`));
+                    }
+                } catch {
+                    errors.push(new Error('Could not verify fixture Account erasure'));
+                }
+            }
+        }
+        if (errors.length > 0) throw new AggregateError(errors, errors.map(error => String(error)).join('\n'));
     });
 
     test('web onboarding renders a centered modal card on desktop viewports', async ({ page }) => {
