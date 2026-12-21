@@ -501,7 +501,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   // afterwards is not it. The create step's words, its Back and Create's plan brief all read this one answer.
   const suggestion = suggestionForDraft(appliedSuggestion, pickedStarter);
   // Code lives on (journey-deploy F5): the forge owner offers forges and says where the repository would go on each.
-  const forge = useNewAppForges({ serverId: scope?.serverId ?? null, machineId: effectiveMachineId, homeDir,
+  const forge = useNewAppForges({ scope, machineId: effectiveMachineId, homeDir,
     active: step === 'describe', suggestion });
   const owner = forge.owner;
   // A suggested scratch setup creates an empty repository; a starter picked by hand clears it.

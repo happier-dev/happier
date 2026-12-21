@@ -9,6 +9,7 @@ import type { ScmHostingProviderKind } from '@happier-dev/protocol/scm/pullReque
 
 import { resolveSourceControlPublishRepositoryRemediation } from '@/components/workspaces/scm/update/resolveSourceControlPublishRepositoryRemediation';
 import { readDeploySuggestionCatalog } from '@/execution/llmTasks/suggestDeploySetup';
+import { serverAccountScopedResourceKey, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { machineScmHostingRepositoryDescribePublishTargets } from '@/sync/ops/scm/machineScm';
 
 import type { NewAppAutoChosen } from './auto/useNewAppAutoSuggestions';
@@ -48,39 +49,41 @@ const NO_FORGES: readonly NewAppForge[] = Object.freeze([]);
  */
 export function useNewAppForges(
   params: Readonly<{
-    serverId: string | null;
+    scope: ServerAccountScope | null;
     machineId: string | null;
     homeDir: string | null;
     active: boolean;
     suggestion: NewAppAutoChosen | null;
   }>,
 ) {
-  const { serverId, machineId, homeDir, active, suggestion } = params;
+  const { scope, machineId, homeDir, active, suggestion } = params;
+  const catalogKey = scope ? serverAccountScopeKeySuffix(scope) : null;
   const [ownCatalog, setOwnCatalog] = React.useState<Readonly<{
-    serverId: string;
+    key: string;
     catalog: DeploySuggestionCatalogV1 | null;
     code: string | null;
   }> | null>(null);
   const catalogRead = React.useRef<string | null>(null);
   const retryCatalog = React.useCallback(() => {
-    if (!active || suggestion || !serverId || catalogRead.current === serverId) return;
-    catalogRead.current = serverId;
+    if (!active || suggestion || !scope || !catalogKey || catalogRead.current === catalogKey) return;
+    catalogRead.current = catalogKey;
     const settle = (catalog: DeploySuggestionCatalogV1 | null, code: string | null) => {
-      if (catalogRead.current !== serverId) return;
+      if (catalogRead.current !== catalogKey) return;
       if (code) catalogRead.current = null;
-      setOwnCatalog({ serverId, catalog, code });
+      setOwnCatalog({ key: catalogKey, catalog, code });
     };
-    void readDeploySuggestionCatalog({ serverId, input: { projection: 'forges' } }).then((listed) => {
+    void readDeploySuggestionCatalog({ serverId: scope.serverId, expectedAccountId: scope.accountId,
+      input: { projection: 'forges' } }).then((listed) => {
       if (listed.kind === 'failed') settle(null, listed.code);
       else settle(listed.catalog, listed.catalog.issues?.find(issue => issue.section === 'forges')?.code ?? null);
     }, (error: unknown) => {
       const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
       settle(null, typeof code === 'string' ? code : 'action_failed');
     });
-  }, [active, serverId, suggestion]);
+  }, [active, catalogKey, scope, suggestion]);
   React.useEffect(retryCatalog, [retryCatalog]);
 
-  const ownRead = ownCatalog?.serverId === serverId ? ownCatalog : null;
+  const ownRead = ownCatalog?.key === catalogKey ? ownCatalog : null;
   const catalog = suggestion?.catalog ?? ownRead?.catalog;
   const forges = React.useMemo((): readonly NewAppForge[] => {
     if (!catalog) return NO_FORGES;
@@ -121,14 +124,15 @@ export function useNewAppForges(
     Readonly<Record<string, string>>
   >({});
   const [probes] = React.useState(() => ({ current: new Map<string, number>() }));
-  // Facts are per Machine checkout and forge: another Machine describes its own, and switching back reuses them.
-  const scopeKey = `${machineId ?? ''}\u0000${homeDir ?? ''}`;
-  const keyOf = React.useCallback((providerKind: string) => `${scopeKey}\u0000${providerKind}`, [scopeKey]);
+  // Each account's Machine describes its own forge owners. Switching back reuses that account's facts.
+  const keyOf = React.useCallback((providerKind: string) => scope
+    ? serverAccountScopedResourceKey(scope, machineId ?? '', homeDir ?? '', providerKind)
+    : '', [homeDir, machineId, scope]);
 
   const describe = React.useCallback(
     (providerKind: ScmHostingProviderKind) => {
       const key = keyOf(providerKind);
-      if (!machineId || !homeDir) {
+      if (!scope || !machineId || !homeDir) {
         setOwners((current) => ({
           ...current,
           [key]: UNAVAILABLE,
@@ -149,7 +153,7 @@ export function useNewAppForges(
       void machineScmHostingRepositoryDescribePublishTargets(machineId, {
         cwd: homeDir,
         providerKind,
-      })
+      }, scope)
         .then((response) => {
           // The Git panel's publish owner decides what a describe answer needs; New app reads the same verdict.
           const targets = response.success ? response.targets : [];
@@ -180,7 +184,7 @@ export function useNewAppForges(
         })
         .catch(() => settle(UNAVAILABLE));
     },
-    [homeDir, keyOf, machineId],
+    [homeDir, keyOf, machineId, scope],
   );
 
   const probeOnce = React.useCallback((providerKind: ScmHostingProviderKind) => {
