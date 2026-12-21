@@ -17,6 +17,16 @@ import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import type { AuthEmailDelivery } from "@/app/auth/email/authEmailDelivery";
+import {
+    ACCOUNT_EMAIL_CHANGE_PATH_V1,
+    ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1,
+    ACCOUNT_PASSWORD_CHANGE_PATH_V1,
+    ACCOUNT_SECURITY_PATH_V1,
+    NATIVE_AUTH_EMAIL_LOGIN_PATH_V1,
+    NATIVE_AUTH_EMAIL_PROVISION_PATH_V1,
+    NATIVE_AUTH_EMAIL_VERIFY_REQUEST_PATH_V1,
+    NativeEmailPasswordLoginResponseV1Schema,
+} from "@happier-dev/protocol";
 
 describe("native fresh Account admission through the registered method", () => {
     let harness: LightSqliteHarness;
@@ -155,6 +165,59 @@ describe("native fresh Account admission through the registered method", () => {
             expect(collision.statusCode).toBe(401);
             expect(await db.account.count()).toBe(1);
             expect(await inTx((tx) => readNativeAuthOneTimeOperation(tx, { purpose: "verify_native_email", token: sibling.rawBearer }))).not.toBeNull();
+        } finally { await server.close(); }
+    });
+
+    it("reopens the same Home Account after changing its password and verified sign-in email", async () => {
+        const deliveredVerificationUrls: string[] = [];
+        const server = app(deliveredVerificationUrls);
+        const email = "continuity-original@example.test";
+        const replacementEmail = "continuity-replacement@example.test";
+        const replacementPassword = "replacement password with spaces";
+        const login = (address: string, value: string) => server.inject({
+            method: "POST", url: NATIVE_AUTH_EMAIL_LOGIN_PATH_V1, payload: { v: 1, email: address, password: value },
+        });
+        try {
+            const requested = await server.inject({ method: "POST", url: NATIVE_AUTH_EMAIL_VERIFY_REQUEST_PATH_V1,
+                payload: { v: 1, email } });
+            expect(requested.statusCode).toBe(200);
+            expect(deliveredVerificationUrls).toHaveLength(1);
+            const signupToken = new URL(deliveredVerificationUrls[0]!).pathname.split("/").at(-1)!;
+            const created = await server.inject({ method: "POST", url: NATIVE_AUTH_EMAIL_PROVISION_PATH_V1, payload: {
+                v: 1, email, admission: { kind: "native_email_verification", token: signupToken },
+                account: { mode: "plain", password },
+            } });
+            expect(created.statusCode).toBe(200);
+            const { accountId, token } = created.json<{ accountId: string; token: string }>();
+            const headers = { authorization: `Bearer ${token}` };
+
+            const changedPassword = await server.inject({ method: "POST", url: ACCOUNT_PASSWORD_CHANGE_PATH_V1, headers,
+                payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentPassword: password, newPassword: replacementPassword } });
+            expect(changedPassword.statusCode).toBe(200);
+            expect((await login(email, password)).statusCode).toBe(401);
+            const afterPassword = await login(email, replacementPassword);
+            expect(afterPassword.statusCode).toBe(200);
+            const passwordSignIn = NativeEmailPasswordLoginResponseV1Schema.parse(afterPassword.json());
+            expect(await auth.verifyToken(passwordSignIn.token)).toMatchObject({ userId: accountId });
+
+            const afterPasswordHeaders = { authorization: `Bearer ${passwordSignIn.token}` };
+            const requestedChange = await server.inject({ method: "POST", url: ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1,
+                headers: afterPasswordHeaders, payload: { v: 1, email: replacementEmail } });
+            expect(requestedChange.statusCode).toBe(200);
+            expect(deliveredVerificationUrls).toHaveLength(2);
+            const verificationToken = new URL(deliveredVerificationUrls[1]!).pathname.split("/").at(-1)!;
+            const changedEmail = await server.inject({ method: "POST", url: ACCOUNT_EMAIL_CHANGE_PATH_V1,
+                headers: afterPasswordHeaders, payload: { v: 1, verificationToken } });
+            expect(changedEmail.statusCode).toBe(200);
+
+            expect((await login(email, replacementPassword)).statusCode).toBe(401);
+            const afterEmail = await login(replacementEmail, replacementPassword);
+            expect(afterEmail.statusCode).toBe(200);
+            const emailSignIn = NativeEmailPasswordLoginResponseV1Schema.parse(afterEmail.json());
+            expect(await auth.verifyToken(emailSignIn.token)).toMatchObject({ userId: accountId });
+            const retained = await server.inject({ method: "GET", url: ACCOUNT_SECURITY_PATH_V1, headers });
+            expect(retained.statusCode).toBe(200);
+            expect(retained.json()).toMatchObject({ nativeEmail: replacementEmail, password: { status: "enrolled", revision: 2 } });
         } finally { await server.close(); }
     });
 
