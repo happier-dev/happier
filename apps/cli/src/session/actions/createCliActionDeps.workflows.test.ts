@@ -3,7 +3,9 @@ import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestV2Schema, resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -1171,14 +1173,35 @@ describe('createCliActionDeps workflow boundary', () => {
     for (const runId of [addressRunId, explicitRunId]) {
       const admitted = http.post.mock.calls.find(([, body]) => body.operation === 'admit' && body.runId === runId)?.[1];
       expect.soft(admitted).toBeDefined();
-      if (admitted) expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      if (!admitted) continue;
+      const persisted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
         binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
         envelope: parseWorkflowStoredContentEnvelopeV1(admitted.acceptedEnvelope),
-      })).toMatchObject({ kind: 'available', content: {
+      });
+      expect(persisted).toMatchObject({ kind: 'available', content: {
         origin: { originSessionId: sessionId },
         workspaceTarget: { project: { machineId: 'machine-1', directory } },
         authorization: { principal: { kind: 'plugin', pluginId: 'qa.coord-live4-public', contributionLocalId: 'invoke' } },
       } });
+      if (persisted.kind !== 'available') throw new Error('plugin_accepted_snapshot_unavailable');
+      const accepted = persisted.content;
+      const step = buildWorkflowActionContext({ runId, authorization: accepted.authorization, origin: accepted.origin });
+      const outcome = resolveApprovalRequesterConfirmationV1({
+        context: { ...step, runtimeAccountId: 'account-1', defaultSessionId: sessionId,
+          serverId: 'profile', serverIdentityId: 'srv_panel_home' },
+        actionId: ACTION_INVOKE_ACTION_ID_V1,
+        input: { action: { pluginId: 'qa.coord-live4-public', localId: 'save' }, input: { result: 'generated-variant' } },
+        required: false,
+      });
+      if (runId === addressRunId) {
+        expect(outcome).toEqual({ ok: true, requesterConfirmation: null });
+        expect.soft(step.actionRequestAttributionV1).toMatchObject({ requestRef: signedRoot.binding.requestId,
+          requester: { serverId: 'srv_panel_home', accountId: 'account-1' },
+          persona: { serverId: 'srv_panel_home', sessionId } });
+        expect.soft(step.authority).toBe('account_automation');
+      } else {
+        expect.soft(outcome).toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
+      }
     }
     const deniedRunId = '77777777-7777-4777-8777-777777777783';
     const sharedAddress = { ...sessionAddress, sessionId: sharedSessionId };
@@ -1200,11 +1223,14 @@ describe('createCliActionDeps workflow boundary', () => {
       actions: { 'workflow.run.start': { approvalRequiredSurfaces: ['plugin'] } } }), requiredSignal.signal)
       .execute('workflow.run.start', { ...input, runId: unwaivedRunId }).then(result => result, error => error);
     try {
-      await vi.waitFor(() => expect(http.post.mock.calls.some(([url]) => new URL(url).pathname === '/v1/artifacts')).toBe(true));
-      const creation = http.post.mock.calls.find(([url]) => new URL(url).pathname === '/v1/artifacts')![1];
-      if (typeof creation.id !== 'string') throw new Error('approval_artifact_id_required');
-      const request = ApprovalRequestV2Schema.parse(await deps.approvalsGet!({ artifactId: creation.id }));
-      expect(approvalArtifacts.read(creation.id)).toMatchObject({ ownerAccountId: 'account-1', encryptionMode: 'plain', access: 'owner' });
+      const approvalId = await vi.waitFor(() => {
+        const creation = http.post.mock.calls.find(([url]) => new URL(url).pathname === '/v1/artifacts')?.[1];
+        const artifactId = creation?.id;
+        if (typeof artifactId !== 'string') throw new Error('approval_artifact_id_required');
+        expect(approvalArtifacts.read(artifactId)).toMatchObject({ ownerAccountId: 'account-1', encryptionMode: 'plain', access: 'owner' });
+        return artifactId;
+      });
+      const request = ApprovalRequestV2Schema.parse(await deps.approvalsGet!({ artifactId: approvalId }));
       expect(request).toMatchObject({ status: 'open', actionId: 'workflow.run.start', requestedSurface: 'plugin',
         actionArgs: { runId: unwaivedRunId }, executionOriginV1: {
           serverId: 'profile', machineId: 'machine-1', surface: 'plugin', authority: 'account_automation',
