@@ -157,6 +157,27 @@ export function createAutomationRunFixture(
     });
 }
 
+/** A bounded Latest Runs window with observed timings, including an in-flight Run. */
+export function createHomeLatestAutomationRunsFixture(now: number) {
+    const minute = 60_000;
+    const automations = [
+        { id: 'triage', name: 'Morning triage', targetType: 'newSession' },
+        { id: 'deps', name: 'Nightly dependency check', targetType: 'newSession' },
+        { id: 'release', name: 'Weekly release notes', targetType: 'newSession' },
+    ] as const;
+    const runs = [
+        createAutomationRunFixture({ id: 'r2', automationId: 'deps', state: 'running', createdAt: now - 5 * minute,
+            startedAt: now - 4 * minute, updatedAt: now }),
+        createAutomationRunFixture({ id: 'r1', automationId: 'triage', state: 'succeeded', createdAt: now - 181 * minute,
+            startedAt: now - 180 * minute, finishedAt: now - 168 * minute, updatedAt: now - 168 * minute }),
+        createAutomationRunFixture({ id: 'r4', automationId: 'triage', state: 'succeeded', createdAt: now - 1621 * minute,
+            startedAt: now - 1620 * minute, finishedAt: now - 1616 * minute, updatedAt: now - 1616 * minute }),
+        createAutomationRunFixture({ id: 'r3', automationId: 'release', state: 'failed', createdAt: now - 5761 * minute,
+            startedAt: now - 5760 * minute, finishedAt: now - 5758 * minute, updatedAt: now - 5758 * minute }),
+    ];
+    return { automations, runs };
+}
+
 /**
  * The smallest definition the canonical schema accepts: one text step. Run
  * detail renders the frozen definition a Run was admitted with, so a fixture

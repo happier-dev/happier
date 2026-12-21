@@ -33,10 +33,10 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { HubComposerSection } from '@/components/hub/composer/HubComposerSection';
 import { MachineAddWays } from '@/components/machines/add/MachineAddWays';
-import { LatestRunRow, latestRunsEmptyBody } from '@/components/automations/home/AutomationsLatestRunsSection';
+import { LatestRunsBody, latestRunsEmptyBody } from '@/components/automations/home/AutomationsLatestRunsSection';
 import { LocalServicesGlanceView } from '@/components/sessions/companion/glances/LocalServicesGlance';
-import { automationRunTone, type LatestAutomationRunRow } from '@/components/automations/home/latestAutomationRuns';
-import type { AutomationDefinitionRun } from '@/sync/domains/automations/automationTypes';
+import { projectLatestAutomationRuns } from '@/components/automations/home/latestAutomationRuns';
+import { createHomeLatestAutomationRunsFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { NavigationLargeTitleProvider } from '@/components/ui/layout/navigationTitleChrome';
@@ -110,23 +110,8 @@ function usage(key: string, serviceLabel: string, legacyServiceId: string, profi
     };
 }
 
-/** Lab runs through the real run row (its status glyphs and tones). Only the fields the row reads are set. */
-function labRun(id: string, name: string, state: AutomationDefinitionRun['state'], at: number): LatestAutomationRunRow {
-    return {
-        run: { id, state } as AutomationDefinitionRun,
-        automationName: name,
-        targetType: 'session' as LatestAutomationRunRow['targetType'],
-        at,
-        tone: automationRunTone(state),
-    };
-}
-
-const LAB_RUNS: readonly LatestAutomationRunRow[] = [
-    labRun('r1', 'Morning triage', 'succeeded', NOW - 3 * 3_600_000),
-    labRun('r2', 'Nightly dependency check', 'running', NOW - 4 * 60_000),
-    labRun('r3', 'Weekly release notes', 'failed', NOW - 4 * 86_400_000),
-    labRun('r4', 'Morning triage', 'succeeded', NOW - 27 * 3_600_000),
-];
+const runFixture = createHomeLatestAutomationRunsFixture(NOW);
+const fixtureRunRows = projectLatestAutomationRuns({ ...runFixture, count: runFixture.runs.length });
 
 function labAttention(color: string): AttentionItem[] {
     return [
@@ -491,7 +476,7 @@ export function HomeHubSpecimen(props: Readonly<{ machines: boolean; firstRun?: 
                                     mark="timer"
                                     title={t('homeWidgets.latestRunsTitle')}
                                     meta={<SurfaceAsOfLabel at={NOW} />}
-                                    body={{ kind: 'content', children: <>{LAB_RUNS.map((row) => <LatestRunRow key={row.run.id} row={row} onOpen={NEVER_OPENS} />)}</> }}
+                                    body={{ kind: 'content', children: <LatestRunsBody rows={fixtureRunRows} onOpen={NEVER_OPENS} /> }}
                                     footer={{ kind: 'open', label: t('homeWidgets.open', { destination: t('navigation.automations') }), onPress: NEVER_OPENS }}
                                 />
                             );

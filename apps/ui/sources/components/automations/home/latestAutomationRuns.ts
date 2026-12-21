@@ -1,10 +1,11 @@
+import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import type { WorkflowRunStateV1 } from '@happier-dev/protocol/workflows/workflowRunStateV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import type { AutomationDefinition, AutomationDefinitionRun } from '@/sync/domains/automations/automationTypes';
 import { describeAccountWorkflowName } from '@/components/workflows/library/workflowLibraryCollection';
 import { t } from '@/text';
-import { resolveWorkStatusTone, type WorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
+import { isTerminalWorkflowRunState, resolveWorkStatusTone, type WorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 
 /**
  * How a Run reads at a glance, which picks its glyph: done well, under way, went wrong, one the person
@@ -37,11 +38,14 @@ export type LatestAutomationRunRow = Readonly<{
     targetType: AutomationDefinition['targetType'] | null;
     /** Creation time, which also orders the server's Run page. */
     at: number;
+    startedAt: number | null;
+    /** Elapsed time between the Run owner's observed start and finish. */
+    durationMs: number | null;
     tone: LatestAutomationRunTone;
 }>;
 
 export function projectLatestAutomationRuns(input: Readonly<{
-    automations: readonly AutomationDefinition[];
+    automations: readonly Pick<AutomationDefinition, 'id' | 'name' | 'targetType'>[];
     runs: readonly AutomationDefinitionRun[];
     /** Opened trigger sets already held, which name a Workflow as the Library does. */
     triggerSets?: ReadonlyMap<string, WorkflowTriggerSetV1>;
@@ -51,6 +55,7 @@ export function projectLatestAutomationRuns(input: Readonly<{
     const rows: LatestAutomationRunRow[] = [];
     for (const run of input.runs) {
         const automation = byId.get(run.automationId);
+        const { startedAt, finishedAt } = run;
         rows.push({
             run,
             // A loaded definition always has a name: a Workflow whose name isn't held yet reads as one.
@@ -58,8 +63,43 @@ export function projectLatestAutomationRuns(input: Readonly<{
                 ?? t('workflows.destination.display.workflow') : null,
             targetType: automation?.targetType ?? null,
             at: run.createdAt,
+            startedAt,
+            durationMs: startedAt !== null && finishedAt !== null && finishedAt >= startedAt ? finishedAt - startedAt : null,
             tone: automationRunTone(run.workflowRunState ?? run.state),
         });
     }
     return rows.slice(0, Math.max(0, input.count));
+}
+
+/**
+ * Counts the supplied Run window, the newest `windowSize` Runs. It says "today" only when the window holds the whole
+ * day: it reaches a Run from before today, or it was not filled. A full window of today's Runs may leave earlier ones
+ * out, so it counts as recent. A Run still going has not gone well or badly yet, so it is left out of the count;
+ * `sinceMs` is where the count starts (the Usage day's start, or the earliest known start of the recent window).
+ */
+export function summarizeLatestAutomationRuns(
+    rows: readonly LatestAutomationRunRow[],
+    nowMs: number,
+    timeZoneOffsetMinutes: number,
+    windowSize: number,
+): Readonly<{ period: 'today' | 'recent'; succeededCount: number; runCount: number; longestDurationMs: number | null; sinceMs: number | null }> {
+    const { bucketStartMs, bucketEndMs } = resolveUsageBucketBounds('day', nowMs, timeZoneOffsetMinutes);
+    const startedToday = rows.filter(({ startedAt }) => startedAt !== null && startedAt >= bucketStartMs && startedAt < bucketEndMs);
+    const today = startedToday.length > 0 && startedToday.length < windowSize && rows.every(row => row.startedAt !== null);
+    const shown = today ? startedToday : rows;
+    let succeededCount = 0;
+    let runCount = 0;
+    let longestDurationMs: number | null = null;
+    let earliest: number | null = null;
+    for (const row of shown) {
+        if (row.startedAt !== null && (earliest === null || row.startedAt < earliest)) earliest = row.startedAt;
+        const state = row.run.workflowRunState ?? row.run.state;
+        if (!isTerminalWorkflowRunState(state)) continue;
+        runCount++;
+        if (state === 'succeeded') succeededCount++;
+        if (row.durationMs !== null && (longestDurationMs === null || row.durationMs > longestDurationMs)) {
+            longestDurationMs = row.durationMs;
+        }
+    }
+    return { period: today ? 'today' : 'recent', succeededCount, runCount, longestDurationMs, sinceMs: today ? bucketStartMs : earliest };
 }

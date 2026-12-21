@@ -8,6 +8,7 @@ import {
     automationRunStatusTone,
     automationRunTone,
     projectLatestAutomationRuns,
+    summarizeLatestAutomationRuns,
 } from './latestAutomationRuns';
 
 function automation(id: string, lastRunAt: number | null, name = id): AutomationDefinition {
@@ -56,6 +57,77 @@ function run(id: string, automationId: string, at: number, state: AutomationDefi
 }
 
 describe('latest Automation runs', () => {
+    it('projects elapsed duration only from observed start and finish times', () => {
+        const rows = projectLatestAutomationRuns({
+            automations: [],
+            runs: [
+                { ...run('done', 'triage', 100), startedAt: 200, finishedAt: 320 },
+                { ...run('active', 'triage', 100, 'running'), startedAt: 220 },
+                { ...run('unknown', 'triage', 100), finishedAt: 320 },
+                { ...run('inverted', 'triage', 100), startedAt: 320, finishedAt: 200 },
+            ],
+            count: 4,
+        });
+        expect(rows.map(({ startedAt, durationMs }) => [startedAt, durationMs])).toEqual([
+            [200, 120], [220, null], [null, null], [320, null],
+        ]);
+    });
+
+    it('counts this window’s runs started inside the Usage day and falls back to recent when a start is unknown', () => {
+        const now = Date.UTC(2026, 8, 29, 0, 30);
+        const start = Date.UTC(2026, 8, 28, 22);
+        const known = projectLatestAutomationRuns({
+            automations: [],
+            runs: [
+                { ...run('earlier-day', 'triage', start - 60), startedAt: start - 1, finishedAt: start + 599 },
+                { ...run('on-boundary', 'triage', start - 100), startedAt: start, finishedAt: start + 200 },
+                { ...run('later', 'triage', start + 800, 'failed'), startedAt: start + 900, finishedAt: start + 1_000 },
+            ],
+            count: 4,
+        });
+        const unknown = projectLatestAutomationRuns({ automations: [], runs: [run('unknown', 'triage', start + 700)], count: 1 });
+        expect(summarizeLatestAutomationRuns(known, now, 120, 4)).toEqual({
+            period: 'today', succeededCount: 1, runCount: 2, longestDurationMs: 200, sinceMs: start,
+        });
+        expect(summarizeLatestAutomationRuns([...known, ...unknown], now, 120, 4)).toEqual({
+            period: 'recent', succeededCount: 3, runCount: 4, longestDurationMs: 600, sinceMs: start - 1,
+        });
+    });
+
+    it('says today only when the window holds the whole day, so a busy day never hides an earlier failure', () => {
+        const now = Date.UTC(2026, 8, 29, 12);
+        const dayStart = Date.UTC(2026, 8, 29);
+        // The server's page is the newest four: a fifth Run today, which failed, is outside it.
+        const page = (starts: readonly number[]) => projectLatestAutomationRuns({
+            automations: [],
+            runs: starts.map((at, index) => ({ ...run(`run-${index}`, 'triage', at), startedAt: at, finishedAt: at + 60_000 })),
+            count: 4,
+        });
+        const busy = page([now - 60_000, now - 120_000, now - 180_000, now - 240_000]);
+        expect(summarizeLatestAutomationRuns(busy, now, 0, 4)).toMatchObject({ period: 'recent', succeededCount: 4, runCount: 4, sinceMs: now - 240_000 });
+        // A page that reaches yesterday, or that is not full, holds all of today.
+        const reachesYesterday = page([now - 60_000, now - 120_000, now - 180_000, dayStart - 1]);
+        expect(summarizeLatestAutomationRuns(reachesYesterday, now, 0, 4)).toMatchObject({ period: 'today', runCount: 3, sinceMs: dayStart });
+        expect(summarizeLatestAutomationRuns(busy.slice(0, 3), now, 0, 4)).toMatchObject({ period: 'today', runCount: 3 });
+    });
+
+    it('keeps running, paused and review-pending Runs out of the outcome totals', () => {
+        const now = Date.UTC(2026, 8, 29, 12);
+        const rows = projectLatestAutomationRuns({
+            automations: [],
+            runs: [
+                { ...run('going', 'triage', now - 120, 'running'), startedAt: now - 100 },
+                { ...run('paused', 'triage', now - 250, 'running'), startedAt: now - 200, workflowRunState: 'paused' },
+                { ...run('review', 'triage', now - 350, 'running'), startedAt: now - 300, workflowRunState: 'waiting_for_review' },
+                { ...run('done', 'triage', now - 900), startedAt: now - 800, finishedAt: now - 500 },
+            ],
+            count: 4,
+        });
+        expect(summarizeLatestAutomationRuns(rows, now, 0, 5)).toEqual({
+            period: 'today', succeededCount: 1, runCount: 1, longestDurationMs: 300, sinceMs: Date.UTC(2026, 8, 29),
+        });
+    });
+
     it.each(['interrupted', 'waiting_for_review'] as const)('keeps a Workflow %s Run out of active motion', (workflowRunState) => {
         const rows = projectLatestAutomationRuns({
             automations: [automation('triage', 900)],

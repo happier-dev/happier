@@ -27,9 +27,17 @@ import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
+import { View } from 'react-native';
+import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { TickRibbon, type TickRibbonTick } from '@happier-dev/plugin-ui/presentation';
+import { formatElapsedDuration } from '@/components/machines/durationWords';
+import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { WidgetSummary } from '@/components/widgets/frame/WidgetSummary';
 import {
     automationRunStatusTone,
     projectLatestAutomationRuns,
+    summarizeLatestAutomationRuns,
     type LatestAutomationRunRow,
     type LatestAutomationRunTone,
 } from './latestAutomationRuns';
@@ -194,7 +202,7 @@ function AutomationsLatestRunsWidget(props: HubSectionProps) {
     if (hasRows) {
         body = {
             kind: 'content',
-            children: rows.map((row) => <LatestRunRow key={row.run.id} row={row} onOpen={openRun} />),
+            children: <LatestRunsBody rows={rows} onOpen={openRun} />,
         };
     } else if (failed) {
         body = {
@@ -246,8 +254,60 @@ const TONE_ICON: Readonly<Record<Exclude<LatestAutomationRunTone, 'active'>, Ico
     neutral: 'minus-circle',
 });
 
-/** One run row (status glyph in its work status tone, a failed or to-look-at line in that tone, when it ran in the meta column); the `/dev/home` fixture draws it too. */
-export const LatestRunRow = React.memo(function LatestRunRow(props: Readonly<{
+/** The live card and the Home specimen share the same body over their admitted Run rows. */
+export function LatestRunsBody(props: Readonly<{
+    rows: readonly LatestAutomationRunRow[];
+    onOpen: (row: LatestAutomationRunRow) => void;
+}>) {
+    // Small has room for no list (lab Small): how the runs went, and the runs themselves on a time ribbon.
+    if (useWidgetPresentation()?.size === 'small' && props.rows.length > 0) return <LatestRunsGlance rows={props.rows} />;
+    return <>{props.rows.map(row => <LatestRunRow key={row.run.id} row={row} onOpen={props.onOpen} />)}</>;
+}
+
+/** The ribbon's room in the Small body, under its axis labels. */
+const GLANCE_PLOT_HEIGHT_PX = 56;
+
+/**
+ * Latest runs at Small (Home widgets r5): the summary on the left (how many went well of those counted, today when the
+ * window holds the whole day, and the longest), the runs on the right as ticks by duration up to now.
+ */
+const LatestRunsGlance = React.memo(function LatestRunsGlance(props: Readonly<{ rows: readonly LatestAutomationRunRow[] }>) {
+    const { theme } = useUnistyles();
+    const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
+    const nowMs = Date.now();
+    const summary = summarizeLatestAutomationRuns(props.rows, nowMs, -new Date(nowMs).getTimezoneOffset(), HOME_WIDGET_BODY_ROWS);
+    // The ribbon draws the runs the summary counted (from `sinceMs`), a Run still going hollow.
+    const sinceMs = summary.sinceMs;
+    const ticks = React.useMemo(() => props.rows.flatMap((row): TickRibbonTick[] =>
+        row.startedAt === null || (sinceMs !== null && row.startedAt < sinceMs) ? []
+            : [{ at: row.startedAt, magnitude: row.durationMs ?? 0, marked: true, outlined: row.tone === 'active' }]), [props.rows, sinceMs]);
+    const first = ticks.reduce((earliest, tick) => Math.min(earliest, tick.at), nowMs);
+    const domain = React.useMemo(() => ({ start: first - (nowMs - first) * 0.08 - 1, end: nowMs }), [first, nowMs]);
+    const reading = [t('homeWidgets.latestRunsSummaryOf', { succeeded: summary.succeededCount, total: summary.runCount }),
+        t('homeWidgets.latestRunsWentWell', { period: summary.period, total: summary.runCount })].join(' ');
+    return (
+        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: theme.space.s16 }}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+                <WidgetSummary testID="home-automations.summary" hairline={false}
+                    figure={t('homeWidgets.latestRunsSummaryOf', { succeeded: summary.succeededCount, total: summary.runCount })}
+                    unit={t('homeWidgets.latestRunsWentWell', { period: summary.period, total: summary.runCount })}
+                    {...(summary.longestDurationMs === null ? {}
+                        : { sentence: t('homeWidgets.latestRunsLongest', { duration: formatElapsedDuration(summary.longestDurationMs) }) })} />
+            </View>
+            {ticks.length > 0 ? (
+                <View style={{ flex: 1, minWidth: 0 }}>
+                    <CorePluginUiPresentationScope>
+                        <TickRibbon theme={pluginTheme} testID="home-automations.ribbon" label={reading} ticks={ticks} domain={domain}
+                            plotHeight={GLANCE_PLOT_HEIGHT_PX} markColor={theme.colors.text.primary} startLabel={formatShortRelativeTime(first)} endLabel={t('homeWidgets.latestRunsNow')} />
+                    </CorePluginUiPresentationScope>
+                </View>
+            ) : null}
+        </View>
+    );
+});
+
+/** One run row using the shared status glyph and the Run window's timestamp. */
+const LatestRunRow = React.memo(function LatestRunRow(props: Readonly<{
     row: LatestAutomationRunRow;
     onOpen: (row: LatestAutomationRunRow) => void;
 }>) {
