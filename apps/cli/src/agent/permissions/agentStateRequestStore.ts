@@ -2113,6 +2113,7 @@ function redactAgentStateRequestContent(entry: Record<string, unknown>): void {
             ...question,
             ...(question.assumption !== undefined ? { assumption: redactTranscriptSecrets(question.assumption) } : {}),
             ...(question.reason !== undefined ? { reason: redactTranscriptSecrets(question.reason) } : {}),
+            ...(question.recommendation !== undefined ? { recommendation: redactTranscriptSecrets(question.recommendation) } : {}),
         } satisfies SessionQuestionContextV1;
     }
 }

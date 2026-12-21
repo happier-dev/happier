@@ -11,6 +11,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { AgentStateRequestStore } from './agentStateRequestStore';
 import { createDeferred } from '@/testkit/async/deferred';
+import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 class QuestionSession {
     sessionId = 'worker';
@@ -101,12 +102,22 @@ describe('needs-you at the registered question owner', () => {
             .toMatchObject({ ok: true });
         expect(session.state.requests?.action).toMatchObject({ questionV1: { reason: 'The API versions disagree' } });
     });
-    it('keeps the agent recommendation with the durable question the person answers', async () => {
+    it.each([
+        ['ordinary text', 'Revision 3', 'Revision 3'],
+        ['a registered secret', 'Use synthetic-question-secret-789', `Use ${TRANSCRIPT_SECRET_REDACTED}`],
+    ])('stores the agent recommendation with %s in pending and completed questions', async (_case, recommendation, expected) => {
         const session = new QuestionSession();
         new QuestionHandler(session as never);
-        expect(await session.call({ ...form, mode: 'wait', recommendation: 'Revision 3' }, origin)).toMatchObject({ ok: true });
-        // The synced reader of this record (session-core AgentState) keeps it for the question card.
-        expect(AgentStateSchema.parse(session.state).requests?.action?.questionV1).toMatchObject({ recommendation: 'Revision 3' });
+        const unregister = registerTranscriptSecret('synthetic-question-secret-789');
+        try {
+            expect(await session.call({ ...form, mode: 'wait', recommendation }, origin)).toMatchObject({ ok: true });
+            // The synced reader of this record (session-core AgentState) keeps it for the question card.
+            expect(AgentStateSchema.parse(session.state).requests?.action?.questionV1).toMatchObject({ recommendation: expected });
+            expect(await session.call({ requestId: 'action', withdraw: 'Already resolved' }, origin)).toMatchObject({ ok: true });
+            expect(AgentStateSchema.parse(session.state).completedRequests?.action?.questionV1).toMatchObject({ recommendation: expected });
+        } finally {
+            unregister();
+        }
     });
     it('replays an explicit Ask Action identity before and after settlement in the same turn', async () => {
         const session = new QuestionSession();
