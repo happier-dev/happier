@@ -1584,6 +1584,46 @@ describe('OnboardingWizardSurface', () => {
         expect(getOnboardingStepId(screen)).toBe('welcome');
     });
 
+    it('opens existing Home recovery when certificate sign-in requires restoring the Account', async () => {
+        const serverUrl = 'https://relay.example.test';
+        const serverIdentityId = 'srv_certificate_recovery_home';
+        await focusHomeAtAddress(serverUrl);
+        const profile = await profiles.setServerProfileIdentityForUrl(serverUrl, serverIdentityId);
+        if (!profile) throw new Error('Expected the saved Home identity');
+        await profiles.setActiveServerId(profile.id, { scope: 'device' });
+        expect(profiles.getActiveServerSnapshot().serverId).toBe(serverIdentityId);
+        const homeTarget = { kind: 'saved_profile', profileRef: profile.id } as const;
+        const outcome = { kind: 'certificate_failed', reason: 'restore_required' } as const;
+        const onContinueWithHomeAuthentication = vi.fn<NonNullable<import('./useOnboardingWizardController').OnboardingWizardSurfaceProps['onContinueWithHomeAuthentication']>>(
+            async (_request, context) => context.presentCertificateOutcome?.(outcome),
+        );
+        const mtlsAction = {
+            method: { id: 'mtls', enabledActions: [{ id: 'login', mode: 'keyless' }] },
+            action: { id: 'login', mode: 'keyless' },
+            execution: { kind: 'mtls' },
+        } satisfies HomeAuthenticationAction;
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const screen = await renderScreen(React.createElement(OnboardingWizardSurface, {
+            layout: 'portrait',
+            isDesktopShell: true,
+            authEntryOptions: {
+                ...baseAuthOptions,
+                homeTarget,
+                requestedHomeTarget: homeTarget,
+                observedHomeServerIdentityId: serverIdentityId,
+                authenticationCatalog: { provenance: 'structured', methods: [mtlsAction.method] },
+                authenticationActions: [mtlsAction],
+            },
+            onContinueWithHomeAuthentication,
+        }));
+
+        await pressOnboarding(screen, 'welcome-mtls-primary');
+        expect(getOnboardingStepId(screen)).toBe('auth_certificate');
+        await pressOnboarding(screen, 'home-auth-certificate-retry');
+        expect(getOnboardingStepId(screen)).toBe('auth_restore');
+        expect(onContinueWithHomeAuthentication).toHaveBeenCalledOnce();
+    });
+
     it('keeps restore navigation available while auth capability loading is unresolved', async () => {
         await focusHomeAtAddress('https://relay.example.test');
 

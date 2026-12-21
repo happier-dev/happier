@@ -24,23 +24,30 @@ const MtlsTeamInvitationReferenceSchema = z.strictObject({
 
 export const MtlsProofHashSchema = z.string().check(z.regex(/^[0-9a-f]{64}$/));
 
-const MtlsClaimAuthorizationSchema = z.strictObject({
+const MtlsBrowserClaimAuthorizationSchema = z.strictObject({
     purpose: z.literal("sign_in"),
     proofHash: MtlsProofHashSchema,
 });
 
-export type MtlsBrowserScope = Readonly<{ purpose: "sign_in" }>;
-
+export const MtlsEnrollmentClaimPurposeSchema = z.literal("mtls_account_enrollment");
 const MtlsTeamHandoffContextSchema = z.strictObject({
     teamId: z.string().check(z.minLength(1)),
     invitation: z.optional(MtlsTeamInvitationReferenceSchema),
 });
 
+const MtlsEnrollmentClaimAuthorizationSchema = z.strictObject({
+    purpose: MtlsEnrollmentClaimPurposeSchema,
+    proofHash: MtlsProofHashSchema,
+    team: z.optional(MtlsTeamHandoffContextSchema),
+});
+
+export type MtlsBrowserScope = Readonly<{ purpose: "sign_in" | z.infer<typeof MtlsEnrollmentClaimPurposeSchema> }>;
+
 const MtlsBrowserHandoffSchema = z.strictObject({
     purpose: z.literal("native_mtls_handoff"),
     stage: z.enum(["prepared", "browser_started"]),
     returnTo: z.string().check(z.minLength(1)),
-    authorization: MtlsClaimAuthorizationSchema,
+    authorization: z.union([MtlsBrowserClaimAuthorizationSchema, MtlsEnrollmentClaimAuthorizationSchema]),
     securityBinding: MtlsSecurityBindingSchema,
     team: z.optional(MtlsTeamHandoffContextSchema),
 });
@@ -54,8 +61,8 @@ const MtlsIdentityClaimSchema = z.strictObject({
 const MtlsAuthenticationClaimSchema = z.strictObject({
     purpose: z.literal("native_authentication_claim"),
     identity: MtlsIdentityClaimSchema,
-    returnTo: z.string().check(z.minLength(1)),
-    authorization: MtlsClaimAuthorizationSchema,
+    returnTo: z.optional(z.string().check(z.minLength(1))),
+    authorization: z.union([MtlsBrowserClaimAuthorizationSchema, MtlsEnrollmentClaimAuthorizationSchema]),
     securityBinding: MtlsSecurityBindingSchema,
     team: z.optional(z.strictObject({
         teamId: z.string().check(z.minLength(1)),
@@ -178,6 +185,7 @@ type MtlsHandoffInput = Readonly<{
     settings?: AuthMtlsFeatureEnv;
     reference: string;
     returnTo: string;
+    scope?: MtlsBrowserScope;
 }>;
 
 function readStoredJson(value: string): unknown {
@@ -190,6 +198,7 @@ async function readMtlsHandoffInTx(tx: Tx, input: MtlsHandoffInput) {
     if (!row || row.expiresAt.getTime() <= Date.now()) return null;
     const parsed = MtlsBrowserHandoffSchema.safeParse(readStoredJson(row.value));
     if (!parsed.success || parsed.data.returnTo !== input.returnTo
+        || parsed.data.authorization.purpose !== (input.scope?.purpose ?? "sign_in")
         || parsed.data.securityBinding !== resolveMtlsSecurityBinding(input.env, input.settings)) return null;
     return { key, row, handoff: parsed.data };
 }
@@ -225,6 +234,21 @@ export async function completeMtlsBrowserHandoffInTx(
     });
     const code = await allocateMtlsReference(tx, JSON.stringify(value), row.expiresAt);
     return { code, ...(handoff.team ? { admissionReference: input.reference } : {}) };
+}
+
+export async function createMtlsAccountClaimCodeInTx(tx: Tx, input: Readonly<{
+    env: NodeJS.ProcessEnv;
+    identity: MtlsAuthenticationClaim["identity"];
+    authorization: z.infer<typeof MtlsEnrollmentClaimAuthorizationSchema>;
+    ttlMs: number;
+}>): Promise<string> {
+    const value = MtlsAuthenticationClaimSchema.parse({
+        purpose: "native_authentication_claim",
+        identity: input.identity,
+        authorization: input.authorization,
+        securityBinding: resolveMtlsSecurityBinding(input.env),
+    });
+    return allocateMtlsReference(tx, JSON.stringify(value), mtlsClaimExpiry(input.ttlMs));
 }
 
 /**

@@ -121,6 +121,7 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
     oauthBrowserWait: OAuthBrowserWait | null;
     certificateOutcome?: CertificateAuthenticationFailure;
     onRetryCertificate: () => void;
+    onRestoreCertificateAccount: () => void;
     onEmailPasswordClose: () => void;
     accountDirectoryHomeRecovery: Readonly<{
         kind: 'home_auth' | 'continuation';
@@ -261,6 +262,7 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
         return params.certificateOutcome ? <CertificateAuthenticationProblem
             outcome={params.certificateOutcome}
             onRetry={params.onRetryCertificate}
+            onRestore={params.onRestoreCertificateAccount}
         /> : null;
     }
 

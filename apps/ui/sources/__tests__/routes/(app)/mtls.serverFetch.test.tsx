@@ -288,6 +288,23 @@ describe('MtlsCallbackScreen', () => {
         expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
     });
 
+    it('checks the bound enrollment claim before attempting key setup and opens normal restore for an existing Account', async () => {
+        const pending = { ...await seedPending(), intent: 'signup' as const, proof: 'initiating-app-enrollment-proof' };
+        expect(await TokenStorage.setPendingExternalAuth(pending, { serverId: home.id, serverUrl: home.serverUrl })).toBe(true);
+        claimStatus = 409;
+        claimResponse = { error: 'restore-required' };
+
+        await mountRoute();
+        await vi.waitFor(() => expect(claimCalls()).toHaveLength(1));
+        expect(JSON.parse(String(claimCalls()[0]?.[1]?.body))).toEqual({
+            purpose: 'mtls_account_enrollment', code: 'mtls-code', proof: pending.proof,
+        });
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/restore'));
+        expect(request.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/auth/challenge')).toBe(false);
+        expect(login).not.toHaveBeenCalled();
+        expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+    });
+
     it('shows the named Home as unreachable when the Account Service cannot use its carrier', async () => {
         const fixture = createDirectoryHttpFixture();
         const homeIdentity = 'srv_home_a';

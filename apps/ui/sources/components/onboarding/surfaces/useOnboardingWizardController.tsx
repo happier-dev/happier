@@ -210,6 +210,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
     const [certificateProblem, setCertificateProblem] = React.useState<Readonly<{
         request: WelcomeAuthenticationMethod;
         outcome: CertificateAuthenticationFailure;
+        homeGeneration: number;
     }> | null>(null);
     const [oauthBrowserWait, setOAuthBrowserWait] = React.useState<OAuthBrowserWait | null>(null);
     const [accountDirectoryContinuationIntent, setAccountDirectoryContinuationIntent] = React.useState<AccountContinuationIntent | null>(null);
@@ -389,6 +390,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         if (!action || welcomeAuthenticationRef.current) return;
         const controller = new AbortController();
         const active = { controller, stepId };
+        const homeGeneration = getActiveServerSnapshot().generation;
         welcomeAuthenticationRef.current = active;
         try {
             if (!automatic && request.authority.purpose === 'home') {
@@ -404,7 +406,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                 ...(emailProvision ? { emailProvision } : {}),
                 presentCertificateOutcome: (outcome) => {
                     if (welcomeAuthenticationRef.current !== active || controller.signal.aborted) return;
-                    setCertificateProblem({ request, outcome });
+                    setCertificateProblem({ request, outcome, homeGeneration });
                     if (active.stepId !== 'auth_certificate') {
                         active.stepId = 'auth_certificate';
                         dispatch({ type: 'wizard/goToStep', stepId: 'auth_certificate' });
@@ -1449,6 +1451,15 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         certificateOutcome: certificateProblem?.outcome,
         onRetryCertificate: () => {
             if (certificateProblem) void handleContinueWithHomeAuthentication(certificateProblem.request);
+        },
+        onRestoreCertificateAccount: () => {
+            if (certificateProblem?.outcome.reason !== 'restore_required'
+                || certificateProblem.request.authority.purpose !== 'home') return;
+            const current = getActiveServerSnapshot();
+            const home = resolveHomeAuthenticationTarget(certificateProblem.request.authority.target);
+            if (current.generation !== certificateProblem.homeGeneration || !home
+                || !areServerProfileIdentifiersEquivalent(current.serverId, home.serverId)) return;
+            dispatch({ type: 'wizard/goToStep', stepId: 'auth_restore' });
         },
         onEmailPasswordClose: () => {
             setEmailPasswordRequest(null);

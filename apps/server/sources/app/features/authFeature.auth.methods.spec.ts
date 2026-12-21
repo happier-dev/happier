@@ -100,6 +100,29 @@ describe("resolveAuthFeature (auth.methods)", () => {
         );
     });
 
+    it("publishes keyed certificate provisioning without advertising keyless login or asking to disable E2EE", () => {
+        const feature = resolveAuthFeature({
+            AUTH_ANONYMOUS_SIGNUP_ENABLED: "0",
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_SERVER_TRUST_PROXY: "192.0.2.10",
+            HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: "1",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "0",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "required_e2ee",
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "e2ee",
+        } as NodeJS.ProcessEnv);
+
+        expect(getMethod(feature, "mtls").actions).toEqual(expect.arrayContaining([
+            { id: "provision", enabled: true, mode: "keyed" },
+            { id: "login", enabled: false, mode: "keyless" },
+        ]));
+        expect(feature?.capabilities?.auth?.misconfig ?? []).not.toEqual(
+            expect.arrayContaining([expect.objectContaining({ code: "auth_mtls_keyless_unavailable" })]),
+        );
+    });
+
     it("reports a misconfig when mTLS is enabled but keyless accounts are unavailable due to required_e2ee storage policy", () => {
         const feature = resolveAuthFeature({
             AUTH_ANONYMOUS_SIGNUP_ENABLED: "0",

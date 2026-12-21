@@ -22,6 +22,25 @@ function emailPasswordOptedOutEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.Pro
 }
 
 describe("effective auth method decisions", () => {
+    it("only offers keyed certificate provisioning while the resulting Account can sign in by Device key", () => {
+        const env = baseEnv({
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_SERVER_TRUST_PROXY: "192.0.2.10",
+            HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: "1",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "0",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "required_e2ee",
+        });
+        const certificateProvision = (enabledMethodIds: string[]) => findEffectiveAuthMethodDecision({
+            env,
+            homeAuthenticationPolicy: { status: "narrowed", policy: { v: 1, enabledMethodIds, admission: "self_service" } },
+        }, "mtls")?.actions.find(action => action.id === "provision" && action.mode === "keyed");
+
+        expect(certificateProvision(["mtls", "key_challenge"])?.enabled).toBe(true);
+        expect(certificateProvision(["mtls"])?.enabled).toBe(false);
+    });
+
     it.each(["inherited", "closed", "invitation_only", "self_service"] as const)(
         "requires explicit self_service for company Home SSO provisioning (%s)", (admission) => {
             const decision = applyHomePolicyToAuthMethodDecision({

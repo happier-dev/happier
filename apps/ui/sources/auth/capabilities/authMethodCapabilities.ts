@@ -17,7 +17,12 @@ export type EmailPasswordEntryAction = 'login' | 'provision' | 'connect';
 export type HomeAuthenticationExecution =
     | Readonly<{ kind: 'generated_key' }>
     | Readonly<{ kind: 'key_entry' }>
-    | Readonly<{ kind: 'mtls' }>
+    | Readonly<{
+        kind: 'mtls';
+        action?: 'login' | 'provision' | 'connect';
+        mode?: 'keyed' | 'keyless' | 'either';
+        recommendedProvisionMode?: 'plain' | 'e2ee';
+    }>
     | Readonly<{
         kind: 'email_password';
         action: EmailPasswordEntryAction;
@@ -101,9 +106,11 @@ function projectAuthenticationExecution(
         return null;
     }
     if (methodId === 'mtls') {
-        return action.id === 'login' && (action.mode === 'keyless' || action.mode === 'either')
-            ? { kind: 'mtls' }
-            : null;
+        if (action.id === 'login' && (action.mode === 'keyless' || action.mode === 'either')) return { kind: 'mtls' };
+        if (action.id === 'provision' || action.id === 'connect') {
+            return { kind: 'mtls', action: action.id, mode: action.mode };
+        }
+        return null;
     }
     if (methodId === 'email_password') {
         return isEmailPasswordEntryAction(action.id)
@@ -160,7 +167,9 @@ export function projectAuthEntryMethodCapabilities(
                     ...(row.recommendedProvisionMode ? { recommendedProvisionMode: row.recommendedProvisionMode } : {}),
                     ...(row.passwordReset ? { passwordReset: row.passwordReset } : {}),
                 }
-                : execution,
+                : execution.kind === 'mtls' && row.recommendedProvisionMode
+                    ? { ...execution, recommendedProvisionMode: row.recommendedProvisionMode }
+                    : execution,
         }];
     });
     const keyedProvisionProviderIds = uniqueProviderIds(authenticationActions.flatMap(({ method, action }) => (

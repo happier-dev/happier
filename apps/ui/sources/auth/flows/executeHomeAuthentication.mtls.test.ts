@@ -315,6 +315,56 @@ describe('executeHomeAuthentication native mTLS', () => {
         expect(loginWithCredentials).not.toHaveBeenCalled();
     });
 
+    it('keeps restored Home certificate enrollment on its approved HTTPS gateway when sync uses Iroh', async () => {
+        const gateway = 'https://certificate-gateway.example.test:8443/happier';
+        const certificateLoopback = 'http://127.0.0.1:49151/happier';
+        boundary.approvedCertificateOrigin.current = new URL(gateway).origin;
+        const homeId = 'srv_native_certificate_home';
+        const nativeTarget = {
+            ...target,
+            descriptor: {
+                ...target.descriptor,
+                homeServerIdentityId: homeId,
+                endpoints: [{ kind: 'https' as const, url: gateway }],
+            },
+        };
+        const keyedAction = { id: 'provision', mode: 'keyed' } as const;
+        boundary.request.mockImplementation(async (input, init) => {
+            const url = String(input);
+            expect(url.startsWith(`${certificateLoopback}/`)).toBe(true);
+            const headers = new Headers(init?.headers);
+            expect(headers.get('authorization')).toBeNull();
+            expect(headers.get('x-happier-home-client-certificate-admission')).toBe('local-certificate-admission');
+            if (url === `${certificateLoopback}/v1/features`) {
+                return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+            }
+            if (url === `${certificateLoopback}/health`) return Response.json({});
+            expect(url).toBe(`${certificateLoopback}/v1/auth/mtls`);
+            expect(init?.method).toBe('POST');
+            expect(JSON.parse(String(init?.body))).toMatchObject({ purpose: 'mtls_account_enrollment' });
+            return Response.json({ error: 'restore-required' }, { status: 409 });
+        });
+        const loginWithCredentials = vi.fn();
+        const result = await executeHomeAuthentication({
+            request: {
+                ...request,
+                method: { id: 'mtls', enabledActions: [keyedAction] },
+                action: keyedAction,
+                authority: { purpose: 'home', target: nativeTarget },
+                intendedHome: nativeTarget,
+            },
+            transport: { runtimeOrigin: 'http://127.0.0.1:49152' },
+            loginWithCredentials,
+            returnTo: '/setup/wizard',
+        });
+
+        expect(result).toEqual({ kind: 'certificate_failed', reason: 'restore_required' });
+        expect(boundary.startEndpoint).toHaveBeenCalledWith(new URL(gateway).origin, 'approved');
+        expect(boundary.request).toHaveBeenCalledWith(`${certificateLoopback}/v1/auth/mtls`, expect.anything(), expect.any(Function));
+        expect(boundary.openUrl).not.toHaveBeenCalled();
+        expect(loginWithCredentials).not.toHaveBeenCalled();
+    });
+
     it('prepares Team mTLS, stores only opaque Team custody, and opens the safe server URL', async () => {
         const onExternalAuthStarted = vi.fn();
         const onAuthenticated = vi.fn();

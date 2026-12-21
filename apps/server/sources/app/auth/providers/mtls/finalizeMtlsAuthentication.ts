@@ -75,6 +75,7 @@ export async function finalizeMtlsAuthenticationInTx(
             invitation?: MtlsTeamInvitationReference;
         }>;
         claim?: AcquiredMtlsAuthenticationClaim;
+        expectedAccountId?: string;
         env: NodeJS.ProcessEnv;
         homeGovernancePolicy: HomeGovernancePolicyRecord;
     }>,
@@ -101,6 +102,7 @@ export async function finalizeMtlsAuthenticationInTx(
     const settings = readAuthMtlsFeatureEnv(env);
     const mapping = readMtlsMappingAdmission(env, settings);
     if (mapping === "changed") abort("not-eligible");
+    if (params.expectedAccountId !== undefined && existingIdentity?.accountId !== params.expectedAccountId) abort("not-eligible");
     const existingAccount = existingIdentity !== null;
     let accountId: string;
     if (existingIdentity) {

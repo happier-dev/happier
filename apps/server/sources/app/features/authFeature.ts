@@ -106,6 +106,10 @@ export function resolveAuthFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDelta
         effectiveMethodDecisions.find((m) => String(m?.id ?? "").trim().toLowerCase() === "mtls") ?? null;
     const mtlsGateEnabled = mtlsMethod?.actions?.some((a: any) => a?.id === "login" && a?.enabled === true) === true;
 
+    const mtlsKeyedProvisionEnabled = mtlsMethod?.actions.some(action =>
+        action.id === "provision" && action.mode === "keyed" && action.enabled
+    ) === true;
+
     const signupProviders = uniqueStrings(policy.signupProviders);
     const requiredLoginProviders = uniqueStrings(policy.requiredLoginProviders);
 
@@ -153,7 +157,7 @@ export function resolveAuthFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDelta
         }
     }
 
-    if (mtlsEnv.enabled && !mtlsGateEnabled) {
+    if (mtlsEnv.enabled && !mtlsGateEnabled && !mtlsKeyedProvisionEnabled) {
         if (mtlsEnv.mode === "direct") {
             misconfig.push({
                 code: "auth_mtls_not_configured",

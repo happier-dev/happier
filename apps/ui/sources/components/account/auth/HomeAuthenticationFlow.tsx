@@ -121,15 +121,14 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
         if (movesMethods) runStepMove({ kind, layer: methodLayer, commit });
         else commit();
     };
-    const [keyRequest, setKeyRequest] = React.useState<WelcomeAuthenticationMethod | null>(() => (
-        chosenAction?.execution.kind === 'key_entry' ? toRequest(chosenAction) : null
-    ));
+    const [showKeyEntry, setShowKeyEntry] = React.useState(chosenAction?.execution.kind === 'key_entry');
     const [passwordRequest, setPasswordRequest] = React.useState<WelcomeAuthenticationMethod | null>(() => (
         chosenAction?.execution.kind === 'email_password' ? toRequest(chosenAction) : null
     ));
     const [certificateFailure, setCertificateFailure] = React.useState<Readonly<{
         action: HomeAuthenticationAction;
         outcome: CertificateAuthenticationFailure;
+        home: typeof resolvedTarget;
     }> | null>(null);
     const [browserWait, setBrowserWait] = React.useState<OAuthBrowserWait | null>(null);
     const [pendingActionId, setPendingActionId] = React.useState<string | null>(null);
@@ -146,7 +145,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     // committed. The shared arrival owner holds that state and its retry instead.
     const arrival = useExactHomeArrival();
     const backToMethods = () => moveMethod('back', () => {
-        setKeyRequest(null);
+        setShowKeyEntry(false);
         setPasswordRequest(null);
         setBrowserWait(null);
         setCertificateFailure(null);
@@ -160,7 +159,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     };
     const backFromMethod = browserWait ? () => { void backFromBrowser(); } : backToMethods;
     const methodHasBack = movesMethods && resolvedTarget !== null && arrival.state.kind === 'idle'
-        && (keyRequest !== null || passwordRequest !== null || browserWait !== null || certificateFailure !== null);
+        && (showKeyEntry || passwordRequest !== null || browserWait !== null || certificateFailure !== null);
     useEscapeLayer({
         enabled: methodHasBack,
         priority: ESCAPE_LAYER_PRIORITIES.pane,
@@ -191,7 +190,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
         const { execution } = homeAction;
         const request = toRequest(homeAction);
         if (execution.kind === 'key_entry') {
-            moveMethod('step', () => setKeyRequest(request));
+            moveMethod('step', () => setShowKeyEntry(true));
             return;
         }
         if (execution.kind === 'email_password') {
@@ -219,15 +218,15 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
             }),
         });
         if (outcome.kind === 'certificate_failed' && !cancellation.signal.aborted) {
-            moveMethod('step', () => setCertificateFailure({ action: homeAction, outcome }));
+            moveMethod('step', () => setCertificateFailure({ action: homeAction, outcome, home: resolvedTarget }));
         }
     };
     // A chosen one-tap action is already the person's decision, so it runs on arrival through
     // the same admission as its card. The card stays as the retry if the run does not finish.
     const arrivalRunRef = React.useRef(false);
-    const hostedOneTap = props.onPrimaryChange !== undefined && chosenAction !== null && !keyRequest && !passwordRequest;
+    const hostedOneTap = props.onPrimaryChange !== undefined && chosenAction !== null && !showKeyEntry && !passwordRequest;
     React.useEffect(() => {
-        if (!chosenAction || keyRequest || passwordRequest || arrivalRunRef.current || hostedOneTap) return;
+        if (!chosenAction || showKeyEntry || passwordRequest || arrivalRunRef.current || hostedOneTap) return;
         arrivalRunRef.current = true;
         void admission.run(homeActionTestId(chosenAction), () => runHomeAction(chosenAction));
         // eslint-disable-next-line react-hooks/exhaustive-deps -- arrival runs once for the chosen action
@@ -263,10 +262,19 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     }
 
     if (certificateFailure) {
-        const { action, outcome } = certificateFailure;
+        const { action, outcome, home } = certificateFailure;
         return showMethod('certificate-outcome', <CertificateAuthenticationProblem
             outcome={outcome}
             onRetry={() => { void admission.run(homeActionTestId(action), () => runHomeAction(action)); }}
+            onRestore={() => {
+                if (cancellation.signal.aborted || !home || !resolvedTarget
+                    || home.serverIdentityId !== resolvedTarget.serverIdentityId
+                    || home.canonicalServerUrl !== resolvedTarget.canonicalServerUrl) return;
+                moveMethod('step', () => {
+                    setCertificateFailure(null);
+                    setShowKeyEntry(true);
+                });
+            }}
             retryDisabled={pendingActionId !== null}
             onBack={chosenAction ? undefined : backToMethods}
         />, UNAUTH_BACK_TEST_ID);
@@ -277,7 +285,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
             'oauth-browser-wait-back');
     }
 
-    if (keyRequest && resolvedTarget) {
+    if (showKeyEntry && resolvedTarget) {
         return showMethod('key', <WelcomeActionList admission={admission}>
             <SecretKeyLoginForm embedded returnTo={props.returnTo} target={{
                 ...resolvedTarget,

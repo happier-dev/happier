@@ -13,14 +13,17 @@ import { z } from "zod/mini";
 import { certificateHeaderForFormat, decodeForwardedCertificate } from "./decodeForwardedCertificate";
 
 /** Forwarded certificate identity is meaningful only behind its trusted ingress. */
-export function isMtlsLoginEnabled(env: NodeJS.ProcessEnv): boolean {
+export function isMtlsForwardedAuthenticationEnabled(env: NodeJS.ProcessEnv): boolean {
     const mtlsEnv = readAuthMtlsFeatureEnv(env);
     if (!mtlsEnv.enabled) return false;
     if (mtlsEnv.mode !== "forwarded") return false;
     if (!mtlsEnv.trustForwardedHeaders) return false;
     if (mtlsEnv.identitySource === "ad_sid" && mtlsEnv.forwardedFormat === "legacy_headers") return false;
-    if (!hasDedicatedCertificateGateways(env) || !resolveKeylessAccountsEnabled(env)) return false;
-    return true;
+    return hasDedicatedCertificateGateways(env);
+}
+
+export function isMtlsLoginEnabled(env: NodeJS.ProcessEnv): boolean {
+    return isMtlsForwardedAuthenticationEnabled(env) && resolveKeylessAccountsEnabled(env);
 }
 
 function readSingleHeader(

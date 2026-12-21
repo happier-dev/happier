@@ -5,6 +5,10 @@ import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protoco
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useAuth } from '@/auth/context/AuthContext';
+import { finalizeMtlsKeyedEnrollment } from '@/auth/flows/finalizeMtlsKeyedEnrollment';
+import { resolveHomeAuthenticationTarget, resolveHomeKeyChallengeExpectedAudience } from '@/auth/flows/resolveHomeAuthenticationTarget';
+import { completeHomeCredentialAuthentication } from '@/components/account/auth/completeHomeCredentialAuthentication';
+import { encodeBase64 } from '@/encryption/base64';
 import { createAuthenticationFailure } from '@/auth/flows/authenticationFailure';
 import { authenticationErrorMessage } from '@/auth/flows/authenticationErrorMessage';
 import { readHomeEnrollmentTransportFailure } from '@/auth/enrollment/homeEnrollmentTransport';
@@ -102,6 +106,7 @@ export default function MtlsCallbackScreen() {
         const controller = new AbortController();
         (async () => {
             let closeTransport = async () => {};
+            let recoverySecret: Uint8Array | undefined;
             let failureReturnTo = '/';
             let attemptedServerId: string | undefined;
             try {
@@ -175,7 +180,8 @@ export default function MtlsCallbackScreen() {
                 };
                 const proof = pending.proof;
                 const code = typeof params.code === 'string' ? params.code : '';
-                if (!proof || !code.trim() || pending.intent === 'signup') {
+                const keyedEnrollment = pending.intent === 'signup';
+                if (!proof || !code.trim()) {
                     if (mounted) setFailure({ kind: 'invalid-link', returnTo: failureReturnTo });
                     return;
                 }
@@ -189,7 +195,7 @@ export default function MtlsCallbackScreen() {
                     runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
                 });
 
-                const res = await requestAtTarget(
+                let res = await requestAtTarget(
                     '/v1/auth/mtls/claim',
                     {
                         method: 'POST',
@@ -197,6 +203,7 @@ export default function MtlsCallbackScreen() {
                         body: JSON.stringify({
                             code,
                             proof,
+                            ...(keyedEnrollment ? { purpose: 'mtls_account_enrollment' } : {}),
                             ...(pending.teamContinuation
                                 ? { admissionReference: pending.teamContinuation.admissionReference }
                                 : {}),
@@ -213,8 +220,36 @@ export default function MtlsCallbackScreen() {
                         bodyFailure: readHomeTransportFailure(error),
                     }),
                 );
-                const { json, bodyFailure } = await readClaimBody(res);
+                let { json, bodyFailure } = await readClaimBody(res);
                 if (!await ownsContinuation() || currentProfileAddress() !== serverUrl) return;
+                const savedHome = { kind: 'saved_profile' as const, profileRef: serverId };
+                const enrollmentHome = keyedEnrollment ? resolveHomeAuthenticationTarget(savedHome) : null;
+                if (res.ok && keyedEnrollment && json?.success === true && json.pending === code) {
+                    const audience = resolveHomeKeyChallengeExpectedAudience(savedHome);
+                    if (!enrollmentHome || !audience || audience.serverIdentityId !== readCarrierTarget().serverIdentityId) {
+                        if (mounted) setFailure({ kind: 'unverified-home', code: 'no_approved_application_origin', serverId, returnTo: failureReturnTo });
+                        return;
+                    }
+                    const admissionReference = pending.teamContinuation?.admissionReference;
+                    const completion = await finalizeMtlsKeyedEnrollment({
+                        claim: { code, proof, ...(admissionReference ? { admissionReference } : {}) },
+                        home: { canonicalServerUrl: enrollmentHome.canonicalServerUrl, audience },
+                        target,
+                        current: async () => currentProfileAddress() === serverUrl && await ownsContinuation(),
+                        post: (path, body, signal) => requestAtTarget(path, {
+                            method: 'POST',
+                            headers: { 'content-type': 'application/json' },
+                            body: JSON.stringify(body),
+                            signal,
+                            redirect: 'error',
+                        }, { includeAuth: false, retry: 'none' }),
+                        signal: controller.signal,
+                    });
+                    if (!completion) return;
+                    recoverySecret = completion.recoverySecret;
+                    res = completion.response;
+                    ({ json, bodyFailure } = await readClaimBody(res));
+                }
                 if (!res.ok || !json || typeof json.token !== 'string'
                     || (pending.teamContinuation && json.teamId !== pending.teamContinuation.teamId)) {
                     let problem: CertificateProblem;
@@ -258,7 +293,9 @@ export default function MtlsCallbackScreen() {
                     retainPostAuthInvitation = true;
                 }
 
-                const credentials: AuthCredentials = { token: json.token };
+                const credentials: AuthCredentials = recoverySecret
+                    ? { token: json.token, secret: encodeBase64(recoverySecret, 'base64url') }
+                    : { token: json.token };
                 const finishCredentialCustody = async () => {
                     if (!await ownsContinuation()) return;
                     if (!retainPostAuthInvitation) {
@@ -299,6 +336,17 @@ export default function MtlsCallbackScreen() {
                     }
                     await continueToHome(serverId, arrive);
                 };
+                if (recoverySecret && enrollmentHome) {
+                    await completeHomeCredentialAuthentication({
+                        outcome: { credentials, recoverySecret },
+                        signInMethodId: 'mtls',
+                        target,
+                        loginWithCredentials,
+                        signal: controller.signal,
+                        onCompleted: finishCredentialCustody,
+                    });
+                    return;
+                }
                 await presentFirstKeyCredentialLifecycle({
                     run: async () =>
                         await loginWithCredentials(credentials, { target, signInMethodId: 'mtls' }),
@@ -319,6 +367,7 @@ export default function MtlsCallbackScreen() {
                     setFailure(code ? { ...destination, kind: 'unavailable', code } : { ...destination, kind: 'failed' });
                 }
             } finally {
+                recoverySecret?.fill(0);
                 fireAndForget(closeTransport(), { tag: 'mtls.closeTransport' });
             }
         })();

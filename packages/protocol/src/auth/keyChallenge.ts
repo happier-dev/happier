@@ -5,6 +5,7 @@ import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65.js';
 import { ACCOUNT_SIGNING_PUBLIC_KEY_BYTES_V1 } from '../crypto/accountContentKeyBindingFormatV1.js';
 import { encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { normalizeServerIdentityIdCapability, SERVER_IDENTITY_ID_PATTERN } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { TeamInvitationAccountAdmissionV1Schema } from './accountAdmission.js';
 import { HostedTermsAcceptanceSchema } from './hostedTermsAcceptance.js';
@@ -55,12 +56,23 @@ export type KeyChallengeV2Audience = z.infer<
 
 const KeyChallengeContinuationKindV1Schema = lazyZodSchema(() => z.enum([
   'external_oauth_finalize', 'native_email_provision', 'account_encryption_migration', 'account_recovery_rotation',
+  'mtls_account_enrollment',
 ]));
 export const KeyChallengeContinuationV1Schema = lazyZodSchema(() => z.strictObject({
   kind: KeyChallengeContinuationKindV1Schema,
   digest: z.string().check(z.length(43), z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)),
 }));
 export type KeyChallengeContinuationV1 = z.infer<typeof KeyChallengeContinuationV1Schema>;
+
+/** The pending certificate claim supplies the subject and the challenge supplies the Home audience. */
+export function createMtlsAccountEnrollmentContinuationV1(pending: string): KeyChallengeContinuationV1 {
+  return {
+    kind: 'mtls_account_enrollment',
+    digest: computeCanonicalDomainSeparatedDigest('happier:mtls-account-enrollment:v1', [
+      createCanonicalJsonSigningInput({ pending: pending.trim() }),
+    ]),
+  };
+}
 
 export const KeyChallengeV2IssueRequestSchema = lazyZodSchema(() => z.strictObject({
     expectedAccountId: z.optional(ExpectedAccountIdSchema),

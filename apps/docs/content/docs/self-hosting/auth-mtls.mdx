@@ -54,16 +54,23 @@ Recommendation:
 
 ## Auto-provisioning
 
-Auto-provisioning means:
+With auto-provisioning enabled, a verified personal certificate can start setup
+for an unlinked identity when Home admission allows it. A known identity returns
+to the Account already linked to it. When auto-provisioning is disabled, an
+unlinked identity needs another permitted Account setup method.
 
-1. The client presents a valid certificate.
-2. Happier derives the stable identity id (see above).
-3. If no existing account is linked to that identity, Happier creates a new account and links the identity.
-4. Happier returns a standard bearer token, and all subsequent requests use `Authorization: Bearer ...`.
+### Encrypted Account setup (0.3 development)
 
-If auto-provisioning is disabled:
+A Home can offer certificate-assisted setup for an encrypted Account with
+keyless login disabled. Enable trusted forwarded certificate sign-in and
+certificate auto-provisioning, allow this person to create an Account, and keep
+Device key login available. Completing setup requires the App's Account key
+proof before the server creates the Account and links the certificate. Save the
+recovery key so you can also unlock from another device.
 
-- unknown certificates are rejected (operators can pre-provision accounts / identities via an admin process).
+When the certificate is already linked to an encrypted Account, the App opens
+the existing recovery flow. Use your independent Account recovery key to unlock
+existing data. Continue any separate Team invitation or Join step when prompted.
 
 ## Keyless behavior contract (activation pending)
 
