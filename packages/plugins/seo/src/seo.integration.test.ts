@@ -38,6 +38,7 @@ import { saveSite } from './saveSite.js';
 import { trackAdmittedHistoryWork } from './sites.js';
 import { keywordCannibalization } from './keywords.js';
 import { getActionSpec } from '../../../protocol/src/actions/actionSpecs.js';
+import { resolvePluginContributionHostAccessRequestsV2 } from '../../../protocol/src/plugins/manifest/v2.js';
 import { updatePersonalProjectContextV1 } from '../../../protocol/src/projects/projectContextV1.js';
 import {
     buildProjectAccountRowPhysicalKeyV1, ProjectAccountOrganizationV1Schema, ProjectAccountRowPayloadV1Schema, StoredProjectAccountRowPayloadV1Schema,
@@ -1100,6 +1101,17 @@ it('writes measured Search Console changes for an eligible deployment and expose
 });
 
 it('includes a Project-only Keyword List in an ordinary Session with no Sites', async () => {
+    const manifest = plugin.manifest;
+    const composition = manifest.contributes.hooks.find(({ on }) => on === 'agent.composition.resolve');
+    if (!composition) throw new Error('Missing SEO composition registration');
+    const requests = resolvePluginContributionHostAccessRequestsV2({
+        manifest, pluginId: manifest.id,
+        contribution: { family: 'hooks', localId: composition.id }, requestIds: composition.hostAccess,
+    });
+    expect(requests.map(({ request }) => request.capability).sort()).toEqual(['sessions', 'storage.account']);
+    expect(requests).toContainEqual(expect.objectContaining({
+        request: expect.objectContaining({ capability: 'sessions', scope: { access: ['read'] } }),
+    }));
     const { services } = storageAndHttpFixture(fixtureOrigin);
     const host = await createSeoTestHost(services as unknown as PluginTestServicesFixture);
     await expect(host.invokeAction(SEO_ACTION_IDS.sitesList, {}, placement)).resolves.toMatchObject({ items: [] });

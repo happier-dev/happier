@@ -201,14 +201,16 @@ const actions = {
         } },
 };
 
+const sessionProjectAccess = {
+    id: 'session-project', capability: 'sessions', reason: 'Read the Project of the current coding Session.',
+    scope: { access: ['read'] },
+} as const;
+
 export const plugin = definePlugin({
     ...accountDefinition,
     daemonDatabases: { seo: seoDatabase },
     connectedAccountDescriptors: { [GSC_SERVICE]: gscAccount, [BING_SERVICE]: bingAccount },
-    hostAccess: { required: [accountStorageAccess, {
-        id: 'session-project', capability: 'sessions', reason: 'Read the Project of the current coding Session.',
-        scope: { access: ['read'] },
-    }, gscNetworkAccess, ...([['crux-api', CRUX_ORIGIN, 'POST'], ['psi-api', PSI_ORIGIN, 'GET'], ['bing-api', BING_ORIGIN, 'GET'], ['indexnow-api', INDEXNOW_ORIGIN, 'POST']] as const)
+    hostAccess: { required: [accountStorageAccess, sessionProjectAccess, gscNetworkAccess, ...([['crux-api', CRUX_ORIGIN, 'POST'], ['psi-api', PSI_ORIGIN, 'GET'], ['bing-api', BING_ORIGIN, 'GET'], ['indexnow-api', INDEXNOW_ORIGIN, 'POST']] as const)
         .map(([id, origin, method]) => ({ id, capability: 'network' as const, reason: 'Read performance data or publish opted-in URL changes.',
             scope: { targets: [{ kind: 'fixedOrigin' as const, origin }], methods: [method] } })),
         gscConnectedAccountAccess, {
@@ -217,7 +219,10 @@ export const plugin = definePlugin({
     }], optional: [] },
     actions,
     hooks: {
-        'seo-project-context': { declaration: { on: 'agent.composition.resolve', priority: 50 }, handler: composeSeoProjectContext },
+        'seo-project-context': {
+            declaration: { on: 'agent.composition.resolve', priority: 50, hostAccess: [sessionProjectAccess.id, accountStorageAccess.id] },
+            handler: composeSeoProjectContext,
+        },
     },
     contributionPoints: { ...accountDefinition.contributionPoints, 'search-performance': searchPerformanceProtocol.point() },
     workflows: { [CRAWL_AFTER_DEPLOY]: crawlAfterDeploy, [SEO_DEPLOY_IMPACT_LEARNING]: deployImpactLearning },

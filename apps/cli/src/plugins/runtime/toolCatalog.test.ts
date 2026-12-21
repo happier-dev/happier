@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { AgentRuntimeDaemonTurnContributionsResultV1Schema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createHappierToolInventory } from '@/agent/tools/happierTools/listBuiltInHappierTools';
@@ -19,6 +20,8 @@ async function createFixture(visible = true, returnsContent?: 'none' | 'files') 
       description: 'Review changes', scopes: ['global'], surfaces: ['agent', 'mcp', 'cli'],
       execution: { target: 'daemon' }, dangerLevel: 'safe', inputSchema, resultSchema,
       ...(returnsContent === undefined ? {} : { readOnly: true, returnsContent }),
+      contextualDefaults: { scope: 'current_session' },
+      toolExposure: { mcp: 'discoverable_only' },
       inputHints: { fields: [{ path: 'scope', title: 'Scope', widget: 'text' }] },
       tool: { name: 'acme_review_start', title: { key: 'review.tool.title', fallback: 'Review {scope}', params: { scope: 'changes' } }, description: 'Start a review',
         examples: { mcp: { argsExample: '{"scope":"diff"}' } },
@@ -106,13 +109,26 @@ describe('Action-owned executable tool catalog', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it('binds the tool to the same Action contributor occurrence', async () => {
-    const fixture = await createFixture();
+  it('carries the projected tool and exact Action occurrence with the turn instructions', async () => {
+    const fixture = await createFixture(true, 'none');
     try {
-      expect(projectOccurrenceBoundExecutablePluginToolCatalog(fixture.registry)).toEqual([
+      const catalog = projectOccurrenceBoundExecutablePluginToolCatalog(fixture.registry);
+      expect(catalog).toEqual([
         expect.objectContaining({ toolId: `${pluginId}/review-start`,
           expectedContributorOccurrenceId: fixture.registry.readPluginOccurrenceId?.(pluginId) }),
       ]);
+      const [{ expectedContributorOccurrenceId, ...tool }] = catalog;
+      const result = AgentRuntimeDaemonTurnContributionsResultV1Schema.parse({
+        kind: 'composition', managedPluginIds: [pluginId],
+        selectedTools: [{ pluginId, localId: 'review-start' }],
+        selectedToolBindings: [{ tool, expectedContributorOccurrenceId }],
+        toolPromptContributions: [], promptAssetBlocks: [],
+        additionalInstructions: [{ pluginId, text: 'Read the requested Project context.' }],
+      });
+      expect(result).toMatchObject({
+        selectedToolBindings: [{ tool, expectedContributorOccurrenceId }],
+        additionalInstructions: [{ pluginId, text: 'Read the requested Project context.' }],
+      });
     } finally { await fixture.dispose(); }
   });
 });
