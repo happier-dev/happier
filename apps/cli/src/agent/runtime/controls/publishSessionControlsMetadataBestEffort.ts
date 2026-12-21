@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { Metadata } from '@/api/types';
 import {
   projectSessionControlsMetadata,
@@ -20,11 +21,20 @@ export async function publishSessionControlsMetadataBestEffort(params: SessionCo
     ...params,
     session: {
       ensureMetadataSnapshot: session.ensureMetadataSnapshot?.bind(session),
-      updateMetadata: (patch) => session.updateMetadata((previous) => ({ ...previous, ...patch })),
+      updateMetadata: (patch) => session.updateMetadata(previous => applySessionControlsMetadataPatch(previous, patch)),
     },
   });
 }
 
 export function applySessionControlsMetadata(prev: Metadata, params: SessionControlMetadataProjection): Metadata {
-  return { ...prev, ...projectSessionControlsMetadata(params) };
+  return applySessionControlsMetadataPatch(prev, projectSessionControlsMetadata(params));
+}
+
+function applySessionControlsMetadataPatch(prev: Metadata, patch: ReturnType<typeof projectSessionControlsMetadata>): Metadata {
+  const previous = prev.sessionConfigOptionsV1;
+  const observed = patch.sessionConfigOptionsV1;
+  const configUnchanged = previous && observed && previous.agentId === observed.agentId
+    && previous.modelConfigOptionId === observed.modelConfigOptionId
+    && isDeepStrictEqual(previous.configOptions, observed.configOptions);
+  return { ...prev, ...patch, ...(configUnchanged ? { sessionConfigOptionsV1: previous } : {}) };
 }

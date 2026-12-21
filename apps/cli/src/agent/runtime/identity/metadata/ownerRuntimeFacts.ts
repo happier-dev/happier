@@ -2,6 +2,7 @@ import { z } from 'zod/mini';
 
 import { SessionOwnerModeCatalogV2Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { applySessionRuntimeModes } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
+import { applySessionControlsMetadata } from '@/agent/runtime/controls/publishSessionControlsMetadataBestEffort';
 import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionCapabilityAgentFactsV1Schema } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 import { SessionActiveModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
@@ -210,13 +211,15 @@ export function applySessionOwnerRuntimeFacts(current: Metadata, facts: SessionO
     ? agentRuntimeFacetsV1 : facts.agentRuntimeFacetsV1;
   const nextCapabilities = facts.capabilitySelection
     ? { ...capabilities, capabilitySelection: facts.capabilitySelection } : capabilities;
+  const { sessionConfigOptionsV1, ...catalog } = facts.catalog ?? {};
   let next: Metadata = {
     ...retained,
     ...(nextCapabilities ? { agentRuntimeCapabilitiesV1: nextCapabilities } : {}),
     ...(facets ? { agentRuntimeFacetsV1: facets } : {}),
     ...(facts.terminal ? { terminal: facts.terminal } : {}),
-    ...(facts.catalog ?? {}),
+    ...catalog,
   };
+  if (sessionConfigOptionsV1) next = applySessionControlsMetadata(next, { sessionConfigOptionsState: sessionConfigOptionsV1 });
   if (facts.nativeModes) next = applySessionRuntimeModes(next, facts.nativeModes.agentId, facts.nativeModes);
   if (facts.workState) next = applySessionWorkStateSourcePublication(next, facts.workState);
   if (facts.rollbackRanges) next = appendSessionRollbackRanges(next, facts.rollbackRanges.ranges);
