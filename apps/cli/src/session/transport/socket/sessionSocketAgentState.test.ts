@@ -340,6 +340,27 @@ describe('waitForIdleViaSocket', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("observes one Session with an API token on that Session's socket, the only one Home admits for it", async () => {
+    vi.useFakeTimers();
+    vi.doUnmock('@/api/session/sockets');
+    const { observeSessionSocketEvents } = await import('./sessionSocketAgentState');
+    const socket = createApiSessionSocketStub();
+    createSocketIoConnection.mockReturnValueOnce(socket);
+    const token = `hap_v1_${'0'.repeat(8)}-0000-4000-8000-${'0'.repeat(12)}_${'a'.repeat(43)}`;
+    // Home admits an API token only as its exact Session's viewer (restrictedSocketAdmission), never Account-wide.
+    const observation = observeSessionSocketEvents({ token, sessionId: 'session-a', scope: 'user',
+      serverUrl: 'http://127.0.0.1:3210' }, { onError: vi.fn() });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(createSocketIoConnection).toHaveBeenCalledTimes(1);
+      expect(createSocketIoConnection.mock.calls[0]?.[1]).toMatchObject({
+        auth: { clientType: 'session-scoped', sessionId: 'session-a' } });
+    } finally {
+      await observation.dispose();
+      createSocketIoConnection.mockReset();
+    }
+  });
+
   it('settles a Session observer when replacement socket construction fails', async () => {
     vi.useFakeTimers();
     vi.doUnmock('@/api/session/sockets');

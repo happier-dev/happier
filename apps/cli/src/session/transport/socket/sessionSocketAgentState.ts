@@ -7,6 +7,7 @@ import { createSessionScopedSocket, createSessionScopedSocketConnection, createU
 import { acquireSharedUserScopedSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
 import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY, readManagedConnectionFailureError } from '@happier-dev/connection-supervisor';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
+import { parseAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
 import { SessionMessageContentSchema } from '@/api/types';
 import { UpdateContainerSchema, EphemeralUpdateSchema } from '@happier-dev/protocol/updates';
@@ -22,7 +23,7 @@ import { resolveSessionControlWaitIdleConfirmMs } from '@/session/transport/shar
 
 /** The shared session event transport; consumers re-read their own canonical facts. */
 export function observeSessionSocketEvents(
-  opts: { token: string; sessionId?: string; serverUrl?: string; scope?: 'user'; accountChangeRows?: readonly ChangeKind[] },
+  requested: { token: string; sessionId?: string; serverUrl?: string; scope?: 'user'; accountChangeRows?: readonly ChangeKind[] },
   handlers: {
     onUpdate?: (value: unknown) => void;
     onEphemeral?: (value: unknown) => void;
@@ -32,6 +33,11 @@ export function observeSessionSocketEvents(
     onError: (error: unknown) => void;
   },
 ): Readonly<{ dispose: () => Promise<void> }> {
+  // Home admits an API token only on its exact Session's socket, never an Account-wide one.
+  // That socket still receives the Session's updates and the reply wake routed to its Account.
+  const { scope: requestedScope, ...unscoped } = requested;
+  const opts: typeof requested = requestedScope === 'user' && unscoped.sessionId !== undefined && parseAccountApiTokenBearerV1(unscoped.token) !== null
+    ? unscoped : requested;
   const startSupervisedObservation = (triggerReconnectHooksOnInitialConnect: boolean): Readonly<{ dispose: () => Promise<void> }> => {
     let triggeredInitialReconnectHooks = false;
     const supervisor = createManagedConnectionSupervisor({
