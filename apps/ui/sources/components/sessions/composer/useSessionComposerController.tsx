@@ -64,7 +64,7 @@ import { useSessionConnectedServicesAuthSwitch } from "@/components/sessions/age
 import { useExistingSessionCapabilitiesChip } from "@/components/sessions/capabilities/useSessionCapabilitiesChip";
 import { executeSessionLifecycleAction } from "@/components/sessions/actions/sessionActionExecution";
 import { createSessionActionTarget } from '@/components/sessions/actions/sessionActionContext';
-import { stopSessionAndRunAction } from '@/components/sessions/sessionStopArchiveFlow';
+import { stopSessionAndRunAction, type SessionStopRetryPresentation } from '@/components/sessions/sessionStopArchiveFlow';
 import type { CurrentUiContextCommandInvocation } from "@/components/appShell/currentUiContext/CurrentUiContextCommands";
 import { type SessionConnectedServiceAuthSwitchResult, readSessionConnectedServiceAuthSwitchActionResult } from "@/sync/ops/connectedServices/sessionAuthSwitch";
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -670,13 +670,13 @@ export function useSessionComposerController({
         accountId: sessionAccountScope?.accountId ?? null, sessionId }, session);
     const managedCreationStop = useActionOperationStopControl(sessionManagedCreation?.operation);
     const acceptedSessionAccountLifetime = sessionAccountLifetime ? readServerAccountScopeOwnerLifetime(sessionAccountLifetime) : null;
-    const presentSessionActionOutcome = React.useCallback((error: unknown, lifetime: typeof sessionAccountLifetime) => {
+    const presentSessionActionOutcome = React.useCallback((error: unknown, lifetime: typeof sessionAccountLifetime, stopRetry?: SessionStopRetryPresentation) => {
         if (!lifetime?.isCurrent() || !composerPresentationMountedRef.current) return;
         const pendingApproval = error instanceof HappyError
             && error.code === 'approval_request_created'
             && ActionApprovalRequestCreatedResultSchema.safeParse(error.details).success;
         if (pendingApproval) Modal.alert(t('approvals.title'), getErrorMessage(error) || t('errors.failedToSendMessage'));
-        else alertComposerError(error);
+        else alertComposerError(error, stopRetry);
     }, []);
     const sessionAccountScopeKey = sessionAccountScope
         ? serverAccountScopeKeySuffix(sessionAccountScope)
@@ -6374,18 +6374,23 @@ export function useSessionComposerController({
         ]);
         const keepSessionStopped = useEventCallback(async () => {
             const lifetime = sessionAccountLifetime;
-            if (!lifetime?.isCurrent()) return;
-            try {
-                await stopSessionAndRunAction({
-                    stopSession: () => executeSessionLifecycleAction('session.stop', sessionId, {
-                        serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
-                        stopIntent: 'explicit_stop',
-                    }),
-                    stopErrorMessage: t('sessionInfo.failedToStopSession'),
-                });
-            } catch (error) {
-                presentSessionActionOutcome(error, lifetime);
-            }
+            if (!lifetime) return;
+            const shouldContinue = () => lifetime.isCurrent() && composerPresentationMountedRef.current;
+            const stop = async (): Promise<void> => {
+                if (!shouldContinue()) return;
+                try {
+                    await stopSessionAndRunAction({
+                        stopSession: () => executeSessionLifecycleAction('session.stop', sessionId, {
+                            serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+                            stopIntent: 'explicit_stop',
+                        }),
+                        stopErrorMessage: t('sessionInfo.failedToStopSession'),
+                    });
+                } catch (error) {
+                    presentSessionActionOutcome(error, lifetime, { onRetry: () => { void stop(); }, shouldContinue });
+                }
+            };
+            await stop();
         });
         // One object per set of facts: the composer chrome is memoized, so a fresh line with a fresh
         // action closure on every host render would re-render all of it.

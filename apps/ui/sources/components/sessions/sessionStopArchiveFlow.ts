@@ -11,7 +11,9 @@ import { resolveServerScopedMachineInventory } from '@/sync/domains/machines/res
 import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
 import { resolveDisplayMachineIdForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { isMachineUnreachableFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readSafeFailureDetails, showActionFailureDetails } from '@/utils/errors/alertActionFailure';
+import { showDaemonUnavailableAlert, type MachineStatusLineInput } from '@/utils/errors/daemonUnavailableAlert';
 
 type SessionMutationResult = Readonly<Pick<ActionExecuteFailure, 'failureCause' | 'effectAttempted' | 'requestId'> & {
     success: boolean;
@@ -79,6 +81,36 @@ export function resolveSessionStopFailureMessage(
     return result.failureCause
         ? resolveActionExecutionErrorMessage(result, message, { closedCodesOnly: true })
         : message;
+}
+
+export type SessionStopRetryPresentation = Readonly<{
+    onRetry: () => void;
+    shouldContinue: () => boolean;
+    machine?: MachineStatusLineInput;
+}>;
+
+/** Present a Stop availability refusal at the action's original Session and Account. */
+export function tryShowSessionStopDaemonUnavailable(
+    failure: Pick<SessionMutationResult, 'code' | 'details' | 'effectAttempted' | 'failureCause' | 'recovery' | 'requestId'>,
+    presentation: SessionStopRetryPresentation,
+): boolean {
+    const recovery = failure.recovery ?? readSessionStopActionResponse(failure.details)?.recovery;
+    const refusedBeforeEffect = failure.effectAttempted === false && isMachineUnreachableFailureCode(failure.failureCause?.errorCode);
+    if (recovery !== 'retry_when_runtime_available' && !refusedBeforeEffect) return false;
+    if (!presentation.shouldContinue()) return true;
+    const code = failure.code;
+    showDaemonUnavailableAlert({
+        ...presentation,
+        titleKey: 'errors.daemonUnavailableTitle',
+        bodyKey: 'errors.daemonUnavailableBody',
+        onShowDetails: code ? () => showActionFailureDetails({
+            code, failureCause: failure.failureCause,
+            context: { ...readSafeFailureDetails(failure.details),
+                ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),
+                ...(failure.requestId ? { requestId: failure.requestId } : {}) },
+        }) : undefined,
+    });
+    return true;
 }
 
 export function isSessionArchivePending(address: SessionAddress): boolean {
