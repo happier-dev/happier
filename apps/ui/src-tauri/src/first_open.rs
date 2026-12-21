@@ -7,7 +7,7 @@ pub(crate) use presentation::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Handoff {
-    Preparing { play: bool, ready: bool },
+    Preparing { play: bool, subscribed: bool, ready: bool },
     Playing,
     Swapped,
     #[default]
@@ -37,28 +37,36 @@ impl Settlement {
 
 impl Handoff {
     fn prepare() -> Self {
-        Self::Preparing { play: false, ready: false }
+        Self::Preparing { play: false, subscribed: false, ready: false }
     }
 
-    fn decide(&mut self, play_overlay: bool) {
-        let Self::Preparing { play, .. } = self else { return };
-        if play_overlay {
-            *play = true;
-        } else {
+    /// Release preparation by event when main admits an already subscribed shell.
+    fn decide(&mut self, play_overlay: bool) -> bool {
+        let Self::Preparing { play, subscribed, .. } = self else { return false };
+        if !play_overlay {
             *self = Self::Closed;
+            return false;
         }
+        let notify = !*play && *subscribed;
+        *play = true;
+        notify
+    }
+
+    /// Replay the admitted preparation in the reply if the shell subscribes later.
+    fn subscribe(&mut self) -> bool {
+        let Self::Preparing { play, subscribed, .. } = self else { return false };
+        *subscribed = true;
+        *play
     }
 
     fn overlay_ready(&mut self) {
-        // Warm-up and admission come from separate windows. First content joins
-        // them with the actual Welcome snapshot before accepting playback.
-        if let Self::Preparing { ready, .. } = self {
+        if let Self::Preparing { play: true, ready, .. } = self {
             *ready = true;
         }
     }
 
     fn first_content(&mut self, has_welcome: bool, launch_has_focus: impl FnOnce() -> bool) -> FirstContent {
-        if has_welcome && matches!(*self, Self::Preparing { play: true, ready: true }) && launch_has_focus() {
+        if has_welcome && matches!(*self, Self::Preparing { play: true, ready: true, .. }) && launch_has_focus() {
             *self = Self::Playing;
             FirstContent::PlayOverlay
         } else {
@@ -117,13 +125,28 @@ mod tests {
     }
 
     #[test]
-    fn a_presenter_that_draws_during_main_boot_can_play_at_first_content() {
+    fn a_draw_before_main_admits_the_presenter_does_not_authorize_play() {
         let mut handoff = Handoff::prepare();
-        // The presenter spends part of main's boot loading and drawing. Its
-        // acknowledgement can arrive before main resolves auth and decides.
         handoff.overlay_ready();
         handoff.decide(true);
-        assert_eq!(handoff.first_content(true, || true), FirstContent::PlayOverlay);
+        assert_eq!(handoff.first_content(true, || true), FirstContent::Reveal);
+    }
+
+    #[test]
+    fn preparation_is_delivered_after_both_admission_and_subscription() {
+        let mut shell_first = Handoff::prepare();
+        assert!(!shell_first.subscribe());
+        assert!(shell_first.decide(true));
+        assert!(!shell_first.decide(true));
+
+        let mut decision_first = Handoff::prepare();
+        assert!(!decision_first.decide(true));
+        assert!(decision_first.subscribe());
+
+        let mut rejected = Handoff::prepare();
+        assert!(!rejected.subscribe());
+        assert!(!rejected.decide(false));
+        assert!(!rejected.subscribe());
     }
 
     #[test]

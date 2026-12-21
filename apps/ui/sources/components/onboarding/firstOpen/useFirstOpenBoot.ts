@@ -36,7 +36,6 @@ export function useFirstOpenBoot(isWelcomeDestination: boolean) {
     const [opening, setOpening] = useState<FirstOpenAdmission | null>(null);
     const admitOpening = useCallback((decision: FirstOpenDecision, desktopCandidate?: 'overlay' | 'in-app' | null) => {
         if (desktopCandidate) {
-            // Main's decision only selects the host. The native presenter already started warming.
             void invokeDesktopHost('desktop_first_open_decide', { play: decision }).catch(() => {});
         }
         if (decision === 'none') return;

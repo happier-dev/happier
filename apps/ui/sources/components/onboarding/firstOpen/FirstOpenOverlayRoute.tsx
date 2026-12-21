@@ -24,6 +24,7 @@ export function FirstOpenOverlayRoute() {
         placement: FirstOpenPlacement;
         warmup?: GlyphSurfaceWarmup;
     }> | null>(null);
+    const [preparing, setPreparing] = useState(false);
     const [start, setStart] = useState<Start | null>(null);
     const [sceneReady, setSceneReady] = useState<GlyphSurfaceReadiness | null>(null);
     const [buildReady, setBuildReady] = useState(false);
@@ -32,8 +33,7 @@ export function FirstOpenOverlayRoute() {
     const fade = useRef<Animated.CompositeAnimation | undefined>(undefined);
     const swapping = useRef(false);
     const readySent = useRef(false);
-    // Reserve the renderer and start the destination build while the presenter is still hidden.
-    usePrepareStepBuild(isPresenter && !settling, setBuildReady);
+    usePrepareStepBuild(preparing && !settling, setBuildReady);
     const unavailable = useCallback(() => {
         void invokeDesktopHost('desktop_first_open_overlay_unavailable').catch(() => {});
     }, []);
@@ -77,19 +77,23 @@ export function FirstOpenOverlayRoute() {
         const welcomeListener = listen<WelcomeEntryViewModel>('first_open:welcome', welcome => {
             setStart(current => current ? { ...current, welcome } : current);
         });
-        const placement = Promise.all([startListener, welcomeListener]).then(async () => {
+        const prepare = (placement: FirstOpenPlacement) => {
+            setPreparing(true);
+            void reportProgress('prepared').catch(() => {});
+            const presentation = import('./FirstOpenOverlayPresentation');
+            const warmup = import('@/components/atmosphere/glyph/GlyphSurface').then(glyph => {
+                if (!disposed) return glyph.warmGlyphSurface();
+            });
+            void Promise.all([presentation, warmup]).then(([Presentation, glyph]) => {
+                if (!disposed) setPrepared({ Presentation, placement, warmup: glyph });
+            }, () => { if (!disposed) unavailable(); });
+        };
+        const prepareListener = listen<FirstOpenPlacement>('first_open:prepare', prepare);
+        void Promise.all([startListener, welcomeListener, prepareListener]).then(async () => {
             if (disposed) return;
-            const frame = await invokeDesktopHost<FirstOpenPlacement>('desktop_first_open_overlay_subscribed');
-            if (!disposed) void reportProgress('prepared').catch(() => {});
-            return frame;
-        });
-        const presentation = import('./FirstOpenOverlayPresentation');
-        const warmup = import('@/components/atmosphere/glyph/GlyphSurface').then(glyph => {
-            if (!disposed) return glyph.warmGlyphSurface();
-        });
-        void Promise.all([placement, presentation, warmup]).then(([frame, Presentation, glyph]) => {
-            if (!disposed && frame) setPrepared({ Presentation, placement: frame, warmup: glyph });
-        }, () => { if (!disposed) unavailable(); });
+            const placement = await invokeDesktopHost<FirstOpenPlacement | null>('desktop_first_open_overlay_subscribed');
+            if (!disposed && placement) prepare(placement);
+        }).catch(() => { if (!disposed) unavailable(); });
         return () => {
             disposed = true;
             for (const stop of listeners) stop();

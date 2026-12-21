@@ -21,18 +21,27 @@ vi.mock('react-native', async () => await vi.importActual('react-native-web'));
 // Vitest uses the source fallback without Metro's web-extension precedence.
 vi.mock('@/components/atmosphere/glyph/GlyphSurface', async () =>
     await vi.importActual('@/components/atmosphere/glyph/GlyphSurface.web'));
+// The test uses React Native Web with real DOM layout. Use web hosts for native style props.
+vi.mock('react-native-reanimated', async () => {
+    const { createReanimatedWebHostsMock } = await import('@/dev/testkit/mocks/reanimated');
+    return createReanimatedWebHostsMock();
+});
+vi.mock('@shopify/react-native-skia', async () => {
+    const { createReactNativeSkiaWebHostsMock } = await import('@/dev/testkit/mocks/reactNativeSkia');
+    return createReactNativeSkiaWebHostsMock();
+});
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
 });
-it('paints and acknowledges the presenter during main boot, then builds the inert live Welcome and swaps once on Escape', async () => {
+it.each(['before', 'after'] as const)('plays and swaps once when main admits %s presenter subscription', async (admission) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('CSS', { escape: (id: string) => id });
     const events = new Map<string, number>();
     const frame = { x: 0, y: 0, width: 1440, height: 900 };
     const placement = { overlayFrame: frame, windowRect: { x: 250, y: 80, width: 940, height: 540 }, cursor: null };
     const host = createDesktopHostInternals(({ command, args }) => {
-        if (command === 'desktop_first_open_overlay_subscribed') return placement;
+        if (command === 'desktop_first_open_overlay_subscribed') return admission === 'before' ? placement : null;
         if (command === 'plugin:event|listen' && typeof args.event === 'string' && typeof args.handler === 'number') {
             events.set(args.event, args.handler);
             return args.handler;
@@ -72,7 +81,13 @@ it('paints and acknowledges the presenter during main boot, then builds the iner
                 <StepMotionStage><Route /></StepMotionStage>
             </SafeAreaProvider>,
         ));
-        // Hold main's auth decision and first content while the presenter boots.
+        if (admission === 'after') {
+            expect(openingCalls()).toContain('desktop_first_open_overlay_subscribed');
+            expect(openingCalls()).not.toContain('desktop_first_open_overlay_progress');
+            expect(box.querySelector('canvas')).toBeNull();
+            expect(draw).not.toHaveBeenCalled();
+            await act(async () => emit('first_open:prepare', placement));
+        }
         await vi.waitFor(async () => {
             await act(async () => {});
             expect(box.querySelectorAll('canvas[data-glyph-linked=true][data-glyph-first-draw-ms]').length).toBe(1);
