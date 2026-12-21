@@ -8,9 +8,12 @@
  *   --bed-url=https://APP --home-url=https://HOME --home-id=srv_ID --loaded-sha=OBSERVED_SHA \
  *   --home-stack=APP_SEAT_STACK --daemon-stack=/worker/daemon-stack \
  *   --app-asset=/path/to/served-entry.js --app-asset-sri=sha256-BASE64
+ * The supabase-named-console journey takes --supabase-reader-file=/private/disposable-reader-uri.
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { expect } from '@playwright/test';
 import {
@@ -71,22 +74,28 @@ async function observeCatalogue(search, option) {
     };
 }
 
+async function openNativeConsole(page, sql, markers) {
+    const editor = page.locator('.monaco-editor').filter({ visible: true }).last();
+    const consoleTab = page.getByRole('button', { name: 'Console', exact: true }).filter({ visible: true }).last();
+    await editor.or(consoleTab).first().waitFor();
+    if (!await editor.isVisible()) await consoleTab.click();
+    await focusMonacoEditor(page.locator('body'), expect);
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.insertText(sql);
+    await expect(page.locator('.monaco-editor .view-lines')).toHaveText(sql);
+    await page.getByRole('button', { name: 'Run', exact: true }).filter({ visible: true }).last().click();
+    const result = page.getByTestId('database-result');
+    for (const marker of markers) await result.getByText(marker, { exact: true }).first().waitFor();
+}
+
 async function placeSavedViewOnBoard(page, open) {
     const title = 'DBW native PostgreSQL saved View';
     const marker = 'dbw_selected';
     const visible = locator => locator.filter({ visible: true }).last();
     const text = value => visible(page.getByText(value, { exact: true }));
     const button = name => visible(page.getByRole('button', { name, exact: true }));
-    const sql = 'SELECT target FROM public.sentinel WHERE id = 1';
+    await openNativeConsole(page, 'SELECT target FROM public.sentinel WHERE id = 1', [marker]);
     const result = page.getByTestId('database-result').getByText(marker, { exact: true }).first();
-
-    await button('Console').click();
-    await focusMonacoEditor(page.locator('body'), expect);
-    await page.keyboard.press('ControlOrMeta+a');
-    await page.keyboard.insertText(sql);
-    await expect(page.locator('.monaco-editor .view-lines')).toHaveText(sql);
-    await button('Run').click();
-    await result.waitFor();
     await button('Save query').click();
     await visible(page.getByRole('textbox', { name: 'Name', exact: true })).fill(title);
     await button('Save query').click();
@@ -252,23 +261,48 @@ function observeWorkbenchInventory(page, home) {
     return () => inventory;
 }
 
-const config = databaseWorkbenchConfiguration({ journey: { type: 'string', default: 'named-connection' } });
+const config = databaseWorkbenchConfiguration({
+    journey: { type: 'string', default: 'named-connection' },
+    'supabase-reader-file': { type: 'string' },
+});
 const { journey } = config.values;
-assert.ok(['named-connection', 'open-database-catalogue', 'native-console-saved-view', 'shared-board-view-roster'].includes(journey), 'Unknown Palette journey');
+const supabase = journey === 'supabase-named-console';
+assert.ok(['named-connection', 'open-database-catalogue', 'native-console-saved-view', 'shared-board-view-roster',
+    'supabase-named-console'].includes(journey), 'Unknown Palette journey');
+assert.equal(Boolean(config.values['supabase-reader-file']), supabase, 'Only the Supabase journey takes a reader file');
 if (config.values['check-config']) {
     console.log(JSON.stringify({ journey, configuration: 'ok' }));
 } else {
     await withDatabaseWorkbenchAccount(config, async fixture => {
         const action = async (id, input, options) => actionResult(await fixture.action(id, input, options));
-        const postgres = await startDatabaseWorkbenchPostgres();
+        const postgres = supabase ? null : await startDatabaseWorkbenchPostgres();
         let failed = false;
         try {
-            const password = randomUUID();
-            await postgres.sql('dbw_selected', `CREATE ROLE dbw_reader LOGIN PASSWORD '${password}';
-                GRANT SELECT ON public.sentinel TO dbw_reader;`);
-            const address = new URL(postgres.selectedDatabaseUrl);
-            address.username = 'dbw_reader';
-            address.password = password;
+            let address, label, sql, markers;
+            if (postgres) {
+                const password = randomUUID();
+                await postgres.sql('dbw_selected', `CREATE ROLE dbw_reader LOGIN PASSWORD '${password}';
+                    GRANT SELECT ON public.sentinel TO dbw_reader;`);
+                address = new URL(postgres.selectedDatabaseUrl);
+                address.username = 'dbw_reader';
+                address.password = password;
+                label = 'DBW Own PostgreSQL read Connection';
+                sql = 'SELECT target FROM public.sentinel WHERE id = 1';
+                markers = ['dbw_selected'];
+            } else {
+                address = new URL((await readFile(config.values['supabase-reader-file'], 'utf8')).trim());
+                assert(address.protocol === 'postgresql:' && ['.supabase.co', '.supabase.com'].some(suffix => address.hostname.endsWith(suffix)),
+                    'Expected the disposable Supabase PostgreSQL address');
+                const { SUPABASE_DATABASE_ROOT_CA } = await import('../../../../plugins/deployment-supabase/src/data/databaseRootCa.ts');
+                const root = join(fixture.testDir, 'supabase-database-ca.pem');
+                await writeFile(root, SUPABASE_DATABASE_ROOT_CA, { mode: 0o600, flag: 'wx' });
+                address.searchParams.set('sslmode', 'verify-full');
+                address.searchParams.delete('uselibpqcompat');
+                address.searchParams.set('sslrootcert', root);
+                label = 'DBW perf supabase reader';
+                sql = 'SELECT label FROM public.dbw_invoices WHERE id IN (1, 2) ORDER BY id';
+                markers = ['supabase-selected-1214', 'supabase-omitted-1214'];
+            }
             const { accountId, homeId, installationId, signed } = fixture;
             const opened = OpenProjectResultV1Schema.parse(await action('projects.open', {
                 serverId: homeId, machineId: signed.machineId, source: { kind: 'folder', path: fixture.testDir },
@@ -277,7 +311,6 @@ if (config.values['check-config']) {
             assert(opened.kind === 'opened' && opened.facts);
             await action('actions.policy.set', { actionId: 'secrets.create', audience: 'cli', mode: 'allowed' },
                 { onMachine: false, change: true });
-            const label = 'DBW Own PostgreSQL read Connection';
             const { secretRef } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(
                 actionResult(await fixture.cli('create-read-secret', ['secrets', 'create', label, '--kind', 'other', '--server-id', signed.serverId], address.href + '\n')));
             const { target } = DatabaseDescriptorV1Schema.parse(await action(DATABASE_TARGETS_CONNECT_ACTION_ID_V1, {
@@ -288,12 +321,11 @@ if (config.values['check-config']) {
             assert.equal(target.ownerAccountId, accountId);
             const result = DatabaseOperationResultV1Schema.parse(await action(DATABASE_STATEMENT_RUN_ACTION_ID_V1, {
                 operation: 'statement.run', target, mode: 'read',
-                statement: { sql: 'SELECT target FROM public.sentinel WHERE id = 1', parameters: [] },
+                statement: { sql, parameters: [] },
             }, { change: true }));
             assert(result.ok && result.operation === 'statement.run');
-            const selectedCell = result.results[0]?.rows[0]?.cells[0];
-            assert.equal(selectedCell?.type, 'text');
-            assert.equal(selectedCell.value, 'dbw_selected');
+            assert.deepEqual(result.results[0]?.rows.map(row => [row.cells[0]?.type, row.cells[0]?.value]),
+                markers.map(marker => ['text', marker]));
             const catalogue = await action(DATABASE_TARGETS_LIST_ACTION_ID_V1, { scope: { kind: 'catalog' } });
             const catalogueMatches = catalogue.targets.filter(descriptor => descriptor.target.connectionId === target.connectionId);
             assert.equal(catalogueMatches.length, 1);
@@ -344,6 +376,8 @@ if (config.values['check-config']) {
                     const placement = await placeSavedViewOnBoard(page, open);
                     if (journey === 'shared-board-view-roster') await verifyRecipientViewOnBoard(fixture, page, open, placement);
                     else await verifyOwnerViewOnBoard(page, open, placement);
+                } else if (supabase) {
+                    await openNativeConsole(page, sql, markers);
                 } else {
                     await page.getByRole('button', { name: 'sentinel', exact: true }).filter({ visible: true }).last().click();
                     await expect(page.getByTestId('database-data').getByText('dbw_selected', { exact: true }).first()).toBeVisible();
@@ -354,7 +388,7 @@ if (config.values['check-config']) {
             failed = true;
             throw error;
         } finally {
-            try { await postgres.stop(); }
+            try { await postgres?.stop(); }
             catch (error) {
                 if (!failed) throw error;
                 console.error('The named Connection PostgreSQL fixture did not retire');
