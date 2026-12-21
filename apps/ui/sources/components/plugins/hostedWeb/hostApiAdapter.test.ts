@@ -15,7 +15,7 @@ import {
     PluginUiSelectActionInputResultV1Schema,
     PluginUiWatchPresenceRequestV1Schema,
 } from '@happier-dev/protocol/plugins/ui';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createPluginWidgetAreaHostPortV1, PluginUiJsonValueV1Schema } from '@happier-dev/protocol/plugins/ui';
@@ -34,6 +34,10 @@ import { encodeBase64 } from '@/encryption/base64';
 import { Encryption } from '@/sync/encryption/encryption';
 import type { Artifact, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createHostedWebArtifactBinary } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
+import { retainOpenedArtifactBinaryRead, type ArtifactBinaryReadContinuation } from '@/sync/engine/artifacts/syncArtifacts';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
+import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { createHostedWebAccountDataBridge } from '@/sync/api/plugins/data/hostedWebAccountDataBridge';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createUiArtifactAction } from '@/sync/ops/actions/artifactActionDeps';
@@ -118,7 +122,7 @@ function createEnvelope(
 
 describe('hosted web plugin host API adapter', () => {
     it.each(['e2ee', 'plain'] as const)('opens, edits and reloads a retained Design package through a mounted %s guest', async mode => {
-        const { createArtifactWithHeaderViaApi, fetchArtifactBinaryFromApi, fetchArtifactWithBodyFromApi, updateArtifactWithHeaderViaApi }
+        const { createArtifactWithHeaderViaApi, fetchArtifactWithBodyFromApi, updateArtifactWithHeaderViaApi }
             = await import('@/sync/engine/artifacts/syncArtifacts');
         // The wire carries opaque package bytes. Use a V1 fixture so the host
         // test remains runnable when the optional Design plugin is absent.
@@ -137,10 +141,19 @@ describe('hosted web plugin host API adapter', () => {
         }) + '\n');
         const initialPackage = Uint8Array.from([...manifest, ...image, ...font]);
         const ownerAccountId = 'independent-account';
-        const serverId = 'independent-home';
-        const encryption = mode === 'e2ee' ? await Encryption.create(new Uint8Array(32).fill(93)) : null;
+        const homeId = 'srv_independent_home';
+        const seed = new Uint8Array(32).fill(93);
+        const encryption = mode === 'e2ee' ? await Encryption.create(seed) : null;
+        // E2EE creation seals the content key to the owner's signed Account recipient.
+        const recipient = mode === 'e2ee'
+            ? await makeSignedAccountResourceRecipient({ homeId, accountId: ownerAccountId, recoverySecret: seed }) : null;
         const principalToken = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: ownerAccountId })), 'base64url')}.signature`;
-        const credentials = { token: principalToken };
+        const credentials = { token: principalToken, ...(mode === 'e2ee' ? { secret: encodeBase64(seed) } : {}) };
+        // Binary reads borrow the signed-in Account transport, so the Account is a real saved Home.
+        const network = await installSessionOpsNetworkBoundary();
+        onTestFinished(() => network.dispose());
+        const home = await network.addHome('https://design-package.test', ownerAccountId, { encryptionMode: mode, credentials });
+        const serverId = home.id;
         const accountDataKeys = new Map();
         const artifactDataKeys = new Map();
         let current: DecryptedArtifact | undefined;
@@ -148,6 +161,8 @@ describe('hosted web plugin host API adapter', () => {
         let access: 'owner' | 'view' | 'revoked' = 'owner';
         const blobs = new Map<string, ArtifactBlobStoredContentV1>();
         const request = vi.fn(async (path: string, init?: RequestInit) => {
+            if ((path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 || path === ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1) && recipient) return Response.json({ mode, version: 1, updatedAt: 1,
+                signingKeyFingerprint: null, contentKeyFingerprint: null, ...recipient.projection });
             if (path === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
             if (access === 'revoked') return Response.json({ error: 'not_found' }, { status: 404 });
             if (path === ARTIFACT_UPLOAD_PATH_V1) {
@@ -188,14 +203,19 @@ describe('hosted web plugin host API adapter', () => {
             if (path === `/v1/artifacts/${row.id}`) return Response.json({ ...row, access });
             throw new Error(`Unexpected Home boundary request: ${path}`);
         });
+        network.setHttpResponder(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            return path.startsWith('/v1/artifacts') || path.startsWith('/v1/account/encryption') ? await request(path, init) : null;
+        });
         const header = { kind: 'design_work.v1', title: 'Draft' };
-        const base = { credentials, request, encryption, serverId };
+        const logout = new AbortController();
+        const base = { credentials, request, encryption, serverId, accountId: ownerAccountId, homeId,
+            isCurrent: () => !logout.signal.aborted };
         const artifactId = await createArtifactWithHeaderViaApi({ ...base, header, artifactDataKeys,
             body: { bytes: initialPackage, mime: packageMime }, savedBy: null, addArtifact: () => {} });
         const initialStorage = [...blobs.values()][0];
         if (mode === 'e2ee') expect(initialStorage).toMatchObject({ t: 'encrypted' });
         const reader = { ...base, artifactDataKeys: accountDataKeys };
-        const logout = new AbortController();
         const accountLifetime = {
             scope: { serverId, accountId: ownerAccountId },
             isCurrent: () => !logout.signal.aborted,
@@ -206,7 +226,6 @@ describe('hosted web plugin host API adapter', () => {
         };
         const port = createHostedWebArtifactBinary({
             accountLifetime, pluginId: surface.pluginId,
-            readBinary: (artifact, reference, signal) => fetchArtifactBinaryFromApi({ ...reader, artifactId: artifact.id, artifact, reference, signal }),
         });
         const caller = { surface: 'plugin' as const, serverId, runtimeAccountId: ownerAccountId,
             actionCaller: { kind: 'plugin' as const, pluginId: surface.pluginId, occurrenceId: 'independent-install', contributionLocalId: 'preview-web' } };
@@ -220,6 +239,11 @@ describe('hosted web plugin host API adapter', () => {
             ...reader, accountId: ownerAccountId, endpointUrl: 'https://home.invalid',
             assertCurrent: () => logout.signal.throwIfAborted(),
             readArtifact,
+            retainArtifactBinaryRead: (artifact: DecryptedArtifact) => {
+                logout.signal.throwIfAborted();
+                return retainOpenedArtifactBinaryRead(artifact, accountDataKeys);
+            },
+            readCapturedArtifactBinary: (read: ArtifactBinaryReadContinuation, signal?: AbortSignal) => read({ ...reader, signal }),
             updateArtifactDocument: async ({ artifactId: id, header: nextHeader, body, expectedRevision, signal }:
                 Parameters<LazyActionAccountContext['updateArtifactDocument']>[0]) => {
                 await updateArtifactWithHeaderViaApi({ ...reader, artifactId: id, header: nextHeader, body, expectedRevision,
@@ -889,7 +913,7 @@ describe('hosted web plugin host API adapter', () => {
         await vi.waitFor(() => expect(handleRequest).toHaveBeenCalledWith(expect.objectContaining({
             method: 'watchResource',
             payload: expect.objectContaining({ subscriptionId: 'watch-resource-subscription' }),
-        })));
+        }), expect.objectContaining({ signal: expect.any(AbortSignal) })));
 
         handler.dispose();
         resolveWatch?.(null);
