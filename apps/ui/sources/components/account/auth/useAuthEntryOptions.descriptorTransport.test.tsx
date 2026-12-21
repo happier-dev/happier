@@ -119,6 +119,10 @@ it.each(['saved-descriptor', 'identity-publication'] as const)('keeps one slow a
                 void entry.promise.then(resolve, reject);
             });
         }
+        if (String(url).endsWith('/v2/retention-policy')) {
+            return Response.json({ version: 2, enabled: true, complete: true,
+                domains: [{ id: 'toolOutputs', policy: { mode: 'delete_older_than', days: 30 } }] });
+        }
         return Response.json(createRootLayoutFeaturesResponse({ capabilities: {
             server: { canonicalServerUrl: target === 'saved-descriptor' ? home.canonicalServerUrl : origin },
             serverIdentity: { serverIdentityId: home.homeServerIdentityId },
@@ -137,6 +141,12 @@ it.each(['saved-descriptor', 'identity-publication'] as const)('keeps one slow a
     await flushHookEffects({ cycles: 3, turns: 4 });
     expect(hook.getCurrent().serverAvailability).toBe('ready');
     expect(hook.getCurrent().authEntryUnavailable).toBe(false);
+    expect(hook.getCurrent().retentionDisclosure).toEqual({
+        kind: 'summary', summary: expect.stringContaining('tool outputs after 30 days'),
+    });
+    const policyCalls = boundary.fetch.mock.calls.filter(([url]) => String(url).endsWith('/v2/retention-policy'));
+    expect(policyCalls.map(([url]) => String(url))).toEqual([`${origin}/v2/retention-policy`]);
+    expect(policyCalls[0]?.[1]?.credentials).toBe('omit');
     await hook.unmount();
 });
 

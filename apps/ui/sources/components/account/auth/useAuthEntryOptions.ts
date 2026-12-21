@@ -25,6 +25,7 @@ import { createServerFetchForPublicDiscovery } from '@/sync/http/client';
 import { formatServerRetentionDisclosure } from '@/sync/domains/server/retention/formatServerRetentionPolicy';
 import type { RelayRetentionDisclosureState } from '@/components/onboarding/unauthShell/RelayRetentionDisclosure';
 import {
+    areServerProfileIdentifiersEquivalent,
     getServerProfileById,
     isServerProfilePersonalHomeBootstrapCompleted,
 } from '@/sync/domains/server/serverProfiles';
@@ -557,16 +558,26 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                 }
                 commitUsableObservation(observation, !!verifiedFeatures);
                 if (!verifiedFeatures && features && observation.serverAvailability === 'ready') {
+                    // Features can publish a stable identity before returning. Start the
+                    // policy read on that publication only while it still describes this Home.
+                    const policySnapshot = getActiveServerSnapshot();
+                    if (policySnapshot !== activeServerSnapshot && (
+                        !areServerProfileIdentifiersEquivalent(policySnapshot.serverId, activeServerSnapshot.serverId)
+                        || policySnapshot.serverUrl !== activeServerSnapshot.serverUrl
+                        || policySnapshot.runtimeOrigin !== activeServerSnapshot.runtimeOrigin
+                        || getActiveServerHomeCarrier() !== activeHomeCarrier
+                    )) return;
+
                     // Auth-entry Retry retires one attempt. The policy belongs to the admitted Home.
                     const isPolicyTargetCurrent = () => mounted && !enrollmentPolicyController.signal.aborted;
                     const requestPolicy = createServerFetchForPublicDiscovery(
-                        activeServerSnapshot, enrollmentTransport?.createRequest({ credentials: null }),
+                        policySnapshot, enrollmentTransport?.createRequest({ credentials: null }),
                     );
                     readRetentionDisclosure({
                         publicEndpoint: {
-                            serverId: homeEndpoint.serverId,
+                            serverId: enrollmentTransport?.homeServerIdentityId ?? policySnapshot.serverId,
                             endpointUrl: homeEndpoint.endpointUrl,
-                            generation: activeServerSnapshot.generation,
+                            generation: policySnapshot.generation,
                             request: (path, init) => requestPolicy(path, { ...init, signal: enrollmentPolicyController.signal }),
                             features,
                         },
