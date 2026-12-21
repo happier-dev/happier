@@ -13,27 +13,37 @@ type HttpAction = Omit<AccountDeclaration, 'execution'> & Readonly<{
     observeRead?: PluginActionReadObserver;
 }>;
 
-type NativeActions<T> = Readonly<{
-    [Id in keyof T & string as `${Id}-native`]: Omit<T[Id], 'surfaces' | 'placementBindings' | 'nativeRun' | 'run'> & Readonly<{
-        run: ActionHandler;
+type ActionResults = Readonly<Record<string, JsonValue | void>>;
+type HttpActions<Results extends ActionResults> = {
+    readonly [Id in keyof Results]: HttpAction & Readonly<{
+        run: (input: JsonValue, context: GithubTriageInvocationContext) => Promise<Results[Id]>;
+    }>;
+};
+
+type NativeActions<Results extends ActionResults> = Readonly<{
+    [Id in keyof Results & string as `${Id}-native`]: Omit<HttpAction, 'surfaces' | 'placementBindings' | 'nativeRun' | 'run'> & Readonly<{
+        run: ActionHandler<JsonValue, Results[Id]>;
         execution: { target: 'daemon' };
         surfaces: readonly ['plugin'];
         placementBindings: readonly [];
     }>;
 }>;
 
-type AccountActions<T> = Readonly<{
-    [Id in keyof T]: Omit<T[Id], 'run' | 'nativeRun' | 'observeRead'> & Readonly<{
-        execution: typeof GITHUB_ACCOUNT_EXECUTION;
-        run: PluginAccountActionHandler;
-        observeRead?: PluginActionReadObserver<JsonValue, PluginAccountActionContext>;
-    }>;
+type AccountActions<Id extends string> = Readonly<Record<Id, AccountDeclaration & Readonly<{
+    execution: typeof GITHUB_ACCOUNT_EXECUTION;
+    run: PluginAccountActionHandler;
+    observeRead?: PluginActionReadObserver<JsonValue, PluginAccountActionContext>;
+}>>>;
+
+type GithubHttpActionRoles<Results extends ActionResults> = Readonly<{
+    account: AccountActions<keyof Results & string>;
+    native: NativeActions<Results>;
 }>;
 
 /** Each role consumes the same contract and implementation. Pick native before HTTP starts. */
-export function defineGithubAccountHttpActions<T extends Readonly<Record<string, HttpAction>>>(
-    definitions: T, credentialMode: 'inheritPurpose' | 'explicitSource',
-) {
+export function defineGithubAccountHttpActions<Results extends ActionResults>(
+    definitions: HttpActions<Results>, credentialMode: 'inheritPurpose' | 'explicitSource',
+): GithubHttpActionRoles<Results> {
     const accountEntries = Object.entries<HttpAction>(definitions).map(([id, action]) => {
         const { run: execute, observeRead: nativeObserver, nativeRun: _nativeRun, ...declaration } = action;
         const nativeTarget = { pluginId: GITHUB_PLUGIN_ID, localId: githubNativeActionId(id) };
@@ -58,5 +68,5 @@ export function defineGithubAccountHttpActions<T extends Readonly<Record<string,
         ...action, run: nativeRun ?? action.run, execution: { target: 'daemon' } as const, surfaces: ['plugin'] as const, placementBindings: [],
     }]));
     // Each projection preserves its original contract and has one entry per declared Action.
-    return { account: Object.fromEntries(accountEntries) as AccountActions<T>, native: native as NativeActions<T> };
+    return { account: Object.fromEntries(accountEntries) as AccountActions<keyof Results & string>, native: native as NativeActions<Results> };
 }

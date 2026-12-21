@@ -1,4 +1,4 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { GithubTriageInvocationContext } from '../invocation.js';
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import type { GithubApiClientV1 } from '../../observations/githubApiClient.js';
 import { admitGithubEntryInvocation } from '../admission.js';
@@ -76,7 +76,7 @@ function writeRelationship(
 type RelatedWrite = 'closingAdd' | 'closingRemove' | 'subAdd' | 'subRemove' | 'subReprioritize'
   | 'blockedByAdd' | 'blockedByRemove' | 'blockingAdd' | 'blockingRemove';
 
-async function relatedWrite(input: unknown, context: PluginInvocationContext, operation: RelatedWrite): Promise<GithubRelationshipMutationResultV1> {
+async function relatedWrite(input: unknown, context: GithubTriageInvocationContext, operation: RelatedWrite): Promise<GithubRelationshipMutationResultV1> {
   const parsed = operation === 'subAdd' ? { operation, ...GithubSubIssueAddInputV1Schema.safeParse(input) }
     : operation === 'subReprioritize' ? { operation, ...GithubSubIssueReprioritizeInputV1Schema.safeParse(input) }
       : { operation, ...GithubRelatedEntryInputV1Schema.safeParse(input) };
@@ -135,7 +135,7 @@ async function relatedWrite(input: unknown, context: PluginInvocationContext, op
   payload => nodeId(payload.issue) === issueId && nodeId(payload.blockingIssue) === blockingIssueId ? applied : null, dependencies);
 }
 
-async function projectWrite(input: unknown, context: PluginInvocationContext, operation: 'add' | 'remove' | 'set' | 'clear'): Promise<GithubRelationshipMutationResultV1> {
+async function projectWrite(input: unknown, context: GithubTriageInvocationContext, operation: 'add' | 'remove' | 'set' | 'clear'): Promise<GithubRelationshipMutationResultV1> {
   const parsed = operation === 'add' ? { operation, ...GithubProjectItemAddInputV1Schema.safeParse(input) }
     : operation === 'remove' ? { operation, ...GithubProjectItemRemoveInputV1Schema.safeParse(input) }
       : operation === 'set' ? { operation, ...GithubProjectFieldSetInputV1Schema.safeParse(input) }
@@ -184,16 +184,16 @@ async function projectWrite(input: unknown, context: PluginInvocationContext, op
   payload => nodeId(payload.projectV2Item) === fieldRequest.itemId ? applied : null, dependencies);
 }
 
-export const addGithubClosingReferenceAction = (input: unknown, context: PluginInvocationContext) => relatedWrite(input, context, 'closingAdd');
-export const removeGithubClosingReferenceAction = (input: unknown, context: PluginInvocationContext) => relatedWrite(input, context, 'closingRemove');
-export const addGithubSubIssueAction = (input: unknown, context: PluginInvocationContext) => relatedWrite(input, context, 'subAdd');
-export const removeGithubSubIssueAction = (input: unknown, context: PluginInvocationContext) => relatedWrite(input, context, 'subRemove');
-export const reprioritizeGithubSubIssueAction = (input: unknown, context: PluginInvocationContext) => relatedWrite(input, context, 'subReprioritize');
-export const addGithubBlockedByAction = (input: unknown, context: PluginInvocationContext) => relatedWrite(input, context, 'blockedByAdd');
-export const removeGithubBlockedByAction = (input: unknown, context: PluginInvocationContext) => relatedWrite(input, context, 'blockedByRemove');
-export const addGithubBlockingAction = (input: unknown, context: PluginInvocationContext) => relatedWrite(input, context, 'blockingAdd');
-export const removeGithubBlockingAction = (input: unknown, context: PluginInvocationContext) => relatedWrite(input, context, 'blockingRemove');
-export const addGithubProjectItemAction = (input: unknown, context: PluginInvocationContext) => projectWrite(input, context, 'add');
-export const removeGithubProjectItemAction = (input: unknown, context: PluginInvocationContext) => projectWrite(input, context, 'remove');
-export const setGithubProjectFieldAction = (input: unknown, context: PluginInvocationContext) => projectWrite(input, context, 'set');
-export const clearGithubProjectFieldAction = (input: unknown, context: PluginInvocationContext) => projectWrite(input, context, 'clear');
+export const addGithubClosingReferenceAction = (input: unknown, context: GithubTriageInvocationContext) => relatedWrite(input, context, 'closingAdd');
+export const removeGithubClosingReferenceAction = (input: unknown, context: GithubTriageInvocationContext) => relatedWrite(input, context, 'closingRemove');
+export const addGithubSubIssueAction = (input: unknown, context: GithubTriageInvocationContext) => relatedWrite(input, context, 'subAdd');
+export const removeGithubSubIssueAction = (input: unknown, context: GithubTriageInvocationContext) => relatedWrite(input, context, 'subRemove');
+export const reprioritizeGithubSubIssueAction = (input: unknown, context: GithubTriageInvocationContext) => relatedWrite(input, context, 'subReprioritize');
+export const addGithubBlockedByAction = (input: unknown, context: GithubTriageInvocationContext) => relatedWrite(input, context, 'blockedByAdd');
+export const removeGithubBlockedByAction = (input: unknown, context: GithubTriageInvocationContext) => relatedWrite(input, context, 'blockedByRemove');
+export const addGithubBlockingAction = (input: unknown, context: GithubTriageInvocationContext) => relatedWrite(input, context, 'blockingAdd');
+export const removeGithubBlockingAction = (input: unknown, context: GithubTriageInvocationContext) => relatedWrite(input, context, 'blockingRemove');
+export const addGithubProjectItemAction = (input: unknown, context: GithubTriageInvocationContext) => projectWrite(input, context, 'add');
+export const removeGithubProjectItemAction = (input: unknown, context: GithubTriageInvocationContext) => projectWrite(input, context, 'remove');
+export const setGithubProjectFieldAction = (input: unknown, context: GithubTriageInvocationContext) => projectWrite(input, context, 'set');
+export const clearGithubProjectFieldAction = (input: unknown, context: GithubTriageInvocationContext) => projectWrite(input, context, 'clear');

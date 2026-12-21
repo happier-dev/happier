@@ -1,3 +1,4 @@
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { GithubReleaseInvocationContextV1 } from './operations.js';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import {
@@ -16,7 +17,7 @@ function operation<K extends ForgeReleaseOperationIdV1>(id: K, title: string, de
         inputSchema: ForgeReleaseActionInputSchemasV1[id].jsonSchema,
         resultSchema: ForgeReleaseActionResultSchemasV1[id].jsonSchema,
         hostAccess: ['github-api', GITHUB_CONNECTED_ACCOUNT_PURPOSE],
-        run: async (input: unknown, context: GithubReleaseInvocationContextV1<K>) =>
+        run: async (input: unknown, context: GithubReleaseInvocationContextV1<K>): Promise<JsonValue> =>
             projectNativeJsonValueForTransport(await (await import('./operations.js')).executeGithubReleaseOperationV1(id, input, context)),
     };
 }
@@ -101,9 +102,12 @@ const {
 
 const releaseRoles = defineGithubAccountHttpActions(httpActions, 'inheritPurpose');
 
-export const GITHUB_ACCOUNT_RELEASE_ACTIONS_V1 = releaseRoles.account;
-export const GITHUB_NATIVE_RELEASE_ACTIONS_V1 = releaseRoles.native;
-export const GITHUB_RELEASE_ACTIONS_V1 = {
+export const GITHUB_ACCOUNT_RELEASE_ACTIONS_V1: typeof releaseRoles.account = releaseRoles.account;
+export const GITHUB_NATIVE_RELEASE_ACTIONS_V1: typeof releaseRoles.native = releaseRoles.native;
+export const GITHUB_RELEASE_ACTIONS_V1: typeof releaseRoles.account & typeof releaseRoles.native & {
+    [GITHUB_RELEASE_ACTION_IDS_V1.downloadAsset]: typeof downloadAsset;
+    [GITHUB_RELEASE_MOUNTED_ACTION_ID_V1]: typeof mountedEditor;
+} = {
     ...GITHUB_ACCOUNT_RELEASE_ACTIONS_V1,
     ...GITHUB_NATIVE_RELEASE_ACTIONS_V1,
     [GITHUB_RELEASE_ACTION_IDS_V1.downloadAsset]: downloadAsset,

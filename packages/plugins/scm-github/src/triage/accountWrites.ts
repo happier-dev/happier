@@ -1,3 +1,6 @@
+import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { ScmFileViewedSetResultV1 } from '@happier-dev/plugin-sdk/scm';
+import type { GithubTriageInvocationContext } from './invocation.js';
 import { triageEntryActionInputHintsV1, triageReviewedHeadInputDescriptionV1, triageReviewPublicationPlanInputDescriptionV1,
   TriageSourceCredentialInputsV1, TriageSourcesContributionProtocolV1, TriageTaskWriteResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { defineGithubAccountHttpActions } from '../actions/accountHttpActions.js';
@@ -75,6 +78,16 @@ import {
 
 const sources = TriageSourcesContributionProtocolV1;
 
+type GithubTriageHttpHandler<Result extends JsonValue | void = JsonValue | void> =
+  (input: JsonValue, context: GithubTriageInvocationContext) => Promise<Result>;
+
+function githubTriageHttpHandler<Result extends JsonValue | void = JsonValue | void>(
+  load: () => Promise<GithubTriageHttpHandler<Result>>,
+): GithubTriageHttpHandler<Result> {
+  return async (input, context) => (await load())(input, context);
+}
+
+
 const githubEntryReviewFields = [
   { path: 'routingToken', title: 'Repository' },
   { path: 'instance.locator.displayLabel', title: 'Connected Account' },
@@ -103,7 +116,7 @@ const githubMergeReviewFields = [
   } },
 ] as const;
 
-const triageRoles = defineGithubAccountHttpActions({
+const triageLinkAndRelationshipRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_ACTION_IDS_V1.linkSession]: {
       title: 'Link or unlink a GitHub pull request Session',
       description: 'Changes one exact Session relationship through the canonical Channels binding owner.',
@@ -115,8 +128,8 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: sources.operations.linkSession.declaration.resultSchema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./sessionRelations.js')).linkAccountGithubTriageSession(input, context),
-      nativeRun: async (input, context) => (await import('./sessionRelations.js')).linkGithubTriageSession(input, context),
+      run: githubTriageHttpHandler(() => import('./sessionRelations.js').then(module => module.linkAccountGithubTriageSession)),
+      nativeRun: async (input: JsonValue, context: PluginInvocationContext): Promise<JsonValue | void> => (await import('./sessionRelations.js')).linkGithubTriageSession(input, context),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestPreviewStatus]: {
       title: 'Publish preview status',
@@ -141,7 +154,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubPullRequestPreviewStatusResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: [{ ...TRIAGE_INSTANCE_ACCOUNT_BINDINGS[0], alternativePaths: ['sourceConfig.credentialRef'] }],
-      run: async (input, context) => (await import('./mutations/previewStatusAdmission.js')).publishGithubPullRequestPreviewStatusAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutations/previewStatusAdmission.js').then(module => module.publishGithubPullRequestPreviewStatusAction)),
     },
     [GITHUB_SECURITY_ALERT_ACTION_IDS_V1.dismissDependabot]: {
       title: 'Dismiss this Dependabot alert', description: 'Dismisses the selected finding with the native reason and optional comment.',
@@ -158,7 +171,7 @@ const triageRoles = defineGithubAccountHttpActions({
       }, confirmationWhen: { presentUserUi: false },
       inputSchema: GithubDependabotDismissInputV1Schema.jsonSchema, resultSchema: GithubSecurityAlertMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./securityAlerts/mutations.js')).dismissGithubDependabotAlert(input, context),
+      run: githubTriageHttpHandler(() => import('./securityAlerts/mutations.js').then(module => module.dismissGithubDependabotAlert)),
     },
     [GITHUB_SECURITY_ALERT_ACTION_IDS_V1.reopenDependabot]: {
       title: 'Reopen this Dependabot alert', description: 'Reopens a dismissed Dependabot finding when its native state permits it.',
@@ -173,7 +186,7 @@ const triageRoles = defineGithubAccountHttpActions({
       }, confirmationWhen: { presentUserUi: false },
       inputSchema: GithubDependabotReopenInputV1Schema.jsonSchema, resultSchema: GithubSecurityAlertMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./securityAlerts/mutations.js')).reopenGithubDependabotAlert(input, context),
+      run: githubTriageHttpHandler(() => import('./securityAlerts/mutations.js').then(module => module.reopenGithubDependabotAlert)),
     },
     [GITHUB_SECURITY_ALERT_ACTION_IDS_V1.dismissCodeScanning]: {
       title: 'Dismiss this code scanning alert', description: 'Dismisses the selected code scanning finding with its native reason and optional comment.',
@@ -190,7 +203,7 @@ const triageRoles = defineGithubAccountHttpActions({
       }, confirmationWhen: { presentUserUi: false },
       inputSchema: GithubCodeScanningDismissInputV1Schema.jsonSchema, resultSchema: GithubSecurityAlertMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./securityAlerts/mutations.js')).dismissGithubCodeScanningAlert(input, context),
+      run: githubTriageHttpHandler(() => import('./securityAlerts/mutations.js').then(module => module.dismissGithubCodeScanningAlert)),
     },
     [GITHUB_SECURITY_ALERT_ACTION_IDS_V1.reopenCodeScanning]: {
       title: 'Reopen this code scanning alert', description: 'Reopens a dismissed code scanning finding when its native state permits it.',
@@ -205,7 +218,7 @@ const triageRoles = defineGithubAccountHttpActions({
       }, confirmationWhen: { presentUserUi: false },
       inputSchema: GithubCodeScanningReopenInputV1Schema.jsonSchema, resultSchema: GithubSecurityAlertMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./securityAlerts/mutations.js')).reopenGithubCodeScanningAlert(input, context),
+      run: githubTriageHttpHandler(() => import('./securityAlerts/mutations.js').then(module => module.reopenGithubCodeScanningAlert)),
     },
     [GITHUB_FILE_VIEWED_ACTION_IDS_V1.set]: {
       title: 'Set GitHub file viewed', description: 'Changes your private, reversible viewed state for one pull request file.',
@@ -225,7 +238,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubFileViewedSetInputV1Schema, resultSchema: ScmFileViewedSetResultV1Schema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./fileViewed.js')).setGithubFileViewed(input, context),
+      run: githubTriageHttpHandler<ScmFileViewedSetResultV1>(() => import('./fileViewed.js').then(module => module.setGithubFileViewed)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.closingReferenceAdd]: {
       title: 'Link closing pull request', description: 'Links one exact pull request as a manual closing reference on one issue; accepts either detail as the primary entry.',
@@ -242,7 +255,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubRelatedEntryInputV1Schema.jsonSchema, resultSchema: GithubRelationshipMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).addGithubClosingReferenceAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.addGithubClosingReferenceAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.closingReferenceRemove]: {
       title: 'Unlink closing pull request', description: 'Removes one manual closing reference. Body-keyword references require editing the pull request description.',
@@ -259,7 +272,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubRelatedEntryInputV1Schema.jsonSchema, resultSchema: GithubRelationshipMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).removeGithubClosingReferenceAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.removeGithubClosingReferenceAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.subIssueAdd]: {
       title: 'Add sub-issue', description: 'Adds one exact issue under this parent. Moving it from an existing parent requires an explicit replaceParent choice.',
@@ -277,7 +290,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubSubIssueAddInputV1Schema.jsonSchema, resultSchema: GithubRelationshipMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).addGithubSubIssueAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.addGithubSubIssueAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.subIssueRemove]: {
       title: 'Remove sub-issue', description: 'Removes this exact parent/sub-issue relationship without deleting either issue.',
@@ -294,7 +307,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubRelatedEntryInputV1Schema.jsonSchema, resultSchema: GithubRelationshipMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).removeGithubSubIssueAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.removeGithubSubIssueAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.subIssueReprioritize]: {
       title: 'Move sub-issue', description: 'Moves one sub-issue before or after one exact sibling without replacing the parent list.',
@@ -315,7 +328,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubSubIssueReprioritizeInputV1Schema.jsonSchema, resultSchema: GithubRelationshipMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).reprioritizeGithubSubIssueAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.reprioritizeGithubSubIssueAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.blockedByAdd]: {
       title: 'Add blocker', description: 'Marks this issue as blocked by one exact related issue.',
@@ -332,7 +345,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubRelatedEntryInputV1Schema.jsonSchema, resultSchema: GithubRelationshipMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).addGithubBlockedByAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.addGithubBlockedByAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.blockedByRemove]: {
       title: 'Remove blocker', description: 'Removes one exact blocked-by relationship.',
@@ -349,7 +362,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubRelatedEntryInputV1Schema.jsonSchema, resultSchema: GithubRelationshipMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).removeGithubBlockedByAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.removeGithubBlockedByAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.blockingAdd]: {
       title: 'Add blocked issue', description: 'Marks one exact related issue as blocked by this issue.',
@@ -366,7 +379,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubRelatedEntryInputV1Schema.jsonSchema, resultSchema: GithubRelationshipMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).addGithubBlockingAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.addGithubBlockingAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.blockingRemove]: {
       title: 'Remove blocked issue', description: 'Removes the exact relationship where this issue blocks the related issue.',
@@ -383,7 +396,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubRelatedEntryInputV1Schema.jsonSchema, resultSchema: GithubRelationshipMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).removeGithubBlockingAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.removeGithubBlockingAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.projectItemAdd]: {
       title: 'Add to GitHub Project', description: 'Adds this exact issue or pull request to one selected GitHub Project.',
@@ -399,7 +412,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubProjectItemAddInputV1Schema.jsonSchema, resultSchema: GithubRelationshipMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).addGithubProjectItemAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.addGithubProjectItemAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.projectItemRemove]: {
       title: 'Remove from GitHub Project', description: 'Removes the exact Project item belonging to this issue or pull request.',
@@ -416,7 +429,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubProjectItemRemoveInputV1Schema.jsonSchema, resultSchema: GithubRelationshipMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).removeGithubProjectItemAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.removeGithubProjectItemAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.projectFieldSet]: {
       title: 'Edit GitHub Project field', description: 'Sets one exact Project item field: text, number, date, single-select, multi-select or iteration.',
@@ -435,7 +448,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubProjectFieldSetInputV1Schema.jsonSchema, resultSchema: GithubRelationshipMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).setGithubProjectFieldAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.setGithubProjectFieldAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.projectFieldClear]: {
       title: 'Clear GitHub Project field', description: 'Clears one exact field on the selected Project item.',
@@ -453,8 +466,11 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubProjectFieldClearInputV1Schema.jsonSchema, resultSchema: GithubRelationshipMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).clearGithubProjectFieldAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.clearGithubProjectFieldAction)),
     },
+}, 'explicitSource');
+
+const triageEntryAdministrationRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestEdit]: {
       title: 'Edit pull request title or description',
       description: 'Updates only the title and description fields you supply on this GitHub pull request.',
@@ -472,7 +488,7 @@ const triageRoles = defineGithubAccountHttpActions({
       inputSchema: GithubPullRequestEditInputV1Schema.jsonSchema,
       resultSchema: GithubPullRequestStateResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).editGithubPullRequestAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.editGithubPullRequestAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.entryMilestoneSet]: {
       title: 'Set or clear milestone', description: 'Sets the chosen milestone on this GitHub issue or pull request, or clears it with null.',
@@ -488,7 +504,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubEntryMilestoneSetInputV1Schema.jsonSchema, resultSchema: GithubIssueDeltaResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).setGithubEntryMilestoneAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.setGithubEntryMilestoneAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueTypeSet]: {
       title: 'Set or clear issue type', description: 'Changes the issue type using GitHub’s native type name, or clears it with null.',
@@ -504,7 +520,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubIssueTypeSetInputV1Schema.jsonSchema, resultSchema: GithubIssueDeltaResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).setGithubIssueTypeAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.setGithubIssueTypeAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.entryLock]: {
       title: 'Lock conversation', description: 'Locks this issue or pull request’s conversation with an optional native lock reason.',
@@ -520,7 +536,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubEntryLockInputV1Schema.jsonSchema, resultSchema: GithubIssueDeltaResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).lockGithubEntryAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.lockGithubEntryAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.entryUnlock]: {
       title: 'Unlock conversation', description: 'Unlocks this GitHub issue or pull request’s conversation.',
@@ -535,7 +551,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubEntryUnlockInputV1Schema.jsonSchema, resultSchema: GithubIssueDeltaResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).unlockGithubEntryAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.unlockGithubEntryAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestChangeBase]: {
       title: 'Change pull request base',
@@ -553,7 +569,7 @@ const triageRoles = defineGithubAccountHttpActions({
       inputSchema: GithubPullRequestChangeBaseInputV1Schema.jsonSchema,
       resultSchema: GithubPullRequestStateResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).changeGithubPullRequestBaseAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.changeGithubPullRequestBaseAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestHeadBranchDelete]: {
       title: 'Delete pull request head branch', description: 'Deletes the source branch only when its current tip still matches the head you selected.',
@@ -569,7 +585,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubPullRequestHeadBranchDeleteInputV1Schema.jsonSchema, resultSchema: GithubPullRequestHeadBranchDeleteResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).deleteGithubPullRequestHeadBranchAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.deleteGithubPullRequestHeadBranchAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestHeadBranchRestore]: {
       title: 'Restore pull request head branch', description: 'Recreates the source branch at the head you selected, without overwriting an existing branch.',
@@ -585,7 +601,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubPullRequestHeadBranchRestoreInputV1Schema.jsonSchema, resultSchema: GithubPullRequestHeadBranchRestoreResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).restoreGithubPullRequestHeadBranchAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.restoreGithubPullRequestHeadBranchAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestRevert]: {
       title: 'Revert pull request', description: 'Creates a new GitHub pull request reverting this merged pull request.',
@@ -603,7 +619,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubPullRequestRevertInputV1Schema.jsonSchema, resultSchema: GithubEntryAdministrationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).revertGithubPullRequestAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.revertGithubPullRequestAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueTransfer]: {
       title: 'Transfer issue', description: 'Moves this issue to the chosen owner/repository through the existing repository reader.',
@@ -620,7 +636,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubIssueTransferInputV1Schema.jsonSchema, resultSchema: GithubEntryAdministrationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).transferGithubIssueAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.transferGithubIssueAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueDelete]: {
       title: 'Delete issue', description: 'Deletes this issue and its conversation on GitHub.',
@@ -635,7 +651,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubEntryAdministrationInputV1Schema.jsonSchema, resultSchema: GithubEntryAdministrationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).deleteGithubIssueAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.deleteGithubIssueAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issuePin]: {
       title: 'Pin issue', description: 'Pins this issue to the repository issue list.',
@@ -650,7 +666,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubEntryAdministrationInputV1Schema.jsonSchema, resultSchema: GithubEntryAdministrationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).pinGithubIssueAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.pinGithubIssueAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueUnpin]: {
       title: 'Unpin issue', description: 'Unpins this issue from the repository issue list.',
@@ -665,7 +681,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubEntryAdministrationInputV1Schema.jsonSchema, resultSchema: GithubEntryAdministrationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).unpinGithubIssueAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.unpinGithubIssueAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.entrySubscribe]: {
       title: 'Subscribe to conversation', description: 'Subscribes the acting GitHub user to this issue or pull request.',
@@ -680,7 +696,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubEntryAdministrationInputV1Schema.jsonSchema, resultSchema: GithubEntryAdministrationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).subscribeGithubEntryAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.subscribeGithubEntryAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.entryUnsubscribe]: {
       title: 'Unsubscribe from conversation', description: 'Restores ordinary participation and mention notifications for this issue or pull request.',
@@ -695,8 +711,11 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubEntryAdministrationInputV1Schema.jsonSchema, resultSchema: GithubEntryAdministrationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).unsubscribeGithubEntryAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.unsubscribeGithubEntryAction)),
     },
+}, 'explicitSource');
+
+const triageReviewRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pendingReviewCreate]: {
       title: 'Start a pending review', description: 'Creates a GitHub-hosted pending review at the chosen commit.',
       surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: ['detailsPanel'], dangerLevel: 'writesRemote',
@@ -712,7 +731,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubPullRequestPendingReviewCreateInputV1Schema.jsonSchema, resultSchema: GithubPullRequestReviewMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).createGithubPendingReviewAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.createGithubPendingReviewAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pendingReviewSubmit]: {
       title: 'Submit a pending review', description: 'Submits the selected native GitHub review as Approve, Request changes or Comment.',
@@ -731,7 +750,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubPullRequestPendingReviewSubmitInputV1Schema.jsonSchema, resultSchema: GithubPullRequestReviewMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).submitGithubPendingReviewAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.submitGithubPendingReviewAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pendingReviewDelete]: {
       title: 'Delete a pending review', description: 'Deletes the selected unsubmitted review on GitHub.',
@@ -747,7 +766,7 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubPullRequestPendingReviewDeleteInputV1Schema.jsonSchema, resultSchema: GithubPullRequestReviewMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).deleteGithubPendingReviewAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.deleteGithubPendingReviewAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.reviewDismiss]: {
       title: 'Dismiss a review', description: 'Dismisses the selected submitted GitHub review with the supplied reason.',
@@ -764,8 +783,11 @@ const triageRoles = defineGithubAccountHttpActions({
       },
       inputSchema: GithubPullRequestReviewDismissInputV1Schema.jsonSchema, resultSchema: GithubPullRequestReviewMutationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).dismissGithubReviewAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.dismissGithubReviewAction)),
     },
+}, 'explicitSource');
+
+const triagePullRequestLifecycleRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestConvertToDraft]: {
       title: 'Convert pull request to draft',
       description: 'Returns one open GitHub pull request to draft status.',
@@ -781,7 +803,7 @@ const triageRoles = defineGithubAccountHttpActions({
       inputSchema: GithubPullRequestConvertToDraftInputV1Schema.jsonSchema,
       resultSchema: GithubPullRequestStateResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS, connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).convertGithubPullRequestToDraftAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.convertGithubPullRequestToDraftAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMerge]: {
       title: 'Merge this pull request',
@@ -813,7 +835,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubPullRequestMergeActionResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).mergeGithubPullRequestAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.mergeGithubPullRequestAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestEnqueue]: {
       title: 'Add this pull request to the merge queue',
@@ -834,7 +856,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubPullRequestNativeMergeActionResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).enqueueGithubPullRequestAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.enqueueGithubPullRequestAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestDequeue]: {
       title: 'Remove this pull request from the merge queue',
@@ -853,7 +875,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubPullRequestNativeMergeActionResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).dequeueGithubPullRequestAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.dequeueGithubPullRequestAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestAutoMergeSet]: {
       title: 'Set native pull request auto-merge',
@@ -877,7 +899,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubPullRequestNativeMergeActionResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).setGithubPullRequestAutoMergeAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.setGithubPullRequestAutoMergeAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestClose]: {
       title: 'Close this pull request',
@@ -909,7 +931,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubPullRequestStateResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).closeGithubPullRequestAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.closeGithubPullRequestAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestReopen]: {
       title: 'Reopen this pull request',
@@ -940,7 +962,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubPullRequestStateResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).reopenGithubPullRequestAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.reopenGithubPullRequestAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestMarkReady]: {
       title: 'Mark this pull request ready for review',
@@ -972,8 +994,11 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubPullRequestMarkReadyActionResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).markGithubPullRequestReadyAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.markGithubPullRequestReadyAction)),
     },
+}, 'explicitSource');
+
+const triageReviewConversationRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestSubmitReview]: {
       title: 'Submit this pull request review',
       description: 'Publishes one canonical Happier review proposal and its verdict against the exact base and head revisions you are looking at.',
@@ -1009,7 +1034,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubPullRequestReviewPublicationResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).publishGithubPullRequestReviewAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.publishGithubPullRequestReviewAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestReviewCommentCreate]: {
       title: 'Publish this pull request review comment',
@@ -1031,7 +1056,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubPullRequestReviewCommentCreateResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).createGithubPullRequestReviewCommentAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.createGithubPullRequestReviewCommentAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestThreadReply]: {
       title: 'Reply to this pull request review thread',
@@ -1054,7 +1079,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubPullRequestThreadReplyResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).replyToGithubPullRequestThreadAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.replyToGithubPullRequestThreadAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueComment]: {
       title: 'Comment on this GitHub issue',
@@ -1076,7 +1101,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubIssueCommentResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).createGithubIssueCommentAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.createGithubIssueCommentAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestUpdateBranch]: {
       title: 'Update this branch',
@@ -1109,7 +1134,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubPullRequestUpdateBranchResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).updateGithubPullRequestBranchAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.updateGithubPullRequestBranchAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestAddReviewers]: {
       title: 'Request review from people',
@@ -1142,7 +1167,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubPullRequestReviewersResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).addGithubPullRequestReviewersAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.addGithubPullRequestReviewersAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestRemoveReviewers]: {
       title: 'Withdraw review requests',
@@ -1175,7 +1200,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubPullRequestReviewersResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).removeGithubPullRequestReviewersAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.removeGithubPullRequestReviewersAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestThreadResolution]: {
       title: 'Resolve or reopen a review conversation',
@@ -1209,8 +1234,11 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubPullRequestThreadResolutionResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).setGithubPullRequestThreadResolutionAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.setGithubPullRequestThreadResolutionAction)),
     },
+}, 'explicitSource');
+
+const triageTaskAndCommentRoles = defineGithubAccountHttpActions({
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentEdit]: {
       title: 'Edit a GitHub comment',
       description: 'Replaces the text of one comment, line review comment or review summary on'
@@ -1237,7 +1265,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubCommentEditResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).editGithubCommentAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.editGithubCommentAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentCreate]: {
       title: 'Comment on this GitHub issue or pull request',
@@ -1261,7 +1289,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubCommentCreateResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).createGithubCommentAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.createGithubCommentAction)),
     },
     [GITHUB_TRIAGE_ACTION_IDS_V1.create]: {
       title: 'Create a GitHub issue',
@@ -1287,7 +1315,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: TriageTaskWriteResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).createGithubIssueAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.createGithubIssueAction)),
     },
     [GITHUB_TRIAGE_ACTION_IDS_V1.edit]: {
       title: 'Edit a GitHub issue',
@@ -1313,7 +1341,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: TriageTaskWriteResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).editGithubIssueAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.editGithubIssueAction)),
     },
     [GITHUB_TRIAGE_ACTION_IDS_V1.transition]: {
       title: 'Change GitHub issue status',
@@ -1336,7 +1364,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: TriageTaskWriteResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).transitionGithubIssueAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.transitionGithubIssueAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueClose]: {
       title: 'Close this issue',
@@ -1366,7 +1394,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubPullRequestStateResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).closeGithubIssueAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.closeGithubIssueAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueReopen]: {
       title: 'Reopen this issue',
@@ -1395,7 +1423,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubPullRequestStateResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).reopenGithubIssueAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.reopenGithubIssueAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueAssigneeAdd]: {
       title: 'Assign people',
@@ -1425,7 +1453,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubIssueDeltaResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).addGithubIssueAssigneesAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.addGithubIssueAssigneesAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueAssigneeRemove]: {
       title: 'Unassign people',
@@ -1455,7 +1483,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubIssueDeltaResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).removeGithubIssueAssigneesAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.removeGithubIssueAssigneesAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueLabelAdd]: {
       title: 'Add labels',
@@ -1485,7 +1513,7 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubIssueDeltaResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).addGithubIssueLabelsAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.addGithubIssueLabelsAction)),
     },
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueLabelRemove]: {
       title: 'Remove a label',
@@ -1515,9 +1543,26 @@ const triageRoles = defineGithubAccountHttpActions({
       resultSchema: GithubIssueDeltaResultV1Schema.jsonSchema,
       hostAccess: TRIAGE_READ_HOST_ACCESS,
       connectedAccountPurposeBindings: TRIAGE_INSTANCE_ACCOUNT_BINDINGS,
-      run: async (input, context) => (await import('./mutationOperations.js')).removeGithubIssueLabelAction(input, context),
+      run: githubTriageHttpHandler(() => import('./mutationOperations.js').then(module => module.removeGithubIssueLabelAction)),
     },
 }, 'explicitSource');
 
-export const GITHUB_ACCOUNT_TRIAGE_WRITE_ACTIONS_V1 = triageRoles.account;
-export const GITHUB_NATIVE_TRIAGE_WRITE_ACTIONS_V1 = triageRoles.native;
+// Name each group so declarations keep exact ids and schemas without inlining two full catalogs.
+export const GITHUB_ACCOUNT_TRIAGE_WRITE_ACTIONS_V1: typeof triageLinkAndRelationshipRoles.account
+  & typeof triageEntryAdministrationRoles.account & typeof triageReviewRoles.account & typeof triagePullRequestLifecycleRoles.account & typeof triageReviewConversationRoles.account & typeof triageTaskAndCommentRoles.account = {
+  ...triageLinkAndRelationshipRoles.account,
+  ...triageEntryAdministrationRoles.account,
+  ...triageReviewRoles.account,
+  ...triagePullRequestLifecycleRoles.account,
+  ...triageReviewConversationRoles.account,
+  ...triageTaskAndCommentRoles.account,
+};
+export const GITHUB_NATIVE_TRIAGE_WRITE_ACTIONS_V1: typeof triageLinkAndRelationshipRoles.native
+  & typeof triageEntryAdministrationRoles.native & typeof triageReviewRoles.native & typeof triagePullRequestLifecycleRoles.native & typeof triageReviewConversationRoles.native & typeof triageTaskAndCommentRoles.native = {
+  ...triageLinkAndRelationshipRoles.native,
+  ...triageEntryAdministrationRoles.native,
+  ...triageReviewRoles.native,
+  ...triagePullRequestLifecycleRoles.native,
+  ...triageReviewConversationRoles.native,
+  ...triageTaskAndCommentRoles.native,
+};

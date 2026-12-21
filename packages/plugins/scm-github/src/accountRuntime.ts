@@ -30,8 +30,10 @@ export function activate(api: PluginAccountApi): () => void {
   }
   for (const [id, action] of Object.entries({ ...GITHUB_ACCOUNT_RELEASE_ACTIONS_V1, ...GITHUB_ACCOUNT_CI_ACTIONS_V1,
     ...GITHUB_ACCOUNT_DEPLOYMENT_ACTIONS_V1, ...GITHUB_ACCOUNT_TRIAGE_WRITE_ACTIONS_V1 })) {
-    api.actions.register(id, (input, context) => action.run(input, { ...context, githubRequestLifetime }),
-      action.observeRead ? { observeRead: action.observeRead } : undefined);
+    api.actions.register(id, (input, context) => {
+      const invocation = { ...context, githubRequestLifetime };
+      return action.run(input, invocation);
+    }, action.observeRead ? { observeRead: action.observeRead } : undefined);
   }
   return () => disposeGithubAccountRequestLifetimeV1(githubRequestLifetime);
 }

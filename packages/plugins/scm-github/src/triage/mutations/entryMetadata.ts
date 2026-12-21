@@ -1,4 +1,4 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { GithubTriageInvocationContext } from '../invocation.js';
 import type { ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
 import { settleAtMostOnceProviderWrite } from '@happier-dev/triage-sources/runtime';
 import { admitGithubEntryInvocation } from '../admission.js';
@@ -22,7 +22,7 @@ type Change = Readonly<{ kind: 'milestone'; value: number | null }>
 
 /** Exact Actions share admission and settlement; no UI/agent-specific write path. */
 async function invoke<T extends Target>(schema: ProtocolComposableSchema<T>, input: unknown,
-  context: PluginInvocationContext, changeFor: (request: T) => Change): Promise<GithubIssueDeltaResultV1> {
+  context: GithubTriageInvocationContext, changeFor: (request: T) => Change): Promise<GithubIssueDeltaResultV1> {
   const parsed = schema.safeParse(input);
   if (!parsed.success) return { kind: 'failed', failure: { class: 'unsupportedContract', code: 'github_mutation_input_invalid' } };
   const change = changeFor(parsed.data);
@@ -69,11 +69,11 @@ async function invoke<T extends Target>(schema: ProtocolComposableSchema<T>, inp
     ? toTriageFailure(classifyGithubResponseFailure(result.result.response, dependencies.now())) : result.result.failure };
 }
 
-export const setGithubEntryMilestoneAction = (input: unknown, context: PluginInvocationContext): Promise<GithubIssueDeltaResultV1> =>
+export const setGithubEntryMilestoneAction = (input: unknown, context: GithubTriageInvocationContext): Promise<GithubIssueDeltaResultV1> =>
   invoke(GithubEntryMilestoneSetInputV1Schema, input, context, request => ({ kind: 'milestone', value: request.milestone }));
-export const setGithubIssueTypeAction = (input: unknown, context: PluginInvocationContext): Promise<GithubIssueDeltaResultV1> =>
+export const setGithubIssueTypeAction = (input: unknown, context: GithubTriageInvocationContext): Promise<GithubIssueDeltaResultV1> =>
   invoke(GithubIssueTypeSetInputV1Schema, input, context, request => ({ kind: 'type', value: request.issueType }));
-export const lockGithubEntryAction = (input: unknown, context: PluginInvocationContext): Promise<GithubIssueDeltaResultV1> =>
+export const lockGithubEntryAction = (input: unknown, context: GithubTriageInvocationContext): Promise<GithubIssueDeltaResultV1> =>
   invoke(GithubEntryLockInputV1Schema, input, context, request => ({ kind: 'lock', ...(request.reason === undefined ? {} : { reason: request.reason }) }));
-export const unlockGithubEntryAction = (input: unknown, context: PluginInvocationContext): Promise<GithubIssueDeltaResultV1> =>
+export const unlockGithubEntryAction = (input: unknown, context: GithubTriageInvocationContext): Promise<GithubIssueDeltaResultV1> =>
   invoke(GithubEntryUnlockInputV1Schema, input, context, () => ({ kind: 'unlock' }));

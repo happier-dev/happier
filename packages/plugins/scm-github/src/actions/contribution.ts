@@ -16,8 +16,6 @@ export function binding<K extends ForgeCiOperationIdV1>(operation: K, title: str
   const selectsCredential = ForgeCiActionInputSchemasV1[operation].jsonSchema.properties?.credentialRef !== undefined;
   return {
     title, description, surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'] as const, placementBindings: [], dangerLevel,
-    ...(download ? { operation: { version: 1 as const, visibility: 'activity' as const, progress: 'indeterminate' as const,
-      presentation: { onStart: 'activity' as const } } } : {}),
     ...(dangerLevel === 'safe' ? { readOnly: true as const } : {}),
     returnsContent: download ? 'download' as const : media ? 'files' as const : 'none' as const,
     ...(operation === 'listRuns' ? { observeRead: ((_input, invalidate, context) =>
