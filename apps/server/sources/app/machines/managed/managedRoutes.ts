@@ -24,7 +24,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
 import { admitManagedAcquire } from "./managedAcquire";
 import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentRowInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, prepareManagedPolicy, reportManagedStoppedObservationInTx } from "./managedMutations";
-import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding } from "./managedRows";
+import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, type ManagedPairingBinding, type StoredManagedMachine } from "./managedRows";
 import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, admitsManagedTargetInTx, hasManagedRequesterRepositoryCacheInTx, readManagedPairingBinding } from "./managedRead";
 import { bindPresetAcquiredMachineToAutomationRunInTx, bindPresetAcquiredMachineToWebhookDeliveryInTx, readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
@@ -37,7 +37,8 @@ import { MANAGED_PRESET_ACQUISITION_FAILURE_PATH_V1, ManagedPresetAcquisitionFai
 import { publishHostedTelegramWakeFailure } from '@/app/plugins/webhooks/hostedTelegramStatusNotice';
 import { readSessionTeamCredentialNativeSelectionInTx } from '@/app/teams/credentials/nativeDeliveryRead';
 import { completeSessionTeamCredentialNativeDeliveryInTx, submitSessionTeamCredentialNativeDeliveryInTx,
-    readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx } from '@/app/teams/credentials/sessionBinding';
+    readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx,
+    readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachinesInTx } from '@/app/teams/credentials/sessionBinding';
 import { ManagedControllerCredentialDeliveryReportV1Schema, ManagedControllerCredentialDeliveryReportOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1, ManagedControllerCredentialDeliverySubmitOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
@@ -392,10 +393,14 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                         { allocation: { in: ['bound', 'may-exist'] }, creationState: 'canceled', desired: 'delete', desiredWhen: 'now' }] }),
                     ...(ids ? { id: { in: [...ids] } } : {}), AND: [placement] } });
             // Reserve the Home, custody, placement, JSON and policy filter and pagination binds.
-            const rows = selectedIds
-                ? (await Promise.all(portableQueryChunks({ values: selectedIds, bindingsPerValue: 1, fixedBindings: 10 })
-                    .map(ids => readRows(placement, ids)))).flat()
-                : await readRows(placement);
+            const rows: StoredManagedMachine[] = [];
+            if (selectedIds) {
+                for (const ids of portableQueryChunks({ values: selectedIds, bindingsPerValue: 1, fixedBindings: 10 })) {
+                    rows.push(...await readRows(placement, ids));
+                }
+            } else {
+                rows.push(...await readRows(placement));
+            }
             if (!selectedIds && !nativeCredentials) {
                 const included = new Set(rows.map(row => row.id));
                 const wakeIds = [...new Set(targets.filter(target => !target.controller && !included.has(target.managedId))
@@ -410,17 +415,28 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                     && admitted.currentAdmission.request.purpose.kind === 'retention'
                     ? [{ managedId: row.id, requestId: readManagedCurrentRequestId(row) }] : [];
             });
-            const nativeCredentialPolicies = nativeCredentials ? await Promise.all(rows.map(async row => {
-                const native = await readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx(tx, {
-                    accountId: request.userId, request: { managedId: row.id }, authentication: {
-                        env: process.env, authority: readTeamOperationAuthenticationFromRequest(request).authenticationAuthority,
-                        authenticationEvidence: readTeamOperationAuthenticationFromRequest(request).authenticationEvidence,
+            const nativeCredentialPolicies = nativeCredentials ? await (async () => {
+                if (rows.length === 0) return [];
+                const teamAuth = readTeamOperationAuthenticationFromRequest(request);
+                const nativeByManagedId = await readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachinesInTx(tx, {
+                    accountId: request.userId,
+                    managedMachines: rows,
+                    authentication: {
+                        env: process.env,
+                        authority: teamAuth.authenticationAuthority,
+                        authenticationEvidence: teamAuth.authenticationEvidence,
                     },
                 });
-                if (!native.ok) throw new ManagedMachineError('credential_unavailable');
-                return { managedId: row.id, bindings: native.ownedBindings,
-                    desiredBindingKeys: native.desiredBindings.map(binding => binding.safeFacet.bindingKey) };
-            })) : undefined;
+                return rows.map(row => {
+                    const native = nativeByManagedId.get(row.id);
+                    if (!native?.ok) throw new ManagedMachineError('credential_unavailable');
+                    return {
+                        managedId: row.id,
+                        bindings: native.ownedBindings,
+                        desiredBindingKeys: native.desiredBindings.map(binding => binding.safeFacet.bindingKey),
+                    };
+                });
+            })() : undefined;
             const machines = rows.map(projectManagedMachine);
             const [targetRow] = rows;
             const [targetMachine] = machines;

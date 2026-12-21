@@ -2,9 +2,15 @@ import { SessionTeamCredentialBindingIntentsV1Schema, encodeSessionTeamCredentia
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readManagedNativeCredentialTargetInTx } from '@/app/machines/managed/credentialDeliveryAdmission';
-import { ManagedMachineError, requireCurrentManagedMachineRowInTx, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
+import { isStoredOpaquePresetMachine } from '@/app/machines/managed/managedMachineProjection';
+import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
+import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { ManagedMachineError, readManagedController, readManagedEnrollmentAccountId, readManagedLaunchSnapshot,
+    readManagedProjectionFactsInTx, requireCurrentManagedMachineRowInTx, requireManagedControllerFromFacts,
+    type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { StoredSessionTeamCredentialNativeSelectionV1Schema, readSessionTeamCredentialNativeSelectionInTx, readSessionTeamCredentialNativeDeliveryRow,
     readSessionTeamCredentialNativeDeliveryInTx, readSessionTeamCredentialNativeSelectionsForManagedMachineInTx,
+    readSessionTeamCredentialNativeSelectionsForManagedMachinesInTx,
     type StoredSessionTeamCredentialNativeSelectionV1,
     type SessionTeamCredentialNativeSelectionBinding, type SessionTeamCredentialNativeDeliveryBinding } from './nativeDeliveryRead';
 import type { ManagedControllerCurrentnessV1, ManagedCredentialInstallInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -916,74 +922,336 @@ type QualifiedNativeSelectionCensus = Readonly<{ ok: true;
     ownedBindings: readonly SessionTeamCredentialNativeSelectionBinding[];
 }> | Readonly<{ ok: false; code: 'resource_changed' }>;
 
-/** Home alone chooses the activated cohort and re-admits every desired use.
- * A pending sibling is not installed by another Session's whole-policy apply. */
-export async function validateSessionTeamCredentialNativeCensusInTx(tx: Tx, input: Readonly<{
-    accountId: string; request: NativeCensusRequest;
+type ResolvedManagedNativeCredentialTarget = Readonly<{
+    machine: StoredManagedMachine;
+    guest: Readonly<{ machineId: string; installationId: string }>;
+}>;
+
+type NativeCensusValidationEntry = Readonly<{
+    request: NativeCensusRequest;
     censusBindings: readonly SessionTeamCredentialNativeSelectionBinding[];
-    authentication: SessionAccessAuthentication;
-}>, lockedTarget?: NonNullable<Awaited<ReturnType<typeof readManagedNativeCredentialTargetInTx>>>): Promise<QualifiedNativeSelectionCensus> {
-    const rows = input.censusBindings;
-    const rowFree = input.request.sessionId === undefined;
-    if (rows.some(row => (rowFree ? row.custodianAccountId : row.accountId) !== input.accountId
-        || row.managedId !== input.request.managedId)) {
-        return { ok: false, code: 'resource_changed' };
-    }
-    const target = rowFree ? undefined : rows.find(row => row.sessionId === input.request.sessionId && row.safeFacet.bindingKey === input.request.bindingKey);
-    if (!rowFree && (!target || input.request.operation === 'release' && target.installation === 'prepared')) {
-        return { ok: false, code: 'resource_changed' };
-    }
-    const ownedBindings = rows.filter(row => row.installation !== 'prepared' || row.submission
-        || row === target && input.request.operation !== 'release');
-    if (!ownedBindings.length) return { ok: true, desiredBindings: [], ownedBindings };
-    // A retained Session is ownership evidence, not the current enrolment.
-    const enrolled = rowFree ? await tx.managedMachine.findUnique({ where: { id: input.request.managedId },
-        select: { enrolledMachineId: true } }) : undefined;
-    const anchor = target ?? rows.find(row => row.providerModelSelection.executionMachineId === enrolled?.enrolledMachineId);
-    if (!anchor) return { ok: true, desiredBindings: [], ownedBindings };
-    const currentTarget = lockedTarget ?? await readManagedNativeCredentialTargetInTx(tx, { accountId: anchor.accountId,
-        executionMachineId: anchor.providerModelSelection.executionMachineId, resourceCustodianAccountId: anchor.custodianAccountId });
-    if (!currentTarget || currentTarget.machine.id !== anchor.managedId
-        || !rowFree && (currentTarget.machine.controllerInstallationId !== anchor.safeFacet.controllerInstallationId
-            || currentTarget.guest.installationId !== anchor.safeFacet.guestInstallationId)) {
-        return rowFree ? { ok: true, desiredBindings: [], ownedBindings } : { ok: false, code: 'resource_changed' };
-    }
-    const candidates = ownedBindings.filter(row => row.providerModelSelection.executionMachineId === currentTarget.guest.machineId
-        && row.safeFacet.controllerInstallationId === currentTarget.machine.controllerInstallationId
-        && row.safeFacet.guestInstallationId === currentTarget.guest.installationId
-        && row.custodianAccountId === currentTarget.machine.custodianAccountId
-        && !(input.request.operation === 'release' && row === target));
-    if (candidates.length === 0) return { ok: true, desiredBindings: [], ownedBindings };
-    if (!await isServerFeatureEnabledForHome("teams.credentialResources", { tx })) {
-        return target && candidates.includes(target) ? { ok: false, code: 'resource_changed' } : { ok: true, desiredBindings: [], ownedBindings };
+    managedMachine?: StoredManagedMachine;
+    lockedTarget?: ResolvedManagedNativeCredentialTarget;
+}>;
+
+type ManagedNativeTargetLookupItem = Readonly<{
+    index: number;
+    anchor: SessionTeamCredentialNativeSelectionBinding;
+    managed: StoredManagedMachine | null;
+}>;
+
+/**
+ * Resolves exact managed native-delivery targets for a batch of anchored census
+ * entries sequentially inside one Prisma tx, reusing already-loaded managed
+ * rows, batching guest machine reads, and sharing one Home identity & plugin
+ * projection read across the fleet.
+ */
+async function resolveManagedNativeCredentialTargetsForCensusInTx(
+    tx: Tx,
+    items: readonly ManagedNativeTargetLookupItem[],
+): Promise<Map<number, ResolvedManagedNativeCredentialTarget>> {
+    const resolved = new Map<number, ResolvedManagedNativeCredentialTarget>();
+    if (items.length === 0) return resolved;
+
+    const guestsById = new Map<string, Readonly<{
+        id: string;
+        accountId: string;
+        installationId: string | null;
+        revokedAt: Date | null;
+        replacedByMachineId: string | null;
+    }>>();
+    const executionMachineIds = [...new Set(items.map(item => item.anchor.providerModelSelection.executionMachineId))];
+    for (const chunk of portableQueryChunks({ values: executionMachineIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const guests = await tx.machine.findMany({
+            where: { id: chunk.length === 1 ? chunk[0]! : { in: [...chunk] } },
+            select: { id: true, accountId: true, installationId: true, revokedAt: true, replacedByMachineId: true },
+        });
+        for (const guest of guests) guestsById.set(guest.id, guest);
     }
 
+    type HomeCandidate = Readonly<{
+        index: number;
+        machine: StoredManagedMachine;
+        controller: NonNullable<ReturnType<typeof readManagedController>>;
+        guest: Readonly<{ machineId: string; installationId: string }>;
+    }>;
+    const homeCandidates: HomeCandidate[] = [];
+    for (const item of items) {
+        const guest = guestsById.get(item.anchor.providerModelSelection.executionMachineId);
+        if (!guest || !guest.installationId || guest.accountId !== item.anchor.accountId
+            || classifyMachineAvailabilityState(guest) !== 'available') {
+            continue;
+        }
+        const machine = item.managed;
+        if (!machine
+            || machine.id !== item.anchor.managedId
+            || machine.enrolledMachineId !== guest.id
+            || machine.custodianAccountId !== item.anchor.custodianAccountId
+            || machine.archivedAt !== null
+            || machine.allocation !== 'bound'
+            || machine.creationState !== 'active'
+            || !machine.resource
+            || machine.desired === 'delete'
+            || isStoredOpaquePresetMachine(machine)) {
+            continue;
+        }
+        const controller = readManagedController(machine);
+        if (!controller) continue;
+        try {
+            if (readManagedEnrollmentAccountId(machine) !== item.anchor.accountId) continue;
+        } catch (error) {
+            if (error instanceof ManagedMachineError) continue;
+            throw error;
+        }
+        homeCandidates.push({
+            index: item.index,
+            machine,
+            controller,
+            guest: { machineId: guest.id, installationId: guest.installationId },
+        });
+    }
+    if (homeCandidates.length === 0) return resolved;
+
+    const currentHomeId = await readCurrentServerIdentityId(process.env, tx);
+    type ProjectionCandidate = HomeCandidate & Readonly<{
+        provider: ReturnType<typeof readManagedLaunchSnapshot>['provider'];
+    }>;
+    const projectionCandidates: ProjectionCandidate[] = [];
+    for (const candidate of homeCandidates) {
+        if (candidate.machine.homeId !== currentHomeId) continue;
+        try {
+            const provider = readManagedLaunchSnapshot(candidate.machine.launch).provider;
+            projectionCandidates.push({ ...candidate, provider });
+        } catch (error) {
+            if (error instanceof ManagedMachineError) continue;
+            throw error;
+        }
+    }
+    if (projectionCandidates.length === 0) return resolved;
+
+    const projection = await readManagedProjectionFactsInTx(
+        tx,
+        projectionCandidates.map(candidate => ({
+            homeId: candidate.machine.homeId,
+            custodianAccountId: candidate.machine.custodianAccountId,
+            controller: candidate.controller,
+            provider: candidate.provider,
+        })),
+    );
+    for (const candidate of projectionCandidates) {
+        try {
+            requireManagedControllerFromFacts(
+                { custodianAccountId: candidate.machine.custodianAccountId, controller: candidate.controller },
+                projection.controllers.get(candidate.controller.machineId),
+            );
+            const declaration = projection.declarationFor({
+                homeId: candidate.machine.homeId,
+                custodianAccountId: candidate.machine.custodianAccountId,
+                controller: candidate.controller,
+                provider: candidate.provider,
+            });
+            if (declaration?.nativeCredentialDelivery) {
+                resolved.set(candidate.index, {
+                    machine: candidate.machine,
+                    guest: candidate.guest,
+                });
+            }
+        } catch (error) {
+            if (error instanceof ManagedMachineError) continue;
+            throw error;
+        }
+    }
+    return resolved;
+}
+
+/**
+ * Canonical batch validator for native credential delivery censuses across 1..M
+ * managed machines inside one interactive Prisma transaction. All database reads
+ * run sequentially (`maxConcurrentTxOps === 1`) and stay O(1) in machine count.
+ */
+async function validateSessionTeamCredentialNativeCensusesInTx(
+    tx: Tx,
+    input: Readonly<{
+        accountId: string;
+        entries: readonly NativeCensusValidationEntry[];
+        authentication: SessionAccessAuthentication;
+    }>,
+): Promise<QualifiedNativeSelectionCensus[]> {
+    const results: Array<QualifiedNativeSelectionCensus | undefined> = new Array(input.entries.length);
+    if (input.entries.length === 0) return [];
+
+    type ActiveEntry = Readonly<{
+        index: number;
+        entry: NativeCensusValidationEntry;
+        rows: readonly SessionTeamCredentialNativeSelectionBinding[];
+        rowFree: boolean;
+        target: SessionTeamCredentialNativeSelectionBinding | undefined;
+        ownedBindings: readonly SessionTeamCredentialNativeSelectionBinding[];
+    }>;
+    const activeEntries: ActiveEntry[] = [];
+    const missingManagedIds = new Set<string>();
+
+    for (let index = 0; index < input.entries.length; index += 1) {
+        const entry = input.entries[index]!;
+        const rows = entry.censusBindings;
+        const rowFree = entry.request.sessionId === undefined;
+        if (rows.some(row => (rowFree ? row.custodianAccountId : row.accountId) !== input.accountId
+            || row.managedId !== entry.request.managedId)) {
+            results[index] = { ok: false, code: 'resource_changed' };
+            continue;
+        }
+        const target = rowFree
+            ? undefined
+            : rows.find(row => row.sessionId === entry.request.sessionId && row.safeFacet.bindingKey === entry.request.bindingKey);
+        if (!rowFree && (!target || entry.request.operation === 'release' && target.installation === 'prepared')) {
+            results[index] = { ok: false, code: 'resource_changed' };
+            continue;
+        }
+        const ownedBindings = rows.filter(row => row.installation !== 'prepared' || row.submission
+            || row === target && entry.request.operation !== 'release');
+        if (!ownedBindings.length) {
+            results[index] = { ok: true, desiredBindings: [], ownedBindings };
+            continue;
+        }
+        activeEntries.push({ index, entry, rows, rowFree, target, ownedBindings });
+        const hasPreloadedRow = entry.managedMachine !== undefined && entry.managedMachine.id === entry.request.managedId;
+        if (!entry.lockedTarget && !hasPreloadedRow) {
+            missingManagedIds.add(entry.request.managedId);
+        }
+    }
+    if (activeEntries.length === 0) return results as QualifiedNativeSelectionCensus[];
+
+    const managedById = new Map<string, StoredManagedMachine>();
+    if (missingManagedIds.size > 0) {
+        for (const chunk of portableQueryChunks({ values: [...missingManagedIds], bindingsPerValue: 1, fixedBindings: 1 })) {
+            const loaded = await tx.managedMachine.findMany({
+                where: { id: chunk.length === 1 ? chunk[0]! : { in: [...chunk] } },
+            });
+            for (const row of loaded) managedById.set(row.id, row);
+        }
+    }
+
+    type AnchoredEntry = ActiveEntry & Readonly<{
+        anchor: SessionTeamCredentialNativeSelectionBinding;
+        managed: StoredManagedMachine | null;
+    }>;
+    const anchoredEntries: AnchoredEntry[] = [];
+    const targetLookups: ManagedNativeTargetLookupItem[] = [];
+    for (const item of activeEntries) {
+        const preloaded = item.entry.managedMachine && item.entry.managedMachine.id === item.entry.request.managedId
+            ? item.entry.managedMachine
+            : undefined;
+        const managed = preloaded ?? managedById.get(item.entry.request.managedId) ?? null;
+        // A retained Session is ownership evidence, not the current enrolment.
+        const anchor = item.target ?? item.rows.find(row => row.providerModelSelection.executionMachineId === managed?.enrolledMachineId);
+        if (!anchor) {
+            results[item.index] = { ok: true, desiredBindings: [], ownedBindings: item.ownedBindings };
+            continue;
+        }
+        anchoredEntries.push({ ...item, anchor, managed });
+        if (!item.entry.lockedTarget) {
+            targetLookups.push({ index: item.index, anchor, managed });
+        }
+    }
+    if (anchoredEntries.length === 0) return results as QualifiedNativeSelectionCensus[];
+
+    const resolvedTargets = targetLookups.length > 0
+        ? await resolveManagedNativeCredentialTargetsForCensusInTx(tx, targetLookups)
+        : new Map<number, ResolvedManagedNativeCredentialTarget>();
+
+    type CandidateEntry = AnchoredEntry & Readonly<{
+        candidates: readonly SessionTeamCredentialNativeSelectionBinding[];
+    }>;
+    const candidateEntries: CandidateEntry[] = [];
+    for (const item of anchoredEntries) {
+        const currentTarget = item.entry.lockedTarget ?? resolvedTargets.get(item.index) ?? null;
+        if (!currentTarget || currentTarget.machine.id !== item.anchor.managedId
+            || !item.rowFree && (currentTarget.machine.controllerInstallationId !== item.anchor.safeFacet.controllerInstallationId
+                || currentTarget.guest.installationId !== item.anchor.safeFacet.guestInstallationId)) {
+            results[item.index] = item.rowFree
+                ? { ok: true, desiredBindings: [], ownedBindings: item.ownedBindings }
+                : { ok: false, code: 'resource_changed' };
+            continue;
+        }
+        const candidates = item.ownedBindings.filter(row => row.providerModelSelection.executionMachineId === currentTarget.guest.machineId
+            && row.safeFacet.controllerInstallationId === currentTarget.machine.controllerInstallationId
+            && row.safeFacet.guestInstallationId === currentTarget.guest.installationId
+            && row.custodianAccountId === currentTarget.machine.custodianAccountId
+            && !(item.entry.request.operation === 'release' && row === item.target));
+        if (candidates.length === 0) {
+            results[item.index] = { ok: true, desiredBindings: [], ownedBindings: item.ownedBindings };
+            continue;
+        }
+        candidateEntries.push({ ...item, candidates });
+    }
+    if (candidateEntries.length === 0) return results as QualifiedNativeSelectionCensus[];
+
+    if (!await isServerFeatureEnabledForHome("teams.credentialResources", { tx })) {
+        for (const item of candidateEntries) {
+            results[item.index] = item.target && item.candidates.includes(item.target)
+                ? { ok: false, code: 'resource_changed' }
+                : { ok: true, desiredBindings: [], ownedBindings: item.ownedBindings };
+        }
+        return results as QualifiedNativeSelectionCensus[];
+    }
+
+    const allCandidates = candidateEntries.flatMap(item => item.candidates);
     const sessions = new Map<string, SessionCredentialOwnerRow>();
     for (const chunk of portableQueryChunks({
-        values: [...new Set(candidates.map(row => row.sessionId))], bindingsPerValue: 1, fixedBindings: 1,
+        values: [...new Set(allCandidates.map(row => row.sessionId))], bindingsPerValue: 1, fixedBindings: 1,
     })) {
-        const rows = await tx.session.findMany({ where: { id: { in: [...chunk] } }, select: SESSION_CREDENTIAL_OWNER_SELECT });
-        for (const row of rows) sessions.set(row.id, row);
+        const loaded = await tx.session.findMany({
+            where: { id: chunk.length === 1 ? chunk[0]! : { in: [...chunk] } },
+            select: SESSION_CREDENTIAL_OWNER_SELECT,
+        });
+        for (const row of loaded) sessions.set(row.id, row);
     }
     const resources = new Map<string, SessionCredentialResourceRow>();
     for (const chunk of portableQueryChunks({
-        values: [...new Set(candidates.map(row => row.resourceId))], bindingsPerValue: 1, fixedBindings: 1,
+        values: [...new Set(allCandidates.map(row => row.resourceId))], bindingsPerValue: 1, fixedBindings: 1,
     })) {
-        const rows = await tx.teamCredentialResource.findMany({ where: { id: { in: [...chunk] } }, select: sessionCredentialResourceSelect() });
-        for (const row of rows) resources.set(row.id, row);
+        const loaded = await tx.teamCredentialResource.findMany({
+            where: { id: chunk.length === 1 ? chunk[0]! : { in: [...chunk] } },
+            select: sessionCredentialResourceSelect(),
+        });
+        for (const row of loaded) resources.set(row.id, row);
     }
-    const uses = candidates.flatMap(row => {
-        const session = admitSessionBindingOwner(row.accountId, sessions.get(row.sessionId) ?? null);
-        const resource = resources.get(row.resourceId);
-        return session.ok && resource ? [{ row, resource, accountId: row.accountId, primaryTeamId: session.primaryTeamId }] : [];
-    });
-    if (target && candidates.includes(target) && !uses.some(use => use.row === target)) return { ok: false, code: 'resource_changed' };
-    const entitlements = await resolveTeamCredentialEntitlementsForResourcesInTx(tx, uses);
-    const entitledResources: SessionCredentialResourceRow[] = [];
+
+    type IndexedNativeUse = Readonly<{
+        entryIndex: number;
+        row: SessionTeamCredentialNativeSelectionBinding;
+        resource: SessionCredentialResourceRow;
+        accountId: string;
+        primaryTeamId: string | null;
+    }>;
+    const allUses: IndexedNativeUse[] = [];
+    const qualifiedEntries: CandidateEntry[] = [];
+    for (const item of candidateEntries) {
+        const entryUses = item.candidates.flatMap(row => {
+            const session = admitSessionBindingOwner(row.accountId, sessions.get(row.sessionId) ?? null);
+            const resource = resources.get(row.resourceId);
+            return session.ok && resource
+                ? [{ entryIndex: item.index, row, resource, accountId: row.accountId, primaryTeamId: session.primaryTeamId }]
+                : [];
+        });
+        if (item.target && item.candidates.includes(item.target) && !entryUses.some(use => use.row === item.target)) {
+            results[item.index] = { ok: false, code: 'resource_changed' };
+            continue;
+        }
+        qualifiedEntries.push(item);
+        for (const use of entryUses) allUses.push(use);
+    }
+
+    const entitlements = allUses.length > 0
+        ? await resolveTeamCredentialEntitlementsForResourcesInTx(tx, allUses)
+        : [];
+    const entitledResourcesById = new Map<string, SessionCredentialResourceRow>();
     const teamsByAccountId = new Map<string, Map<string, { id: string; authenticationPolicy: unknown }>>();
-    for (const [index, { resource, accountId }] of uses.entries()) {
+    for (const [index, { resource, accountId }] of allUses.entries()) {
         if (!entitlements[index]!.ok) continue;
-        entitledResources.push(resource);
+        if (!entitledResourcesById.has(resource.id)) {
+            entitledResourcesById.set(resource.id, resource);
+        }
         let teams = teamsByAccountId.get(accountId);
         if (!teams) {
             teams = new Map();
@@ -1001,30 +1269,76 @@ export async function validateSessionTeamCredentialNativeCensusInTx(tx: Tx, inpu
             authentication: input.authentication,
         }));
     }
+    const entitledResources = [...entitledResourcesById.values()];
     const sourcesByResourceId = entitledResources.length > 0
         ? await resolveResourceSourcesSequentiallyInTx(tx, entitledResources)
         : new Map<string, TeamCredentialResourceSourceResolution>();
+
     const policyBySessionId = new Map<string, SessionTeamCredentialPolicyContext>();
-    const desiredBindings: SessionTeamCredentialNativeSelectionBinding[] = [];
-    for (const [index, { row, resource, accountId, primaryTeamId }] of uses.entries()) {
+    const desiredByEntryIndex = new Map<number, SessionTeamCredentialNativeSelectionBinding[]>();
+    const targetByEntryIndex = new Map<number, SessionTeamCredentialNativeSelectionBinding | undefined>(
+        qualifiedEntries.map(item => [item.index, item.target]),
+    );
+    const failedEntryIndexes = new Set<number>();
+
+    for (const [index, { entryIndex, row, resource, accountId, primaryTeamId }] of allUses.entries()) {
+        if (failedEntryIndexes.has(entryIndex)) continue;
         let sessionPolicy = policyBySessionId.get(row.sessionId);
         if (!sessionPolicy) {
             sessionPolicy = existingSessionCredentialPolicy(tx, row.sessionId, primaryTeamId);
             policyBySessionId.set(row.sessionId, sessionPolicy);
         }
-        const current = await validateLoadedSessionTeamCredentialResourceInTx(tx, { accountId, resourceId: row.resourceId,
-            expectedResourceRevision: row.resourceRevision, deliveryMode: 'vendor-native',
-            policy: sessionPolicy, authentication: input.authentication,
+        const current = await validateLoadedSessionTeamCredentialResourceInTx(tx, {
+            accountId,
+            resourceId: row.resourceId,
+            expectedResourceRevision: row.resourceRevision,
+            deliveryMode: 'vendor-native',
+            policy: sessionPolicy,
+            authentication: input.authentication,
         }, resource, entitlements[index]!, {
             qualification: qualificationsByAccountId.get(accountId)?.get(resource.teamId),
             source: sourcesByResourceId.get(resource.id),
         });
-        if (current.ok) desiredBindings.push(row);
-        else if (row === target) return { ok: false, code: 'resource_changed' };
+        if (current.ok) {
+            const list = desiredByEntryIndex.get(entryIndex);
+            if (list) list.push(row);
+            else desiredByEntryIndex.set(entryIndex, [row]);
+        } else if (row === targetByEntryIndex.get(entryIndex)) {
+            failedEntryIndexes.add(entryIndex);
+            results[entryIndex] = { ok: false, code: 'resource_changed' };
+        }
         // Withdrawn use does not authorize materialization, but its descriptor
         // remains owned until an acknowledged release settles that exact row.
     }
-    return { ok: true, desiredBindings, ownedBindings };
+
+    for (const item of qualifiedEntries) {
+        if (failedEntryIndexes.has(item.index)) continue;
+        results[item.index] = {
+            ok: true,
+            desiredBindings: desiredByEntryIndex.get(item.index) ?? [],
+            ownedBindings: item.ownedBindings,
+        };
+    }
+    return results as QualifiedNativeSelectionCensus[];
+}
+
+/** Home alone chooses the activated cohort and re-admits every desired use.
+ * A pending sibling is not installed by another Session's whole-policy apply. */
+export async function validateSessionTeamCredentialNativeCensusInTx(tx: Tx, input: Readonly<{
+    accountId: string; request: NativeCensusRequest;
+    censusBindings: readonly SessionTeamCredentialNativeSelectionBinding[];
+    authentication: SessionAccessAuthentication;
+}>, lockedTarget?: NonNullable<Awaited<ReturnType<typeof readManagedNativeCredentialTargetInTx>>>): Promise<QualifiedNativeSelectionCensus> {
+    const [qualified] = await validateSessionTeamCredentialNativeCensusesInTx(tx, {
+        accountId: input.accountId,
+        authentication: input.authentication,
+        entries: [{
+            request: input.request,
+            censusBindings: input.censusBindings,
+            ...(lockedTarget ? { lockedTarget } : {}),
+        }],
+    });
+    return qualified!;
 }
 
 /** The existing private controller projection receives only Home-qualified
@@ -1033,14 +1347,84 @@ type NativeDeliveryCensus = Readonly<{ ok: true; bindings: readonly SessionTeamC
     desiredBindings: readonly SessionTeamCredentialNativeDeliveryBinding[];
     ownedBindings: readonly SessionTeamCredentialNativeDeliveryBinding[];
 }>;
+export type NativeDeliveryCensusResult =
+    | NativeDeliveryCensus
+    | Readonly<{ ok: false; code: 'resource_unavailable' | 'resource_changed' }>;
+export type NativeManagedMachineCensusInput =
+    | StoredManagedMachine
+    | Readonly<{ request: NativeCensusRequest; managedMachine?: StoredManagedMachine }>;
+
+/**
+ * Canonical batch reader for qualified native credential deliveries across
+ * many managed machines in one transaction without Promise.all inside tx.
+ */
+export async function readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachinesInTx(
+    tx: Tx,
+    input: Readonly<{
+        accountId: string;
+        managedMachines: readonly NativeManagedMachineCensusInput[];
+        authentication: SessionAccessAuthentication;
+    }>,
+): Promise<Map<string, NativeDeliveryCensusResult>> {
+    const results = new Map<string, NativeDeliveryCensusResult>();
+    if (input.managedMachines.length === 0) return results;
+
+    const normalized = input.managedMachines.map(item => (
+        'request' in item
+            ? { request: item.request, managedMachine: item.managedMachine }
+            : { request: { managedId: item.id } as NativeCensusRequest, managedMachine: item }
+    ));
+    const selectionsByManagedId = await readSessionTeamCredentialNativeSelectionsForManagedMachinesInTx(tx, {
+        managedIds: normalized.map(item => item.request.managedId),
+    });
+
+    const entriesToValidate: NativeCensusValidationEntry[] = [];
+    const validateManagedIds: string[] = [];
+    for (const item of normalized) {
+        const managedId = item.request.managedId;
+        const selection = selectionsByManagedId.get(managedId);
+        if (!selection) {
+            results.set(managedId, { ok: false, code: 'resource_unavailable' });
+            continue;
+        }
+        if (!selection.ok) {
+            results.set(managedId, selection);
+            continue;
+        }
+        entriesToValidate.push({
+            request: item.request,
+            censusBindings: selection.bindings,
+            ...(item.managedMachine ? { managedMachine: item.managedMachine } : {}),
+        });
+        validateManagedIds.push(managedId);
+    }
+
+    if (entriesToValidate.length > 0) {
+        const qualifiedList = await validateSessionTeamCredentialNativeCensusesInTx(tx, {
+            accountId: input.accountId,
+            entries: entriesToValidate,
+            authentication: input.authentication,
+        });
+        for (let index = 0; index < qualifiedList.length; index += 1) {
+            const qualified = qualifiedList[index]!;
+            results.set(
+                validateManagedIds[index]!,
+                qualified.ok ? projectQualifiedNativeDeliveryCensus(qualified) : qualified,
+            );
+        }
+    }
+    return results;
+}
 
 export async function readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachineInTx(tx: Tx, input: Readonly<{
     accountId: string; request: NativeCensusRequest; authentication: SessionAccessAuthentication;
-}>): Promise<NativeDeliveryCensus | Readonly<{ ok: false; code: 'resource_unavailable' | 'resource_changed' }>> {
-    const census = await readSessionTeamCredentialNativeSelectionsForManagedMachineInTx(tx, { managedId: input.request.managedId });
-    if (!census.ok) return census;
-    const qualified = await validateSessionTeamCredentialNativeCensusInTx(tx, { ...input, censusBindings: census.bindings });
-    return qualified.ok ? projectQualifiedNativeDeliveryCensus(qualified) : qualified;
+}>): Promise<NativeDeliveryCensusResult> {
+    const results = await readQualifiedSessionTeamCredentialNativeDeliveriesForManagedMachinesInTx(tx, {
+        accountId: input.accountId,
+        managedMachines: [{ request: input.request }],
+        authentication: input.authentication,
+    });
+    return results.get(input.request.managedId)!;
 }
 
 function projectQualifiedNativeDeliveryCensus(qualified: Extract<QualifiedNativeSelectionCensus, { ok: true }>) {
