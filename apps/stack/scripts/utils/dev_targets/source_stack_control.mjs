@@ -78,6 +78,7 @@ async function startControlArchiveWorker({ input, target, env, signal, spawnProc
   let child;
   let refusal;
   let diagnostic = '';
+  let diagnosticIsError = false;
   let published = false;
   const abandon = () => {
     child?.stdin.end();
@@ -98,7 +99,11 @@ async function startControlArchiveWorker({ input, target, env, signal, spawnProc
         }
         if (stream === 'stderr') {
           refusal ??= parseSourceReloadRefusalLine(line, env);
-          diagnostic = line.trim() ? redactFailureDiagnostic(line, env) : diagnostic;
+          if (!diagnosticIsError && line.trim()) {
+            diagnostic = redactFailureDiagnostic(line, env);
+            // Node prints stack frames and its version after the actionable error.
+            diagnosticIsError = /^(?:\w*Error(?::|\s*\[)|ERR_[A-Z0-9_]+\b)/.test(diagnostic);
+          }
         }
       } });
     child.stdin.on('error', () => {});

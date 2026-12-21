@@ -87,6 +87,42 @@ test('a pinned preparation worker loads the committed entry and preload before r
   assert.equal(launched.stdout.trim(), mirror);
 });
 
+test('placed tooling refusal keeps the dependency error ahead of the Node footer', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-source-control-refusal-' });
+  const git = (...args) => execFileAsync('git', args, { cwd: fixture.root });
+  await git('init', '--quiet');
+  await git('-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet',
+    '--allow-empty', '-m', 'fixture');
+  const revision = (await git('rev-parse', 'HEAD')).stdout.trim();
+  const target = { name: 'loopback', platform: 'posix', ssh: 'loopback', repoDir: fixture.path('mirror'),
+    cliHomeDir: fixture.path('state') };
+  const secret = 'fixture-secret-value';
+  const env = { ...process.env, HAPPIER_FIXTURE_TOKEN: secret };
+  const preparation = stackControl.createRemoteStackControlPreparation({
+    repoDir: fixture.root, stackBaseDir: fixture.path('controller'), stackName: 'disposable', revision, env,
+    signal: new AbortController().signal,
+  }, {
+    async runProcess() { return { code: 0 }; },
+    async transferFile() {},
+    spawnProcess(options) {
+      return defaultSpawnProcess({
+        ...options,
+        command: process.execPath,
+        args: ['--eval', `throw Object.assign(new Error(
+          '[local] dependencies need refresh (unfinished-installation) ' + process.env.HAPPIER_FIXTURE_TOKEN
+        ), { code: 'HAPPIER_DEPENDENCIES_NEED_REFRESH' });`],
+        persistOutput: false,
+      });
+    },
+  });
+  t.after(() => preparation.close());
+  await assert.rejects(preparation.forTarget(target), error => {
+    assert.match(error.message, /Error: \[local\] dependencies need refresh \(unfinished-installation\)/);
+    assert.ok(!error.message.includes(secret));
+    return true;
+  });
+});
+
 test('placed tooling publishes a missing dependency identity once and retains the prepared control',
   { skip: process.platform === 'win32' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-source-control-install-' });
