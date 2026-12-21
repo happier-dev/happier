@@ -2560,6 +2560,11 @@ Run this from your lane worktree. Use the launcher from the coordinating
 checkout by absolute path so sparse worktrees can use its tooling. Name the
 recorded base and give test paths relative to the component.
 
+Single focused checks staged after admission use the coordinating checkout's
+committed runner at grant time. This lets queued checks pick up launcher fixes.
+The submitted source stays fixed. Paired checks and their baseline use the
+same runner revision selected at submission.
+
 On the Linux controller, Codex tool calls and Claude Code sessions submit exact
 tests as transient user services. The service keeps the lane working directory
 and original admission time if the agent exits. Exit 0 from the submitting

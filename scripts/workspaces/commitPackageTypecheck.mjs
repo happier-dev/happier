@@ -2688,14 +2688,17 @@ function exactGrantedWorkerLaunch({ remoteRepo, turnRef, commit, controllerTree,
 }
 
 /** Prepare only the worker and phase selected by the real admission grant. */
-export async function stageExactTreePhase({ repo, toolingTree, request, id }, { phase, worker, connection, signal, env = process.env }) {
+export async function stageExactTreePhase({ repo, selection, toolingTree, request, id }, { phase, worker, connection, signal, env = process.env }) {
   const { exactTreePhases } = await import('../testing/lib/exactTreeInput.mjs');
   const selected = exactTreePhases(request).find(candidate => candidate.name === phase);
   if (!selected) throw new Error(`Unknown exact phase ${phase}`);
   const state = commitPackageTypecheckStateDir(repo, env);
   mkdirSync(state, { recursive: true });
   const stage = gitTreeWorker({ repo, state, env, log: console.error, lane: EXACT_TESTS_LANE, resourceClass: request.resourceClass });
-  const result = await stage([selected.tree], { label: `exact tests ${phase}`, toolingTree, request, signal,
+  // Single checks can wait hours behind a broken launcher. Take the controller's
+  // committed runner at grant, keeping both sides of comparisons on one runner.
+  const runner = request.red || request.baselineProbe ? toolingTree : gitAt(selection.repo)(['rev-parse', 'HEAD^{tree}']).trim();
+  const result = await stage([selected.tree], { label: `exact tests ${phase}`, toolingTree: runner, request, signal,
     granted: { phase, worker, connection, requestId: id }, unavailable: (code, worker) => ({ code, worker }) });
   if (!result.launch) {
     throw Object.assign(new Error(`Exact tree ${phase} Git transfer failed on ${worker}`), { code: result.code });

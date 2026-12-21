@@ -506,10 +506,11 @@ async function main(argv, signal) {
     const input = { repo, request, signal, id, submittedAt };
     console.log(`[exact-tree] base=${request.base}${request.red ? ` RED=${request.red}` : ''} GREEN=${request.green} request=${id} class=${request.resourceClass} submittedAt=${submittedAt}`);
     return await reportExactResult(input, async () => {
-      const toolingTree = git(toolingRoot, ['rev-parse', 'HEAD^{tree}']);
-      const prepared = { ...input, toolingTree, arrivedAt };
-      const submission = await prepareExactTreeSubmission(prepared);
-      if (!submission) return await runExactTreeValidation({ ...prepared, replaceExactClient,
+      const prepared = { ...input, arrivedAt };
+      const runnerTree = () => git(toolingRoot, ['rev-parse', 'HEAD^{tree}']);
+      const toolingTree = request.red ? runnerTree() : undefined;
+      const submission = await prepareExactTreeSubmission({ ...prepared, toolingTree });
+      if (!submission) return await runExactTreeValidation({ ...prepared, toolingTree: toolingTree ?? runnerTree(), replaceExactClient,
         env: { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrivedAt) } });
       if (submission.code) return submission;
       const frame = join(tmpdir(), `exact-tree-${id}.json`);
