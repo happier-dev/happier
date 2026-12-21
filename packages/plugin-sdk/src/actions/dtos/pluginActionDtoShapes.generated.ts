@@ -39589,6 +39589,15 @@ export type ActionDtoShape_a59a7df782c61e32 = [
         starterBuildGoal?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_a59e2b40777f8aad = [
+    {
+        project: ActionDtoShape_322871d8d21a22d5;
+        sessionPlacement?: ActionDtoShape_d100bd65a335bab5;
+        projectFiles?: ActionDtoShape_be7b63221af23148;
+        originalCommittedRevision?: string | undefined;
+        expectedHeadSha?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_a5a52940336a2253 = [
     {
         kind: 'remote-host-ssh';
@@ -58994,14 +59003,6 @@ export type ActionDtoShape_f999f27796e931e1 = [
         t: 'literal';
         v: string;
     } | ActionDtoShape_5abf7dc2ef1eabee | ActionDtoShape_327df5907d390db5 | ActionDtoShape_9628801f05d4c5d6
-][0];
-export type ActionDtoShape_f9a232a6450df721 = [
-    {
-        project: ActionDtoShape_322871d8d21a22d5;
-        sessionPlacement?: ActionDtoShape_d100bd65a335bab5;
-        projectFiles?: ActionDtoShape_be7b63221af23148;
-        originalCommittedRevision?: string | undefined;
-    }
 ][0];
 export type ActionDtoShape_f9a5830e1e7b9b2f = [
     {
