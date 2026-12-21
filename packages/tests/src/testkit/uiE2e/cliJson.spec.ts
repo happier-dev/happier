@@ -54,7 +54,7 @@ describe('runCliJson', () => {
         const testDir = await mkdtemp(join(tmpdir(), 'happier-cli-json-qualified-action-'));
         const label = 'happier.database/actions/statement/run';
         try {
-            const result = await runCliJson({
+            await expect(runCliJson({
                 testDir,
                 cliHomeDir: join(testDir, 'cli-home'),
                 serverUrl: 'http://127.0.0.1:4011',
@@ -62,9 +62,7 @@ describe('runCliJson', () => {
                 env: { NODE_ENV: 'test' },
                 label,
                 args: ['actions', 'invoke', label, '--json'],
-            });
-
-            expect(result).toEqual({ ok: true, kind: 'result', data: { answer: 42 } });
+            })).resolves.toEqual({ ok: true, kind: 'result', data: { answer: 42 } });
             const files = (await readdir(testDir)).sort();
             expect(files).toEqual([
                 expect.stringMatching(/\.result\.json$/u),
