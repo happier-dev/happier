@@ -173,6 +173,11 @@ describe('switchConnectionToActiveServer', () => {
     });
 
     it('uses server-scoped credentials for the active server when switching sync server', async () => {
+        const previous = await selectHome(await addHome('previous-signed-out-home', null));
+        await connection.switchConnectionToActiveServer();
+        await seedPersistedHomeProfilesForTests({ profiles: [], activeServerId: '' });
+        expect(runtime.getActiveServerSnapshot().generation).toBe(previous.generation);
+
         const homeA = await addHome('a');
         await addHome('b');
         const selected = await selectHome(homeA);
