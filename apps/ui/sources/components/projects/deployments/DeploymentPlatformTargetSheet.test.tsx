@@ -1612,12 +1612,13 @@ it('does not republish the modal footer after an unrelated editor render', async
   }
 });
 
-it.each(['vercel', 'pages', 'pages-checkout', 'workers', 'workers-upload-card', 'workers-settings'] as const)('reads the declared pre-Create fields for %s', async fixture => {
+it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-upload-card', 'workers-settings'] as const)('reads the declared pre-Create fields for %s', async fixture => {
   const settings = fixture === 'workers-settings';
   const uploadCard = fixture === 'workers-upload-card';
   const card = settings || uploadCard;
   const pagesCheckout = fixture === 'pages-checkout';
-  const provider = pagesCheckout ? 'pages' : fixture === 'vercel' || fixture === 'pages' ? fixture : 'workers';
+  const pagesGit = fixture === 'pages-git';
+  const provider = pagesCheckout || pagesGit ? 'pages' : fixture === 'vercel' || fixture === 'pages' ? fixture : 'workers';
   const plugin = provider === 'vercel' ? await import('../../../../../../packages/plugins/deploy-vercel/src/index')
     : await import('../../../../../../packages/plugins/deploy-cloudflare/src/index');
   const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
@@ -1633,7 +1634,7 @@ it.each(['vercel', 'pages', 'pages-checkout', 'workers', 'workers-upload-card', 
   const serverId = await homes.addHome({ name: 'Create notice', serverUrl: `https://${provider}-create-notice.test`,
     serverIdentityId: `srv_${serverIdentity.repeat(32)}`, accountId, currentAccount: true });
   const context = await captureLazyActionAccountContext(serverId);
-  const projectSourceId = settings ? 'workers-source' : pagesCheckout ? 'pages-source' : '';
+  const projectSourceId = settings ? 'workers-source' : pagesCheckout || pagesGit ? 'pages-source' : '';
   if (projectSourceId) homes.answer(serverId, `GET /v1/projects/sources/${projectSourceId}`, { body: { ok: true, canManage: true, source: {
     id: projectSourceId, revision: 1, name: 'Worker', owner: { kind: 'account', accountId }, audience: [],
     createdByAccountId: accountId, defaultRef: 'main', repository: {
@@ -1661,7 +1662,10 @@ it.each(['vercel', 'pages', 'pages-checkout', 'workers', 'workers-upload-card', 
   const inspectPlatformTarget = vi.fn<ReturnType<typeof createDeploymentActions>['inspectPlatformTarget']>(async (_id, input) => {
     if (uploadCard) await noticeReply.promise;
     try { return { ok: true, value: await kit.invokeAction(target.actions.inspect, input as JsonValue) }; }
-    catch { return { ok: false, code: 'invalid_parameters' }; }
+    catch (error) {
+      const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'invalid_parameters';
+      return { ok: false, code };
+    }
   });
   const prepared = vi.fn();
   const { storage } = await import('@/sync/domains/state/storage');
@@ -1757,6 +1761,18 @@ it.each(['vercel', 'pages', 'pages-checkout', 'workers', 'workers-upload-card', 
       await screen.unmount();
       return;
     }
+    if (pagesGit) {
+      const choice = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'sourceMethod');
+      await waitForHomeGovernance(() => expect(choice()).toBeDefined());
+      await act(async () => choice()!.props.onPatch({ ...choice()!.props.input, sourceMethod: 'gitIntegration' }));
+      await waitForHomeGovernance(() => {
+        expect(screen.root.findAllByType(SurfaceStateCard)).toContainEqual(expect.objectContaining({
+          props: expect.objectContaining({ diagnosticCode: 'repository_access_unobservable' }),
+        }));
+      });
+      expect(prepared).toHaveBeenLastCalledWith(null);
+      await act(async () => choice()!.props.onPatch({ ...choice()!.props.input, sourceMethod: 'upload' }));
+    }
     if (provider === 'pages') {
       const outputFolder = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'outputDirectory');
       await waitForHomeGovernance(() => expect(outputFolder()).toBeDefined());
@@ -1804,7 +1820,8 @@ it.each(['vercel', 'pages', 'pages-checkout', 'workers', 'workers-upload-card', 
       await waitForHomeGovernance(() => expect(prepared).toHaveBeenLastCalledWith(expect.objectContaining({
         reviewNotice: cloudflareReviewNotice(provider, 'upload'),
       })));
-      expect(inspectPlatformTarget).toHaveBeenCalledExactlyOnceWith(
+      if (!pagesGit) expect(inspectPlatformTarget).toHaveBeenCalledTimes(1);
+      expect(inspectPlatformTarget).toHaveBeenLastCalledWith(
         formatQualifiedPluginActionId({ pluginId: plugin.manifest.id, localId: target.actions.inspect }),
         expect.not.objectContaining({ providerAccountId: expect.anything() }),
         { externalActionTarget: { kind: 'machine', machineId } },

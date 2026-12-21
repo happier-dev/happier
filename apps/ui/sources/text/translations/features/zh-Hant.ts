@@ -1385,6 +1385,7 @@ const deploymentPlatformLinkTranslations = {
     ready: '可以連結',
     needsGit: ({ platform }) => `${platform} 還看不到你的儲存庫`,
     needsGitBody: '授予存取權限後再次檢查。',
+    repositoryAccessUnobservable: ({ platform }) => `建立專案前無法驗證 ${platform} 的存取儲存庫權限`,
     repositoryRequired: '此來源需要儲存庫',
     repositoryRequiredBody: '請為此來源連接儲存庫，然後重新檢查。',
     grant: '授予存取權限',

@@ -1,6 +1,7 @@
 import { DeploymentTargetDraftInspectResultV1ProtocolSchema, DeploymentTargetPreparationBaseV1ProtocolSchema, type DeploymentTargetPreparationBaseV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginAccountActionContext, PluginActionDeclaration, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { workersPrepare, workerPrepareInput, workerLinkSchema } from './workersActions.js';
 import { pagesPrepare, pagesPrepareInput, pagesLinkSchema } from './pagesPrepare.js';
 import { cloudflareRoleSchema } from './targetSelection.js';
@@ -12,7 +13,7 @@ import { CLOUDFLARE_BUILD_IMAGE_PIN, CLOUDFLARE_BUILD_NODE_VERSION, CLOUDFLARE_W
 const base = DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema;
 const noticeResult = DeploymentTargetDraftInspectResultV1ProtocolSchema.jsonSchema;
 
-/** Draft inspection describes consequences, without claiming a resource exists. */
+/** Draft inspection reports what can be established before the provider creates the resource. */
 function withPreCreateNotice(action: typeof workersPrepare & { inputSchema: PluginJsonSchema; resultSchema: PluginJsonSchema }, product?: 'workers' | 'pages') {
   const draft: PluginJsonSchema = { type: 'object', additionalProperties: false, properties: {
     ...Object.fromEntries((base.required ?? []).map(key => [key, base.properties![key]!])),
@@ -32,6 +33,11 @@ function withPreCreateNotice(action: typeof workersPrepare & { inputSchema: Plug
       if (!request.providerIdentity && !request.providerAccountId) {
         const target = product ?? request.product;
         const sourceMethod = request.sourceMethod!;
+        // Pages creates its Git link when it creates the project. The requester’s Forge
+        // read does not authenticate as that Pages App installation.
+        if (target === 'pages' && sourceMethod === 'gitIntegration') {
+          throw new PluginError({ code: 'repository_access_unobservable', retryable: false });
+        }
         return { preparedNative: {
           reviewNotice: cloudflareReviewNotice(target, sourceMethod),
           ...(sourceMethod === 'upload' ? { buildRuntime: {

@@ -1377,6 +1377,7 @@ const deploymentPlatformLinkTranslations = {
     ready: 'Gotowe do połączenia',
     needsGit: ({ platform }) => `${platform} nie widzi jeszcze Twojego repozytorium`,
     needsGitBody: 'Daj mu dostęp, a potem sprawdź ponownie.',
+    repositoryAccessUnobservable: ({ platform }) => `Nie można zweryfikować dostępu ${platform} do repozytorium przed utworzeniem projektu`,
     repositoryRequired: 'To źródło wymaga repozytorium',
     repositoryRequiredBody: 'Połącz repozytorium z tym źródłem, a następnie sprawdź ponownie.',
     grant: 'Daj dostęp',

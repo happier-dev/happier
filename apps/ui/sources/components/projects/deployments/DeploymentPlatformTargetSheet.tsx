@@ -30,7 +30,7 @@ import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { readCreatedPlatformResourceName } from '@happier-dev/deployments';
+import { buildDeploymentTargetDraftInspectInputV1, readCreatedPlatformResourceName } from '@happier-dev/deployments';
 import { DeploymentSourceMethodV1Schema, type DeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -93,7 +93,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import type { DeploymentTargetLinkProvisionedResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { deploymentActionRefusalRemedy, readDeploymentConnectionPermissionRemedy } from './deploymentPresentation';
-import type { createDeploymentActions } from './deploymentActions';
+import type { createDeploymentActions, DeploymentUiInspectPlatformTargetResult } from './deploymentActions';
 import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { DeploymentPrivateVercelSheet } from './DeploymentPrivateVercelSheet';
@@ -970,6 +970,7 @@ export function DeploymentPlatformTargetEditor(
 
   const createOrFinish = async () => {
     if (busy || provisionedSourceRefusal || (!provisioned && (pendingLink || unresolvedLink)) || outcomeUnknown || !props.environment.id || props.environment.revision === undefined) return;
+    if (create && (awaitingNotice || createRefusal)) return;
     setBusy('link');
     setLinkRefused(null);
     try {
@@ -1065,12 +1066,14 @@ export function DeploymentPlatformTargetEditor(
   const gitCreateReview = create && target && draft ? readPlatformGitCreateReview(target, draft) : null;
   // Branch-head deploy providers also disclose what Send builds (Pages source mode is fixed at creation).
   const needsProviderNotice = !gitCreateReview || target?.gitSource?.guarantee === 'branchHead';
-  const noticeKey = needsProviderNotice && onPrepared && create && createIntentReady && target && selectedCredentialRef
+  const needsGitInspection = target?.gitSource?.guarantee === 'branchHead' && createSourceMethod === 'gitIntegration';
+  const noticeKey = needsProviderNotice && (onPrepared || needsGitInspection) && create && createIntentReady && target && selectedCredentialRef
     ? JSON.stringify([target.key, selectedCredentialRef, createSourceMethod ?? null, providerEnvironment ?? null, controllerMachineId ?? null]) : null;
   const [createNotice, setCreateNotice] = React.useState<Readonly<{
     key: string;
     notice: string | null;
     runtime: ReturnType<typeof readPlatformReviewRuntime>;
+    refusal?: Extract<DeploymentUiInspectPlatformTargetResult, { ok: false }>;
   }> | null>(null);
   const selectSoleConnection = useEventCallback((
     next: QualifiedConnectedAccountPurposeBindingTargetV1 | null,
@@ -1086,14 +1089,19 @@ export function DeploymentPlatformTargetEditor(
   });
   const readCreateNotice = useEventCallback((key: string, isCurrent: () => boolean) => {
     if (!target || !hasCredential) return;
-    const input = buildPlatformTargetDraft({ target,
-      ownerAccountId: props.ownerAccountId, serverId: props.lifetime.scope.serverId, environment: {}, account, teamResource,
-      repository: null, values: providerEnvironment === undefined ? {} : { providerEnvironment },
-      ...(createSourceMethod ? { sourceMethod: createSourceMethod } : {}) });
+    const serverId = props.lifetime.scope.serverId;
+    const input = needsGitInspection && draft && selectedCredentialRef
+      ? buildDeploymentTargetDraftInspectInputV1({ serverId, credentialRef: selectedCredentialRef,
+        credentialPrincipal: draft.credentialPrincipal, providerEnvironment, sourceMethod: createSourceMethod },
+      { consumer: { pluginId: target.pluginId, localId: target.inspectLocalId }, purpose: target.purpose })
+      : buildPlatformTargetDraft({ target, ownerAccountId: props.ownerAccountId, serverId, environment: {}, account, teamResource,
+        repository: null, values: providerEnvironment === undefined ? {} : { providerEnvironment },
+        ...(createSourceMethod ? { sourceMethod: createSourceMethod } : {}) });
     if (target.inspectInputSchema
       && !isValidPluginJsonSchemaValue(compilePluginJsonSchema(target.inspectInputSchema), input)) {
       // Some inspect declarations only accept existing resources.
-      setCreateNotice({ key, notice: null, runtime: null });
+      setCreateNotice({ key, notice: null, runtime: null,
+        ...(needsGitInspection ? { refusal: { ok: false, code: 'invalid_parameters' } } : {}) });
       return;
     }
     void actions.inspectPlatformTarget(target.inspectActionId, input,
@@ -1101,7 +1109,8 @@ export function DeploymentPlatformTargetEditor(
       .then(result => {
         if (!isCurrent()) return;
         const value = result.ok ? result.value : null;
-        setCreateNotice({ key, notice: readPlatformReviewNotice(value), runtime: readPlatformReviewRuntime(value) });
+        setCreateNotice({ key, notice: readPlatformReviewNotice(value), runtime: readPlatformReviewRuntime(value),
+          ...(!result.ok && needsGitInspection ? { refusal: result } : {}) });
       });
   });
   React.useEffect(() => {
@@ -1111,7 +1120,8 @@ export function DeploymentPlatformTargetEditor(
     return () => { current = false; };
   }, [noticeKey, readCreateNotice]);
   const currentNotice = createNotice?.key === noticeKey ? createNotice : null;
-  const awaitingNotice = props.presentation === 'card' && noticeKey !== null && currentNotice === null;
+  const createRefusal = currentNotice?.refusal;
+  const awaitingNotice = (props.presentation === 'card' || needsGitInspection) && noticeKey !== null && currentNotice === null;
   const waitingOnRead = Boolean(connectionPending || firstConnection.awaitingPublication || awaitingNotice || (draft && reservedResource)
     || (autoCheck && busy === 'check'));
   const privateCheckUnavailable = Platform.OS === 'web' ? t('projects.deployments.platformLink.brokerPilot.nativeOnly')
@@ -1141,13 +1151,13 @@ export function DeploymentPlatformTargetEditor(
   const reviewNotice = [parentReview, gitCreateReview, currentNotice?.notice].filter(Boolean).join(' ') || null;
   React.useEffect(() => {
     if (!onPrepared || !create) return;
-    if (!createIntentReady || awaitingNotice || !draft) { onPrepared(null); return; }
+    if (!createIntentReady || awaitingNotice || createRefusal || !draft) { onPrepared(null); return; }
     preparedCreateKey.current ??= randomUUID();
     onPrepared({ kind: 'create', requestKey: preparedCreateKey.current, providerCreate: readProviderCreate(draft),
       reviewNotice,
       ...(currentNotice?.runtime && controllerLabel ? { reviewRuntime: { ...currentNotice.runtime, machineName: controllerLabel } } : {}),
     });
-  }, [onPrepared, create, createIntentReady, awaitingNotice, draft, reviewNotice, currentNotice, controllerLabel]);
+  }, [onPrepared, create, createIntentReady, awaitingNotice, createRefusal, draft, reviewNotice, currentNotice, controllerLabel]);
   // The declared recovery prepares the same reviewed Create once its fields are answered; its approval says the rest.
   const recoveryKey = React.useRef<string | null>(null);
   React.useEffect(() => {
@@ -1165,7 +1175,8 @@ export function DeploymentPlatformTargetEditor(
   const primaryLoading = busy !== null;
   const privateReady = privateCustody && ready;
   const primaryDisabled = primaryLoading || (!privateReady && (
-    !draft || !target || missing || Boolean(createNameIssue) || !drawn.canCheck || (createRecovery !== null && !recoveryReady)));
+    !draft || !target || missing || Boolean(createNameIssue) || !drawn.canCheck || (createRecovery !== null && !recoveryReady)
+    || (Boolean(create) && (awaitingNotice || Boolean(createRefusal)))));
   const primaryTitle = create || createRecovery ? t('projects.deployments.platformLink.create', { platform: target?.title ?? '' })
     : ready && target && !onPrepared ? t('projects.deployments.platformLink.link', { platform: target.title })
       : outcome ? t('projects.deployments.platformLink.checkAgain') : t('projects.deployments.platformLink.check');
@@ -1555,6 +1566,7 @@ export function DeploymentPlatformTargetEditor(
         {!props.onPrepared && outcome?.kind === 'ready' && grantConsent
           ? <Text style={deploymentSheetStyles.lead}>{grantConsent}</Text> : null}
         {drawn.failure || createRecovery || (autoCheck && outcome?.kind === 'ready') ? null : <DeploymentPlatformInspectState platform={target?.title ?? ''} outcome={outcome}
+          refusal={createRefusal}
           {...(props.onOpenRecoveryDestination ? { onOpenRecovery: (destination: DeploymentFailureRecoveryDestinationV1) => {
             onClose();
             props.onOpenRecoveryDestination?.(destination);

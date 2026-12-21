@@ -19,7 +19,7 @@ import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/ad
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
-import { createRuntimeTargetForHost, prepareRuntimeTargetCreateForHost } from './runtimeTargetCreateForHost';
+import { createRuntimeTargetForHost, prepareRuntimeTargetCreateForHost, resolveRuntimeTargetCreateInputForHost } from './runtimeTargetCreateForHost';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
 import { createOwnServerDeploymentRuntimeForHost } from './targets/ownServer/ownServerDeploymentHostRuntime';
@@ -47,6 +47,57 @@ async function authoredFixtureFiles(
             await readFile(new URL(`../../../../packages/plugins/${packageName}/${resource.path}`, import.meta.url))]))),
     };
 }
+
+it('settles Pages Git access on the requester Account before preparing a Create review', async () => {
+    const target = cloudflare.manifest.contributes.deploymentTargets?.find(item => item.id === 'pages');
+    if (target?.role !== 'runtime') throw new Error('Expected the Pages runtime target');
+    const source = { kind: 'plugin' as const, contribution: { pluginId: cloudflare.manifest.id, localId: target.id } };
+    const account = { service: { pluginId: cloudflare.manifest.id, localId: 'cloudflare' }, accountId: 'profile' };
+    const request = DeploymentTargetLinkCreateIntentInputV1Schema.parse({ serverId: 'home', environmentId: 'environment',
+        expectedRevision: 1, requestKey: 'cloudflare-pages-review', targetId: target.id, targetKind: target.targetKind,
+        role: 'runtime', machines: [], source, providerCreate: {
+            credentialRef: account, credentialPrincipal: { kind: 'account', accountId: 'requester',
+                purpose: { consumer: { pluginId: cloudflare.manifest.id, localId: 'pages-create' }, purpose: 'deploy.manage' },
+                target: { kind: 'account', account } },
+            providerAccountId: 'workspace', resourceName: 'new-pages', sourceMethod: 'gitIntegration', productionBranch: 'release/stable',
+            repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/repo' },
+            providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+        } });
+    const requests = vi.fn(() => { throw new Error('Inspect must settle before a provider write'); });
+    const kit = await createPluginTestkit({ manifest: cloudflare.manifest, module: cloudflare,
+        services: { http: createPluginHttpFixture({ request: requests }) } });
+    const mounted = await createAuthoredAdmittedPluginRuntimeFixture({
+        plugins: [{ manifest: cloudflare.manifest, files: await authoredFixtureFiles('deploy-cloudflare', cloudflare.manifest),
+            instantiateCommittedModule: () => ({ activate: cloudflare.activate }) }],
+        resolveContributes: async happyHomeDir => createResolvedContributionRegistry(projectLoadedPluginContributes({
+            loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external' })),
+    });
+    try {
+        const declaration = readDeploymentTargetV1(source, mounted.registry.contributes.deploymentTargets);
+        const signal = new AbortController().signal;
+        const prepare = (input: typeof request) => resolveRuntimeTargetCreateInputForHost(input, declaration, {
+            context: { signal },
+            async readRepository() { throw new Error('The review cannot use the requester’s own Forge visibility'); },
+            async executeSourceReadAction(action, input, context) {
+                expect(context.signal).toBe(signal);
+                expect(input).toMatchObject({ credentialPrincipal: { kind: 'account', accountId: 'requester' } });
+                try {
+                    return { ok: true, result: await kit.invokeAction(action.localId, StrictJsonValueSchema.parse(input)) };
+                } catch (error) {
+                    const failure = readPluginActionError(error);
+                    if (!failure) throw error;
+                    return projectContributedActionFailure({ errorCode: failure.code, error: failure.message,
+                        retryable: failure.retryable, data: failure.data });
+                }
+            },
+        });
+        await expect(prepare(request)).rejects.toMatchObject({ code: 'repository_access_unobservable' });
+        const upload = { ...request, providerCreate: { ...request.providerCreate, sourceMethod: 'upload' as const } };
+        expect(prepareRuntimeTargetCreateForHost(await prepare(upload), declaration).children)
+            .toContainEqual(expect.objectContaining({ role: 'create', input: expect.objectContaining({ sourceMethod: 'upload' }) }));
+        expect(requests).not.toHaveBeenCalled();
+    } finally { await mounted.dispose(); await kit.dispose(); }
+});
 
 it('carries a Cloudflare Workers repository refusal through reviewed Link without a provider write', async () => {
     const source = { kind: 'plugin' as const, contribution: { pluginId: cloudflare.manifest.id, localId: 'workers' } };

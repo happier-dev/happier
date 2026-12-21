@@ -1375,6 +1375,7 @@ const deploymentPlatformLinkTranslations = {
     ready: 'リンクできます',
     needsGit: ({ platform }) => `${platform} はまだリポジトリにアクセスできません`,
     needsGitBody: 'アクセスを許可してから、もう一度確認してください。',
+    repositoryAccessUnobservable: ({ platform }) => `作成前に ${platform} のリポジトリへのアクセスを確認できません`,
     repositoryRequired: 'このソースにはリポジトリが必要です',
     repositoryRequiredBody: 'このソースにリポジトリを接続してから、もう一度確認してください。',
     grant: 'アクセスを許可',

@@ -21,6 +21,11 @@ export function DeploymentPlatformInspectState({ platform, outcome, refusal, onO
   /** After Create saved the Environment: what exists, by its name ("Staging is saved."), said after the way on (R4 D4). */
   saved?: string | null;
 }>) {
+  if (refusal?.code === 'repository_access_unobservable') return (
+    <SurfaceStateCard testID="project-deployments.platform.repositoryAccessUnobservable" size="line" kind="unavailable"
+      title={t('projects.deployments.platformLink.repositoryAccessUnobservable', { platform })}
+      diagnosticCode={refusal.code} />
+  );
   if (outcome?.kind === 'ready') return (
     <SurfaceStateCard testID="project-deployments.platform.ready" size="line" kind="success"
       title={t('projects.deployments.platformLink.ready')} />
@@ -64,6 +69,10 @@ export function DeploymentPlatformInspectState({ platform, outcome, refusal, onO
           ? t('projects.deployments.platformLink.managersOnly')
           : t('projects.deployments.platformLink.refusedRemedy')}
       diagnosticCode={outcome.code} />
+  );
+  if (refusal) return (
+    <SurfaceStateCard testID="project-deployments.platform.refused" size="line" kind="error"
+      title={t('projects.deployments.platformLink.refused')} diagnosticCode={refusal.code} />
   );
   return null;
 }
