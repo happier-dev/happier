@@ -184,7 +184,7 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
         const recoveryGuest = content.prepared?.status === 'building' ? await readGuest(content.launch) : undefined;
         const cliIdentity = recoveryGuest ? (await resolveManagedGuestCliBuildIdentity({ homeUrl: host.serverBaseUrl,
             ...recoveryGuest, readLocalPayloadMetadata: readManagedGuestCliLocalBuildPayloadMetadata,
-            fetchImpl: fetchWithConfiguredHomeTransport,
+            homeFetchImpl: fetchWithConfiguredHomeTransport,
             ...(signal ? { signal } : {}) })).identity : undefined;
         // An incumbent image belongs to the connected configuration it was built with, as Archive cleans it.
         const ownedConfigurations = (root: ManagedMachinePresetPreparationRootV1) => content.prepared?.operationId === root.operationId
@@ -211,7 +211,7 @@ export async function prepareMachinePresetOnHost(request: PrepareRequest, host: 
                 const guest = recoveryGuest ?? await readGuest(launch);
                 const cli = await prepareManagedGuestCliBuildInput({ homeUrl: host.serverBaseUrl,
                     ...guest, prepareLocalPayload: prepareManagedGuestCliLocalBuildPayload,
-                    fetchImpl: fetchWithConfiguredHomeTransport,
+                    homeFetchImpl: fetchWithConfiguredHomeTransport,
                     ...(signal ? { signal } : {}) });
                 const setup = capturedContent.setup ? prepareMachineSetupPreparationV1({ operationId: acceptance.operationId,
                     setup: capturedContent.setup, recipes: (host.registry.contributes.machineRecipes ?? []).flatMap(entry =>

@@ -676,7 +676,8 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
                     const readCliIdentity = async (signal?: AbortSignal) => (await resolveManagedGuestCliBuildIdentity({
                         target: guest.target, ...selectManagedPresetPreparationCliDelivery(retainedProvisioner.definition, machine.homeId),
                         homeUrl: params.input.serverUrl, readLocalPayloadMetadata: readManagedGuestCliLocalBuildPayloadMetadata,
-                        signal, fetchImpl: params.input.guestCliFetch ?? fetchWithConfiguredHomeTransport,
+                        signal, fetchImpl: params.input.guestCliFetch,
+                        homeFetchImpl: params.input.guestCliFetch ?? fetchWithConfiguredHomeTransport,
                     })).identity;
                     const authoredContent = content;
                     let selectedCliIdentity: string | undefined;

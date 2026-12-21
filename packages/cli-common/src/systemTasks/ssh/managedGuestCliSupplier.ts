@@ -16,27 +16,32 @@ import { buildRemoteSelfDownloadFirstPartyInstallCommand, executeRemoteSelfDownl
   type RemoteSelfDownloadFirstPartyInstallPlan } from './remoteSelfDownloadFirstPartyInstallCommand.js';
 
 type RemoteText = (command: string) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
+type ManagedGuestCliHomeTransport = Readonly<{
+  signal?: AbortSignal;
+  /** Scoped transport for the selected Home only. */
+  homeFetchImpl?: typeof fetch;
+  /** Default HTTP transport, including public releases. */
+  fetchImpl?: typeof fetch;
+}>;
 const REMOTE_STAGE_CREATION_REFUSED = 73; // EX_CANTCREAT
-export type ManagedGuestCliSourceRequest = Readonly<{
+export type ManagedGuestCliSourceRequest = ManagedGuestCliHomeTransport & Readonly<{
   homeUrl: string;
   /** Source captured by this install's admission, when supplied. */
   guestCli?: GuestCliIdentityV1;
   channel?: string;
   binaryPath: string;
   runRemoteText: RemoteText;
-  signal?: AbortSignal;
-  fetchImpl?: typeof fetch;
   localPayloadAvailable?: boolean;
   localPayloadVersion?: string;
 }>;
 
-export async function readManagedGuestCliIdentity(input: Pick<ManagedGuestCliSourceRequest, 'homeUrl' | 'signal' | 'fetchImpl'>): Promise<GuestCliIdentityV1> {
+export async function readManagedGuestCliIdentity(input: ManagedGuestCliHomeTransport & Readonly<{ homeUrl: string }>): Promise<GuestCliIdentityV1> {
   return (await readManagedGuestCliHome(input)).identity;
 }
 
-async function readManagedGuestCliHome(input: Pick<ManagedGuestCliSourceRequest, 'homeUrl' | 'signal' | 'fetchImpl'>) {
+async function readManagedGuestCliHome(input: ManagedGuestCliHomeTransport & Readonly<{ homeUrl: string }>) {
   input.signal?.throwIfAborted();
-  const response = await (input.fetchImpl ?? globalThis.fetch)(`${input.homeUrl.replace(/\/+$/u, '')}/v1/features`, {
+  const response = await (input.homeFetchImpl ?? input.fetchImpl ?? globalThis.fetch)(`${input.homeUrl.replace(/\/+$/u, '')}/v1/features`, {
     method: 'GET', credentials: 'omit', redirect: 'error', signal: input.signal,
   });
   if (!response.ok) throw new SystemTaskExecutionError('guest_cli_identity_unavailable', `The Home guest CLI identity could not be read (HTTP ${response.status}).`);
@@ -55,10 +60,13 @@ export function selectManagedGuestCliPayload(input: Readonly<{
   const payload = input.guestCli.source === 'home-payload' ? input.guestCli.payloads?.find(candidate =>
     candidate.target.os === input.target.os && candidate.target.arch === input.target.arch) : undefined;
   if (!payload) throw new SystemTaskExecutionError('guest_payload_missing', 'The admitted Home CLI archive for this guest target is unavailable.');
-  const url = new URL(payload.url, input.homeUrl);
-  if (url.origin !== new URL(input.homeUrl).origin) {
+  const home = new URL(input.homeUrl);
+  const url = new URL(payload.url, home);
+  if (url.origin !== home.origin) {
     throw new SystemTaskExecutionError('guest_payload_missing', 'The admitted CLI archive does not belong to this Home.');
   }
+  // The Home exporter advertises its application route without the deployment mount.
+  if (payload.url.startsWith('/')) url.pathname = `${home.pathname.replace(/\/+$/u, '')}${url.pathname}`;
   return { ...payload, url: url.href };
 }
 
@@ -114,13 +122,11 @@ export type ManagedGuestCliBuildInput = ManagedGuestCliBuildInputV1;
 
 export type ManagedGuestCliLocalBuildMetadata = Pick<ManagedGuestCliLocalBuildPayload, 'identity' | 'versionId' | 'target'>;
 
-type ManagedGuestCliBuildSourceRequest<Local extends ManagedGuestCliLocalBuildMetadata> = Readonly<{
+type ManagedGuestCliBuildSourceRequest<Local extends ManagedGuestCliLocalBuildMetadata> = ManagedGuestCliHomeTransport & Readonly<{
   homeUrl: string;
   target?: Readonly<{ os: string; arch: string }>;
   guestDownload?: Readonly<{ homeId: string }>;
   readLocalPayload?: (target: ManagedGuestCliBuildTarget) => Promise<Local>;
-  signal?: AbortSignal;
-  fetchImpl?: typeof fetch;
 }>;
 
 async function resolveManagedGuestCliBuildSelection<Local extends ManagedGuestCliLocalBuildMetadata>(input: ManagedGuestCliBuildSourceRequest<Local>) {
@@ -261,7 +267,7 @@ export function prepareManagedGuestCliPayloadInstallAndRunCommand(input: Readonl
 }
 
 /** Transfer the admitted Home archive, then verify it inside the guest before promotion. */
-export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
+export async function installManagedGuestCliViaRemoteDownload(input: ManagedGuestCliHomeTransport & Readonly<{
   homeUrl: string;
   channel: string;
   os: 'linux' | 'darwin';
@@ -269,8 +275,6 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
   remoteHomeDir?: string;
   runRemoteText: RemoteText;
   cleanupRemoteText?: RemoteText;
-  signal?: AbortSignal;
-  fetchImpl?: typeof fetch;
   onPromote?(): void;
   onPromotionBranch?(metadata: RemoteFirstPartyPromotionMetadata): void;
   cacheHomeArchive?: boolean;
@@ -381,9 +385,8 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
   }
 }
 
-async function readManagedGuestCliPayloadResponse(payload: GuestCliPayloadV1,
-  input: Readonly<{ fetchImpl?: typeof fetch; signal?: AbortSignal }>): Promise<Response> {
-  const response = await (input.fetchImpl ?? globalThis.fetch)(payload.url, {
+async function readManagedGuestCliPayloadResponse(payload: GuestCliPayloadV1, input: ManagedGuestCliHomeTransport): Promise<Response> {
+  const response = await (input.homeFetchImpl ?? input.fetchImpl ?? globalThis.fetch)(payload.url, {
     credentials: 'omit', redirect: 'error', signal: input.signal,
   });
   if (!response.ok) throw new SystemTaskExecutionError('guest_payload_missing', `The admitted Home CLI archive could not be read (HTTP ${response.status}).`);
