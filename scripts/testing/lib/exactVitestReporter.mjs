@@ -1,6 +1,8 @@
 import { realpath, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { exactTestFailureKey } from './exactTreeVerdict.mjs';
 
 // Vitest's JSON reporter omits errors outside test cases, including globalSetup.
 // Retain the execution facts the exact runner needs. Vitest's human reporter
@@ -20,17 +22,28 @@ export default class ExactVitestReporter {
   async onTestRunEnd(modules, unhandledErrors, reason) {
     let suiteFailure = false;
     const identifyFailures = process.env.HAPPIER_EXACT_VITEST_IDENTIFY_FAILURES === '1';
+    const { phase, cwd, errors: expectedErrors = [] } = JSON.parse(process.env.HAPPIER_EXACT_VITEST_EXPECTED_ERRORS ?? '{}');
     const testResults = modules.map(file => {
       suiteFailure ||= file.errors().length > 0
         || Array.from(file.children.allSuites()).some(suite => suite.errors().length > 0);
       let passed = 0, failed = 0, assertionFailures = 0, executed = 0;
       const namedFailures = [];
-      const byName = identifyFailures ? Map.groupBy(file.children.allTests(), test => test.fullName) : undefined;
+      const fileName = cwd && relative(cwd, file.moduleId);
+      const project = file.project.name ?? '';
+      const declared = fileName && new Map(expectedErrors.filter(error => error.file === fileName && error.project === project)
+        .map(error => [error.name, error.message]));
+      const matchedDeclarations = [];
+      const byName = identifyFailures || declared?.size ? Map.groupBy(file.children.allTests(), test => test.fullName) : undefined;
       for (const test of file.children.allTests()) {
         const result = test.result();
+        const expectedMessage = declared?.size && byName.get(test.fullName).length === 1
+          ? declared.get(test.fullName) : undefined;
         if (result.state === 'passed') {
           passed++;
           executed++;
+          if (phase === 'GREEN' && expectedMessage !== undefined) {
+            matchedDeclarations.push(exactTestFailureKey(fileName, project, test.fullName));
+          }
         }
         if (result.state === 'failed') {
           failed++;
@@ -41,6 +54,10 @@ export default class ExactVitestReporter {
             const assertion = result.errors.length > 0 && execution?.callbackErrors === result.errors.length
               && result.errors.every(error => error.name === 'AssertionError' || error.code === 'ERR_ASSERTION');
             if (assertion) assertionFailures++;
+            if (phase === 'RED' && expectedMessage !== undefined && !assertion && execution?.singleErrorThrown
+              && execution.callbackErrors === 1 && result.errors.length === 1 && result.errors[0].message === expectedMessage) {
+              matchedDeclarations.push(exactTestFailureKey(fileName, project, test.fullName));
+            }
             // Vitest associates its own timeout and post-body teardown errors
             // with the executed case. They can match the base, but cannot prove RED.
             if (execution?.entered && result.errors.length && byName?.get(test.fullName).length === 1) {
@@ -49,7 +66,8 @@ export default class ExactVitestReporter {
           }
         }
       }
-      return { name: file.moduleId, project: file.project.name, passed, failed, assertionFailures, executed, namedFailures };
+      return { name: file.moduleId, project, passed, failed, assertionFailures, executed, namedFailures,
+        ...(matchedDeclarations.length ? { matchedDeclarations } : {}) };
     });
     const executed = testResults.some(file => file.passed || file.failed);
     await writeFile(process.env.HAPPIER_EXACT_VITEST_REPORT, JSON.stringify({

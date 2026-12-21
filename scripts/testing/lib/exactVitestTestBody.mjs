@@ -49,6 +49,7 @@ function exactTestBody(task, fn) {
     try {
       return await fn(context);
     } catch (error) {
+      execution.singleErrorThrown = error instanceof Error && !(error instanceof AggregateError);
       const errors = Array.isArray(error) ? error : [error];
       execution.callbackErrors += errors.reduce((count, item) =>
         count + (item instanceof AggregateError ? item.errors.length : 1), 0);

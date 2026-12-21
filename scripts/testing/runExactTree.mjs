@@ -54,7 +54,7 @@ function vitestCommands(component, tests, command, explicitCliUnitConfig) {
   });
 }
 
-async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount, deferRedFailures }) {
+async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount, deferRedFailures, expectedRedErrors }) {
   const reporter = fileURLToPath(new URL('./lib/exactVitestReporter.mjs', import.meta.url));
   const directory = await mkdtemp(join(scratch ?? tmpdir(), 'exact-vitest-'));
   let status = 0;
@@ -63,16 +63,19 @@ async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount, de
   let allFailuresNamed = true;
   const failures = [];
   const baselineProbe = phase === 'BASELINE';
-  const compare = deferRedFailures || baselineProbe;
+  const compare = (deferRedFailures || baselineProbe) && !expectedRedErrors.length;
+  const matchedDeclarations = [];
+  const expectedErrors = expectedRedErrors.length ? JSON.stringify({ phase, cwd, errors: expectedRedErrors }) : undefined;
   try {
     for (const group of groups) {
       const { integration, files, args } = group;
       const output = join(directory, integration ? 'integration.json' : 'run.json');
-      const reporters = args.some(arg => arg === '--reporter' || arg.startsWith('--reporter=')) ? [] : ['--reporter=default'];
-      const argv = [...args, ...reporters, '--reporter=' + reporter];
-      const exit = await run(argv[0], argv.slice(1), {
-        cwd, env: { ...env, HAPPIER_EXACT_VITEST_REPORT: output,
+      const { argv, environment } = readExactTreeCommand(args);
+      const reporters = argv.some(arg => arg === '--reporter' || arg.startsWith('--reporter=')) ? [] : ['--reporter=default'];
+      const exit = await run(argv[0], [...argv.slice(1), ...reporters, '--reporter=' + reporter], {
+        cwd, env: { ...env, ...environment, HAPPIER_EXACT_VITEST_REPORT: output,
           HAPPIER_EXACT_VITEST_IDENTIFY_FAILURES: compare ? '1' : undefined,
+          HAPPIER_EXACT_VITEST_EXPECTED_ERRORS: expectedErrors,
           // An integration group can still have its own heavy global setup.
           HAPPIER_ADMISSION_PROGRESS_ADDRESS: group === groups.at(-1) ? env.HAPPIER_ADMISSION_PROGRESS_ADDRESS : undefined }, signal,
       }).catch(cause => {
@@ -92,7 +95,9 @@ async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount, de
         throw testVerdictError(phase, 'not-run', `did not run the expected tests${untested.length ? ` (${untested.join(', ')})` : ''}`);
       }
       const failed = executed.some(file => file.failed > 0);
-      const unrelated = executed.some(file => file.failed !== file.assertionFailures);
+      const unrelated = executed.some(file => file.failed !== file.assertionFailures
+        + (expectedErrors && phase === 'RED' ? file.matchedDeclarations?.length ?? 0 : 0));
+      if (expectedErrors) for (const file of executed) matchedDeclarations.push(...(file.matchedDeclarations ?? []));
       if (compare) {
         for (const file of executed) {
           if (!file.failed) continue;
@@ -110,10 +115,18 @@ async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount, de
         }
       }
       if (result.otherFailure || (unrelated && !compare) || exit !== Number(failed)) {
-        throw testVerdictError(phase, 'unrelated-failure', `Vitest exited ${exit} with a failure outside the expected assertions`);
+        const expectedFailures = expectedErrors ? 'declared errors or test-body assertions' : 'expected assertions';
+        throw testVerdictError(phase, 'unrelated-failure', `Vitest exited ${exit} with a failure outside the ${expectedFailures}`);
       }
       baselineUnverified ||= unrelated;
       status = Math.max(status, exit);
+    }
+    // Both phases must match every declaration exactly once. Allow the ordinary
+    // exit-code check to report a passing RED or an assertion-failing GREEN.
+    if (expectedRedErrors.length && status === Number(phase === 'RED')
+      && (matchedDeclarations.length !== expectedRedErrors.length
+        || new Set(matchedDeclarations).size !== expectedRedErrors.length)) {
+      throw testVerdictError(phase, 'declared-case-mismatch', `expected ${expectedRedErrors.length} declared test cases to ${phase === 'RED' ? 'throw' : 'pass'}, matched ${matchedDeclarations.length}`);
     }
     if (baselineUnverified || baselineProbe) {
       if (!allFailuresNamed || new Set(failures.map(failure => failure.key)).size !== failures.length) {
@@ -128,7 +141,7 @@ async function runVitest({ phase, cwd, scratch, groups, env, signal, onCount, de
 }
 
 export async function runTest({ phase, expected, cwd, scratch, tests, command, component, env, signal,
-  groups = vitestCommands(component, tests, command), onCount = () => {}, deferRedFailures = false }) {
+  groups = vitestCommands(component, tests, command), onCount = () => {}, deferRedFailures = false, expectedRedErrors = [] }) {
   const started = performance.now();
   let status;
   let failures;
@@ -137,7 +150,7 @@ export async function runTest({ phase, expected, cwd, scratch, tests, command, c
     const vitest = tests.length || isDirectVitestCommand(readExactTreeCommand(command).argv, cwd);
     if (!vitest) onCount(null);
     if (vitest) {
-      ({ status, failures } = await runVitest({ phase, cwd, scratch, groups, env, signal, onCount, deferRedFailures }));
+      ({ status, failures } = await runVitest({ phase, cwd, scratch, groups, env, signal, onCount, deferRedFailures, expectedRedErrors }));
     } else {
       status = await run(command[0], command.slice(1), { cwd, env, signal });
     }
@@ -327,6 +340,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
         await setCommitAdmissionDiskIdle(process.env, true);
         const runPayload = payloadEnv => runTest({ phase: name, expected: Number(expected), cwd, scratch,
           tests, command, component, groups, env: { ...payloadEnv, HAPPIER_ROUTED_VALIDATION_BORROWED: '1' }, signal, onCount,
+          expectedRedErrors: request.expectedRedErrors,
           deferRedFailures: name === 'RED' && request.base !== undefined && request.red !== request.base });
         if (workspaceCustody) {
           // The phase already holds capacity and the dependency view. Its
@@ -553,7 +567,7 @@ if (process.argv[1] && resolve(process.argv[1]) === entry) {
     const launcherArgs = separator === -1 ? argv : argv.slice(0, separator);
     if (!['--worker', '--admitted'].includes(argv[0]) && launcherArgs.includes('--help')) {
       console.log('Usage: node scripts/testing/runExactTree.mjs --base <revision> --component <path> '
-        + '[--red | --red-patch <patch>] [--patch <patch>] [--class <class>] '
+        + '[--red | --red-patch <patch>] [--patch <patch>] [--class <class>] [--expect-red-error <json>] '
         + '(--test <file>... | -- <command> [args...])');
       console.log('       node scripts/testing/runExactTree.mjs --base <revision> --component apps/cli '
         + '--windows-target <name> [--patch <patch>] -- <command> [args...]');

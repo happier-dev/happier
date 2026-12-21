@@ -2762,6 +2762,23 @@ failure, and at least one RED assertion must be new. A passing GREEN on the
 base already supplies the baseline result. An ordinary assertion-only RED
 and `--red` use the two-phase check.
 
+A Vitest pair can declare a test-body exception as its RED evidence with
+`--expect-red-error`. Use a component-relative file, the full Vitest case name
+including suites separated by ` > `, and the exact `Error.message`. Include
+`project` for a named Vitest project. Repeat the flag for additional cases.
+
+```bash
+node scripts/testing/runExactTree.mjs --base "$revision" --component apps/cli \
+  --red --patch "$fix_patch" --test src/example.test.ts \
+  --expect-red-error '{"file":"src/example.test.ts","name":"Recipients > accepts the current enrollment","message":"recipient_key_unavailable"}'
+```
+
+With a declaration, each named case must throw only the declared error from
+its test body in RED and pass in GREEN under the same file, project and full
+name. Setup, collection, teardown, undeclared exceptions and skipped cases
+cannot supply that evidence. The declaration also works with a direct Vitest
+command following `--`.
+
 A passing RED reports `unexpected-pass`. A GREEN that fails only on test-body
 assertions reports `assertion-failure`. Both invalidate the pair. The runner
 reports setup or collection errors, missing execution, and unrelated failures

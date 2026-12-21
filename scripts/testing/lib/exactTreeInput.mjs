@@ -9,6 +9,7 @@ import { sourceTestNativeScope } from '../../../apps/stack/scripts/utils/dev_tar
 import { allocateRegisteredScratch, removeRegisteredScratch } from '../../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 import { isDirectVitestCommand, largestHeavyweightClass, parseRequiredToolsDeclaration, resolveExactTreeRunnerPlacement,
   resolvePackageCommandPolicy } from '../../../apps/stack/scripts/utils/dev_targets/remote_commands.mjs';
+import { exactTestFailureKey } from './exactTreeVerdict.mjs';
 import { CLI_INTEGRATION_RE, TEST_FILE_RE } from './testFileNames.mjs';
 
 const CLI_PREPARATION_POLICY = 'apps/stack/scripts/utils/dev_targets/compiler_test_suites.mjs';
@@ -54,6 +55,7 @@ const options = {
   'measure-cli-compiler-memory': { type: 'boolean' },
   patch: { type: 'string', multiple: true, default: [] },
   'red-patch': { type: 'string', multiple: true, default: [] },
+  'expect-red-error': { type: 'string', multiple: true, default: [] },
   red: { type: 'boolean' },
   test: { type: 'string', multiple: true, default: [] },
 };
@@ -61,6 +63,29 @@ const options = {
 function relativePath(path) {
   return path && !isAbsolute(path) && !path.includes('\\') &&
     path.split('/').every(part => part && part !== '.' && part !== '..');
+}
+
+function parseRedErrorExpectations({ declarations, paired, tests, command, cwd }) {
+  const invalid = detail => Object.assign(new Error(`--expect-red-error ${detail}`), { code: 'exact-tree-invalid-red-expectation' });
+  if (!paired || (!tests.length && !isDirectVitestCommand(readExactTreeCommand(command).argv, cwd))) {
+    throw invalid('requires --red or --red-patch and a direct Vitest test selection');
+  }
+  const named = new Set();
+  return declarations.map(declaration => {
+    let value;
+    try { value = JSON.parse(declaration); }
+    catch { throw invalid('requires a JSON object with file, name, message and optional project'); }
+    const { file, name, message, project = '' } = value ?? {};
+    if (typeof file !== 'string' || !relativePath(file) || !TEST_FILE_RE.test(file)
+      || (tests.length && !tests.includes(file)) || typeof name !== 'string' || !name.trim()
+      || typeof message !== 'string' || !message.trim() || typeof project !== 'string') {
+      throw invalid('requires a selected test file, full case name and exact error message');
+    }
+    const key = exactTestFailureKey(file, project, name);
+    if (named.has(key)) throw invalid('accepts one error declaration per test case');
+    named.add(key);
+    return { file, project, name, message };
+  });
 }
 
 function assertServerUnitTestSelection(git, tree, tests) {
@@ -195,8 +220,12 @@ export function prepareExactTreeInput(cwd, argv) {
   const env = exactGitEnv();
   const repo = exactGitAt(cwd, env)(['rev-parse', '--show-toplevel']);
   const git = exactGitAt(repo, env);
-  const base = git(['rev-parse', '--verify', '--end-of-options', `${values.base}^{tree}`]);
   const redPatches = values['red-patch'];
+  const expectedRedErrors = values['expect-red-error'].length ? parseRedErrorExpectations({
+    declarations: values['expect-red-error'], paired: values.red || redPatches.length,
+    tests, command, cwd: resolve(repo, component),
+  }) : [];
+  const base = git(['rev-parse', '--verify', '--end-of-options', `${values.base}^{tree}`]);
   const scratch = values.patch.length || redPatches.length ? allocateRegisteredScratch('commit-scratch') : undefined;
   const variant = patches => {
     if (!patches.length) return base;
@@ -275,7 +304,7 @@ export function prepareExactTreeInput(cwd, argv) {
   const requiredTools = [...tools].join(',') || undefined;
   const testCommand = command.length ? command : ['pnpm', 'exec', 'vitest', 'run', '--maxWorkers=1', ...tests];
   let baseline;
-  if (red && red !== base && green !== base && (tests.length
+  if (!expectedRedErrors.length && red && red !== base && green !== base && (tests.length
     || isDirectVitestCommand(readExactTreeCommand(command).argv, resolve(repo, component)))) {
     let baseTests = tests;
     if (tests.length) {
@@ -296,6 +325,7 @@ export function prepareExactTreeInput(cwd, argv) {
     ...(values['server-source'] ? { serverSource: true } : {}),
     ...(values['queue-first'] ? { queueFirst: true } : {}),
     ...(measureCliCompilerMemory ? { measureCliCompilerMemory: true } : {}),
+    ...(expectedRedErrors.length ? { expectedRedErrors } : {}),
     ...(baseline ? { baseline } : {}),
     command: testCommand };
 }

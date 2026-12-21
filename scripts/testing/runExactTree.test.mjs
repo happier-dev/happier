@@ -423,6 +423,72 @@ test('CLI global setup build failure is a setup verdict even when RED expects ex
   await assert.rejects(check({ args: ['-t', 'zero executed cases'], bodyCount: 0 }), { code: 'exact-tree-test-not-run' });
 });
 
+test('a declared exact RED exception requires a matching test-body throw and the same passing GREEN case', async t => {
+  const component = 'component';
+  const file = 'recipient.test.mjs';
+  const caseName = 'accepts the current enrollment';
+  const title = `Recipients > ${caseName}`;
+  const message = 'recipient_key_unavailable';
+  const { repo, base } = fixture(t, { component, setupSource(root) {
+    const cwd = join(root, component);
+    writeFileSync(join(cwd, 'vitest.config.mjs'), 'export default { test: { globals: true } };');
+    writeFileSync(join(cwd, 'collection.mjs'), `
+      if (process.env.FIXTURE === 'collection') throw new Error(${JSON.stringify(message)});
+    `);
+    writeFileSync(join(cwd, file), `
+      import './collection.mjs';
+      beforeEach(() => {
+        if (process.env.FIXTURE === 'setup') throw new Error(${JSON.stringify(message)});
+      });
+      afterEach(() => {
+        if (process.env.FIXTURE === 'teardown') throw new Error(${JSON.stringify(message)});
+      });
+      describe('Recipients', () => {
+        test.skipIf(process.env.FIXTURE === 'different-green')(${JSON.stringify(caseName)}, async () => {
+          if (['red', 'mixed'].includes(process.env.FIXTURE)) throw new Error(${JSON.stringify(message)});
+          if (process.env.FIXTURE === 'wrong-error') throw new Error(${JSON.stringify(`${message}_other`)});
+          if (process.env.FIXTURE === 'failed-green') expect(false).toBe(true);
+        });
+      });
+    `);
+    writeFileSync(join(cwd, 'neighbor.test.mjs'), `
+      test('another recipient case', () => {
+        if (['wrong-test', 'mixed'].includes(process.env.FIXTURE)) throw new Error(${JSON.stringify(message)});
+      });
+    `);
+  } });
+  const vitest = fileURLToPath(new URL('../../node_modules/vitest/vitest.mjs', import.meta.url));
+  const selection = ['--base', base, '--component', component];
+  const declaration = JSON.stringify({ file, name: title, message });
+  const vitestArgs = ['--', process.execPath, vitest, 'run', file, 'neighbor.test.mjs'];
+  const contract = ['--expect-red-error', declaration];
+  const input = prepareExactTreeInput(repo, [...selection, '--red', ...contract, ...vitestArgs]);
+  const cwd = join(repo, component);
+  const check = (phase, scenario, overrides) => runTest({ ...input, cwd, phase, expected: phase === 'RED' ? 1 : 0,
+    env: { ...process.env, FIXTURE: scenario }, ...overrides });
+
+  await check('RED', 'red');
+  await check('GREEN', 'green');
+  await assert.rejects(check('RED', 'red', { expectedRedErrors: undefined }), { code: 'exact-tree-test-unrelated-failure' });
+  for (const scenario of ['wrong-error', 'wrong-test', 'mixed', 'teardown']) {
+    await assert.rejects(check('RED', scenario), { code: 'exact-tree-test-unrelated-failure' });
+  }
+  for (const scenario of ['setup', 'collection']) {
+    await assert.rejects(check('RED', scenario), { code: 'exact-tree-test-setup-failed' });
+  }
+  await assert.rejects(check('GREEN', 'different-green'), { code: 'exact-tree-test-declared-case-mismatch' });
+  await assert.rejects(check('GREEN', 'failed-green'), { code: 'exact-tree-test-assertion-failure' });
+
+  for (const invalid of [
+    [...contract, ...vitestArgs],
+    ['--red', ...contract, ...command],
+    ['--red', ...contract, '--test', 'neighbor.test.mjs'],
+    ['--red', ...contract, ...contract, ...vitestArgs],
+  ]) {
+    assert.throws(() => prepareExactTreeInput(repo, [...selection, ...invalid]), { code: 'exact-tree-invalid-red-expectation' });
+  }
+});
+
 test('reads only the named commit or tree and the supplied RED and GREEN patches', t => {
   const { repo, git, source, bytes, base, baseTree, patch, greenPatch, expectedGreen } = fixture(t);
   const inheritedIndex = git('write-tree');
