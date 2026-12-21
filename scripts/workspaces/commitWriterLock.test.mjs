@@ -5,6 +5,7 @@ import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
 import { acquireCommitPreparation, commitGateLockPath, withCommitPreparation, projectionInspectionConcurrency, reserveRenderReplay } from './commitWriterLock.mjs';
 
 test('preparation cleanup failure preserves the publication result and original refusal', async t => {
@@ -140,6 +141,23 @@ test('two blocked renders leave two preparation seats for packets without a rend
     release.resolve();
     await Promise.all([...renders, ...pending].map(slot => slot.run));
   }
+});
+
+test('a scoped packet borrows when the full FIFO owns the opening between render holders', async t => {
+  const repo = mkdtempSync(join(tmpdir(), 'happier-commit-handoff-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', repo]);
+  const dir = commitGateLockPath(repo) + '.prepare';
+  const first = Promise.withResolvers();
+  let packet;
+  const initial = await withJsonOwnerFileLock(async () => {
+    packet = withCommitPreparation({ repo, render: true, scoped: true, onWait: () => first.resolve('queued') },
+      async borrowed => { first.resolve('entered'); return borrowed; });
+    return first.promise;
+  }, { lockPath: join(dir, 'admission.lock') });
+  const borrowed = await packet;
+  assert.equal(initial, 'entered');
+  assert.equal(borrowed, true);
 });
 
 test('a bundled replay drains scoped borrowers without occupying either quick seat', async t => {
