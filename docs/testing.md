@@ -1170,12 +1170,14 @@ reconciliation conflicts to the dependency refresh owner.
 
 After publication the private-index writer applies landed changes, including
 deletions, when the live file still has the exact parent bytes and the shared
-index carries the landed entry. It leaves differing drafts and staged changes
-untouched, even if a three-way merge would succeed. A landed commit with held
+index carries the landed entry. For unstaged text drafts the writer also
+applies disjoint edits when the three-way merge adds exactly the missing
+landed hunks at their translated positions. It preserves staged changes,
+competing edits and unproven deletions. A landed commit with held
 paths emits a `checkout-reconciliation` publication segment with verdict
 `landed-with-checkout-holds` and the path and reason for each hold. The writer also
 directs follow-up to the landing lane with `HSTACK_COMMITTED_CHECKOUT_REVIEW`
-where applicable. Only missing additions trigger an urgent board post. The
+and a board HOLD for unresolved paths. Only missing additions trigger an urgent board post. The
 landing lane reconciles held hunks in the live checkout, preserves foreign edits
 and intentional origin-only reversals, and verifies the result against the landed
 commit. Escalate conflicts without an owner to P03 ORCH. `--sync-commit` realigns

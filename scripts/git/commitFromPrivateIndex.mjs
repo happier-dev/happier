@@ -198,18 +198,17 @@ async function reconcileCheckout(cwd, env, commit, { exactTree } = {}) {
       const landed = diff(parent, commit, name);
       if (exactTree) {
         dirty = diff(parent, before, name);
-        if (dirty || staged()) {
-          const hunks = textHunks(landed);
-          const checkoutHunks = textHunks(checkout);
-          const deletion = dirty && hunks.some(hunk => !hunk.newCount && checkoutHunks.some(edit => coversDeletion(edit, hunk)));
-          warn(deletion ? 'unproven-deletion' : 'unproven-preimage', 'Checkout or staged content belongs to another change', hunks);
+        if (staged()) {
+          warn('unproven-preimage', 'Staged content belongs to another change', textHunks(landed));
           continue;
         }
-        if (/^new file mode /m.test(landed)) additions.push(name);
-        applyProvenUpdate(patch(parent, commit, name), commit);
-        continue;
+        if (!dirty) {
+          if (/^new file mode /m.test(landed)) additions.push(name);
+          applyProvenUpdate(patch(parent, commit, name), commit);
+          continue;
+        }
       }
-      // Only explicit legacy --reconcile-commit recovery merges hunks into drafts.
+      // Publication and explicit recovery use the same proof for edits over drafts.
       const landedHunks = textHunks(landed);
       const deletions = landedHunks.filter(hunk => hunk.newCount === 0);
       const checkoutHunks = textHunks(checkout);
@@ -232,7 +231,7 @@ async function reconcileCheckout(cwd, env, commit, { exactTree } = {}) {
       }
       missing = missingHunk(landed, checkout);
       if (!missing) continue;
-      dirty = diff(parent, before, name);
+      dirty ||= diff(parent, before, name);
       apply(patch(parent, commit, name), '--cached', '--3way');
       const merged = git('write-tree').trim();
       const update = patch(before, merged, name);
@@ -307,18 +306,16 @@ async function reconcilePublishedCheckout(cwd, env, commit, options) {
     const held = lane && review.size
       ? `${lane}, reconcile held changes in ${JSON.stringify([...review])}. Preserve local edits when layering the landed changes.`
       : '';
-    if (!urgent.length) {
-      if (held) console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_REVIEW ${commit} ${held}`);
-      return;
-    }
-    const recipients = lane && lane !== 'P03 ORCH' ? `${lane}, P03 ORCH` : 'P03 ORCH';
+    if (held) console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_REVIEW ${commit} ${held}`);
+    if (!urgent.length && !(options?.exactTree && held)) return;
+    const recipients = !urgent.length ? lane : lane && lane !== 'P03 ORCH' ? `${lane}, P03 ORCH` : 'P03 ORCH';
     const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
     const board = path.join(cwd, BOARD_PATH);
     const entry = path.join(path.dirname(env.GIT_INDEX_FILE), 'checkout-drift.md');
     const files = urgent.map(({ name, reason, count }) =>
       `- ${JSON.stringify(name)} — ${count} missing hunk${count === 1 ? '' : 's'} (${reason})`);
     fs.writeFileSync(entry, [
-      `### ${stamp} UTC — TOOLING-GATE-1207-C → ${recipients} — URGENT — Shared checkout needs landed hunks from ${commit.slice(0, 11)}`,
+      `### ${stamp} UTC — TOOLING-GATE-1207-C → ${recipients} — ${urgent.length ? 'URGENT' : 'HOLD'} — Shared checkout needs landed hunks from ${commit.slice(0, 11)}`,
       '',
       `Commit \`${commit}\` landed. Preserve existing edits and apply only the missing hunks.`,
       '',

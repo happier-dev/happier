@@ -587,7 +587,7 @@ test('reconciles clean replacements, additions and deletions from the exact pare
   assert.equal(f.git('diff', 'HEAD', '--', 'changed', 'added', 'deleted'), '');
 });
 
-test('private DBW patches refresh parent exports, telemetry and typed causes and name a disjoint draft', async t => {
+test('private DBW patches refresh parent exports, telemetry and typed causes alongside a disjoint draft', async t => {
   const f = fixture(t);
   const files = {
     'deploymentReadAdmissionV1.ts': 'export const isEnvironmentIssuesReadAdmissionV1 = true;\n',
@@ -609,10 +609,9 @@ test('private DBW patches refresh parent exports, telemetry and typed causes and
   const log = t.mock.method(console, 'error');
   const commit = await commitFromPrivateIndex({ ...f, patchFile: path.join(f.cwd, 'dbw.patch') });
   assert.equal(f.git('diff', commit, '--', ...Object.keys(files)), '');
-  assert.equal(fs.readFileSync(path.join(f.cwd, draft), 'utf8'), foreign);
+  assert.equal(fs.readFileSync(path.join(f.cwd, draft), 'utf8'), files['connection.ts'] + foreign);
   const output = log.mock.calls.map(call => String(call.arguments[0]));
-  assert.deepEqual(checkoutDisposition(output).paths.map(item => item.path), [draft]);
-  assert.ok(output.some(line => line.includes('FIXTURE-REPLAY') && line.includes(draft)));
+  assert.ok(!output.some(line => line.startsWith('WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ')));
 });
 
 test('leaves foreign disk and staging hunks untouched even when a patch could merge', async t => {
@@ -1091,6 +1090,8 @@ export const actions = ${JSON.stringify(actions)};
 
 function approvalProjection(t) {
   const f = fixture(t, { initialBranch: 'v0.3' });
+  fs.mkdirSync(path.join(f.cwd, path.dirname(BOARD_PATH)), { recursive: true });
+  f.write(BOARD_PATH, '# Board\n');
   f.write('message', 'fix: publish approval schema\n\nLane: FIXTURE-REPLAY\n');
   const source = 'packages/protocol/src/approvals/fixture.ts';
   const projection = 'packages/plugin-sdk/src/actions/dtos/approvalsActionDtos.generated.ts';
@@ -1462,7 +1463,7 @@ for (const lane of ['FIXTURE-REPLAY', undefined]) {
     fs.mkdirSync(path.dirname(boardPath), { recursive: true });
     fs.writeFileSync(boardPath, '# Board\n');
     if (lane) f.write('message', `fix: selected packet\n\nLane: ${lane}\n`);
-    const names = ['first', 'second', 'dirty', 'staged', 'converted', 'removal', 'competing'];
+    const names = ['first', 'second', 'dirty', 'staged', 'converted', 'removal', 'competing', 'disjoint'];
     const parent = 'previous\nkeep\nforeign\nend\n';
     f.write('.gitattributes', 'converted text eol=lf\n');
     for (const name of names) f.write(name, parent);
@@ -1470,10 +1471,12 @@ for (const lane of ['FIXTURE-REPLAY', undefined]) {
     f.git('commit', '-qm', 'test: include foreign work');
     for (const name of names) f.write(name, name === 'removal' ? 'previous\nkeep\nend\n' : 'updated\nkeep\nend\n');
     f.write('competing', 'updated\nkeep\nforeign\nend\n');
+    f.write('disjoint', 'updated\nkeep\nforeign\nend\n');
     f.write('mixed.patch', f.git('diff', '--full-index', '--', ...names));
     f.write('staged', 'foreign staging\n');
     f.git('add', '--', 'staged');
     const disk = { competing: 'draft\nkeep\nforeign\nend\n', dirty: parent + 'extra\n', converted: parent.replaceAll('\n', '\r\n') };
+    disk.disjoint = parent + 'unpublished\n';
     for (const name of names) f.write(name, disk[name] ?? parent);
     const log = t.mock.method(console, 'error');
     const commit = await commitFromPrivateIndex({ ...f, patchFile: path.join(f.cwd, 'mixed.patch') });
@@ -1481,7 +1484,8 @@ for (const lane of ['FIXTURE-REPLAY', undefined]) {
     assert.equal(f.git('rev-parse', 'HEAD').trim(), commit);
     const advanced = ['first', 'second', 'removal'];
     for (const name of advanced) assert.equal(fs.readFileSync(path.join(f.cwd, name), 'utf8'), f.git('show', commit + ':' + name), name);
-    const held = names.filter(name => !advanced.includes(name));
+    assert.equal(fs.readFileSync(path.join(f.cwd, 'disjoint'), 'utf8'), 'updated\nkeep\nforeign\nend\nunpublished\n');
+    const held = names.filter(name => !advanced.includes(name) && name !== 'disjoint');
     for (const name of held) assert.equal(fs.readFileSync(path.join(f.cwd, name), 'utf8'), disk[name] ?? parent, name);
     assert.equal(f.git('show', ':staged'), 'foreign staging\n');
     const records = checkoutDrifts(output.join('\n'));
@@ -1491,7 +1495,10 @@ for (const lane of ['FIXTURE-REPLAY', undefined]) {
     assert.equal(disposition.verdict, 'landed-with-checkout-holds');
     assert.deepEqual(disposition.paths.map(item => item.path).sort(), held);
     const board = fs.readFileSync(boardPath, 'utf8');
-    assert.equal(board, '# Board\n');
+    if (lane) {
+      assert.ok(board.includes(lane) && board.includes('"competing"'), board);
+      assert.ok(!board.includes('"disjoint"'), board);
+    } else assert.equal(board, '# Board\n');
     const notices = output.filter(line => line.startsWith('WARNING HSTACK_COMMITTED_CHECKOUT_REVIEW '));
     assert.equal(notices.length, lane ? 1 : 0);
     if (lane) {
