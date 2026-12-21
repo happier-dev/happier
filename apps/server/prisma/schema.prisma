@@ -3207,6 +3207,11 @@ model UsageEvent {
     @@index([teamCredentialResourceId, observedAt])
     @@index([teamCredentialResourceId, teamCredentialActorAccountId, observedAt], map: "UsageEvent_resource_actor_observed_idx")
     @@index([teamCredentialExternalApiKeyId, observedAt])
+    // Native UsageEvent accounting lookup indexes live in 20261221000000_usage_event_accounting_lookup_indexes:
+    // UsageEvent_account_retention_boundary_idx: (accountId, observedAt) WHERE scope = 'retention_boundary' on PG;
+    // full-key counterpart (accountId, scope, observedAt) on SQLite/MySQL.
+    // PG-only expression/partial indexes: UsageEvent_account_native_subject_idx,
+    // UsageEvent_account_producer_key_idx, UsageEvent_account_string_metadata_idx.
 }
 
 model UsageEventTeamCredentialGroupAttribution {

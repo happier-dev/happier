@@ -6,8 +6,21 @@ import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/st
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { prismaRuntime } from '@/storage/prisma';
 import { TEAM_CREDENTIAL_ONLY_USAGE_SOURCES } from '../usageSourceClassifier';
+import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 import { captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from './readUsageAnalyticsBatch';
 import { usageEventSelect } from './loadUsageEventsForQuery';
+
+type UsageEventPlanNodeSummary = {
+    nodeType: string;
+    indexName?: string;
+    indexCond?: string;
+    actualRows: number;
+    rowsRemovedByFilter: number;
+    actualLoops: number;
+    visits: number;
+    sharedHitBlocks: number;
+    sharedReadBlocks: number;
+};
 
 function countEventVisits(plan: unknown): number {
     if (typeof plan !== 'object' || plan === null) return 0;
@@ -15,6 +28,49 @@ function countEventVisits(plan: unknown): number {
         ? (Number(Reflect.get(plan, 'Actual Rows')) + Number(Reflect.get(plan, 'Rows Removed by Filter') ?? 0))
             * Number(Reflect.get(plan, 'Actual Loops')) : 0;
     return visits + Object.values(plan).reduce<number>((sum, child) => sum + countEventVisits(child), 0);
+}
+
+function summarizeUsageEventPlan(explain: ReadonlyArray<{ 'QUERY PLAN': unknown }>): {
+    executionTimeMs: number | null;
+    visits: number;
+    scans: UsageEventPlanNodeSummary[];
+} {
+    const scans: UsageEventPlanNodeSummary[] = [];
+    const collect = (node: unknown): void => {
+        if (Array.isArray(node)) {
+            for (const item of node) collect(item);
+            return;
+        }
+        if (typeof node !== 'object' || node === null) return;
+        if (Reflect.get(node, 'Relation Name') === 'UsageEvent') {
+            const actualRows = Number(Reflect.get(node, 'Actual Rows') ?? 0);
+            const rowsRemovedByFilter = Number(Reflect.get(node, 'Rows Removed by Filter') ?? 0);
+            const actualLoops = Number(Reflect.get(node, 'Actual Loops') ?? 0);
+            const indexName = Reflect.get(node, 'Index Name');
+            const indexCond = Reflect.get(node, 'Index Cond');
+            scans.push({
+                nodeType: String(Reflect.get(node, 'Node Type') ?? 'unknown'),
+                ...(typeof indexName === 'string' ? { indexName } : {}),
+                ...(typeof indexCond === 'string' ? { indexCond } : {}),
+                actualRows,
+                rowsRemovedByFilter,
+                actualLoops,
+                visits: (actualRows + rowsRemovedByFilter) * actualLoops,
+                sharedHitBlocks: Number(Reflect.get(node, 'Shared Hit Blocks') ?? 0),
+                sharedReadBlocks: Number(Reflect.get(node, 'Shared Read Blocks') ?? 0),
+            });
+        }
+        for (const child of Object.values(node)) collect(child);
+    };
+    collect(explain);
+    const root = Array.isArray(explain[0]?.['QUERY PLAN']) ? explain[0]['QUERY PLAN'][0] : undefined;
+    const rawTime = root && typeof root === 'object' ? Reflect.get(root, 'Execution Time') : undefined;
+    const executionTimeMs = typeof rawTime === 'number' ? rawTime : null;
+    return {
+        executionTimeMs,
+        visits: countEventVisits(explain),
+        scans,
+    };
 }
 
 describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('Usage batch capture read cost on PostgreSQL', () => {
@@ -204,6 +260,264 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
             expect(narrowResult.value.totals.tokens.total).toBe(0);
             expect(narrowResult.value.coverage?.sources).toEqual([]);
             expect(narrow.cost).toEqual({ evidenceRows: 0, bodyRows: 0, bodyMetadataRows: 0 });
+        } finally {
+            await db.account.delete({ where: { id: account.id } });
+        }
+    });
+
+    it('keeps past-window retention_boundary lookups flat as post-window UsageEvent rows grow from 25k to 100k', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const retentionId = `${account.id}-retention-boundary`;
+        try {
+            const query = UsageAnalyticsQueryRequestSchema.parse({
+                dateRange: { startMs: Date.UTC(2026, 0, 1), endMs: Date.UTC(2026, 0, 31) },
+            });
+            await db.$executeRaw`
+                INSERT INTO "UsageEvent" ("id", "accountId", "observedAt", "agentId", "source", "scope",
+                    "inputTokens", "outputTokens", "reasoningTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens", "metadata", "updatedAt")
+                SELECT ${account.id} || '-window-' || n, ${account.id},
+                    timestamp '2026-01-01' + n * interval '1 second',
+                    'codex', 'runtime', 'turn_delta', 1, 0, 0, 0, 0, 1,
+                    '{"usageAccounting":{"path":"runtime","status":"available","historyComplete":true}}'::jsonb, now()
+                FROM generate_series(1, 1000) AS n`;
+            await db.usageEvent.create({
+                data: {
+                    id: retentionId,
+                    accountId: account.id,
+                    observedAt: new Date(Date.UTC(2026, 1, 15)),
+                    agentId: 'codex',
+                    source: 'codex-native',
+                    scope: usageRetentionBoundaryScope,
+                    totalTokens: 0,
+                    metadata: { retentionAffectedSinceMs: Date.UTC(2026, 0, 15) },
+                },
+            });
+            const seedPostWindow = (start: number, end: number) => db.$executeRaw`
+                INSERT INTO "UsageEvent" ("id", "accountId", "observedAt", "agentId", "source", "scope",
+                    "inputTokens", "outputTokens", "reasoningTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens", "metadata", "updatedAt")
+                SELECT ${account.id} || '-post-' || n, ${account.id},
+                    timestamp '2026-02-01' + n * interval '1 second',
+                    'codex', 'runtime', 'turn_delta', 1, 0, 0, 0, 0, 1,
+                    jsonb_build_object('usageAccounting', '{"path":"runtime","status":"available","historyComplete":true}'::jsonb,
+                        'diagnostics', repeat('p', 256), 'eventKey', n), now()
+                FROM generate_series(${start}::int, ${end}::int) AS n`;
+            const read = async () => {
+                await db.$executeRawUnsafe('ANALYZE "UsageEvent"');
+                const counts = { statements: 0, rows: 0, bytes: 0 };
+                let statement: ReturnType<typeof prismaRuntime.sql> | undefined;
+                const snapshot = await inReadSnapshot(tx => captureUsageAnalyticsBatchInTx(new Proxy(tx, {
+                    get(target, property, receiver) {
+                        if (property !== '$queryRaw') return Reflect.get(target, property, receiver);
+                        return async (...args: unknown[]) => {
+                            const rows: unknown = await Reflect.apply(target.$queryRaw, target, args);
+                            if (Array.isArray(rows) && typeof rows[0]?.payload === 'string') {
+                                statement = args[0] as ReturnType<typeof prismaRuntime.sql>;
+                                counts.statements++;
+                                counts.rows += rows.length;
+                                for (const row of rows) counts.bytes += Buffer.byteLength(row.payload);
+                            }
+                            return rows;
+                        };
+                    },
+                }) as Tx, account.id, [query]));
+                if (!statement) throw new Error('The packed SQL statement did not execute');
+                const capturedIds = ([...snapshot.snapshots.values()][0]?.rows ?? []).map(row => row.id).sort();
+                const explain = await db.$queryRaw<Array<{ 'QUERY PLAN': unknown }>>(prismaRuntime.sql`
+                    EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${statement}`);
+                const plan = summarizeUsageEventPlan(explain);
+                const { results: [result] } = await projectUsageAnalyticsBatch(snapshot, [query], false);
+                if (!result || !('value' in result)) throw new Error('Usage query failed');
+                return { result, counts, capturedIds, visits: plan.visits, plan };
+            };
+
+            await seedPostWindow(1, 25_000);
+            const small = await read();
+            await seedPostWindow(25_001, 100_000);
+            const large = await read();
+
+            console.info(JSON.stringify({
+                kind: 'usage-retention-boundary-postgres',
+                small: small.plan,
+                large: large.plan,
+                counts: large.counts,
+            }));
+            expect(large.counts.statements).toBe(1);
+            expect(large.counts.rows).toBe(1_001);
+            expect(large.capturedIds).toContain(retentionId);
+            expect(large.capturedIds).toEqual(small.capturedIds);
+            expect(large.result.value.totals.tokens.total).toBe(1_000);
+            expect(large.visits).toBeLessThanOrEqual(small.visits + 10);
+        } finally {
+            await db.account.delete({ where: { id: account.id } });
+        }
+    });
+
+    it('keeps native-identity, producer-key and legacy string overlap lookups flat as prior UsageEvent rows grow from 25k to 100k', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const matchingPriorObjectId = `${account.id}-prior-match-object`;
+        const matchingPriorLegacyStringId = `${account.id}-prior-match-legacy-string`;
+        const windowKey0 = `${'a'.repeat(60)}0000`;
+        try {
+            const query = UsageAnalyticsQueryRequestSchema.parse({
+                dateRange: { startMs: Date.UTC(2026, 0, 1), endMs: Date.UTC(2026, 0, 31) },
+            });
+            await db.$executeRaw`
+                INSERT INTO "UsageEvent" ("id", "accountId", "observedAt", "agentId", "source", "scope",
+                    "inputTokens", "outputTokens", "reasoningTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens", "metadata", "updatedAt")
+                SELECT ${account.id} || '-window-' || n, ${account.id},
+                    timestamp '2026-01-01' + n * interval '1 second',
+                    'codex', 'codex-native', 'turn_delta', 1, 0, 0, 0, 0, 1,
+                    jsonb_build_object(
+                        'accountingSubject', jsonb_build_object(
+                            'kind', 'native',
+                            'machineId', 'machine-active',
+                            'agent', jsonb_build_object('pluginId', 'happier.agent.codex', 'localId', 'codex'),
+                            'sourceRootKey', 'root-active',
+                            'nativeSessionKey', 'window-thread-' || (n % 20)
+                        ),
+                        'usageAccounting', CASE
+                            WHEN (n % 2) = 0 THEN jsonb_build_object(
+                                'path', 'native',
+                                'status', 'available',
+                                'historyComplete', true,
+                                'nativeSessionKey', repeat('a', 60) || lpad((n % 20)::text, 4, '0')
+                            )
+                            ELSE jsonb_build_object(
+                                'path', 'native',
+                                'status', 'available',
+                                'historyComplete', true,
+                                'nativeSessionId', 'window-prod-' || (n % 20)
+                            )
+                        END
+                    ), now()
+                FROM generate_series(1, 1000) AS n`;
+            await db.usageEvent.createMany({
+                data: [
+                    {
+                        id: matchingPriorObjectId,
+                        accountId: account.id,
+                        observedAt: new Date(Date.UTC(2025, 11, 15)),
+                        agentId: 'codex',
+                        source: 'codex-native',
+                        scope: 'turn_delta',
+                        inputTokens: 7,
+                        totalTokens: 7,
+                        metadata: {
+                            accountingSubject: {
+                                kind: 'native',
+                                machineId: 'machine-active',
+                                agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+                                sourceRootKey: 'root-active',
+                                nativeSessionKey: 'window-thread-0',
+                            },
+                            usageAccounting: {
+                                path: 'native',
+                                status: 'available',
+                                historyComplete: true,
+                                nativeSessionKey: windowKey0,
+                            },
+                        },
+                    },
+                    {
+                        id: matchingPriorLegacyStringId,
+                        accountId: account.id,
+                        observedAt: new Date(Date.UTC(2025, 11, 16)),
+                        agentId: 'codex',
+                        source: 'codex-native',
+                        scope: 'turn_delta',
+                        inputTokens: 13,
+                        totalTokens: 13,
+                        metadata: JSON.stringify({
+                            usageAccounting: {
+                                path: 'native',
+                                status: 'available',
+                                historyComplete: true,
+                                nativeSessionId: 'window_prod_1',
+                            },
+                        }),
+                    },
+                ],
+            });
+            const seedPriorNoise = (start: number, end: number) => db.$executeRaw`
+                INSERT INTO "UsageEvent" ("id", "accountId", "observedAt", "agentId", "source", "scope",
+                    "inputTokens", "outputTokens", "reasoningTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens", "metadata", "updatedAt")
+                SELECT ${account.id} || '-prior-noise-' || n, ${account.id},
+                    timestamp '2025-11-01' + n * interval '1 second',
+                    'codex', 'codex-native', 'turn_delta', 1, 0, 0, 0, 0, 1,
+                    jsonb_build_object(
+                        'accountingSubject', jsonb_build_object(
+                            'kind', 'native',
+                            'machineId', 'machine-prior',
+                            'agent', jsonb_build_object('pluginId', 'happier.agent.codex', 'localId', 'codex'),
+                            'sourceRootKey', 'root-0-prior',
+                            'nativeSessionKey', 'aaa-prior-thread-' || (n / 10)
+                        ),
+                        'usageAccounting', CASE
+                            WHEN (n % 2) = 0 THEN jsonb_build_object(
+                                'path', 'native',
+                                'status', 'available',
+                                'historyComplete', true,
+                                'nativeSessionKey', repeat('b', 56) || lpad((n / 10)::text, 8, '0')
+                            )
+                            ELSE jsonb_build_object(
+                                'path', 'native',
+                                'status', 'available',
+                                'historyComplete', true,
+                                'nativeSessionId', 'prior-prod-' || (n / 10)
+                            )
+                        END,
+                        'diagnostics', repeat('n', 256)
+                    ), now()
+                FROM generate_series(${start}::int, ${end}::int) AS n`;
+            const read = async () => {
+                await db.$executeRawUnsafe('ANALYZE "UsageEvent"');
+                const counts = { statements: 0, rows: 0, bytes: 0 };
+                let statement: ReturnType<typeof prismaRuntime.sql> | undefined;
+                const snapshot = await inReadSnapshot(tx => captureUsageAnalyticsBatchInTx(new Proxy(tx, {
+                    get(target, property, receiver) {
+                        if (property !== '$queryRaw') return Reflect.get(target, property, receiver);
+                        return async (...args: unknown[]) => {
+                            const rows: unknown = await Reflect.apply(target.$queryRaw, target, args);
+                            if (Array.isArray(rows) && typeof rows[0]?.payload === 'string') {
+                                statement = args[0] as ReturnType<typeof prismaRuntime.sql>;
+                                counts.statements++;
+                                counts.rows += rows.length;
+                                for (const row of rows) counts.bytes += Buffer.byteLength(row.payload);
+                            }
+                            return rows;
+                        };
+                    },
+                }) as Tx, account.id, [query]));
+                if (!statement) throw new Error('The packed SQL statement did not execute');
+                const capturedIds = ([...snapshot.snapshots.values()][0]?.rows ?? []).map(row => row.id).sort();
+                const explain = await db.$queryRaw<Array<{ 'QUERY PLAN': unknown }>>(prismaRuntime.sql`
+                    EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${statement}`);
+                const plan = summarizeUsageEventPlan(explain);
+                const { results: [result] } = await projectUsageAnalyticsBatch(snapshot, [query], false);
+                if (!result || !('value' in result)) throw new Error('Usage query failed');
+                return { result, counts, capturedIds, visits: plan.visits, plan };
+            };
+
+            await seedPriorNoise(1, 25_000);
+            const small = await read();
+            await seedPriorNoise(25_001, 100_000);
+            const large = await read();
+
+            console.info(JSON.stringify({
+                kind: 'usage-native-overlap-postgres',
+                small: small.plan,
+                large: large.plan,
+                counts: large.counts,
+            }));
+            expect(large.counts.statements).toBe(1);
+            expect(large.counts.rows).toBe(1_002);
+            expect(large.capturedIds).toHaveLength(1_002);
+            expect(large.capturedIds).toContain(matchingPriorObjectId);
+            expect(large.capturedIds).toContain(matchingPriorLegacyStringId);
+            expect(large.capturedIds.some(id => id.startsWith(`${account.id}-prior-noise-`))).toBe(false);
+            expect(large.capturedIds).toEqual(small.capturedIds);
+            expect(large.result.value.totals.tokens.total).toBe(1_000);
+            expect(large.visits).toBeLessThanOrEqual(small.visits + 10);
         } finally {
             await db.account.delete({ where: { id: account.id } });
         }

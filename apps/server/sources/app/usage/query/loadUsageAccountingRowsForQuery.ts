@@ -25,6 +25,13 @@ const bundledAgentAliases = AGENT_IDS.flatMap(id => expandAgentRoutingIdAliases(
 const bodyFields = Object.keys(usageEventSelect).filter(key => key !== 'observedAt' && key !== 'createdAt');
 const reportFields = Object.keys(usageReportSelect).filter(key => !['createdAt', 'updatedAt'].includes(key));
 
+if (usageRetentionBoundaryScope !== 'retention_boundary') {
+    throw new Error(`UsageEvent_account_retention_boundary_idx requires 'retention_boundary', got ${usageRetentionBoundaryScope}`);
+}
+// Emit a literal scope predicate so PostgreSQL always matches UsageEvent_account_retention_boundary_idx,
+// including under generic plans.
+const retentionBoundaryScopeLiteral = prismaRuntime.raw("'retention_boundary'");
+
 function selectPackedFields(fields: readonly string[], alias: string) {
     return prismaRuntime.join(fields.map(key => prismaRuntime.raw(`${alias}."${key}"`)));
 }
@@ -39,7 +46,7 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     const endMs = queries.reduce((latest, query) => Math.max(latest, query.dateRange?.endMs ?? Infinity), -Infinity);
     const end = Number.isFinite(endMs)
         ? prismaRuntime.sql`AND ("observedAt" < CAST(${new Date(endMs).toISOString()} AS timestamp)
-            OR "scope" = ${usageRetentionBoundaryScope})` : prismaRuntime.empty;
+            OR "scope" = ${retentionBoundaryScopeLiteral})` : prismaRuntime.empty;
     const reportEnd = Number.isFinite(endMs)
         ? prismaRuntime.sql`AND "updatedAt" < CAST(${new Date(endMs).toISOString()} AS timestamp)` : prismaRuntime.empty;
     const windows = prismaRuntime.join(queries.map(query => {
@@ -59,6 +66,21 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     const hints = prismaRuntime.sql`CASE WHEN jsonb_typeof("metadata") = 'object' THEN "metadata"
         WHEN jsonb_typeof("metadata") = 'string' AND pg_input_is_valid("metadata" #>> '{}', 'jsonb')
         THEN CAST("metadata" #>> '{}' AS jsonb) END`;
+    // Match UsageEvent_account_native_subject_idx, UsageEvent_account_producer_key_idx, and
+    // UsageEvent_account_string_metadata_idx directly so historical lookups stay indexed.
+    const objectMetadata = prismaRuntime.sql`jsonb_typeof(e."metadata") = 'object'`;
+    const objectRoot = prismaRuntime.sql`(e."metadata" #>> '{accountingSubject,sourceRootKey}')`;
+    const objectNative = prismaRuntime.sql`(e."metadata" #>> '{accountingSubject,nativeSessionKey}')`;
+    const objectNativeSubjectPredicate = prismaRuntime.sql`${objectMetadata}
+        AND ${objectRoot} IS NOT NULL AND ${objectNative} IS NOT NULL`;
+    const objectProducerKey = prismaRuntime.sql`COALESCE('key:' || (e."metadata" #>> '{usageAccounting,nativeSessionKey}'),
+        'id:' || regexp_replace(e."metadata" #>> '{usageAccounting,nativeSessionId}', '[^a-zA-Z0-9]', '', 'g'))`;
+    const objectProducerPredicate = prismaRuntime.sql`${objectMetadata}
+        AND ((e."metadata" #>> '{usageAccounting,nativeSessionKey}') IS NOT NULL
+            OR (e."metadata" #>> '{usageAccounting,nativeSessionId}') IS NOT NULL)`;
+    const stringMetadata = prismaRuntime.sql`jsonb_typeof(e."metadata") = 'string'`;
+    const stringHints = prismaRuntime.sql`CASE WHEN pg_input_is_valid(e."metadata" #>> '{}', 'jsonb')
+        THEN CAST(e."metadata" #>> '{}' AS jsonb) END`;
     const aliasCases = bundledAgentAliases.map(([alias, id]) => prismaRuntime.sql`WHEN ${alias}::text THEN ${id}::text`);
     const selectedAgentId = prismaRuntime.sql`CASE "agentId" ${prismaRuntime.join(aliasCases, ' ')} ELSE "agentId" END`;
     const identities = prismaRuntime.sql`"id", "sessionId", "agentId", ${selectedAgentId} AS "agentMatchId",
@@ -95,6 +117,10 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
         // native/producer overlap rows that share a subject with them.
         const hasKeyedThread = prismaRuntime.sql`(((${hints}) #>> '{usageAccounting,path}') IN ('native', 'runtime')
             AND ((${hints}) #>> '{usageAccounting,nativeSessionKey}') IS NOT NULL)`;
+        const objectHasKeyedThread = prismaRuntime.sql`(((e."metadata") #>> '{usageAccounting,path}') IN ('native', 'runtime')
+            AND ((e."metadata") #>> '{usageAccounting,nativeSessionKey}') IS NOT NULL)`;
+        const stringHasKeyedThread = prismaRuntime.sql`(((${stringHints}) #>> '{usageAccounting,path}') IN ('native', 'runtime')
+            AND ((${stringHints}) #>> '{usageAccounting,nativeSessionKey}') IS NOT NULL)`;
         return tx.$queryRaw<PackedUsageAccountingRow[]>(prismaRuntime.sql`
             WITH retained_reports AS MATERIALIZED (
                 SELECT ${reportSelect}
@@ -110,27 +136,47 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
                     ${hasKeyedThread} AS "hasKeyedThread", ${bodySource} AS "coverageSource"
                 FROM "UsageEvent" e
                 WHERE ${accountingScope} AND e."sessionId" = ANY(CAST(${scopedSessionIds} AS text[]))
-            ), seed_native AS (
+            ), seed_native AS MATERIALIZED (
                 SELECT DISTINCT root, native FROM session_seed
                 WHERE root IS NOT NULL AND native IS NOT NULL AND NOT "hasKeyedThread"
-            ), seed_producers AS (
+            ), seed_producers AS MATERIALIZED (
                 SELECT DISTINCT "machineId", "agentMatchId", producer FROM session_seed
                 WHERE producer IS NOT NULL AND NOT "hasKeyedThread"
+            ), legacy_string_linked_candidates AS MATERIALIZED (
+                SELECT e."id", e."machineId", ${selectedAgentId} AS "agentMatchId",
+                    (${stringHints}) #>> '{accountingSubject,sourceRootKey}' AS root,
+                    (${stringHints}) #>> '{accountingSubject,nativeSessionKey}' AS native,
+                    COALESCE('key:' || ((${stringHints}) #>> '{usageAccounting,nativeSessionKey}'),
+                        'id:' || regexp_replace((${stringHints}) #>> '{usageAccounting,nativeSessionId}', '[^a-zA-Z0-9]', '', 'g')) AS producer
+                FROM "UsageEvent" e
+                WHERE (EXISTS (SELECT 1 FROM seed_native) OR EXISTS (SELECT 1 FROM seed_producers))
+                    AND ${accountingScope}
+                    AND ${stringMetadata}
+                    AND (e."sessionId" IS NULL OR NOT (e."sessionId" = ANY(CAST(${scopedSessionIds} AS text[]))))
+                    AND NOT (${stringHasKeyedThread})
             ), linked_candidates AS (
                 SELECT e."id" FROM "UsageEvent" e JOIN seed_native n
-                    ON ((${hints}) #>> '{accountingSubject,sourceRootKey}') = n.root
-                    AND ((${hints}) #>> '{accountingSubject,nativeSessionKey}') = n.native
+                    ON ${objectRoot} = n.root AND ${objectNative} = n.native
                 WHERE ${accountingScope}
+                    AND ${objectNativeSubjectPredicate}
+                    AND ${objectNative} = ANY(ARRAY(SELECT DISTINCT native FROM seed_native))
                     AND (e."sessionId" IS NULL OR NOT (e."sessionId" = ANY(CAST(${scopedSessionIds} AS text[]))))
-                    AND NOT (${hasKeyedThread})
+                    AND NOT (${objectHasKeyedThread})
                 UNION SELECT e."id" FROM "UsageEvent" e JOIN seed_producers p
                     ON e."machineId" IS NOT DISTINCT FROM p."machineId"
                     AND ${selectedAgentId} IS NOT DISTINCT FROM p."agentMatchId"
-                    AND COALESCE('key:' || ((${hints}) #>> '{usageAccounting,nativeSessionKey}'),
-                        'id:' || regexp_replace((${hints}) #>> '{usageAccounting,nativeSessionId}', '[^a-zA-Z0-9]', '', 'g')) = p.producer
+                    AND ${objectProducerKey} = p.producer
                 WHERE ${accountingScope}
+                    AND ${objectProducerPredicate}
+                    AND ${objectProducerKey} = ANY(ARRAY(SELECT DISTINCT producer FROM seed_producers))
                     AND (e."sessionId" IS NULL OR NOT (e."sessionId" = ANY(CAST(${scopedSessionIds} AS text[]))))
-                    AND NOT (${hasKeyedThread})
+                    AND NOT (${objectHasKeyedThread})
+                UNION SELECT h."id" FROM legacy_string_linked_candidates h JOIN seed_native n
+                    ON h.root = n.root AND h.native = n.native
+                UNION SELECT h."id" FROM legacy_string_linked_candidates h JOIN seed_producers p
+                    ON h."machineId" IS NOT DISTINCT FROM p."machineId"
+                    AND h."agentMatchId" IS NOT DISTINCT FROM p."agentMatchId"
+                    AND h.producer = p.producer
             ), captured AS MATERIALIZED (
                 SELECT s.payload, s."observedAt", s."createdAt", NULL::timestamp AS "reportUpdatedAt", s."coverageSource" FROM session_seed s
                 UNION ALL ${body} FROM linked_candidates c JOIN "UsageEvent" e ON e."id" = c."id"
@@ -165,9 +211,15 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
         SELECT DISTINCT root, native FROM window_rows WHERE root IS NOT NULL AND native IS NOT NULL
     ), producers AS MATERIALIZED (
         SELECT DISTINCT "machineId", "agentMatchId", producer FROM window_rows WHERE producer IS NOT NULL
-    ), native_candidates AS MATERIALIZED (
-        SELECT ${identities} FROM "UsageEvent"
-        WHERE (EXISTS (SELECT 1 FROM native_subjects) OR EXISTS (SELECT 1 FROM producers)) AND ${priorScope}
+    ), legacy_string_candidates AS MATERIALIZED (
+        SELECT e."id", e."machineId", ${selectedAgentId} AS "agentMatchId",
+            (${stringHints}) #>> '{accountingSubject,sourceRootKey}' AS root,
+            (${stringHints}) #>> '{accountingSubject,nativeSessionKey}' AS native,
+            COALESCE('key:' || ((${stringHints}) #>> '{usageAccounting,nativeSessionKey}'),
+                'id:' || regexp_replace((${stringHints}) #>> '{usageAccounting,nativeSessionId}', '[^a-zA-Z0-9]', '', 'g')) AS producer
+        FROM "UsageEvent" e
+        WHERE (EXISTS (SELECT 1 FROM native_subjects) OR EXISTS (SELECT 1 FROM producers))
+            AND ${priorScope} AND ${stringMetadata}
     ), candidates AS MATERIALIZED (
         SELECT e."id" FROM "UsageEvent" e JOIN sessions s ON e."sessionId" = s."sessionId"
             AND ${selectedAgentId} IS NOT DISTINCT FROM s."agentMatchId"
@@ -175,14 +227,23 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
         UNION SELECT e."id" FROM "UsageEvent" e JOIN legacy_sessions l
             ON e."sessionId" = l."sessionId" AND e."observedAt" <= l.cutoff
         WHERE ${priorScope}
-        UNION SELECT h."id" FROM native_candidates h JOIN native_subjects n
+        UNION SELECT e."id" FROM "UsageEvent" e JOIN native_subjects n
+            ON ${objectRoot} = n.root AND ${objectNative} = n.native
+        WHERE ${priorScope} AND ${objectNativeSubjectPredicate}
+            AND ${objectNative} = ANY(ARRAY(SELECT DISTINCT native FROM native_subjects))
+        UNION SELECT e."id" FROM "UsageEvent" e JOIN producers p
+            ON ${objectProducerKey} = p.producer AND (left(p.producer, 4) = 'key:'
+                OR (e."machineId" IS NOT DISTINCT FROM p."machineId" AND ${selectedAgentId} IS NOT DISTINCT FROM p."agentMatchId"))
+        WHERE ${priorScope} AND ${objectProducerPredicate}
+            AND ${objectProducerKey} = ANY(ARRAY(SELECT DISTINCT producer FROM producers))
+        UNION SELECT h."id" FROM legacy_string_candidates h JOIN native_subjects n
             ON h.root = n.root AND h.native = n.native
-        UNION SELECT h."id" FROM native_candidates h JOIN producers p
-            ON h.producer = p.producer AND (left(h.producer, 4) = 'key:'
+        UNION SELECT h."id" FROM legacy_string_candidates h JOIN producers p
+            ON h.producer = p.producer AND (left(p.producer, 4) = 'key:'
                 OR (h."machineId" IS NOT DISTINCT FROM p."machineId" AND h."agentMatchId" IS NOT DISTINCT FROM p."agentMatchId"))
         UNION SELECT "id" FROM "UsageEvent" WHERE ${priorScope} AND "source" = 'legacy_usage_report'
         UNION SELECT "id" FROM "UsageEvent" WHERE "accountId" = ${accountId} AND "source" NOT IN (${sources})
-            AND "scope" = ${usageRetentionBoundaryScope}
+            AND "scope" = ${retentionBoundaryScopeLiteral}
             AND "observedAt" >= CAST(${new Date(Number.isFinite(earliestStartMs) ? earliestStartMs : 0).toISOString()} AS timestamp)
             AND NOT (${windows})
     ), order_instants AS (
