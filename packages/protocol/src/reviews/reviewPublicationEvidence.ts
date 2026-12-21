@@ -25,7 +25,8 @@ export function projectReviewQuestionSummaryV1(value: unknown): ReviewQuestionSu
   if (!raw) return undefined;
   const parsed = createStoredReadSchema(ReviewQuestionSummaryV1Schema).safeParse({ runRef: raw.runRef,
     ...(typeof raw.overviewMarkdown === 'string' ? { overviewMarkdown: raw.overviewMarkdown } : {}),
-    questions: raw.questions ?? [], assumptions: raw.assumptions ?? [], extensions: raw.extensions });
+    questions: raw.questions ?? [], assumptions: raw.assumptions ?? [],
+    ...(raw.extensions === undefined ? {} : { extensions: raw.extensions }) });
   return parsed.success ? parsed.data : undefined;
 }
 
