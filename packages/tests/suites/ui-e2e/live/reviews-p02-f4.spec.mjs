@@ -39,15 +39,37 @@ await replayReviewJourney('P02-F4', async encryptedOwner => {
     const comment = await owner.action('reviews.comments.create', { reviewId, roundOrdinal: 1,
       anchor: { kind: 'line', filePath: 'README.md', line: 1 }, snapshot: { kind: 'none', capturedAt: Date.now() },
       body, clientMutationId: randomUUID(), authorIntent: 'open' });
-    const commentId = comment.comment?.id ?? comment.id ?? comment.thread?.id;
+    const commentId = comment.comment?.id;
     assert.ok(commentId);
+    for (const audience of [
+      { kind: 'account', accountId: member.accountId },
+      { kind: 'team', teamId },
+    ]) {
+      await member.action('review.get', { reviewId }, { expectRefusal: 'review_not_found' });
+      await owner.action('artifact.access.grants.set', { artifactId: reviewId, principal: audience, accessLevel: 'view' });
+      assert.equal((await member.action('review.get', { reviewId })).review.reviewId, reviewId);
+      await outsider.action('review.get', { reviewId }, { expectRefusal: 'review_not_found' });
+      await owner.action('artifact.access.grants.remove', { artifactId: reviewId, principal: audience });
+    }
     const principal = { kind: 'group', teamId, groupId };
     await outsider.action('review.get', { reviewId }, { expectRefusal: 'review_not_found' });
     await member.action('review.get', { reviewId }, { expectRefusal: 'review_not_found' });
     await owner.action('artifact.access.grants.set', { artifactId: reviewId, principal, accessLevel: 'view' });
     assert.equal((await member.action('review.get', { reviewId })).review.reviewId, reviewId);
     const discussion = await member.action('reviews.comments.list', { reviewId, limit: 20 });
-    assert.ok(discussion.items.some(row => row.id === commentId && JSON.stringify(row).includes(body)));
+    const root = discussion.items.find(row => row.id === commentId);
+    assert.equal(root?.body, body);
+    const replyBody = `Member reply for the ${mode} Review`;
+    const reply = await member.action('reviews.comments.reply', { reviewId, parentCommentId: root.id,
+      expectedParentServerRevision: root.serverRevision, body: replyBody, clientMutationId: randomUUID() });
+    assert.ok(reply.comment?.id);
+    for (const account of [owner, member]) {
+      const { items } = await account.action('reviews.comments.list', { reviewId, limit: 20 });
+      assert.equal(items.find(row => row.id === root.id)?.body, body);
+      const reopened = items.find(row => row.id === reply.comment.id);
+      assert.equal(reopened?.parentCommentId, root.id);
+      assert.equal(reopened?.body, replyBody);
+    }
 
     const path = `/artifacts/${reviewId}?reviewServerId=${encodeURIComponent(homeId)}`;
     const error = page => visible(page, 'artifact:notFound').or(visible(page, 'review-detail:missing'))
