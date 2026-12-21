@@ -20,7 +20,7 @@ const run = promisify(execFile);
 const tableName = 'dbw_p1p2_once';
 const config = databaseWorkbenchConfiguration({ journey: { type: 'string' } });
 const journey = config.values.journey;
-assert(['r1', 'r1-write'].includes(journey), 'Select --journey=r1 or --journey=r1-write');
+assert(['r1', 'r1-write', 'r3'].includes(journey), 'Select --journey=r1, --journey=r1-write, or --journey=r3');
 const unwrap = response => response?.liveExecution?.result ?? response?.execution?.result ?? response?.value ?? response?.result ?? response;
 const report = step => console.log(JSON.stringify({ step }));
 
@@ -77,13 +77,13 @@ async function replay(resources) {
             }
             try {
                 await connect.click();
+                await id('database-connect-source:once').click();
             } catch (error) {
                 console.log(JSON.stringify({ step: 'Dev servers readiness', visibleTestIds: await page
                     .locator('[data-testid^="project-services-page"]:visible')
                     .evaluateAll(nodes => nodes.map(node => node.getAttribute('data-testid'))) }));
                 throw error;
             }
-            await page.getByText('A database server, once', { exact: true }).click();
             await page.getByLabel('Connection string', { exact: true }).fill(databaseUrl);
             await button('Connect once').click();
             const table = () => page.getByRole('grid', { name: 'Tables', exact: true }).getByLabel('dbw_p1p2_once', { exact: true });
@@ -91,6 +91,59 @@ async function replay(resources) {
             await table().click();
             await data.getByText('before', { exact: true }).waitFor();
             const select = 'SELECT note FROM public.dbw_p1p2_once WHERE id=1';
+            if (journey === 'r3') {
+                step = 'R3 stale draft refuses Apply and disables retry';
+                const edit = async text => {
+                    const input = page.getByRole('textbox', { name: 'note', exact: true }).filter({ visible: true }).last();
+                    await input.fill(text);
+                    await input.press('Enter');
+                };
+                await data.getByText('before', { exact: true }).click();
+                await edit('stale-review');
+                await data.getByText('neighbor', { exact: true }).click();
+                await edit('neighbor-edit');
+                await psql("UPDATE public.dbw_p1p2_once SET note='from-other-writer' WHERE id=1");
+                await button('Review').click();
+                const apply = button('Apply 2 changes');
+                const conflict = page.getByTestId('database-workbench-review-row').filter({ hasText: /someone changed a row after you loaded it/i });
+                const approval = page.getByRole('dialog', { name: 'Apply these database changes?', exact: true });
+                const approve = approval.getByTestId('actions.confirmation-review.decision-approve')
+                    .or(approval.getByTestId('app-shell-confirmation-confirm')).or(approval.getByTestId('web-modal-confirm')).filter({ visible: true }).first();
+                await apply.click();
+                try {
+                    await conflict.or(approve).first().waitFor();
+                    if (await approve.isVisible()) {
+                        assert.equal(await psql(select), 'from-other-writer');
+                        assert.equal(await psql('SELECT note FROM public.dbw_p1p2_once WHERE id=2'), 'neighbor');
+                        await approve.click();
+                    }
+                    await conflict.waitFor();
+                } catch (error) {
+                    const rows = page.getByTestId('database-workbench-review-row');
+                    console.log(JSON.stringify({ step, reviewRows: await rows.count(), applyDisabled: await apply.isDisabled().catch(() => null),
+                        nativeOriginalProtected: await psql(select) === 'from-other-writer',
+                        nativeNeighborUnchanged: await psql('SELECT note FROM public.dbw_p1p2_once WHERE id=2') === 'neighbor',
+                        confirms: await page.getByRole('dialog').getByTestId('actions.confirmation-review.decision-approve').count(),
+                        reload: await rows.getByRole('button', { name: 'Reload', exact: true }).count() }));
+                    throw error;
+                }
+                assert.equal(await psql(select), 'from-other-writer');
+                assert.equal(await apply.isDisabled(), true);
+                assert.equal(await psql('SELECT note FROM public.dbw_p1p2_once WHERE id=2'), 'neighbor');
+                report(step);
+                await conflict.getByRole('button', { name: /^Take back / }).click();
+                step = 'R3 resolves the conflict and applies the retained change';
+                const retry = button('Apply 1 change');
+                assert.equal(await retry.isEnabled(), true);
+                await retry.click();
+                await waitFor(async () => {
+                    if (await approve.isVisible()) await approve.click();
+                    return await psql('SELECT note FROM public.dbw_p1p2_once WHERE id=2') === 'neighbor-edit';
+                }, { timeoutMs: 20000, context: 'nonconflicting row after Take back' });
+                assert.equal(await psql(select), 'from-other-writer');
+                report(step);
+                return;
+            }
             const disposableRoute = page.url();
             await button('Console').click();
             if (journey === 'r1') {
