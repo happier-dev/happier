@@ -9,6 +9,7 @@ const DOCTOR_REDACTED_VALUE = '<redacted>';
 const DOCTOR_STRING_REDACTION_MARKER = '[redacted]';
 
 const OMIT_DIAGNOSTIC_KEY_NORMALIZED = new Set([
+  'clientcertificate',
   'localenvironmentvariables',
 ]);
 

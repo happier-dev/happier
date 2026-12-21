@@ -1,10 +1,11 @@
 import { Agent as HttpAgent } from 'node:http';
 import { Agent as HttpsAgent } from 'node:https';
-import type { Socket } from 'node:net';
+import { isIPv6, type Socket } from 'node:net';
 
 import { SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1 } from '@happier-dev/protocol/server/http/connectionLifetimeV1';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { HomeClientCertificateUnavailableError, readHomeHttpsOrigin } from '@/server/homeClientCertificateFiles';
 
 export type DirectHttpAgents = Readonly<{
   httpAgent: HttpAgent;
@@ -50,35 +51,75 @@ export function createDirectHttpAgents(input: Readonly<{
 const clientKeepAliveAgentOptions = createKeepAliveAgentOptions({
   serverKeepAliveTimeoutMs: SERVER_HTTP_KEEP_ALIVE_TIMEOUT_MS_V1,
 });
-function createHttpAgentPool() {
+
+export function resolveConnectProxyCredentials(url: string): Readonly<{ proxy: URL; authorization?: string }> {
+  const proxy = new URL(url);
+  if (!proxy.username && !proxy.password) return { proxy };
+  const credentials = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
+  proxy.username = '';
+  proxy.password = '';
+  return { proxy, authorization: `Basic ${Buffer.from(credentials).toString('base64')}` };
+}
+
+type HomeAgentIdentity = Readonly<{ origin: string; cert: Buffer; key: Buffer }>;
+
+function assertHomeAgentTarget(origin: string, host: string | null | undefined, port: string | number | null | undefined): void {
+  const domain = host && isIPv6(host) ? `[${host}]` : host;
+  if (!domain || readHomeHttpsOrigin(`https://${domain}:${port || 443}`) !== origin) {
+    throw new HomeClientCertificateUnavailableError('invalid_configuration');
+  }
+}
+
+function createHttpAgentPool(identity?: HomeAgentIdentity) {
   let direct: DirectHttpAgents | undefined;
   const proxies = new Map<string, HttpsProxyAgent<string>>();
+  const tls = identity && { cert: identity.cert, key: identity.key, rejectUnauthorized: true };
   return {
     direct() {
-      return direct ??= {
-        httpAgent: new HttpAgent(clientKeepAliveAgentOptions),
-        httpsAgent: new HttpsAgent(clientKeepAliveAgentOptions),
-      };
+      if (direct) return direct;
+      const httpsAgent = new HttpsAgent(clientKeepAliveAgentOptions);
+      if (identity) {
+        const createConnection = httpsAgent.createConnection.bind(httpsAgent);
+        httpsAgent.createConnection = (options, callback) => {
+          assertHomeAgentTarget(identity.origin, options.hostname ?? options.host, options.port);
+          return createConnection({ ...options, ...tls }, callback);
+        };
+      }
+      return direct = { httpAgent: new HttpAgent(clientKeepAliveAgentOptions), httpsAgent };
     },
     proxy(url: string) {
       const existing = proxies.get(url);
       if (existing) return existing;
 
       // The agent logs the proxy URL in debug mode. Send credentials only in the CONNECT headers.
-      const proxy = new URL(url);
-      const headers: Record<string, string> = {};
-      if (proxy.username || proxy.password) {
-        const credentials = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
-        headers['Proxy-Authorization'] = `Basic ${Buffer.from(credentials).toString('base64')}`;
-        proxy.username = '';
-        proxy.password = '';
-      }
+      const { proxy, authorization } = resolveConnectProxyCredentials(url);
+      const headers = authorization ? { 'Proxy-Authorization': authorization } : {};
 
       const agent = new HttpsProxyAgent(proxy, { ...clientKeepAliveAgentOptions, headers });
+      if (identity) {
+        // The proxy connection is already established when its CONNECT
+        // request is upgraded to the Home's authenticated TLS connection.
+        const connect = agent.connect.bind(agent);
+        agent.connect = async (request, options) => {
+          if (!options.secureEndpoint) throw new HomeClientCertificateUnavailableError('invalid_configuration');
+          assertHomeAgentTarget(identity.origin, options.host, options.port);
+          return await connect(request, { ...options, ...tls });
+        };
+      }
       proxies.set(url, agent);
       return agent;
     },
   };
+}
+
+/** A selected identity owns this pool for its lifetime and only for its Home. */
+export function createOriginBoundHttpsAgent(
+  origin: string,
+  identity: Readonly<{ cert: Buffer; key: Buffer }>,
+  proxyUrl: string | undefined,
+): HttpsAgent | HttpsProxyAgent<string> {
+  const pool = createHttpAgentPool({ origin, ...identity });
+  return proxyUrl ? pool.proxy(proxyUrl) : pool.direct().httpsAgent;
 }
 
 const processPool = createHttpAgentPool();

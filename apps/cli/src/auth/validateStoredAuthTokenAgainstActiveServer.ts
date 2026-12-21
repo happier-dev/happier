@@ -1,6 +1,7 @@
 import { isAuthenticationStatus } from '@/api/client/httpStatusError';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { isPresentUserApprovalRefusal } from '@happier-dev/cli-common/homeEnrollment';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
@@ -90,7 +91,7 @@ export async function validateStoredAuthTokenAgainstServer(
   if (!baseUrl) {
     return { state: 'unknown', httpStatus: null, reasonCode: 'missing-server-url' };
   }
-  const fetchImpl = params.fetchImpl ?? fetch;
+  const fetchImpl = params.fetchImpl ?? fetchWithConfiguredHomeTransport;
   try {
     // The body belongs to the same exchange, so its read stays inside this request's deadline.
     const { response, body } = await withAbortTimeout(

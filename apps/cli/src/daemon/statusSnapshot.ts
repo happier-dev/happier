@@ -9,6 +9,7 @@ import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuth
 import { readDaemonState } from '@/persistence';
 import { inspectPublishedDaemonPresence } from './controlLiveness';
 import { resolveDaemonServiceInstallationSnapshotFromEnv } from '@/daemon/service/cli';
+import { readPublishedDaemonHomeRoute } from './homeRouteStatus';
 
 type WireDaemonStatus = NonNullable<DoctorSnapshot['daemonStatus']>;
 /** Local daemon facts keep the recorded release ring; the doctor wire projection narrows it. */
@@ -70,6 +71,7 @@ export async function readDaemonStatusSnapshot(): Promise<DaemonStatusSnapshot> 
   let daemonHealthy: boolean | null = daemonRunning ? daemonState?.machineControlReady ?? null : false;
   if (daemonHealthy === true) daemonHealthy = currentPublication?.machineControlReady ?? null;
   const serviceInstalled = serviceSnapshot.installed || (needsServiceProof && currentPublication !== null);
+  const homeRoute = daemonRunning ? readPublishedDaemonHomeRoute(daemonState?.homeRoute) : undefined;
 
   return {
     server: {
@@ -93,6 +95,7 @@ export async function readDaemonStatusSnapshot(): Promise<DaemonStatusSnapshot> 
       startupSource: typeof daemonState?.startupSource === 'string' ? daemonState.startupSource : undefined,
       serviceManaged: daemonServiceManaged,
       serviceLabel: daemonServiceLabel,
+      ...(homeRoute ? { homeRoute } : {}),
     },
     service: {
       installed: serviceInstalled,

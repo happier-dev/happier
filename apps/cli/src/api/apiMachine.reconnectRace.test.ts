@@ -27,7 +27,6 @@ vi.mock('@/configuration', () => ({ configuration: {
     happyHomeDir: '/private/tmp/happier-api-machine-reconnect-race',
     installationIdentityFile: '',
 } }));
-vi.mock('@/utils/proxy/socketIoProxy', () => ({ getSocketIoProxyOptions: () => ({}) }));
 vi.mock('@/api/connection/createLoopbackReadinessProbe', () => ({ createLoopbackReadinessProbe: () => probeReadiness }));
 vi.mock('@/ui/logger', () => ({ logger: {
     debug: vi.fn(), info: vi.fn(), infoFile: vi.fn(), warn: vi.fn(), warnLocalFile: vi.fn(), debugLargeJson: vi.fn(),

@@ -1018,6 +1018,49 @@ hdev server set --server-id company --server-url https://api.company.example --l
 Use the ID shown by `server list`. This preserves that profile's credentials and
 Machine mapping. A URL-only write may create a separate profile instead.
 
+### Try a client certificate for a Home (0.3 development)
+
+Use the HTTPS API address that your administrator specified, including its
+port and path prefix. Supply the certificate chain and its private key as
+separate PEM files.
+
+```sh
+happier server add --name work --server-url https://home.example.com:8443/happier --client-certificate ./machine-chain.pem --client-key ./machine-key.pem
+```
+
+The development CLI checks Home discovery and health before it saves the
+profile. The certificate is scoped to the HTTPS origin used by the API, which
+includes the host and port. The files stay on this computer. The CLI saves
+absolute paths locally so an unattended service can use files provisioned for
+its own operating-system account. Give that account read access to the files
+and restrict access to the private key.
+
+To replace or remove the file association on a saved profile, use its ID from
+`server list`.
+
+```sh
+happier server set --server-id work --client-certificate ./replacement-chain.pem --client-key ./replacement-key.pem
+happier server set --server-id work --remove-client-certificate
+```
+
+A failed replacement leaves the current association in place. Removing the
+association leaves the files on disk. Set up an alternate way to reach a
+certificate-required Home before removing its association.
+
+Restart a running daemon after changing or removing the saved association.
+When updating the contents of the same files, the daemon checks them again
+on reconnect and credential renewal. Keep the chain and matching private key
+available to the daemon's operating-system account.
+
+For protected HTTPS, configure an HTTP or HTTPS CONNECT proxy through the
+service user's proxy environment. The Home certificate goes to the gateway.
+An unsupported proxy URL stops the connection. A matching `NO_PROXY` entry
+explicitly allows a direct connection. Protected WebSockets through CONNECT
+require Bun 1.4.4 or newer when running the CLI with Bun.
+
+Installed service reconnect and operating-system identity support still require
+validation before deployment. See [organization policy](/self-hosting/organization-policy#managed-certificate-policy-03-development).
+
 ### Target a server for one command
 
 Use per-invocation targeting when you do not want to switch the default:

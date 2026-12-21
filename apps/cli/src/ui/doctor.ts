@@ -28,6 +28,7 @@ import {
     formatDoctorSpawnPathLabel,
 } from '@/ui/doctorRuntimeDiagnostics'
 import { renderDoctorHappierRuntimeInventory } from '@/ui/doctorRuntimeInventory'
+import { formatPublishedDaemonHomeRoute, readPublishedDaemonHomeRoute } from '@/daemon/homeRouteStatus'
 import {
     redactDaemonStateForDisplay,
     redactDoctorDiagnosticText,
@@ -249,6 +250,11 @@ export async function runDoctorCommand(filter?: 'all' | 'daemon'): Promise<void>
             console.log(chalk.yellow('⚠️  Daemon state exists but process not running (stale)'));
         } else {
             console.log(chalk.red('❌ Daemon is not running'));
+        }
+
+        if (state && (inspection.status === 'starting' || inspection.status === 'running')) {
+            const homeRoute = readPublishedDaemonHomeRoute(state.homeRoute);
+            if (homeRoute) console.log(`  Home connection: ${formatPublishedDaemonHomeRoute(homeRoute)}`);
         }
 
         // Show daemon state file

@@ -9,6 +9,8 @@ import { encodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION
 
 import { encodeRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { installAxiosProxySupport } from '@/utils/proxy/axiosProxy';
+import { resolveConfiguredHomeTransportForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { HomeClientCertificateUnavailableError, readProtectedHomeConnectionFailure } from '@/server/homeClientCertificateFiles';
 import { cliRequestOrigin } from './requestOrigin';
 import { sessionSignInToken } from './sessionSignInToken';
 
@@ -54,8 +56,9 @@ async function untilAborted(renewal: Promise<string>, token: string, signal: Axi
   }
 }
 
-function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | undefined) {
+async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | undefined) {
   installAxiosProxySupport({ axios, env: process.env });
+  const homeTransport = await resolveConfiguredHomeTransportForUrl(client.getUri(config));
   const attribution = config?.headers && Object.keys(config.headers).some(key => key.toLowerCase() === REQUEST_ORIGIN_HEADER)
     ? undefined : encodeRequestOrigin(cliRequestOrigin());
   let executionProof: 'header' | 'body' | false | undefined;
@@ -65,6 +68,7 @@ function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | undefi
   const beforeRedirect = config?.beforeRedirect ?? client.defaults.beforeRedirect;
   const transforms = config?.transformRequest ?? client.defaults.transformRequest;
   const frameAuthorization: AxiosRequestTransformer = function (data, headers) {
+    if (homeTransport) Object.assign(this, homeTransport.axios);
     if (attribution && !headers.has(REQUEST_ORIGIN_HEADER)) headers.set(REQUEST_ORIGIN_HEADER, attribution);
     const logicalMethod = (this.method ?? 'get').toLowerCase();
     executionProof = carriesExecutionAuthorization(headers.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)) ? 'header' : false;
@@ -92,8 +96,8 @@ function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | undefi
     maxRedirects: Math.min(config?.maxRedirects ?? client.defaults.maxRedirects ?? CREDENTIAL_REQUEST_REDIRECT_POLICY.maxRedirects,
       CREDENTIAL_REQUEST_REDIRECT_POLICY.maxRedirects),
     fetchOptions: { ...config?.fetchOptions, redirect: CREDENTIAL_REQUEST_REDIRECT_POLICY.redirect },
-    beforeRedirect(options, response) {
-      beforeRedirect?.(options, response);
+    beforeRedirect(options, response, request) {
+      beforeRedirect?.(options, response, request);
       // Axios owns this untyped native-options boundary; normalize its headers immediately.
       const rawHeaders: unknown = options.headers;
       const headers = typeof rawHeaders === 'object' && rawHeaders !== null
@@ -102,6 +106,7 @@ function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | undefi
         location: response.headers.location ?? null, method, headers, hasSecretBody,
         privateCredentialHeaderNames: privateActionProofHeaders });
       if (!next) return;
+      if (next.crossOrigin && homeTransport) throw new HomeClientCertificateUnavailableError('invalid_configuration');
       options.headers = next.headers;
       if (next.crossOrigin) options.auth = undefined;
       requestUrl = next.url;
@@ -118,7 +123,7 @@ function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | undefi
           name.toLowerCase() === EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER && carriesExecutionAuthorization(value))
         : executionProof !== false;
       return signed ? requestUrl ?? client.getUri(config) : undefined;
-    }),
+    }, homeTransport !== undefined),
   };
 }
 
@@ -134,15 +139,19 @@ function assertCredentialResponseAllowed(status: number, payload: unknown, readS
   }
 }
 
-async function settle(response: Promise<AxiosResponse<unknown>>, readSignedRequestUrl: () => string | undefined): Promise<AxiosResponse<unknown>> {
+async function settle(response: Promise<AxiosResponse<unknown>>, readSignedRequestUrl: () => string | undefined,
+  protectedHome: boolean): Promise<AxiosResponse<unknown>> {
   let result: AxiosResponse<unknown>;
   try {
     result = await response;
   } catch (error) {
     // follow-redirects/Axios wrap hook failures; expose only the closed policy error.
     for (let cause: unknown = error; cause instanceof Error; cause = cause.cause) {
-      if (cause instanceof CredentialRequestRedirectError) throw cause;
+      if (cause instanceof CredentialRequestRedirectError || cause instanceof HomeClientCertificateUnavailableError) throw cause;
+      if (cause === cause.cause) break;
     }
+    const refusal = protectedHome ? readProtectedHomeConnectionFailure(error) : undefined;
+    if (refusal) throw refusal;
     // Both Axios validateStatus branches must produce the same secret-free error.
     const status = readHttpStatus(error);
     if (status !== null) {
@@ -174,8 +183,8 @@ function credentialClient<T extends AxiosInstance>(client: T): T {
     const config = typeof first === 'string'
       ? { ...(second as AxiosRequestConfig | undefined), url: first }
       : first as AxiosRequestConfig;
-    return sendWithCurrentSignIn(client, config, undefined, current => {
-      const scoped = scopeRequest(client, current);
+    return sendWithCurrentSignIn(client, config, undefined, async current => {
+      const scoped = await scopeRequest(client, current);
       return scoped.settle(client.request(scoped.config));
     });
   };
@@ -191,8 +200,8 @@ function credentialClient<T extends AxiosInstance>(client: T): T {
       else if (isAxiosMethodName(key)) {
         method = (...args: unknown[]) => {
           const configIndex = bodyMethods.has(key) ? 2 : 1;
-          return sendWithCurrentSignIn(client, args[configIndex] as AxiosRequestConfig | undefined, String(args[0]), current => {
-            const scoped = scopeRequest(client, {
+          return sendWithCurrentSignIn(client, args[configIndex] as AxiosRequestConfig | undefined, String(args[0]), async current => {
+            const scoped = await scopeRequest(client, {
               ...current,
               url: String(args[0]), method: key.replace('Form', ''),
               ...(bodyMethods.has(key) ? { data: args[1] } : {}),

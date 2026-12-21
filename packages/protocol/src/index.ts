@@ -8927,17 +8927,21 @@ export {
 } from './diagnostics/bugReportMachineDiagnostics.js';
 
 export {
+  DaemonHomeRouteObservationSchema,
   DoctorSnapshotSchema,
   DoctorSnapshotHomeTransportDiagnosticsSchema,
   DoctorSnapshotServerProfileSchema,
+  HomeClientCertificateFailureReasonSchema,
   parseDoctorSnapshotSafe,
   sanitizeDoctorDiagnosticErrorCode,
   sanitizeDoctorDiagnosticErrorMessage,
   sanitizeDoctorDiagnosticText,
   sanitizeDoctorSnapshotUrls,
+  type DaemonHomeRouteObservation,
   type DoctorSnapshot,
   type DoctorSnapshotHomeTransportDiagnostics,
   type DoctorSnapshotServerProfile,
+  type HomeClientCertificateFailureReason,
 } from './diagnostics/doctorSnapshot.js';
 
 export {

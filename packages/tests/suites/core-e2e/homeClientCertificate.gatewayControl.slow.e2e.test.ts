@@ -119,7 +119,7 @@ test('Plan 1 F1 transport control admits ordinary recovery sign-in, upgrades and
   }
 });
 
-test.fails('Plan 1 F5 discovers a protected Home, registers a Machine and reconnects after daemon restart', async () => {
+test('Plan 1 F5 discovers a protected Home, registers a Machine and reconnects after daemon restart', async () => {
   const { gateway, home, protectedHome } = requireSourceHome();
   const machineDir = join(testDir, 'machine-journey');
   const cliHomeDir = join(machineDir, 'home');
@@ -141,7 +141,6 @@ test.fails('Plan 1 F5 discovers a protected Home, registers a Machine and reconn
     launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true },
   });
 
-  // Pending MTLS-MACHINE U4. Its command RED specifies these two local file options.
   const added = await cli('discover', [
     'server', 'add', '--name', 'Strict QA Home', '--server-url', protectedHome,
     '--client-certificate', gateway.identities.A.chainPath, '--client-key', gateway.identities.A.keyPath,

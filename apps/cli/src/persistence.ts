@@ -40,6 +40,7 @@ export type { DaemonLockSnapshot } from '@happier-dev/cli-common/process';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 import { processGenerationProvesReuse } from '@happier-dev/cli-common/processInstance';
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { DaemonHomeRouteObservationSchema, type DaemonHomeRouteObservation } from '@happier-dev/protocol';
 import * as z from 'zod/mini';
 import { ProcessBirthWitnessSchema } from './processes/census/decodeHelperCensus';
 import type { ProcessBirthWitness } from './daemon/processIdentity';
@@ -169,6 +170,7 @@ export interface Settings {
     homeConnectionDescriptor?: import('@happier-dev/protocol').HomeConnectionDescriptorV1
     /** Whether the descriptor is exact or advisory; written by the server profile owner. */
     homeConnectionDescriptorAuthority?: import('@/server/serverProfiles').ServerProfile['homeConnectionDescriptorAuthority']
+    clientCertificate?: import('@/server/homeClientCertificateFiles').HomeClientCertificateFiles
   }>
   /** Opt-in startup refresh of stale runners; known active turns are skipped. */
   restartSessionRunnersOnUpdate?: boolean
@@ -321,6 +323,7 @@ export interface DaemonLocallyPersistedState {
    * fact (older daemon, or no heartbeat yet): unknown, never unhealthy.
    */
   machineControlReady?: boolean;
+  homeRoute?: DaemonHomeRouteObservation;
   sourceRuntimeReloadRequired?: import("@happier-dev/cli-common/sourceRuntimeEntries").SourceRuntimeDependencyStatus;
   daemonLogPath?: string;
   controlToken?: string;
@@ -348,6 +351,7 @@ const DaemonLocallyPersistedStateSchemaV2 = lazyZodSchema(() => z.object({
   accountId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   lastHeartbeatAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   machineControlReady: z.optional(z.boolean()),
+  homeRoute: z.optional(DaemonHomeRouteObservationSchema),
   sourceRuntimeReloadRequired: z.optional(z.object({
     code: z.literal('SOURCE_RUNTIME_RELOAD_REQUIRED'),
     subtype: z.nonoptional(SessionSpawnLaunchErrorV1Schema.shape.subtype),

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { join } from 'node:path';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { withTempDir } from '@/testkit/fs/tempDir';
 
 const envScope = createEnvKeyScope([
   'HAPPIER_SERVER_URL',
@@ -7,12 +9,40 @@ const envScope = createEnvKeyScope([
   'HAPPIER_PUBLIC_SERVER_URL',
   'HAPPIER_WEBAPP_URL',
   'HAPPIER_HOME_DIR',
+  'HAPPIER_ACTIVE_SERVER_ID',
 ]);
 
 describe('configuration apiServerUrl', () => {
   afterEach(() => {
     envScope.restore();
     vi.resetModules();
+  });
+
+  it('uses the saved certificate association for an explicitly selected Home without a default profile', async () => {
+    await withTempDir('happier-explicit-home-certificate-', async homeDir => {
+      envScope.patch({
+        HAPPIER_HOME_DIR: homeDir,
+        HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_SERVER_URL: undefined,
+        HAPPIER_PUBLIC_SERVER_URL: undefined,
+        HAPPIER_LOCAL_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: undefined,
+      });
+      vi.resetModules();
+      const runtime = await import('./configuration');
+      const { addServerProfile } = await import('./server/serverProfiles');
+      const origin = 'https://home.example.test:8443';
+      const binding = { origin, certificatePath: join(homeDir, 'machine.pem'), keyPath: join(homeDir, 'machine.key') };
+      const profile = await addServerProfile({
+        name: 'Certificate Home', serverUrl: `${origin}/home`, webappUrl: origin, clientCertificate: binding, use: false,
+      });
+
+      process.env.HAPPIER_SERVER_URL = `${origin}/home`;
+      runtime.reloadConfiguration();
+
+      expect(runtime.configuration.activeServerId).toBe(profile.id);
+      expect(runtime.configuration.homeClientCertificate).toEqual(binding);
+    });
   });
 
   it('treats HAPPIER_PUBLIC_SERVER_URL as canonical serverUrl and uses HAPPIER_SERVER_URL for apiServerUrl when they differ', async () => {

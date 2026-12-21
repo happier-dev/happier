@@ -64,7 +64,7 @@ export type HomeCarrierPolicyInput<
     descriptor: HomeConnectionDescriptorV1;
     endpoint: IrohEndpointDescriptorV1;
   }>): Promise<HomeCarrierPolicyIrohLease<Value>>;
-  classifyFailure(error: unknown): Classification;
+  classifyFailure(error: unknown, stage: 'application_origin_probe' | 'iroh_acquisition'): Classification;
 }>;
 
 export class HomeCarrierPolicyError extends Error {
@@ -229,7 +229,7 @@ export async function acquireHomeCarrierByPolicy<
       await input.probeApplicationOrigin(applicationOrigin);
       return { kind: 'https', runtimeOrigin: applicationOrigin };
     } catch (error) {
-      const classification = input.classifyFailure(error);
+      const classification = input.classifyFailure(error, 'application_origin_probe');
       if (!classification.fallbackAllowed) {
         return { kind: 'fail_closed', error, fallbackAllowed: false, classification };
       }
@@ -263,7 +263,7 @@ export async function acquireHomeCarrierByPolicy<
     const carrier = { ...acquired, release };
     return { kind: 'iroh', carrier, release };
   } catch (error) {
-    const classification = input.classifyFailure(error);
+    const classification = input.classifyFailure(error, 'iroh_acquisition');
     if (classification.fallbackAllowed) {
       return applicationOrigin
         ? { kind: 'https', runtimeOrigin: applicationOrigin }

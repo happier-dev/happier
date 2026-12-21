@@ -10,8 +10,11 @@ import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/featu
 
 import { normalizeBaseUrl, withAbortTimeout } from '../diagnostics/httpClient';
 import { decodeBoundedJsonResponseBody, decodeServerFeaturesResponseBody } from './serverFeaturesParse';
-import { isNativeTlsErrorCode } from '@/api/client/tlsError';
+import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { sessionSignInToken } from '@/api/client/sessionSignInToken';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
+import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
 
 export type CliServerFeaturesSnapshot =
   | Readonly<{
@@ -124,7 +127,7 @@ async function requestServerFeaturesSnapshot(
   const projection = params.projection ?? (token ? 'authenticated' : 'public');
   const authenticatedPath = '/v1/features/authenticated';
   const publicPath = '/v1/features';
-  const fetchImpl = params.fetchImpl ?? fetch;
+  const fetchImpl = params.fetchImpl ?? fetchWithConfiguredHomeTransport;
 
   try {
     return await withAbortTimeout<CliServerFeaturesSnapshot>(params.timeoutMs, async (signal) => {
@@ -202,12 +205,13 @@ async function requestServerFeaturesSnapshot(
   } catch (error) {
     if (params.signal?.aborted) params.signal.throwIfAborted();
     if (error instanceof CredentialRequestRedirectError) throw error;
+    if (error instanceof HomeClientCertificateUnavailableError || error instanceof InvalidHomeProxyConfigurationError) throw error;
     const isTimeout = error instanceof Error && error.name === 'AbortError';
     const cause = error instanceof Error ? error.cause : undefined;
     const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code
       : error && typeof error === 'object' && 'code' in error ? error.code : undefined;
     return { status: 'error', reason: isTimeout ? 'timeout' : 'network',
-      ...(typeof code === 'string' && isNativeTlsErrorCode(code, params.serverUrl.startsWith('https:'))
+      ...(typeof code === 'string' && isNativeHomeTlsErrorCode(code, params.serverUrl.startsWith('https:'))
         ? { transportCategory: 'tls_error' as const } : {}) };
   }
 }

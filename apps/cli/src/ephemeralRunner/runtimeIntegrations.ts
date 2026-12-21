@@ -21,7 +21,7 @@ import { createReadyNotificationDispatcher } from '@/agent/runtime/notifications
 import { createSessionFollowSourceMaterialResolver } from '@/agent/runtime/session/follow/sessionFollowSourceMaterialResolver';
 import { publishSessionFollowWakeInvalidation } from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
 import { runHostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { prepareManagedAgentCliLaunch } from '@/packagedRuntime/managedTools/prepareManagedAgentCliLaunch';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
@@ -36,6 +36,7 @@ import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessi
 import { resolvePeerMediationTrustRoots } from '@/daemon/peer/mediation/resolvePeerMediationTrustRoots';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { openExactSessionTeamCredentialProviderBinding } from '@/providers/broker/sessionTeamCredentialProviderBinding';
 import { isSameTeamCredentialBrokerApplication } from '@/providers/broker/teamCredentialModelCatalog';
 import { materializeRunnerMcpMaterial } from '@/mcp/servers/materializeRunnerMcpMaterial';
@@ -125,7 +126,8 @@ function throwIfCancelled(signal: AbortSignal): void {
 }
 
 async function requestJson(origin: string, path: string, init: RequestInit, signal: AbortSignal): Promise<unknown> {
-  const response = await fetchWithCredentialRedirectRefusal(new URL(path, origin), { ...init, signal });
+  const url = `${normalizeServerHttpBaseUrl(origin)}${path}`;
+  const response = await fetchWithCredentialRedirectRefusal(url, { ...init, signal }, fetchWithConfiguredHomeTransport);
   if (!response.ok) throw new EphemeralRunnerControlHttpError(response.status);
   return await response.json();
 }

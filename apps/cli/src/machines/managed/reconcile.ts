@@ -61,6 +61,7 @@ import { readManagedMachinePresetPreparationV1, resolveManagedMachinePresetPrepa
 import type { ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import { resolveManagedGuestCliBuildIdentity, SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { readManagedGuestCliLocalBuildPayloadMetadata } from '@happier-dev/cli-common/systemTasks/kinds/remoteFirstPartyPayloadInstaller';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { readMachineProvisionerActionRolesV1,
     readMachineProvisionerPreparedLaunchV1, readMachineProvisionerSessionPlacementV1, readManagedLifecycleProvisionerRolesV1,
     type MachineProvisionerRoleV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -675,7 +676,7 @@ export async function reconcileManagedMachine(params: ManagedMachineReconciliati
                     const readCliIdentity = async (signal?: AbortSignal) => (await resolveManagedGuestCliBuildIdentity({
                         target: guest.target, ...selectManagedPresetPreparationCliDelivery(retainedProvisioner.definition, machine.homeId),
                         homeUrl: params.input.serverUrl, readLocalPayloadMetadata: readManagedGuestCliLocalBuildPayloadMetadata,
-                        signal, ...(params.input.guestCliFetch ? { fetchImpl: params.input.guestCliFetch } : {}),
+                        signal, fetchImpl: params.input.guestCliFetch ?? fetchWithConfiguredHomeTransport,
                     })).identity;
                     const authoredContent = content;
                     let selectedCliIdentity: string | undefined;

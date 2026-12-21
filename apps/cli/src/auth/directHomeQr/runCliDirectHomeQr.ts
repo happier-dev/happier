@@ -16,6 +16,7 @@ import {
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveHomeQrRendezvousVerifierV2, encodeHomeQrInviteV2Payload, type HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { presentPhoneApprovalInTerminal } from '@/auth/presentUserApproval';
@@ -236,7 +237,7 @@ function cliHomeQrRequest({ credentials, origin }: CliHomeQrTarget) {
       headers.set(key, value);
     }
     headers.set('Authorization', `Bearer ${credentials.token}`);
-    return fetchWithCredentialRedirectRefusal(`${origin}${path}`, { ...init, headers });
+    return fetchWithCredentialRedirectRefusal(`${origin}${path}`, { ...init, headers }, fetchWithConfiguredHomeTransport);
   };
 }
 

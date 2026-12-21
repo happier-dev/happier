@@ -4,6 +4,7 @@ type HomeObservationParams = Readonly<{
   serverUrl: string;
   token: string;
   signal?: AbortSignal;
+  fetchImpl?: typeof fetch;
 }>;
 
 type ObservationParams = HomeObservationParams & Readonly<{ profileId: string }>;
@@ -25,6 +26,7 @@ export async function observeAuthenticatedHomeConnection(params: HomeObservation
   ]);
   const snapshot = await featuresClient.observeServerFeaturesSnapshot({
     serverUrl: params.serverUrl, token: params.token, signal: params.signal,
+    ...(params.fetchImpl ? { fetchImpl: params.fetchImpl } : {}),
   });
   const serverIdentityId = snapshot.status === 'ready' && snapshot.provenance === 'authenticated'
     ? featuresClient.readServerIdentityIdFromFeaturesSnapshot(snapshot) ?? undefined : undefined;

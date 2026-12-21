@@ -135,7 +135,7 @@ function hasExactKeys(record: Record<string, unknown>, keys: readonly string[]):
   return actual.length === keys.length && actual.every((key) => keys.includes(key));
 }
 
-function normalizeEndpoint(value: unknown): string | null {
+export function normalizeCliAccountServiceEndpoint(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const raw = value.trim();
   if (!raw) return null;
@@ -208,8 +208,8 @@ function normalizeSelection(value: unknown): CliAccountServiceSelection | null {
   ])) {
     return null;
   }
-  const endpoint = normalizeEndpoint(value.endpoint);
-  const canonicalServerUrl = normalizeEndpoint(value.canonicalServerUrl);
+  const endpoint = normalizeCliAccountServiceEndpoint(value.endpoint);
+  const canonicalServerUrl = normalizeCliAccountServiceEndpoint(value.canonicalServerUrl);
   const serverIdentityId = normalizeServerIdentityIdCapability(value.serverIdentityId);
   const advertisedMethods = normalizeAdvertisedMethods(value.advertisedMethods);
   if (!endpoint || !canonicalServerUrl || !serverIdentityId || !advertisedMethods) return null;
@@ -224,8 +224,8 @@ function normalizeSelectionAuthority(value: unknown): CliAccountServiceSelection
   ])) {
     return null;
   }
-  const endpoint = normalizeEndpoint(value.endpoint);
-  const canonicalServerUrl = normalizeEndpoint(value.canonicalServerUrl);
+  const endpoint = normalizeCliAccountServiceEndpoint(value.endpoint);
+  const canonicalServerUrl = normalizeCliAccountServiceEndpoint(value.canonicalServerUrl);
   const serverIdentityId = normalizeServerIdentityIdCapability(value.serverIdentityId);
   if (!endpoint || !canonicalServerUrl || !serverIdentityId) return null;
   return { endpoint, serverIdentityId, canonicalServerUrl };

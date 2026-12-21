@@ -73,6 +73,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
 import { buildDedicatedDaemonInvocationCommand, DEDICATED_DAEMON_INSTALL_HOME, readManagedGuestCliIdentity, resolveRemoteInstalledFirstPartyBinaryPath } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { readManagedGuestCliLocalPayloadRoot } from '@happier-dev/cli-common/systemTasks/kinds/remoteFirstPartyPayloadInstaller';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { runBoundSessionSetup } from './boundSessionSetup';
 import type { ManagedGuestLocalStop } from './managedRetentionPolicy';
 import { MachineProvisionerNativeExecResultV1Schema, MachineProvisionerRenewResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
@@ -1771,7 +1772,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 if ((needsPresetPolicy || options.runCreationContinuation) && !options.context?.originalActionEnvelope) throw new ManagedMachineControllerError('admission_unavailable');
                 const guestCli = options.acquisitionMode === 'resource-bound' ? undefined
                     : await readManagedGuestCliIdentity({ homeUrl: input.serverUrl, signal: options.signal,
-                        ...(input.guestCliFetch ? { fetchImpl: input.guestCliFetch } : {}) });
+                        fetchImpl: input.guestCliFetch ?? fetchWithConfiguredHomeTransport });
                 const admission = await executeManagedMachineAcquire({ host: 'native', guestCli, remotePayloadAvailable: true,
                     localPayloadAvailable: Boolean(readManagedGuestCliLocalPayloadRoot()),
                     admit: async () => {

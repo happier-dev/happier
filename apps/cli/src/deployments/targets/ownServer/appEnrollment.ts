@@ -17,6 +17,7 @@ import { nativeServiceCommandArgs } from '@/daemon/local/services/launch/service
 import { runManagedMachineEnrollment } from '@/machines/managed/enrollment';
 import { signPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import type { StoredCredentials } from '@/persistence';
 import type { OwnServerDeploymentRuntimeAcquisition } from './ownServerDeploymentTarget';
@@ -38,7 +39,9 @@ export async function enrollOwnServerAppServices(input: EnrollmentInput, host: R
     }
     const requester = readRequesterAccountActionContext(host.context.externalActionExecutionAuthorization);
     const accountCredentials = requester?.credentials ?? (host.context.externalActionExecutionAuthorization ? undefined : host.credentials);
-    const guestCli = await readManagedGuestCliIdentity({ homeUrl: host.serverHttpBaseUrl, signal: input.signal });
+    const guestCli = await readManagedGuestCliIdentity({
+        homeUrl: host.serverHttpBaseUrl, signal: input.signal, fetchImpl: fetchWithConfiguredHomeTransport,
+    });
     for (const declaration of input.render.appEnrollments) {
         const channel = declaration.releaseChannel;
         if (channel === 'alpha') {

@@ -8,7 +8,7 @@ import type { MachineInstallationProofV1 } from '@happier-dev/protocol';
 
 import type { DaemonToServerEvents, ServerToDaemonEvents } from '@/api/machine/socketTypes';
 import { buildCurrentCliClientCompatibilitySocketAuth } from '@/api/clientCompatibility/cliClientCompatibility';
-import { getSocketIoProxyOptions } from '@/utils/proxy/socketIoProxy';
+import { resolveHomeSocketTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { MACHINE_ACCOUNT_CHANGE_KINDS } from '@/api/machine/machineAccountChangePages';
 
 export function createMachineSocketTransport(params: Readonly<{
@@ -32,7 +32,6 @@ export function createMachineSocketTransport(params: Readonly<{
   transport: ManagedConnectionTransport;
 }> {
   const transports = params.transports ?? ['websocket', 'polling'];
-  const proxyOptions = getSocketIoProxyOptions({ targetUrl: params.serverUrl, env: params.env });
   const { socket, transport } = createHappierSocket({
     endpoint: params.serverUrl,
     token: params.token,
@@ -47,8 +46,8 @@ export function createMachineSocketTransport(params: Readonly<{
       ...buildAccountChangeRowsSocketAuthV1(MACHINE_ACCOUNT_CHANGE_KINDS),
     },
     withCredentials: true,
+    resolveSocketTransport: signal => resolveHomeSocketTransport(params.serverUrl, params.env, signal),
     engineOptions: {
-      ...proxyOptions,
       ...(transports.length > 1 ? { tryAllTransports: true } : null),
     },
   });

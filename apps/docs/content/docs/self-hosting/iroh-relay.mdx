@@ -282,6 +282,14 @@ mode is retained by later service updates and repair unless explicitly overridde
 
 ## Trust and path selection
 
+For a deployment where every Home connection must pass through an HTTPS
+client-certificate gateway, disable Home Iroh with
+`HAPPIER_HOME_IROH_MODE=disabled` and restrict other listeners. **Standard only**
+controls one client. A mixed deployment can use Iroh for ordinary traffic and
+must keep the gateway reachable for certificate sign-in and renewed proof. An
+Iroh-only Home without an HTTPS gateway needs another sign-in method.
+See [certificate deployment options](/self-hosting/auth-mtls#native-app-handoff).
+
 The managed profile accepts every EndpointId authenticated by Iroh and forwards
 opaque encrypted transport. That admission grants transport only. The relay
 does not receive the Happier database, application secrets, payload inspection,

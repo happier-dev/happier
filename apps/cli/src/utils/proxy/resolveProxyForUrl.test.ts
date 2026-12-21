@@ -38,5 +38,12 @@ describe('resolveProxyForUrl', () => {
     const res = resolveProxyForUrl({ targetUrl: 'https://example.com/api', env });
     expect(res).toEqual({ mode: 'proxy', proxyUrl: 'http://proxy.local:80' });
   });
+
+  it('distinguishes an unsupported configured route from an explicit proxy exclusion', () => {
+    const targetUrl = 'https://example.com/api';
+    const env = { HTTPS_PROXY: 'socks5://proxy.local:1080' };
+    expect(resolveProxyForUrl({ targetUrl, env })).toEqual({ mode: 'none', invalidProxyConfiguration: true });
+    expect(resolveProxyForUrl({ targetUrl, env: { ...env, NO_PROXY: 'example.com' } })).toEqual({ mode: 'bypass' });
+  });
 });
 

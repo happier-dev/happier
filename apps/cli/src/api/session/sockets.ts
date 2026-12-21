@@ -5,7 +5,7 @@ import type { ManagedConnectionTransport } from '@happier-dev/connection-supervi
 import { createHappierSocket } from '@happier-dev/sync-client/socket/createHappierSocket';
 import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, resolveServerSocketIoTransports } from '../client/serverHttpBaseUrl';
 import { sessionSignInToken } from '../client/sessionSignInToken';
-import { getSocketIoProxyOptions } from '@/utils/proxy/socketIoProxy';
+import { resolveHomeSocketTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import {
     buildCurrentCliClientCompatibilitySocketAuth,
 } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -33,7 +33,7 @@ export function createSessionScopedSocketConnection(opts: { token: string; sessi
         },
         ...(transports ? { transports } : null),
         withCredentials: true,
-        engineOptions: getSocketIoProxyOptions({ targetUrl: serverUrl, env: sessionProcessEnvironment() }),
+        resolveSocketTransport: signal => resolveHomeSocketTransport(serverUrl, sessionProcessEnvironment(), signal),
         ...(opts.connectTimeoutMs === undefined ? {} : { connectTimeoutMs: opts.connectTimeoutMs }),
     }) as SessionSocketConnection;
 }
@@ -60,7 +60,7 @@ export function createUserScopedSocketConnection(opts: { token: string; resolveT
         },
         ...(transports ? { transports } : null),
         withCredentials: true,
-        engineOptions: getSocketIoProxyOptions({ targetUrl: serverUrl, env: sessionProcessEnvironment() }),
+        resolveSocketTransport: signal => resolveHomeSocketTransport(serverUrl, sessionProcessEnvironment(), signal),
         ...(opts.connectTimeoutMs === undefined ? {} : { connectTimeoutMs: opts.connectTimeoutMs }),
     }) as SessionSocketConnection;
 }

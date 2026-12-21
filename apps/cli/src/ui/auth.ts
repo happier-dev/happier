@@ -41,6 +41,7 @@ import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { resolveCurrentCliHomeTarget } from '@/server/homeTarget';
 import { assertResolvedHomeTargetIdentity, CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { ApiClient } from '@/api/api';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
@@ -1046,7 +1047,7 @@ async function authAndPrepareMachineIfNeeded(
                         const response = await fetchWithCredentialRedirectRefusal(`${runtimeOrigin.replace(/\/+$/u, '')}/v1/account/encryption`, {
                             headers: { Authorization: `Bearer ${authenticatedCredentials.token}` },
                             ...(opts.signal ? { signal: opts.signal } : {}),
-                        });
+                        }, fetchWithConfiguredHomeTransport);
                         return { status: response.status, data: await response.json().catch(() => null) };
                     },
                 });

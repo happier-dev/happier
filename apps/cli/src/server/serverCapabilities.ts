@@ -26,9 +26,11 @@ export type ServerAdvertisedUrls = Readonly<{
 export async function fetchServerAdvertisedUrls(params: Readonly<{
   apiServerUrl: string;
   timeoutMs?: number;
+  fetchImpl?: typeof fetch;
 }>): Promise<ServerAdvertisedUrls | null> {
   const snapshot = await fetchServerFeaturesSnapshot({
     serverUrl: params.apiServerUrl,
+    fetchImpl: params.fetchImpl,
     ...(typeof params.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {}),
   });
   if (snapshot.status !== 'ready') return null;

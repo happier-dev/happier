@@ -19,6 +19,7 @@ import { signPluginInstallationPublisherHeader } from '@/plugins/installations/p
 import { logger } from '@/ui/logger';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
+import { fetchWithRecheckedHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { readStoredCredentialsForServerId, replaceStoredCredentialsForServerIdIfCurrent, type StoredCredentials } from '@/persistence';
 
 // Match the existing stored-bearer validation request window; refresh is best effort.
@@ -112,7 +113,7 @@ export async function renewStoredProfileCredential(
   const serverHttpBaseUrl = input.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const request = input.request ?? ((path: string, init: RequestInit) =>
     fetchWithCredentialRedirectRefusal(`${serverHttpBaseUrl}${path}`, init,
-      undefined, new Set(['authorization', PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1])));
+      fetchWithRecheckedHomeTransport, new Set(['authorization', PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1])));
   const readResponse = async (path: string, init: RequestInit): Promise<RefreshResponse | null> =>
     await withAbortTimeout(Math.min(input.timeoutMs ?? REFRESH_REQUEST_TIMEOUT_MS, REFRESH_REQUEST_TIMEOUT_MS), async (signal) => {
       const response = await request(path, { ...init, signal });

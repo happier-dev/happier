@@ -39,6 +39,37 @@ describe('Home endpoint publication → server set → daemon launch', () => {
     resetHomeConnectionDescriptorRevisionOwnerForTests();
   });
 
+  it('reports a missing client certificate before discovery can save a protected Home', async () => {
+    await withTempDir('happier-home-client-certificate-', async homeDir => {
+      const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+        'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+      const previousExitCode = process.exitCode;
+      const output = captureConsoleLogAndMuteStdout();
+      const certificatePath = join(homeDir, 'machine.crt');
+      const keyPath = join(homeDir, 'machine.key');
+      try {
+        scope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+          HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+        reloadConfiguration();
+
+        await handleServerCommand(['add', '--name', 'CertificateHome', '--server-url', 'https://127.0.0.1:1',
+          '--client-certificate', certificatePath, '--client-key', keyPath, '--no-use', '--json']);
+        const envelope = JSON.parse(output.logs.join('\n'));
+        expect(envelope).toMatchObject({
+          ok: false, kind: 'server_add', error: { code: 'client_certificate_unavailable' },
+        });
+        expect(envelope.error.message).not.toContain(certificatePath);
+        expect(envelope.error.message).not.toContain(keyPath);
+        await expect(getServerProfile('CertificateHome')).rejects.toThrow();
+      } finally {
+        output.restore();
+        process.exitCode = previousExitCode;
+        scope.restore();
+        reloadConfiguration();
+      }
+    });
+  });
+
   it('saves the first desktop setup Home without requiring or selecting a terminal profile', async () => {
     await withTempDir('happier-first-desktop-home-', async homeDir => {
       const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',

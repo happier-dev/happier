@@ -27,6 +27,8 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
+import { HomeClientCertificateFailureReasonSchema, type DaemonHomeRouteObservation } from '@happier-dev/protocol';
+import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { DaemonHomeReadinessError } from './peer/iroh/failureClassification';
 import { createManagedActivityInventory, createLiveWorkProducerGroup, type LiveWorkProducerV1 } from './lifecycle/managedActivity';
 import { projectDaemonRequesterWorkAttribution } from './lifecycle/requesterWorkAttribution';
@@ -495,6 +497,28 @@ export async function startDaemon(
   let daemonLockHandle: Awaited<ReturnType<typeof acquireDaemonLock>> = null;
   let stopObservingDependencies = () => {};
   let daemonStateOwner: Parameters<typeof writeDaemonStateForLockOwner>[1] | null = null;
+  const publishHomeRoute = (homeRoute: DaemonHomeRouteObservation): void => {
+    if (!daemonLockHandle || !daemonStateOwner || isDeepStrictEqual(daemonStateOwner.homeRoute, homeRoute)) return;
+    const state = { ...daemonStateOwner, homeRoute };
+    if (writeDaemonStateForLockOwner(daemonLockHandle, state)) daemonStateOwner = state;
+    else requestShutdown('exception', 'daemon_state_publication_ownership_lost');
+  };
+  const observeProtectedHomeRefusal = (readiness: ReadinessProbeResult): void => {
+    if (readiness.status !== 'server_unreachable') return;
+    if (readiness.failure?.code === 'invalid_home_proxy_configuration') {
+      publishHomeRoute({ carrier: null, proxyReason: readiness.failure.code });
+      return;
+    }
+    if (readiness.failure?.code !== 'client_certificate_unavailable') return;
+    const reason = HomeClientCertificateFailureReasonSchema.safeParse(readiness.failure.reason);
+    if (reason.success) publishHomeRoute({ carrier: null, certificateReason: reason.data });
+  };
+  const observeReadyHomeRoute = (route: DaemonHomeTransport): void => {
+    publishHomeRoute(route.carrier === 'standard' ? { carrier: 'standard' } : {
+      carrier: 'iroh',
+      ...(route.selectionReason === 'client_certificate_missing' ? { certificateReason: 'missing' } : {}),
+    });
+  };
   let machineVitals: MachineVitalsSampler | null = null;
   let machineVitalsAlerts: ReturnType<typeof createMachineVitalsAlerts> | null = null;
   let processLeftBehindPass: ReturnType<typeof createLeftBehindPass> | null = null;
@@ -668,6 +692,7 @@ export async function startDaemon(
           runtime: preparedIrohState.machine,
           profile: initialHomeProfile,
           applicationCarrierEligibility,
+          observeUnavailable: observeProtectedHomeRefusal,
           ...(persistedCredentials ? { token: persistedCredentials.token } : {}),
         });
         logger.info('[DAEMON RUN] Home transport prepared', {
@@ -679,8 +704,10 @@ export async function startDaemon(
         if (!preparedIrohState.home) return;
         const readiness = await preparedIrohState.home.verifyAuthenticated(credentials.token);
         if (readiness.status !== 'ready') {
+          observeProtectedHomeRefusal(readiness);
           throw new DaemonHomeReadinessError(readiness);
         }
+        observeReadyHomeRoute(preparedIrohState.home);
       },
     });
     machineIrohRuntime = preparedIrohState.machine;
@@ -1200,10 +1227,12 @@ export async function startDaemon(
     const publishDaemonStateForCurrentOwner = (
       state: Parameters<typeof writeDaemonStateForLockOwner>[1],
     ): boolean => {
+      const currentHomeRoute = daemonStateOwner?.homeRoute;
+      const next = currentHomeRoute ? { ...state, homeRoute: currentHomeRoute } : state;
       const published = !admissionDrain.isPublicationQuiescing()
       && daemonLockHandle !== null
-      && writeDaemonStateForLockOwner(daemonLockHandle, state);
-      if (published) daemonStateOwner = state;
+      && writeDaemonStateForLockOwner(daemonLockHandle, next);
+      if (published) daemonStateOwner = next;
       return published;
     };
     let resumeQuiescedMachineRegistration = (): void => {};
@@ -4878,11 +4907,15 @@ export async function startDaemon(
         directPeerServerLifecycle,
         ...(machineIrohRuntime ? { machineIrohRuntime } : {}),
         onServiceExportTunnelsReady: owner => { serviceExportTunnels = owner; },
-        prepareServerTransportForReconnect: async () => (
-          homeIrohTransport
-            ? await homeIrohTransport.reacquire()
-            : { status: 'ready' as const }
-        ),
+        prepareServerTransportForReconnect: async () => {
+          if (!homeIrohTransport) return { status: 'ready' as const };
+          const readiness = await homeIrohTransport.reacquire();
+          if (!admissionDrain.isPublicationQuiescing()) {
+            if (readiness.status === 'ready') observeReadyHomeRoute(homeIrohTransport);
+            else observeProtectedHomeRefusal(readiness);
+          }
+          return readiness;
+        },
         acquireWorkspaceSyncMachineIngress: async (input) => {
           const runtime = workspaceSyncRuntimeCustody.get();
           if (!runtime) throw new Error('Workspace sync runtime is not ready');

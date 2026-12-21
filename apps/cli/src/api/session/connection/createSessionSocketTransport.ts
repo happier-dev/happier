@@ -9,7 +9,7 @@ import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/clie
 import type { ClientToServerEvents, ServerToClientEvents } from '@/api/types';
 import { configuration } from '@/configuration';
 import { ensureSessionMachineAccessKeyBinding } from '@/api/session/ensureSessionMachineAccessKeyBinding';
-import { getSocketIoProxyOptions } from '@/utils/proxy/socketIoProxy';
+import { resolveHomeSocketTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import {
     buildCurrentSessionRunnerCompatibilitySocketAuth,
@@ -35,7 +35,6 @@ export function createSessionSocketTransport(params: Readonly<{
         : resolveServerHttpBaseUrl();
     const transports = params.transports ?? configuration.socketIoTransports;
     const env = params.env ?? sessionProcessEnvironment();
-    const proxyOptions = getSocketIoProxyOptions({ targetUrl: serverUrl, env });
 
     const { socket: sharedSocket, transport: socketTransport } = createHappierSocket({
         endpoint: serverUrl,
@@ -51,8 +50,8 @@ export function createSessionSocketTransport(params: Readonly<{
         connectTimeoutMs: resolveSessionControlSocketConnectTimeoutMs(),
         ...(transports ? { transports } : null),
         withCredentials: true,
+        resolveSocketTransport: signal => resolveHomeSocketTransport(serverUrl, env, signal),
         engineOptions: {
-            ...proxyOptions,
             ...(transports && transports.length > 1 ? { tryAllTransports: true } : null),
         },
     });

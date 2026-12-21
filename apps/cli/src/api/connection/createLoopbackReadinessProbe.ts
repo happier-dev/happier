@@ -3,13 +3,44 @@ import axios from '@/api/client/credentialAxios';
 import { AxiosHeaders } from 'axios';
 import { z } from 'zod/mini';
 import { readRetryLaterHints, type ReadinessProbeResult } from '@happier-dev/connection-supervisor';
+import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 
 import { isAuthenticationStatus } from '@/api/client/httpStatusError';
+import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { resolveLoopbackHttpUrl } from '@/api/client/loopbackUrl';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readTerminalAuthHomeIdentity, TerminalAuthEnrollmentVerificationError } from '@/auth/terminalAuthEnrollmentClient';
+import { readProtectedHomeReadinessFailure } from './classifyTransportErrorToProbeResult';
+import { fetchWithRecheckedHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+
+function isHomeHttpRefusal(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
+function homeReadinessRefusal(code: string, errorMessage: string, status?: number): ReadinessProbeResult {
+  return {
+    status: 'server_unreachable',
+    errorMessage,
+    failure: { code, retryable: false, ...(status === undefined ? {} : { status }) },
+  };
+}
+
+function readHomeProbeFailure(error: unknown, serverUrl: string): ReadinessProbeResult {
+  const protectedHomeFailure = readProtectedHomeReadinessFailure(error);
+  if (protectedHomeFailure) return protectedHomeFailure;
+  if (error instanceof CredentialRequestRedirectError || error instanceof TerminalAuthEnrollmentVerificationError) {
+    return homeReadinessRefusal(error.code, error.message);
+  }
+  for (let cause: unknown = error; cause instanceof Error; cause = cause.cause) {
+    if ('code' in cause && typeof cause.code === 'string' && isNativeHomeTlsErrorCode(cause.code, serverUrl.startsWith('https:'))) {
+      return homeReadinessRefusal('home_tls_failed', 'The TLS connection to the Home could not be verified.');
+    }
+    if (cause === cause.cause) break;
+  }
+  return { status: 'server_unreachable', errorMessage: error instanceof Error ? error.message : String(error) };
+}
 
 export function createLoopbackHomeIdentityProbe(params: Readonly<{
   serverUrl: string;
@@ -24,11 +55,19 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
       const snapshot = await observeServerFeaturesSnapshot({
         serverUrl,
         projection: 'public',
+        fetchImpl: fetchWithRecheckedHomeTransport,
         signal: params.signal,
       });
       params.signal?.throwIfAborted();
 
       if (snapshot.status === 'unsupported') readTerminalAuthHomeIdentity(snapshot);
+
+      if (snapshot.status === 'error' && snapshot.transportCategory === 'tls_error') {
+        return homeReadinessRefusal('home_tls_failed', 'The TLS connection to the Home could not be verified.');
+      }
+      if (snapshot.status === 'error' && snapshot.httpStatus !== undefined && isHomeHttpRefusal(snapshot.httpStatus)) {
+        return homeReadinessRefusal('home_readiness_refused', `Home identity probe returned ${snapshot.httpStatus}`, snapshot.httpStatus);
+      }
 
       if (
         snapshot.status === 'error'
@@ -60,17 +99,7 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
       }
       return { status: 'ready' };
     } catch (error) {
-      if (error instanceof TerminalAuthEnrollmentVerificationError) {
-        return {
-          status: 'server_unreachable',
-          errorMessage: error.message,
-          failure: { code: error.code, retryable: false },
-        };
-      }
-      return {
-        status: 'server_unreachable',
-        errorMessage: error instanceof Error ? error.message : String(error),
-      };
+      return readHomeProbeFailure(error, serverUrl);
     }
   };
 }
@@ -145,6 +174,9 @@ export function createLoopbackReadinessProbe(params: Readonly<{
       }
 
       if (authResponse.status >= 400) {
+        if (isHomeHttpRefusal(authResponse.status)) {
+          return homeReadinessRefusal('home_readiness_refused', `Authenticated probe returned ${authResponse.status}`, authResponse.status);
+        }
         return {
           status: 'server_unreachable',
           errorMessage: `Authenticated probe returned ${authResponse.status}`,
@@ -160,10 +192,7 @@ export function createLoopbackReadinessProbe(params: Readonly<{
 
       return { status: 'ready' };
     } catch (error) {
-      return {
-        status: 'server_unreachable',
-        errorMessage: error instanceof Error ? error.message : String(error),
-      };
+      return readHomeProbeFailure(error, serverUrl);
     }
   };
 }
