@@ -56,6 +56,7 @@ it.each([
   'owner-person', 'owner-automation', 'unretained', 'copied-authorization', 'other-machine', 'foreign-home', 'non-member',
   'owner-comparison', 'unretained-comparison', 'non-member-comparison',
   'prepare-status', 'prepare-comparison', 'prepare-wrong-effect',
+  'approved-formal-comparison', 'foreign-approved-formal-comparison', 'unreviewed-formal-comparison',
 ] as const)(
   "spends a reviewed action.invoke child's %s requester custody for targetless Session-placed SCM",
   async (source) =>
@@ -121,7 +122,11 @@ it.each([
           resolveRequester: filesystem.resolveRpcRequester,
         });
         const target = { kind: 'machine', machineId: 'machine' } as const;
-        const accountId = source === 'non-member' || source === 'non-member-comparison' ? 'non-member' : 'owner';
+        const formalComparison = source === 'approved-formal-comparison' || source === 'foreign-approved-formal-comparison'
+          || source === 'unreviewed-formal-comparison';
+        const foreignRequester = source === 'non-member' || source === 'non-member-comparison'
+          || source === 'foreign-approved-formal-comparison';
+        const accountId = foreignRequester ? 'non-member' : 'owner';
         const serverIdentityId = source === 'foreign-home' ? 'other-home' : 'home';
         const authority = source === 'owner-automation' ? 'account_automation' : 'present_user';
         const wireAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
@@ -194,7 +199,7 @@ it.each([
         });
         const machineId = source === 'other-machine' ? 'another-machine' : 'machine';
         const comparison = source === 'owner-comparison' || source === 'unretained-comparison'
-          || source === 'non-member-comparison' || source === 'prepare-comparison';
+          || source === 'non-member-comparison' || source === 'prepare-comparison' || formalComparison;
         const callScm = (method: typeof RPC_METHODS.SCM_STATUS_SNAPSHOT | typeof RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE,
           input: unknown, context: ActionExecutorContext) => {
           return transport.callMachineAction({
@@ -219,8 +224,10 @@ it.each([
             ...createPluginActionCallerMaterializationFixture(action.pluginId, { machineId: 'machine' }),
             surface: 'plugin',
             occurrenceId: 'triage-occurrence',
-            approvalContext: reviewed.context,
-            reviewedParent: parent,
+            approvalContext: formalComparison ? root : reviewed.context,
+            ...(formalComparison
+              ? source === 'unreviewed-formal-comparison' ? {} : { currentIntentParent: parent }
+              : { reviewedParent: parent }),
             ...(source === 'copied-authorization' ? {
               externalActionContext: {
                 authority,
@@ -280,7 +287,7 @@ it.each([
             });
         const review = await operation.catch((error: unknown) => error);
         if (!call) throw new Error('Review Start did not reach its SCM read', { cause: review });
-        if (source === 'owner-comparison' || source === 'prepare-comparison') {
+        if (source === 'owner-comparison' || source === 'prepare-comparison' || source === 'approved-formal-comparison') {
           const output = await call;
           const result = ScmComparisonCaptureOutputSchema.parse(output);
           expect(result, JSON.stringify(result)).toMatchObject({
@@ -299,9 +306,9 @@ it.each([
             success: true,
             snapshot: { repo: { isRepo: true } },
           });
-        } else if (source === 'prepare-wrong-effect') {
+        } else if (source === 'prepare-wrong-effect' || source === 'unreviewed-formal-comparison') {
           await expect(call).rejects.toMatchObject({ code: 'machine_target_not_current' });
-        } else if (source === 'foreign-home' || source === 'non-member' || source === 'non-member-comparison') {
+        } else if (source === 'foreign-home' || foreignRequester) {
           await expect(call).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
         } else {
           await expect(call).rejects.toMatchObject({
