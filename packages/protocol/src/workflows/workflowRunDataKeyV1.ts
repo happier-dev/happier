@@ -1,8 +1,9 @@
 import tweetnacl from 'tweetnacl';
-import { sealResourceRecipientKeyEnvelopesV1, sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
+import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
+import { AccountRecipientKeyUnavailableError, sealResourceRecipientKeyEnvelopesV1, sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { isAvailableE2eeAutomationAccountEncryptionV1, type AvailableAutomationAccountEncryptionV1,
   type AutomationAccountCurrentnessWitnessV1 } from '../automations/automationAccountCurrentnessV1.js';
-import { assertAccountScopedLegacyWriteMaterial, resolveAccountContentSecretKey } from '../crypto/accountScopedCipher.js';
+import { resolveAccountContentSecretKey } from '../crypto/accountScopedCipher.js';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1, parseEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { deriveAccountXWingSeedV1 } from '../crypto/keyDerivation.js';
@@ -51,33 +52,30 @@ async function openWorkflowRunOwnerKey(envelope: Uint8Array, snapshot: AccountSc
 async function sealWorkflowRunOwnerKey(input: Readonly<{
   accountId: string;
   snapshot: AccountScopedCryptoMaterialSnapshotV1;
-  ownerRecipient: WorkflowRunRecipientCensusResponseV1['ownerWriteRecipient'];
+  census: WorkflowRunRecipientCensusResponseV1 | undefined;
   dataKey: Uint8Array;
   randomBytes: (length: number) => Uint8Array;
 }>): Promise<WorkflowRunRecipientKeyEnvelopeV1> {
-  const { accountId, snapshot, ownerRecipient, dataKey, randomBytes } = input;
-  if (ownerRecipient?.kind === 'unavailable') throw new Error('workflow_run_key_unavailable');
-  if (ownerRecipient?.kind === 'other') {
-    const root = snapshot.material.contentRoot;
-    const publicKey = readXWingDraft11PublicKeyBase64(ownerRecipient.publicKey);
-    // The local root corroborates the exact recipient the Home admitted from the signed Account binding.
-    if (!root || !publicKey || !tweetnacl.verify(publicKey, await deriveAccountXWingDraft11PublicKey(root))) {
-      throw new Error('workflow_run_key_unavailable');
-    }
-    return sealAccountRecipientDataKey({ purpose: 'workflow-run', dataKey, randomBytes,
-      recipient: { kind: 'other', recipient: { recipientAccountId: accountId, publicKey, bindingFingerprint: ownerRecipient.bindingFingerprint } } });
+  const { accountId, snapshot, census, dataKey, randomBytes } = input;
+  const ownerRecipient = census?.ownerWriteRecipient;
+  if (ownerRecipient?.kind !== 'other') {
+    // The prospective census already carries the Home's typed cause on the owner row.
+    const readiness = census?.recipients.find(entry => entry.recipientAccountId === accountId)?.contentKey;
+    throw new AccountRecipientKeyUnavailableError(readiness?.status === 'unavailable'
+      ? readiness.reason : 'encryption_inconsistent');
   }
-  if (snapshot.contentPublicKeyFingerprint === null) throw new Error('workflow_run_key_unavailable');
-  assertAccountScopedLegacyWriteMaterial(snapshot.material);
-  const secret = resolveAccountContentSecretKey(snapshot.material);
-  try {
-    const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(secret).publicKey;
-    return await sealAccountRecipientDataKey({ purpose: 'workflow-run', dataKey, randomBytes,
-      recipient: { kind: 'legacy', recipientAccountId: accountId, contentPublicKey,
-        contentPublicKeyFingerprint: snapshot.contentPublicKeyFingerprint } });
-  } finally {
-    secret.fill(0);
+  const root = snapshot.material.contentRoot;
+  if (!root) {
+    throw createActionExecuteFailureError({
+      ok: false, errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable',
+    });
   }
+  const publicKey = readXWingDraft11PublicKeyBase64(ownerRecipient.publicKey);
+  if (!publicKey || !tweetnacl.verify(publicKey, await deriveAccountXWingDraft11PublicKey(root))) {
+    throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+  }
+  return sealAccountRecipientDataKey({ purpose: 'workflow-run', dataKey, randomBytes,
+    recipient: { kind: 'other', recipient: { recipientAccountId: accountId, publicKey, bindingFingerprint: ownerRecipient.bindingFingerprint } } });
 }
 
 /** Admission and Account transition both allocate one independent key per Run. */
@@ -104,7 +102,7 @@ export async function prepareWorkflowRunDataKeyV1(params: Readonly<{
     ? await sealAccountRecipientDataKey({ purpose: 'workflow-run', dataKey: runDataKey, randomBytes: params.randomBytes,
         recipient: { kind: 'other', recipient: params.targetAccountRecipient } })
     : await sealWorkflowRunOwnerKey({ accountId: params.accountId, snapshot: params.encryption.material!,
-        ownerRecipient: params.census?.ownerWriteRecipient, dataKey: runDataKey, randomBytes: params.randomBytes });
+        census: params.census, dataKey: runDataKey, randomBytes: params.randomBytes });
   const recipients = await sealResourceRecipientKeyEnvelopesV1({ purpose: 'workflow-run', dataKey: runDataKey,
     homeId: params.homeId, randomBytes: params.randomBytes, replaceExisting: true,
     recipients: (params.census?.recipients ?? []).filter(item => item.recipientAccountId !== params.accountId) });

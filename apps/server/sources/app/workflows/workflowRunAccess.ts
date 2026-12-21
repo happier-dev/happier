@@ -21,7 +21,6 @@ import { toTeamViewer } from "@/app/teams/viewer";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { acquireAccountEncryptionTransitionFenceInTx, deriveAccountEncryptionMigrationKeyFingerprints } from "@/app/encryption/accountEncryptionTransition";
 import { deriveAccountEncryptionCurrentnessFromRow, readAccountResourceRecipientAdmissionsInTx, type AccountResourceRecipientAdmission } from "@/app/encryption/accountContentKeyAdmission";
-import { readAccountSealRecipientInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { readExplicitResourceRecipientAccountsInTx, readResourceRecipientEnvelopeRejectionV1, readTargetOwnerRecipientEnvelopeRejectionV1 } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { markAccountsChanged } from "@/app/changes/markAccountChanged";
@@ -524,8 +523,10 @@ function projectOwnerAccountCurrentness(account: RunKeyOwnerAccount | null | und
     return ownerAccountCurrentness;
 }
 
+type RunKeyProjectionInput = Readonly<{ actorAccountId: string; runId: string; prospective?: true }>;
+
 /** Single and collection reads share the exact currentness, recipient and envelope decision. */
-function projectKeys(input: Readonly<{ actorAccountId: string; runId: string }>, access: WorkflowRunAccess,
+function projectKeys(input: RunKeyProjectionInput, access: WorkflowRunAccess,
     account: RunKeyOwnerAccount | null | undefined, accounts: readonly RecipientReadinessRow[],
     envelopes: readonly RunKeyEnvelope[], admissions?: ReadonlyMap<string, AccountResourceRecipientAdmission>): WorkflowRunRecipientCensusResponseV1 {
     const ownerAccountCurrentness = projectOwnerAccountCurrentness(account);
@@ -572,9 +573,18 @@ function projectKeys(input: Readonly<{ actorAccountId: string; runId: string }>,
             ownerKey = privacyKit.encodeBase64(new Uint8Array(ownerEnvelope.encryptedDataKey));
         }
     }
+    let ownerWriteRecipient: WorkflowRunRecipientCensusResponseV1["ownerWriteRecipient"];
+    if (input.prospective && !plain) {
+        const admission = admissions?.get(access.ownerAccountId);
+        ownerWriteRecipient = admission?.status === "available"
+            ? { kind: "other", publicKey: privacyKit.encodeBase64(admission.value.recipient.publicKey),
+                bindingFingerprint: admission.value.recipient.bindingFingerprint }
+            : { kind: "unavailable" };
+    }
     return { runId: input.runId, ownerAccountId: access.ownerAccountId, access: access.level, encryptionMode: ownerAccountCurrentness.mode,
         visibleTeamId: access.visibleTeamId, ownerAccountCurrentness, dataEncryptionKey: ownerKey,
         callerDataEncryptionKey,
+        ...(ownerWriteRecipient === undefined ? {} : { ownerWriteRecipient }),
         recipients };
 }
 
@@ -600,7 +610,7 @@ async function readRecipientReadinessAccountsInTx(
 
 async function projectKeysInTx(
     tx: Tx,
-    input: Readonly<{ actorAccountId: string; runId: string }>,
+    input: RunKeyProjectionInput,
     row: Pick<RunFacts, "accountId" | "sourceArtifactId" | "visibleTeamId">,
     access: WorkflowRunAccess,
     prefetchedOwnerAccount?: (RecipientReadinessRow & Readonly<{ seq: number }>) | null,
@@ -996,19 +1006,16 @@ export async function readWorkflowRunRecipientCensusInTx(tx: Tx, input: Workflow
     const account = await tx.account.findUnique({ where: { id: input.actorAccountId }, select: { id: true } });
     if (!account) throw new WorkflowRunAccessError("run_not_found");
     const facts = { accountId: input.actorAccountId, sourceArtifactId, visibleTeamId };
-    const census = await projectKeysInTx(tx, input, facts, { ownerAccountId: input.actorAccountId, level: "owner", visibleTeamId });
+    const census = await projectKeysInTx(tx, { ...input, prospective: true }, facts, {
+        ownerAccountId: input.actorAccountId, level: "owner", visibleTeamId,
+    });
     if (sourceKeyCensus) {
         assertReplayDestinationSubsetOfSourceRecipients(
             sourceKeyCensus,
             census.recipients.map(recipient => recipient.recipientAccountId),
         );
     }
-    if (census.encryptionMode !== "e2ee") return census;
-    const recipient = await readAccountSealRecipientInTx(tx, input.actorAccountId);
-    if (recipient.kind === "legacy") return census;
-    return { ...census, ownerWriteRecipient: recipient.kind === "other"
-        ? { kind: "other", publicKey: privacyKit.encodeBase64(recipient.recipient.publicKey), bindingFingerprint: recipient.recipient.bindingFingerprint }
-        : { kind: "unavailable" } };
+    return census;
 }
 
 function validateEnvelopeInputs(envelopes: readonly WorkflowRunRecipientKeyEnvelopeV1[]): void {

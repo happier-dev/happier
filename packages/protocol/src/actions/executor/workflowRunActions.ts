@@ -57,6 +57,7 @@ import type { WorkflowAcceptedWorkspaceTargetPreparation, WorkflowWorkspaceProgr
 import type { MachineSetupApplyInputV1, MachineSetupUpdatesRolloutInputV1 } from '../../machines/managed/actionsV1.js';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '../../machines/managed/actionIdsV1.js';
 import { formatWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
+import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { resolveWorkflowDefinitionRefV1, type WorkflowResolvedRepositoryDefinitionV1 } from '../../workflows/workflowDefinitionResolverV1.js';
 import { WorkflowRunAdmissionPreparationResultV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema, type WorkflowRunRecipientCensusResponseV1, type WorkflowRunExecutionAdmissionV1 } from '../../workflows/workflowRunKeyV1.js';
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunEncryptionV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
@@ -561,6 +562,9 @@ async function assertAcceptedAuthorizationCurrent(
  * a storage failure would claim a refusal the owner never confirmed.
  */
 function translateStorageError(error: unknown, options: Readonly<{ unconfirmedWrite?: WorkflowOperationErrorCodeV1 }> = {}): never {
+  if (error instanceof AccountRecipientKeyUnavailableError) {
+    throw workflowError(error.code, { reason: error.reason });
+  }
   // Admission validation belongs to the Start failure owner; a malformed stored
   // projection retains the existing storage-read classification.
   if (error instanceof zodMiniCore0.core.$ZodError) {

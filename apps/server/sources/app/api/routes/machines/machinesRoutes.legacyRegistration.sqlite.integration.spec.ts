@@ -1,19 +1,34 @@
+import { AutomationRunExecutionInputV1Schema, deriveAccountMachineKeyFromRecoverySecret, materializeWorkflowAcceptedSnapshotV1, openAutomationTemplateStoredV1 } from "@happier-dev/protocol";
+import { convertLegacyAutomationRecipeToInlineWorkflowV1 } from "@happier-dev/protocol/automations/automationLegacyWorkflowV1";
+import { createAccountScopedCryptoMaterialSnapshotV1 } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from "@happier-dev/protocol/testing/accountScopedCipherFixtures";
+import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1 } from "@happier-dev/protocol/workflows/workflowStoredContentV1";
+import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1 } from "@happier-dev/protocol/workflows/workflowRunDataKeyV1";
+import { WorkflowRunRecipientCensusResponseV1Schema } from "@happier-dev/protocol/workflows/workflowRunKeyV1";
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
+import { admitDueAutomationScheduleTriggerTx } from "@/app/automations/automationRunQueueService";
+import { runWithServerHttpBaseUrl } from "../../../../../../cli/src/api/client/serverHttpBaseUrl";
+import { createAutomationClaimClient } from "../../../../../../cli/src/daemon/automation/automationClaimClient";
+import { signPluginInstallationPublisherHeader } from "../../../../../../cli/src/plugins/installations/publisherProof";
+import { installAxiosFastifyAdapter } from "../../../../../../cli/src/testkit/http/axiosAdapter";
+import { registerAutomationV3Routes } from "../automations/registerAutomationV3Routes";
+import { registerWorkflowRunStorageRoutes } from "../automations/registerWorkflowRunStorageRoutes";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createPersistentTokenGenerator } from "privacy-kit";
 import tweetnacl from "tweetnacl";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/canonicalJson";
 import { signAccountContentKeyBindingV1 } from "@happier-dev/protocol/crypto/accountContentKeyBindingV1";
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
-import { sealMachineContentRootDeliveryV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1";
+import { openMachineContentRootDeliveryV1, sealMachineContentRootDeliveryV1 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeCryptoV1";
 import {
     computeMachineContentRootRequestIdV1, createMachineContentRootAcknowledgementInputV1,
     createMachineContentRootDirectAcknowledgementInputV1, signMachineContentRootRequestV1,
 } from "@happier-dev/protocol/machines/identity/contentRootUpgradeV1";
-import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { MachineInstallationIdentityV1Schema, signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { signMachineInstallationBindingV1 } from "@happier-dev/protocol/machines/identity/machineInstallationBindingV1";
 import {
     createPluginInstallationManifestPublisherSigningInputV1,
@@ -29,7 +44,7 @@ import {
     readCurrentMachinePredecessorInstallationInTx,
     readMachinePredecessorInstallationsInTx,
 } from "@/app/machines/machinePredecessorInstallations";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { createAuthenticatedTestApp } from "../../testkit/sqliteFastify";
@@ -49,12 +64,17 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             tempDirPrefix: "happier-machine-cutover-",
             initAuth: true,
             initEncrypt: true,
-            env: { HANDY_MASTER_SECRET: seed, AUTH_REQUIRED_LOGIN_PROVIDERS: "" },
+            env: {
+                HANDY_MASTER_SECRET: seed, AUTH_REQUIRED_LOGIN_PROVIDERS: "",
+                HAPPIER_FEATURE_AUTOMATIONS__ENABLED: "1", HAPPIER_FEATURE_WORKFLOWS__ENABLED: "1",
+            },
         });
         app = createAuthenticatedTestApp({ authentication: "real" });
         machinesRoutes(app);
         registerAccountSignInRoutes(app);
         registerRefreshCredentialRoute(app);
+        registerAutomationV3Routes(app);
+        registerWorkflowRunStorageRoutes(app);
         await app.ready();
     }, 120_000);
     afterAll(async () => {
@@ -515,6 +535,164 @@ describe("Machine installation registration at the 0.3 cutover", () => {
             expect((await get(holder)).statusCode).toBe(403);
         },
     );
+
+    it("publishes and reopens the retained scheduled snapshot with a ready Machine while the Account stamp is pending", async () => {
+        const recoverySecret = new Uint8Array(32).fill(7);
+        const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+        const machineKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
+        const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+        const accountContentBinding = createSignedAccountContentBinding(contentPublicKey, signing);
+        const f = await fixture(accountContentBinding);
+        const offline = await fixture();
+        await f.storePredecessor(f.installation.publicKey);
+        await db.machine.create({ data: {
+            id: offline.id, accountId: f.account.id, metadata: "offline-predecessor", active: false,
+            installationKeyIsPredecessor: true, installationId: offline.proposal().installationId,
+            installationPublicKey: offline.installation.publicKey,
+        } });
+        const dueAt = new Date(Date.now() - 1_000);
+        // Restore the captured 0.2 template bytes, then let the current queue produce the occurrence.
+        const automation = await db.automation.create({ data: {
+            accountId: f.account.id, name: "Retained schedule", enabled: true,
+            targetType: "existing_session", templateVersion: 3,
+            templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
+            assignments: { create: { machineId: f.id, enabled: true } },
+            triggers: { create: { kind: "schedule", enabled: true, scheduleKind: "interval", everyMs: 60_000, nextRunAt: dueAt } },
+        }, select: { id: true, triggers: { select: { id: true, revision: true } } } });
+        const trigger = automation.triggers[0]!;
+        const occurrence = await inTx(tx => admitDueAutomationScheduleTriggerTx({ tx, triggerId: trigger.id,
+            expectedRevision: trigger.revision, expectedNextRunAt: dueAt, now: dueAt }));
+        expect(occurrence).toMatchObject({ kind: "admitted", run: { state: "queued", attempt: 0 } });
+        if (occurrence?.kind !== "admitted") throw new Error("Expected the retained scheduled occurrence");
+        const runId = occurrence.run.id;
+        const automationId = automation.id;
+        const enrollment = await enrollE2eeFixtureAccount(f.account.id, recoverySecret);
+        const binding = enrollment.binding;
+        const { homeId, accountId } = binding;
+        const encode = (value: Uint8Array) => Buffer.from(value).toString("base64url");
+        const holder = await auth.createToken(accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const path = `/v1/machines/${f.id}/content-root-upgrade`;
+        const post = (body: object, bearer = f.legacyBearer) => app.inject({
+            method: "POST", url: path, headers: { authorization: `Bearer ${bearer}` }, payload: body,
+        });
+        const installationId = f.proposal().installationId;
+        const installationSeed = randomBytes(32);
+        const installationRecipient = await createXWingDraft11Recipient(installationSeed);
+        onTestFinished(() => { installationSeed.fill(0); installationRecipient.secretKey.fill(0); });
+        const request = {
+            v: 1 as const, homeId, accountId, machineId: f.id, installationId, signInId: null,
+            installationEd25519Pk: encode(f.installation.publicKey), xwingPk: encode(installationRecipient.publicKey),
+        };
+        const operation = { op: "request" as const, request,
+            installationSignature: signMachineContentRootRequestV1(request, f.installation.secretKey) };
+        const requested = await post(operation);
+        expect(requested.statusCode, requested.body).toBe(200);
+        expect(requested.json()).toEqual({ phase: "pending" });
+        const sealed = await sealMachineContentRootDeliveryV1({
+            operation, enrollment, expectedAccount: binding, recoverySecret, randomBytes,
+            installed: { machineId: f.id, installationId, publicKey: f.installation.publicKey },
+        });
+        if (!sealed) throw new Error("Expected a sealed daemon root");
+        const delivery = await post({ op: "deliver", sealed: { ...sealed, capsule: encode(sealed.capsule) } }, holder);
+        expect(delivery.statusCode, delivery.body).toBe(200);
+        expect(delivery.json()).toEqual({ phase: "delivered" });
+
+        const ack = { op: "acknowledge", delivery: sealed.delivery,
+            installationSignature: encode(tweetnacl.sign.detached(
+                createMachineContentRootAcknowledgementInputV1(sealed.delivery), f.installation.secretKey)) };
+        const acknowledged = await post(ack);
+        expect(acknowledged.statusCode, acknowledged.body).toBe(200);
+        expect(acknowledged.json()).toEqual({ phase: "ready" });
+        const readWriteStamp = async () => (await db.account.findUniqueOrThrow({ where: { id: accountId },
+            select: { accountScopedWriteV2At: true } })).accountScopedWriteV2At;
+        expect(await readWriteStamp()).toBeNull();
+        const origin = "https://machine-cutover.test";
+        onTestFinished(installAxiosFastifyAdapter({ app, origin }));
+        const identity = MachineInstallationIdentityV1Schema.parse({ version: 1, installationId, createdAt: Date.now(),
+            publicKey: encode(f.installation.publicKey), privateKey: encode(f.installation.secretKey) });
+        const client = runWithServerHttpBaseUrl(origin, () => createAutomationClaimClient({ token: holder,
+            createPublisherHeader: request => signPluginInstallationPublisherHeader({ ...request, identity, machineId: f.id }) }));
+        const storage = (body: object) => app.inject({ method: "POST", url: WORKFLOW_RUN_STORAGE_HTTP_PATH, payload: body,
+            headers: { authorization: `Bearer ${holder}`, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]:
+                signPluginInstallationPublisherHeader({ identity, machineId: f.id, method: "POST", path: WORKFLOW_RUN_STORAGE_HTTP_PATH, body }) } });
+        const response = await client.claimRun({ machineId: f.id, scope: "workflow", leaseDurationMs: 30_000 });
+        expect(response.run, "the ready selected Machine receives the original retained occurrence").toMatchObject({ id: runId, attempt: 1 });
+        const claimed = response.run;
+        if (claimed?.recipeKind !== "legacy" || claimed.executionInputEnvelope === null || !("accountCurrentness" in response)) {
+            throw new Error("Expected the retained occurrence and Account currentness");
+        }
+        const claimCurrentness = response.accountCurrentness;
+        const executionInput = AutomationRunExecutionInputV1Schema.parse(JSON.parse(claimed.executionInputEnvelope));
+        const contentRoot = await openMachineContentRootDeliveryV1({
+            operation, enrollment, expectedAccount: binding, sealed,
+            installed: { machineId: f.id, installationId, publicKey: f.installation.publicKey },
+            installationXWingSeed: installationSeed, legacySecret: machineKey,
+            legacyBinding: { contentPublicKey, signature: accountContentBinding.contentPublicKeySig },
+        });
+        if (!contentRoot || claimCurrentness.mode !== "e2ee") throw new Error("Expected the acknowledged installed root");
+        onTestFinished(() => { machineKey.fill(0); contentRoot.fill(0); });
+        const material = { type: "dataKey" as const, machineKey, contentRoot };
+        const opened = openAutomationTemplateStoredV1({ templateCiphertext: executionInput.templateCiphertext,
+            accountMode: "e2ee", material });
+        if (!opened.ok) throw new Error(opened.code);
+        const converted = convertLegacyAutomationRecipeToInlineWorkflowV1({
+            legacyTemplate: { template: opened.template, targetType: executionInput.targetType }, machineId: f.id,
+            session: { project: { machineId: f.id, directory: opened.template.directory! },
+                executionSelection: { agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.codex", localId: "codex" } } } },
+        });
+        if (converted.kind !== "available") throw new Error(converted.reason);
+        const accepted = await materializeWorkflowAcceptedSnapshotV1({
+            definition: converted.definition,
+            context: { source: { kind: "automation", automationId }, inputs: {},
+                machineId: f.id, executionTarget: converted.executionTarget,
+                workspaceTarget: { project: { machineId: f.id, directory: converted.project.directory,
+                    checkoutRootPath: converted.project.directory } },
+                authorization: { principal: { kind: "host" } } },
+            admission: { kind: "user" }, effects: { resolveTargetAvailability: async () => true,
+                admitSessionAuthority: async target => target.address.sessionId === opened.template.existingSessionId,
+                resolveSessionTarget: async value => typeof value === "object" && value !== null
+                    && "sessionId" in value && value.sessionId === opened.template.existingSessionId
+                    && "serverId" in value && typeof value.serverId === "string"
+                    ? { address: { serverId: value.serverId, sessionId: String(value.sessionId) }, machineId: f.id } : null },
+        });
+        expect(accepted, "Materialize the opened frozen occurrence with the complete workspace descriptor").toMatchObject({ ok: true });
+        if (!accepted.ok) throw new Error(accepted.error.code);
+        const projected = await storage({ operation: "run-key.census", runId: claimed.id, sourceArtifactId: null,
+            publisherMachineId: f.id });
+        expect(projected.statusCode, projected.body).toBe(200);
+        const census = WorkflowRunRecipientCensusResponseV1Schema.parse(projected.json());
+        const encryption = { kind: "available" as const, witness: claimCurrentness,
+            material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: "e2ee", material,
+                dataKeyPublicKey: contentPublicKey }) };
+        expect(census.ownerWriteRecipient, "the installed writer receives the current owner recipient").toMatchObject({ kind: "other" });
+        const wrapped = await prepareWorkflowRunDataKeyV1({ accountId, census, homeId, randomBytes, encryption });
+        const { runCrypto } = wrapped;
+        if (runCrypto.mode !== "e2ee") throw new Error("Expected a sealed Workflow Run");
+        onTestFinished(() => { runCrypto.runDataKey.fill(0); });
+        const snapshot = sealWorkflowRunAcceptedEnvelopesV1({ accountId, runId: claimed.id,
+            acceptedSnapshot: accepted.snapshot, ...runCrypto, randomBytes });
+        const published = await storage({ operation: "accepted-snapshot.resolve", publisherMachineId: f.id,
+            runId, automationId, expectedAttempt: claimed.attempt, expectedRevision: claimed.revision,
+            accountCurrentness: claimCurrentness, definitionEnvelope: claimed.executionInputEnvelope,
+            visibleTeamId: census.visibleTeamId, recipientKeyEnvelopes: wrapped.recipientKeyEnvelopes, ...snapshot });
+        expect(published.statusCode, published.body).toBe(200);
+        expect(published.json()).toMatchObject({ disposition: "created", run: { id: runId } });
+        const reopened = await storage({ operation: "get", runId });
+        expect(reopened.statusCode, reopened.body).toBe(200);
+        const projection = reopened.json();
+        expect(projection).toMatchObject({ run: { id: runId }, acceptedEnvelope: snapshot.acceptedEnvelope });
+        const reopenedKey = await resolveWorkflowRunDataKeyV1({ encryption,
+            census: WorkflowRunRecipientCensusResponseV1Schema.parse(projection.keyCensus) });
+        if (reopenedKey.kind !== "available" || reopenedKey.encryption.runCrypto.mode !== "e2ee") {
+            throw new Error("Expected the persisted scheduled snapshot key");
+        }
+        const readCrypto = reopenedKey.encryption.runCrypto;
+        onTestFinished(() => { readCrypto.runDataKey.fill(0); });
+        expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...readCrypto,
+            binding: { v: 1, purpose: "accepted_snapshot", accountId, runId },
+            envelope: parseWorkflowStoredContentEnvelopeV1(projection.acceptedEnvelope) })).toEqual({ kind: "available", content: accepted.snapshot });
+        expect(await readWriteStamp()).toBeNull();
+    });
 
     it("refuses legacy creation and first installation binding", async () => {
         const f = await fixture();
