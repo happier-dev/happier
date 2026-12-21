@@ -420,8 +420,9 @@ function HomeFolderRail(props: Readonly<{
 const HOME_CARD_MIN_WIDTH = 220;
 /** Two covers share the phone catalog's row (lab home-home-390). */
 const HOME_PHONE_CARD_MIN_WIDTH = 160;
-/** The narrowest folder card (a mark, a name and a count): two still share a phone's row (lab home-home-390). */
-const HOME_FOLDER_MIN_WIDTH = 150;
+function homeCatalogCardMinWidth(stacked: boolean): number {
+  return stacked ? HOME_PHONE_CARD_MIN_WIDTH : HOME_CARD_MIN_WIDTH;
+}
 
 /** Home's enclosing folder split owns when the catalog fills the phone; Collection still owns its grid geometry. */
 function HomeCatalog(props: Omit<CollectionProps<HomeRow>, 'minCardWidth'>) {
@@ -429,7 +430,7 @@ function HomeCatalog(props: Omit<CollectionProps<HomeRow>, 'minCardWidth'>) {
   const stacked = layout?.mode === 'stacked';
   return <Collection
     {...props}
-    minCardWidth={stacked ? HOME_PHONE_CARD_MIN_WIDTH : HOME_CARD_MIN_WIDTH}
+    minCardWidth={homeCatalogCardMinWidth(stacked)}
     scroll={stacked ? 'page' : props.scroll}
   />;
 }
@@ -444,7 +445,8 @@ function HomeFolderCards(props: Readonly<{
   onOpen(folderId: string): void;
 }>) {
   const layout = useHappierCollectionLayout();
-  const collapsible = layout?.mode === 'stacked' && props.canCollapse;
+  const stacked = layout?.mode === 'stacked';
+  const collapsible = stacked && props.canCollapse;
   if (props.folders.length === 0) return null;
   return (
     <Stack gap="small" testID="design.home.folders.cards">
@@ -452,7 +454,7 @@ function HomeFolderCards(props: Readonly<{
         <List.Section title="Folders" titleRole="section" count={props.folders.length}
           {...(collapsible ? { disclosure: { expanded: props.expanded, onExpandedChange: props.onExpandedChange } } : {})} />
       </ContentInset>
-      {!collapsible || props.expanded ? <Columns columns={4} minColumnWidth={HOME_FOLDER_MIN_WIDTH} gap="small" rowGap="small" testID="design.home.folders.grid">
+      {!collapsible || props.expanded ? <Columns presentation="collectionCards" minColumnWidth={homeCatalogCardMinWidth(stacked)} testID="design.home.folders.grid">
         {props.folders.map((folder) => {
           const count = designCount(props.tree.count(folder.id), 'item');
           return (

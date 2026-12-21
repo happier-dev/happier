@@ -73,7 +73,7 @@ const CARD = Object.freeze({
   /** The default narrowest grid card; one column at a 390 pt phone. */
   gridMinCardWidth: 280,
   /** The list row's transparent focus-ring edge (1 each side) around the card's own edge. */
-  rowLayerEdge: 2,
+  rowLayerEdge: 2 * HAPPIER_PAGE_METRICS.cardFocusEdgePx,
 });
 const GUTTER = HAPPIER_PAGE_METRICS.sheetInsetPx;
 /**

@@ -74,6 +74,8 @@ export const HAPPIER_PAGE_METRICS = Object.freeze({
   cardPaddingPx: 16,
   /** Between cards or tiles in a grid. */
   cardGapPx: 12,
+  /** Transparent edge around a Collection card's painted frame. */
+  cardFocusEdgePx: 1,
   /** Shared plugin card anatomy: the internal rhythm used by cards, rows, headers and action groups. */
   cardContentGapPx: 8,
   cardSectionGapPx: 10,

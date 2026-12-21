@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View, type ViewStyle } from 'react-native';
 import type { HappierLayoutChangeEvent, HappierStyleProp } from '../portableTypes.js';
+import { resolveHappierCollectionGridGeometry } from '../collection/collectionTable.js';
 
 import {
     HAPPIER_COLUMN_GAP_PX,
@@ -10,13 +11,13 @@ import {
 type HappierColumnsContextValue = Readonly<{
     activeColumns: number;
     cellGutter: number;
+    cellInset: number;
 }>;
 
-const HappierColumnsContext = React.createContext<HappierColumnsContextValue>({ activeColumns: 1, cellGutter: 0 });
+const HappierColumnsContext = React.createContext<HappierColumnsContextValue>({ activeColumns: 1, cellGutter: 0, cellInset: 0 });
 
-export type HappierColumnsProps = Readonly<{
+type HappierColumnsLayout = Readonly<{
     children?: React.ReactNode;
-    columns?: 1 | 2 | 3 | 4;
     /**
      * Explicit resolved column count, for a caller that ALREADY measures.
      *
@@ -27,14 +28,6 @@ export type HappierColumnsProps = Readonly<{
      * own measurement so the number has exactly one owner.
      */
     activeColumns?: number;
-    /**
-     * Narrowest a cell may become before a column is given up, in px.
-     *
-     * Defaults to the list-row floor. A grid of compact cards — a metric tile, a
-     * usage meter — genuinely reads fine much narrower than a title+subtitle
-     * list row, and says so here rather than inheriting a floor sized for text.
-     */
-    minColumnWidthPx?: number;
     style?: HappierStyleProp;
     testID?: string;
     paddingHorizontal?: number;
@@ -42,6 +35,18 @@ export type HappierColumnsProps = Readonly<{
     columnGap?: number;
     rowGap?: number;
 }>;
+
+export type HappierColumnsProps = HappierColumnsLayout & (Readonly<{
+    columns?: 1 | 2 | 3 | 4;
+    /** Narrowest readable cell, defaulting to the list-row floor. */
+    minColumnWidthPx?: number;
+    cellInset?: undefined;
+}> | Readonly<{
+    /** Use the uncapped Collection track count at the same available width. */
+    columns: 'collection';
+    minColumnWidthPx: number;
+    cellInset: number;
+}>);
 
 export type HappierColumnProps = Readonly<{
     children?: React.ReactNode;
@@ -85,42 +90,46 @@ const stylesheet = {
  */
 export const HappierColumns = React.memo<HappierColumnsProps>((props) => {
     const styles = stylesheet;
-    const { activeColumns: explicitColumns, minColumnWidthPx } = props;
-    const requestedColumns = props.columns ?? 2;
+    const { activeColumns: explicitColumns, minColumnWidthPx, columns } = props;
     const paddingHorizontal = props.paddingHorizontal ?? 16;
     const columnGap = props.columnGap ?? HAPPIER_COLUMN_GAP_PX;
 
-    const measuredContentWidthRef = React.useRef<number | undefined>(undefined);
+    const cellInset = props.cellInset ?? 0;
+    const measuredWidthRef = React.useRef<number | undefined>(undefined);
     const [measuredColumns, setMeasuredColumns] = React.useState(1);
 
-    const resolveColumnCountForContentWidth = React.useCallback((contentWidthPx: number | undefined): number => {
-        if (contentWidthPx === undefined) return 1;
+    const resolveColumnCount = React.useCallback((width: number | undefined): number => {
+        if (width === undefined) return 1;
+        // The layout width is the border box. Its padding is never available to a column.
+        const contentWidthPx = width - 2 * paddingHorizontal;
+        if (columns === 'collection') {
+            return resolveHappierCollectionGridGeometry({
+                width: contentWidthPx, minCardWidth: minColumnWidthPx, gap: columnGap,
+            }).columns;
+        }
         return resolveHappierColumnCountForWidth({
             availableWidthPx: contentWidthPx,
-            requestedColumns,
+            requestedColumns: columns ?? 2,
             minColumnWidthPx,
             columnGapPx: columnGap,
         });
-    }, [columnGap, minColumnWidthPx, requestedColumns]);
+    }, [columnGap, minColumnWidthPx, paddingHorizontal, columns]);
 
     // Holding the count rather than the width would otherwise strand a stale
     // count whenever the resolver's OWN inputs move — a caller narrowing
     // `columns` or its cell floor. No-op on mount, where both sides are 1.
     React.useEffect(() => {
-        const next = resolveColumnCountForContentWidth(measuredContentWidthRef.current);
+        const next = resolveColumnCount(measuredWidthRef.current);
         setMeasuredColumns((current) => (current === next ? current : next));
-    }, [resolveColumnCountForContentWidth]);
+    }, [resolveColumnCount]);
 
     const handleMeasureLayout = React.useCallback((event: HappierLayoutChangeEvent) => {
         const measuredWidthPx = event.nativeEvent.layout.width;
         if (!Number.isFinite(measuredWidthPx) || measuredWidthPx <= 0) return;
-        // `onLayout` reports the border box; the padding is this container's own
-        // and is never available to a column.
-        const contentWidthPx = measuredWidthPx - (2 * paddingHorizontal);
-        measuredContentWidthRef.current = contentWidthPx;
-        const next = resolveColumnCountForContentWidth(contentWidthPx);
+        measuredWidthRef.current = measuredWidthPx;
+        const next = resolveColumnCount(measuredWidthPx);
         setMeasuredColumns((current) => (current === next ? current : next));
-    }, [paddingHorizontal, resolveColumnCountForContentWidth]);
+    }, [resolveColumnCount]);
 
     const activeColumns = explicitColumns != null
         ? Math.max(1, Math.floor(explicitColumns))
@@ -129,7 +138,8 @@ export const HappierColumns = React.memo<HappierColumnsProps>((props) => {
     const contextValue = React.useMemo<HappierColumnsContextValue>(() => ({
         activeColumns,
         cellGutter,
-    }), [activeColumns, cellGutter]);
+        cellInset,
+    }), [activeColumns, cellGutter, cellInset]);
 
     return (
         <HappierColumnsContext.Provider value={contextValue}>
@@ -163,7 +173,7 @@ export const HappierColumns = React.memo<HappierColumnsProps>((props) => {
 
 export const HappierColumn = React.memo<HappierColumnProps>((props) => {
     const styles = stylesheet;
-    const { activeColumns, cellGutter } = React.useContext(HappierColumnsContext);
+    const { activeColumns, cellGutter, cellInset } = React.useContext(HappierColumnsContext);
     const columns = Math.min(props.columns ?? activeColumns, activeColumns);
     const resolvedSpan = Math.max(1, Math.min(props.span ?? 1, columns));
 
@@ -177,7 +187,7 @@ export const HappierColumn = React.memo<HappierColumnProps>((props) => {
                     // gap would wrap before the requested cells fit. The row's
                     // matching negative margin keeps both outside edges flush.
                     width: `${100 * resolvedSpan / columns}%`,
-                    paddingHorizontal: cellGutter,
+                    paddingHorizontal: cellGutter + cellInset,
                 },
             ]}
         >
