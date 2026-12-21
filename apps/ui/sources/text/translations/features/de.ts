@@ -10583,6 +10583,7 @@ const de: HomesJourneysTranslation = {
         use: 'Client-Zertifikat verwenden',
         unnamed: 'Client-Zertifikat',
         validUntil: ({ date }) => `Gültig bis ${date}`,
+        forAddress: ({ address }) => `Für ${address}`,
         about: ({ host }) => `Nur für ${host}. Es bleibt auf diesem Gerät.`,
         aboutIssuer: ({ issuer, host }) => `Ausgestellt von ${issuer}. Nur für ${host}. Es bleibt auf diesem Gerät.`,
         options: 'Zertifikatsoptionen',

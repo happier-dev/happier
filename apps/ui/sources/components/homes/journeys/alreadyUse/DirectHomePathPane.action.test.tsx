@@ -173,6 +173,8 @@ it('offers a client certificate on the address line and shows the chosen one und
     await screen.pressByTestIdAsync('already-use-happier.certificate.use');
     await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.certificate.card')).not.toBeNull());
     expect(screen.getTextContent()).toContain('Fixture certificate');
+    // The card names the one address the certificate was chosen for.
+    expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.forAddress', { address: 'cert-home.test' }));
     // One certificate at a time: the card replaces the phrase that chose it.
     expect(screen.findHostByTestId('already-use-happier.certificate.use')).toBeNull();
 });

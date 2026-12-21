@@ -10526,6 +10526,7 @@ const ja: HomesJourneysTranslation = {
         use: 'クライアント証明書を使う',
         unnamed: 'クライアント証明書',
         validUntil: ({ date }) => `${date} まで有効`,
+        forAddress: ({ address }) => `${address} 用`,
         about: ({ host }) => `${host} にのみ使用します。証明書はこのデバイスに保存されます。`,
         aboutIssuer: ({ issuer, host }) => `発行元: ${issuer}。${host} にのみ使用します。証明書はこのデバイスに保存されます。`,
         options: '証明書のオプション',

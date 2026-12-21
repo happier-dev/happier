@@ -10467,6 +10467,7 @@ const es: HomesJourneysTranslation = {
         use: 'Usar un certificado de cliente',
         unnamed: 'Certificado de cliente',
         validUntil: ({ date }) => `Válido hasta el ${date}`,
+        forAddress: ({ address }) => `Para ${address}`,
         about: ({ host }) => `Solo para ${host}. Se queda en este dispositivo.`,
         aboutIssuer: ({ issuer, host }) => `Emitido por ${issuer}. Solo para ${host}. Se queda en este dispositivo.`,
         options: 'Opciones del certificado',

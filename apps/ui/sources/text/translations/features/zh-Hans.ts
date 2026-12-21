@@ -10466,6 +10466,7 @@ const zhHans: HomesJourneysTranslation = {
         use: '使用客户端证书',
         unnamed: '客户端证书',
         validUntil: ({ date }) => `有效期至 ${date}`,
+        forAddress: ({ address }) => `用于 ${address}`,
         about: ({ host }) => `仅用于 ${host}。证书保留在此设备上。`,
         aboutIssuer: ({ issuer, host }) => `由 ${issuer} 签发。仅用于 ${host}。证书保留在此设备上。`,
         options: '证书选项',

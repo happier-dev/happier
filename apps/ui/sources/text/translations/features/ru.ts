@@ -10610,6 +10610,7 @@ const ru: HomesJourneysTranslation = {
         use: 'Использовать клиентский сертификат',
         unnamed: 'Клиентский сертификат',
         validUntil: ({ date }) => `Действует до ${date}`,
+        forAddress: ({ address }) => `Для ${address}`,
         about: ({ host }) => `Только для ${host}. Остаётся на этом устройстве.`,
         aboutIssuer: ({ issuer, host }) => `Выдан: ${issuer}. Только для ${host}. Остаётся на этом устройстве.`,
         options: 'Параметры сертификата',

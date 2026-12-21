@@ -12,7 +12,6 @@ import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { Text } from '@/components/ui/text/Text';
 import { HomeClientCertificatePasswordInput, type HomeClientCertificateControl } from '@/hooks/home/useHomeClientCertificate';
-import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { t } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 
@@ -70,7 +69,7 @@ function CertificateCard(props: Readonly<{ certificate: HomeClientCertificateCon
     const { candidate, origin, cancel } = props.certificate;
     const { onChoose } = props;
     const label = candidate?.label.trim() || t('homesJourneys.certificate.unnamed');
-    const host = origin ? toServerUrlDisplay(origin) : '';
+    const host = boundHost(origin);
     const issuer = candidate?.issuer?.trim();
     const actions = React.useMemo((): ItemAction[] => [
         { id: 'replace', title: t('homesJourneys.certificate.replace'), icon: 'arrows-clockwise', onPress: onChoose },
@@ -93,6 +92,11 @@ function CertificateCard(props: Readonly<{ certificate: HomeClientCertificateCon
                             {t('homesJourneys.certificate.validUntil', { date: formatCalendarDate(candidate.expiresAt) })}
                         </Text>
                     ) : issuer ? <Text variant="meta" style={styles.secondary} numberOfLines={1}>{issuer}</Text> : null}
+                    {host ? (
+                        <Text variant="meta" style={styles.secondary} numberOfLines={1} ellipsizeMode="middle">
+                            {t('homesJourneys.certificate.forAddress', { address: host })}
+                        </Text>
+                    ) : null}
                 </View>
                 <ItemRowActions
                     title={label}
@@ -105,6 +109,19 @@ function CertificateCard(props: Readonly<{ certificate: HomeClientCertificateCon
             </View>
         </SurfaceCard>
     );
+}
+
+/**
+ * The address the choice is bound to, as host and any non-default port ("harbor.dev:8443"): the hook binds a choice
+ * to one origin and drops it when the typed address leaves that origin, so this always names the current address.
+ */
+function boundHost(origin: string | null): string {
+    if (!origin) return '';
+    try {
+        return new URL(origin).host;
+    } catch {
+        return origin;
+    }
 }
 
 function CertificatePassword(props: Readonly<{ certificate: HomeClientCertificateControl; onChoose: () => void; testID: string }>) {
