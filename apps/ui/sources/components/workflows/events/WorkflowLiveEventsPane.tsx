@@ -280,7 +280,7 @@ const LiveEventBar = React.memo(function LiveEventBar(props: LiveEventProps) {
   return <LiveEventActions {...props} presentation={presentation} match={match} bar />;
 });
 
-/** What Add brings, Add to this workflow, and ⋯ (New workflow from this, Automate this…, Open in Events, Open …). */
+/** Add to this workflow and the Event's other actions. */
 function LiveEventActions(props: LiveEventProps & Readonly<{
   presentation: WorkflowEventPresentation;
   match: WorkflowEventMatchState;
@@ -311,7 +311,6 @@ function LiveEventActions(props: LiveEventProps & Readonly<{
   const addsLine = canAdd ? props.match.addsLine : null;
   // One primary in the pane (Add to this workflow); the rest of what the event allows waits behind its ⋯ (S2).
   const menu: WorkflowEventMenuItem[] = [
-    ...(intents.make === null ? [] : [{ id: 'make', title: t('workflows.events.newWorkflowFromThis'), run: intents.make }]),
     ...(intents.open === null ? [] : [{ id: 'automate', title: t('workflows.events.automate'), run: intents.open }]),
     { id: 'events', title: t('workflows.events.openInEvents'), run: () => router.push(createWorkflowEventRoute(eventKey) as never) },
     ...(open === null ? [] : [{ id: 'open', title: open.label, run: () => router.push(open.href as never) }]),

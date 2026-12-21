@@ -402,6 +402,69 @@ it('waits for the Machine display to settle before publishing an event title', a
   const machine = createMachineFixture({ id: 'awaiting-event-name' });
   const event = { key: 'pending-machine-online', kind: 'machine', machineId: machine.id, event: 'online',
     sourceRevision: 1, occurredAt: 300, coverage: 'retained' } as const satisfies WorkflowActivityFact;
+it('opens one event-seeded authoring entry from the mounted Event detail', async () => {
+  workflowResponse = async actionId => actionId === 'workflow.trigger.list'
+    ? { ok: true, result: { sets: [] } }
+    : { ok: true, result: { runs: [], metadataByRunId: {}, projection: 'activity' } };
+  const { WorkflowEventDetailPage } = await import('./WorkflowEventDetail');
+  const { useWorkflowEventsFeed } = await import('./WorkflowEventsList');
+  const { WorkflowSentenceBuilder } = await import('../sentence/WorkflowSentenceBuilder');
+  const events = await renderHook(() => useWorkflowEventsFeed(true));
+  const projection = events.getCurrent().feed.projection;
+  const event = { key: 'automate-machine-online', kind: 'machine', machineId: source.machineId, event: 'online',
+    sourceRevision: 1, occurredAt: Date.now(), coverage: 'live' } as const satisfies WorkflowActivityFact;
+  projection.apply([event]);
+  await vi.waitFor(() => expect(projection.getRow(event.key)).toEqual(event));
+  const detail = await renderScreen(<WorkflowEventDetailPage eventKey={event.key} />);
+
+  await vi.waitFor(() => expect(detail.findByTestId('workflow-events:detail:automate')).not.toBeNull());
+  expect(detail.findByTestId('workflow-events:detail:make')).toBeNull();
+  expect(detail.getTextContent()).toContain(t('workflows.events.automate'));
+  await detail.pressByTestIdAsync('workflow-events:detail:automate');
+  const [builder] = detail.findAllByType(WorkflowSentenceBuilder);
+  expect(builder?.props.intent.nativeEvent).toMatchObject({ machineId: source.machineId });
+  await detail.unmount();
+  await events.unmount();
+});
+
+it('groups filtered retained Events under their local calendar days', async () => {
+  const { WorkflowEventsRows } = await import('./WorkflowEventsList');
+  const today = new Date();
+  today.setHours(12, 0, 0, 0);
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const runs = [today, yesterday].map((date, index) => createWorkflowRunSummaryFixture({
+    id: `grouped-event-${index}`, state: 'succeeded', createdAt: date.toISOString(), finishedAt: date.toISOString(),
+  }));
+  const projection = createWorkflowActivityProjection();
+  projection.applyRetained(runs);
+  await vi.waitFor(() => expect(projection.getKeys()).toHaveLength(2));
+  const [todayKey, yesterdayKey] = projection.getKeys();
+  function Events() {
+    const keys = React.useSyncExternalStore(projection.subscribeKeys, projection.getKeys);
+    return <WorkflowEventsRows
+      feed={{ projection, keys, getKeys: projection.getKeys, getRow: projection.getRow,
+        subscribeRow: projection.subscribeRow, status: 'live', listeningSince: Date.now(), retained: null, error: null,
+        historyError: null, hasMore: false, loadingMore: false, loadMoreError: null,
+        async loadMore() {}, async readPage() { return null; }, async retry() {} }}
+      scope={null} filter="run" selectedKey={null} onSelect={() => {}} surface="plane" active={false} testID="dated-events" />;
+  }
+  const screen = await renderScreen(<Events />);
+  const headings = screen.getTextContent();
+  expect(headings).toContain(t('sessionHistory.today'));
+  expect(headings).toContain(t('sessionHistory.yesterday'));
+  expect(headings.indexOf(t('sessionHistory.today'))).toBeLessThan(headings.indexOf(t('sessionHistory.yesterday')));
+  expect(screen.findByTestId(`dated-events:row:${todayKey}`)).not.toBeNull();
+  expect(screen.findByTestId(`dated-events:row:${yesterdayKey}`)).not.toBeNull();
+  await act(async () => {
+    projection.applyRetained([{ ...runs[1]!, finishedAt: new Date(today.getTime() - 60_000).toISOString() }]);
+  });
+  await vi.waitFor(() => expect(screen.getTextContent()).not.toContain(t('sessionHistory.yesterday')));
+  expect(projection.getKeys()).toEqual([todayKey, yesterdayKey]);
+  await screen.unmount();
+  projection.dispose();
+});
+
   await publishMachineInventoryForTest(lifetime.scope, [{ ...machine, metadata: null, availability: undefined }]);
   const hook = await renderHook(() => useWorkflowEventPresentation(event, lifetime.scope));
   expect(hook.getCurrent()).toBeNull();
@@ -515,7 +578,9 @@ it('batches cold Events Session display demand for the viewport and pinned row o
     return path === '/v2/sessions/read-batch' || exactReads.includes(path) ? batchBoundary(url, init) : undefined;
   };
   const projection = createWorkflowActivityProjection();
-  const now = Date.now();
+  const day = new Date();
+  day.setHours(12, 0, 0, 0);
+  const now = day.getTime();
   const keys = Array.from({ length: 240 }, (_, index) => `event-${index}`);
   for (let start = 0; start < keys.length; start += 60) {
     projection.apply(keys.slice(start, start + 60).map((key, offset): WorkflowActivityFact => {
@@ -525,14 +590,15 @@ it('batches cold Events Session display demand for the viewport and pinned row o
     }));
     await vi.waitFor(() => expect(projection.getKeys()).toHaveLength(start + 60));
   }
-  const height = HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight;
-  let top = 0;
+  const { rowMinHeight: height, groupLabelHeight, groupLabelFirstPaddingTop } = HAPPIER_COLLECTION_LIST_METRICS;
+  const firstRowTop = groupLabelHeight + groupLabelFirstPaddingTop;
+  let top = firstRowTop;
   const listeners = new Set<() => void>();
   const tracker = {
     onScroll() {}, onLayout() {}, onContentSizeChange() {}, invalidateLayout() {}, getLayoutRevision: () => 0,
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     getWindow: () => ({ top, bottom: top + 2.5 * height }),
-    measureSpan: async (node: unknown) => typeof node === 'number' ? { top: node * height, height } : null,
+    measureSpan: async (node: unknown) => typeof node === 'number' ? { top: firstRowTop + node * height, height } : null,
   };
   const render = (filter: 'all' | 'machine' = 'all', scope = lifetime.scope) => <PluginUiScrollActivityProvider tracker={tracker}><WorkflowEventsRows
     feed={{ projection, keys, getKeys: projection.getKeys, getRow: projection.getRow, subscribeRow: projection.subscribeRow,
@@ -578,7 +644,7 @@ it('batches cold Events Session display demand for the viewport and pinned row o
   expect(exactReads).toEqual([]);
 
   await act(async () => {
-    top = 30.5 * height;
+    top = firstRowTop + 30.5 * height;
     for (const listener of [...listeners]) listener();
   });
   const scrolled = sessionIds.slice(30, 34);
@@ -586,14 +652,14 @@ it('batches cold Events Session display demand for the viewport and pinned row o
   expect(demanded()).toEqual([...scrolled, sessionIds.at(-1)]);
   await act(async () => { screen.update(render('machine')); });
   expect(demanded()).toEqual([]);
-  top = 0;
+  top = firstRowTop;
   await act(async () => { screen.update(render()); });
   expect(demanded()).toEqual(firstDemand);
   expect(batches).toEqual([firstDemand, [sessionIds[0]], scrolled]);
 
   // A cold row from the previous Account must never enter the next Account's display batch.
   await act(async () => { screen.update(render('machine', { ...lifetime.scope, accountId: 'previous-account' })); });
-  top = 60.5 * height;
+  top = firstRowTop + 60.5 * height;
   await act(async () => { screen.update(render('all', { ...lifetime.scope, accountId: 'previous-account' })); });
   expect(demanded()).toEqual([]);
   const publishedDemand: string[] = [];
@@ -758,11 +824,15 @@ it('skips formatSessionPath and session selectors when collapsed and avoids rebu
       try {
         // Spy calls during initial mount vs switching selection to sel-event-1:
         const deadlineMod = await import('@/hooks/session/sessionListRuntimeClock');
+        const { startOfNextLocalDayMs } = await import('@/sync/domains/session/listing/sessionListDateGroups');
         const clockSpy = vi.spyOn(deadlineMod, 'useSessionListRuntimeDeadlineNowMs');
-        clockSpy.mockClear();
-        await screen.update(renderRows('sel-event-1'));
-        expect(clockSpy).toHaveBeenCalledTimes(2);
-        clockSpy.mockRestore();
+        try {
+          await screen.update(renderRows('sel-event-1'));
+          const windowCalls = clockSpy.mock.calls.filter(([deadline]) => deadline !== startOfNextLocalDayMs);
+          expect(windowCalls).toHaveLength(2);
+        } finally {
+          clockSpy.mockRestore();
+        }
       } finally { await screen.unmount(); }
     } finally { presentationSpy.mockRestore(); }
   } finally {

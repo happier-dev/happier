@@ -49,7 +49,7 @@ export function ActivityEventTriggerPopover(props: Readonly<{
         | Readonly<{ kind: 'when'; when: SessionLifecycleWhen }>
         | Readonly<{ kind: 'eventSeed'; seed: PluginUiOpenAutomationEventRequestV1 }>;
     lifetime: ActiveServerAccountScopeLifetime;
-    anchorRef: React.RefObject<View | null>;
+    anchorRef: React.RefObject<View | React.ComponentRef<typeof View> | null>;
     onRequestClose: () => void;
     testID?: string;
     newTitle?: string;

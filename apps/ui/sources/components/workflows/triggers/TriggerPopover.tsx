@@ -108,7 +108,7 @@ export type TriggerWorkflowOption = WorkflowReferenceOption;
 type TriggerPopoverBaseProps = Readonly<{
     /** Lends this editor's controls to the currently mounted page. */
     currentUiContextCommandScope?: string;
-    anchorRef: React.RefObject<View | null>;
+    anchorRef: React.RefObject<View | React.ComponentRef<typeof View> | null>;
     onRequestClose: () => void;
     testID: string;
     /** A rail editor stays within its scroll viewport. */
@@ -205,7 +205,7 @@ type TriggerPopoverBaseProps = Readonly<{
 }>;
 
 export type TriggerPopoverShellProps = Readonly<{
-    anchorRef: React.RefObject<View | null>;
+    anchorRef: React.RefObject<View | React.ComponentRef<typeof View> | null>;
     boundaryRef?: React.ComponentProps<typeof Popover>['boundaryRef'];
     onRequestClose: () => void;
     open: true;

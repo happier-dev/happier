@@ -21,7 +21,7 @@ export function WorkflowEventMoreMenu(
     /** The event's title, read with the ⋯ by assistive technology. */
     hint: string;
     /** Where a builder or editor the menu opens hangs from. */
-    anchorRef: React.Ref<View>;
+    anchorRef: React.Ref<React.ComponentRef<typeof View>>;
     testID: string;
   }>,
 ) {
