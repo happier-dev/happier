@@ -255,7 +255,7 @@ it('publishes typed parameter inputs locally and submits them without persisting
     expect(console.parameterInputs.get('parameters')).toEqual([]);
 });
 
-it('continues the admitted read with its original SQL when the editor changes', async () => {
+it('retries the same admitted page after a failed or stopped Next, even after editing', async () => {
     const text = createConsoleState({ read: async () => null, write: async () => {} });
     const console = createConsole({
         consoleState: () => text, consoleSavedState: () => createConsoleSavedState(),
@@ -282,6 +282,20 @@ it('continues the admitted read with its original SQL when the editor changes', 
         operation: 'statement.run', target: descriptor.target, mode: 'read', statement: { sql: 'select 1', parameters: [] },
         demand: { rows: 1, window: { kind: 'rows', offset: 1 } },
     } });
+    const firstPage = console.execution.get('run').result;
+    next.controller.onSettled({ ok: true, result: { ok: false, status: 'failed', code: 'database_engine_error',
+        cause: { source: 'engine', code: '395', message: 'Read failed' } } });
+    expect(console.execution.get('run')).toMatchObject({ running: false, result: firstPage,
+        error: { code: 'database_engine_error', cause: { code: '395' } } });
+    const error = console.execution.get('run').error!;
+    console.dismissError(error);
+    expect(console.execution.get('run')).toEqual({ mode: 'read', running: false, result: firstPage });
+    const retry = { input: { statement: { sql: 'select 1' }, demand: { window: { offset: 1 } } } };
+    expect(await next.controller.prepare(gesture)).toMatchObject(retry);
+    await console.cancel();
+    next.controller.onSettled({ ok: false, errorCode: 'aborted', error: 'Stopped' });
+    expect(console.canContinue(console.execution.get('run').result)).toBe(true);
+    expect(await next.controller.prepare(gesture)).toMatchObject(retry);
     next.controller.onSettled({ ok: true, result: { ok: true, operation: 'statement.run', results: [{
         columns: [{ name: 'value', nativeType: 'INT', semanticType: 'integer' }],
         rows: [{ cells: [{ type: 'integer', value: '2' }] }],

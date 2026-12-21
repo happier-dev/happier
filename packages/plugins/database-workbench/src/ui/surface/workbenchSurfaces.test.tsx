@@ -285,15 +285,21 @@ it.each(['owner', 'guest'] as const)('opens the mounted Environment Console as %
   } finally { await page.dispose(); }
 });
 
-it('renders the next contributed SQL result page through the same mounted Console Action', async () => {
+it('keeps the active Console page available when the next contributed SQL page fails', async () => {
   const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'contributed' } as const;
   const selected: DatabaseDescriptorV1 = { ...descriptor, target, engine: 'clickhouse',
     access: { canRead: true, canWrite: false }, capabilities: [{ operation: 'statement.run', available: true }] };
   const sql = "SELECT number, 'a;b' FROM numbers(51)";
   const firstDemand = { rows: WORKBENCH_DISPLAY_PAGE_ROWS };
   const secondDemand = { ...firstDemand, window: { kind: 'rows' as const, offset: WORKBENCH_DISPLAY_PAGE_ROWS } };
+  let refuseNext = true;
   const dispatched = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async request => {
     const later = (request.input as { demand?: { window?: unknown } })?.demand?.window !== undefined;
+    if (later && refuseNext) {
+      refuseNext = false;
+      return { ok: true, result: { ok: false, status: 'failed', code: 'database_engine_error',
+        cause: { source: 'engine', code: '395', message: 'Page unavailable' } } };
+    }
     const result = DatabaseOperationResultV1Schema.parse({ ok: true, operation: 'statement.run', results: [{
       columns: [{ name: 'value', nativeType: 'UInt64', semanticType: 'integer' }],
       rows: [{ cells: [{ type: 'integer', value: later ? '201' : '101' }] }],
@@ -325,6 +331,10 @@ it('renders the next contributed SQL result page through the same mounted Consol
     expect(await page.getByText('101')).toBeTruthy();
     await act(async () => control.press('Next page'));
     expect(dispatched).toHaveBeenNthCalledWith(2, expect.objectContaining({ action, input: { ...input, demand: secondDemand } }));
+    expect(await page.getByText('Page unavailable')).toBeTruthy();
+    expect(await page.getByText('101')).toBeTruthy();
+    await act(async () => control.press('Next page'));
+    expect(dispatched).toHaveBeenNthCalledWith(3, expect.objectContaining({ action, input: { ...input, demand: secondDemand } }));
     expect(await page.getByText('201')).toBeTruthy();
     expect(await page.queryByText('101')).toBeUndefined();
   } finally { await page.dispose(); }

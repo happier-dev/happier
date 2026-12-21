@@ -40,13 +40,17 @@ describe('installed ClickHouse engine through Workbench', () => {
         const waiting = Promise.withResolvers<void>();
         const disconnected = Promise.withResolvers<void>();
         const submitted: string[] = [];
+        let refuseConnection = false;
         const fixture = createServer((request, response) => {
             let sql = '';
             request.setEncoding('utf8');
             request.on('data', chunk => { sql += chunk; });
             request.on('end', () => {
                 submitted.push(sql);
-                if (sql === 'SELECT 1') {
+                if (sql === 'SELECT 1' && refuseConnection) {
+                    response.writeHead(403, { 'X-ClickHouse-Exception-Code': '516' });
+                    response.end('Private native message');
+                } else if (sql === 'SELECT 1') {
                     response.end('["1"]\n["UInt8"]\n["1"]\n');
                 } else if (sql === 'SELECT failing') {
                     response.setHeader('X-ClickHouse-Exception-Tag', 'fixture-tag');
@@ -201,6 +205,22 @@ describe('installed ClickHouse engine through Workbench', () => {
                     abort.abort();
                     await stopped;
                     await disconnected.promise;
+                    refuseConnection = true;
+                    await producer?.dispose();
+                    producer = await demand.createProducer!(context);
+                    const refusal = {
+                        code: 'database_engine_error',
+                        data: { failureCause: { phase: 'database.connection.open', nativeErrorCode: '516' } },
+                    };
+                    const denied = await Promise.allSettled([
+                        testkit.invokeAction(describeId, { ...describe, oneTimeConnection }, invocation),
+                        testkit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1),
+                            { scope, savedSecretRef: 'fixture', label: 'Refused ClickHouse' }, invocation),
+                    ]);
+                    for (const result of denied) {
+                        expect.soft(result).toMatchObject({ status: 'rejected', reason: refusal });
+                        expect.soft(JSON.stringify(result)).not.toContain('Private native message');
+                    }
                 } finally {
                     await producer?.dispose();
                     await testkit.dispose();

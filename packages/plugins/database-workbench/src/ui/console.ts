@@ -6,6 +6,7 @@ import {
 import {
     DatabaseBuiltinEngineIdV1Schema,
     type DatabaseDescriptorV1,
+    type DatabaseFailureCauseV1,
     type DatabaseReadStatementInputV1,
     type DatabaseOperationResultV1,
     type DatabaseStatementV1,
@@ -44,6 +45,7 @@ export type ConsoleExecution = Readonly<{
     result?: DatabaseOperationResultV1;
     error?: Readonly<{
         message: string; hint?: string; code?: string; phase?: string; requestId?: string; outcomeUnknown?: true;
+        cause?: DatabaseFailureCauseV1;
         range?: ConsoleSelection; positionedIn?: string; statementRange?: ConsoleSelection;
     }>;
 }>;
@@ -85,7 +87,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                 if (page) {
                     const next = nextStatementPage(heldExecution.result);
                     if (!next || !originalRead) return null;
-                    execution.set('run', { ...heldExecution, running: true });
+                    execution.set('run', { mode, running: true, result: heldExecution.result });
                     const input = next.kind === 'provider'
                         ? { ...originalRead, pricing: next.request }
                         : { ...originalRead, demand: next.demand };
@@ -157,7 +159,8 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
             onSettled(value) {
                 if (closed) return;
                 const settled = databaseActionSettlement(value, explainMode ? 'statement.explain' : 'statement.run');
-                const mode = execution.get('run').mode;
+                const { mode, result: previousResult } = execution.get('run');
+                const retainedPage = page && previousResult?.ok ? previousResult : undefined;
                 if (settled.status === 'success') {
                     const result = settled.result;
                     if (result.ok) {
@@ -178,7 +181,8 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                         }
                         const characters = statement ? [...statement.sql] : [];
                         const offset = cause?.position && statement ? characters.slice(0, cause.position - 1).join('').length + statement.range.start : undefined;
-                        execution.set('run', { mode, running: false, result, error: { code: result.code,
+                        execution.set('run', { mode, running: false, result: retainedPage ?? result, error: { code: result.code,
+                            ...(cause ? { cause } : {}),
                             message: cause?.message ?? ('reason' in result ? result.reason ?? result.code : result.code),
                             ...(cause?.hint ? { hint: cause.hint } : {}),
                             ...(result.status === 'outcome_unknown' ? { outcomeUnknown: true } : {}),
@@ -190,13 +194,13 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                     const details = settled.details;
                     const detailPhase = details && typeof details === 'object' && 'phase' in details ? details.phase : undefined;
                     const phase = settled.failureCause?.phase ?? (typeof detailPhase === 'string' ? detailPhase : undefined);
-                    execution.set('run', { mode, running: false, error: {
+                    execution.set('run', { mode, running: false, result: retainedPage, error: {
                         code: settled.code, message: settled.message,
                         ...(phase ? { phase } : {}),
                         ...(settled.requestId ? { requestId: settled.requestId } : {}),
                         ...(settled.status === 'outcomeUnknown' ? { outcomeUnknown: true } : {}),
                     } });
-                } else execution.set('run', { mode, running: false });
+                } else execution.set('run', { mode, running: false, result: retainedPage });
                 submitted = [];
                 submittedSql = undefined;
             },
@@ -235,7 +239,9 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
         flushDraft,
         dismissError(error: NonNullable<ConsoleExecution['error']>) {
             const held = execution.get('run');
-            if (held.error === error) execution.set('run', { mode: held.mode, running: false });
+            if (held.error === error) execution.set('run', {
+                mode: held.mode, running: false, ...(held.result?.ok ? { result: held.result } : {}),
+            });
         },
         setSelection: (value: ConsoleSelection) => { const held = selection.get('selection'); if (held.start !== value.start || held.end !== value.end) selection.set('selection', value); },
         setMode: (mode: ConsoleExecution['mode']) => { const held = execution.get('run'); if (held.mode !== mode) execution.set('run', { ...held, mode }); },

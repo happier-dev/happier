@@ -371,7 +371,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
   const sql = useDatabaseConsole(props.targetKey);
   const host = useHostDatabaseWorkbench();
   const error = sql.error;
-  const cause = sql.result && !sql.result.ok && 'cause' in sql.result ? sql.result.cause : undefined;
+  const cause = error?.cause;
   const nativeErrorCode = cause?.code;
   const descriptor = instance.target(props.targetKey);
   // The host stops waiting immediately. The provider may still be processing cancellation.
@@ -589,7 +589,8 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
             description={[sql.error.hint, sql.error.outcomeUnknown || (sql.mode === 'write' && engineIsMysql) ? null
               : translate('plugins.database.console.nothingChanged', 'Nothing was changed.')].filter(Boolean).join('\n') || undefined}
           />
-        ) : (
+        ) : null)}
+        {sql.result?.ok || !sql.error ? (
           <>
             {cost ? (
               <ContentInset>
@@ -626,7 +627,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
               </ContentInset>
             ) : null}
           </>
-        ))}
+        ) : null}
       </Stack>
       {stacked ? (
         <ContentInset>

@@ -177,7 +177,15 @@ export const clickHouseEngine = {
                 return endpoint;
             } catch (error) {
                 const result = failure(error, signal);
-                throw new PluginError({ code: result.code, message: 'ClickHouse did not accept the connection.' });
+                const cause = 'cause' in result ? result.cause : undefined;
+                throw new PluginError({
+                    code: result.code,
+                    message: 'ClickHouse did not accept the connection.',
+                    ...(cause ? { failureCause: {
+                        phase: 'database.connection.open', errorClass: 'Error', errorCode: result.code,
+                        httpStatus: null, nativeErrorCode: cause.code,
+                    } } : {}),
+                });
             }
         },
         async execute(connection, input, signal) {
