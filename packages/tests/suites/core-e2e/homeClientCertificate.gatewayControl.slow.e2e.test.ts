@@ -6,8 +6,10 @@ import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { createHappierSocket } from '@happier-dev/sync-client/socket/createHappierSocket';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createPqEnrolledTestAccount, createTestAccountRecoveryAuth, createTestAuth } from '../../src/testkit/auth';
 import { startTestDaemon } from '../../src/testkit/daemon/daemon';
+import type { EnvOverrides } from '../../src/testkit/env';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -31,14 +33,14 @@ beforeAll(async () => {
   ]);
   const protectedHome = `https://127.0.0.1:${protectedPort}/home`;
   // The transport control uses the standard isolated Home databases, with no external database service to warm.
-  const startHome = (target: { name: string; port: number; url?: string }) =>
+  const startHome = (target: { name: string; port: number; url?: string; extraEnv: EnvOverrides }) =>
     startServerLight({
       testDir: join(testDir, target.name),
       dbProvider: 'sqlite',
       port: target.port,
       extraEnv: {
         ...(target.url ? { HAPPIER_PUBLIC_SERVER_URL: target.url, HAPPIER_CANONICAL_SERVER_URL: target.url } : {}),
-        HAPPIER_FEATURE_AUTH_MTLS__ENABLED: '0',
+        ...target.extraEnv,
       },
     });
   console.info('[mtls-qa] starting strict gateway and both source Homes');
@@ -48,9 +50,26 @@ beforeAll(async () => {
       homeUrl: `http://127.0.0.1:${homePort}`,
       ordinaryHomeUrl: `http://127.0.0.1:${controlPort}`,
     }).then(started => { gateway = started; console.info('[mtls-qa] gateway ready'); }),
-    startHome({ name: 'protected-home', port: homePort, url: protectedHome })
+    startHome({
+      name: 'protected-home', port: homePort, url: protectedHome,
+      extraEnv: { HAPPIER_FEATURE_AUTH_MTLS__ENABLED: '0' },
+    })
       .then(started => { home = started; console.info('[mtls-qa] protected source Home ready'); }),
-    startHome({ name: 'ordinary-home', port: controlPort })
+    startHome({
+      name: 'ordinary-home', port: controlPort,
+      extraEnv: {
+        HAPPIER_SERVER_TRUST_PROXY: '127.0.0.1',
+        HAPPIER_FEATURE_AUTH_MTLS__ENABLED: '1',
+        HAPPIER_FEATURE_AUTH_MTLS__MODE: 'forwarded',
+        HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: '1',
+        HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT: 'legacy_headers',
+        HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: 'subject_cn',
+        HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: '1',
+        HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+      },
+    })
       .then(started => { control = started; console.info('[mtls-qa] ordinary source Home ready'); }),
   ]);
   const failures = startup.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
@@ -63,7 +82,7 @@ afterAll(async () => {
 
 function requireSourceHome() {
   if (!gateway || !home || !control) throw new Error('Strict Home source fixture is unavailable');
-  return { gateway, home, protectedHome: `${gateway.origins.protected}/home` };
+  return { gateway, home, control, protectedHome: `${gateway.origins.protected}/home` };
 }
 
 test('Plan 1 F1 transport control admits ordinary recovery sign-in, upgrades and syncs through a strict Home gateway', async () => {
@@ -72,10 +91,8 @@ test('Plan 1 F1 transport control admits ordinary recovery sign-in, upgrades and
   let socket: ReturnType<typeof createHappierSocket>['socket'] | undefined;
   try {
     const ordinary = await connectToStrictHomeGateway(gateway, 'ordinary');
-    const withoutIdentity = await connectToStrictHomeGateway(gateway, 'protected');
     const withA = await connectToStrictHomeGateway(gateway, 'protected', 'A');
     expect(await ordinary.requestJson(`${gateway.origins.ordinary}/health`)).toMatchObject({ status: 200, data: { status: 'ok' } });
-    expect((await withoutIdentity.send(`${protectedHome}/health`)).status).toBe(400);
     expect(await withA.requestJson(`${protectedHome}/health`)).toMatchObject({ status: 200, data: { status: 'ok' } });
     const features = await withA.requestJson(`${protectedHome}/v1/features`);
     expect(features).toMatchObject({
@@ -116,6 +133,75 @@ test('Plan 1 F1 transport control admits ordinary recovery sign-in, upgrades and
     ]));
   } finally {
     socket?.close();
+  }
+});
+
+test.each([
+  { reason: 'missing certificate', identity: undefined },
+  { reason: 'wrong issuer', identity: 'rejected' },
+  { reason: 'expired certificate', identity: 'expired' },
+] as const)('Plan 1 F1 restores the same Account with a valid certificate after refusal for $reason', async ({ identity }) => {
+  const { gateway, home, protectedHome } = requireSourceHome();
+  const withA = await connectToStrictHomeGateway(gateway, 'protected', 'A');
+  const ordinary = await connectToStrictHomeGateway(gateway, 'ordinary');
+  const account = await createTestAuth(home.baseUrl);
+  const initial = await createTestAccountRecoveryAuth(protectedHome, account, 'ed25519', withA.requestJson);
+  const accountId = readAccountIdFromToken(initial.token);
+  expect(accountId).toBeTruthy();
+
+  const blocked = await connectToStrictHomeGateway(gateway, 'protected', identity);
+  expect((await blocked.send(`${protectedHome}/health`)).status).toBe(400);
+  expect(await ordinary.requestJson(`${gateway.origins.ordinary}/health`)).toMatchObject({
+    status: 200, data: { status: 'ok' },
+  });
+
+  const withB = await connectToStrictHomeGateway(gateway, 'protected', 'B');
+  const recovered = await createTestAccountRecoveryAuth(protectedHome, account, 'ed25519', withB.requestJson);
+  expect(readAccountIdFromToken(recovered.token)).toBe(accountId);
+  await expect.poll(() => gateway.observations()).toEqual(expect.arrayContaining([
+    expect.objectContaining({ port: Number(new URL(protectedHome).port), peer: 'B', verified: 'SUCCESS',
+      method: 'POST', route: 'prefixed_auth', status: 200 }),
+  ]));
+});
+
+test('Plan 2 F2 declines the unnormalized Traefik field and permits independent Account recovery', async () => {
+  const { control } = requireSourceHome();
+  const traefik = await createStrictHomeGatewayFixture({
+    kind: 'traefik',
+    nginxForwardedFormat: 'legacy_headers',
+    homeUrl: control.baseUrl,
+    ordinaryHomeUrl: control.baseUrl,
+  });
+  try {
+    const nginx = await connectToStrictHomeGateway(traefik, 'optional', 'A');
+    const client = await connectToStrictHomeGateway(traefik, 'protected', 'A');
+    const signIn = {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    };
+    const nginxHome = `${traefik.origins.optional}/home`;
+    const traefikHome = `${traefik.origins.protected}/home`;
+
+    // Both gateways verify the same leaf and forward client identity in their native formats.
+    const supported = await nginx.requestJson<{ success?: boolean; token?: string }>(
+      `${nginxHome}/v1/auth/mtls`, signIn,
+    );
+    expect(supported.status).toBe(200);
+    expect(supported.data.success).toBe(true);
+    expect(Boolean(supported.data.token)).toBe(true);
+    expect(await client.requestJson(`${traefikHome}/health`)).toMatchObject({ status: 200, data: { status: 'ok' } });
+    const account = await createTestAuth(control.baseUrl, { allowPlain: true });
+    const accountId = readAccountIdFromToken(account.token);
+    expect(accountId).toBeTruthy();
+
+    const unsupported = await client.requestJson<{ error?: string }>(`${traefikHome}/v1/auth/mtls`, signIn);
+    expect(unsupported.status).toBe(401);
+    expect(unsupported.data.error).toBe('mtls-required');
+    const recovered = await createTestAccountRecoveryAuth(traefikHome, account, 'ed25519', client.requestJson);
+    expect(readAccountIdFromToken(recovered.token)).toBe(accountId);
+  } finally {
+    await traefik.stop();
   }
 });
 
