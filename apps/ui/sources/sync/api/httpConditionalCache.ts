@@ -1,8 +1,8 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
-import * as tokenStorage from '@/auth/storage/tokenStorage';
-import type { AuthCredentials, HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { LruMap } from '@/utils/cache/lruMap';
 
 export type HttpConditionalTransportScope = Readonly<{
@@ -86,26 +86,16 @@ const scopeMetaByCacheKey = new Map<string, StoredScopeMeta>();
 const inFlightRequests = new Map<string, InFlightConditionalRequest>();
 let homeCredentialMutationUnsubscribe: (() => void) | null = null;
 
-function ensureHomeCredentialMutationObserver(): void {
+function ensureHomeCredentialChangeObserver(): void {
     if (homeCredentialMutationUnsubscribe !== null) return;
-    if (typeof tokenStorage.subscribeHomeCredentialMutations !== 'function') return;
-    homeCredentialMutationUnsubscribe = tokenStorage.subscribeHomeCredentialMutations(
-        (event: HomeCredentialMutationEvent) => {
-            if (
-                event.kind === 'credentials_set'
-                && event.previousCredentials?.token
-                && event.credentials?.token
-                && event.previousCredentials.token === event.credentials.token
-            ) {
-                return;
-            }
-            invalidateConditionalHttpCacheForServer({
-                serverId: event.serverId,
-                endpointUrl: event.serverUrl,
-                token: event.previousCredentials?.token ?? null,
-            });
-        },
-    );
+    homeCredentialMutationUnsubscribe = subscribeHomeCredentialChange((event, { accountLeft }) => {
+        if (!accountLeft) return;
+        invalidateConditionalHttpCacheForServer({
+            serverId: event.serverId,
+            endpointUrl: event.serverUrl,
+            token: event.previousCredentials?.token ?? null,
+        });
+    });
 }
 
 function normalizeString(value: string | null | undefined): string {
@@ -305,7 +295,7 @@ export function writeConditionalHttpCache<T>(
         clearConditionalHttpCacheEntry(cacheKey);
         return;
     }
-    ensureHomeCredentialMutationObserver();
+    ensureHomeCredentialChangeObserver();
     conditionalEntries.set(cacheKey, entry);
     scopeMetaByCacheKey.set(cacheKey, {
         namespace: scope.namespace,
@@ -442,7 +432,7 @@ export async function runCoalescedConditionalHttpRequest<T>(
     if (signal?.aborted) {
         throw signal.reason ?? createAbortError();
     }
-    ensureHomeCredentialMutationObserver();
+    ensureHomeCredentialChangeObserver();
     let entry = options?.fresh ? undefined : inFlightRequests.get(cacheKey);
     if (!entry) {
         const controller = new AbortController();

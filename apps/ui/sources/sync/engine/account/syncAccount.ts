@@ -75,39 +75,10 @@ import {
     invalidateAccountProfileHttpCache,
     resolveAccountProfileHttpCacheScope,
 } from '@/sync/api/account/accountProfileHttpCache';
-import {
-    readHomeAccountDepartures,
-    subscribeHomeCredentialChange,
-} from '@/sync/runtime/orchestration/homeAccountChange';
+import { readHomeAccountDepartures } from '@/sync/runtime/orchestration/homeAccountChange';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 export { invalidateAccountProfileHttpCache };
-
-let accountProfileDepartureSubscriptionInstalled = false;
-
-function ensureAccountProfileCacheDepartureSubscription(): void {
-    if (accountProfileDepartureSubscriptionInstalled) return;
-    accountProfileDepartureSubscriptionInstalled = true;
-    try {
-        subscribeHomeCredentialChange((event, { accountLeft }) => {
-            if (!accountLeft && !event.previousCredentials) return;
-            if (event.previousCredentials) {
-                invalidateAccountProfileHttpCache({
-                    credentials: event.previousCredentials,
-                    serverId: event.serverId,
-                });
-            }
-            if (event.credentials) {
-                invalidateAccountProfileHttpCache({
-                    credentials: event.credentials,
-                    serverId: event.serverId,
-                });
-            }
-        });
-    } catch {
-        accountProfileDepartureSubscriptionInstalled = false;
-    }
-}
 
 type HomeNotificationSettingsTarget = Readonly<{
     id: string;
@@ -483,8 +454,6 @@ export async function fetchAndApplyProfile(params: {
     const { credentials, applyProfile } = params;
     const shouldContinue = params.shouldContinue ?? (() => true);
     if (!shouldContinue()) return;
-
-    ensureAccountProfileCacheDepartureSubscription();
 
     const request = params.request ?? serverFetch;
     const query = new URLSearchParams();
