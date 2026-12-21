@@ -30,6 +30,7 @@ import { Text } from '@/components/ui/text/Text';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
+import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Modal } from '@/modal';
 import { CATALOG_SURFACE_CARD_DIMENSIONS } from '@/modal/components/card/commandSurfaceCard';
@@ -285,22 +286,24 @@ export function CapabilityListingDetail<Item>(props: Readonly<{
   const labels = React.useMemo(addLabels, []);
   const { config, item } = props;
   return (
-    <HappierCapabilityListingDetail<Item>
-      item={item}
-      itemKey={config.catalog.itemKey(item)}
-      renderDetail={config.renderDetail}
-      detailFooter={config.detailFooter}
-      detailScrollOffset={config.detailScrollOffset}
-      {...(config.onAdded === undefined ? {} : { onAdded: config.onAdded })}
-      onClose={props.onClose}
-      pushed={props.pushed}
-      phone={onPhone}
-      labels={labels}
-      host={HOST_SLOTS}
-      space={theme.space}
-      hairlineColor={theme.colors.border.subtle}
-      testID={config.testID}
-    />
+    <FloatingChromeClearedFrame style={{ flex: 1, minHeight: 0 }}>
+      <HappierCapabilityListingDetail<Item>
+        item={item}
+        itemKey={config.catalog.itemKey(item)}
+        renderDetail={config.renderDetail}
+        detailFooter={config.detailFooter}
+        detailScrollOffset={config.detailScrollOffset}
+        {...(config.onAdded === undefined ? {} : { onAdded: config.onAdded })}
+        onClose={props.onClose}
+        pushed={props.pushed}
+        phone={onPhone}
+        labels={labels}
+        host={HOST_SLOTS}
+        space={theme.space}
+        hairlineColor={theme.colors.border.subtle}
+        testID={config.testID}
+      />
+    </FloatingChromeClearedFrame>
   );
 }
 

@@ -9,8 +9,10 @@ import { HAPPIER_STATE_LINE_METRICS } from '@happier-dev/plugin-ui/presentation'
 
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/buildCapabilityCollectionAnatomy';
+import { SessionCockpitBottomChromeHeightContext } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { CustomModal } from '@/modal/components/CustomModal';
 import { CapabilityAddDetailAction, CapabilityAddModalBody, CapabilityListingDetail, capabilityAddChrome, type CapabilityAddModalConfig } from './CapabilityAddModal';
+import { CapabilityListingSections } from './CapabilityListingSections';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
 vi.mock('react-native-reanimated', async () => {
@@ -103,6 +105,40 @@ it('gives a retained listing the same full-width phone action as a cold pushed l
         root = createRoot(host);
         const cold = await render(390, true);
         expect(cold.rect('add:primary').width).toBeCloseTo(phone.rect('add:primary').width, 0);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+it('lets the last source link of a pushed Store listing scroll above the phone chrome', async () => {
+    setViewport(390);
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const chromeHeight = 56;
+    const listing = { ...config, renderDetail: () => <>
+        <View style={{ height: 900 }} />
+        <CapabilityListingSections testID="listing" facts={{ sourceTitle: 'Service templates',
+            catalogTemplateLicense: 'Apache-2.0', license: 'MIT',
+            links: { repository: 'https://github.com/louislam/uptime-kuma' } }} />
+    </> };
+    try {
+        await act(async () => root.render(<View style={{ height: 800, position: 'relative' }}>
+            <SessionCockpitBottomChromeHeightContext.Provider value={chromeHeight}>
+                <CapabilityListingDetail config={listing} item={entries[0]!} pushed />
+            </SessionCockpitBottomChromeHeightContext.Provider>
+            <View testID="phone-tabs" style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: chromeHeight }} />
+        </View>));
+        // The layout bridge replays the requested position in Chromium, where the scroller clamps to its end.
+        const viewport = host.querySelector<HTMLElement>('[data-testid="add:detail:docx"] > div');
+        expect(viewport).toBeInstanceOf(HTMLElement);
+        viewport!.scrollTop = 10_000;
+        const end = await measureWebLayout(host, { viewport: { width: 390, height: 800 } });
+        const project = end.rect('listing.source.link');
+        expect(project.top).toBeGreaterThan(0);
+        expect(project.bottom).toBeLessThanOrEqual(end.rect('phone-tabs').top);
+        expect(project.receivesPointer).toBe(true);
     } finally {
         await act(async () => root.unmount());
         host.remove();
