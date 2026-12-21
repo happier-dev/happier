@@ -2945,6 +2945,7 @@ const enAutomations = {
       disclosureDurablePush:
         'Webhook delivery is best effort before the provider durably commits the event. Use polling when gap detection matters.',
       sourceStatusUnreported: 'Waiting for the first report',
+      webhookTerminated: 'Webhook subscription ended.',
       webhookRenewalMachineNeeded: 'Webhook subscription expiring. Bring its Machine online to renew it.',
       sourceStatusUnavailable: 'Source status unavailable',
       sourceCatalogStatusUnavailable: 'Source currentness unavailable',

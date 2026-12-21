@@ -20,6 +20,8 @@ export const PLUGIN_WEBHOOK_ACCOUNT_PAYLOAD_BYTES_V1 = 2n * 1_024n * 1_024n * 1_
 export const PLUGIN_WEBHOOK_ACCOUNT_TERMINAL_ROWS_V1 = 100_000;
 /** Maximum queued age of one admitted or explicitly replayed delivery custody epoch. */
 export const PLUGIN_WEBHOOK_MAX_QUEUED_AGE_MS_V1 = 7 * 24 * 60 * 60 * 1_000;
+/** Metadata retention for accepted delivery identities after payload custody ends. */
+export const PLUGIN_WEBHOOK_SUCCESS_METADATA_RETENTION_MS_V1 = 7 * 24 * 60 * 60 * 1_000;
 
 export function resolvePluginWebhookDeliveryQuotaRejectionV1(params: Readonly<{
     endpointPayloadRows: number;

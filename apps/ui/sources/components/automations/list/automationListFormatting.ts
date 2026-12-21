@@ -78,6 +78,8 @@ export function formatAutomationTriggerObservationWarning(
     automationEnabled = true,
 ): string | null {
     if (!automationEnabled || !trigger?.enabled || trigger.kind !== 'pluginEvent') return null;
+    if (trigger.webhookDeliveryAttention === 'terminated') return t('automations.detail.event.webhookTerminated');
+    if (trigger.webhookDeliveryAttention === 'historyGap') return t('settingsPlugins.eventAutomationComposer.historyGapRecoveryTitle');
     return trigger.webhookRenewalWarning
         ? t('automations.detail.event.webhookRenewalMachineNeeded')
         : formatAutomationSourceStatusWarning(trigger.sourceStatus);

@@ -147,6 +147,7 @@ function triggerProjection(
         sourceStatus: status?.sourceStatus ?? null,
         sourceCatalogStatus: status?.sourceCatalogStatus ?? null,
         ...(status?.webhookRenewalWarning ? { webhookRenewalWarning: status.webhookRenewalWarning } : {}),
+        ...(status?.webhookDeliveryAttention ? { webhookDeliveryAttention: status.webhookDeliveryAttention } : {}),
         ...(includeDefinition ? { payloadSchema: status?.payloadSchema ?? null } : {}),
         ...(includeDefinition || includeObservationDisplayCarrier
             ? { triggerDefinitionEnvelope: required(trigger.definitionEnvelope, "definitionEnvelope") }

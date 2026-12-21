@@ -23,7 +23,7 @@ import {
     validatePluginWebhookStoredEnvelopeForAccountCurrentnessV1,
 } from "./storedEnvelope";
 import { markPluginWebhookAccountChangedInTxV1, markPluginWebhookAccountsChangedBatchInTxV1 } from "./accountChange";
-import { PLUGIN_WEBHOOK_MAX_QUEUED_AGE_MS_V1 } from "./policy";
+import { PLUGIN_WEBHOOK_MAX_QUEUED_AGE_MS_V1, PLUGIN_WEBHOOK_SUCCESS_METADATA_RETENTION_MS_V1 } from "./policy";
 import {
     isWorkerLeaseActive,
     workerLeaseActiveWhere,
@@ -34,7 +34,6 @@ const DAY_MS = 24 * 60 * 60 * 1_000;
 export const PLUGIN_WEBHOOK_LEASE_MS_V1 = 120_000;
 export const PLUGIN_WEBHOOK_MAX_CONTINUOUS_CLAIM_MS_V1 = 10 * 60_000;
 export const PLUGIN_WEBHOOK_MAX_ATTEMPTS_V1 = 12;
-const PLUGIN_WEBHOOK_SUCCESS_METADATA_RETENTION_MS_V1 = 7 * DAY_MS;
 const PLUGIN_WEBHOOK_DEAD_PAYLOAD_RETENTION_MS_V1 = 30 * DAY_MS;
 const PLUGIN_WEBHOOK_DEAD_METADATA_RETENTION_MS_V1 = 90 * DAY_MS;
 const DEFAULT_RECOVERY_BATCH_SIZE_V1 = 100;

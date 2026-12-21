@@ -3373,6 +3373,7 @@ export const zhHans: TranslationStructure = {
         disclosureSocket: '事件通过提供商自己的实时连接到达。连接间的缺失事件不会重放。',
         disclosureDurablePush: '提供商将事件持久保存之前，Webhook 投递只能尽力而为。如果需要检测缺失事件，请使用轮询。',
         sourceStatusUnreported: "等待首次上报",
+        webhookTerminated: "Webhook 订阅已结束。",
         webhookRenewalMachineNeeded: "Webhook 订阅即将到期。请让其机器上线以续订。",
         sourceStatusUnavailable: "来源状态不可用",
         sourceCatalogStatusUnavailable: "来源时效性不可用",

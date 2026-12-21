@@ -890,7 +890,10 @@ retained history cannot be recovered.
 If the Event offers **Deliver through Home webhook**, a Home with public
 HTTPS can receive signed deliveries while the Machine is offline. When
 History shows a subscription expiry warning, bring the declaring Machine
-online so it can renew with its local credential.
+online so it can renew with its local credential. In 0.3 development
+source, History also shows a provider-reported webhook history gap or an
+ended subscription. Deliveries from before the provider’s replay window
+remain unavailable.
 
 #### Database sampling events in 0.3 development source
 

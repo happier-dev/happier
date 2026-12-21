@@ -107,6 +107,16 @@ export type PluginWebhookIngestResultV1 =
     | Readonly<{ kind: "rejected"; statusCode: 429; code: "quotaExceeded" }>
     | Readonly<{ kind: "rejected"; statusCode: 403; code: "always_on_required" }>;
 
+function projectDeliveryAdmissionRefusal(
+    admitted: Exclude<AdmissionResultV1, { kind: "admitted" | "duplicate" }>,
+): Extract<PluginWebhookIngestResultV1, { kind: "rejected" }> {
+    if (admitted.kind === "alwaysOnRequired") return { kind: "rejected", statusCode: 403, code: "always_on_required" };
+    if (admitted.kind === "quotaExceeded") return { kind: "rejected", statusCode: 429, code: "quotaExceeded" };
+    return admitted.kind === "endpointUnavailable"
+        ? { kind: "rejected", statusCode: 404, code: "not_found" }
+        : { kind: "rejected", statusCode: 503, code: "unavailable" };
+}
+
 export type VerifiedPluginWebhookSignatureV1 = Readonly<{
     route: ActivePluginWebhookRouteV1;
     providerDeliveryId: string;
@@ -329,6 +339,29 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
             });
             const afterSep3415 = unavailableIfAborted();
             if (afterSep3415) return afterSep3415;
+            if (sep3415Result.kind === "control") {
+                const subscriptionId = readSingleHeader(params.headers, "x-mcp-subscription-id");
+                if (!subscriptionId) return { kind: "rejected", statusCode: 400, code: "invalid_payload" };
+                const receipt = await admitPluginWebhookDeliveryV1({
+                    endpointId: endpoint.endpointId,
+                    expectedEndpointRevision: endpoint.revision,
+                    routeId: route.routeId,
+                    verifierKind: route.verifierKind,
+                    ...(credentialVersionId ? { credentialVersionId } : {}),
+                    deliveryIdentityDigest: createPluginWebhookDeliveryIdentityDigestV1({
+                        verifierKind: route.verifierKind, routeId: route.routeId, providerDeliveryId,
+                    }),
+                    sep3415Control: { subscriptionId, control: sep3415Result.control },
+                    now,
+                    ...(params.deadlineAtMs === undefined ? {} : { deadlineAtMs: params.deadlineAtMs }),
+                    ...(params.signal ? { signal: params.signal } : {}),
+                });
+                const afterReceipt = unavailableIfAborted();
+                if (afterReceipt) return afterReceipt;
+                return receipt.kind === "admitted" || receipt.kind === "duplicate"
+                    ? { kind: "receiptAccepted" }
+                    : projectDeliveryAdmissionRefusal(receipt);
+            }
             if (sep3415Result.kind !== "sealForMachine") return sep3415Result;
             // A provider can sign the same MCP event with a different HTTP delivery ID.
             providerDeliveryId = buildSep3415EventDedupeKeyV1(endpoint.sourceInstanceId, sep3415Result.eventId);
@@ -408,11 +441,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
                 ...(notice ? { hostedStatusNotice: notice } : {}),
             };
         }
-        if (admitted.kind === "alwaysOnRequired") return { kind: "rejected", statusCode: 403, code: "always_on_required" };
-        if (admitted.kind === "quotaExceeded") return { kind: "rejected", statusCode: 429, code: "quotaExceeded" };
-        return admitted.kind === "endpointUnavailable"
-            ? { kind: "rejected", statusCode: 404, code: "not_found" }
-            : { kind: "rejected", statusCode: 503, code: "unavailable" };
+        return projectDeliveryAdmissionRefusal(admitted);
     } finally {
         await resolvedReservation?.release();
     }

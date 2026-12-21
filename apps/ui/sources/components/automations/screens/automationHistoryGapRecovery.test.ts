@@ -945,4 +945,45 @@ describe('AutomationHistoryGapRecoveryAction', () => {
             readEventTrigger(currentAutomation).sourceStatus,
         );
     });
+
+    it.each([
+        ['historyGap', 'settingsPlugins.eventAutomationComposer.historyGapRecoveryTitle'],
+        ['terminated', 'automations.detail.event.webhookTerminated'],
+    ] as const)('shows Home webhook delivery attention %s in Workflow trigger History', async (attention, reason) => {
+        const { t } = await import('@/text');
+        const { t: translateNotice } = await vi.importActual<typeof import('@/text')>('@/text');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const trigger = eventTrigger({
+            observation: { kind: 'durablePush', webhookEndpointId: 'home-mcp-webhook', endpointMaterializationRef: null, observationStartsAt: 1 },
+            sourceStatus: null,
+            webhookDeliveryAttention: attention,
+        });
+        home.answer(SERVER_ID, '/v3/automations', {
+            body: AutomationDefinitionListResponseSchema.parse({
+                automations: [automation({ updatedAt: 2, triggers: [trigger] })],
+                nextCursor: null,
+            }),
+        });
+        await sync.refreshAutomations();
+        expect(storage.getState().automations[AUTOMATION_ID]?.triggers).toMatchObject([{
+            id: TRIGGER_ID,
+            observation: { kind: 'durablePush' },
+            sourceStatus: null,
+            webhookDeliveryAttention: attention,
+        }]);
+
+        const screen = await renderTriggerHistory();
+        try {
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('workflows.empty.runsTitle')));
+            const historyId = `session-work-trigger-history:${AUTOMATION_ID}`;
+            expect(screen.findByTestId(historyId)).not.toBeNull();
+            expect(home.requestsFor(WORKFLOW_HISTORY_PATH).length).toBeGreaterThan(0);
+            expect(screen.findByTestId(`${historyId}-observation`)).not.toBeNull();
+            expect(screen.findHostByTestId(`${historyId}-observation-text`)?.props.children).toBe(translateNotice(reason));
+            expect(screen.findByTestId('automation-history-gap-recovery')).toBeNull();
+            expect(actionRequests).toHaveLength(0);
+        } finally {
+            await screen.unmount();
+        }
+    });
 });

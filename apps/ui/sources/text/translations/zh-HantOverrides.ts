@@ -2528,6 +2528,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 
     automations: {
         ...automationTriggerSetTranslations['zh-Hant'],
+        event: {
+            webhookTerminated: 'Webhook 訂閱已結束。',
+        },
         unsupportedReference: ({ reference }: { reference: string }) =>
             `工作流程只會儲存訊息內容，因此 ${reference} 將不再指向你選擇的對象。請從訊息中移除，或改為提及檔案路徑。`,
         list: {

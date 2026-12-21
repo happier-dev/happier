@@ -1,12 +1,51 @@
-import { AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1 } from "@happier-dev/protocol/automations/automationTriggerProjectionV1";
-import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1, SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 } from "@happier-dev/protocol/mcp/protocol2026V1";
+import {
+    AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1,
+    AutomationWebhookDeliveryAttentionV1Schema,
+} from "@happier-dev/protocol/automations/automationTriggerProjectionV1";
+import {
+    SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
+    SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1,
+    type McpEventsSubscribeResult,
+} from "@happier-dev/protocol/mcp/protocol2026V1";
 import type { Prisma } from "@prisma/client";
 
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
+import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/prisma";
 
-type Sep3415PolicyField = "sep3415Subscription" | "sep3415ReplayCursor";
+const SEP3415_RENEWAL_LEAD_MS_V1 = 15 * 60_000;
+type Sep3415PolicyField = "sep3415Subscription" | "sep3415ReplayCursor" | "sep3415DeliveryAttention";
+
+export function sep3415RenewalDeadline(now: Date): Date {
+    return new Date(now.getTime() + SEP3415_RENEWAL_LEAD_MS_V1);
+}
+
+export type Sep3415SubscriptionGrant = Readonly<{
+    subscriptionId?: string;
+    expiresAt?: string | null;
+    cursor?: string;
+    truncated?: boolean;
+}>;
+
+/** Published refreshBefore wins even when null; absence alone allows the legacy field. */
+export function normalizeSep3415SubscriptionGrant(result: McpEventsSubscribeResult): Sep3415SubscriptionGrant | null {
+    const expiresAt = result.refreshBefore === undefined ? result.expiresAt : result.refreshBefore;
+    const expiryMs = typeof expiresAt === "string" ? Date.parse(expiresAt) : undefined;
+    if (expiryMs !== undefined && !Number.isFinite(expiryMs)) return null;
+    return {
+        subscriptionId: result.id ?? result.subscriptionId,
+        expiresAt: expiryMs === undefined ? expiresAt : new Date(expiryMs).toISOString(),
+        ...(typeof result.cursor === "string" ? { cursor: result.cursor } : {}),
+        ...(result.truncated ? { truncated: true } : {}),
+    };
+}
+
+export function readStoredSep3415DeliveryAttention(policy: unknown) {
+    if (!policy || typeof policy !== "object" || !("sep3415DeliveryAttention" in policy)) return undefined;
+    const parsed = AutomationWebhookDeliveryAttentionV1Schema.safeParse(policy.sep3415DeliveryAttention);
+    return parsed.success ? parsed.data : undefined;
+}
 
 export function readStoredSep3415ReplayCursor(policy: unknown): string | undefined {
     if (!policy || typeof policy !== "object" || !("sep3415ReplayCursor" in policy)) return undefined;
@@ -32,20 +71,125 @@ export function sep3415RoutingPolicySql() {
         if (dialect === "mysql") return sql`JSON_UNQUOTE(JSON_EXTRACT(${policy}, ${path}))`;
         return sql`json_extract(${policy}, ${path})`;
     };
-    return { sql, join, identifier, withPolicyField, readPolicyText };
+    const clearRenewalWarning = (source: Prisma.Sql) => {
+        const path = "$.sep3415Subscription.warningCode";
+        if (dialect === "postgres") return sql`${source} #- '{sep3415Subscription,warningCode}'`;
+        if (dialect === "mysql") return sql`JSON_REMOVE(${source}, ${path})`;
+        return sql`json_remove(${source}, ${path})`;
+    };
+    const activeGrant = sql`COALESCE(${readPolicyText("sep3415DeliveryAttention")}, '') <> 'terminated'`;
+    const dueGrant = (now: Date) => {
+        const expiry = readPolicyText("sep3415Subscription", "expiresAt");
+        const deadline = sep3415RenewalDeadline(now).toISOString();
+        // PostgreSQL 14 supports timezone-aware JSONPath and can ignore invalid retained strings.
+        if (dialect === "postgres") return sql`
+            jsonb_path_exists_tz(${policy},
+                'strict $.sep3415Subscription.expiresAt ? (@.datetime() <= $deadline.datetime())'::jsonpath,
+                jsonb_build_object('deadline', CAST(${deadline} AS text)), TRUE)`;
+        if (dialect === "mysql") {
+            // Convert an explicit provider offset to UTC without depending on the connection time zone.
+            const offset = sql`RIGHT(${expiry}, 6)`;
+            return sql`
+                CASE
+                    WHEN ${offset} REGEXP '^[+-][0-9]{2}:[0-9]{2}$' THEN CONVERT_TZ(
+                        CAST(LEFT(${expiry}, CHAR_LENGTH(${expiry}) - 6) AS DATETIME(6)), ${offset}, '+00:00')
+                    WHEN RIGHT(${expiry}, 1) = 'Z' THEN CAST(LEFT(${expiry}, CHAR_LENGTH(${expiry}) - 1) AS DATETIME(6))
+                    ELSE CAST(${expiry} AS DATETIME(6))
+                END <= CAST(${deadline.slice(0, -1)} AS DATETIME(6))`;
+        }
+        return sql`julianday(${expiry}) <= julianday(${deadline})`;
+    };
+    const policyAsText = dialect === "sqlite" ? sql`json(${policy})`
+        : dialect === "mysql" ? sql`CAST(${policy} AS CHAR)` : sql`CAST(${policy} AS TEXT)`;
+    return { sql, join, identifier, withPolicyField, readPolicyText, clearRenewalWarning, activeGrant, dueGrant, policyAsText };
+}
+
+/** Select finite, due grants in storage before paging or opening policy and credentials. */
+export async function readDueSep3415WebhookSubscriptions(params: Readonly<{
+    now: Date;
+    afterEndpointId?: string;
+    batchSize?: number;
+    target?: Readonly<{ accountId: string; machineId: string; installationId: string }>;
+}>) {
+    const { sql, identifier, readPolicyText, activeGrant, dueGrant, policyAsText } = sep3415RoutingPolicySql();
+    const { afterEndpointId, batchSize, target } = params;
+    const after = afterEndpointId === undefined ? sql`` : sql`AND ${identifier("id")} > ${afterEndpointId}`;
+    const limit = batchSize === undefined ? sql`` : sql`LIMIT ${batchSize}`;
+    const addressed = target === undefined ? sql`` : sql`
+        AND ${identifier("accountId")} = ${target.accountId}
+        AND ${identifier("targetMachineId")} = ${target.machineId}
+        AND ${identifier("targetMachineInstallationId")} = ${target.installationId}
+        AND ${identifier("targetMaterializationId")} IS NOT NULL
+        AND ${identifier("providerRepositoryHookId")} IS NOT NULL`;
+    const rows = await db.$queryRaw<Array<{
+        id: string;
+        routeId: string;
+        accountId: string;
+        targetMachineId: string | null;
+        targetMaterializationId: string | null;
+        sourceInstanceId: string | null;
+        policyJson: string;
+    }>>(sql`
+        SELECT ${identifier("id")}, ${identifier("routeId")}, ${identifier("accountId")},
+            ${identifier("targetMachineId")}, ${identifier("targetMaterializationId")},
+            ${identifier("sourceInstanceId")}, ${policyAsText} AS ${identifier("policyJson")}
+        FROM ${identifier("PluginWebhookEndpoint")}
+        WHERE ${identifier("pluginId")} = ${SEP3415_MCP_EVENTS_PLUGIN_ID_V1}
+            AND ${identifier("accountId")} IS NOT NULL
+            AND ${identifier("enabled")} = TRUE
+            AND ${identifier("revokedAt")} IS NULL
+            AND ${identifier("releasedAt")} IS NULL
+            AND ${readPolicyText("sep3415Subscription", "subscriptionId")} IS NOT NULL
+            AND ${activeGrant}
+            AND ${dueGrant(params.now)}
+            ${addressed} ${after}
+        ORDER BY ${identifier("id")} ASC ${limit}
+    `);
+    return rows.map(({ policyJson, ...endpoint }) => ({ ...endpoint, routingPolicy: JSON.parse(policyJson) as unknown }));
 }
 
 /** The signed route advances its safe watermark in the same commit as the admitted occurrence. */
 export async function writeSep3415ReplayCursorTx(tx: Tx, endpointId: string, cursor: string): Promise<void> {
-    const { sql, identifier, withPolicyField, readPolicyText } = sep3415RoutingPolicySql();
+    const { sql, identifier, withPolicyField, readPolicyText, activeGrant } = sep3415RoutingPolicySql();
     const current = readPolicyText("sep3415ReplayCursor");
     await tx.$executeRaw(sql`
         UPDATE ${identifier("PluginWebhookEndpoint")}
         SET ${identifier("routingPolicy")} = ${withPolicyField("sep3415ReplayCursor", cursor)}
         WHERE ${identifier("id")} = ${endpointId}
             AND ${readPolicyText("sep3415Subscription", "subscriptionId")} IS NOT NULL
+            AND ${activeGrant}
             AND (${current} IS NULL OR ${current} <> ${cursor})
     `);
+}
+
+export type Sep3415WebhookControl =
+    | Readonly<{ kind: "gap"; cursor: string }>
+    | Readonly<{ kind: "terminated" }>;
+
+/** Apply an authenticated control to its active grant after the delivery store deduplicates it. */
+export async function writeSep3415WebhookControlTx(tx: Tx, params: Readonly<{
+    endpointId: string;
+    subscriptionId: string;
+    control: Sep3415WebhookControl;
+}>): Promise<boolean> {
+    const { sql, identifier, withPolicyField, readPolicyText, clearRenewalWarning, activeGrant } = sep3415RoutingPolicySql();
+    const { control } = params;
+    const attention = control.kind === "gap" ? "historyGap" : "terminated";
+    const next = withPolicyField("sep3415DeliveryAttention", attention);
+    const policy = control.kind === "gap"
+        ? withPolicyField("sep3415ReplayCursor", control.cursor, next)
+        : clearRenewalWarning(next);
+    const changed = await tx.$executeRaw(sql`
+        UPDATE ${identifier("PluginWebhookEndpoint")}
+        SET ${identifier("routingPolicy")} = ${policy}
+        WHERE ${identifier("id")} = ${params.endpointId}
+            AND ${identifier("enabled")} = TRUE
+            AND ${identifier("revokedAt")} IS NULL
+            AND ${identifier("releasedAt")} IS NULL
+            AND ${readPolicyText("sep3415Subscription", "subscriptionId")} = ${params.subscriptionId}
+            AND ${activeGrant}
+    `);
+    return changed > 0;
 }
 
 export function isSep3415WebhookContributionV1(pluginId: string | null, localId: string | null): boolean {

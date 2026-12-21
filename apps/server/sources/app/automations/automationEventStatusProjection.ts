@@ -1,5 +1,5 @@
 import { AutomationEventSourceStatusV1Schema, explainAutomationEventSourceStatusV1, type AutomationEventSourceStatusV1 } from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
-import { AutomationEventSourceCatalogStatusSchema, type AutomationEventSourceCatalogStatus } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
+import { AutomationEventSourceCatalogStatusSchema, type AutomationEventSourceCatalogStatus, type AutomationWebhookDeliveryAttentionV1 } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
 import { automationEventSourceCatalogScopeKeyV1, type AutomationEventSourceCatalogScopeKeyV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { type PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 
@@ -10,7 +10,7 @@ import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/
 import type { AutomationTriggerSummarySource, AutomationTriggerItem } from "./automationTypes";
 
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
-import { readStoredSep3415SubscriptionMetadata, type Sep3415StoredSubscriptionMetadataV1 } from '@/app/plugins/webhooks/sep3415SubscriptionMetadata';
+import { readStoredSep3415DeliveryAttention, readStoredSep3415SubscriptionMetadata, type Sep3415StoredSubscriptionMetadataV1 } from '@/app/plugins/webhooks/sep3415SubscriptionMetadata';
 
 import { loadAutomationEventPayloadSchemas } from './automationEventPayloadSchemaProjection';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
@@ -20,6 +20,7 @@ export type AutomationEventStatusProjection = Readonly<{
     sourceStatus: AutomationEventSourceStatusV1 | null;
     sourceCatalogStatus: AutomationEventSourceCatalogStatus | null;
     webhookRenewalWarning?: NonNullable<Sep3415StoredSubscriptionMetadataV1['warningCode']>;
+    webhookDeliveryAttention?: AutomationWebhookDeliveryAttentionV1;
     durablePushEndpointMaterializationRef: PluginMachineMaterializationRefV1 | null;
 }>;
 
@@ -293,7 +294,7 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
     const catalogLookups = new Map<string, Omit<CatalogStatusLookup, "triggerId">>();
     const catalogLookupKeysByTriggerId = new Map<string, string>();
     const currentReporterByTriggerId = new Map<string, CurrentSourceReporter>();
-    const webhookRenewalWarningsByTrigger = new Map<string, NonNullable<AutomationEventStatusProjection["webhookRenewalWarning"]>>();
+    const webhookHealthByTrigger = new Map<string, Pick<AutomationEventStatusProjection, "webhookRenewalWarning" | "webhookDeliveryAttention">>();
     const durablePushEndpointMaterializationRefByTriggerId = new Map<
         string,
         PluginMachineMaterializationRefV1
@@ -324,7 +325,16 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
             endpoint === undefined
             || endpoint.accountId !== automation.accountId
             || endpoint.pluginId !== trigger.eventPluginId
-            || endpoint.targetMachineId === null
+        ) continue;
+        if (endpoint.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1) {
+            const webhookRenewalWarning = readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy)?.warningCode;
+            const webhookDeliveryAttention = readStoredSep3415DeliveryAttention(endpoint.routingPolicy);
+            if (webhookRenewalWarning || webhookDeliveryAttention) {
+                webhookHealthByTrigger.set(trigger.id, { webhookRenewalWarning, webhookDeliveryAttention });
+            }
+        }
+        if (
+            endpoint.targetMachineId === null
             || endpoint.targetMachineInstallationId === null
             || endpoint.targetMaterializationId === null
         ) continue;
@@ -346,10 +356,6 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
             pluginId: endpoint.pluginId,
         });
         registerCatalogLookup(durablePush);
-        if (endpoint.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1) {
-            const warningCode = readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy)?.warningCode;
-            if (warningCode) webhookRenewalWarningsByTrigger.set(trigger.id, warningCode);
-        }
     }
 
     const readPayloadSchemas = () => params.includePayloadSchemas
@@ -461,9 +467,8 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
         const current = projections.get(trigger.id);
         if (current === undefined) continue;
         const catalogLookupKey = catalogLookupKeysByTriggerId.get(trigger.id);
-        const webhookRenewalWarning = webhookRenewalWarningsByTrigger.get(trigger.id);
         projections.set(trigger.id, {
-            ...(webhookRenewalWarning === undefined ? {} : { webhookRenewalWarning }),
+            ...webhookHealthByTrigger.get(trigger.id),
             ...(payloadSchemas ? { payloadSchema: payloadSchemas.get(trigger.id) ?? null } : {}),
             sourceStatus: sourceStatusByTriggerId.get(trigger.id) ?? null,
             sourceCatalogStatus: catalogLookupKey === undefined
