@@ -779,23 +779,40 @@ async function resolveSelectedLoopSource(
   return await readInvocationResultPath(await store.readByLogicalInvocation(selection.recordId), selection.path, store, frame, context.deps.sessionContext);
 }
 
+/** A freed slot passes straight to the next queued branch, so every holder releases exactly once. */
 class OptionalSemaphore {
   private active = 0;
   private readonly waiters: Array<() => void> = [];
   constructor(private readonly maximum: number | undefined) {}
   async run<T>(operation: () => Promise<T>, onWaiting?: () => Promise<void>, assertOpen?: () => void): Promise<T> {
     if (this.maximum !== undefined && this.active >= this.maximum) {
-      await onWaiting?.();
-      await new Promise<void>((resolve) => this.waiters.push(resolve));
+      // Queue before recording the wait: a slot freed meanwhile is handed to this branch.
+      let wake!: () => void;
+      const turn = new Promise<void>((resolve) => { wake = resolve; });
+      this.waiters.push(wake);
+      try {
+        await onWaiting?.();
+      } catch (error) {
+        const queued = this.waiters.indexOf(wake);
+        if (queued >= 0) this.waiters.splice(queued, 1);
+        else this.release();
+        throw error;
+      }
+      await turn;
+    } else {
+      this.active += 1;
     }
-    assertOpen?.();
-    this.active += 1;
     try {
+      assertOpen?.();
       return await operation();
     } finally {
-      this.active -= 1;
-      this.waiters.shift()?.();
+      this.release();
     }
+  }
+  private release(): void {
+    const next = this.waiters.shift();
+    if (next) next();
+    else this.active -= 1;
   }
 }
 
@@ -2340,7 +2357,8 @@ async function executeBlock(
       }, async () => {
         await persistWaitingForCapacity({ owner: block, source: { kind: 'branch', branchId: branch.id }, scope: branchScope, context,
           parentKey: containerKey, memberOrdinal: String(block.branches.indexOf(branch)) });
-      }, () => assertWorkflowAbortSignal(branchContext))));
+      // A fail-stop is settled by the branch itself (it closes its waiting record); only the Run's own stop ends a queued turn here.
+      }, () => assertWorkflowAbortSignal(context))));
       const rejectedBranch = branchSettlements.find(
         (settlement): settlement is PromiseRejectedResult => settlement.status === 'rejected',
       );

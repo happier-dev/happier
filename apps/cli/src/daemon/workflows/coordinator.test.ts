@@ -2256,6 +2256,66 @@ describe('workflow coordinator', () => {
     expect([...baseStore.records.values()].filter(record => record.blockId === 'work')).toHaveLength(2);
   });
 
+  describe('parallel branch capacity', () => {
+    const capped = (failurePolicy: 'fail_stop' | 'collect_outcomes') => definition([{ kind: 'parallel', id: 'lanes', maxConcurrent: 1,
+      failurePolicy, branches: ['a', 'b', 'c'].map(id => ({ id: `branch-${id}`, blocks: [freshStep(id)] })) }]);
+    /** A capped group that leaks its slot never settles; observe the settlement instead of waiting out the test. */
+    const settle = async <T,>(running: Promise<T>): Promise<T> => {
+      let outcome: { value: T } | undefined;
+      void running.then(value => { outcome = { value }; });
+      await vi.waitFor(() => expect(outcome, 'the capped Parallel group settles').toBeDefined(), { timeout: 3_000 });
+      return outcome!.value;
+    };
+    const branchRows = (store: ReturnType<typeof createInMemoryWorkflowCoordinatorStore>) => [...store.records.values()]
+      .filter(record => record.blockId === 'lanes' && record.path.scope.some(part => part.kind === 'branch'));
+
+    it('settles every queued branch when a fail-stop closes the capped group', async () => {
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const started: string[] = [];
+      const outcome = await settle(createWorkflowCoordinator({ store, resolveWorkspace, executeStep: async ({ step }) => {
+        started.push(step.id);
+        // Both siblings are durably waiting for the one slot before the first branch fails.
+        await vi.waitFor(() => expect(branchRows(store).filter(row => row.lifecycle === 'waiting_for_capacity')).toHaveLength(2));
+        return { kind: 'failed', code: 'command_failed' };
+      } }).run({ runId: 'capped-fail-stop', definition: capped('fail_stop'), inputs: {}, executionTarget, authorization }));
+
+      // A non-collectable branch failure stops the Run as interrupted with its code, like the uncapped fail-stop case.
+      expect(outcome).toEqual({ state: 'interrupted', reason: 'command_failed' });
+      expect(started).toEqual(['a']);
+      // The failing branch settles its own row; the two queued siblings close as fail-stop cancellations.
+      const queued = branchRows(store).filter(row => row.path.scope.some(part => part.kind === 'branch' && part.branchId !== 'branch-a'));
+      expect(queued.map(row => row.lifecycle)).toEqual(['cancelled', 'cancelled']);
+      expect(queued.every(row => row.reason?.startsWith('container_fail_stop:'))).toBe(true);
+    });
+
+    it('starts each queued branch when the slot frees before its waiting record commits', async () => {
+      const baseStore = createInMemoryWorkflowCoordinatorStore();
+      let firstDone!: () => void;
+      const firstSettled = new Promise<void>(resolve => { firstDone = resolve; });
+      const ensureIntent = baseStore.ensureIntent.bind(baseStore);
+      const store = Object.assign(baseStore, {
+        ensureIntent: async (invocation: Parameters<typeof ensureIntent>[0]) => {
+          if (invocation.lifecycle === 'waiting_for_capacity') {
+            // The first branch completes and releases its slot while both waiting records are still in flight.
+            await firstSettled;
+            for (let turn = 0; turn < 5; turn += 1) await new Promise<void>(resolve => setImmediate(resolve));
+          }
+          return await ensureIntent(invocation);
+        },
+      });
+      const started: string[] = [];
+      const outcome = await settle(createWorkflowCoordinator({ store, resolveWorkspace, executeStep: async ({ step }) => {
+        started.push(step.id);
+        if (step.id === 'a') firstDone();
+        return { kind: 'completed', result: step.id };
+      } }).run({ runId: 'capped-late-waiting', definition: capped('collect_outcomes'), inputs: {}, executionTarget, authorization }));
+
+      expect(outcome.state).toBe('succeeded');
+      expect(started.sort()).toEqual(['a', 'b', 'c']);
+      expect(branchRows(store).some(row => row.lifecycle === 'waiting_for_capacity')).toBe(false);
+    });
+  });
+
   it('does not invent a concurrency fallback when maxConcurrent is omitted', async () => {
     const releases: Array<() => void> = [];
     let started = 0;
