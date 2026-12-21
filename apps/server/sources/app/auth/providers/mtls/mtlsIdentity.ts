@@ -103,9 +103,9 @@ export function acceptsMtlsIdentityBinding(
     env: NodeJS.ProcessEnv,
     existing: Readonly<{ providerUserId: string; profile: unknown; eligibilityStatus: string }>,
     identity: MtlsIdentity,
+    settings = readAuthMtlsFeatureEnv(env),
 ): boolean {
     if (existing.providerUserId !== identity.providerUserId || existing.eligibilityStatus === "ineligible") return false;
-    const settings = readAuthMtlsFeatureEnv(env);
     const mapping = readMtlsMappingAdmission(env, settings);
     const previous = MtlsIdentityProfileSchema.safeParse(existing.profile);
     if (mapping === "changed" || (mapping === "unrecorded" && (!previous.success
@@ -119,9 +119,7 @@ type MtlsRequestInput = Readonly<{
     request: Pick<IncomingMessage, 'socket'> & Partial<Pick<IncomingMessage, 'headersDistinct'>>;
 }>;
 
-export function resolveMtlsIdentityFromForwardedHeaders(params: MtlsRequestInput): MtlsIdentity | null {
-    if (!isCertificateGatewayRequest(params.request)) return null;
-    const mtlsEnv = readAuthMtlsFeatureEnv(params.env);
+function readForwardedMtlsIdentity(params: MtlsRequestInput, mtlsEnv: AuthMtlsFeatureEnv): MtlsIdentity | null {
     if (!mtlsEnv.trustForwardedHeaders) return null;
     const email = normalizeEmailLikeIdentity(readSingleHeader(params.headers, params.request, mtlsEnv.forwardedEmailHeader));
     const upn = normalizeEmailLikeIdentity(readSingleHeader(params.headers, params.request, mtlsEnv.forwardedUpnHeader));
@@ -171,15 +169,15 @@ export function isMtlsIdentityEligible(identity: MtlsIdentity, settings: AuthMtl
 }
 
 /** Login, linking and operator diagnostics use the same presentation and filtering of peer evidence. */
-export function readMtlsRequestEvidence(params: MtlsRequestInput):
-    | { status: "recognized"; identity: MtlsIdentity }
+export function readMtlsRequestEvidence(params: MtlsRequestInput & Readonly<{ settings?: AuthMtlsFeatureEnv }>):
+    | { status: "recognized"; identity: MtlsIdentity; settings: AuthMtlsFeatureEnv }
     | { status: "connection_required" | "certificate_required" | "not_eligible" } {
     if (!isCertificateGatewayRequest(params.request)) return { status: "connection_required" };
-    const identity = resolveMtlsIdentityFromForwardedHeaders(params);
+    const settings = params.settings ?? readAuthMtlsFeatureEnv(params.env);
+    const identity = readForwardedMtlsIdentity(params, settings);
     if (!identity) return { status: "certificate_required" };
-    const settings = readAuthMtlsFeatureEnv(params.env);
     if (!isMtlsIdentityEligible(identity, settings) || readMtlsMappingAdmission(params.env, settings) === "changed") {
         return { status: "not_eligible" };
     }
-    return { status: "recognized", identity };
+    return { status: "recognized", identity, settings };
 }

@@ -44,7 +44,7 @@ export async function testSavedMtlsConfiguration(input: Readonly<{
         if (settings.mode !== "forwarded" || !settings.trustForwardedHeaders || !hasDedicatedCertificateGateways(env)) {
             return unavailable("setup_required");
         }
-        const evidence = readMtlsRequestEvidence({ env, request: input.raw, headers: input.headers });
+        const evidence = readMtlsRequestEvidence({ env, settings, request: input.raw, headers: input.headers });
         if (evidence.status !== "recognized") return unavailable(evidence.status);
         const { identity } = evidence;
         const linked = await tx.accountIdentity.findFirst({
@@ -58,7 +58,7 @@ export async function testSavedMtlsConfiguration(input: Readonly<{
         const displayIdentity = { displayName: displayName?.replace(/[\p{Cc}\p{Cf}]/gu, "").trim() || null };
         if (linked) {
             const currentness = deriveAccountEncryptionCurrentnessFromRow(linked.account);
-            if (!acceptsMtlsIdentityBinding(env, linked, identity) || linked.account.status !== "active" || currentness.status !== "ready"
+            if (!acceptsMtlsIdentityBinding(env, linked, identity, settings) || linked.account.status !== "active" || currentness.status !== "ready"
                 || currentness.currentness.encryptionMode !== "plain") return unavailable("not_eligible");
             return { status: "recognized", identity: displayIdentity, eligibility: "existing" };
         }

@@ -5,7 +5,7 @@ import {
     ACCOUNT_IDENTITY_PROVIDER_LOGIN_MAX_CODE_UNITS,
     ACCOUNT_IDENTITY_PROVIDER_USER_ID_MAX_CODE_UNITS,
 } from "@/app/auth/providers/accountIdentityBounds";
-import { resolveMtlsIdentityFromForwardedHeaders } from "@/app/auth/providers/mtls/mtlsIdentity";
+import { readMtlsRequestEvidence } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { hasDedicatedCertificateGateways, resolveApiTrustProxy } from "@/app/api/utils/apiProxyTrust";
 import { admitCertificateGatewayRequest, admitIrohIngressSocket } from "@/app/net/requestIngress";
 
@@ -22,9 +22,37 @@ function acceptedRequest(remoteAddress: string, proxySelection: string, transpor
 }
 const request = acceptedRequest("192.0.2.10", "192.0.2.10");
 
-describe("resolveMtlsIdentityFromForwardedHeaders", () => {
+describe("readMtlsRequestEvidence", () => {
+    it("reads gateway provenance and certificate policy once for recognized evidence", () => {
+        const admitted = acceptedRequest("192.0.2.10", "192.0.2.10");
+        const { socket } = admitted;
+        let peerReads = 0;
+        Object.defineProperty(admitted, "socket", { get() { peerReads++; return socket; } });
+        let sourceReads = 0;
+        const env: NodeJS.ProcessEnv = {
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            get HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE() { sourceReads++; return "san_email"; },
+        };
+
+        const evidence = readMtlsRequestEvidence({
+            request: admitted,
+            env,
+            headers: { "x-happier-client-cert-email": "alice@example.com" },
+        });
+
+        expect(evidence).toMatchObject({ status: "recognized", identity: { providerUserId: "alice@example.com" } });
+        expect({ peerReads, sourceReads }).toEqual({ peerReads: 1, sourceReads: 1 });
+    });
+});
+
+function readEvidenceIdentity(input: Parameters<typeof readMtlsRequestEvidence>[0]) {
+    const evidence = readMtlsRequestEvidence(input);
+    return evidence.status === "recognized" ? evidence.identity : null;
+}
+
+describe("readMtlsRequestEvidence", () => {
     it("returns null when forwarded headers are not trusted", () => {
-        const identity = resolveMtlsIdentityFromForwardedHeaders({
+        const identity = readEvidenceIdentity({
             request,
             env: {
                 HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "0",
@@ -39,7 +67,7 @@ describe("resolveMtlsIdentityFromForwardedHeaders", () => {
 
     it("requires the actual ingress peer to be a configured certificate gateway", () => {
         function resolveForPeer(remoteAddress: string, trustedGateways: string, transport: "http" | "iroh" = "http") {
-            return resolveMtlsIdentityFromForwardedHeaders({
+            return readEvidenceIdentity({
                 request: acceptedRequest(remoteAddress, trustedGateways, transport),
                 env: {
                     HAPPIER_SERVER_TRUST_PROXY: trustedGateways,
@@ -64,15 +92,15 @@ describe("resolveMtlsIdentityFromForwardedHeaders", () => {
                 HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT: format,
             };
             const input = { request, env, headers: { "x-happier-client-cert-email": "alice@example.com" } };
-            expect(resolveMtlsIdentityFromForwardedHeaders(input)).toBeNull();
-            expect(resolveMtlsIdentityFromForwardedHeaders({
+            expect(readEvidenceIdentity(input)).toBeNull();
+            expect(readEvidenceIdentity({
                 ...input, env: { ...env, HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT: "legacy_headers" },
             })?.providerUserId).toBe("alice@example.com");
         },
     );
 
     it("refuses legacy identity headers when the deployment requests Directory ID", () => {
-        expect(resolveMtlsIdentityFromForwardedHeaders({
+        expect(readEvidenceIdentity({
             request,
             env: {
                 HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
@@ -83,7 +111,7 @@ describe("resolveMtlsIdentityFromForwardedHeaders", () => {
     });
 
     it("normalizes SAN email/UPN to lowercase and includes issuer in the profile", () => {
-        const identity = resolveMtlsIdentityFromForwardedHeaders({
+        const identity = readEvidenceIdentity({
             request,
             env: {
                 HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
@@ -113,7 +141,7 @@ describe("resolveMtlsIdentityFromForwardedHeaders", () => {
     });
 
     it("extracts CN from the subject when identitySource=subject_cn", () => {
-        const identity = resolveMtlsIdentityFromForwardedHeaders({
+        const identity = readEvidenceIdentity({
             request,
             env: {
                 HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
@@ -135,7 +163,7 @@ describe("resolveMtlsIdentityFromForwardedHeaders", () => {
             HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "subject_cn",
             HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_SUBJECT_HEADER: "x-happier-client-cert-subject",
         } as any;
-        const resolve = (commonName: string) => resolveMtlsIdentityFromForwardedHeaders({
+        const resolve = (commonName: string) => readEvidenceIdentity({
             request,
             env,
             headers: { "x-happier-client-cert-subject": `CN=${commonName},OU=Users` },
@@ -156,7 +184,7 @@ describe("resolveMtlsIdentityFromForwardedHeaders", () => {
             HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "san_email",
             HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_EMAIL_HEADER: "x-happier-client-cert-email",
         } as any;
-        const resolve = (email: string) => resolveMtlsIdentityFromForwardedHeaders({
+        const resolve = (email: string) => readEvidenceIdentity({
             request,
             env,
             headers: { "x-happier-client-cert-email": email },

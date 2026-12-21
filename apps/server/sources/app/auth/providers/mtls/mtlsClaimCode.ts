@@ -9,7 +9,7 @@ import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { readHomeTrustedProxies, readServerConfig } from "@happier-dev/protocol/serverConfig/serverConfigCodec";
 import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from "@/app/api/utils/apiRateLimitDefaults";
 import { resolveConfiguredCanonicalServerUrl, resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
-import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+import { readAuthMtlsFeatureEnv, type AuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 
 import { MtlsIdentityProfileSchema } from "./mtlsIdentity";
 
@@ -72,8 +72,7 @@ export type AcquiredMtlsAuthenticationClaim = Readonly<{
     claim: MtlsAuthenticationClaim;
 }>;
 
-export function resolveMtlsSecurityBinding(env: NodeJS.ProcessEnv): string {
-    const policy = readAuthMtlsFeatureEnv(env);
+export function resolveMtlsSecurityBinding(env: NodeJS.ProcessEnv, policy = readAuthMtlsFeatureEnv(env)): string {
     const canonicalSet = (values: readonly string[]) =>
         [...new Set(values)].sort();
     const peers = readHomeTrustedProxies(readServerConfig(env, API_RATE_LIMIT_GLOBAL_SERVER_CONFIG.HAPPIER_SERVER_TRUST_PROXY));
@@ -136,6 +135,7 @@ function mtlsClaimExpiry(ttlMs: number): Date {
 
 export async function createMtlsClaimCode(params: Readonly<{
     env: NodeJS.ProcessEnv;
+    settings?: AuthMtlsFeatureEnv;
     userId: string;
     ttlMs: number;
     stepUp: Readonly<{
@@ -146,7 +146,7 @@ export async function createMtlsClaimCode(params: Readonly<{
     }>;
 }>): Promise<string> {
     const value = JSON.stringify({
-        userId: params.userId, ...params.stepUp, securityBinding: resolveMtlsSecurityBinding(params.env),
+        userId: params.userId, ...params.stepUp, securityBinding: resolveMtlsSecurityBinding(params.env, params.settings),
     });
     return allocateMtlsReference(db, value, mtlsClaimExpiry(params.ttlMs));
 }
@@ -172,6 +172,7 @@ export async function createMtlsBrowserHandoffInTx(store: Pick<Tx, "repeatKey">,
 
 type MtlsHandoffInput = Readonly<{
     env: NodeJS.ProcessEnv;
+    settings?: AuthMtlsFeatureEnv;
     reference: string;
     returnTo: string;
 }>;
@@ -186,7 +187,7 @@ async function readMtlsHandoffInTx(tx: Tx, input: MtlsHandoffInput) {
     if (!row || row.expiresAt.getTime() <= Date.now()) return null;
     const parsed = MtlsBrowserHandoffSchema.safeParse(readStoredJson(row.value));
     if (!parsed.success || parsed.data.returnTo !== input.returnTo
-        || parsed.data.securityBinding !== resolveMtlsSecurityBinding(input.env)) return null;
+        || parsed.data.securityBinding !== resolveMtlsSecurityBinding(input.env, input.settings)) return null;
     return { key, row, handoff: parsed.data };
 }
 

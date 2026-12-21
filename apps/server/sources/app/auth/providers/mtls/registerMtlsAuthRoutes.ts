@@ -306,7 +306,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 return reply.code(400).send({ error: "invalid-returnTo" });
             }
 
-            const evidence = readMtlsRequestEvidence({ env: requestHomeEnv, headers: request.headers, request: request.raw });
+            const evidence = readMtlsRequestEvidence({ env: requestHomeEnv, settings: mtlsEnv, headers: request.headers, request: request.raw });
             if (evidence.status === "certificate_required" || evidence.status === "connection_required") {
                 return reply.code(401).send({ error: "mtls-required" });
             }
@@ -315,7 +315,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             }
             if (!handoffReference) return reply.code(403).send({ error: "not-eligible" });
             const completed = await inTx(tx => completeMtlsBrowserHandoffInTx(tx, {
-                env: requestHomeEnv, reference: handoffReference, returnTo, identity: evidence.identity,
+                env: requestHomeEnv, settings: mtlsEnv, reference: handoffReference, returnTo, identity: evidence.identity,
             }));
             if (!completed) return reply.code(403).send({ error: "not-eligible" });
 
@@ -373,7 +373,6 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
         },
         async (request, reply) => {
             const requestHomeEnv = await readRequestHomeEnv(request);
-            const mtlsEnv = readAuthMtlsFeatureEnv(requestHomeEnv);
             const evidence = readMtlsRequestEvidence({ env: requestHomeEnv, headers: request.headers, request: request.raw });
             if (evidence.status === "certificate_required" || evidence.status === "connection_required") {
                 return reply.code(401).send({ error: "mtls-required" });
@@ -381,7 +380,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             if (evidence.status !== "recognized") {
                 return reply.code(403).send({ error: "not-eligible" });
             }
-            const { identity } = evidence;
+            const { identity, settings: mtlsEnv } = evidence;
 
             const isStepUpRequest = ["account_encryption_first_key", "account_password_enrollment"].includes(String(
                 (request.body as { purpose?: unknown } | undefined)?.purpose ?? "",
@@ -425,7 +424,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                     ]);
                 if (
                     !linkedIdentity
-                    || !acceptsMtlsIdentityBinding(requestHomeEnv, linkedIdentity, identity)
+                    || !acceptsMtlsIdentityBinding(requestHomeEnv, linkedIdentity, identity, mtlsEnv)
                     || !account
                     || !isTrulyKeylessPlainAccountRow(
                         account,
@@ -443,6 +442,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 }
                 const pending = await createMtlsClaimCode({
                     env: requestHomeEnv,
+                    settings: mtlsEnv,
                     userId: request.userId,
                     ttlMs: mtlsEnv.claimTtlSeconds * 1000,
                     stepUp: {
@@ -463,7 +463,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             try {
                 const finalized = await inTx(async (tx) => {
                     const env = await readHomeConfigEnvInTx(tx);
-                    if (resolveMtlsSecurityBinding(env) !== resolveMtlsSecurityBinding(requestHomeEnv)) {
+                    if (resolveMtlsSecurityBinding(env) !== resolveMtlsSecurityBinding(requestHomeEnv, mtlsEnv)) {
                         throw new MtlsFinalizationAbort("not-eligible");
                     }
                     const invitation = invitationAdmission

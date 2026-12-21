@@ -6,7 +6,7 @@ import { eventRouter } from '@/app/events/eventRouter';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { resolveMtlsIdentityFromForwardedHeaders } from './mtls/mtlsIdentity';
+import { readMtlsRequestEvidence } from './mtls/mtlsIdentity';
 import { fetchLinkedProvidersForAccount } from './linkedProviders';
 import * as lifecycle from './accountIdentityLifecycle';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
@@ -43,7 +43,7 @@ describe('AccountIdentity lifecycle batched publication cost contract (W34-K)', 
     });
 
     function forwardedIdentity(index: number, version: string, source: 'san_upn' | 'san_email' = 'san_upn') {
-        const identity = resolveMtlsIdentityFromForwardedHeaders({
+        const evidence = readMtlsRequestEvidence({
             request: { socket: new Socket() },
             env: {
                 HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: '1',
@@ -55,8 +55,8 @@ describe('AccountIdentity lifecycle batched publication cost contract (W34-K)', 
                 'x-happier-client-cert-sha256': version,
             },
         });
-        if (!identity) throw new Error('test gateway did not produce the identity');
-        return identity;
+        if (evidence.status !== 'recognized') throw new Error('test gateway did not produce the identity');
+        return evidence.identity;
     }
 
     async function createMtlsLinks(size: number) {

@@ -99,7 +99,7 @@ export async function finalizeMtlsAuthenticationInTx(
     const existingAccount = existingIdentity !== null;
     let accountId: string;
     if (existingIdentity) {
-        if (!acceptsMtlsIdentityBinding(env, existingIdentity, params.identity)) abort("not-eligible");
+        if (!acceptsMtlsIdentityBinding(env, existingIdentity, params.identity, settings)) abort("not-eligible");
         await acquireAccountSessionOwnerMetadataFencesInTx(tx, [existingIdentity.accountId], "content");
         if (!await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
             env,
