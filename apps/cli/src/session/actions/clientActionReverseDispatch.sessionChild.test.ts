@@ -5,7 +5,8 @@ import {
   createActionExecutor,
   type ActionExecutorContext,
 } from '@happier-dev/protocol';
-import { UiActionDispatchRequestV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD, UiActionDispatchRequestV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { workflowDraftClientRpcMethod } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import type { UiActionDispatchResultV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -96,6 +97,63 @@ describe('admitted client Action Session children', () => {
     expect(result).toMatchObject({ ok: false, errorCode: 'not_found_or_not_visible' });
     expect(leafCalls).toHaveLength(1);
     expect(leafCalls[0]).toMatchObject({ runtimeAccountId: 'account-b', actionCaller: leaf, defaultSessionId: leaf.sessionId });
+  });
+
+  it('returns a pinned contributed edit to the pending Session for its own Machine approval', async () => {
+    const requestId = 'pinned-edit-command';
+    const command = {
+      ...parent, runtimeAccountId: 'account-b', expectedAccountId: 'account-b', actionRequestId: requestId,
+      actionRequestAttributionV1: { ...attribution, requester: { serverId: 'home', accountId: 'account-b' } },
+      sideChatUiRouteV1: { rendererId: 'renderer-b', recordPin: { kind: 'social-post', id: 'post-a' } },
+    };
+    const edit = {
+      action: { pluginId: 'happier.social', localId: 'scheduled-update' },
+      input: { postId: 'post-a', revision: 3, text: 'Updated scheduled post' },
+      expectedContributorOccurrenceId: 'contributor-2',
+    };
+    const pending = { kind: 'approval_request_created', artifactId: 'approval-social-edit', actionId: ACTION_INVOKE_ACTION_ID_V1 };
+    const issued: Array<{ actionId: string; input: unknown; options: unknown }> = [];
+    const refusals: UiActionDispatchResultV1[] = [];
+    let mounted: unknown;
+    const request = child({ parentRequestId: requestId, actionId: ACTION_INVOKE_ACTION_ID_V1, input: edit, targetMachineId: 'machine-b' });
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      clientActionExecute: createClientActionReverseDispatcher(() => ({
+        hasConnectedClientRpcHandler: method => method === SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD,
+        callConnectedClientRpc: async (method, payload, options) => {
+          mounted = { method, context: UiActionDispatchRequestV1Schema.parse(payload).context };
+          options.onIssued();
+          refusals.push(await executeAdmittedClientActionChild(request, admittedBy('account-a')));
+          refusals.push(await executeAdmittedClientActionChild({ ...request, sessionId: 'other-session' }, admittedBy('account-b')));
+          refusals.push(await executeAdmittedClientActionChild({ ...request, input: { action: edit.action, input: edit.input } }, admittedBy('account-b')));
+          return { ok: true, result: await executeAdmittedClientActionChild(request, admittedBy('account-b')) };
+        },
+      })),
+    });
+
+    const result = await executor.execute(CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, { commandId: 'edit-post' }, {
+      ...command,
+      executeOrdinaryChildAction: async (actionId, input, options) => {
+        issued.push({ actionId, input, options });
+        return { ok: true, result: pending };
+      },
+    });
+    expect(mounted).toMatchObject({ method: SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD, context: {
+      actionCaller: leaf, actionRequestId: requestId, sideChatUiRouteV1: command.sideChatUiRouteV1,
+    } });
+    expect(result).toEqual({ ok: true, result: pending });
+    expect(refusals.map(result => result.execution)).toEqual([
+      { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' },
+      { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' },
+      { ok: false, errorCode: 'invalid_action_input', error: 'invalid_action_input' },
+    ]);
+    expect(issued).toEqual([{ actionId: ACTION_INVOKE_ACTION_ID_V1, input: edit, options: {
+      actionRequestId: expect.any(String), signal: undefined, externalActionTarget: { kind: 'machine', machineId: 'machine-b' },
+    } }]);
+    expect(issued[0]!.options).not.toMatchObject({ actionRequestId: requestId });
+    expect(await executeAdmittedClientActionChild(request, admittedBy('account-b'))).toMatchObject({
+      execution: { ok: false, errorCode: 'admission_unavailable' },
+    });
   });
 
   it('admits a Session-leaf Workflow child with Session and requester attribution only while its parent is pending', async () => {

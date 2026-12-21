@@ -245,6 +245,16 @@ export function isMountedTeamCredentialUsageChildActionV1(parentId: ActionId | u
   return parentId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID && childId === TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1;
 }
 
+/** A rendered record command can return its contributed Action to the admitted Session. */
+export function isPinnedCurrentUiContributedChildActionV1(
+  parentId: ActionId,
+  childId: ActionId,
+  route: ActionExecutorContext['sideChatUiRouteV1'],
+): boolean {
+  return parentId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID && childId === ACTION_INVOKE_ACTION_ID_V1
+    && Boolean(route?.rendererId && route.recordPin);
+}
+
 export function isManagedUpdatesChildActionIdV1(actionId: ActionId): boolean {
   return actionId === MANAGED_GET_ACTION_ID_V1 || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1;
 }

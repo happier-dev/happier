@@ -400,8 +400,11 @@ export type DispatchPluginSurfaceActionInput = Readonly<{
     /** The bound Environment placement may relay its own contributed page reads. */
     environmentDatabaseTarget?: EnvironmentDatabaseSurfaceTarget;
     actionFile?: MountedActionFile;
-    /** An invoking Account Action returns selected preparation to the original Session's daemon. */
-    preparationChild?: ActionExecutorContext['executeOrdinaryChildAction'] | null;
+    /** An ordinary child goes back to the pending Session that requested this mounted work. */
+    admittedDaemonChild?: Readonly<{
+        source: 'selectedPreparation' | 'pinnedCommand';
+        execute: NonNullable<ActionExecutorContext['executeOrdinaryChildAction']> | null;
+    }>;
     [claimPressedSessionSend]?: ReturnType<typeof createConfirmedSessionSendClaimV1>;
     /** Containing Action admission proof; routing custody only, never child execution context. */
     admittedParentSessionTargetsV1?: ActionResolvedSessionTargetsV1;
@@ -848,11 +851,11 @@ function clientActionExecuteAction(
             const placement = selection.action.execution;
             const prepare = placement.target === 'account' ? placement.agentInvokingUi?.preparation : undefined;
             const operation = selected?.carrier.operation;
-            const preparationChild = prepare && operation && input.invocationSurface === 'agent'
+            const admittedDaemonChild = prepare && operation && input.invocationSurface === 'agent'
                 && operation.role === prepare.role && operation.point.pointId === prepare.point.pointId
                 && operation.point.protocol.id === prepare.point.protocol.id
                 && operation.point.protocol.version === prepare.point.protocol.version
-                ? input.hostAction?.context?.executeOrdinaryChildAction ?? null : undefined;
+                ? { source: 'selectedPreparation' as const, execute: input.hostAction?.context?.executeOrdinaryChildAction ?? null } : undefined;
             const execute = selection.binding.execute ?? input.contributedAction?.execute;
             const contributedAction = authority ? {
                 ...input.contributedAction,
@@ -878,7 +881,7 @@ function clientActionExecuteAction(
                     targetedOperation: selected.carrier.operation,
                     selectedActionInput: selected.carrier.result,
                 } : {}),
-                ...(preparationChild === undefined ? {} : { preparationChild }),
+                ...(admittedDaemonChild === undefined ? {} : { admittedDaemonChild }),
                 action,
                 ...(action === SESSION_MESSAGE_SEND_ACTION_ID_V1 && input[claimPressedSessionSend]
                     ? { [claimPressedSessionSend]: input[claimPressedSessionSend] } : {}),
@@ -3115,11 +3118,13 @@ async function executeContributedAction(
         return failure('unavailable', 'plugin_mounted_caller_unavailable');
     }
 
-    if (input.preparationChild !== undefined) {
-        if (!input.preparationChild || !settlement.direct) return clientActionFailure('admission_unavailable');
+    if (input.admittedDaemonChild) {
+        const { source, execute } = input.admittedDaemonChild;
+        if (!execute || (source === 'selectedPreparation' && !settlement.direct)) return clientActionFailure('admission_unavailable');
         const currentFailure = preflightFailure(input);
         if (currentFailure) return currentFailure;
-        const result = await input.preparationChild(ACTION_INVOKE_ACTION_ID_V1, {
+        input.onInvocationAdmitted?.();
+        const result = await execute(ACTION_INVOKE_ACTION_ID_V1, {
             action: identity, input: normalizedInput, expectedContributorOccurrenceId: projectedAction.occurrenceId,
         }, { signal: input.signal, externalActionTarget: { kind: 'machine', machineId: binding.machineId } });
         const outcome = result.ok ? { ok: true as const, result: result.result as PluginUiJsonValueV1 }

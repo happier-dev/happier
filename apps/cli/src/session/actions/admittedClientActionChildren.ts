@@ -13,10 +13,9 @@ type AdmittedClientActionParent = Readonly<{
   accountId: string;
   sessionId: string;
   actionId?: ActionId;
-}> & (
-  | Readonly<{ executeChild(actionId: ActionId, input: unknown): Promise<ActionExecuteResult> }>
-  | Readonly<{ executeChildAtMachine(actionId: ActionId, input: unknown, machineId: string): Promise<ActionExecuteResult> }>
-);
+  executeChild?(actionId: ActionId, input: unknown): Promise<ActionExecuteResult>;
+  executeChildAtMachine?(actionId: ActionId, input: unknown, machineId: string): Promise<ActionExecuteResult>;
+}>;
 
 /**
  * Session-caller parents this daemon admitted and is still awaiting from the App.
@@ -68,8 +67,8 @@ export async function executeAdmittedClientActionChild(
   if (isManagedUpdatesChildActionIdV1(actionId) && !isManagedUpdatesChildActionV1(parent.actionId, actionId))
     return refused('admission_unavailable');
   const execution = targetMachineId
-    ? 'executeChildAtMachine' in parent && await parent.executeChildAtMachine(actionId, input, targetMachineId)
-    : 'executeChild' in parent && await parent.executeChild(actionId, input);
+    ? await parent.executeChildAtMachine?.(actionId, input, targetMachineId)
+    : await parent.executeChild?.(actionId, input);
   if (!execution) return refused('admission_unavailable');
   return {
     v: 1,

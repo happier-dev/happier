@@ -217,7 +217,7 @@ import { resolveReviewEngineInventoryTarget } from './executor/reviewEngineInven
 import { MemoryWindowRequestV1Schema } from '../memory/memoryWindow.js';
 import { isWorkflowAuthoringActionId, WORKFLOW_AUTHORING_ACTION_ID } from './workflowAuthoringActionIds.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from './workflowTriggerActionIds.js';
-import { isManagedUpdatesChildActionV1, isMountedTeamCredentialUsageChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1 } from './clientDispatchV1.js';
+import { isManagedUpdatesChildActionV1, isMountedTeamCredentialUsageChildActionV1, isPinnedCurrentUiContributedChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1 } from './clientDispatchV1.js';
 import { PromptDocRevisionV1Schema, PromptDocCreateActionInputV1Schema } from '../prompts/library/promptDocV2.js';
 import { PromptBundleUpdateActionInputV1Schema } from '../prompts/library/promptBundleShapeV1.js';
 import { SKILL_ACTION_INPUT_SCHEMAS_V1, SKILL_MACHINE_ACTION_INPUT_SCHEMAS_V1 } from '../prompts/library/skills/skillActionSchemasV1.js';
@@ -5758,10 +5758,20 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             options?.approvalReplay === true, undefined, options?.sessionTargetLeaf === true),
           // The child is the caller's own new invocation: ordinary admission and
           // approval policy, never the parent's bypass, consent or request identity.
-          executeChild: (childId, childInput) => {
+          executeChild: (childId, childInput, targetMachineId) => {
             const { actionRequestId: parentRequestId, ...caller } = ordinaryChildContext(context);
             const setupRead = isWorkflowObservationSetupChildActionV1(actionId, childId);
-            if (childId === ACTION_INVOKE_ACTION_ID_V1) {
+            const pinnedContributedAction = isPinnedCurrentUiContributedChildActionV1(actionId, childId, context.sideChatUiRouteV1);
+            if (targetMachineId !== undefined || pinnedContributedAction) {
+              if (!pinnedContributedAction || !targetMachineId || !caller.executeOrdinaryChildAction) {
+                return Promise.resolve({ ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' });
+              }
+              const invocation = ActionInvokeInputSchema.safeParse(childInput);
+              if (!invocation.success || !invocation.data.expectedContributorOccurrenceId
+                  || invocation.data.clientId || invocation.data.messageActionReference) {
+                return Promise.resolve({ ok: false, errorCode: 'invalid_action_input', error: 'invalid_action_input' });
+              }
+            } else if (childId === ACTION_INVOKE_ACTION_ID_V1) {
               const invocation = ActionInvokeInputSchema.safeParse(childInput);
               const action = invocation.success
                 ? getContributedActionDefinition(formatQualifiedPluginActionId(invocation.data.action), caller) : null;
@@ -5777,9 +5787,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               && isWorkflowHostAdmittedChildActionIdV1(childId);
             // A mounted Usage read is its own Home-admitted Action, never an effect of the command's proof.
             const mountedUsageRead = isMountedTeamCredentialUsageChildActionV1(actionId, childId);
-            if ((setupRead || workflowOperation || mountedUsageRead || isManagedUpdatesChildActionV1(actionId, childId))
-                && caller.executeOrdinaryChildAction) {
-              return caller.executeOrdinaryChildAction(childId, childInput, { actionRequestId: childRequestId, signal: caller.signal });
+            if ((setupRead || workflowOperation || mountedUsageRead || pinnedContributedAction
+                || isManagedUpdatesChildActionV1(actionId, childId)) && caller.executeOrdinaryChildAction) {
+              return caller.executeOrdinaryChildAction(childId, childInput, {
+                actionRequestId: childRequestId, signal: caller.signal,
+                ...(targetMachineId ? { externalActionTarget: { kind: 'machine', machineId: targetMachineId } } : {}),
+              });
             }
             return executeInvocation(childId, childInput, { ...childSessionContext(childId, childInput, caller),
               ...(setupRead ? { requiredContributedActionDangerLevel: 'safe' } : {}),

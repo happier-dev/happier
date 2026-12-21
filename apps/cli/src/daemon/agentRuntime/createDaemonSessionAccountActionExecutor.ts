@@ -22,7 +22,7 @@ import { readPluginActionExecutionReference } from '@/session/actions/createDaem
 import { blocksPublicProviderComment, INTERNAL_DISCUSSION_REPLY_MESSAGE, INTERNAL_DISCUSSION_REPLY_REQUIRED }
   from '@/plugins/runtime/invocation/actions/internalDiscussionCommentPolicy';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { isManagedUpdatesChildActionV1, isMountedTeamCredentialUsageChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, SideChatCurrentUiRouteV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { isManagedUpdatesChildActionV1, isMountedTeamCredentialUsageChildActionV1, isPinnedCurrentUiContributedChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, SideChatCurrentUiRouteV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { isManagedUpdatesParentActionIdV1 } from '@happier-dev/protocol/actions/updatesActionIdsV1';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -806,9 +806,11 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
             ? readPluginActionExecutionReference(actionId, input) : null;
           const costsTarget = costsReference && formatQualifiedPluginActionId(costsReference) === TELEMETRY_COSTS_READ_ACTION_ID_V1
             && options?.externalActionTarget?.kind === 'machine' ? options.externalActionTarget.machineId : undefined;
+          const pinnedTarget = isPinnedCurrentUiContributedChildActionV1(operation.actionId, actionId, sideChatUiRoute ?? undefined)
+            && options?.externalActionTarget?.kind === 'machine' ? options.externalActionTarget.machineId : undefined;
           const allowed = readsUsageAppCalls ? costsTarget !== undefined
             : operation.actionId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID
-              ? isMountedTeamCredentialUsageChildActionV1(operation.actionId, actionId)
+              ? pinnedTarget !== undefined || isMountedTeamCredentialUsageChildActionV1(operation.actionId, actionId)
             : runsManagedUpdates ? isManagedUpdatesChildActionV1(operation.actionId, actionId)
               : setupRead || isWorkflowHostAdmittedChildActionIdV1(actionId);
           if (!allowed || !options?.actionRequestId || !parsed.success) {
@@ -818,7 +820,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           return execute({ kind: 'action.execute', actionId, input: parsed.data, requestId: options.actionRequestId,
             witness: operation.witness, ...(operation.surface ? { surface: operation.surface } : {}),
             ...(operation.executionRun ? { executionRun: operation.executionRun } : {}) },
-          options.signal ? { ...authority, signal: options.signal } : authority, setupRead || costsTarget ? true : undefined, costsTarget);
+          options.signal ? { ...authority, signal: options.signal } : authority, setupRead || costsTarget ? true : undefined, costsTarget ?? pinnedTarget);
         },
       } : {}),
       ...(external?.verifyMachineAdmissionCurrent ? {

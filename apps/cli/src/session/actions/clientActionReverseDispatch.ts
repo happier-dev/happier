@@ -198,7 +198,7 @@ export function createClientActionReverseDispatcher(
     const releaseParent = context.actionCaller?.kind === 'session' && context.authority !== 'present_user'
       && parentRequestId && parentAccountId && executeChild
       ? retainAdmittedClientActionParent(parentRequestId, {
-        accountId: parentAccountId, sessionId: context.actionCaller.sessionId, actionId, executeChild,
+        accountId: parentAccountId, sessionId: context.actionCaller.sessionId, actionId, executeChild, executeChildAtMachine: executeChild,
       })
       : null;
     let issued = false;

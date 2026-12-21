@@ -234,7 +234,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { executeCurrentUiContextAction, executeCurrentUiContextContributedAction, listCurrentUiContextContributedActionDefinitions } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { createUiAccountAction, resolveUiAccountActionFallbackMachineId } from './accountActionDeps';
 import { executeAdmittedClientActionChildAtMachine, type AdmittedClientActionParent } from './admittedClientActionChild';
-import { clientActionUnavailable, buildUiActionDispatchRequestV1, parseClientActionDispatchResult, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, isMountedTeamCredentialUsageChildActionV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { clientActionUnavailable, buildUiActionDispatchRequestV1, parseClientActionDispatchResult, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, isMountedTeamCredentialUsageChildActionV1, isPinnedCurrentUiContributedChildActionV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
 import type { ThemeActionOutput } from '@happier-dev/protocol/actions/themeActionFamily';
 import { buildMachineAgentInventoryDescriptors } from '@/agents/machineAgents/machineAgentCatalog';
@@ -3164,7 +3164,8 @@ function deferActionPort<T>(create: () => T): () => T {
           && context.authority !== 'present_user' && executeOrdinaryChildAction) {
         const parent = opts.admittedClientActionParent;
         context = { ...context, executeOrdinaryChildAction: (actionId, input, operation) => {
-          if (!isMountedTeamCredentialUsageChildActionV1(request.actionId, actionId)) {
+          if (!isMountedTeamCredentialUsageChildActionV1(request.actionId, actionId)
+              && !isPinnedCurrentUiContributedChildActionV1(request.actionId, actionId, request.context.sideChatUiRouteV1)) {
             return executeOrdinaryChildAction(actionId, input, operation);
           }
           // The answering App can send operands back only to the same Home and
@@ -3174,7 +3175,9 @@ function deferActionPort<T>(create: () => T): () => T {
             return Promise.resolve({ ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' });
           }
           return executeAdmittedClientActionChildAtMachine({ parent, serverId, accountId: runtimeAccountId,
-            sessionId: actionCaller.sessionId, actionId, input, signal: operation.signal });
+            sessionId: actionCaller.sessionId, actionId, input, signal: operation.signal,
+            ...(operation.externalActionTarget?.kind === 'machine' ? { targetMachineId: operation.externalActionTarget.machineId } : {}),
+          });
         } };
       }
       return opts?.uiCurrentContextAction

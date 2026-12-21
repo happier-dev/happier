@@ -2153,7 +2153,7 @@ export type ActionExecutorDeps = Readonly<{
      * pending: the parent's caller, without its bypass, confirmation or request id.
      * The executor always supplies it; a host delivering directly has none.
      */
-    executeChild?: (actionId: ActionId, input: unknown) => Promise<ActionExecuteResult>;
+    executeChild?: (actionId: ActionId, input: unknown, targetMachineId?: string) => Promise<ActionExecuteResult>;
   }>) => Promise<ActionExecuteResult>;
   uiCommandPaletteAction?: (args: Readonly<{
     actionId: 'ui.command_palette.list' | 'ui.command_palette.invoke';

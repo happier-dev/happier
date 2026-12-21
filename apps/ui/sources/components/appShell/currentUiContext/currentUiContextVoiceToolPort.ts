@@ -7,6 +7,8 @@ import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { MessageActionReferenceV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
+import { ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { isPinnedCurrentUiContributedChildActionV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import type { ActionDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -311,6 +313,7 @@ export function createCurrentUiContextVoiceToolPort(
             return { ok: false, code: 'stale_surface', errorCode: 'plugin_action_generation_retired', actionHandlerInvocation: 'notStarted' };
         }
         const resource = input.hostAction?.context?.resourceActionInvocation;
+        const executePinnedChild = context?.executeOrdinaryChildAction;
         const retainedInvocation = input.hostAction?.context?.contributedActionInvocation;
         const occurrenceBinding = {
             ...retainedInvocation?.caller,
@@ -383,6 +386,14 @@ export function createCurrentUiContextVoiceToolPort(
                     };
                 } : undefined,
                 ...(onInvocationAdmitted ? { onInvocationAdmitted } : {}),
+                ...(onInvocationAdmitted && scope && context?.actionCaller?.kind === 'session'
+                    && isPinnedCurrentUiContributedChildActionV1(CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID,
+                        ACTION_INVOKE_ACTION_ID_V1, context.sideChatUiRouteV1)
+                    ? { admittedDaemonChild: { source: 'pinnedCommand', execute: executePinnedChild
+                        ? (actionId, childInput, options) => executePinnedChild(actionId, childInput, {
+                            ...options, serverId: context.serverId, expectedAccountId: scope.accountId,
+                        }) : null } }
+                    : {}),
                 ...(resource ? { resourceCaller: resource.resourceCaller,
                     callerPluginId: resource.resourceCaller?.pluginId,
                     requiredReadOnly: resource.requiredReadOnly, readObservation: resource.readObservation } : {}),
