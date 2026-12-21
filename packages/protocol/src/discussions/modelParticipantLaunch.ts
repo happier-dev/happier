@@ -1,6 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { normalizeSessionCreationSelectionIdentityV1 } from '../sessions/creation/sessionCreationCorrespondenceV1.js';
+import { normalizeSessionCreationLaunchIdentityV1 } from '../sessions/creation/sessionCreationCorrespondenceV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import type { SessionSpawnNewInputV2 } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { SessionSpawnNewSelectionV2Schema } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
@@ -13,9 +13,7 @@ export function modelParticipantLaunchesEqual(stored: unknown, launch: Discussio
   const parsed = DiscussionModelParticipantLaunchV1Schema.safeParse(stored);
   const identity = ({ title: _displayTitle, ...value }: DiscussionModelParticipantLaunchV1) => createCanonicalJsonSigningInput({ ...value,
     executionTarget: { ...value.executionTarget, serverId: null },
-    // The ordinary Start projector supplies an empty override when every setting is inherited.
-    codingPromptBehaviorOverrides: value.codingPromptBehaviorOverrides ?? {},
-    ...normalizeSessionCreationSelectionIdentityV1(value) });
+    ...normalizeSessionCreationLaunchIdentityV1(value) });
   return parsed.success && identity(parsed.data) === identity(launch);
 }
 

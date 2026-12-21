@@ -256,6 +256,8 @@ function semanticCorrespondence(value: SessionCreationCorrespondenceV1) {
   const {
     projectFilesOrigin: _materializedOrigin,
     managedGitCheckout: _materializedCheckout,
+    // Re-added below in one position, so presence alone cannot change the comparison.
+    codingPromptBehaviorOverrides: _promptOverrides,
     inPlaceWorkspace,
     ...recipe
   } = birthRecipe;
@@ -266,8 +268,22 @@ function semanticCorrespondence(value: SessionCreationCorrespondenceV1) {
       ...recipe,
       ...(inPlaceWorkspace ? { inPlaceWorkspace: { ...workspace, agent: agent ?? 'workspace' } } : {}),
       checkout: birthRecipe.checkout ? checkout : null,
-      ...normalizeSessionCreationSelectionIdentityV1(birthRecipe),
+      ...normalizeSessionCreationLaunchIdentityV1(birthRecipe),
     },
+  };
+}
+
+/**
+ * Launch meaning shared by every birth comparison. An omitted coding prompt
+ * override and `{}` both inherit every setting: ordinary Start supplies `{}`,
+ * while older and reserved recipes omit the field.
+ */
+export function normalizeSessionCreationLaunchIdentityV1(
+  input: SessionCreationSelections & Readonly<Pick<SessionCreationImmutableRecipeV1, 'codingPromptBehaviorOverrides'>>,
+) {
+  return {
+    ...normalizeSessionCreationSelectionIdentityV1(input),
+    codingPromptBehaviorOverrides: input.codingPromptBehaviorOverrides ?? {},
   };
 }
 
