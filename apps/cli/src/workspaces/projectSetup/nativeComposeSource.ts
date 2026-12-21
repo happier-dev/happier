@@ -8,6 +8,7 @@ import { WorkspaceManifestRelativePathSchema } from '@happier-dev/protocol/works
 import { interpolationReferences } from './nativeComposeInterpolation';
 import { isNativeDefinitionRecord } from './nativePackageScripts';
 import { isHomeDirPath } from '@/utils/path/expandHomeDirPath';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseDeploymentComposeSourceV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 
 /** Source syntax only. Native Compose remains the effective-model/merge owner. */
@@ -204,14 +205,21 @@ export async function assertStoredComposeToolSupport(document: string, composeVe
     const source = await parseNativeComposeSource(document);
     if (isNativeDefinitionRecord(source.configs) && Object.values(source.configs).some(config =>
         isNativeDefinitionRecord(config) && (config.content !== undefined || config.environment !== undefined))) {
-        throw Object.assign(new Error('Update Docker Compose to use inline configs'), {
-            code: 'unsupported', details: { reason: 'compose_inline_config_unsupported', requiredVersion: '2.23.1' },
+        throw createActionExecuteFailureError({
+            ok: false,
+            errorCode: 'unsupported',
+            error: 'Update Docker Compose to use inline configs',
+            details: { reason: 'compose_inline_config_unsupported', requiredVersion: '2.23.1' },
         });
     }
 }
 
 function needsRepository(): never {
-    throw Object.assign(new Error('Move to a repository, then Prepare if needed'), { code: 'needs_repository' });
+    throw createActionExecuteFailureError({
+        ok: false,
+        errorCode: 'needs_repository',
+        error: 'Move to a repository, then Prepare if needed',
+    });
 }
 
 function assertStoredBind(source: string): void {
@@ -225,7 +233,11 @@ function assertStoredBind(source: string): void {
 export async function admitStoredComposeDefinition(definition: StoredComposeDefinition,
     destination: 'stored' | 'repository' = 'stored'): Promise<StoredComposeDefinition> {
     if (storedComposeDefinitionDigest(definition) !== definition.composeDigest) {
-        throw Object.assign(new Error('Stored Compose source changed'), { code: 'approval_stale' });
+        throw createActionExecuteFailureError({
+            ok: false,
+            errorCode: 'approval_stale',
+            error: 'Stored Compose source changed',
+        });
     }
     const source = await parseNativeComposeSource(definition.document);
     const publicFiles = new Set(definition.publicFiles?.map(file => file.path));
@@ -233,7 +245,13 @@ export async function admitStoredComposeDefinition(definition: StoredComposeDefi
         if (typeof file !== 'string' || !publicFiles.has(file.replace(/^\.\//u, ''))) needsRepository();
     };
     if (source.include !== undefined) needsRepository();
-    if (!isNativeDefinitionRecord(source.services)) throw Object.assign(new Error('Compose services are required'), { code: 'invalid_request' });
+    if (!isNativeDefinitionRecord(source.services)) {
+        throw createActionExecuteFailureError({
+            ok: false,
+            errorCode: 'invalid_request',
+            error: 'Compose services are required',
+        });
+    }
     for (const service of Object.values(source.services)) {
         if (!isNativeDefinitionRecord(service)) continue; // Native validation owns other malformed declarations.
         if (service.build != null || service.extends != null) needsRepository();
