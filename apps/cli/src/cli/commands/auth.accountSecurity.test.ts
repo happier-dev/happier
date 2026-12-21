@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify, { type FastifyInstance } from 'fastify';
-import { createHash } from 'node:crypto';
+import { createHash, X509Certificate } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
+import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls';
 import {
   AccountSettingsSchema,
   createPasswordCredentialMutationDigestV1,
@@ -29,6 +31,8 @@ import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettin
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 import * as settingsSnapshot from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { addServerProfile } from '@/server/serverProfiles';
+import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 
 const externalAuthBoundary = vi.hoisted(() => ({
   capture: vi.fn(),
@@ -658,12 +662,30 @@ describe('trusted interactive CLI Account Security vertical', () => {
     }
   }, 120_000);
 
-  it('uses a linked mTLS login for the direct purpose-bound enrollment proof', async () => {
+  it('sends the direct enrollment proof to the verified certificate gateway while Account traffic uses Iroh', async () => {
     const app = fastify();
+    const [serverIdentity, clientIdentity] = await Promise.all([
+      createEphemeralTlsServerFixture(),
+      createEphemeralTlsServerFixture({ usage: 'client' }),
+    ]);
+    const [key, cert, ca, serverCa, leaf] = await Promise.all([
+      readFile(serverIdentity.privateKeyPath),
+      readFile(serverIdentity.leafCertificatePath),
+      readFile(clientIdentity.caCertificatePath),
+      readFile(serverIdentity.caCertificatePath, 'utf8'),
+      readFile(clientIdentity.leafCertificatePath),
+    ]);
+    const expectedFingerprint = new X509Certificate(leaf).fingerprint256;
+    const gateway = fastify({ https: { key, cert, ca, requestCert: true, rejectUnauthorized: true }, forceCloseConnections: true });
+    gateway.get('/v1/features', async (request) => {
+      expect(request.headers.authorization).toBeUndefined();
+      return { features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } };
+    });
     const targetCredential = plainCredentialFixture();
     const requestDigest = plainEnrollmentRequestDigest(targetCredential);
     let mtlsBody: unknown;
     let finalBody: unknown;
+    let ordinaryProofRequests = 0;
     app.get('/v1/account/security', async () => ({
       v: 1,
       encryptionMode: 'plain',
@@ -685,7 +707,13 @@ describe('trusted interactive CLI Account Security vertical', () => {
       }],
     }));
     app.post('/v1/auth/password/mutation/challenge', async () => ({ targetCredential }));
-    app.post('/v1/auth/mtls', async (request) => {
+    app.post('/v1/auth/mtls', async () => {
+      ordinaryProofRequests += 1;
+      return { success: true, pending: 'wrong-carrier' };
+    });
+    gateway.post('/v1/auth/mtls', async (request) => {
+      const peer = request.raw.socket;
+      expect(peer instanceof TLSSocket && peer.getPeerCertificate().fingerprint256).toBe(expectedFingerprint);
       mtlsBody = request.body;
       return { success: true, pending: 'mtls-pending-1' };
     });
@@ -693,14 +721,39 @@ describe('trusted interactive CLI Account Security vertical', () => {
       finalBody = request.body;
       return { v: 1, status: 'enrolled' };
     });
-    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const ordinaryOrigin = 'http://account.test';
+    const restore = installAxiosFastifyAdapter({ app, origin: ordinaryOrigin });
+    let release: (() => void) | undefined;
+    const originalCAs = getCACertificates('default');
     const output = captureConsoleText();
     try {
+      const gatewayUrl = await gateway.listen({ host: '127.0.0.1', port: 0 });
+      setDefaultCACertificates([...originalCAs, serverCa]);
+      env.patch({
+        HAPPIER_SERVER_URL: undefined,
+        HAPPIER_PUBLIC_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: undefined,
+      });
+      reloadConfiguration();
+      const profile = await addServerProfile({
+        name: 'Certificate Home',
+        serverUrl: gatewayUrl,
+        webappUrl: gatewayUrl,
+        use: true,
+        clientCertificate: {
+          origin: gatewayUrl,
+          certificatePath: clientIdentity.leafCertificatePath,
+          keyPath: clientIdentity.privateKeyPath,
+        },
+      });
+      reloadConfiguration();
+      release = publishServerHttpRuntimeOrigin(ordinaryOrigin, 'iroh', undefined, undefined, profile.id);
       await writeCredentialsTokenOnly({ token: 'interactive' });
       await handleAuthCommand([
         'password', 'enroll', '--email', 'person@example.test',
         '--password', 'new enrollment password', '--yes', '--json',
       ]);
+      expect(ordinaryProofRequests).toBe(0);
       expect(JSON.parse(output.text())).toMatchObject({ ok: true, data: { status: 'enrolled' } });
       expect(mtlsBody).toMatchObject({
         purpose: 'account_password_enrollment',
@@ -716,8 +769,10 @@ describe('trusted interactive CLI Account Security vertical', () => {
       expect(externalAuthBoundary.capture).not.toHaveBeenCalled();
     } finally {
       output.restore();
+      setDefaultCACertificates(originalCAs);
+      release?.();
       restore();
-      await app.close();
+      await Promise.all([app.close(), gateway.close(), serverIdentity.cleanup(), clientIdentity.cleanup()]);
     }
   }, 120_000);
 

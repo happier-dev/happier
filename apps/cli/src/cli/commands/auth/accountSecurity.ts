@@ -39,6 +39,7 @@ class AccountSecurityCommandError extends Error {
       invalid_arguments: ACCOUNT_SECURITY_USAGE,
       invalid_recovery_key: 'Enter a valid Account recovery key.',
       home_identity_unavailable: 'The selected Home identity could not be verified. No password change was made.',
+      certificate_destination_unavailable: 'Certificate sign-in needs a verified HTTPS address for this Home.',
       reauthentication_required:
         'A linked OAuth or mTLS sign-in could not authorize this exact password enrollment. No change was made.',
     };
@@ -238,25 +239,31 @@ async function acquirePlainEnrollmentExternalAuthProof(input: Readonly<{
   const { createExternalAuthProof } = await import('@/auth/externalAuthProof');
   const { proof, proofHash } = createExternalAuthProof();
   if (provider === 'mtls') {
-    const response = await axios.post<unknown>(
-      `${input.runtime.serverApiUrl}/v1/auth/mtls`,
-      {
+    const expected = await resolveMutationAudience(input.runtime, input.credentials, input.signal);
+    const { resolveCliHomeCertificateTarget } = await import('@/auth/resolveCliHomeCertificateTarget');
+    const gateway = await resolveCliHomeCertificateTarget({
+      serverId: input.runtime.serverId,
+      serverIdentityId: expected.serverIdentityId,
+      ...(input.signal ? { signal: input.signal } : {}),
+    });
+    if (!gateway) throw new AccountSecurityCommandError('certificate_destination_unavailable');
+    const { fetchWithCredentialRedirectRefusal } = await import('@happier-dev/cli-common/homeTarget');
+    const { fetchWithConfiguredHomeTransport } = await import('@/utils/proxy/resolveHomeTransportForUrl');
+    const response = await fetchWithCredentialRedirectRefusal(`${gateway}/v1/auth/mtls`, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { Authorization: `Bearer ${input.credentials.token}`, 'Content-Type': 'application/json' },
+      ...(input.signal ? { signal: input.signal } : {}),
+      body: JSON.stringify({
         purpose: 'account_password_enrollment',
         proofHash,
         requestDigest: input.requestDigest,
-      },
-      {
-        headers: { Authorization: `Bearer ${input.credentials.token}`, 'Content-Type': 'application/json' },
-        ...(input.signal ? { signal: input.signal } : {}),
-        validateStatus: () => true,
-      },
-    );
+      }),
+    }, fetchWithConfiguredHomeTransport);
+    const payload: unknown = response.ok ? await response.json() : null;
     input.signal?.throwIfAborted();
-    const payload = response.data;
     if (
-      response.status < 200
-      || response.status >= 300
-      || !payload
+      !payload
       || typeof payload !== 'object'
       || !('success' in payload)
       || payload.success !== true

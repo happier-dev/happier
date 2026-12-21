@@ -122,7 +122,9 @@ export async function createEphemeralTlsServerFixture(input = {}) {
           KeyUsageFlags.digitalSignature | KeyUsageFlags.keyEncipherment,
           true,
         ),
-        new ExtendedKeyUsageExtension([ExtendedKeyUsage.serverAuth]),
+        new ExtendedKeyUsageExtension([
+          input.usage === 'client' ? ExtendedKeyUsage.clientAuth : ExtendedKeyUsage.serverAuth,
+        ]),
         new SubjectAlternativeNameExtension([
           { type: 'dns', value: 'localhost' },
           ...dnsNames

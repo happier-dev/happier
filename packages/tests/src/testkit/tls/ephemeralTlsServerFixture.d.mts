@@ -10,5 +10,9 @@ export type EphemeralTlsServerFixture = Readonly<{
 }>;
 
 export declare function createEphemeralTlsServerFixture(
-  input?: Readonly<{ additionalDnsNames?: readonly string[]; additionalIpAddresses?: readonly string[] }>,
+  input?: Readonly<{
+    additionalDnsNames?: readonly string[];
+    additionalIpAddresses?: readonly string[];
+    usage?: 'server' | 'client';
+  }>,
 ): Promise<EphemeralTlsServerFixture>;
