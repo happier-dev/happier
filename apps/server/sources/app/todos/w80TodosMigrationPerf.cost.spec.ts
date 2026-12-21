@@ -7,8 +7,7 @@ import {
 } from "./accountEncryptionMigration";
 
 
-// A synthetic transaction has no active database. Supply the actual Prisma
-// sentinel from the generated runtime at the database boundary.
+// test-policy-boundary: Supply the generated Prisma sentinel for a synthetic transaction with no active database.
 vi.mock("@/storage/prisma", async (importOriginal) => {
     const actual = await importOriginal<typeof import("@/storage/prisma")>();
     return { ...actual, getActivePrismaRuntime: () => actual.prismaRuntime };
