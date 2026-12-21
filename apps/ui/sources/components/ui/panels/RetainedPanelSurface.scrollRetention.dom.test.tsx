@@ -12,7 +12,62 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import { RetainedPanelSurface } from './RetainedPanelSurface';
 
 const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
+afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); vi.unstubAllGlobals(); });
+
+it('restores the reader after the departing phone bar clamps and the returning content reanchors', async () => {
+    // jsdom has no layout. Deliver the observed browser clamp, anchor and resize at its DOM boundary.
+    const observers = new Set<TestResizeObserver>();
+    class TestResizeObserver implements ResizeObserver {
+        constructor(readonly callback: ResizeObserverCallback) {}
+        observe() { observers.add(this); }
+        unobserve() {}
+        disconnect() { observers.delete(this); }
+    }
+    vi.stubGlobal('ResizeObserver', TestResizeObserver);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanups.push(async () => { await act(async () => root.unmount()); container.remove(); });
+    function Pages() {
+        const [detail, setDetail] = React.useState(false);
+        return <>
+            <RetainedPanelSurface isActive={!detail}>
+                <div data-testid="installed-scroll" style={{ overflow: 'auto' }}>
+                    <button onClick={() => setDetail(true)}>Open exact listing</button>
+                </div>
+            </RetainedPanelSurface>
+            {detail ? <button onClick={() => setDetail(false)}>Back</button> : null}
+        </>;
+    }
+    await act(async () => root.render(<Pages />));
+    const scroller = container.querySelector<HTMLElement>('[data-testid="installed-scroll"]')!;
+    let height = 1129;
+    let top = 0;
+    Object.defineProperties(scroller, {
+        clientHeight: { get: () => 788 },
+        scrollHeight: { get: () => height },
+        scrollTop: { get: () => top, set: (value: number) => { top = Math.max(0, Math.min(value, height - 788)); } },
+    });
+    function scroll(value: number) {
+        scroller.scrollTop = value;
+        scroller.dispatchEvent(new Event('scroll'));
+    }
+    scroll(341);
+    height = 1073;
+    scroll(285);
+    await act(async () => scroller.querySelector('button')!.click());
+    const back = Array.from(container.querySelectorAll('button')).find(button => button.textContent === 'Back');
+    expect(back).toBeDefined();
+    scroll(0);
+    height = 1221;
+    await act(async () => back!.click());
+    height = 1129;
+    scroll(scroller.scrollTop - 92);
+    await act(async () => {
+        for (const observer of [...observers]) observer.callback([], observer);
+    });
+    expect(scroller.scrollTop).toBe(341);
+});
 
 it.each(['local', 'ancestor'] as const)('retains independent scroll positions and local state through %s hiding and hidden browser resets', async (hiddenOwner) => {
     const container = document.createElement('div');
