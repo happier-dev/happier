@@ -1,0 +1,76 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { createClickHouseAnalyticsStore } from './clickhouseStore.js';
+import { readAnalyticsOverview } from './overview.js';
+
+describe('readAnalyticsOverview ClickHouse query batching cost contract', () => {
+    it('folds 12 FINAL queries into 3 with visit metrics and 10 into 2 without visit metrics', async () => {
+        const queries: string[] = [];
+        const ndjson = (rows: readonly object[]) =>
+            new Response(rows.map(row => JSON.stringify(row)).join('\n'), { status: 200 });
+        const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+            const body = typeof init?.body === 'string' ? init.body : '';
+            if (/FROM\s+analytics_events\s+FINAL/i.test(body)) {
+                queries.push(body);
+            }
+            if (/CREATE\s+TABLE/i.test(body)) {
+                return new Response('', { status: 200 });
+            }
+            if (/curPvEvents/.test(body)) {
+                return ndjson([
+                    { bucket: 0, isTotal: 1, curEvents: 5, curActors: 2, prevEvents: 3, prevActors: 1, curPvEvents: 4, curPvActors: 2, prevPvEvents: 2, prevPvActors: 1 },
+                    { bucket: 1_000, isTotal: 0, curEvents: 5, curActors: 2, prevEvents: 0, prevActors: 0, curPvEvents: 4, curPvActors: 2, prevPvEvents: 0, prevPvActors: 0 },
+                    { bucket: 0, isTotal: 0, curEvents: 0, curActors: 0, prevEvents: 3, prevActors: 1, curPvEvents: 0, curPvActors: 0, prevPvEvents: 2, prevPvActors: 1 },
+                ]);
+            }
+            if (/LIMIT\s+\{limit:UInt64\}\s+BY\s+dim/i.test(body)) {
+                return ndjson([
+                    { dim: 'device', key: 'desktop', events: 5, actors: 2 },
+                    { dim: 'service', key: 'web', events: 5, actors: 2 },
+                    { dim: 'path', key: '/', events: 4, actors: 2 },
+                ]);
+            }
+            if (/effectiveNextAt/.test(body)) {
+                return ndjson([
+                    { period: 'current', at: 1_000, visits: 2, bounces: 1 },
+                    { period: 'previous', at: 0, visits: 1, bounces: 0 },
+                ]);
+            }
+            return new Response('', { status: 200 });
+        });
+
+        const store = createClickHouseAnalyticsStore({
+            url: 'http://clickhouse.test',
+            fetch: fetchImpl as unknown as typeof fetch,
+        });
+
+        const withVisits = await readAnalyticsOverview(store, {
+            partition: 'env-1',
+            since: 1_000,
+            until: 2_000,
+            bucketMs: 1_000,
+            limit: 10,
+            includeVisitMetrics: true,
+        });
+        expect(queries).toHaveLength(3);
+        expect(withVisits.trend.totalEvents).toBe(5);
+        expect(withVisits.previous.totalEvents).toBe(3);
+        expect(withVisits.pageviews.totalEvents).toBe(4);
+        expect(withVisits.previousPageviews.totalEvents).toBe(2);
+        expect(withVisits.breakdowns.device.rows).toEqual([{ key: 'desktop', events: 5, uniqueActors: 2 }]);
+        expect(withVisits.visitMetrics).toEqual({
+            current: { visits: 2, bounces: 1, buckets: [{ at: 1_000, visits: 2, bounces: 1 }] },
+            previous: { visits: 1, bounces: 0, buckets: [{ at: 0, visits: 1, bounces: 0 }] },
+        });
+
+        queries.length = 0;
+        await readAnalyticsOverview(store, {
+            partition: 'env-1',
+            since: 1_000,
+            until: 2_000,
+            bucketMs: 1_000,
+            limit: 10,
+        });
+        expect(queries).toHaveLength(2);
+    });
+});

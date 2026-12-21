@@ -403,6 +403,113 @@ export function createClickHouseAnalyticsStore(options: {
             return projectReferralChannels(rows);
         },
         queryBreakdown: breakdown,
+        async queryOverviewTrends(input) {
+            const { where, params } = selection({ ...input, since: input.previousSince });
+            const cur = `${millisecond} >= {currentSince:Int64}`;
+            const prev = `${millisecond} < {currentSince:Int64}`;
+            const pv = `name = '${pageview}'`;
+            const rows = await query<{
+                bucket: number; isTotal: number;
+                curEvents: number; curActors: number;
+                prevEvents: number; prevActors: number;
+                curPvEvents: number; curPvActors: number;
+                prevPvEvents: number; prevPvActors: number;
+            }>(`
+                SELECT intDiv(${millisecond}, {bucketMs:Int64}) * {bucketMs:Int64} AS bucket,
+                    grouping(bucket) AS isTotal,
+                    toUInt64(countIf(${cur})) AS curEvents,
+                    toUInt64(uniqExactIf(nullIf(actor_id, ''), ${cur})) AS curActors,
+                    toUInt64(countIf(${prev})) AS prevEvents,
+                    toUInt64(uniqExactIf(nullIf(actor_id, ''), ${prev})) AS prevActors,
+                    toUInt64(countIf(${cur} AND ${pv})) AS curPvEvents,
+                    toUInt64(uniqExactIf(nullIf(actor_id, ''), ${cur} AND ${pv})) AS curPvActors,
+                    toUInt64(countIf(${prev} AND ${pv})) AS prevPvEvents,
+                    toUInt64(uniqExactIf(nullIf(actor_id, ''), ${prev} AND ${pv})) AS prevPvActors
+                FROM analytics_events FINAL WHERE ${where}
+                GROUP BY GROUPING SETS ((bucket), ()) ORDER BY bucket`,
+            { ...params, currentSince: input.since, bucketMs: input.bucketMs }, input.signal);
+            const total = rows.find(row => row.isTotal);
+            const bucketRows = rows.filter(row => !row.isTotal);
+            const project = (
+                totalEvents: number,
+                totalActors: number,
+                pickEvents: (row: typeof bucketRows[number]) => number,
+                pickActors: (row: typeof bucketRows[number]) => number,
+            ) => ({
+                totalEvents,
+                uniqueActors: totalActors || null,
+                buckets: bucketRows
+                    .filter(row => pickEvents(row) > 0)
+                    .map(row => ({ at: row.bucket, events: pickEvents(row), uniqueActors: pickActors(row) || null })),
+            });
+            return {
+                trend: project(total?.curEvents ?? 0, total?.curActors ?? 0, row => row.curEvents, row => row.curActors),
+                previous: project(total?.prevEvents ?? 0, total?.prevActors ?? 0, row => row.prevEvents, row => row.prevActors),
+                pageviews: project(total?.curPvEvents ?? 0, total?.curPvActors ?? 0, row => row.curPvEvents, row => row.curPvActors),
+                previousPageviews: project(total?.prevPvEvents ?? 0, total?.prevPvActors ?? 0, row => row.prevPvEvents, row => row.prevPvActors),
+            };
+        },
+        async queryOverviewBreakdowns(input) {
+            const { where, params } = selection(input);
+            const dimExprs = input.kinds.map(kind => `('${kind}', ${columnByDimension[kind]})`).join(', ');
+            const rows = await query<{ dim: string; key: string; events: number; actors: number }>(`
+                SELECT dim, key, ${counts}
+                FROM (
+                    SELECT arrayJoin([${dimExprs}]) AS pair, pair.1 AS dim, pair.2 AS key, actor_id
+                    FROM analytics_events FINAL WHERE ${where}
+                )
+                WHERE key IS NOT NULL
+                GROUP BY dim, key
+                ORDER BY dim ASC, events DESC, key ASC
+                LIMIT {limit:UInt64} BY dim`,
+            { ...params, limit: input.limit + 1 }, input.signal);
+            const byDim = new Map<string, Array<{ key: string; events: number; actors: number }>>();
+            for (const row of rows) {
+                const list = byDim.get(row.dim) ?? [];
+                list.push(row);
+                byDim.set(row.dim, list);
+            }
+            return Object.fromEntries(input.kinds.map(kind => {
+                const list = byDim.get(kind) ?? [];
+                return [kind, {
+                    rows: list.slice(0, input.limit).map(({ key, events, actors }) => ({
+                        key, events, uniqueActors: actors || null,
+                    })),
+                    hasMore: list.length > input.limit,
+                }];
+            }));
+        },
+        async queryOverviewVisits(input) {
+            const { where, params } = selection({ ...visitPageviewWindow({ ...input, since: input.previousSince }), event: pageview });
+            const inactivityMs = 30 * 60_000;
+            const rows = await query<{ period: 'current' | 'previous'; at: number; visits: number; bounces: number }>(`
+                SELECT
+                    if(sampledAt >= {currentSince:Int64}, 'current', 'previous') AS period,
+                    intDiv(sampledAt, {bucketMs:Int64}) * {bucketMs:Int64} AS at,
+                    COUNT(*) AS visits,
+                    SUM(CASE WHEN effectiveNextAt IS NULL OR effectiveNextAt - sampledAt >= ${inactivityMs} THEN 1 ELSE 0 END) AS bounces
+                FROM (
+                    SELECT
+                        sampledAt,
+                        previousAt,
+                        if(sampledAt < {currentSince:Int64} AND nextAt >= {currentSince:Int64}, NULL, nextAt) AS effectiveNextAt
+                    FROM (
+                        SELECT ${millisecond} AS sampledAt,
+                            lagInFrame(toNullable(sampledAt)) OVER pages AS previousAt,
+                            leadInFrame(toNullable(sampledAt)) OVER pages AS nextAt
+                        FROM analytics_events FINAL WHERE ${where} AND actor_id != ''
+                        WINDOW pages AS (PARTITION BY actor_id ORDER BY sampledAt, inserted_at, position
+                            ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+                    )
+                )
+                WHERE sampledAt >= {previousSince:Int64} AND (previousAt IS NULL OR sampledAt - previousAt >= ${inactivityMs})
+                GROUP BY period, at ORDER BY period, at`,
+            { ...params, previousSince: input.previousSince, currentSince: input.since, bucketMs: input.bucketMs }, input.signal);
+            return {
+                current: projectVisits(rows.filter(row => row.period === 'current').map(({ at, visits, bounces }) => ({ at, visits, bounces }))),
+                previous: projectVisits(rows.filter(row => row.period === 'previous').map(({ at, visits, bounces }) => ({ at, visits, bounces }))),
+            };
+        },
         async queryRetention(input) {
             const { where, params } = selection(input);
             const retention = retentionQuery(input, {
