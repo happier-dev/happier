@@ -216,6 +216,9 @@ export type HomeGovernanceActionInputById = {
     readonly "home.mailDelivery.test": {
         to: string;
     };
+    readonly "home.mtls.test": {
+        [x: string]: never;
+    };
     readonly "home.audit.list": {
         cursor?: null | string | undefined;
         limit?: number | undefined;
@@ -656,6 +659,16 @@ export type HomeGovernanceActionResultById = {
         reason: 'not_configured' | 'password_unreadable' | 'render_failed' | 'transport_failed';
     } | {
         status: 'sent';
+    };
+    readonly "home.mtls.test": {
+        status: 'recognized';
+        identity: {
+            displayName: null | string;
+        };
+        eligibility: 'existing' | 'invitation_required' | 'would_provision';
+    } | {
+        status: 'unavailable';
+        reason: 'certificate_required' | 'connection_required' | 'not_eligible' | 'restart_required' | 'setup_required';
     };
     readonly "home.audit.list": {
         items: (ActionDtoShape_ebe32c7a66a0e179)[];
