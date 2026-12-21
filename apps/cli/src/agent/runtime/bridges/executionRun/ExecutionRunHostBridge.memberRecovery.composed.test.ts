@@ -67,11 +67,12 @@ it.each([
   { ambientAccountId: undefined, machineIngress: false, cliIngress: false },
   { ambientAccountId: 'custodian', machineIngress: false, cliIngress: false },
   { ambientAccountId: undefined, machineIngress: false, cliIngress: false, sessionOwnerIngress: true },
+  { ambientAccountId: undefined, machineIngress: false, cliIngress: false, sessionOwnerIngress: true, foreignSessionOwner: true },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: false },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: true },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: true, hosted: true },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: false, hosted: true, agentIngress: true },
-])('starts a new Review round with retained requester and authored Role under ambient Account $ambientAccountId (Machine ingress $machineIngress, CLI $cliIngress, hosted $hosted, Session Agent $agentIngress, signed Session owner $sessionOwnerIngress)', async ({ ambientAccountId, machineIngress, cliIngress, hosted, agentIngress, sessionOwnerIngress }) => {
+])('admits a new Review round only with requester custody under ambient Account $ambientAccountId (Machine ingress $machineIngress, CLI $cliIngress, hosted $hosted, Session Agent $agentIngress, signed Session owner $sessionOwnerIngress, foreign owner $foreignSessionOwner)', async ({ ambientAccountId, machineIngress, cliIngress, hosted, agentIngress, sessionOwnerIngress, foreignSessionOwner }) => {
   const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-review-round-account-' });
   let reviewRecords: Pick<ReviewRecordPortV1, 'read' | 'start' | 'settle'>;
   const comments = createReviewRunCommentService({ cwd: repository.rootPath,
@@ -106,6 +107,7 @@ it.each([
         settle: input => runWithServerHttpBaseUrl(fixture.serverHttpBaseUrl, () => records.settle(input)),
       };
       const requester = fixture.requesterWorkAttributionV1;
+      const runtimeAccountId = agentIngress || foreignSessionOwner ? 'custodian' : requester.accountId;
       const role = resolveRoleSelectionV1({ roleId: 'custom-review', settingsRoles: { 'custom-review': roleArtifact } });
       if (!role.ok) throw new Error('Fixture custom Review Role is unavailable');
       const sessionId = agentIngress || sessionOwnerIngress || ambientAccountId && !machineIngress ? fixture.session.sessionId : null;
@@ -148,7 +150,7 @@ it.each([
       let currentRoles: ResolvedRolesSnapshotV1 = { [role.selection.roleId]: role.selection };
       // Account Role content and Session metadata are storage snapshots.
       const sessionContext: Parameters<typeof createExecutionRunRpcActionDeps>[0]['context'] = {
-        sessionId, cwd: repository.rootPath, serverId: requester.serverId, runtimeAccountId: requester.accountId,
+        sessionId, cwd: repository.rootPath, serverId: requester.serverId, runtimeAccountId,
         resolveAgentStartContext: async context => resolveCliAgentStartContextV1({ sessionId: fixture.session.sessionId,
           machineId: requester.machineId, directory: repository.rootPath, metadata: {}, roles: currentRoles,
           backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: `${fixture.agentIdentity.pluginId}/${fixture.agentIdentity.localId}` }),
@@ -234,7 +236,7 @@ it.each([
           executor: createExecutionRunRpcActionExecutor({ manager: fixture.bridge!, policy: resolveExecutionRunPolicy(),
             isExecutionRunsEnabled: () => true, context: sessionContext }),
           defaultSessionId: sessionId, machineId: requester.machineId, serverId: requester.serverId,
-          runtimeAccountId: requester.accountId,
+          runtimeAccountId,
         });
         const privateKey = nacl.sign.keyPair().secretKey;
         let carryApprovalSigner = true;
@@ -307,6 +309,13 @@ it.each([
         expect(next.success, JSON.stringify(roundResult)).toBe(true);
         if (!next.success) throw next.error;
         const response = next.data;
+        if (foreignSessionOwner) {
+          expect(response).toMatchObject({ ok: false, errorCode: 'DIFF_UNAVAILABLE' });
+          expect((await reviewRecords.read(reviewRound.reviewId))?.rounds).toMatchObject([
+            { ordinal: 1, comparisonId: captured.comparison.id },
+          ]);
+          return;
+        }
         expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { runId: expect.any(String), reviewRound: { reviewId: reviewRound.reviewId, roundOrdinal: 2 } } });
         if (!response.ok || !response.result || typeof response.result !== 'object' || !('runId' in response.result) || typeof response.result.runId !== 'string') {
           throw new Error('New round did not return its Run');
@@ -334,7 +343,7 @@ it.each([
         const reopened = await runWithScmAccountScope(requester.accountId, () => readCapturedScmComparison({
           cwd: repository.rootPath, ...(sessionId ? { sessionId } : {}), comparisonId }));
         expect(reopened).toMatchObject({ comparison: { id: comparisonId } });
-        if (sessionOwnerIngress) {
+        if (sessionOwnerIngress || agentIngress) {
           expect(comparisonId).not.toBe(captured.comparison.id);
           expect((await reviewRecords.read(reviewRound.reviewId))?.rounds).toMatchObject([
             { ordinal: 1, comparisonId: captured.comparison.id }, { ordinal: 2, comparisonId },
