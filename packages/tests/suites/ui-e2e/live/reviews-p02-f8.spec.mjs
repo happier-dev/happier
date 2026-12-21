@@ -81,9 +81,10 @@ await replayReviewJourney('P02-F8', async owner => {
     await expect(visible(page, `review-finding-decision:${current.finding.id}`)).toHaveText(/Pending/i);
     await visible(page, `review-finding-toggle:${current.finding.id}`).click();
     await visible(page, `review-finding-seen-link:${current.finding.id}:${earlier.finding.id}`).click();
-    await page.waitForURL(url => url.pathname.includes(earlier.reviewId));
-    await expect(visible(page, `review-finding-decision:${earlier.finding.id}`)).toHaveText(/Implement fix/i);
-    await page.goBack();
+    await page.waitForURL(url => url.pathname.includes(earlier.reviewId)
+      && url.searchParams.get('thread') === earlier.finding.id);
+    await expect(visible(page, `review-finding:${earlier.finding.id}`)).toContainText('Implement fix');
+    await page.goBack({ waitUntil: 'domcontentloaded' });
     await page.waitForURL(url => url.pathname.includes(current.reviewId));
     await expect(visible(page, `review-finding-decision:${current.finding.id}`)).toHaveText(/Pending/i);
   });
