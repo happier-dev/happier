@@ -4,6 +4,33 @@ import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protoco
 import { POSTGRESQL_WORKBENCH_READ_PREFIX } from './workbenchIdentity.js';
 
 describe('PostgreSQL page and cell demand', () => {
+    it('decodes built-in array columns without a query for native type names', async () => {
+        const target = createDatabaseDescriptorV1Fixture().target;
+        const sql = "SELECT ARRAY[1,2] AS ids, ARRAY['one','two'] AS labels, ARRAY[TRUE,FALSE] AS flags";
+        const statements: string[] = [];
+        const query: PostgresqlQuery = async ({ text }) => {
+            statements.push(text);
+            return text === sql
+                ? { fields: [{ name: 'ids', dataTypeID: 1007 }, { name: 'labels', dataTypeID: 1009 }, { name: 'flags', dataTypeID: 1000 }],
+                    rows: [['{1,2}', '{one,two}', '{t,f}']], command: 'SELECT', rowCount: 1 }
+                : { fields: [{ name: 'oid', dataTypeID: 25 }, { name: 'native_type', dataTypeID: 25 }],
+                    rows: [['1007', 'integer[]'], ['1009', 'text[]'], ['1000', 'boolean[]']], command: 'SELECT', rowCount: 3 };
+        };
+        const result = await executePostgresqlOperation({ operation: 'statement.run', target, mode: 'read',
+            statement: { sql, parameters: [] } }, query);
+
+        expect(result).toMatchObject({
+            ok: true, results: [{ columns: [
+                { nativeType: 'integer[]', semanticType: 'unknown' },
+                { nativeType: 'text[]', semanticType: 'unknown' },
+                { nativeType: 'boolean[]', semanticType: 'unknown' },
+            ], rows: [{ cells: [
+                { type: 'text', value: '{1,2}' }, { type: 'text', value: '{one,two}' }, { type: 'text', value: '{t,f}' },
+            ] }] }],
+        });
+        expect(statements).toEqual([sql]);
+    });
+
     it('resolves repeated enum columns in one catalogue read and skips it for built-in results', async () => {
         const target = createDatabaseDescriptorV1Fixture().target;
         const statements: string[] = [];
