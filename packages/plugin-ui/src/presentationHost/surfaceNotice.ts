@@ -1,4 +1,4 @@
-import { createContext, useContext, useId, useLayoutEffect, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useContext, useId, useLayoutEffect, useState, type ReactNode } from 'react';
 
 /**
  * The host's one sentence about a part of this mount that cannot run now (its Run-on Machine cannot be
@@ -14,24 +14,30 @@ export type PluginUiSurfaceNotice = Readonly<{
   sentence: string;
   /** Replaces the state's recovery; null means the surrounding surface already presents it. */
   action?: Readonly<{ label: string; onPress(): void }> | null;
-  /** A host-composed precondition replacing the claimed failure, including its recovery. */
+  /** A host-composed precondition replacing a settled body state, including its recovery. */
   replacement?: ReactNode;
   /** Keep stable for the host's lifetime: a failure state claims once and releases on unmount. */
   claim(id: string): () => void;
 }>;
 
 /** A whole-body state lends its room requirements to the nearest widget frame. */
-export type SurfaceStateContentReport = Readonly<{ empty: boolean; line: boolean; loading: boolean }>;
+export type SurfaceStateContentReport = Readonly<{
+  empty: boolean;
+  line: boolean;
+  loading: boolean;
+  /** The body's recovery takes the place of the frame's generic Open link. */
+  ownsAction?: boolean;
+}>;
 export const SurfaceStateContentContext = createContext<((key: symbol, report: SurfaceStateContentReport | null) => void) | null>(null);
 
-export function useReportSurfaceStateContent(replacesContent: boolean, empty: boolean, line: boolean, loading: boolean): void {
+export function useReportSurfaceStateContent(replacesContent: boolean, empty: boolean, line: boolean, loading: boolean, ownsAction?: boolean): void {
   const report = useContext(SurfaceStateContentContext);
   const [key] = useState(() => Symbol('surface-state'));
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!replacesContent || !report) return;
-    report(key, { empty, line, loading });
+    report(key, { empty, line, loading, ...(ownsAction ? { ownsAction } : {}) });
     return () => report(key, null);
-  }, [key, report, replacesContent, empty, line, loading]);
+  }, [key, report, replacesContent, empty, line, loading, ownsAction]);
 }
 
 export const PluginUiSurfaceNoticeContext = createContext<PluginUiSurfaceNotice | null>(null);

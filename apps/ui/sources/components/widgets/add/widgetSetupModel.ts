@@ -77,6 +77,8 @@ export function isLiteralWidgetSetupField(field: InputFieldHint): boolean {
 /** What Add submits atomically: this copy's bindings and its chosen presentation size. */
 export type WidgetSetupDraft = Readonly<{
     bindings: WidgetInputBindingsV1;
+    /** Fields changed since the edit opened, including explicit clears. */
+    changedPaths?: string[];
     size?: WidgetSizeV1;
     /** A group's width (a saved group asks only its inputs and its width). */
     width?: WidgetGroupWidthV1;
@@ -101,6 +103,8 @@ type WidgetSetupPresentation = Readonly<{
     /** Actual host slot declarations, including slots whose current value is unavailable. */
     contextSlots?: readonly string[];
     initial: WidgetSetupDraft;
+    /** A placement edit submits only paths the person changed. */
+    includeChangedPaths?: true;
     /** Resolved once from the declaration and host surface; linear surfaces omit it. */
     sizeChoices?: Readonly<{ surface: WidgetSurfaceRefV1['owner']['kind']; sizes: readonly WidgetSizeV1[] }>;
     /** A group's widths instead of a size; an unavailable one names the widget that prevents it. */

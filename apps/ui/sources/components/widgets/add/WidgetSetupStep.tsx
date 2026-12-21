@@ -120,6 +120,7 @@ export function WidgetSetupStep(props: Readonly<{
     const { setup } = props;
     const { theme } = useUnistyles();
     const [draft, setDraft] = React.useState<WidgetSetupDraft>(setup.initial);
+    const initialBindings = React.useRef(setup.initial.bindings);
     const [pickedOptions, setPickedOptions] = React.useState<Readonly<Record<string, readonly WidgetSetupValue[]>>>({});
     const [busy, setBusy] = React.useState(false);
     const [refusal, setRefusal] = React.useState<Extract<WidgetSetupSubmitResult, { ok: false }> | null>(null);
@@ -211,7 +212,14 @@ export function WidgetSetupStep(props: Readonly<{
         setRefusal(null);
         try {
             submission.current ??= setup.submit;
-            const result = await submission.current(draft);
+            let submitted = draft;
+            if (setup.includeChangedPaths) {
+                const initial = initialBindings.current;
+                const changedPaths = [...new Set([...Object.keys(initial), ...Object.keys(draft.bindings)])]
+                    .filter(path => !sameStrictJsonValue(initial[path], draft.bindings[path]));
+                submitted = { ...draft, changedPaths };
+            }
+            const result = await submission.current(submitted);
             if (result.ok) {
                 submission.current = null;
                 AccessibilityInfo.announceForAccessibility?.(result.approvalPending ? t('widgetAdd.areaApprovalPending') : t('widgetAdd.saved', { widget: setup.title }));

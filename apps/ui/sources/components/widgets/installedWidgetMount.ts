@@ -5,7 +5,7 @@ import type { PluginUiInlineSurfacePlacementProjection } from '@/sync/domains/pl
 import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import {
     resolveWidgetInlineMount,
-    selectWidgetPlacementsBySurface,
+    resolveWidgetPlacementBySurface,
     type WidgetPresentation,
     type WidgetTargetKind,
 } from '@/sync/domains/plugins/ui/widgetContract';
@@ -90,20 +90,16 @@ export function resolveInstalledWidgetMount(input: Readonly<{
             ? unresolved('loading', 'widget_projection_establishing')
             : unresolved('unavailable', input.runtime.unavailableReasonCode ?? 'widget_projection_unavailable');
     }
-    const placements = selectWidgetPlacementsBySurface(projection, input.source.surface, input.target);
-    if (placements.length !== 1) {
-        return unresolved(
-            'unavailable',
-            placements.length === 0 ? 'widget_surface_absent' : 'widget_surface_ambiguous',
-        );
-    }
+    const match = resolveWidgetPlacementBySurface(projection, input.source.surface, input.target);
+    if (match.kind !== 'unique') return unresolved('unavailable',
+        match.kind === 'absent' ? 'widget_surface_absent' : 'widget_surface_ambiguous');
     // The projection normalizer already parsed this binding through
     // `PluginUiSurfaceBindingV1Schema`, whose inline arm enforces the Registry
     // role/target/placement correspondence, and the selector matched the exact
     // qualified identity, role and target. Re-checking those here would be a
     // second admission owner, not defence in depth.
     return Object.freeze({
-        placement: placements[0]!,
+        placement: match.placement,
         inlineMount,
         unresolved: null,
     });

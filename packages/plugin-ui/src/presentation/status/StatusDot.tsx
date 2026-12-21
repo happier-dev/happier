@@ -35,6 +35,8 @@ export type HappierStatusDotProps = Readonly<{
    * because an unnamed colour conveys nothing to a screen reader.
    */
   accessibilityLabel?: string;
+  /** A ring in the status colour with nothing inside: a member that is absent (an offline machine). Never pulses. */
+  hollow?: boolean;
   /** Keep the pulsing state visible while disabling the animation. */
   animationEnabled?: boolean;
   /**
@@ -110,14 +112,17 @@ function accessibilityProps(accessibilityLabel: string | undefined) {
     };
 }
 
-function dotStyle(color: string, size: number): ViewStyle {
+function dotStyle(color: string, size: number, hollow = false): ViewStyle {
   return {
     width: size,
     height: size,
     borderRadius: size / 2,
-    backgroundColor: color,
+    ...(hollow ? { borderWidth: HOLLOW_RING_PX, borderColor: color, backgroundColor: 'transparent' } : { backgroundColor: color }),
   };
 }
+
+/** A hollow dot's ring: the status glyphs' 1.5 stroke. */
+const HOLLOW_RING_PX = 1.5;
 
 export function HappierStatusDot({ halo, glyph, ...props }: HappierStatusDotProps) {
   if (glyph !== undefined && hasHappierStatusGlyph(glyph)) {
@@ -132,7 +137,7 @@ export function HappierStatusDot({ halo, glyph, ...props }: HappierStatusDotProp
       </View>
     );
   }
-  const dot = !props.isPulsing || props.animationEnabled === false
+  const dot = props.hollow || !props.isPulsing || props.animationEnabled === false
     ? <StaticStatusDot {...props} />
     : <MotionAwareStatusDot {...props} />;
   if (!halo) return dot;
@@ -179,12 +184,13 @@ function StaticStatusDot({
   style,
   testID,
   accessibilityLabel,
+  hollow,
 }: HappierStatusDotProps) {
   return (
     <View
       testID={testID}
       {...accessibilityProps(accessibilityLabel)}
-      style={[dotStyle(color, size), style]}
+      style={[dotStyle(color, size, hollow), style]}
     />
   );
 }

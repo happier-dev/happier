@@ -143,6 +143,8 @@ type SurfaceStateCardProps = Readonly<{
     kind: SurfaceStateKind;
     /** This state replaces the body; an empty state can use compact room inside a widget group. */
     replacesContent?: boolean;
+    /** The recovery is the widget body's one way forward, including when a surrounding surface offers it. */
+    ownsWidgetAction?: boolean;
     /** The container step; defaults to the enclosing `SurfaceStateSizeProvider`. */
     size?: SurfaceStateSize;
     /** Existing inline anatomy for a state inside a sheet; whole-pane states stay centered. */
@@ -228,7 +230,7 @@ export function SurfaceStateCard(input: SurfaceStateCardProps): React.ReactEleme
     const size = props.size ?? containerSize
         ?? (props.replacesContent && pageSize === 'phone' ? pageSize : undefined);
     const reportedEmpty = (props.kind === 'empty' || (props.kind === 'unavailable' && size !== 'line')) && props.body === undefined;
-    useReportSurfaceStateContent(props.replacesContent === true, reportedEmpty, size === 'line', props.kind === 'loading');
+    useReportSurfaceStateContent(props.replacesContent === true, reportedEmpty, size === 'line', props.kind === 'loading', props.ownsWidgetAction);
     const failureGlyph = resolveHappierStateFailureGlyph(props.kind);
     const kindIconName = failureGlyph ? resolvePluginUiIconName(failureGlyph) : undefined;
     const animationEnabled = props.animationEnabled !== false;

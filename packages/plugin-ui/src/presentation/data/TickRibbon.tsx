@@ -44,6 +44,8 @@ export type TickRibbonProps = Readonly<{
   markColor?: string;
   /** A fixed plot width; measured from the layout when absent. */
   width?: number;
+  /** The plot's height (a card's small body); the standard height when absent. Ticks and dots stay inside it. */
+  plotHeight?: number;
   testID?: string;
 }>;
 
@@ -52,6 +54,8 @@ const MIN_TICK = 8;
 const DOT_RADIUS = 2.6;
 const DOT_GAP = 6;
 const PLOT_HEIGHT = 92;
+/** A shorter plot still leaves room for the shortest tick, its dot and the gap above it. */
+const MIN_PLOT_HEIGHT = MIN_TICK + DOT_GAP + DOT_RADIUS * 2 + 4;
 
 type RibbonPaths = Readonly<{
   current: string;
@@ -70,13 +74,14 @@ function buildRibbonPaths(
   domain: TickRibbonProps['domain'],
   edgeAt: number | null,
   width: number,
+  plotHeight: number,
 ): RibbonPaths {
   const span = domain.end - domain.start;
   let maxMagnitude = 1;
   for (const tick of ticks)
     maxMagnitude = Math.max(maxMagnitude, tick.magnitude);
   const scale = Math.log1p(maxMagnitude);
-  const usable = PLOT_HEIGHT - DOT_GAP - DOT_RADIUS * 2;
+  const usable = plotHeight - DOT_GAP - DOT_RADIUS * 2;
   let current = '';
   let older = '';
   let outlined = '';
@@ -92,11 +97,11 @@ function buildRibbonPaths(
     const height =
       MIN_TICK +
       (usable - MIN_TICK) * (Math.log1p(Math.max(0, tick.magnitude)) / scale);
-    const top = PLOT_HEIGHT - height;
+    const top = plotHeight - height;
     if (tick.outlined === true) {
-      outlined += `M${(x + 0.5).toFixed(1)} ${PLOT_HEIGHT}V${top.toFixed(1)}H${(x + TICK_WIDTH - 0.5).toFixed(1)}V${PLOT_HEIGHT}`;
+      outlined += `M${(x + 0.5).toFixed(1)} ${plotHeight}V${top.toFixed(1)}H${(x + TICK_WIDTH - 0.5).toFixed(1)}V${plotHeight}`;
     } else {
-      const mark = `M${x.toFixed(1)} ${PLOT_HEIGHT}V${top.toFixed(1)}h${TICK_WIDTH}V${PLOT_HEIGHT}Z`;
+      const mark = `M${x.toFixed(1)} ${plotHeight}V${top.toFixed(1)}h${TICK_WIDTH}V${plotHeight}Z`;
       if (edgeAt !== null && tick.at < edgeAt) older += mark;
       else current += mark;
     }
@@ -118,6 +123,7 @@ export function TickRibbon(props: TickRibbonProps) {
   const text = useHappierDataTextStyles(props.theme);
   const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
   const width = props.width ?? measuredWidth ?? 0;
+  const plotHeight = Math.max(MIN_PLOT_HEIGHT, props.plotHeight ?? PLOT_HEIGHT);
   const span = props.domain.end - props.domain.start;
   const edge =
     props.edge &&
@@ -129,9 +135,9 @@ export function TickRibbon(props: TickRibbonProps) {
   const paths = useMemo(
     () =>
       width > 0 && span > 0
-        ? buildRibbonPaths(props.ticks, props.domain, edgeAt, width)
+        ? buildRibbonPaths(props.ticks, props.domain, edgeAt, width, plotHeight)
         : null,
-    [edgeAt, props.domain, props.ticks, span, width],
+    [edgeAt, plotHeight, props.domain, props.ticks, span, width],
   );
   const visible =
     paths?.visible ??
@@ -206,14 +212,14 @@ export function TickRibbon(props: TickRibbonProps) {
           : undefined
       }
     >
-      <View style={styles.plot}>
+      <View style={{ height: plotHeight }}>
         {paths ? (
-          <Svg width={width} height={PLOT_HEIGHT}>
+          <Svg width={width} height={plotHeight}>
             <Line
               x1={0}
-              y1={PLOT_HEIGHT - 0.5}
+              y1={plotHeight - 0.5}
               x2={width}
-              y2={PLOT_HEIGHT - 0.5}
+              y2={plotHeight - 0.5}
               stroke={colors.border}
               strokeWidth={1}
             />
@@ -223,7 +229,7 @@ export function TickRibbon(props: TickRibbonProps) {
                 x1={edgeX}
                 y1={0}
                 x2={edgeX}
-                y2={PLOT_HEIGHT}
+                y2={plotHeight}
                 stroke={colors.mutedText}
                 strokeWidth={1}
                 strokeDasharray="2 3"
@@ -290,7 +296,6 @@ export function TickRibbon(props: TickRibbonProps) {
 }
 
 const styles = StyleSheet.create({
-  plot: { height: PLOT_HEIGHT },
   empty: {
     ...StyleSheet.absoluteFill,
     alignItems: 'center',

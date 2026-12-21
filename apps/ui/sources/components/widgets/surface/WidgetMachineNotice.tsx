@@ -64,6 +64,7 @@ export function WidgetMachineNoticeBoundary(props: Readonly<{ testID: string; ch
         <SurfaceStateCard
             kind="unavailable"
             replacesContent
+            ownsWidgetAction
             scene="noMachines"
             testID={`${props.testID}-machine-required`}
             title={needsMachineTitle}

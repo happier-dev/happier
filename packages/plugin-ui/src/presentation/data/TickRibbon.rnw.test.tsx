@@ -21,6 +21,21 @@ const query = (root: HTMLElement, id: string) =>
   root.querySelectorAll(`[data-testid="${id}"]`);
 
 describe('TickRibbon', () => {
+  it('draws its plot at the height a small card gives it, the tallest tick and its dot inside that height', () => {
+    const view = mountThroughReactNativeWeb(
+      <TickRibbon theme={theme} label="Runs" ticks={ticks(12)} domain={domain} width={240}
+        startLabel="8:00" endLabel="Now" plotHeight={48} />,
+    );
+    try {
+      const svg = view.container.querySelector('svg');
+      expect(svg?.getAttribute('height')).toBe('48');
+      const tops = [...view.container.querySelectorAll('path')].flatMap((path) =>
+        [...(path.getAttribute('d') ?? '').matchAll(/V(-?[\d.]+)/g)].map((match) => Number(match[1])));
+      expect(Math.min(...tops)).toBeGreaterThanOrEqual(0);
+      expect(Math.max(...tops)).toBeLessThanOrEqual(48);
+    } finally { view.unmount(); }
+  });
+
   it('draws a thousand ticks as one path per tone, and the edge only when it falls inside the domain', () => {
     const inside = mountThroughReactNativeWeb(
       <TickRibbon

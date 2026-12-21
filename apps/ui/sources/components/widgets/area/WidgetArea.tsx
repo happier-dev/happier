@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { WidgetFrameDemandContext, WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
+import { useWidgetFramePlacementDemand, WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -839,15 +839,13 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     // and no longer subscribes to scroll eligibility after that admission.
     const [opened, setOpened] = React.useState(false);
     const { near, measured, measure } = useMeasuredNearViewport(opened ? null : tracker, sectionRef, focused, instance.id);
-    const demand = React.useContext(WidgetFrameDemandContext);
     const demandBuiltinId = instance.definition.kind === 'builtin' ? instance.definition.id
         : candidate?.authoredDefinition?.body.kind === 'builtin' ? candidate.authoredDefinition.body.id : undefined;
     // Collapsed cards wait until expanded; admitted bodies retain their content
     // under withdrawn presentation so expanding shows it at once.
     if (near && !collapsed && !opened) setOpened(true);
     const shown = props.current && focused && opened && !collapsed;
-    React.useLayoutEffect(() => demand?.place(instance.id, demandBuiltinId, measured ? shown : null),
-        [demand, instance.id, demandBuiltinId, measured, shown]);
+    useWidgetFramePlacementDemand(instance.id, demandBuiltinId, measured ? shown : null);
     const lastBodyHeight = useWidgetBodyLastHeight();
     // A hidden retained page keeps the body and ⋯ it last showed (demand withdraws with presentation and
     // with `shown`), so a hide tears nothing down and a show rebuilds nothing.
@@ -900,13 +898,13 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     const values = useWidgetFrameValuesEntries();
     const supportsGroups = supportsWidgetGroupsV1(surface.owner.kind);
 
-    const saveInputs = React.useCallback((bindings: WidgetInstanceV1['bindings']) => runAcknowledgedWidgetSetupCommand(
-        () => write({ actionId: 'widgets.item.inputs.set', instanceId: instance.id, bindings }),
+    const saveInputs = React.useCallback((bindings: WidgetInstanceV1['bindings'], paths?: string[]) => runAcknowledgedWidgetSetupCommand(
+        () => write({ actionId: 'widgets.item.inputs.set', instanceId: instance.id, bindings, ...(paths ? { paths } : {}) }),
         t('widgetAdd.saveFailed'),
     ), [instance.id, write]);
     const edit = useWidgetInputsEditor({
         instance, candidate, scope: surface, context: itemContext, audience: props.isShared ? 'shared' : 'personal',
-        ...(props.canEdit ? { setInputs: saveInputs } : {}), testID,
+        ...(props.canEdit ? { setInputs: saveInputs, patchInputs: true } : {}), testID,
     });
     // An HTML widget's guest frame reaches only what its network choice allows; editors change it through this area's write.
     const network = useWidgetInstanceNetworkEditor({ instance, candidate, scope: surface, admittedViewer: props.admittedViewer ?? undefined, anchorRef: edit.anchorRef, testID,
@@ -1113,6 +1111,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
                 // A core page's rows take their content height (A6/A7): no fixed viewport, size and width kept.
                 {...(surface.owner.kind === 'corePage' ? { bodyHeight: 'content' as const } : {})}
                 menu={menu}
+                accessory={edit.headerChoice}
                 livePicture={widgetCandidateHoldsHtml(candidate)}
                 {...(caretShown ? { disclosure: {
                     collapsed, onCollapsedChange: changeCollapsed,

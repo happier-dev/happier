@@ -10,7 +10,7 @@ import { isUsageBuiltinWidgetId } from '@/components/settings/usage/widgets/usag
 import { readMountedUsageWidgetRefresh } from '@/sync/domains/usage/mountedUsageWidgetRefresh';
 import type { PluginUiResourceEntry } from '@happier-dev/plugin-ui/advanced';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
-import { selectWidgetPlacementsBySurface } from '@/sync/domains/plugins/ui/widgetContract';
+import { resolveWidgetPlacementBySurface } from '@/sync/domains/plugins/ui/widgetContract';
 import { readPluginUiContributionOrigin, resolvePluginUiExecutionDeclaration } from '@/sync/domains/plugins/ui/projectionUnion';
 import { readCompletePluginUiResourceDeclarations, readPluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
 import { acquirePluginContextualResourceStore, createPluginDeclaredResourceStore } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
@@ -196,13 +196,13 @@ export function createWidgetRefreshActionDepsV1(account: LazyActionAccountContex
         const candidate = runtime.candidates.find(matches);
         if (!candidate?.resources?.length || candidate.sessionInputPath !== seed.sessionInputPath || !runtime.projection || !runtime.isCurrent()) return unavailable();
         if (!installedDefinition) return unavailable();
-        const placement = selectWidgetPlacementsBySurface(runtime.projection, installedDefinition.surface);
-        if (placement.length !== 1) return unavailable();
+        const match = resolveWidgetPlacementBySurface(runtime.projection, installedDefinition.surface);
+        if (match.kind !== 'unique') return unavailable();
         const declarations = candidate.resources.map(resource => readPluginUiResourceProjection(runtime.projection?.resourcesById, resource));
         if (declarations.some(resource => !resource)) return projectionUnavailable();
         const machineResource = declarations.find(resource => resource?.execution?.target !== 'account');
         const executionPlacement = machineResource
-            ? resolvePluginUiExecutionDeclaration(placement[0], { machineResource }) : placement[0];
+            ? resolvePluginUiExecutionDeclaration(match.placement, { machineResource }) : match.placement;
         if (!executionPlacement) return unavailable();
         const origin = readPluginUiContributionOrigin(executionPlacement);
         const machineId = runtime.machineId ?? (origin?.phase === 'current' && origin.interactionEnabled ? origin.machineId : null);

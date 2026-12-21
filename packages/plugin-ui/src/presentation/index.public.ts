@@ -575,6 +575,8 @@ export {
   type HappierWidgetFrameSourceBinding,
   type HappierWidgetFrameSourceDescriptor,
   resolveHappierWidgetFrameInsetPx,
+  resolveHappierWidgetSummaryGeometry,
+  type HappierWidgetFrameSummary,
   type HappierWidgetFrameAnatomy,
   type HappierWidgetFramePlacement,
   type HappierWidgetFrameProps,
@@ -582,6 +584,12 @@ export {
   type HappierWidgetFrameTextRender,
   type HappierWidgetFrameTextRole,
 } from './layout/WidgetFrame.js';
+export {
+  HappierWidgetSummary,
+  resolveHappierWidgetSummaryContentGeometry,
+  resolveHappierWidgetSummaryHeightPx,
+  type HappierWidgetSummaryProps,
+} from './layout/WidgetSummary.js';
 export {
   packWidgetGroupBands,
   resolveWidgetGroupColumns,
@@ -874,6 +882,8 @@ export {
 } from './data/Heatmap.js';
 export { DotGrid, type DotGridProps } from './data/DotGrid.js';
 export { TickRibbon, type TickRibbonGuide, type TickRibbonProps, type TickRibbonTick } from './data/TickRibbon.js';
+export { ListeningMasts, type ListeningMast, type ListeningMastsProps } from './data/ListeningMasts.js';
+export { ReadingDots, type ReadingDot, type ReadingDotsProps } from './data/ReadingDots.js';
 export {
   IntervalTimeline,
   type IntervalTimelineProps,

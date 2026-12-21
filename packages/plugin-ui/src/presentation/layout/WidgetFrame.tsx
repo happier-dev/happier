@@ -1,9 +1,10 @@
 import { createContext, useContext, isValidElement, useCallback, useState, type ReactNode } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import { Path, Svg } from 'react-native-svg';
 
 import {
   useOptionalHappierUiTheme,
+  useOptionalHappierUiAccessibility,
   useOptionalHappierUiTypography,
 } from '../../environment/context.js';
 import type {
@@ -20,6 +21,8 @@ import { HAPPIER_INSTANT_DISCLOSURE_MOTION } from '../collection/collectionMotio
 import { HappierPressable } from '../interaction/Pressable.js';
 import { happierFocusRingStyle } from '../interaction/focusVisible.js';
 import { HAPPIER_RADIUS_V1 } from '../../environment/radius.js';
+import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
+import { resolveHappierTypeLineMetrics } from '../text/typeScale.js';
 import {
   HAPPIER_DISCLOSURE_CHEVRON_METRICS,
   HappierDisclosureChevron,
@@ -254,6 +257,33 @@ export type HappierWidgetFrameTextRender = (
  */
 export type HappierWidgetFrameAnatomy = 'widget' | 'item' | 'previewItem' | 'row';
 
+type FrameLine = Parameters<typeof resolveHappierTypeLineMetrics>[0];
+
+export type HappierWidgetFrameSummary = Readonly<{
+  content: ReactNode;
+  lastLine: FrameLine;
+  firstBodyLine: FrameLine;
+  /** Existing leading air in the first Collection row or heading. */
+  firstBodyInsetPx?: number;
+  /** The summary's declared content height at the current text scale. */
+  heightPx: number;
+  /** The text scale of the rendered summary when it has its own presentation scope. */
+  textScale?: number;
+  hairline?: false;
+  /** Summary rule color on a placement that omits its outer dividers. */
+  dividerColor?: string;
+}>;
+
+export function resolveHappierWidgetSummaryGeometry(summary: HappierWidgetFrameSummary, platform: string, textScale: number) {
+  if (summary.hairline === false) return { above: 0, below: 0, rule: 0, height: summary.heightPx };
+  const rule = StyleSheet.hairlineWidth;
+  const scale = summary.textScale ?? textScale;
+  const above = Math.max(0, HAPPIER_SPACE_STEPS.s16 - resolveHappierTypeLineMetrics(summary.lastLine, platform).bottomBaselineGapPx * scale);
+  const below = Math.max(0, HAPPIER_SPACE_STEPS.s16 - resolveHappierTypeLineMetrics(summary.firstBodyLine, platform).topInkGapPx * scale
+    - (summary.firstBodyInsetPx ?? 0));
+  return { above, below, rule, height: summary.heightPx + above + rule + below };
+}
+
 export type HappierWidgetFrameProps = Readonly<{
   frameStyle: HappierWidgetFrameStyle;
   placement: HappierWidgetFramePlacement;
@@ -322,6 +352,7 @@ export type HappierWidgetFrameProps = Readonly<{
     focus: string;
   }>;
   children?: ReactNode;
+  summary?: HappierWidgetFrameSummary;
   /** Style for the body (a fixed or reserved height, full-bleed insets). */
   bodyStyle?: HappierStyleProp;
   /** The one footer row, where the widget leads somewhere. */
@@ -419,6 +450,7 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   }, []);
   const testID = props.testID ?? 'widget-frame';
   const environmentTheme = useOptionalHappierUiTheme();
+  const textScale = useOptionalHappierUiAccessibility()?.textScale ?? 1;
   const disclosureExpanded = props.disclosure?.collapsed !== true;
   // The caret is the quietest control in the header; it comes to the text ink under hover or focus.
   const disclosureColors = props.disclosureColors ?? {
@@ -427,6 +459,7 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
     focus: environmentTheme?.colors.focus ?? DISCLOSURE_FALLBACK_INK,
   };
   const plain = props.frameStyle === 'plain';
+  const summaryGeometry = props.summary && resolveHappierWidgetSummaryGeometry(props.summary, Platform.OS, textScale);
   const inset = resolveHappierWidgetFrameInsetPx(props.frameStyle);
   const headingLevel = useContext(WidgetHeadingLevel);
   const textRenderer = props.renderText ?? renderDefaultFrameText;
@@ -708,6 +741,12 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
           </View>
         }
       >
+        {!props.summary || !summaryGeometry ? null : <View testID={`${testID}.summary`} style={{ paddingHorizontal: inset }}>
+          {props.summary.content}
+          {summaryGeometry.rule > 0 ? <View testID={`${testID}.summary.hairline`}
+            style={{ marginTop: summaryGeometry.above, marginBottom: summaryGeometry.below, height: summaryGeometry.rule,
+              backgroundColor: props.summary.dividerColor ?? props.dividerColor }} /> : null}
+        </View>}
         {isEmptySlot(props.children) ? null : <View
           pointerEvents="box-none"
           testID={`${testID}.body`}

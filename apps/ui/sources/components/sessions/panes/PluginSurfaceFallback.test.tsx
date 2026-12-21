@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
@@ -82,6 +82,30 @@ describe('PluginSurfaceFallback', () => {
         expect(screen.findByTestId(
             'plugin-surface-unavailable-diagnostic-targeted_contributions_loading',
         )).toBeTruthy();
+    });
+
+    it('reserves the widget’s body room while its host is still admitting the renderer', async () => {
+        const { getWidgetSizeFootprintV1 } = await import('@happier-dev/protocol/widgets');
+        const { WidgetFrame } = await import('@/components/widgets/frame/WidgetFrame');
+        const footprint = getWidgetSizeFootprintV1('home', 'medium')!;
+        const reasonCode = 'plugin_ui_declaration_pending';
+        const render = (pending: boolean) => <WidgetFrame
+            testID="installed-frame" frameStyle="card" placement="home" title="Installed widget"
+            widgetPresentation={{ size: 'medium', footprint }}
+            body={{ kind: 'content', children: pending
+                ? <PluginSurfaceFallback testID="installed-read" state="loading" reasonCode={reasonCode} />
+                : <Text testID="settled-row">Available row</Text> }}
+        />;
+        const screen = await renderScreen(render(true));
+        const room = () => StyleSheet.flatten(screen.findHostByTestId('installed-frame.viewportBody')?.props.style)?.minHeight;
+        expect(screen.findByTestId('installed-read-loading-skeleton')?.props.accessibilityLabel).toBe(t('pluginSurfaces.state.loading.title'));
+        expect(screen.findByTestId(`installed-read-diagnostic-${reasonCode}`)).not.toBeNull();
+        expect(room()).toEqual(expect.any(Number));
+
+        await screen.update(render(false));
+        expect(screen.findByTestId('settled-row')).not.toBeNull();
+        expect(screen.findByTestId('installed-read-loading-skeleton')).toBeNull();
+        expect(room()).toBeUndefined();
     });
 
     it('keeps a page route\'s identity header above its loading and unavailable states, and only there', async () => {

@@ -30,6 +30,7 @@ export type WidgetFixtureEntry = Readonly<{
     homeDefault?: WidgetHomeDefault;
     inputs?: InputHints;
     inputSchema?: PluginJsonSchemaV2;
+    headerInputPath?: string;
     sizeDeclaration?: WidgetSizeDeclarationV1;
     sessionInputPath?: string;
     role?: typeof WIDGET_ROLE | 'sessionSubagentDetails';
@@ -80,6 +81,7 @@ export function widgetProjectionEntry(input: WidgetFixtureEntry): Extract<Plugin
         ...(input.homeDefault ? { home: { default: input.homeDefault } } : {}),
         ...(inputs ? { inputs } : {}),
         ...(inputSchema ? { inputSchema } : {}),
+        ...(input.headerInputPath ? { headerInputPath: input.headerInputPath } : {}),
         ...(input.resources ? { resources: [...input.resources] } : {}),
         ...((input.sessionInputPath ?? (sessionWidget ? 'session' : undefined)) ? { sessionInputPath: input.sessionInputPath ?? 'session' } : {}),
         availability: {

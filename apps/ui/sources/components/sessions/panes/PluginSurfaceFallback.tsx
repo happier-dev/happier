@@ -18,6 +18,8 @@ import {
     type SurfaceStateAction,
     type SurfaceStateAccessibilitySemantics,
 } from '@/components/ui/surfaces/SurfaceStateCard';
+import { WidgetFrameLoadingBody } from '@/components/widgets/frame/WidgetFrameLoadingBody';
+import { useIsWidgetFrameBody } from '@/components/widgets/frame/widgetFrameBody';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import {
     isPluginSurfaceCauseOutsidePlugin,
@@ -141,6 +143,7 @@ export function PluginSurfaceFallback(props: Readonly<{
     // The host's line about this body (a widget's Machine notice) and this failure are one failure, said once.
     const hostNotice = useClaimedHostFailureNotice(card.kind !== 'loading', isPluginSurfaceCauseOutsidePlugin(props.reasonCode));
     const inWidget = useSurfaceStateQuietActions();
+    const inWidgetFrame = useIsWidgetFrameBody();
     const title = hostNotice?.sentence ?? card.title;
     usePublishPluginSurfaceStateTitle(card.kind === 'loading' ? null : title);
     const action = card.kind === 'loading' ? undefined : hostNotice && hostNotice.action !== undefined
@@ -158,6 +161,10 @@ export function PluginSurfaceFallback(props: Readonly<{
         </View>;
     }
     if (card.kind === 'loading') {
+        if (inWidgetFrame) return <View testID={props.testID}>
+            <WidgetFrameLoadingBody testID={`${props.testID}-loading-skeleton`} accessibilityLabel={card.title} />
+            <PluginSurfaceLoadingDiagnostic testID={props.testID} diagnosticCode={presentation.diagnosticCode} />
+        </View>;
         const skeleton = (
             <PluginSurfaceLoadingSkeleton
                 testID={props.testID}
@@ -249,14 +256,17 @@ function PluginSurfaceLoadingSkeleton(props: Readonly<{
                     reducedMotion={reducedMotion}
                 />
             )}
-            {props.diagnosticCode ? (
-                <View
-                    testID={`${props.testID}-diagnostic-${props.diagnosticCode}`}
-                    accessibilityElementsHidden
-                    importantForAccessibility="no-hide-descendants"
-                    style={{ width: 0, height: 0 }}
-                />
-            ) : null}
+            <PluginSurfaceLoadingDiagnostic testID={props.testID} diagnosticCode={props.diagnosticCode} />
         </View>
     );
+}
+
+function PluginSurfaceLoadingDiagnostic(props: Readonly<{ testID: string; diagnosticCode: string | null }>): React.ReactElement | null {
+    if (!props.diagnosticCode) return null;
+    return <View
+        testID={`${props.testID}-diagnostic-${props.diagnosticCode}`}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        style={{ width: 0, height: 0 }}
+    />;
 }

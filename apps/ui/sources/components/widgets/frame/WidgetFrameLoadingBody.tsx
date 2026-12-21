@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useClaimedPluginUiSurfaceNotice, useReportSurfaceStateContent } from '@happier-dev/plugin-ui/advanced';
 
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 
@@ -24,6 +25,8 @@ export function WidgetFrameLoadingBody(
   }>,
 ) {
   const frameRows = React.useContext(WidgetFrameBodyRowsContext);
+  useClaimedPluginUiSurfaceNotice(true);
+  useReportSurfaceStateContent(frameRows !== null, false, false, true);
   return (
     <ItemLoadStateRows
       testID={props.testID}

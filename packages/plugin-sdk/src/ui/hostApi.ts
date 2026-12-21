@@ -992,6 +992,8 @@ export interface RenderContext {
         size?: WidgetSizeV1;
         footprint: WidgetSizeFootprintV1;
         geometry?: Readonly<{ width: number; height: number }>;
+        /** Declared fitting room for bounded bodies, including before the viewport is measured. */
+        bodyAllowance?: number;
     }>;
     /**
      * The bounded, immutable input the opener passed to

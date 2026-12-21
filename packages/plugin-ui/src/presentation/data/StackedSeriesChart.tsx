@@ -93,6 +93,8 @@ export type StackedSeriesChartProps = Readonly<{
   barTrackColor?: string;
   /** Which bar a single series singles out at full ink; `none` draws the series in one ink (no "now" to point at). */
   barEmphasis?: 'last' | 'maximum' | 'none';
+  /** Show the same bar geometry as a skyline, with one calendar bucket at full ink. */
+  barDotColumns?: Readonly<{ currentBucketId: string | null }>;
   showPointLabels?: boolean;
   showPeakValue?: boolean;
   /** When supplied, only these bucket IDs can receive the peak label. An empty list hides the label. */
@@ -1034,11 +1036,28 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
             // Stacked segments part on a paper seam, as stacked areas do; the base segment sits on the axis.
             const seam = props.series.length > 1 && seriesIndex > 0 && entry.lower !== 0 && extent > HAPPIER_DATA_METRICS.barSeamPx * 2 ? HAPPIER_DATA_METRICS.barSeamPx : 0;
             const barHeight = extent - seam;
+            const top = entry.value >= 0 ? Math.max(0, geometry.yAt(entry.lower, props.series[seriesIndex]?.axis) - extent)
+              : geometry.yAt(entry.lower, props.series[seriesIndex]?.axis) + seam;
+            const barId = props.testID ? `${props.testID}-bar-${index}-${seriesIndex}` : undefined;
+            const ink = entry.color ?? color(seriesIndex);
+            const pattern = partialBuckets?.has(bucket.id) ? 'hatch' : props.series[seriesIndex]?.fillPattern;
+            if (props.barDotColumns && pattern === undefined && barHeight > 0) {
+              const current = props.barDotColumns.currentBucketId === bucket.id;
+              const dots = Math.max(1, Math.floor(barHeight / 6));
+              const radius = Math.min(current ? 2.5 : 2, barHeight / 2);
+              return <View key={entry.seriesId} testID={barId ? `${barId}${current ? '-current' : ''}-dots` : undefined}
+                style={{ position: 'absolute', top, height: barHeight, width: '100%', opacity: current || selectedId === bucket.id ? 1 : 0.6 }}>
+                <Svg width="100%" height={barHeight}>
+                  {Array.from({ length: dots }, (_, dot) => <Circle key={dot} cx="50%" cy={barHeight - radius - dot * 6}
+                    r={radius} fill={current && props.series.length === 1 ? seriesAccent : ink} />)}
+                </Svg>
+              </View>;
+            }
             const emphasized = index === (props.barEmphasis === 'maximum' ? overallPeak?.index ?? 0 : geometry.buckets.length - 1);
-            return <SeriesBar key={entry.seriesId} testID={props.testID ? `${props.testID}-bar-${index}-${seriesIndex}` : undefined}
-              top={entry.value >= 0 ? Math.max(0, geometry.yAt(entry.lower, props.series[seriesIndex]?.axis) - extent) : geometry.yAt(entry.lower, props.series[seriesIndex]?.axis) + seam} height={barHeight}
-              color={entry.color ?? color(seriesIndex)} opacity={entry.opacity ?? (selectedId === bucket.id || props.series.length > 1 || emphasized || props.barEmphasis === 'none' ? 1 : props.barEmphasis === 'maximum' ? Math.max(0.55, 0.9 * barHeight / height) : 0.65)}
-              fillPattern={partialBuckets?.has(bucket.id) ? 'hatch' : props.series[seriesIndex]?.fillPattern} patternInk={props.theme.colors.surface}
+            return <SeriesBar key={entry.seriesId} testID={barId}
+              top={top} height={barHeight}
+              color={ink} opacity={entry.opacity ?? (selectedId === bucket.id || props.series.length > 1 || emphasized || props.barEmphasis === 'none' ? 1 : props.barEmphasis === 'maximum' ? Math.max(0.55, 0.9 * barHeight / height) : 0.65)}
+              fillPattern={pattern} patternInk={props.theme.colors.surface}
               motion={props.barMotion} reducedMotion={reducedMotion} />;
           })}</StackRise>
           {showsGap(bucket) ? <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"

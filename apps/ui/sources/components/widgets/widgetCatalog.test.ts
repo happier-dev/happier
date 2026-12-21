@@ -102,6 +102,41 @@ describe('Widget Add candidates', () => {
             .toEqual([['acme.review/board-status', 'session', 'available'], ['acme.review/latest', 'app', 'shown'], ['acme.review/queue', 'app', 'available']]);
     });
 
+    it('visits each widget placement once for an offered catalog, and still sees a changed declaration', () => {
+        const pluginId = 'acme.review';
+        const newProjection = (title: string) => projectionOf(Array.from({ length: 20 }, (_, i) =>
+            inlineEntry({ pluginId, localId: `review-${i}`, target: 'app', ...(i === 0 ? { title } : {}) })),
+        { [pluginId]: installedPackage(pluginId, 'Review Assistant') });
+        const projection = newProjection('Needs review');
+        let placementScans = 0;
+        const observed = { ...projection, surfacePlacementsById: new Proxy(projection.surfacePlacementsById, {
+            ownKeys(placements) {
+                placementScans += 1;
+                return Reflect.ownKeys(placements);
+            },
+        }) };
+        const before = selectUniversalWidgetCandidates(observed);
+        expect(before.filter(candidate => candidate.surface?.pluginId === pluginId)).toHaveLength(20);
+        expect(placementScans).toBeLessThanOrEqual(2);
+        const after = selectUniversalWidgetCandidates(newProjection('Ready for review'), undefined, undefined, undefined, before);
+        expect(after.find(candidate => candidate.surface?.localId === 'review-0')?.title).toBe('Ready for review');
+        expect(after.find(candidate => candidate.surface?.localId === 'review-1'))
+            .toBe(before.find(candidate => candidate.surface?.localId === 'review-1'));
+    });
+
+    it('retains unchanged candidate identities across projection publications', () => {
+        const publish = (title: string) => projectionOf([
+            inlineEntry({ pluginId: 'acme.review', localId: 'latest', title, target: 'app' }),
+            inlineEntry({ pluginId: 'acme.review', localId: 'queue', title: 'Queue', target: 'app' }),
+        ], { 'acme.review': installedPackage('acme.review', 'Review Assistant') });
+        const previous = selectUniversalWidgetCandidates(publish('Latest'));
+        expect(selectUniversalWidgetCandidates(publish('Latest'), undefined, undefined, undefined, previous)).toBe(previous);
+        const next = selectUniversalWidgetCandidates(publish('Open reviews'), undefined, undefined, undefined, previous);
+        const index = previous.findIndex(candidate => candidate.key === 'acme.review/latest');
+        expect(next[index]?.title).toBe('Open reviews');
+        expect(next.filter((_candidate, i) => i !== index).every(candidate => previous.includes(candidate))).toBe(true);
+    });
+
     it('names each candidate by its contribution title and installed plugin', () => {
         const candidates = selectSessionWidgetCandidates(projectionOf(
             [inlineEntry({ pluginId: 'acme.review', localId: 'review-status-widget', title: 'Review status' })],

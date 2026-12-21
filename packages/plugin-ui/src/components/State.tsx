@@ -205,7 +205,12 @@ function useResolvedCopy({ title, titleKey, description, descriptionKey }: State
  */
 export function LoadingState(props: LoadingStateProps): ReactElement {
   const hostNotice = useContext(PluginUiSurfaceNoticeContext);
-  if (props.rows !== undefined && hostNotice === null) return <SkeletonRowsLoadingState {...props} rows={props.rows} />;
+  const widget = useOptionalPluginUiPresentationHost()?.stateActions === 'quiet';
+  const replacesWidgetBody = widget && props.rows !== undefined && props.layout !== 'line';
+  // A whole-body skeleton owns the wait until its read answers. The Machine offer stays available for the result.
+  useClaimedPluginUiSurfaceNotice(replacesWidgetBody);
+  useReportSurfaceStateContent(replacesWidgetBody, false, false, true);
+  if (props.rows !== undefined && (widget || hostNotice === null)) return <SkeletonRowsLoadingState {...props} rows={props.rows} />;
   return <SpinnerLoadingState {...props} />;
 }
 
@@ -274,7 +279,9 @@ function EmptyStateView(props: EmptyStateProps): ReactElement {
   const layout = props.layout ?? (resolvedSize === 'line' ? 'line' : 'centered');
   const stateSize = resolvedSize === 'line' ? undefined : resolvedSize;
   const widgetState = useContext(PluginUiQuietStateActionContext) && layout === 'centered' && !props.variant;
-  useReportSurfaceStateContent(widgetState, true, false, false);
+  const hostNotice = useContext(PluginUiSurfaceNoticeContext);
+  const claimed = useClaimedPluginUiSurfaceNotice(widgetState);
+  const precondition = claimed === null ? null : hostNotice?.replacement;
   const scene = useStateScene(props.scene ?? (widgetState ? 'firstRun' : undefined), layout, stateSize, props.testID);
   const pageSheetInsetPx = useHappierColumnEdgeRemainder(HAPPIER_EMPTY_STATE_FRAME.page.marginHorizontal);
   const readiness = useResourceReadinessFailure(props.resourceError, translate)
@@ -289,7 +296,9 @@ function EmptyStateView(props: EmptyStateProps): ReactElement {
     <Button variant="primary" testID={readiness.action.testID} title={readiness.action.label} onPress={readiness.action.onPress} />
   ) : undefined;
   const authoredAction = readiness ? recovery : props.action;
+  useReportSurfaceStateContent(widgetState && !precondition, true, false, false, Boolean(authoredAction));
 
+  if (precondition) return <>{precondition}</>;
   if (layout === 'line') {
     return (
       <HappierStateLine
@@ -621,7 +630,8 @@ function SurfaceStateAdapterView(authored: SurfaceStateProps & Readonly<{ action
   const empty = props.kind === 'empty';
   const unavailable = props.kind === 'unavailable';
   const failure = unavailable || props.kind === 'error';
-  useReportSurfaceStateContent(widgetState && (empty || unavailable), true, false, false);
+  const loading = props.kind === 'loading';
+  useReportSurfaceStateContent(widgetState && (empty || unavailable || loading), empty || unavailable, false, loading);
   const scene = useStateScene(widgetState && (empty || failure)
     ? empty ? 'firstRun' : HAPPIER_SURFACE_FAILURE_SCENE
     : undefined, 'centered', line ? undefined : size, props.testID);

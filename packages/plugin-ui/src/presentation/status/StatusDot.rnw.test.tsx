@@ -64,6 +64,17 @@ describe('HappierStatusDot', () => {
     }
   });
 
+  it('draws a hollow dot as a ring in the status colour, with nothing filled inside', () => {
+    const mounted = mountThroughReactNativeWeb(<HappierStatusDot color="rgb(120, 120, 120)" size={8} hollow testID="status-dot" />);
+    try {
+      const dot = byTestId(mounted.container, 'status-dot')!;
+      expect(dot.style.borderTopColor).toBe('rgb(120, 120, 120)');
+      expect(Number.parseFloat(dot.style.borderTopWidth)).toBeGreaterThan(0);
+      expect(['transparent', 'rgba(0, 0, 0, 0)']).toContain(dot.style.backgroundColor);
+      expect(dot.style.width).toBe('8px');
+    } finally { mounted.unmount(); }
+  });
+
   it('draws no ring when no halo is asked for', () => {
     const mounted = mountThroughReactNativeWeb(<HappierStatusDot color="red" size={8} testID="status-dot" />);
     try {

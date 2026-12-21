@@ -49,7 +49,7 @@ export {
   type IconButtonProps,
 } from './Button.js';
 export {
-  Collection, CollectionLoadingRows,
+  Collection, CollectionLoadingRows, useCollectionPreviewGeometry,
   type CollectionField, type CollectionAnatomy, type CollectionGlyphBadge, type CollectionGroupAction,
   type CollectionSort, type CollectionSummaryRow, type CollectionRowActions, type CollectionDetailHeader,
   type CollectionHeaderSlots, type CollectionDetailRenderContext, type CollectionSingleChoice,
@@ -322,6 +322,8 @@ export * from './Text.js';
 export * from './TargetedSurface.js';
 export { WidgetSurface, type WidgetSurfaceProps } from './WidgetSurface.js';
 export { WidgetFrame, type WidgetFrameProps } from './WidgetFrame.js';
+export { WidgetSummary, type WidgetSummaryProps } from './WidgetSummary.js';
+export { resolveHappierWidgetSummaryHeightPx } from '../presentation/layout/WidgetSummary.js';
 export { WidgetGlanceRow, type WidgetGlanceRowProps } from './WidgetGlanceRow.js';
 export { FloatingFrame, type FloatingFrameProps } from './FloatingFrame.js';
 export { Tree, type TreeItem, type TreeProps } from './Tree.js';
@@ -329,6 +331,7 @@ export { DragSource, DropTarget, type DragSourceProps, type DropTargetProps } fr
 export {
   WidgetPresentationProvider,
   useWidgetPresentation,
+  fitWidgetBodyRows,
   widgetFootprintBodyRows,
   type WidgetPresentation,
   type WidgetPresentationProviderProps,
@@ -386,6 +389,8 @@ export { HappierStateLine } from '../presentation/state/InfoState.js';
 export { StackedSeriesChart, type StackedSeriesBand, type StackedSeriesPlot } from '../presentation/data/StackedSeriesChart.js';
 export { Heatmap } from '../presentation/data/Heatmap.js';
 export { DotGrid } from '../presentation/data/DotGrid.js';
+export { ListeningMasts } from '../presentation/data/ListeningMasts.js';
+export { ReadingDots } from '../presentation/data/ReadingDots.js';
 export { IntervalTimeline } from '../presentation/data/IntervalTimeline.js';
 export { CapacityBar } from '../presentation/data/CapacityBar.js';
 export { BurnUpChart } from '../presentation/data/BurnUpChart.js';
@@ -782,6 +787,14 @@ export {
 export {
   type DotGridProps,
 } from '../presentation/data/DotGrid.js';
+export {
+  type ListeningMast,
+  type ListeningMastsProps,
+} from '../presentation/data/ListeningMasts.js';
+export {
+  type ReadingDot,
+  type ReadingDotsProps,
+} from '../presentation/data/ReadingDots.js';
 export {
   resolveFirstFullyVisibleColumn,
   type HappierGridAxis,

@@ -119,6 +119,8 @@ Plugins use the public Plugin UI state components. Public `SurfaceState` is the 
 
 On Home and Boards, a whole-body empty or unavailable state uses a Daybreak scene, including in a grouped half-width card. Host bodies declare replacement with `SurfaceStateCard.replacesContent`; public centered plugin states report it through the same frame context. Native `WidgetFrame` empty bodies declare it automatically. The frame uses compact body room for grouped half-width states through the group layout owner's projection. Supplemental notices use line composition alongside usable content. The narrow Companion keeps its line treatment.
 
+A widget and its setup preview use the same read states. Pending reads show a loading body. A settled centered empty body consumes a host prerequisite when one exists. The Machine prerequisite keeps the shared Add a machine recovery. The state's recovery occupies the widget's action slot when offered. Successful content can still carry a supplemental status line.
+
 ### Empty-state scenes
 
 In 0.3 development source, the state's mark slot can draw a Daybreak scene (widgets plan A5 and its library extension) instead of a glyph. [`presentation/state/scenes.ts`](../packages/plugin-ui/src/presentation/state/scenes.ts) is the one scene registry. A scene is data, `{ horizon, moment, planet, planetAt, props[], sky[], accent }`, composed from named parts:

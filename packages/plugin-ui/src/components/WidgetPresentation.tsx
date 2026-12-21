@@ -21,6 +21,34 @@ export function widgetFootprintBodyRows(footprint: Readonly<{ rowSpan: number }>
   return footprint.rowSpan * 2;
 }
 
+/** Fit a prefix of whole rows or bands. Reserve the continuation only when some content cannot fit. */
+export function fitWidgetBodyRows(input: Readonly<{
+  count: number;
+  allowance: number;
+  rowHeight: number | ((index: number) => number);
+  leadingHeight?: number;
+  overflowHeight?: number;
+}>): Readonly<{ count: number; remaining: number }> {
+  const room = input.allowance - (input.leadingHeight ?? 0);
+  const overflow = input.overflowHeight ?? 0;
+  let height = 0;
+  let count = 0;
+  let countWithOverflow = 0;
+  let heightWithOverflow = 0;
+  while (count < input.count) {
+    const rowHeight = typeof input.rowHeight === 'number' ? input.rowHeight : input.rowHeight(count);
+    if (height + rowHeight > room) break;
+    height += rowHeight;
+    count++;
+    if (height + overflow <= room) {
+      countWithOverflow = count;
+      heightWithOverflow = height;
+    }
+  }
+  return count === input.count ? { count, remaining: Math.max(0, room - height) }
+    : { count: countWithOverflow, remaining: Math.max(0, room - heightWithOverflow - overflow) };
+}
+
 /** Resolved size and actual body box, without adding data or execution authority. */
 export function useWidgetPresentation(): WidgetPresentation | undefined {
   return useContext(WidgetPresentationContext);

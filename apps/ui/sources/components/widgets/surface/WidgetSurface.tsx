@@ -286,6 +286,7 @@ export function WidgetSurface(props: WidgetSurfaceProps): React.ReactElement {
         ...(width !== undefined && declaredHeight !== undefined ? { geometry: { width, height: declaredHeight } } : {}) } : undefined),
         [inherited, size, footprint, width, declaredHeight]);
     // It fills the frame's body room, so a state that replaces the body can sit balanced in it.
+    const installed = props.instance.definition.kind === 'installed' ? props.instance.definition.surface : null;
     const body = <View testID={`${props.testID}.geometry`} onLayout={inherited ? undefined : onLayout} style={{ minWidth: 0, flexGrow: 1 }}>
         {!isPublicProfileWidgetSurfaceV1(props.scope) && props.instance.definition.kind === 'installed' ? <PluginSurfaceProjectionDemand
             pluginId={props.instance.definition.surface.pluginId} accountScope={props.appRuntime.accountLifetime?.scope ?? null}
@@ -293,10 +294,9 @@ export function WidgetSurface(props: WidgetSurfaceProps): React.ReactElement {
             enabled={props.enabled !== false && props.isCurrent?.() !== false} /> : null}
         <WidgetMachineNoticeBoundary
             testID={props.testID}
-            missingMachineReason={props.instance.definition.kind === 'installed'
-                && props.instance.definition.surface.pluginId === 'happier.triage'
-                && props.instance.definition.surface.localId === 'latest'
-                ? t('widgetGlances.triageNeedsMachineReason') : undefined}
+            missingMachineReason={installed?.pluginId === 'happier.triage' && installed.localId === 'latest'
+                ? t('widgetGlances.triageNeedsMachineReason')
+                : undefined}
         >
             {isPublicProfileWidgetSurfaceV1(props.scope) ? <PublicProfileWidgetSurface instance={props.instance} descriptor={descriptor}
                 size={props.size} testID={props.testID} /> : <WidgetSurfaceBody {...props} />}

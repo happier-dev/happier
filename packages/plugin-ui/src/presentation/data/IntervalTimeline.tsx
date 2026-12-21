@@ -83,6 +83,11 @@ export type IntervalTimelineProps = Readonly<{
   layout?: 'rows' | 'lanes';
   /** Names the lane column in the exact rows (`layout="lanes"`). */
   laneLabel?: string;
+  /**
+   * `layout="lanes"`: `beside` names each lane next to its own marks (after its last, or before its first where the
+   * plot's end is near) instead of in a column, so a lane of one run reads as one named bar across the full width.
+   */
+  laneLabelPlacement?: 'column' | 'beside';
   /** Extra axis positions between the domain's ends, in domain units (whole hours of a day). */
   ticks?: readonly number[];
   /**
@@ -366,7 +371,7 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
     const span = props.domain.end - props.domain.start;
     const room = (label: string) => label.length * captionWidth + HAPPIER_DATA_METRICS.columnGapPx * 2;
     const axisWidth = width === null ? null : width < HAPPIER_DATA_METRICS.laneSideLabelMinWidthPx ? width
-      : lanesLayout ? width - HAPPIER_DATA_METRICS.laneLabelWidthPx - HAPPIER_DATA_METRICS.blockGapPx
+      : lanesLayout ? props.laneLabelPlacement === 'beside' ? width : width - HAPPIER_DATA_METRICS.laneLabelWidthPx - HAPPIER_DATA_METRICS.blockGapPx
       : width - rowLabelWidth - HAPPIER_DATA_METRICS.blockGapPx
         - (rowValuesShown ? HAPPIER_DATA_METRICS.intervalRowValueWidthPx + HAPPIER_DATA_METRICS.blockGapPx : 0);
     const kept: { value: number; fraction: number; label: string; width: number }[] = [];
@@ -385,17 +390,20 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
       kept.push({ value, fraction, label, width: labelWidth });
     }
     return kept;
-  }, [validDomain, props.ticks, props.domain.start, props.domain.end, captionWidth, width, lanesLayout, rowLabelWidth, rowValuesShown, axisStart, axisEnd, props.formatTick, props.formatValue, text.locale, unknown]);
+  }, [validDomain, props.ticks, props.domain.start, props.domain.end, captionWidth, width, lanesLayout, rowLabelWidth, rowValuesShown, axisStart, axisEnd, props.formatTick, props.formatValue, text.locale, unknown, props.laneLabelPlacement]);
   // A row is its label line and its proportion bar; rows stack flush, each its own hit area.
   const rowHeight = (text.body.lineHeight ?? props.theme.typography.body.lineHeight) + HAPPIER_DATA_METRICS.cellPaddingVerticalPx * 2;
   const sideLabels = width === null || width >= HAPPIER_DATA_METRICS.laneSideLabelMinWidthPx;
-  const plotWidth = width === null ? null : Math.max(1, width - (sideLabels ? HAPPIER_DATA_METRICS.laneLabelWidthPx + HAPPIER_DATA_METRICS.blockGapPx : 0));
+  const besideLabels = lanesLayout && props.laneLabelPlacement === 'beside';
+  // Lanes named in a column of their own, left of the plot.
+  const labelColumn = sideLabels && !besideLabels;
+  const plotWidth = width === null ? null : Math.max(1, width - (labelColumn ? HAPPIER_DATA_METRICS.laneLabelWidthPx + HAPPIER_DATA_METRICS.blockGapPx : 0));
   const marksOf = (interval: IntervalTimelineInterval) => projectIntervalMarks(interval, props.domain);
   // A track is the dense bar on every pointer. On native the whole track is a single target selecting the
   // run under the finger (press and drag), so packed runs never share overlapping targets; its hit area
   // reaches half the gap to the next track, never a taller track (DESIGN.md → touch targets are hit areas).
   // A track holding words beside its marks is a caption line tall, so neighbouring tracks' words never touch.
-  const labelled = lanesLayout && intervalSummary.hasPointMarkLabel;
+  const labelled = lanesLayout && (intervalSummary.hasPointMarkLabel || besideLabels);
   const trackHeight = labelled ? Math.max(HAPPIER_DATA_METRICS.laneBarHeightPx, captionLine) : HAPPIER_DATA_METRICS.laneBarHeightPx;
   const trackGap = HAPPIER_DATA_METRICS.laneTrackGapPx;
   // A labelled point holds its mark and its word: after the mark, or before it where the word would pass the plot's end.
@@ -419,10 +427,28 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
     };
     return packIntervalLanes(props.intervals, extentOf, HAPPIER_DATA_METRICS.barStubPx / effectivePlotWidth);
   }, [lanesLayout, validDomain, props.intervals, props.domain, plotWidth, trackHeight, captionWidth]);
+  // A lane named beside its marks: after its last where its name fits there or there is more room, else before its first.
+  const besidePlacement = (lane: PackedLane) => {
+    let from = 1;
+    let to = 0;
+    for (const track of lane.tracks) for (const interval of track) {
+      const mark = laneMarkOf(marksOf(interval));
+      if (mark) { from = Math.min(from, mark.from); to = Math.max(to, mark.to); }
+    }
+    if (from > to) return null;
+    const plot = plotWidth ?? 800;
+    const inset = HAPPIER_DATA_METRICS.axisGapPx * 2;
+    const room = (lane.title ?? lane.label).length * captionWidth + inset;
+    const after = (1 - to) * plot;
+    const before = from * plot;
+    return after >= room || after >= before ? { side: 'after' as const, at: to, maxWidth: Math.max(0, after - inset), inset }
+      : { side: 'before' as const, at: from, maxWidth: Math.max(0, before - inset), inset };
+  };
+  const percentOf = (fraction: number) => `${Number((fraction * 100).toFixed(4))}%` as const;
   const nowFraction = lanesLayout && props.now ? resolveHappierDataDomainFraction(props.now.at, props.domain.start, props.domain.end) : null;
   const trackStep = trackHeight + trackGap;
   const requiredHeight = (lanesLayout
-    ? lanes.reduce((sum, lane) => sum + lane.tracks.length * trackStep + (sideLabels ? 0 : captionLine) + HAPPIER_DATA_METRICS.blockGapPx, 0)
+    ? lanes.reduce((sum, lane) => sum + lane.tracks.length * trackStep + (sideLabels || besideLabels ? 0 : captionLine) + HAPPIER_DATA_METRICS.blockGapPx, 0)
       + (nowFraction !== null ? captionLine : 0)
     : props.intervals.length * rowHeight) + captionLine + HAPPIER_DATA_METRICS.axisGapPx;
   const heightFits = props.geometry === undefined || Number.isFinite(props.geometry.height) && props.geometry.height >= requiredHeight;
@@ -443,22 +469,22 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
       {nowFraction !== null ? <View aria-hidden importantForAccessibility="no-hide-descendants"
         testID={props.testID ? `${props.testID}-now` : undefined}
         style={{ position: 'absolute', pointerEvents: 'none', top: 0, bottom: captionLine + HAPPIER_DATA_METRICS.blockGapPx,
-          left: sideLabels ? HAPPIER_DATA_METRICS.laneLabelWidthPx + HAPPIER_DATA_METRICS.blockGapPx : 0, right: 0 }}>
+          left: labelColumn ? HAPPIER_DATA_METRICS.laneLabelWidthPx + HAPPIER_DATA_METRICS.blockGapPx : 0, right: 0 }}>
         <View style={{ position: 'absolute', left: `${nowFraction * 100}%`, top: captionLine, bottom: 0,
           width: StyleSheet.hairlineWidth, backgroundColor: props.theme.colors.mutedText }} />
         <HappierText numberOfLines={1} style={{ ...text.caption, position: 'absolute', top: 0, left: `${nowFraction * 100}%`,
           marginLeft: -HAPPIER_DATA_METRICS.axisGapPx }}>{props.now!.label}</HappierText>
       </View> : null}
       {nowFraction !== null ? <View style={{ height: Math.max(0, captionLine - HAPPIER_DATA_METRICS.blockGapPx) }} /> : null}
-      {lanesLayout ? lanes.map((lane, laneIndex) => <View key={`${laneIndex}:${lane.label}`}
+      {lanesLayout ? lanes.map((lane, laneIndex) => { const beside = besideLabels ? besidePlacement(lane) : null; return <View key={`${laneIndex}:${lane.label}`}
         testID={props.testID ? `${props.testID}-lane-${laneIndex}` : undefined}
-        style={sideLabels ? { flexDirection: 'row', alignItems: 'flex-start', gap: HAPPIER_DATA_METRICS.blockGapPx } : { gap: HAPPIER_DATA_METRICS.axisGapPx }}>
-        <View aria-hidden importantForAccessibility="no-hide-descendants" style={sideLabels ? { width: HAPPIER_DATA_METRICS.laneLabelWidthPx,
+        style={labelColumn ? { flexDirection: 'row', alignItems: 'flex-start', gap: HAPPIER_DATA_METRICS.blockGapPx } : besideLabels ? undefined : { gap: HAPPIER_DATA_METRICS.axisGapPx }}>
+        {besideLabels ? null : <View aria-hidden importantForAccessibility="no-hide-descendants" style={sideLabels ? { width: HAPPIER_DATA_METRICS.laneLabelWidthPx,
           marginTop: (trackHeight - captionLine) / 2 } : undefined}>
           <HappierText style={text.caption} numberOfLines={1}>{lane.title ?? lane.label}</HappierText>
           {lane.detail ? <HappierText style={{ ...text.caption, color: props.theme.colors.mutedText }} numberOfLines={1}>{lane.detail}</HappierText> : null}
-        </View>
-        <View style={{ flex: sideLabels ? 1 : undefined, minWidth: 0, gap: trackGap }}>
+        </View>}
+        <View style={{ flex: labelColumn ? 1 : undefined, minWidth: 0, gap: trackGap }}>
           {lane.tracks.map((track, trackIndex) => {
             // Touch: the whole track is one platform-height target. Press and drag selects the run nearest
             // the finger (the chart's scrub), and assistive technology steps through its runs.
@@ -491,6 +517,11 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
               // A vertical scroll may take the gesture back; the selection made so far stays.
               onResponderTerminationRequest: () => true,
             } : {})}>
+            {beside && trackIndex === 0 ? <HappierText testID={props.testID ? `${props.testID}-lane-label-${laneIndex}` : undefined} aria-hidden
+              importantForAccessibility="no-hide-descendants" numberOfLines={1}
+              style={{ ...text.caption, position: 'absolute', top: (trackHeight - captionLine) / 2, maxWidth: beside.maxWidth,
+                ...(beside.side === 'after' ? { left: percentOf(beside.at), marginLeft: beside.inset }
+                  : { right: percentOf(1 - beside.at), marginRight: beside.inset }) }}>{lane.title ?? lane.label}</HappierText> : null}
             {track.map((interval) => {
               const mark = laneMarkOf(marksOf(interval));
               if (mark === null) return null;
@@ -542,7 +573,7 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
           </View>;
           })}
         </View>
-      </View>) : props.intervals.map((interval) => {
+      </View>; }) : props.intervals.map((interval) => {
         const { start, end, span } = marksOf(interval);
         const color = interval.color ?? props.theme.colors.info;
         // Wide: label | bar | value on one line (a waterfall). Narrow: the label line (value at its end) above the bar.
@@ -601,7 +632,7 @@ export function IntervalTimeline(props: IntervalTimelineProps) {
           // Under narrow two-line rows the axis keeps a gap of its own, so it never reads as one more row.
           ...(!sideLabels && !lanesLayout ? { marginTop: HAPPIER_DATA_METRICS.axisGapPx } : {}),
           // The axis spans the bars only: past the lane or row labels, and short of a rows timeline's values.
-          marginLeft: !sideLabels ? 0 : lanesLayout ? HAPPIER_DATA_METRICS.laneLabelWidthPx + HAPPIER_DATA_METRICS.blockGapPx
+          marginLeft: !sideLabels ? 0 : lanesLayout ? besideLabels ? 0 : HAPPIER_DATA_METRICS.laneLabelWidthPx + HAPPIER_DATA_METRICS.blockGapPx
             : rowLabelWidth + HAPPIER_DATA_METRICS.blockGapPx,
           marginRight: sideLabels && !lanesLayout && rowValuesShown ? HAPPIER_DATA_METRICS.intervalRowValueWidthPx + HAPPIER_DATA_METRICS.blockGapPx : 0 }}>
         <HappierText style={text.caption} tabularNumbers>{axisStart}</HappierText>

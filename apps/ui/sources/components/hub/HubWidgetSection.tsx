@@ -17,7 +17,8 @@ import { useAtmosphereMoments } from '@/components/atmosphere/atmosphereMoments'
 import { t } from '@/text';
 
 import { useActivateAppDestination, useCompactAppDestinations, type CompactAppPluginDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
-import { WidgetFrame, type WidgetFrameFooter, type WidgetFrameStyle } from '@/components/widgets/frame/WidgetFrame';
+import { WidgetFrame, type WidgetFrameProps, type WidgetFrameStyle } from '@/components/widgets/frame/WidgetFrame';
+import { useWidgetFramePlacementDemand, WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
 import { useWidgetFrameTitle } from '@/components/widgets/frame/widgetFrameTitle';
 import { useWidgetBodyLastHeight } from '@/components/widgets/frame/widgetFrameBody';
 import { useWidgetInstanceBindingLabel } from '@/components/widgets/surface/useWidgetInstanceBindingLabel';
@@ -52,6 +53,7 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
     /** Leads Home's cards on its own row (58d AF1): full width at its content's height, the saved size untouched. */
     leads?: boolean;
     menu: React.ReactNode;
+    accessory?: React.ReactNode;
     /** Card or plain: this section's override, else Home's Appearance default (resolved by the slot). */
     frameStyle: WidgetFrameStyle;
     /** The page's scroll host; without one the body is always built. */
@@ -120,11 +122,15 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
     const drag = useSessionSurfaceEntityDrag(focused ? entityDrag : null);
     const carriedStyle = useSessionSurfaceCarriedStyle(drag);
     const sectionRef = React.useRef<View>(null);
-    const { near, measure } = useMeasuredNearViewport(props.tracker, sectionRef, presented, props.instance.id);
+    const { near, measured, measure } = useMeasuredNearViewport(props.tracker, sectionRef, presented, props.instance.id);
     const lastBodyHeight = useWidgetBodyLastHeight();
     // A hidden retained tab keeps the body it last showed (its demand withdraws with presentation), so
     // showing the tab again rebuilds nothing.
     const active = usePresentedValue(presented && near);
+    const demandBuiltinId = definition.kind === 'builtin' ? definition.id
+        : descriptor?.authoredDefinition?.body.kind === 'builtin' ? descriptor.authoredDefinition.body.id : undefined;
+    useWidgetFramePlacementDemand(props.instance.id, demandBuiltinId,
+        prepainting || switchedOff || !presented ? false : measured ? active : null);
     // Home's one placement rule (built-in cards present through it too).
     const size = resolveHomeHubCardPresentation(savedSize, { ownsRow: props.ownsRow === true,
         inRowOfThree: props.inRowOfThree === true, leads: props.leads === true }, descriptor?.sizeDeclaration).size;
@@ -132,23 +138,6 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
 
     const { onBodyLayout } = lastBodyHeight;
 
-    const destinations = useCompactAppDestinations();
-    const activate = useActivateAppDestination();
-    const page = React.useMemo(() => {
-        const pages = destinations.filter((destination): destination is CompactAppPluginDestination =>
-            destination.kind === 'plugin'
-            && destination.container === 'appPage'
-            && destination.destination.pluginId === props.widget?.surface?.pluginId
-            && destination.availability === 'available');
-        return pages.length === 1 ? pages[0]! : null;
-    }, [destinations, props.widget?.surface?.pluginId]);
-    const footer = React.useMemo<WidgetFrameFooter | null>(() => (page
-        ? {
-            kind: 'open',
-            label: t('homeWidgets.open', { destination: pluginName }),
-            onPress: () => { activate(page); },
-        }
-        : null), [activate, page, pluginName]);
     const body = React.useMemo(() => ({
         kind: 'content' as const,
         children: active && !prepainting ? (
@@ -158,7 +147,9 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
                 <WidgetFrameBodyMetaContext.Provider value={setBodyMeta}>
                 <WidgetFrameBodyIdentityContext.Provider value={setBodyIdentity}>
                     <PluginUiScrollActivityProvider tracker={props.tracker}>
-                        <HubWidgetBody widget={descriptor ?? undefined} instance={props.instance} groupBindings={props.groupBindings} size={size} onRepairInputs={props.onRepairInputs} onDefinitionRead={onDefinitionRead} testID={`${props.testID}.widget`} />
+                        <WidgetFrameInstanceIdContext.Provider value={props.instance.id}>
+                            <HubWidgetBody widget={descriptor ?? undefined} instance={props.instance} groupBindings={props.groupBindings} size={size} onRepairInputs={props.onRepairInputs} onDefinitionRead={onDefinitionRead} testID={`${props.testID}.widget`} />
+                        </WidgetFrameInstanceIdContext.Provider>
                     </PluginUiScrollActivityProvider>
                 </WidgetFrameBodyIdentityContext.Provider>
                 </WidgetFrameBodyMetaContext.Provider>
@@ -174,36 +165,58 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
         item: item => item.kind === 'home-section' && item.sectionId === props.instance.id,
     }), [props.instance.id]);
     if (switchedOff) return null;
+    const pluginId = props.sectionHost ? undefined : props.widget?.surface?.pluginId;
+    const frame = (
+        <WidgetFrame
+            testID={`${props.testID}.frame`}
+            frameStyle={props.frameStyle}
+            placement="home"
+            widgetPresentation={widgetPresentation}
+            {...(props.sectionHost ? { title: null } : {
+                mark: lentIdentity?.mark ?? descriptor?.icon ?? 'squares-four',
+                title: props.titleEditor ?? lentIdentity?.title ?? frameTitle,
+                source,
+                meta: bodyMeta,
+            })}
+            grouped={props.grouped === true || props.sectionHost === true}
+            fill
+            // A page section sizes to its body like a Home card does, though it draws grouped.
+            {...(props.sectionHost ? { bodyHeight: 'content' as const } : {})}
+            {...(props.entityDrag && props.showGrip ? { leading: <SessionSurfaceEntityDragHandle drag={drag} title={props.entityDrag.title} testID={`${props.testID}.move`} /> } : {})}
+            menu={props.menu}
+            accessory={props.accessory}
+            livePicture={widgetCandidateHoldsHtml(descriptor)}
+            body={body}
+        />
+    );
     return (
         <View ref={node => { sectionRef.current = node; drag.ref(node); }} collapsable={false} testID={props.testID} onLayout={() => { measure(); drag.onLayout(); }} style={[styles.cell, carriedStyle]}>
             {/* A released move that came back keeps its one line under this card, where it was let go. */}
             <EntityDropSettledFeedback runtime={drag.runtime} match={settledMatch} fill testID={`${props.testID}.drop-feedback`}>
-            <WidgetFrame
-                testID={`${props.testID}.frame`}
-                frameStyle={props.frameStyle}
-                placement="home"
-                widgetPresentation={widgetPresentation}
-                {...(props.sectionHost ? { title: null } : {
-                    mark: lentIdentity?.mark ?? descriptor?.icon ?? 'squares-four',
-                    title: props.titleEditor ?? lentIdentity?.title ?? frameTitle,
-                    source,
-                    meta: bodyMeta,
-                })}
-                grouped={props.grouped === true || props.sectionHost === true}
-                fill
-                // A page section sizes to its body like a Home card does, though it draws grouped.
-                {...(props.sectionHost ? { bodyHeight: 'content' as const } : {})}
-                {...(props.entityDrag && props.showGrip ? { leading: <SessionSurfaceEntityDragHandle drag={drag} title={props.entityDrag.title} testID={`${props.testID}.move`} /> } : {})}
-                menu={props.menu}
-                livePicture={widgetCandidateHoldsHtml(descriptor)}
-                body={body}
-                footer={props.sectionHost ? null : footer}
-            />
+                {pluginId ? <PluginWidgetPageFooter pluginId={pluginId} pluginName={pluginName} frame={frame} /> : frame}
             </EntityDropSettledFeedback>
             <SessionSurfaceEntityTargetFeedback drag={drag} testID={`${props.testID}.drop`} />
         </View>
     );
 });
+
+/** Only an installed plugin card can lead to an App page. */
+function PluginWidgetPageFooter({ pluginId, pluginName, frame }: Readonly<{
+    pluginId: string;
+    pluginName: string;
+    frame: React.ReactElement<WidgetFrameProps>;
+}>) {
+    const destinations = useCompactAppDestinations();
+    const activate = useActivateAppDestination();
+    const footer = React.useMemo<WidgetFrameProps['footer']>(() => {
+        const pages = destinations.filter((destination): destination is CompactAppPluginDestination =>
+            destination.kind === 'plugin' && destination.container === 'appPage'
+            && destination.destination.pluginId === pluginId && destination.availability === 'available');
+        const page = pages.length === 1 ? pages[0] : undefined;
+        return page ? { kind: 'open', label: t('homeWidgets.open', { destination: pluginName }), onPress: () => { activate(page); } } : null;
+    }, [activate, destinations, pluginId, pluginName]);
+    return React.cloneElement(frame, { footer });
+}
 
 /** The mounted body: the one installed-widget arm, against the app shell's plugin projection. */
 function HubWidgetBody(props: Readonly<{ widget?: WidgetCandidate; instance: WidgetInstanceV1; groupBindings?: WidgetInputBindingsV1; size: WidgetSizeV1; onRepairInputs?: (() => void) | undefined; onDefinitionRead?: WidgetSurfaceProps['onDefinitionRead']; testID: string }>) {
