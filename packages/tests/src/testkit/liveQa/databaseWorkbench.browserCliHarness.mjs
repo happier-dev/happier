@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +15,7 @@ import { applyCliRuntimeLaunchProvenanceEnv, resolveCliRuntimeLaunchSpec } from 
 import { sourceDaemonCommandEnv } from '../../../../../apps/stack/scripts/runtime/launch/sourceDaemonCommandEnv.mjs';
 import { readSelectedSourceRuntimeRecord } from '../../../../../apps/stack/scripts/runtime/shared/source_bundle_record.mjs';
 import { assertCanonicalManagedStackName } from '../../../../../apps/stack/scripts/utils/stack/names.mjs';
+import { resolveStacksStorageRoot } from '../../../../../apps/stack/scripts/utils/stack/repo_stack_identity.mjs';
 import { runQaBrowserWorker } from '../../../../../apps/stack/scripts/utils/dev_targets/qa_browser.mjs';
 import { createPqEnrolledTestAccount, createTestAuth, createTestTerminalAuth } from '../auth.ts';
 import { buildTestAccountCliAuthCredentials, seedCliAuthForTestAccount } from '../cliAuth.ts';
@@ -107,6 +108,57 @@ export async function attestDatabaseWorkbenchRuntime({ app, home, values }) {
     return homeId;
 }
 
+export async function createDatabaseWorkbenchAccountFixture() {
+    process.umask(0o077);
+    const testDir = await mkdtemp(join(tmpdir(), 'dbw-live-'));
+    // Routed execution owns testDir and may remove it even when signed retirement fails.
+    const signerRoot = join(resolveStacksStorageRoot(), 'dbw-qa-signers');
+    let cliHome;
+    try {
+        await mkdir(signerRoot, { recursive: true, mode: 0o700 });
+        cliHome = await mkdtemp(join(signerRoot, 'account-'));
+    } catch (error) {
+        await rm(testDir, { recursive: true, force: true }).catch(() => {});
+        throw error;
+    }
+    const cleanupFailures = [];
+    let environmentRetirementFailed = false;
+    function recordEnvironmentRetirementFailure(environmentId) {
+        environmentRetirementFailed = true;
+        cleanupFailures.push(`retire disposable Environment ${environmentId}`);
+    }
+    async function finish({ accountId, retireAccount }) {
+        let accountRetirementFailed = false;
+        if (retireAccount && !environmentRetirementFailed) {
+            try {
+                await retireAccount();
+            } catch {
+                accountRetirementFailed = true;
+                cleanupFailures.push('retire disposable Account');
+            }
+        }
+        if (environmentRetirementFailed || accountRetirementFailed) {
+            console.error('Cleanup incomplete for disposable Account %s (signer directory %s): %s',
+                accountId ?? 'unknown', cliHome, cleanupFailures.join(', '));
+            return false;
+        }
+        await createSkillStore({ happyHomeDir: cliHome }).retire().catch(error => {
+            cleanupFailures.push(`retire disposable Skills (${error.code ?? error.name})`);
+        });
+        await rm(cliHome, { recursive: true, force: true }).catch(error => {
+            cleanupFailures.push(`remove fixture signer directory (${error.code ?? error.name})`);
+        });
+        await rm(testDir, { recursive: true, force: true }).catch(error => {
+            cleanupFailures.push(`remove fixture directory (${error.code ?? error.name})`);
+        });
+        if (cleanupFailures.length) {
+            console.error('Cleanup incomplete for disposable Account %s: %s', accountId ?? 'unknown', cleanupFailures.join(', '));
+        }
+        return cleanupFailures.length === 0;
+    }
+    return { testDir, cliHome, cleanupFailures, recordEnvironmentRetirementFailure, finish };
+}
+
 export async function withDatabaseWorkbenchAccount({ app, home, values }, run, { accountMode = 'e2ee' } = {}) {
     assert.ok(accountMode === 'e2ee' || accountMode === 'plain');
     const capture = await readSelectedSourceRuntimeRecord({ stackBaseDir: values['daemon-stack'], component: 'daemon' });
@@ -116,12 +168,11 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
         entrypoint: capture.entrypoint, cliDir: capture.cliDir, env: capture.env ?? {},
     } });
     const homeId = await attestDatabaseWorkbenchRuntime({ app, home, values });
-    process.umask(0o077);
-    const testDir = await mkdtemp(join(tmpdir(), 'dbw-live-'));
-    const cliHome = join(testDir, 'cli');
-    const cleanupFailures = [];
+    const fixture = await createDatabaseWorkbenchAccountFixture();
+    const { testDir, cliHome, cleanupFailures } = fixture;
     let failed = false;
     let auth;
+    let accountId;
     let daemon;
     try {
         let terminal;
@@ -133,7 +184,7 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
             auth = enrolled.auth;
             terminal = enrolled.terminal;
         }
-        const accountId = readAccountIdFromToken(auth.token);
+        accountId = readAccountIdFromToken(auth.token);
         assert.ok(accountId);
         const mode = accountMode === 'plain' ? 'tokenOnly' : 'dataKey';
         const account = { mode, auth };
@@ -224,60 +275,50 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run, {
         const { installationId } = JSON.parse(await readFile(join(cliHome, 'installation-identity.json'), 'utf8'));
         assert.ok(installationId);
         await run({ action, invokeAction, reviewed, cli, browserStep, signed, accountId, homeId, home, app, installationId, testDir, spec, env, capture, auth,
-            daemonState: daemon.state });
+            daemonState: daemon.state, recordEnvironmentRetirementFailure: fixture.recordEnvironmentRetirementFailure });
     } catch (error) {
         failed = true;
         throw error;
     } finally {
         if (daemon) await daemon.stop().catch(() => cleanupFailures.push('stop disposable Machine'));
-        if (auth) {
-            try {
-                const headers = { authorization: 'Bearer ' + auth.token, 'content-type': 'application/json' };
-                const retired = await fetch(new URL('/v1/auth/account/delete', home), {
-                    method: 'POST', headers, body: JSON.stringify({ confirmation: 'DELETE' }),
-                });
-                assert.equal(retired.status, 200);
-                assert.equal((await fetch(new URL('/v1/account/profile', home), { headers })).status, 401);
-            } catch {
-                cleanupFailures.push('retire disposable Account');
-            }
-        }
-        if (cleanupFailures.length === 0) {
-            await createSkillStore({ happyHomeDir: cliHome }).retire().catch(error => {
-                cleanupFailures.push(`retire disposable Skills (${error.code ?? error.name})`);
+        const retireAccount = auth && (async () => {
+            const headers = { authorization: 'Bearer ' + auth.token, 'content-type': 'application/json' };
+            const retired = await fetch(new URL('/v1/auth/account/delete', home), {
+                method: 'POST', headers, body: JSON.stringify({ confirmation: 'DELETE' }),
             });
-        }
-        if (cleanupFailures.length === 0) {
-            await rm(testDir, { recursive: true, force: true }).catch(error => {
-                cleanupFailures.push(`remove fixture directory (${error.code ?? error.name})`);
-            });
-        }
-        if (cleanupFailures.length) {
-            console.error('Cleanup incomplete in %s (%s)', testDir, cleanupFailures.join(', '));
-            if (!failed) process.exitCode = 1;
-        }
+            assert.equal(retired.status, 200);
+            assert.equal((await fetch(new URL('/v1/account/profile', home), { headers })).status, 401);
+        });
+        if (!await fixture.finish({ accountId, retireAccount }) && !failed) process.exitCode = 1;
     }
 }
 
-export async function retireDatabaseWorkbenchEnvironment({ action, accountId, homeId, signed }, { environmentId, sourceId, linkId }) {
-    const address = { serverId: homeId, environmentId };
-    const { environment } = await action('deployments.environments.get', address);
-    assert.equal(environment.id, environmentId);
-    assert.equal(environment.projectSourceId, sourceId);
-    assert.equal(environment.createdByAccountId, accountId);
-    assert.equal(environment.runtimeTargetLinkId, linkId);
-    assert.equal(environment.controllerMachineId, signed.machineId);
-    const request = { ...address, reason: 'manual', targetLinkId: linkId, removeEnvironment: true };
-    const preview = await action('deployments.teardown', { ...request, mode: 'preview' });
-    assert.ok(preview.volumes.every(volume => volume.machineId === signed.machineId));
-    const volumes = preview.volumes.map(({ name }) => ({ name, disposition: 'delete', confirmation: name }));
-    const removed = await action('deployments.teardown', { ...request, volumes }, { change: true, wait: true });
-    assert.equal(removed.environmentRemoved, true);
-    const source = await action('projects.sources.read', { serverId: homeId, sourceId }, { onMachine: false });
-    assert.equal(source.source.id, sourceId);
-    assert.equal(source.canManage, true);
-    assert.deepEqual(source.source.audience, []);
-    const deleted = await action('projects.sources.delete', { serverId: homeId, sourceId,
-        expectedRevision: source.source.revision }, { onMachine: false, change: true });
-    assert.equal(deleted.sourceId, sourceId);
+export async function retireDatabaseWorkbenchEnvironment(
+    { action, accountId, homeId, signed, recordEnvironmentRetirementFailure }, { environmentId, sourceId, linkId },
+) {
+    try {
+        const address = { serverId: homeId, environmentId };
+        const { environment } = await action('deployments.environments.get', address);
+        assert.equal(environment.id, environmentId);
+        assert.equal(environment.projectSourceId, sourceId);
+        assert.equal(environment.createdByAccountId, accountId);
+        assert.equal(environment.runtimeTargetLinkId, linkId);
+        assert.equal(environment.controllerMachineId, signed.machineId);
+        const request = { ...address, reason: 'manual', targetLinkId: linkId, removeEnvironment: true };
+        const preview = await action('deployments.teardown', { ...request, mode: 'preview' });
+        assert.ok(preview.volumes.every(volume => volume.machineId === signed.machineId));
+        const volumes = preview.volumes.map(({ name }) => ({ name, disposition: 'delete', confirmation: name }));
+        const removed = await action('deployments.teardown', { ...request, volumes }, { change: true, wait: true });
+        assert.equal(removed.environmentRemoved, true);
+        const source = await action('projects.sources.read', { serverId: homeId, sourceId }, { onMachine: false });
+        assert.equal(source.source.id, sourceId);
+        assert.equal(source.canManage, true);
+        assert.deepEqual(source.source.audience, []);
+        const deleted = await action('projects.sources.delete', { serverId: homeId, sourceId,
+            expectedRevision: source.source.revision }, { onMachine: false, change: true });
+        assert.equal(deleted.sourceId, sourceId);
+    } catch (error) {
+        recordEnvironmentRetirementFailure?.(environmentId);
+        throw error;
+    }
 }

@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 import { recordStackRuntimeServerActivation, writeStackRuntimeStateFile } from '../../../../../apps/stack/scripts/utils/stack/runtime_state.mjs';
-import { attestDatabaseWorkbenchRuntime, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
+import { attestDatabaseWorkbenchRuntime, createDatabaseWorkbenchAccountFixture, retireDatabaseWorkbenchEnvironment, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 
 const stackName = 'dbw-replay-attestation';
 const expected = 'a'.repeat(40);
@@ -166,4 +166,57 @@ test('replay rejects a healthy same-route Home replacement before enrolling an A
     await writeFile(join(baseDir, 'source-runtime', 'selected-server.json'), JSON.stringify({ entrypoint: bundle.entrypoint }));
     await assert.rejects(withDatabaseWorkbenchAccount(config, () => assert.fail('Unexpected replay')), /Home loaded source mismatch/);
     assert.equal(await readFile(enrollmentLog, 'utf8'), '');
+});
+
+
+test('failed signed retirement retains the fixture signer after worker scratch cleanup', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'dbw-retirement-'));
+    const scratch = join(root, 'job');
+    const storage = join(root, 'stack-storage');
+    await mkdir(scratch);
+    t.after(() => rm(root, { force: true, recursive: true }));
+    for (const [key, value] of Object.entries({ TMPDIR: scratch, TMP: scratch, TEMP: scratch, HAPPIER_STACK_STORAGE_DIR: storage })) {
+        const previous = process.env[key];
+        process.env[key] = value;
+        t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+    }
+    const log = t.mock.method(console, 'error', () => {});
+    const accountId = 'disposable-account';
+    const environmentId = 'disposable-environment';
+    const sourceId = 'disposable-source';
+    const linkId = 'disposable-link';
+    const machineId = 'disposable-machine';
+    const failure = new Error('native teardown unavailable');
+    const action = async id => {
+        if (id === 'deployments.environments.get') return { environment: { id: environmentId, projectSourceId: sourceId,
+            createdByAccountId: accountId, runtimeTargetLinkId: linkId, controllerMachineId: machineId } };
+        assert.equal(id, 'deployments.teardown');
+        throw failure;
+    };
+    const fixture = await createDatabaseWorkbenchAccountFixture();
+    const signer = join(fixture.cliHome, 'access.key');
+    await mkdir(fixture.cliHome, { recursive: true, mode: 0o700 });
+    await writeFile(signer, 'disposable signer', { mode: 0o600 });
+    await assert.rejects(retireDatabaseWorkbenchEnvironment({ ...fixture, action, accountId, homeId, signed: { machineId } },
+        { environmentId, sourceId, linkId }), error => error === failure);
+    let erasures = 0;
+    const retireAccount = async () => { erasures += 1; };
+    assert.equal(await fixture.finish({ accountId, retireAccount }), false);
+    assert.equal(erasures, 0);
+    const clean = await createDatabaseWorkbenchAccountFixture();
+    assert.equal(await clean.finish({ accountId, retireAccount }), true);
+    assert.equal(erasures, 1);
+    await assert.rejects(readFile(clean.cliHome), { code: 'ENOENT' });
+    const browserError = await createDatabaseWorkbenchAccountFixture();
+    const retiredSigner = join(browserError.cliHome, 'access.key');
+    await writeFile(retiredSigner, 'erased disposable signer', { mode: 0o600 });
+    browserError.cleanupFailures.push('close disposable browser');
+    assert.equal(await browserError.finish({ accountId, retireAccount }), false);
+    assert.equal(erasures, 2);
+    await assert.rejects(readFile(retiredSigner), { code: 'ENOENT' });
+    assert.ok(log.mock.calls.some(({ arguments: args }) => args.includes('close disposable browser')));
+    assert.ok(log.mock.calls.every(({ arguments: args }) => !args.includes(browserError.cliHome)));
+    await rm(scratch, { recursive: true });
+    assert.equal(await readFile(signer, 'utf8'), 'disposable signer');
+    assert.ok(log.mock.calls.some(({ arguments: args }) => args.includes(accountId) && args.includes(fixture.cliHome)));
 });
