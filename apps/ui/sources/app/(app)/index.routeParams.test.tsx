@@ -18,6 +18,7 @@ import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { resolveWizardAuthReturnToRoute } from '@/components/onboarding/state/wizardResume';
+import { useLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import { Home } from './index';
 
 // Expo is the navigation boundary: a retained root owns local params while
@@ -60,6 +61,13 @@ afterEach(async () => {
     }
 });
 
+// The retained workspace reads this fact (WorkspaceProvider) to let the launch curtain go on Home's address.
+const launchBody = { mounted: false };
+function LaunchBodyProbe() {
+    launchBody.mounted = useLaunchDestinationBodyMounted();
+    return null;
+}
+
 async function renderRoot(handleMcpRequest?: (url: URL, init?: RequestInit) => Response, prepareHome?: () => Promise<void>) {
     const catalog = createPromptLibraryCatalogBoundary();
     const handleHomeRequest = async (url: URL, init?: RequestInit) => {
@@ -83,7 +91,7 @@ async function renderRoot(handleMcpRequest?: (url: URL, init?: RequestInit) => R
     const credentials = await TokenStorage.getCredentialsForServerUrl(homeOrigin);
     if (!credentials) throw new Error('Expected fixture Home credentials');
     return renderScreen(<InjectedAuthProvider credentials={credentials}>
-        <MainAppTabStateProvider><Home /></MainAppTabStateProvider>
+        <MainAppTabStateProvider><Home /><LaunchBodyProbe /></MainAppTabStateProvider>
     </InjectedAuthProvider>);
 }
 
@@ -96,6 +104,15 @@ const resumedConsent = {
     expiresAt: '2035-02-01T10:00:00.000Z',
     tokenLifetimeDays: 30,
 };
+
+// First in this file: no earlier case has drawn a launch body yet.
+it('lets the launch curtain go once consent stands where Home would', async () => {
+    const authorize = `${homeOrigin}/oauth/mcp/authorize?response_type=code`;
+    await openBrowser(`${homeOrigin}/?returnTo=${encodeURIComponent(authorize)}`);
+    const screen = await renderRoot(() => Response.json(resumedConsent));
+    await vi.waitFor(() => expect(screen.findByTestId('mcp-oauth-consent-connect')).not.toBeNull());
+    expect(launchBody.mounted).toBe(true);
+});
 
 it.each([homeOrigin, savedAlias])('opens consent and sends the decision to the authorizing Home at %s', async origin => {
     const authorize = new URL('/oauth/mcp/authorize?response_type=code&state=connector-state', homeOrigin);
