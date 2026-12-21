@@ -307,7 +307,7 @@ function useCreateInboxModel(
     const openNoticeSignInIds = React.useMemo(() => storedAccountNotices.flatMap(({ header }) =>
         header.signInId && isOpenAccountNotice(header) ? [header.signInId] : []), [storedAccountNotices]);
     const { signIns, loadFailure: signInsFailure, ready: signInsReady, refresh, signOut } = useAccountSignIns(
-        openNoticeSignInIds.length > 0 ? profileScope : null, openNoticeSignInIds,
+        openNoticeSignInIds.length > 0 ? profileScope : null, openNoticeSignInIds, false,
     );
     const signInNoticesPending = signIns === null && openNoticeSignInIds.length > 0;
     const signInsLoading = signInsReady && signInNoticesPending && !signInsFailure;

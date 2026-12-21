@@ -28,7 +28,8 @@ export const FeatureGatesSchema = lazyZodSchema(() => z.object({
   })), { queryHints: DEFAULT_GATE_DISABLED }), { queryHints: DEFAULT_GATE_DISABLED }),
   account: z._default(z.optional(z.object({
     publicProfiles: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
-  })), { publicProfiles: DEFAULT_GATE_DISABLED }),
+    signInsChangeFeed: z.catch(z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED), DEFAULT_GATE_DISABLED),
+  })), { publicProfiles: DEFAULT_GATE_DISABLED, signInsChangeFeed: DEFAULT_GATE_DISABLED }),
   teams: z._default(z.optional(z.extend(FeatureGateSchema, {
     credentialResources: z._default(z.optional(z.extend(FeatureGateSchema, {
       externalApi: z._default(z.optional(FeatureGateSchema), DEFAULT_GATE_DISABLED),

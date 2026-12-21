@@ -19658,6 +19658,19 @@ record. Requests still compare the Account's token epoch. Signing out a device
 removes its record and closes its live connections. Sign out everywhere also
 advances the Account epoch.
 
+In 0.3 development, recorded sign-in creation, individual revocation, and
+legacy sign-out publish the Account-scoped `sign-ins` change key in the same
+commit as the change. Devices consumes that key from the existing Account change
+feed and reads the list on demand. Sign-in notices still serve the Inbox.
+
+A Home with `features.account.signInsChangeFeed.enabled: true` declares this
+delivery contract. Devices reuses its held list on a clean reopen only with that
+positive decision from its Home. With an absent, malformed, or disabled
+announcement, Devices still reads on open and a mounted Inbox reads once for a
+new notice whose sign-in is missing from the list. List and sign-out Actions
+work with either Home. On a clean reopen, last-seen times and device labels can show the
+last observed activity until a Devices-relevant wake or a new Account lifetime.
+
 The 0.2 issuer at `4df6e9e1a1c` has no device claim in its Account or terminal
 tokens. A 0.3 Home accepts those credentials under the existing Account and
 Machine rules. The 0.3 app can exchange its valid old bearer for a recorded

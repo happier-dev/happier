@@ -41,6 +41,7 @@ import { type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 import { ExternalActionExecutionAuthorizationBindingV1Schema, ExternalActionExecutionAuthorizationV1Schema,
     requiresWorkflowRequesterConfirmationV1,
     type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
+import { ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import {
@@ -49,6 +50,7 @@ import {
 } from "@happier-dev/protocol/ephemeralRunner/principal";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { db, getActivePrismaRuntime, getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/db";
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
@@ -2733,6 +2735,7 @@ class AuthModule {
             if (retired.count) {
                 await retireSignInBoundStateInTx(tx, accountId, "legacy");
                 await completeAccountContentRootUpgradeInTx(tx, accountId);
+                await markAccountChanged(tx, { accountId, kind: "account", entityId: ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
             }
         });
         return true;

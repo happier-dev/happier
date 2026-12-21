@@ -1,6 +1,17 @@
+import type { AccountSignIn, LegacySignInsStatus } from '@happier-dev/protocol/auth/accountSignIns';
+import {
+    ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1,
+    HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
+    isAccountCurrentnessEntityIdV1,
+    TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
+} from '@happier-dev/protocol/changes';
 import type { AccountSecurityGetResponseV1 } from '@happier-dev/protocol/auth/accountSecurity';
+import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
+
+import { readKnownServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 
@@ -13,10 +24,28 @@ import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope
  * after a read starts from the last-known answer instead of an empty section. It is memory-only and
  * holds one scope: a projection read for one Account/Home is never offered to another.
  */
+export type AccountSignInsProjection = Readonly<{
+    rows: readonly AccountSignIn[];
+    legacySignIns: LegacySignInsStatus;
+    upgradeBlockingMachineIds?: readonly string[];
+}>;
+
+type SignInsReader = Readonly<{ includeUpgradeBlockers: boolean; changed(): void; refresh(): void }>;
+type SignInsRead = Readonly<{ includeUpgradeBlockers: boolean; promise: Promise<void> }>;
+type SignInsState = {
+    credentialKey: string | undefined;
+    snapshot: AccountSignInsProjection | null;
+    current: boolean;
+    inFlight: SignInsRead | null;
+    handledNoticeIds: Set<string>;
+    readers: Set<SignInsReader>;
+};
+
 type Entry = {
     scopeKey: string;
     projection: AccountSecurityGetResponseV1 | null;
     projectionCurrent: boolean;
+    signIns: SignInsState | null;
     dispose(): void;
     inFlight: Promise<AccountSecurityGetResponseV1> | null;
     /** Sequence of the newest read; only the newest read may replace the last-known answer. */
@@ -25,29 +54,50 @@ type Entry = {
 
 let entry: Entry | null = null;
 
+function serverIdFromScopeKey(scopeKey: string): string {
+    return scopeKey.slice(0, scopeKey.indexOf('\u0000'));
+}
+
 function openEntry(scopeKey: string): Entry {
     entry?.dispose();
-    const serverId = scopeKey.slice(0, scopeKey.indexOf('\u0000'));
+    const serverId = serverIdFromScopeKey(scopeKey);
     const lifetime = captureActiveServerAccountScopeCurrentness();
     const current: Entry = {
-        scopeKey, projection: null, projectionCurrent: false, inFlight: null, latest: 0,
+        scopeKey, projection: null, projectionCurrent: false, signIns: null, inFlight: null, latest: 0,
         dispose() {
             stopChanges();
             retirement.dispose();
             if (entry === current) entry = null;
+            for (const reader of current.signIns?.readers ?? []) reader.changed();
         },
     };
     const stopChanges = subscribeHomeAccountChange(event => {
         if (!areServerProfileIdentifiersEquivalent(event.serverId, serverId)) return;
         // The focused Home's consumed page carries the committed change after its socket wake.
         if (event.source === 'socket' && event.changesCatchUp) return;
-        // Security mutations publish the Account row. A Settings-document-only write has its own signal.
         if (event.settingsDocumentChange === 'only') return;
-        if (event.changeKinds && (!event.changeKinds.includes('account')
-            || (event.entityIds && !event.entityIds.includes('self')))) return;
-        current.projectionCurrent = false;
-        current.latest += 1;
-        current.inFlight = null;
+        const accountChange = event.changeKinds?.includes('account') === true;
+        // Security mutations publish "self". Sign-in writes name their own row.
+        if (!event.changeKinds || (accountChange && (!event.entityIds || event.entityIds.includes('self')))) {
+            current.projectionCurrent = false;
+            current.latest += 1;
+            current.inFlight = null;
+        }
+        const signIns = current.signIns;
+        if (!signIns) return;
+        const affectsSignIns = accountChange && (!event.entityIds || event.entityIds.some(id =>
+            id === ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1
+            || isAccountCurrentnessEntityIdV1(id)
+            || id === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1
+            || id === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1));
+        const affectsMembership = !event.changeKinds || affectsSignIns;
+        if (affectsMembership || event.changeKinds?.includes('machine')) {
+            signIns.current = false;
+            if (affectsMembership || signIns.inFlight?.includeUpgradeBlockers) signIns.inFlight = null;
+            for (const reader of signIns.readers) {
+                if (affectsMembership || reader.includeUpgradeBlockers) reader.refresh();
+            }
+        }
     });
     const retirement = lifetime.onRetire(() => current.dispose());
     entry = current;
@@ -101,6 +151,111 @@ export function readAccountSecurityProjection(
     });
     if (!controller.signal.aborted) current.inFlight = request;
     return request;
+}
+
+function signInsFor(scopeKey: string, credentialKey: string | undefined): SignInsState {
+    const current = entry?.scopeKey === scopeKey ? entry : openEntry(scopeKey);
+    if (!current.signIns || current.signIns.credentialKey !== credentialKey) {
+        current.signIns = { credentialKey, snapshot: null, current: false, inFlight: null, handledNoticeIds: new Set(), readers: new Set() };
+    }
+    return current.signIns;
+}
+
+export function observeAccountSignIns(
+    scopeKey: string, credentialKey: string | undefined, reader: SignInsReader,
+): () => void {
+    const signIns = signInsFor(scopeKey, credentialKey);
+    const { readers } = signIns;
+    readers.add(reader);
+    return () => {
+        readers.delete(reader);
+        // The departed view owns the cancellation signal for any admitted list read.
+        if (readers.size === 0) signIns.inFlight = null;
+    };
+}
+
+export function getAccountSignInsProjection(
+    scopeKey: string, credentialKey: string | undefined,
+): AccountSignInsProjection | null {
+    if (entry?.scopeKey !== scopeKey || entry.signIns?.credentialKey !== credentialKey) return null;
+    return entry.signIns?.snapshot ?? null;
+}
+
+function homePublishesSignInChanges(scopeKey: string): boolean {
+    const features = readKnownServerFeaturesSnapshot({ serverId: serverIdFromScopeKey(scopeKey) });
+    return features?.status === 'ready' && readServerEnabledBit(features.features, 'account.signInsChangeFeed') === true;
+}
+
+export function refreshAccountSignInsForNotices(
+    scopeKey: string, credentialKey: string | undefined, noticeIds: readonly string[], refresh: () => void,
+): void {
+    const signIns = entry?.scopeKey === scopeKey ? entry.signIns : null;
+    if (!signIns?.snapshot || signIns.credentialKey !== credentialKey || signIns.inFlight
+        || homePublishesSignInChanges(scopeKey)) return;
+    const unseen = noticeIds.filter(id => !signIns.handledNoticeIds.has(id));
+    if (unseen.length === 0) return;
+    for (const id of unseen) signIns.handledNoticeIds.add(id);
+    const listedIds = new Set(signIns.snapshot.rows.map(row => row.id));
+    if (unseen.some(id => !listedIds.has(id))) refresh();
+}
+
+export function readAccountSignInsProjection(
+    scopeKey: string,
+    credentialKey: string | undefined,
+    read: (includeUpgradeBlockers: boolean) => Promise<AccountSignInsProjection | null>,
+    options: Readonly<{ fresh: boolean; includeUpgradeBlockers: boolean; noticeIds: readonly string[] }>,
+): Promise<void> {
+    const signIns = signInsFor(scopeKey, credentialKey);
+    const includeUpgradeBlockers = options.includeUpgradeBlockers
+        || [...signIns.readers].some(reader => reader.includeUpgradeBlockers);
+    for (const id of options.noticeIds) signIns.handledNoticeIds.add(id);
+    if (signIns.inFlight && (!includeUpgradeBlockers || signIns.inFlight.includeUpgradeBlockers)) {
+        return signIns.inFlight.promise;
+    }
+    if (!options.fresh && signIns.current && homePublishesSignInChanges(scopeKey)
+        && (!includeUpgradeBlockers || signIns.snapshot?.upgradeBlockingMachineIds !== undefined)) {
+        return Promise.resolve();
+    }
+    signIns.current = false;
+    const promise = read(includeUpgradeBlockers).then(snapshot => {
+        if (!snapshot || entry?.signIns !== signIns || signIns.inFlight?.promise !== promise) return;
+        signIns.inFlight = null;
+        signIns.snapshot = {
+            rows: retainKeyedRows(signIns.snapshot?.rows ?? [], snapshot.rows, row => row.id),
+            legacySignIns: snapshot.legacySignIns,
+            upgradeBlockingMachineIds: snapshot.upgradeBlockingMachineIds === undefined ? undefined
+                : retainKeyedRows(signIns.snapshot?.upgradeBlockingMachineIds ?? [], snapshot.upgradeBlockingMachineIds, id => id),
+        };
+        signIns.current = true;
+        for (const reader of signIns.readers) reader.changed();
+    }).finally(() => {
+        if (signIns.inFlight?.promise === promise) signIns.inFlight = null;
+    });
+    signIns.inFlight = { includeUpgradeBlockers, promise };
+    return promise;
+}
+
+/** Apply the acknowledged revoke receipt even when the Home predates this change key. */
+export function applyAccountSignInRevocation(scopeKey: string, credentialKey: string | undefined, id: string | null): void {
+    const signIns = entry?.scopeKey === scopeKey ? entry.signIns : null;
+    if (!signIns || signIns.credentialKey !== credentialKey) return;
+    // An overlapping read may predate the revoke or already be serving a committed wake.
+    // Replace it after the receipt so it cannot restore the row or lose that wake.
+    const interruptedRead = signIns.inFlight !== null;
+    signIns.inFlight = null;
+    const previous = signIns.snapshot;
+    if (previous) {
+        if (id === null) {
+            if (previous.legacySignIns !== 'none') signIns.snapshot = { ...previous, legacySignIns: 'none' };
+        } else {
+            const rows = previous.rows.filter(row => row.id !== id);
+            if (rows.length !== previous.rows.length) signIns.snapshot = { ...previous, rows };
+        }
+    }
+    for (const reader of signIns.readers) {
+        if (signIns.snapshot !== previous) reader.changed();
+        if (interruptedRead) reader.refresh();
+    }
 }
 
 /** Test seam: forget every held projection. */

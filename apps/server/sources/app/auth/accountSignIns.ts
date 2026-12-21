@@ -1,9 +1,11 @@
 import type { AccountSignIn, LegacySignInsStatus } from "@happier-dev/protocol/auth/accountSignIns";
+import { ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
 
 import { db, getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/db";
 import { afterTx, inReadSnapshot, type Tx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 import { markAccountPushRegistrationsChanged } from "@/app/activity/markAccountPushRegistrationsChanged";
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { resolveJoinedMachineDriveReach } from "@/app/machines/machineDriveReach";
 
 type AccountSignInKind = AccountSignIn["kind"];
@@ -43,6 +45,7 @@ export async function createAccountSignInInTx(tx: Tx, input: Readonly<{
         },
         select: { id: true },
     });
+    await markAccountChanged(tx, { accountId: input.accountId, kind: "account", entityId: ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
     if (input.notify) {
         afterTx(tx, () => {
             void import("./publishAccountSignInNotice")
@@ -77,8 +80,10 @@ export async function retireSignInBoundStateInTx(tx: Tx, accountId: string, scop
 
 export async function revokeAccountSignInInTx(tx: Tx, accountId: string, id: string): Promise<boolean> {
     const removed = await tx.accountSignIn.deleteMany({ where: { id, accountId } });
-    if (removed.count === 1) await retireSignInBoundStateInTx(tx, accountId, { signInId: id });
-    return removed.count === 1;
+    if (removed.count !== 1) return false;
+    await retireSignInBoundStateInTx(tx, accountId, { signInId: id });
+    await markAccountChanged(tx, { accountId, kind: "account", entityId: ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
+    return true;
 }
 
 export async function listAccountSignIns(accountId: string, currentSignInId: string | undefined): Promise<{

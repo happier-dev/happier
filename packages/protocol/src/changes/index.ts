@@ -262,6 +262,9 @@ export const TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'team-creden
  */
 export const ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'linked-identities' as const;
 
+/** Recorded sign-in creation and revocation update the Account's device list. */
+export const ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'sign-ins' as const;
+
 /** Completion advances the Account cursor without changing its encryption identity or Settings document. */
 export const ACCOUNT_SCOPED_RESEAL_ACCOUNT_CHANGE_ENTITY_ID_V1 = 'account-scoped-reseal' as const;
 

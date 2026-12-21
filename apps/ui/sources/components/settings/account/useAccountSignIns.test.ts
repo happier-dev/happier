@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
+import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import {
     ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1,
+    ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1,
     HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
     TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
 } from '@happier-dev/protocol/changes';
@@ -12,22 +13,36 @@ import {
     installHomeGovernanceBoundaries,
     waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createDeferred, createRootLayoutFeaturesResponse } from '@/dev/testkit';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 import { applyUsageSocketUpdate } from '@/sync/engine/socket/usageUpdates';
 
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
+
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 await import('@/sync/ops/actions/defaultActionExecutor');
+const { resetAccountSecurityProjectionStoreForTests } = await import('./accountSecurityProjectionStore');
 const { useAccountSignIns } = await import('./useAccountSignIns');
+const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+
+async function discoverSignInChangeFeed(serverId: string, enabled: unknown): Promise<void> {
+    const snapshot = createRootLayoutFeaturesResponse();
+    const body = { ...snapshot, features: { ...snapshot.features, account: { signInsChangeFeed: { enabled } } } };
+    harness.answer(serverId, '/v1/features', { body });
+    harness.answer(serverId, '/v1/features/authenticated', { body });
+    expect((await getServerFeaturesSnapshot({ serverId, force: true })).status).toBe('ready');
+}
 
 const ACCOUNT_ID = 'account-sign-ins-owner';
 const LIST_PATH = `${ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1}?includeUpgradeBlockers=1`;
 
 describe('useAccountSignIns Home account-change filtering', () => {
     beforeEach(async () => {
+        resetAccountSecurityProjectionStoreForTests();
         standardCleanup();
         await harness.reset();
     });
@@ -41,20 +56,22 @@ describe('useAccountSignIns Home account-change filtering', () => {
             accountId: ACCOUNT_ID,
             currentAccount: true,
         });
+        await discoverSignInChangeFeed(serverId, true);
         let blockerIds: string[] = ['machine-1'];
+        let recordedSignInIds = ['sign-in-1'];
         harness.answer(serverId, `POST ${LIST_PATH}`, {
             select: () => ({
                 body: {
-                    signIns: [{
-                        id: 'sign-in-1',
+                    signIns: recordedSignInIds.map((id) => ({
+                        id,
                         kind: 'account',
                         method: 'key_challenge',
                         label: 'Browser',
                         createdAt: 1_000,
                         lastSeenAt: 2_000,
                         machineId: null,
-                        current: true,
-                    }],
+                        current: id === 'sign-in-1',
+                    })),
                     legacySignIns: 'none',
                     upgradeBlockingMachineIds: blockerIds,
                 },
@@ -62,12 +79,20 @@ describe('useAccountSignIns Home account-change filtering', () => {
         });
 
         const scope = { serverId, accountId: ACCOUNT_ID };
-        const hook = await renderHook(() => useAccountSignIns(scope, undefined, true));
+        let hook = await renderHook(() => useAccountSignIns(scope));
         try {
             await waitForHomeGovernance(() => {
                 expect(hook.getCurrent().signIns).toHaveLength(1);
                 expect(hook.getCurrent().upgradeBlockingMachineIds).toEqual(['machine-1']);
             });
+            expect(harness.requestsFor(LIST_PATH)).toHaveLength(1);
+
+            await hook.unmount();
+            hook = await renderHook(() => useAccountSignIns(scope));
+            await waitForHomeGovernance(() => {
+                expect(hook.getCurrent().signIns?.map(row => row.id)).toEqual(['sign-in-1']);
+            });
+            await flushHookEffects();
             expect(harness.requestsFor(LIST_PATH)).toHaveLength(1);
 
             // Ephemeral usage ticks, composer draft saves, settings-only wakes, and non-machine/account domains
@@ -115,6 +140,7 @@ describe('useAccountSignIns Home account-change filtering', () => {
             });
 
             // Real account currentness / governance / team / coarse recovery wakes still refresh.
+            recordedSignInIds = ['sign-in-1', 'new-sign-in'];
             const realAccountWakes = [
                 () => publishHomeAccountChange(serverId, ['self'], { feedPageConsumed: true, changeKinds: ['account'] }),
                 () => publishHomeAccountChange(serverId, [ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1], { feedPageConsumed: true, changeKinds: ['account'] }),
@@ -126,9 +152,214 @@ describe('useAccountSignIns Home account-change filtering', () => {
                 await act(async () => trigger());
                 await waitForHomeGovernance(() => {
                     expect(harness.requestsFor(LIST_PATH)).toHaveLength(3 + index);
+                    expect(hook.getCurrent().signIns?.map(row => row.id)).toEqual(['sign-in-1', 'new-sign-in']);
                 });
             }
         } finally {
+            await hook.unmount();
+        }
+    });
+
+    it('updates held Devices rows on committed sign-in changes without reading while closed', async () => {
+        const serverId = await harness.addHome({
+            name: 'Devices Home', serverUrl: 'https://account-sign-ins-feed.example',
+            accountId: ACCOUNT_ID, currentAccount: true,
+        });
+        await discoverSignInChangeFeed(serverId, true);
+        let recordedSignInIds = ['current'];
+        harness.answer(serverId, `POST ${LIST_PATH}`, {
+            select: () => ({ body: {
+                signIns: recordedSignInIds.map(id => ({
+                    id, kind: 'account', method: 'key_challenge', label: 'Browser',
+                    createdAt: 1_000, lastSeenAt: null, machineId: null, current: id === 'current',
+                })),
+                legacySignIns: 'none', upgradeBlockingMachineIds: [],
+            } }),
+        });
+        const scope = { serverId, accountId: ACCOUNT_ID };
+        let hook = await renderHook(() => useAccountSignIns(scope));
+        const ids = () => hook.getCurrent().signIns?.map(row => row.id);
+        const deliverSignInsChange = () => publishHomeAccountChange(serverId, [ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1], {
+            feedPageConsumed: true, changeKinds: ['account'],
+        });
+        try {
+            await waitForHomeGovernance(() => expect(ids()).toEqual(['current']));
+            await hook.unmount();
+            hook = await renderHook(() => useAccountSignIns(scope));
+            await flushHookEffects();
+            expect(ids()).toEqual(['current']);
+            expect(harness.requestsFor(LIST_PATH)).toHaveLength(1);
+            await hook.unmount();
+
+            recordedSignInIds = ['current', 'other-browser'];
+            await act(async () => { deliverSignInsChange(); });
+            await flushHookEffects();
+            expect(harness.requestsFor(LIST_PATH)).toHaveLength(1);
+
+            hook = await renderHook(() => useAccountSignIns(scope));
+            await waitForHomeGovernance(() => expect(ids()).toEqual(['current', 'other-browser']));
+            expect(harness.requestsFor(LIST_PATH)).toHaveLength(2);
+
+            recordedSignInIds = ['current'];
+            await act(async () => { deliverSignInsChange(); });
+            await waitForHomeGovernance(() => expect(ids()).toEqual(['current']));
+            expect(harness.requestsFor(LIST_PATH)).toHaveLength(3);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
+    it('loads upgrade blockers on Devices after Inbox has hydrated membership alone', async () => {
+        const serverId = await harness.addHome({
+            name: 'Devices Home', serverUrl: 'https://sign-ins-projection-demand.example',
+            accountId: ACCOUNT_ID, currentAccount: true,
+        });
+        await discoverSignInChangeFeed(serverId, true);
+        const signIns = [{
+            id: 'current', kind: 'account', method: 'key_challenge', label: 'Browser',
+            createdAt: 1_000, lastSeenAt: null, machineId: null, current: true,
+        }];
+        harness.answer(serverId, `POST ${ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1}`, { body: { signIns, legacySignIns: 'none' } });
+        harness.answer(serverId, `POST ${LIST_PATH}`, {
+            body: { signIns, legacySignIns: 'none', upgradeBlockingMachineIds: ['legacy-machine'] },
+        });
+
+        const scope = { serverId, accountId: ACCOUNT_ID };
+        const noticeIds = ['current'];
+        const inbox = await renderHook(() => useAccountSignIns(scope, noticeIds, false));
+        try {
+            await waitForHomeGovernance(() => expect(inbox.getCurrent().signIns?.[0]?.id).toBe('current'));
+            expect(harness.requestsFor(LIST_PATH)).toHaveLength(0);
+            const devices = await renderHook(() => useAccountSignIns(scope));
+            try {
+                await waitForHomeGovernance(() => expect(devices.getCurrent().upgradeBlockingMachineIds).toEqual(['legacy-machine']));
+                expect(devices.getCurrent().signIns).toBe(inbox.getCurrent().signIns);
+                expect(harness.requestsFor(LIST_PATH)).toHaveLength(1);
+            } finally {
+                await devices.unmount();
+            }
+        } finally {
+            await inbox.unmount();
+        }
+    });
+
+    it.each([undefined, 'true'])('reads on reopen without a valid sign-in delivery declaration (%s)', async (enabled) => {
+        const serverId = await harness.addHome({
+            name: 'Older Devices Home', serverUrl: 'https://older-sign-ins.example',
+            accountId: ACCOUNT_ID, currentAccount: true,
+        });
+        if (enabled !== undefined) await discoverSignInChangeFeed(serverId, enabled);
+        let ids = ['current'];
+        harness.answer(serverId, `POST ${LIST_PATH}`, { select: () => ({ body: {
+            signIns: ids.map(id => ({
+                id, kind: 'account', method: 'key_challenge', label: 'Browser',
+                createdAt: 1_000, lastSeenAt: null, machineId: null, current: id === 'current',
+            })),
+            legacySignIns: 'none', upgradeBlockingMachineIds: [],
+        } }) });
+        const scope = { serverId, accountId: ACCOUNT_ID };
+        const first = await renderHook(() => useAccountSignIns(scope));
+        await waitForHomeGovernance(() => expect(first.getCurrent().signIns?.map(row => row.id)).toEqual(['current']));
+        await first.unmount();
+
+        ids = ['current', 'remote'];
+        const reopened = await renderHook(() => useAccountSignIns(scope));
+        try {
+            await waitForHomeGovernance(() => expect(reopened.getCurrent().signIns?.map(row => row.id)).toEqual(['current', 'remote']));
+            expect(harness.requestsFor(LIST_PATH)).toHaveLength(2);
+        } finally {
+            await reopened.unmount();
+        }
+    });
+
+    it('keeps a local sign-out when an older list response arrives afterward', async () => {
+        const serverId = await harness.addHome({
+            name: 'Devices Home', serverUrl: 'https://sign-ins-receipt.example',
+            accountId: ACCOUNT_ID, currentAccount: true,
+        });
+        const lateResponse = createDeferred<void>();
+        let holdResponse = false;
+        let ids = ['current', 'target'];
+        harness.answer(serverId, `POST ${LIST_PATH}`, { select: () => ({
+            body: {
+                signIns: ids.map(id => ({
+                    id, kind: 'account', method: 'key_challenge', label: 'Browser',
+                    createdAt: 1_000, lastSeenAt: null, machineId: null, current: id === 'current',
+                })),
+                legacySignIns: 'none', upgradeBlockingMachineIds: [],
+            },
+            ...(holdResponse ? { respondAfter: lateResponse.promise } : {}),
+        }) });
+        harness.answer(serverId, `POST ${ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1}`, { select: () => {
+            ids = ['current'];
+            return { body: { status: 'signed_out' } };
+        } });
+        const scope = { serverId, accountId: ACCOUNT_ID };
+        const hook = await renderHook(() => useAccountSignIns(scope));
+        const rows = () => hook.getCurrent().signIns?.map(row => row.id);
+        try {
+            await waitForHomeGovernance(() => expect(rows()).toEqual(['current', 'target']));
+            holdResponse = true;
+            let refresh: Promise<void> | undefined;
+            await act(async () => { refresh = hook.getCurrent().refresh(); });
+            await waitForHomeGovernance(() => expect(harness.requestsFor(LIST_PATH)).toHaveLength(2));
+            await act(async () => { await hook.getCurrent().signOut('target', 'Browser'); });
+            expect(rows()).toEqual(['current']);
+
+            await act(async () => { lateResponse.resolve(); await refresh; });
+            expect(rows()).toEqual(['current']);
+        } finally {
+            lateResponse.resolve();
+            await hook.unmount();
+        }
+    });
+
+    it('settles a committed wake whose list response follows the local revoke acknowledgement', async () => {
+        const serverId = await harness.addHome({
+            name: 'Devices Home', serverUrl: 'https://sign-ins-feed-before-receipt.example',
+            accountId: ACCOUNT_ID, currentAccount: true,
+        });
+        await discoverSignInChangeFeed(serverId, true);
+        const listResponse = createDeferred<void>();
+        const revokeResponse = createDeferred<void>();
+        let listReads = 0;
+        let ids = ['current', 'target'];
+        harness.answer(serverId, `POST ${LIST_PATH}`, { select: () => ({
+            body: {
+                signIns: ids.map(id => ({
+                    id, kind: 'account', method: 'key_challenge', label: 'Browser',
+                    createdAt: 1_000, lastSeenAt: null, machineId: null, current: id === 'current',
+                })),
+                legacySignIns: 'none', upgradeBlockingMachineIds: [],
+            },
+            ...(++listReads === 2 ? { respondAfter: listResponse.promise } : {}),
+        }) });
+        harness.answer(serverId, `POST ${ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1}`, { select: () => {
+            ids = ['current', 'added'];
+            return { body: { status: 'signed_out' }, respondAfter: revokeResponse.promise };
+        } });
+        const scope = { serverId, accountId: ACCOUNT_ID };
+        const hook = await renderHook(() => useAccountSignIns(scope));
+        const rows = () => hook.getCurrent().signIns?.map(row => row.id);
+        try {
+            await waitForHomeGovernance(() => expect(rows()).toEqual(['current', 'target']));
+            let revoke: Promise<void> | undefined;
+            await act(async () => { revoke = hook.getCurrent().signOut('target', 'Browser'); });
+            await waitForHomeGovernance(() => expect(harness.requestsFor(ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1)).toHaveLength(1));
+            await act(async () => {
+                publishHomeAccountChange(serverId, [ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1], {
+                    feedPageConsumed: true, changeKinds: ['account'],
+                });
+            });
+            await waitForHomeGovernance(() => expect(harness.requestsFor(LIST_PATH)).toHaveLength(2));
+
+            await act(async () => { revokeResponse.resolve(); await revoke; });
+            expect(rows()).not.toContain('target');
+            await act(async () => { listResponse.resolve(); });
+            await waitForHomeGovernance(() => expect(rows()).toEqual(['current', 'added']));
+        } finally {
+            listResponse.resolve();
+            revokeResponse.resolve();
             await hook.unmount();
         }
     });

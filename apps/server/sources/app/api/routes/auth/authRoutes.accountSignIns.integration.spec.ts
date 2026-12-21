@@ -28,6 +28,8 @@ import { decodePlainArtifactStoredContent, openEncryptedDataKeyEnvelopeV1, openS
 import { sealTerminalProvisioningV3TokenOnlyPayload } from "@happier-dev/protocol/crypto/terminalProvisioningV2";
 
 import { authRoutes } from "./authRoutes";
+import { changesRoutes } from "../changes/changesRoutes";
+import { ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1, ChangesResponseSchema } from "@happier-dev/protocol/changes";
 
 let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 let deviceListSelects: number | undefined;
@@ -136,7 +138,6 @@ it("lists and signs out only the caller's devices, closes their live access, and
         signIn: { replaces: { tokenEpoch: account.tokenEpoch } },
     });
     const current = await mint(own);
-    const target = await mint(own);
     const outsider = await mint(other);
     const app = Fastify().withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
     app.setValidatorCompiler(validatorCompiler);
@@ -144,14 +145,27 @@ it("lists and signs out only the caller's devices, closes their live access, and
     enableAuthentication(app);
     startSocket(app);
     authRoutes(app);
+    changesRoutes(app);
     artifactsRoutes(app);
-    const request = (token: string, action: "list" | "revoke" | "logout", payload: object) =>
+    const request = (token: string, action: "list" | "revoke" | "revoke-legacy" | "logout", payload: object) =>
         app.inject({
             method: "POST",
             url: `/v1/account/sign-ins/${action}`,
             headers: { authorization: `Bearer ${token}` },
             payload,
         });
+    const readChanges = async (token: string, after = 0) => {
+        const response = await app.inject({
+            method: "GET",
+            url: `/v2/changes?after=${after}`,
+            headers: { authorization: `Bearer ${token}` },
+        });
+        expect(response.statusCode, response.body).toBe(200);
+        return ChangesResponseSchema.parse(response.json());
+    };
+    const ownCursor = (await readChanges(current)).nextCursor;
+    const outsiderCursor = (await readChanges(outsider)).nextCursor;
+    const target = await mint(own);
     const baseUrl = await app.listen({ host: "127.0.0.1", port: 0 });
     const socket = ioClient(baseUrl, {
         path: "/v1/updates",
@@ -185,6 +199,9 @@ it("lists and signs out only the caller's devices, closes their live access, and
             expect.objectContaining({ id: expect.any(String), current: false }),
         ]);
         const signInId = signIns[1].id;
+        const creation = await readChanges(current, ownCursor);
+        expect(creation.changes.filter(change => change.kind === "account" && change.entityId === ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1))
+            .toHaveLength(1);
         const forbidden = await request(outsider, "revoke", { signInId });
         expect(forbidden.statusCode).toBe(404);
         expect(forbidden.json()).toEqual({ error: "sign_in_not_found" });
@@ -206,6 +223,9 @@ it("lists and signs out only the caller's devices, closes their live access, and
         const disconnected = new Promise<void>(resolve => { socket.once("disconnect", () => resolve()); });
         expect((await request(current, "revoke", { signInId })).statusCode).toBe(200);
         await disconnected;
+        expect((await readChanges(current, creation.nextCursor)).changes
+            .filter(change => change.kind === "account" && change.entityId === ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1)).toHaveLength(1);
+        expect((await readChanges(outsider, outsiderCursor)).changes).toEqual([]);
         const refused = new Promise<void>((resolve, reject) => {
             socket.once("connect", () => reject(new Error("The revoked sign-in reconnected")));
             socket.once("connect_error", () => resolve());
@@ -258,6 +278,17 @@ it("lists and signs out only the caller's devices, closes their live access, and
         expect(inventory).toHaveLength(1);
         expect(AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(inventory[0].header)).signInId).toBe(terminalSignIn.id);
         expect(AccountNoticePushDataV1Schema.parse(send.mock.calls[0][0][0].data).artifactId).toBe(inventory[0].id);
+
+        const beforeLegacyRevoke = (await readChanges(current)).nextCursor;
+        expect((await request(current, "list", {})).json().legacySignIns).toBe("possible");
+        expect((await request(current, "revoke-legacy", {})).json()).toEqual({ status: "signed_out" });
+        expect((await request(current, "list", {})).json().legacySignIns).toBe("none");
+        const legacyRevoke = await readChanges(current, beforeLegacyRevoke);
+        expect(legacyRevoke.changes.filter(change => change.kind === "account"
+            && change.entityId === ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1)).toHaveLength(1);
+        expect((await request(current, "revoke-legacy", {})).json()).toEqual({ status: "signed_out" });
+        expect((await readChanges(current, legacyRevoke.nextCursor)).changes.filter(change => change.kind === "account"
+            && change.entityId === ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1)).toEqual([]);
 
         expect((await request(current, "logout", {})).statusCode).toBe(200);
         expect((await request(current, "list", {})).statusCode).toBe(401);

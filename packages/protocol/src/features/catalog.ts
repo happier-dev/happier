@@ -15,6 +15,12 @@ const FEATURE_CATALOG_DEFINITION = {
     dependencies: [],
     representation: 'server',
   },
+  'account.signInsChangeFeed': {
+    description: 'Committed Account change delivery for Devices sign-in membership and eligibility.',
+    defaultFailMode: 'fail_closed',
+    dependencies: [],
+    representation: 'server',
+  },
   'account.publicProfiles': {
     description: 'Opt-in public Account profiles and usage sharing.',
     defaultFailMode: 'fail_closed',

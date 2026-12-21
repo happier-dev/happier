@@ -19,6 +19,7 @@ export const DEFAULT_AUTH_KEY_CHALLENGE_CAPABILITIES = {
 type RootLayoutFeaturesOverrides = Omit<Partial<RootLayoutFeatures>, 'features' | 'capabilities'> & Readonly<{
     features?: Omit<
         Partial<RootLayoutFeatures['features']>,
+        | 'account'
         | 'attachments'
         | 'automations'
         | 'connectedServices'
@@ -43,6 +44,7 @@ type RootLayoutFeaturesOverrides = Omit<Partial<RootLayoutFeatures>, 'features' 
         | 'plans'
     > &
         Readonly<{
+            account?: Partial<RootLayoutFeatures['features']['account']>;
             attachments?: Partial<RootLayoutFeatures['features']['attachments']>;
             automations?: Partial<RootLayoutFeatures['features']['automations']>;
             connectedServices?: Partial<RootLayoutFeatures['features']['connectedServices']>;
@@ -389,6 +391,7 @@ export function createRootLayoutFeaturesResponse(overrides?: RootLayoutFeaturesO
         features: {
             ...BASE_ROOT_LAYOUT_FEATURES.features,
             ...nextFeatures,
+            account: { ...BASE_ROOT_LAYOUT_FEATURES.features.account, ...nextFeatures.account },
             workflows: {
                 ...BASE_ROOT_LAYOUT_FEATURES.features.workflows,
                 ...nextFeatures.workflows,

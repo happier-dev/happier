@@ -276,6 +276,20 @@ describe("featuresRoutes", () => {
         expect(ready.payload.capabilities.homeSearch).toEqual({ enabled: true });
     });
 
+    it('declares committed Account sign-in changes to public and signed-in Home discovery', async () => {
+        const { featuresRoutes } = await import('./featuresRoutes');
+        await withAuthenticatedTestApp((app) => featuresRoutes(app), async (app) => {
+            for (const [url, headers] of [
+                ['/v1/features', {}],
+                ['/v1/features/authenticated', { 'x-test-user-id': 'account_1' }],
+            ] as const) {
+                const response = await app.inject({ method: 'GET', url, headers });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ features: { account: { signInsChangeFeed: { enabled: true } } } });
+            }
+        });
+    });
+
     it("publishes the persisted Home name across devices without presenting it as an Account Service", async () => {
         await db.homeSettings.create({
             data: { id: "home", revision: 1, values: { HAPPIER_HOME_DISPLAY_NAME: "Studio" } },
