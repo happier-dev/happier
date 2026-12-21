@@ -1,6 +1,7 @@
 import { rm } from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
 import axios from 'axios';
+import nacl from 'tweetnacl';
 import {
   createActionExecutor,
   invokeHostReviewedChildV1,
@@ -17,6 +18,7 @@ import { ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diff
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
+import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import {
   readContextRetainedVerifiedExternalActionRequester,
   retainVerifiedExternalActionRequester,
@@ -155,11 +157,20 @@ it.each([
           },
         });
         if (!admitted) throw new Error('Fixture requester Account custody was unavailable');
+        const privateKey = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17)).secretKey;
+        // The Home boundary admits the root above. Use the same signed HTTP
+        // projection as the receiving daemon before issuing any reviewed children.
+        const projected = await projectExternalActionRequesterHttpAuthorization({
+          authorization: admitted, serverId: serverIdentityId, serverIdentityId,
+          serverHttpBaseUrl: 'https://home.test', target, installationId: 'installation',
+          privateKey, rootAdmitted: true,
+        });
+        if (!projected) throw new Error('Fixture requester HTTP custody was unavailable');
         const authorization: ExternalActionExecutionAuthorizationV1 =
           source === 'unretained' || source === 'unretained-comparison'
-            ? admitted
+            ? projected
             : retainVerifiedExternalActionRequester({
-                authorization: admitted,
+                authorization: projected,
                 isCurrent: async () => true,
               });
         const action = {
@@ -191,7 +202,7 @@ it.each([
         const transport = createCliMachineActionTransport({
           credentials: { token, encryption: null },
           externalActionMachineInstallationId: 'installation',
-          externalActionMachineRequestPrivateKey: new Uint8Array(32),
+          externalActionMachineRequestPrivateKey: privateKey,
           machineActionDirectTargetTransport: {
             machineId: 'machine',
             invoke: rpc.invokeLocal.bind(rpc),
