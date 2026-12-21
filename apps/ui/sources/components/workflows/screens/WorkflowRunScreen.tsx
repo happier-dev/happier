@@ -2,6 +2,7 @@ import { isWorkflowAdmissionReviewInvocationV1, workflowAdmissionReviewIdV1 } fr
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
+import { openSideChatFromUi, presentSideChatOpenResult } from '@/components/sessions/sideChat/openSideChatFromUi';
 import * as React from 'react';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
@@ -2703,16 +2704,19 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                     ? requestRunAgainAnyway
                     : undefined}
                 onOpenFailureInSideChat={summary.state === 'failed' && sideChat && accountLifetime
-                    ? (failureContext) => {
+                    ? async (failureContext) => {
                         if (!accountLifetime.isCurrent()) return;
                         const prompt = [
                             `Debug failed workflow run ${failureContext.runId}${failureContext.errorCode ? ` (${failureContext.errorCode})` : ''}.`,
                             failureContext.summary,
                         ].filter(Boolean).join('\n\n');
-                        sideChat.openDraft(accountLifetime.scope, {
-                            params: { prompt },
-                            recordRef: { kind: 'workflowRun', id: failureContext.runId },
-                        });
+                        const result = await openSideChatFromUi(executeUiAction, {
+                            fresh: true,
+                            serverId: accountLifetime.scope.serverId,
+                            record: { kind: 'workflowRun', id: failureContext.runId },
+                            prompt,
+                        }, { expectedAccountId: accountLifetime.scope.accountId });
+                        if (accountLifetime.isCurrent()) presentSideChatOpenResult(result);
                     }
                     : undefined}
                 runAgainAnchorRef={runAgainAnchorRef}

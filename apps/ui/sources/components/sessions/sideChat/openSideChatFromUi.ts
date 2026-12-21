@@ -1,4 +1,4 @@
-import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
+import { AppShellActionInputSchemas, AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -23,14 +23,20 @@ export function resolveRowSideChatAddress(
         && isReadableSessionSelectionCandidate(target.session) ? address : null;
 }
 
+type QualifiedSideChatDraft = Extract<
+    ReturnType<typeof AppShellActionInputSchemas[typeof SIDE_CHAT_ACTION_IDS.open]['parse']>,
+    { fresh: true; serverId: string }
+>;
+
 /** Person-facing opens use the same Action admission as launcher drops. The host owns the effect. */
 export async function openSideChatFromUi(
     execute: FrontDoorActionExecute,
-    target: SideChatTarget,
+    target: SideChatTarget | QualifiedSideChatDraft,
     context?: Parameters<FrontDoorActionExecute>[2],
     record?: CurrentUiContextRecordRef,
 ): Promise<SideChatOpenResult> {
-    const result = await execute(SIDE_CHAT_ACTION_IDS.open, { target, ...(record ? { record } : {}) }, {
+    const input = 'fresh' in target ? target : { target, ...(record ? { record } : {}) };
+    const result = await execute(SIDE_CHAT_ACTION_IDS.open, input, {
         ...context, surface: 'ui', serverId: target.serverId,
     });
     if (!result.ok) return { status: 'unavailable', reason: result.errorCode ?? 'action_failed' };

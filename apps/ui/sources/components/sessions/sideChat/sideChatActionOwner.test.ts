@@ -196,7 +196,8 @@ describe('mounted Side Chat Actions', () => {
         }), { initialProps: false });
         const release = registerSideChatActionOwner({
             lifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
-            presentation, isWindowPresented: () => true, open: target => presentation.openExisting(target, undefined, {
+            presentation, isWindowPresented: () => true, openDraft: () => { throw new Error('Opened another Account’s draft'); },
+            open: target => presentation.openExisting(target, undefined, {
                 isCurrent: () => true, resolve: async () => target.sessionId === 'missing' ? 'not_found' : null,
                 claim: async () => ({ status: 'applied' }),
             }), close: presentation.close,
@@ -213,6 +214,9 @@ describe('mounted Side Chat Actions', () => {
         const context = { surface: 'agent', authority: 'account_automation', serverId: scope.serverId,
             runtimeAccountId: scope.accountId, bypassApprovals: true } as const;
         try {
+            expect(await executor.execute(SIDE_CHAT_ACTION_IDS.open, {
+                fresh: true, serverId: scope.serverId, record: { kind: 'workflowRun', id: 'foreign-run' },
+            }, { ...context, runtimeAccountId: 'another' })).toEqual(unavailable);
             for (const target of [first, second]) {
                 expect(await executor.execute(SIDE_CHAT_ACTION_IDS.open, { target }, context)).toEqual(applied);
                 presentation.place(target.sessionId, 'floating');

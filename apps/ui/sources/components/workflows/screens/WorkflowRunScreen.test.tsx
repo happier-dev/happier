@@ -33,7 +33,10 @@ import { parseToken } from '@/utils/auth/parseToken';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { AccountNoticeInvestigationBoundary } from '@/hooks/inbox/AccountNoticeInvestigationProvider';
-import { SideChatContext } from '@/components/sessions/sideChat/SideChatProvider';
+import { SideChatHost } from '@/components/sessions/sideChat/SideChatHost';
+import { SideChatContextChip } from '@/components/sessions/sideChat/SideChatWindowChrome';
+import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
+import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { createWorkflowAccountRunActionOwner, getActionSpec, actionSpecToActionDefinitionV1, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol/actions';
 import { WorkflowRunGetResultV1Schema, type WorkflowInvocationGetResultV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -97,6 +100,10 @@ import { Alert, Platform, Pressable } from 'react-native';
 import type { WorkItem } from '@/components/sessions/work/workProjection';
 import { CollectionRequestPeekBody } from '@/components/ui/lists/collection/CollectionRequestPeekBody';
 import { SessionExecutionRunDetailsView } from '@/components/sessions/runs/details/SessionExecutionRunDetailsView';
+
+// Select the browser frame explicitly in the host renderer, which has no Metro platform resolution.
+vi.mock('@/components/sessions/sideChat/SideChatFloatingFrame', async () =>
+    import('@/components/sessions/sideChat/SideChatFloatingFrame.web'));
 
 // These Run fixtures do not stream Markdown; keep its external web adapter at the boundary.
 vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
@@ -5988,19 +5995,13 @@ describe('WorkflowRunScreen', () => {
         await skippedScreen.unmount();
     });
 
-    it('wires onOpenFailureInSideChat for failed runs (Plan D.1 P1 #5)', async () => {
+    it.each([false, true])('admits failed Run Side Chat against the current Action policy (enabled=%s)', async (enabled) => {
+        // Supply browser events without replacing the test Account's storage backend.
+        vi.stubGlobal('window', Object.assign(new EventTarget(), { innerWidth: 1440, innerHeight: 900 }));
         const runId = '11111111-1111-4111-8111-111111111111';
-        const openDraft = vi.fn(() => true);
-        const wrap = (element: React.ReactElement) => (
-            <SideChatContext.Provider value={{
-                serverId: 'server-a',
-                openDraft,
-                open: async () => ({ status: 'applied' }),
-                toggleSwitcher() {},
-            }}>
-                {element}
-            </SideChatContext.Provider>
-        );
+        const wrap = (element: React.ReactElement) => <KeyboardShortcutProvider handlers={{}}>
+            <SideChatHost enabled>{element}</SideChatHost>
+        </KeyboardShortcutProvider>;
         const failedRoot = createWorkflowInvocationIndexFixture({
             id: '77777777-7777-4777-8777-777777777778', runId, parentRecordId: null, sequence: '0', lifecycle: 'failed', contentRevision: '1',
         });
@@ -6011,24 +6012,36 @@ describe('WorkflowRunScreen', () => {
             revision: 2,
             origin: { kind: 'direct' },
         });
-        const failedScreen = await renderRunScreen({
-            run: failedRun,
-            invocations: [failedRoot],
-            wrap,
-        });
-        await vi.waitFor(() => expect(readContentProps()?.run.state).toBe('failed'));
-        const openFailure = readContentProps()?.onOpenFailureInSideChat;
-        expect(typeof openFailure).toBe('function');
-        await act(async () => {
-            openFailure?.({ runId: failedRun.id, errorCode: 'reported_failure', summary: 'Lint failed' });
-        });
-        expect(openDraft).toHaveBeenCalledWith(
-            expect.objectContaining({ serverId: expect.any(String) }),
-            expect.objectContaining({
-                recordRef: { kind: 'workflowRun', id: failedRun.id },
-                params: expect.objectContaining({ prompt: expect.stringContaining(failedRun.id) }),
-            }),
-        );
-        await failedScreen.unmount();
+        if (!enabled) {
+            const state = getStorage().getState();
+            if (!state.profileScope) throw new Error('Missing Account scope');
+            state.applySettingsForScope(state.profileScope, { ...state.settings,
+                actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: { [SIDE_CHAT_ACTION_IDS.open]: { enabled: false } } }),
+            }, 2);
+        }
+        const screen = await renderRunScreen({ run: failedRun, invocations: [failedRoot], wrap });
+        try {
+            await vi.waitFor(() => expect(readContentProps()?.run.state).toBe('failed'));
+            await screen.pressByTestIdAsync('workflow-run-open-failure-side-chat');
+            if (!enabled) {
+                expect(screen.findByTestId('side-chat-window-header')).toBeNull();
+                return;
+            }
+            const readPin = () => screen.findByType(SideChatContextChip).props.recordPin;
+            const record = { kind: 'workflowRun', id: failedRun.id };
+            expect(readPin()).toEqual(record);
+            const pressWindowControl = async (label: string) => {
+                const control = screen.findAllByProps({ accessibilityLabel: label })
+                    .find(node => typeof node.props.onPress === 'function');
+                if (!control) throw new Error(`Missing Side Chat control ${label}`);
+                await act(async () => { control.props.onPress(); });
+            };
+            await pressWindowControl('sideChat.minimize');
+            expect(screen.findByTestId('side-chat-collapsed-bar')).not.toBeNull();
+            await pressWindowControl('sideChat.restore');
+            expect(readPin()).toEqual(record);
+        } finally {
+            await screen.unmount();
+        }
     });
 });
