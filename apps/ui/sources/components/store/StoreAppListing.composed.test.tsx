@@ -767,6 +767,52 @@ it('shows the selected Coolify recipe licence separately from the upstream proje
   }
 });
 
+it.each([
+  {
+    selection: { sourceId: 'builtin:compose-catalog', itemId: 'dozzle', version: 'c8fcfc5cb405fae365adeaa89f5955916aa64118' },
+    sourceTitle: 'Service templates', licence: 'Apache-2.0',
+    indexUrl: 'https://raw.githubusercontent.com/coollabsio/coolify/c8fcfc5cb405fae365adeaa89f5955916aa64118/templates/service-templates.json',
+    index: { dozzle: { name: 'Dozzle', documentation: 'https://dozzle.dev' } },
+    composeUrl: 'https://raw.githubusercontent.com/coollabsio/coolify/c8fcfc5cb405fae365adeaa89f5955916aa64118/templates/compose/dozzle.yaml',
+    compose: 'services:\n  dozzle:\n    image: amir20/dozzle:v11.4.3\n',
+  },
+  {
+    selection: { sourceId: 'builtin:dokploy-templates', itemId: 'adminer' },
+    sourceTitle: 'Dokploy templates', licence: 'MIT',
+    indexUrl: 'https://templates.dokploy.com/meta.json',
+    index: [{ id: 'adminer', name: 'Adminer' }],
+    composeUrl: 'https://templates.dokploy.com/blueprints/adminer/docker-compose.yml',
+    compose: 'services:\n  adminer:\n    image: adminer:4.8.1\n',
+  },
+])('shows the $sourceTitle licence without per-app hints ($selection.itemId)', async (catalog) => {
+  const { StoreAppListing } = await import('./StoreAppListing');
+  const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+  const fixture = await createFixture();
+  setRuntimeFetch((input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url === catalog.indexUrl) return Promise.resolve(Response.json(catalog.index));
+    if (url === catalog.composeUrl) return Promise.resolve(new Response(catalog.compose));
+    if (url === 'https://templates.dokploy.com/blueprints/adminer/template.toml') {
+      return Promise.resolve(new Response('[variables]\nmain_domain = "${domain}"\n[config]\n[[config.domains]]\nserviceName = "adminer"\nport = 8080\nhost = "${main_domain}"\n'));
+    }
+    return homes.request(input, init);
+  });
+  function Listing() {
+    const state = useStoreAppListing({ selection: catalog.selection, lifetime: fixture.lifetime, demand: { presented: true } });
+    return state.kind === 'ready' ? <StoreAppListing state={state} lifetime={fixture.lifetime} pushed={false} onClose={() => {}} /> : null;
+  }
+  const screen = await renderScreen(<Listing />);
+  try {
+    await waitForHomeGovernance(() => {
+      expect(screen.findHostByTestId('store.app.listing.source')).toBeTruthy();
+      expect(screen.getTextContent()).toContain(`${catalog.sourceTitle} ${catalog.licence} · ${t('capabilities.detail.listing.sourceNote')}`);
+    });
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});
+
 it('uses the editorial category title for the selected Store App', async () => {
   const fixture = await createFixture([], { editorialCategory: true });
   const screen = await renderScreen(<StoreListingBody presentation="page" onClose={() => {}}

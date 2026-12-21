@@ -207,6 +207,24 @@ export const DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1 = {
 } satisfies Record<string, Pick<RegistrySourceV1, 'title' | 'format' | 'kinds' | 'url' | 'path'>>;
 
 // Other built-ins co-land with their format's first consuming unit.
+const BUILT_IN_APP_TEMPLATE_CATALOGS_V1: readonly Readonly<{
+  source: RegistryRemoteSourceDescriptorV1;
+  catalogTemplateLicense: string;
+}>[] = [
+  {
+    source: { id: 'builtin:compose-catalog', title: 'Service templates', format: 'coolify-templates', kinds: ['app'],
+      url: 'https://github.com/coollabsio/coolify', enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false },
+    // https://github.com/coollabsio/coolify/blob/c8fcfc5cb405fae365adeaa89f5955916aa64118/LICENSE
+    catalogTemplateLicense: 'Apache-2.0',
+  },
+  {
+    source: { id: 'builtin:dokploy-templates', title: 'Dokploy templates', format: 'dokploy-templates', kinds: ['app'],
+      url: 'https://templates.dokploy.com/meta.json', enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false },
+    // https://github.com/Dokploy/templates/blob/21888459532a1c8bec331ed902b108f6d85179da/LICENSE
+    catalogTemplateLicense: 'MIT',
+  },
+];
+
 export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistrySourceDescriptorV1[] = [{
   id: HAPPIER_PICKS_SOURCE_ID, title: DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, format: 'happier-catalog', kinds: [...LEGACY_CATALOG_KINDS_V1],
   url: DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
@@ -239,13 +257,7 @@ export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistrySourceDescriptorV1[]
   id: 'builtin:cursor-plugins', title: 'Cursor plugins', format: 'claude-marketplace', kinds: ['plugin'],
   url: 'https://raw.githubusercontent.com/cursor/plugins/HEAD/.cursor-plugin/marketplace.json', enabled: true,
   addedAt: 0, origin: { kind: 'built_in' }, removable: false,
-}, {
-  id: 'builtin:compose-catalog', title: 'Service templates', format: 'coolify-templates', kinds: ['app'],
-  url: 'https://github.com/coollabsio/coolify', enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
-}, {
-  id: 'builtin:dokploy-templates', title: 'Dokploy templates', format: 'dokploy-templates', kinds: ['app'],
-  url: 'https://templates.dokploy.com/meta.json', enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
-}, {
+}, ...BUILT_IN_APP_TEMPLATE_CATALOGS_V1.map(catalog => catalog.source), {
   id: 'builtin:codex-pets', title: 'codex-pets.net', format: 'codex-pets', kinds: ['pet'], url: 'https://codex-pets.net',
   enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
 }, {
@@ -260,7 +272,7 @@ export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistrySourceDescriptorV1[]
 /** Host-authored descriptor metadata and probes for existing catalog Domain keys. */
 export type RegistryAppTemplateHintsV1 = Pick<DeploymentTemplateV1, 'data' | 'loginFields' | 'firstRunSetup'> & Readonly<{
   domainHealthChecks?: Readonly<Record<string, DeploymentTemplateV1['domains'][number]['healthCheck']>>;
-  attribution?: Readonly<{ catalogTemplateLicense: string; upstreamProjectLicense: string }>;
+  upstreamProjectLicense?: string;
 }>;
 const BUILT_IN_APP_TEMPLATE_HINTS_V1: Readonly<Record<string, Readonly<Record<string, RegistryAppTemplateHintsV1>>>> = {
   'builtin:compose-catalog': {
@@ -284,10 +296,8 @@ const BUILT_IN_APP_TEMPLATE_HINTS_V1: Readonly<Record<string, Readonly<Record<st
       firstRunSetup: true,
       // Uptime Kuma 2.0.0 server/routers/api-router.js: public JSON entry-page endpoint.
       domainHealthChecks: { SERVICE_URL_UPTIMEKUMA_3001: { path: '/api/entry-page', expectStatus: 200 } },
-      // The Compose recipe is from Coolify. The app it runs has its own licence.
-      // https://github.com/coollabsio/coolify/blob/c8fcfc5cb405fae365adeaa89f5955916aa64118/LICENSE
       // https://github.com/louislam/uptime-kuma/blob/master/LICENSE
-      attribution: { catalogTemplateLicense: 'Apache-2.0', upstreamProjectLicense: 'MIT' },
+      upstreamProjectLicense: 'MIT',
     },
   },
   'builtin:dokploy-templates': {
@@ -304,12 +314,13 @@ const BUILT_IN_APP_TEMPLATE_HINTS_V1: Readonly<Record<string, Readonly<Record<st
   },
 };
 export function readBuiltInRegistryAppTemplateHintsV1(source: RegistryRemoteSourceDescriptorV1,
-  itemId: string): RegistryAppTemplateHintsV1 | undefined {
+  itemId: string): (RegistryAppTemplateHintsV1 & Readonly<{ catalogTemplateLicense: string }>) | undefined {
   if (source.origin.kind !== 'built_in') return undefined;
-  const builtin = BUILT_IN_REGISTRY_SOURCES_V1.find(candidate => candidate.id === source.id && !('packageContent' in candidate)
+  const builtin = BUILT_IN_APP_TEMPLATE_CATALOGS_V1.find(({ source: candidate }) => candidate.id === source.id
     && candidate.format === source.format && candidate.url === source.url
     && candidate.path === source.path && candidate.ref === source.ref);
-  return builtin && BUILT_IN_APP_TEMPLATE_HINTS_V1[builtin.id]?.[itemId];
+  return builtin && { ...BUILT_IN_APP_TEMPLATE_HINTS_V1[builtin.source.id]?.[itemId],
+    catalogTemplateLicense: builtin.catalogTemplateLicense };
 }
 export function listRegistrySourcesV1(input: Readonly<{ record: RegistrySourcesRecordV1; pluginSources: readonly RegistrySourceDescriptorV1[] }>): readonly RegistrySourceDescriptorV1[] {
   const disabled = new Set(input.record.disabledSourceIds);
