@@ -176,8 +176,10 @@ describe('session lifecycle RPC handlers', () => {
                 prepareTargetResult: { handoffId: status.handoffId, status, remoteSessionId: 'native-original',
                     directSource: { kind: 'claudeConfig', configDir: null, projectId: null }, resume: { directory: '/target',
                         agent: 'claude', resume: 'native-original', transcriptStorage: 'persisted', approvedNewDirectoryCreation: true } } });
+            // The Machine owner's own handoff. Another person's handoff arrives with their Machine admission and
+            // launches through their requester Session runtime (450e2581c), never from the signed root alone.
             const authorization = { v: 1 as const, token: 'verified-native-child', binding: {
-                accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 7 }, serverIdentityId: 'srv_home',
+                accountId: 'alice', authentication: { kind: 'account' as const, tokenEpoch: 7 }, serverIdentityId: 'srv_home',
                 machineId: 'target', custodianAccountId: 'alice', installationId: 'target-installation',
                 actionId: 'session.spawn_new', requestId: 'original-request', requestEnvelopeDigest: 'a'.repeat(43),
                 target: { kind: 'machine' as const, machineId: 'target' },
@@ -215,6 +217,15 @@ describe('session lifecycle RPC handlers', () => {
             ]) await expect(handlers.get(RPC_METHODS.SPAWN_HAPPY_SESSION)?.({ ...input, ...replacement }, context))
                 .resolves.toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST });
             expect(launches).toEqual([]);
+            if (protectedResume) {
+                // A foreign root with no requester context would launch as the Machine owner: refused before custody.
+                const foreign = { ...authorization, binding: { ...authorization.binding, accountId: 'bob' } };
+                await expect(handlers.get(RPC_METHODS.SPAWN_HAPPY_SESSION)?.(input, { ...context, callerInputAuthorization: foreign }))
+                    .resolves.toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+                        errorDetail: { code: 'credential_scope_denied' } });
+                expect(launches).toEqual([]);
+                expect(await prepareJobStore.findByHandoffId(status.handoffId)).not.toMatchObject({ resume: { status: 'attempted' } });
+            }
             const result = await handlers.get(RPC_METHODS.SPAWN_HAPPY_SESSION)?.(input, context);
             expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
             expect(launches).toEqual(['native-original']);
