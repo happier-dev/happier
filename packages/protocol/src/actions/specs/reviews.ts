@@ -190,7 +190,8 @@ function createReviewActionSpecs(): readonly [
     executionPlacements: ['session', 'machine'],
     executionPlacementForInput: resolveReviewExecutionPlacementForInput,
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
-    requesterAccountContentDemandForInput: input => resolveReviewExecutionPlacementForInput(input) === 'machine',
+    // Attached Start also persists a Review in the requester's Account.
+    requesterAccountContentDemandForInput: input => resolveReviewExecutionPlacementForInput(input) === 'machine' ? true : 'own-account',
     approvalPresentation: { teamCredentialSources: selectTeamCredentialSourcesForApproval },
     machineRuntimeDemandForInput: (input, context) => resolveExecutionRunMachineRuntimeDemand(
       resolveReviewExecutionPlacementForInput(input) === 'machine'

@@ -394,6 +394,18 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       await expect(machine.sessions.get('session-1').waitForIdle()).rejects.toMatchObject({ code: 'approval_required' });
       expect(server.failures).toEqual([]);
       expect(delegated).toEqual(expected);
+      delegated = null;
+      const review = {
+        sessionId: 'session-1', cwd: '/repo', comparisonId: '7732da92d029280e39cbed9e3afbe5696760c7f05325d35a458b1b967e80f976',
+        scope: 'changes' as const, selectedPaths: ['j6_line_total.py'], instructions: 'Review the arithmetic.',
+        reviewers: [{ kind: 'engine' as const, engineId: 'opencode', childSelection: 'agentDefault' as const }],
+      };
+      const reviewStart = custody === 'own'
+        ? client.actions.execute('review.start', review, { target: { kind: 'session', sessionId: review.sessionId } })
+        : machine.actions.execute('review.start', review);
+      await expect(reviewStart).rejects.toMatchObject({ code: 'approval_required' });
+      expect(server.failures).toEqual([]);
+      expect(delegated).toEqual(expected);
       expect(JSON.stringify(server.captured)).not.toContain(secret);
     } finally { await client.close(); await server.close(); }
   });
