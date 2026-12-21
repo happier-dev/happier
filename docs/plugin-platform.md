@@ -15392,12 +15392,12 @@ the canonical Action IDs in Protocol and is re-exported by database-protocol;
 execution and signed credential admission consume its one access classifier. Matching development Protocol, SDK, CLI-common,
 and daemon source must reload together under the direct-cut contract.
 
-A saved BigQuery revision stores its optional decimal `maximumBytesBilled` in
-the saved-query Collection. The executable digest includes it when present, so
-older uncapped revisions retain their digests. The saved Statement Action passes
-the pinned revision's ceiling and bound parameters to the engine. BigQuery
-compares its dry-run estimate at admission and forwards the same limit on the
-accepted job. Provider result continuation resumes that job.
+A saved BigQuery revision retains the SQL and parameters. The Account's paid
+automatic work setting controls the first scheduled admission. When admission
+sets a limit, Workbench passes its quote and precise maximum bytes to BigQuery
+with the resolved statement. BigQuery forwards that ceiling on the accepted job.
+The provider result continuation resumes the same job. Signed Usage settles the
+actual charge from that job.
 
 Protocol's `deploymentTargetRolesV1` source owns the strict runtime and qualified
 data-role inputs and normalized runtime results. Data
