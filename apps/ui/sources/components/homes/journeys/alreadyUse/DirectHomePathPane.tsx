@@ -33,6 +33,14 @@ import {
     resolveHomeConnectLink,
 } from '../../add/homeConnectPresentation';
 import { useHomeAddressConnection } from '../../add/useHomeAddressConnection';
+import {
+    canChooseHomeAddressCertificate,
+    HomeAddressCertificateLink,
+    HomeAddressCertificatePanel,
+} from '../../add/HomeAddressCertificate';
+import { describeHomeCertificateProblem } from '../../add/homeClientCertificatePresentation';
+import { resolveHomeCertificateRemedy } from '@/components/serverReachability/remediation/providers/homeCertificateReachabilityRemediation';
+import type { HomeClientCertificateFailure } from '@/hooks/home/useHomeClientCertificate';
 
 const LINK_LABEL_ID = 'already-use-happier-home-link-label';
 const ADDRESS_LABEL_ID = 'already-use-happier-home-address-label';
@@ -45,6 +53,8 @@ type AddressState =
         message: string;
         endpoint: string;
         remediation: EndpointReachabilityRemediation | null;
+        /** The Home's answer about a client certificate, when Connect reached one. */
+        certificateFailure?: HomeClientCertificateFailure;
     }>;
 
 /**
@@ -76,7 +86,7 @@ export function DirectHomePathPane(props: Readonly<{
     const [linkError, setLinkError] = React.useState<string | null>(null);
     const [address, setAddress] = React.useState(props.initialAddress ?? '');
     const [addressState, setAddressState] = React.useState<AddressState>({ kind: 'idle' });
-    const { connect: connectAddress, ready } = useHomeAddressConnection({ manualCertificateAddress: address });
+    const { certificate, connect: connectAddress, ready } = useHomeAddressConnection({ manualCertificateAddress: address });
     const attemptRef = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => attemptRef.current?.abort(), []);
 
@@ -132,6 +142,7 @@ export function DirectHomePathPane(props: Readonly<{
                 message,
                 endpoint: requestedAddress,
                 remediation: result.kind === 'unreachable' ? result.remediation : null,
+                ...(result.kind === 'unreachable' && result.certificateFailure ? { certificateFailure: result.certificateFailure } : {}),
             });
         } else {
             setAddressState({ kind: 'idle' });
@@ -154,14 +165,41 @@ export function DirectHomePathPane(props: Readonly<{
         void connect();
     }, [address, connect, isSheet, isStep, leaveFor]);
 
+    // Plan 1: a certificate is chosen on this device for the typed address and Connect carries it. After the Home
+    // answered about one, choosing it carries the press on Connect on once by itself.
+    const certificateFailure = addressState.kind === 'failed' ? addressState.certificateFailure : undefined;
+    const certificateProblem = describeHomeCertificateProblem(
+        resolveHomeCertificateRemedy(certificateFailure, certificate.availability, certificate.binding?.locked),
+    );
+    const { choose: chooseCertificate } = certificate;
+    const resumeAfterCertificate = certificateFailure !== undefined;
+    const chooseCertificateRef = React.useRef<() => void>(() => {});
+    chooseCertificateRef.current = () => fireAndForget((async () => {
+        const choice = await chooseCertificate();
+        if (choice === 'selected' && resumeAfterCertificate) await connect();
+    })(), { tag: 'AlreadyUseHappier.certificate' });
+    const onChooseCertificate = React.useCallback(() => chooseCertificateRef.current(), []);
+    const certificatePrimary = certificateProblem?.action
+        ? t(certificateProblem.action === 'replace' ? 'homesJourneys.certificate.replace' : 'homesJourneys.certificate.importCertificate')
+        : null;
+    const onPrimary = certificatePrimary ? onChooseCertificate : submitAddress;
+    // A named problem has its own way out; an unclear answer keeps the phrase without claiming it is the cause.
+    const certificateLink = !certificateProblem && canChooseHomeAddressCertificate(certificate)
+        ? <HomeAddressCertificateLink testID="already-use-happier.certificate.use" onPress={onChooseCertificate} />
+        : null;
+    const certificatePanel = (
+        <HomeAddressCertificatePanel certificate={certificate} onChoose={onChooseCertificate} testID="already-use-happier.certificate" />
+    );
+
     // The sheet's footer draws Connect: publish what it shows; its press reads the latest submit.
     const { onPrimaryChange } = props;
-    const submitRef = React.useRef(submitAddress);
-    submitRef.current = submitAddress;
+    const submitRef = React.useRef(onPrimary);
+    submitRef.current = onPrimary;
     const connecting = addressState.kind === 'connecting';
+    const primaryLabel = certificatePrimary ?? t('homesJourneys.connect');
     React.useLayoutEffect(() => {
-        onPrimaryChange?.({ label: t('homesJourneys.connect'), disabled: !ready, loading: connecting, onPress: () => submitRef.current() });
-    }, [connecting, onPrimaryChange, ready]);
+        onPrimaryChange?.({ label: primaryLabel, disabled: !ready, loading: connecting, onPress: () => submitRef.current() });
+    }, [connecting, onPrimaryChange, primaryLabel, ready]);
     React.useLayoutEffect(() => (onPrimaryChange ? () => onPrimaryChange(null) : undefined), [onPrimaryChange]);
 
     const remediation = addressState.kind === 'failed' ? addressState.remediation : null;
@@ -173,6 +211,8 @@ export function DirectHomePathPane(props: Readonly<{
 
     const hasLink = link.trim().length > 0;
     const failure = addressState.kind === 'failed' ? addressState.message : undefined;
+    // A certificate problem says its cause and its fix; the address stays editable above its one button.
+    const failureDetail = certificateProblem?.body;
     const remediationBlock = <>
         {remediation ? (
             <ServerReachabilityRemediationCard
@@ -211,16 +251,24 @@ export function DirectHomePathPane(props: Readonly<{
                             onPress={() => leaveFor(ADD_HOME_RESTORE_PATH, 'AlreadyUseHappier.camera')} />}
                     />
                 </HappierField>
+                {failureDetail ? <StepFieldHelp>{failureDetail}</StepFieldHelp> : null}
+                {certificateLink}
+                {certificatePanel}
                 {remediationBlock}
             </View>
         );
     }
     return (
         <View style={styles.pane} testID="already-use-happier.pane.direct">
-            <PaneHeader
-                title={t(isStep ? 'setupOnboarding.homeAddressStep.title' : 'homesJourneys.pathDirectTitle')}
-                lead={t(isStep ? 'homesJourneys.byAddressHelp' : 'homesJourneys.directLead')}
-            />
+            {isStep && certificateProblem ? (
+                // The step becomes the problem (lab Plan 1 "It needs a certificate"): its words, then its one button.
+                <PaneHeader title={certificateProblem.title} lead={certificateProblem.body} />
+            ) : (
+                <PaneHeader
+                    title={t(isStep ? 'setupOnboarding.homeAddressStep.title' : 'homesJourneys.pathDirectTitle')}
+                    lead={t(isStep ? 'homesJourneys.byAddressHelp' : 'homesJourneys.directLead')}
+                />
+            )}
             {!isStep ? <>
                 <StepFieldGroup>
                     <StepFieldLabel nativeID={LINK_LABEL_ID}>{t('homesJourneys.fromDeviceLabel')}</StepFieldLabel>
@@ -292,12 +340,20 @@ export function DirectHomePathPane(props: Readonly<{
                                 textAlign="center"
                             />
                             <View style={styles.centredLine}>
-                                {addressState.kind === 'failed' ? (
+                                {certificateProblem ? null : addressState.kind === 'failed' ? (
                                     <StepFieldHelp tone="error" testID="already-use-happier.home-address-error">{addressState.message}</StepFieldHelp>
                                 ) : (
-                                    <StepFieldHelp>{t('setupOnboarding.homeAddressStep.pairingHelp')}</StepFieldHelp>
+                                    <View style={styles.quietLine}>
+                                        <StepFieldHelp>{t('setupOnboarding.homeAddressStep.pairingHelp')}</StepFieldHelp>
+                                        {certificateLink ? <>
+                                            <StepFieldHelp>·</StepFieldHelp>
+                                            {certificateLink}
+                                        </> : null}
+                                    </View>
                                 )}
+                                {addressState.kind === 'failed' && !certificateProblem && certificateLink ? certificateLink : null}
                             </View>
+                            {certificatePanel}
                             {remediation ? (
                                 <ServerReachabilityRemediationCard
                                     remediation={remediation}
@@ -313,10 +369,10 @@ export function DirectHomePathPane(props: Readonly<{
                     <StepActions>
                         <StepPrimaryButton
                             testID="already-use-happier.home-connect"
-                            title={t('homesJourneys.connect')}
+                            title={primaryLabel}
                             disabled={!ready}
                             loading={addressState.kind === 'connecting'}
-                            onPress={submitAddress}
+                            onPress={onPrimary}
                         />
                     </StepActions>
                 </>
@@ -343,10 +399,10 @@ export function DirectHomePathPane(props: Readonly<{
                     <RoundButton
                         testID="already-use-happier.home-connect"
                         size="normal"
-                        title={t('homesJourneys.connect')}
+                        title={primaryLabel}
                         disabled={!ready}
                         loading={addressState.kind === 'connecting'}
-                        onPress={submitAddress}
+                        onPress={onPrimary}
                     />
                 </View>
                 {addressState.kind === 'failed' ? (
@@ -354,6 +410,9 @@ export function DirectHomePathPane(props: Readonly<{
                 ) : (
                     <StepFieldHelp>{t(isStep ? 'setupOnboarding.homeAddressStep.pairingHelp' : 'homesJourneys.byAddressHelp')}</StepFieldHelp>
                 )}
+                {failureDetail ? <StepFieldHelp>{failureDetail}</StepFieldHelp> : null}
+                {certificateLink}
+                {certificatePanel}
                 {remediation ? (
                     <ServerReachabilityRemediationCard
                         remediation={remediation}
@@ -391,5 +450,14 @@ const styles = StyleSheet.create((theme) => ({
     // A step's line under its centred field sits on the column's axis too.
     centredLine: {
         alignItems: 'center',
+        gap: theme.space.s4,
+    },
+    // A quiet line and the certificate phrase it ends (lab "A pairing link works too · Use a client certificate").
+    quietLine: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        alignItems: 'baseline',
+        justifyContent: 'center',
+        columnGap: theme.space.s6,
     },
 }));

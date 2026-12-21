@@ -4,6 +4,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import type { CanonicalAddressChoice, ConnectHomeAtAddressResult, HomeAddressChangeConfirmation } from '@/sync/ops/home/connectHomeAtAddress';
+import { describeHomeCertificateFailure } from './homeClientCertificatePresentation';
 
 /** The destinations accepted by the add-Home form's link entry points. */
 export function resolveHomeConnectLink(link: ClassifiedPairingLink): string | null | undefined {
@@ -64,7 +65,8 @@ export function homeConnectFailureMessage(result: ConnectHomeAtAddressResult): s
         case 'identity_mismatch':
             return t('errors.homeIdentityMismatch', { home: result.home });
         case 'unreachable':
-            return t('homesJourneys.homeUnreachable');
+            return (result.certificateFailure && describeHomeCertificateFailure(result.certificateFailure.code)?.title)
+                ?? t('homesJourneys.homeUnreachable');
         default:
             return t('errors.operationFailed');
     }

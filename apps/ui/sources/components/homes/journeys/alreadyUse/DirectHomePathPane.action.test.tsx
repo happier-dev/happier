@@ -11,15 +11,33 @@ import {
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { t } from '@/text';
 
-vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
-    HomeClientCertificatePasswordInput: null,
+const nativePicker = vi.hoisted(() => {
+    const selected = { status: 'selected', binding: {
+        label: 'Fixture certificate', issuer: 'Fixture CA', expiresAt: null,
+        status: 'available', managed: false, locked: false,
+    } } as const;
+    return {
+        selected,
+        // The device's file picker and its password sheet (iOS PKCS#12), scripted per test.
+        choices: [] as unknown[],
+        passwords: [] as unknown[],
+    };
+});
+
+vi.mock('@/sync/runtime/homeClientCertificates/native', async () => {
+    const { forwardRef, useImperativeHandle } = await import('react');
+    return {
+    // The native secure field: Happier never reads what is typed; the field hands it to the device on Import.
+    HomeClientCertificatePasswordInput: forwardRef(function FixturePasswordInput(_props: object, ref: React.Ref<unknown>) {
+        useImperativeHandle(ref, () => ({
+            async submitImportPassword() { return nativePicker.passwords.shift() ?? nativePicker.selected; },
+        }), []);
+        return null;
+    }),
     homeClientCertificateNative: {
         async readBinding() { return null; },
         async choose() {
-            return { status: 'selected', binding: {
-                label: 'Fixture certificate', issuer: 'Fixture CA', expiresAt: null,
-                status: 'available', managed: false, locked: false,
-            } };
+            return nativePicker.choices.shift() ?? nativePicker.selected;
         },
         async cancel() {},
         async prepareBinding(_origin: string, attempt: string | null) {
@@ -30,7 +48,8 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
         async isEndpointListening() { return true; },
         addListener() { return { remove() {} }; },
     },
-}));
+    };
+});
 
 installProviderSettingsRpcBoundary(createProviderSettingsHarness({ machines: [] }));
 const account = createProviderSettingsAccountHarness();
@@ -42,6 +61,8 @@ const { upsertServerProfile } = await import('@/sync/domains/server/serverProfil
 const { HomeClientCertificateSavedSelectionProvider, useHomeClientCertificate } = await import('@/hooks/home/useHomeClientCertificate');
 
 afterEach(async () => {
+    nativePicker.choices.length = 0;
+    nativePicker.passwords.length = 0;
     await standardCleanup();
     await account.reset();
 });
@@ -143,4 +164,56 @@ it('keeps a saved verification visible on the collection row and shows the resul
         finishGateway();
         await outcome;
     }
+});
+
+it('offers a client certificate on the address line and shows the chosen one under the address', async () => {
+    await account.restore({ machines: [], currentAccount: true });
+    const screen = await renderScreen(<DirectHomePathPane initialAddress="https://cert-home.test" onHomeConnected={() => {}} onLeave={() => {}} />);
+    await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.certificate.use')).not.toBeNull());
+    await screen.pressByTestIdAsync('already-use-happier.certificate.use');
+    await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.certificate.card')).not.toBeNull());
+    expect(screen.getTextContent()).toContain('Fixture certificate');
+    // One certificate at a time: the card replaces the phrase that chose it.
+    expect(screen.findHostByTestId('already-use-happier.certificate.use')).toBeNull();
+});
+
+it('asks for the certificate password on the device and asks again after a wrong one', async () => {
+    await account.restore({ machines: [], currentAccount: true });
+    nativePicker.choices.push({ status: 'password_required' });
+    nativePicker.passwords.push({ status: 'failed', code: 'client_certificate_import_authentication' });
+    const screen = await renderScreen(<DirectHomePathPane initialAddress="https://cert-home.test" onHomeConnected={() => {}} onLeave={() => {}} />);
+    await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.certificate.use')).not.toBeNull());
+    await screen.pressByTestIdAsync('already-use-happier.certificate.use');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.passwordTitle')));
+    // Connect waits while the device holds the file.
+    expect(screen.findHostByTestId('already-use-happier.home-connect')?.props.accessibilityState?.disabled).toBe(true);
+
+    await screen.pressByTestIdAsync('already-use-happier.certificate.password.import');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('homesJourneys.certificate.wrongPasswordTitle')));
+    await screen.pressByTestIdAsync('already-use-happier.certificate.password.import');
+    await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.certificate.card')).not.toBeNull());
+    expect(screen.getTextContent()).not.toContain(t('homesJourneys.certificate.passwordTitle'));
+});
+
+it('turns Connect into Import certificate when the Home asks for one, then carries on once by itself', async () => {
+    await account.restore({ machines: [], currentAccount: true });
+    const address = 'https://needs-cert.test';
+    const discovery: string[] = [];
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.hostname !== '127.0.0.1' && url.hostname !== 'needs-cert.test') return account.home.request(input, init);
+        discovery.push(url.origin);
+        return new Response('{}', { status: 400 });
+    });
+    const screen = await renderScreen(<DirectHomePathPane initialAddress={address} onHomeConnected={() => {}} onLeave={() => {}} />);
+    await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.home-connect')?.props.accessibilityState?.disabled).toBe(false));
+    await screen.pressByTestIdAsync('already-use-happier.home-connect');
+    // An unclear answer names no cause, and keeps the one phrase that may help.
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('homesJourneys.homeUnreachable')));
+    expect(discovery).not.toContain('http://127.0.0.1:49152');
+
+    await screen.pressByTestIdAsync('already-use-happier.certificate.use');
+    // The press on Connect carries on through the chosen certificate without a second press.
+    await vi.waitFor(() => expect(discovery).toContain('http://127.0.0.1:49152'));
+    await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.certificate.card')).not.toBeNull());
 });
