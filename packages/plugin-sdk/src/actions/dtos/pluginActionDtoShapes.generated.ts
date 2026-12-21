@@ -5836,6 +5836,12 @@ export type ActionDtoShape_17fa3d2dd034ed89 = [
         permissionModeArgv?: ActionDtoShape_50af31459b0568a4;
     }
 ][0];
+export type ActionDtoShape_17fd3066982d7cc0 = [
+    {
+        machineId?: string | undefined;
+        browserSessionId?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_17fda31ba4dd9bc3 = [
     {
         v: 1;
