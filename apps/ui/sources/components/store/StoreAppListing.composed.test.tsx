@@ -8,7 +8,6 @@ import {
   renderScreen,
   standardCleanup,
 } from '@/dev/testkit';
-import { installPromptRegistriesCommonModuleMocks, promptRegistriesRouterPushSpy } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import {
   createHomeGovernanceHarness,
@@ -25,6 +24,7 @@ import {
   DeploymentPublishPrepareResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentTemplateV1Schema } from '@happier-dev/protocol/registries';
+import type { ProjectSourcesListOutputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { deriveMarketplaceSourceId, MarketplaceIndexSourceSnapshotV1Schema } from '@happier-dev/protocol/marketplace';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
@@ -37,29 +37,37 @@ import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/exec
 import { createApprovalArtifact } from '@/sync/ops/actions/approvalArtifactWriter';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 
-const viewport = vi.hoisted(() => ({ width: 1440, height: 900 }));
+const { viewport, routerPush } = vi.hoisted(() => ({
+  viewport: { width: 1440, height: 900 },
+  routerPush: vi.fn(),
+}));
 
 // The real Registry read, App preparation hook, Action front door and Store listing body run; only the Home's
 // HTTP boundary answers (the same harness as the App data owner's own test).
-installPromptRegistriesCommonModuleMocks({
-  storage: (original) => original(),
-  reactNative: async () => {
-    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({
-      View: 'View', ScrollView: 'ScrollView', TextInput: 'TextInput',
-      Platform: { OS: 'web', select: (values: Record<string, unknown>) => values.web ?? values.default },
-      // Window geometry is a platform boundary; pane routing and retention stay real.
-      useWindowDimensions: () => ({ width: viewport.width, height: viewport.height }),
-    });
-  },
-  text: () => vi.importActual('@/text'),
+vi.mock('react-native', async () => {
+  const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+  return createReactNativeWebMock({
+    View: 'View', ScrollView: 'ScrollView', TextInput: 'TextInput',
+    Platform: { OS: 'web', select: (values: Record<string, unknown>) => values.web ?? values.default },
+    useWindowDimensions: () => ({ width: viewport.width, height: viewport.height }),
+  });
 });
-const { t } = await import('@/text');
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('expo-router', async () => {
+  const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+  return createExpoRouterMock({ router: { push: routerPush } }).module;
+});
+vi.mock('@/modal', async () => {
+  const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+  return createModalModuleMock({ confirmResult: true }).module;
+});
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
   (
     await import('@/dev/testkit/mocks/reactNavigation')
   ).createReactNavigationNativeMock(),
 );
+const { preloadTranslations, t } = await import('@/text');
+await preloadTranslations('en');
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { captureLazyActionAccountContext } =
@@ -280,9 +288,16 @@ async function createFixture(extraDomains: ReadonlyArray<{ key: string; required
   homes.answer(serverId, 'GET /v1/projects/sources', {
     body: {
       ok: true,
-      sources: [{ id: 'storefront', revision: 3, name: 'storefront', audience: [], createdByAccountId: 'owner' }],
+      sources: [{
+        id: 'storefront',
+        revision: 3,
+        name: 'storefront',
+        owner: { kind: 'account', accountId: 'owner' },
+        audience: [],
+        createdByAccountId: 'owner',
+      }],
       coverage: { complete: true, nextCursor: null },
-    },
+    } satisfies ProjectSourcesListOutputV1,
   });
   const creations: Record<string, unknown>[] = [];
   const createMode = { value: 'created' as 'created' | 'refused' | 'approval' | 'domainRouteRequired' | 'needsReview' | 'ownerDenied' };
@@ -604,7 +619,7 @@ it.each(['applied', 'domain-failure', 'lost-root-reply'] as const)('retains a co
     await act(async () => { finish!(); });
     if (outcome !== 'domain-failure') {
       await waitForHomeGovernance(() => expect(closed).toHaveBeenCalledOnce());
-      expect(promptRegistriesRouterPushSpy).toHaveBeenCalledWith(expect.stringContaining('deploymentEnvironment=status-page'));
+      expect(routerPush).toHaveBeenCalledWith(expect.stringContaining('deploymentEnvironment=status-page'));
       if (outcome === 'lost-root-reply') expect(operationReads).toContain(ACTION_OPERATION_RPC_METHODS_V2.get);
       expect(installs).toHaveLength(1);
     } else {
@@ -977,7 +992,7 @@ it('defers each kind until presented and recovers a retained missing-plugin item
       && typeof node.props.onPress === 'function')[0];
     expect(recovery).toBeDefined();
     await act(async () => { await recovery!.props.onPress?.(); });
-    expect(promptRegistriesRouterPushSpy).toHaveBeenCalledWith(buildPluginDetailRoute('settings', 'example.themes'));
+    expect(routerPush).toHaveBeenCalledWith(buildPluginDetailRoute('settings', 'example.themes'));
     expect(fixture.preparations).toEqual([]);
   } finally {
     await screen.unmount();
