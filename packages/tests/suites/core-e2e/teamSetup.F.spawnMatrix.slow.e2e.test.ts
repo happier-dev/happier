@@ -310,7 +310,7 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
       expect(received).toEqual([first, second].map(form => ({ form,
         readKeyCount: form === 'legacy' ? 2 : 1, machineId: machine.target.machineId })));
     } finally { observation.mockRestore(); }
-  }, 0);
+  });
 
   it('skips an unreadable Source with a typed note and retains personal defaults', async () => {
     const unreadable = await owner.account.execute('projects.sessionDefaults.get', {
@@ -320,7 +320,7 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
       context: { personalProjectDefaults: { approvalProfileId: personalProfile } }, source: null,
       unavailableDefaults: [{ ok: false, errorCode: 'source_unavailable', effectAttempted: false }],
     });
-  }, 0);
+  });
 
   it.each(entries.flatMap(entry => contexts.map(context => ({ entry, context }))))('$entry × $context', async ({ entry, context }) => {
     const actor = context === 'signed-home' || context === 'read-only-member' ? reader : owner;
@@ -553,5 +553,5 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
     }
     assertTightenOnly(metadata);
     await assertRequestCustody();
-  }, 0);
+  });
 });

@@ -297,4 +297,4 @@ it('keeps a shared viewer reaction fact-only and preserves it when the owner und
         expect.objectContaining({ id: committedWakeReply.id, role: 'assistant', text: expect.stringContaining(wakeReply) }),
     ]));
     phase('journey assertions complete');
-}, 0);
+});

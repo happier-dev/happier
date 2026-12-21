@@ -177,7 +177,7 @@ describe('core e2e: machine installation identity replacement', () => {
         }
       }
     }
-  }, 0);
+  });
 
   it('JOURNEYS-A.J8 adopts a different published winning key and recovers a lost registration acknowledgement', async () => {
     const testDir = run.testDir('machine-registration-lost-ack');
@@ -318,7 +318,7 @@ describe('core e2e: machine installation identity replacement', () => {
         try { await fixture?.stop(); } finally { await postgres.stop(); }
       }
     }
-  }, 0);
+  });
 
   it('records automatic replacement only when registration includes explicit replacement proof', async () => {
     server = await startServerLight({ testDir: run.testDir('machine-replacement-automatic') });

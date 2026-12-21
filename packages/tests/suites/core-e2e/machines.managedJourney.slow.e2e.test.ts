@@ -217,7 +217,7 @@ it(nativeDockerTest, async () => {
       try { await fixture?.stop(); } finally { await database?.stop(); }
     }
   }
-}, 0);
+});
 
 // Opt in only on the selected Lima controller after obtaining the native allocation slot.
 it.skipIf(process.env.HAPPIER_E2E_MANAGED_LIMA !== '1')('MR-R6 native Lima guest enrolls, runs an Agent and retains its identity across power and Send', async () => {
@@ -296,4 +296,4 @@ it.skipIf(process.env.HAPPIER_E2E_MANAGED_LIMA !== '1')('MR-R6 native Lima guest
       try { await fixture?.stop(); } finally { await database.stop(); }
     }
   }
-}, 0);
+});

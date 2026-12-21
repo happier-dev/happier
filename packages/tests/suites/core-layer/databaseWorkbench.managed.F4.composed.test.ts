@@ -75,10 +75,10 @@ beforeAll(async () => {
 // transport's supported path: selected semantic reads plus the bound
 // direct write precede missing-connection and provider-error controls.
 // A failure before those positive controls is a setup blocker, not valid RED.
-it.each(providers)('F4 selects %s preview/production without a neighboring fallback', provider => exerciseManagedDatabase(provider), 0);
+it.each(providers)('F4 selects %s preview/production without a neighboring fallback', provider => exerciseManagedDatabase(provider));
 
 it('F4 managed Session reads admit the owner and refuse requesters without Source access',
-  () => exerciseManagedDatabase('neon', 'session'), 0);
+  () => exerciseManagedDatabase('neon', 'session'));
 
 async function exerciseManagedDatabase(provider: (typeof providers)[number], mode: 'managed' | 'session' = 'managed') {
   const testDir = await mkdtemp(join(tmpdir(), `happier-dbw-${provider}-`));

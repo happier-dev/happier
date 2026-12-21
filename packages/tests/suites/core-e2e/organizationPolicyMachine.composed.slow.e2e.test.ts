@@ -108,4 +108,4 @@ syncBuiltinESMExports();
             details: { field: 'limits.permissionCeiling' },
         });
     }, { surface: 'coreAction' });
-}, 0);
+});

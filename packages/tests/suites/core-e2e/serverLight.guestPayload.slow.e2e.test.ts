@@ -43,4 +43,4 @@ it('prepares an opted-in PostgreSQL Home and serves its advertised canonical gue
   } finally {
     try { await server?.stop(); } finally { await database.stop(); }
   }
-}, 0);
+});

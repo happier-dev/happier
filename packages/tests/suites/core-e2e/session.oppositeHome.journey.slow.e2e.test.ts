@@ -134,4 +134,4 @@ it('L12.oppositeHome keeps qualified instructions and resumed turns on their own
       }
     }
   }
-}, 0);
+});

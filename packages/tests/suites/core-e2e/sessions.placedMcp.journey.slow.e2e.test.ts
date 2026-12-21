@@ -152,4 +152,4 @@ it('L12 placed Session and Run use their own MCP registrations, readable native 
       } } }
     }
   }
-}, 0);
+});

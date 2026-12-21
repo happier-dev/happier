@@ -159,4 +159,4 @@ it('F11-known-good-contributed-engine lists describes and reads a native SQLite 
     expect(reactivated.at(-1)).toBe('close');
     console.info('F11 cold public install and daemon restart passed', { oldPid, newPid, reactivated });
   } finally { await fixture.stop(); }
-}, 0);
+});

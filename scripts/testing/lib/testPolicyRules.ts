@@ -5,6 +5,7 @@ import {
   countActiveServerSnapshotRefInitializerReads,
   countActiveServerSnapshotStateInitializerReads,
   countDirectDetachedSpawnCalls,
+  countDisabledE2eTimeouts,
   countRawNulBytes,
   isCanonicalTestSpawnHelperPath,
   isTestPolicyFile,
@@ -97,6 +98,16 @@ export function collectPolicyFindings(
 
   for (const file of files) {
     const testFile = isTestPolicyFile(file.filePath);
+    const disabledTimeouts = testFile ? countDisabledE2eTimeouts(file.filePath, file.content) : 0;
+    if (disabledTimeouts) {
+      findings.push({
+        ruleId: 'no-disabled-e2e-timeout',
+        mode: 'enforce',
+        filePath: file.filePath,
+        message: 'Keep the suite timeout so a stalled test releases its worker.',
+        occurrences: disabledTimeouts,
+      });
+    }
     const codeText = stripStringsAndComments(file.content);
     const detachedSpawnCount =
       testFile && !isCanonicalTestSpawnHelperPath(file.filePath)

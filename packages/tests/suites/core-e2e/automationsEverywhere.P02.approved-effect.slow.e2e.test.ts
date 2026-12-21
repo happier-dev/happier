@@ -95,7 +95,7 @@ describe('AE.P02 approved effect', () => {
     expect(await actor.executeAsPerson('account.profile.get', {})).toMatchObject({ ok: true, result: { name: 'R24 Account effect' } });
     expect((await readApproval(artifactId)).automaticChecks).toMatchObject({ selected: [], runs: [] });
     await expect(access(join(machine.workspaceDir, 'r24-check.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
-  }, 0);
+  });
 
   it('selects a newly saved unscoped before check on the real CLI command and refuses its original effect after approval', async () => {
     const testDir = await mkdtemp(join(tmpdir(), 'ae-p02-command-before-'));
@@ -168,7 +168,7 @@ describe('AE.P02 approved effect', () => {
     }, automaticChecks: { phase: 'refused', runs: [expect.any(Object)], results: [expect.objectContaining({ outcome: 'failed' })] } });
     expect(await readFile(join(machine.workspaceDir, 'seed-check-ran.txt'), 'utf8')).toBe('check');
     await expect(access(join(machine.workspaceDir, 'seed-effect.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
-  }, 0);
+  });
 
   it('resumes an approved deferred Machine grant with an empty check selection and settles its receipt', async () => {
     let observingDecision = false;
@@ -222,5 +222,5 @@ describe('AE.P02 approved effect', () => {
     if (!grants.ok) throw new Error(grants.errorCode);
     expect(MachineAccessGrantsListResponseV1Schema.parse(grants.result).grants)
       .toContainEqual(expect.objectContaining({ principal, level: 'view' }));
-  }, 0);
+  });
 });

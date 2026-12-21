@@ -140,5 +140,5 @@ describe('Shared approval profiles', () => {
     } });
     expect(deleted.isError).toBe(true);
     expect(parseToolJson(deleted)).toMatchObject({ errorCode: 'artifact_kind_internal' });
-  }, 0);
+  });
 });

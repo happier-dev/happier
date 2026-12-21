@@ -817,4 +817,4 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       finally { if (image && imageBuilt) await execute('docker', ['image', 'rm', image], dockerOptions); }
     }
   }
-}, 0);
+});

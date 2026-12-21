@@ -323,4 +323,4 @@ it('QB-66 preserves concurrent siblings across all six configured GitLab deltas 
   expect(gitlab!.entries().every(request => request.authorizationFingerprint === tokenFingerprint)).toBe(true);
   expect(gitlab!.entries().some(request => /\/version(?:\?|$)/u.test(request.path))).toBe(false);
   expect(gitlab!.connectTargets().every(target => target === 'gitlab.example.test:443')).toBe(true);
-}, 0);
+});

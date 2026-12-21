@@ -58,7 +58,7 @@ describe('F2 composed Console cases', { concurrent: false }, () => {
       .toMatchObject({ ok: true, operation: 'statement.run', results: [{ durationMs: expect.any(Number), rows: [{ cells: [
         { type: 'integer', value: '9007199254740993' }, { type: 'null' }, { type: 'text', value: '' },
       ] }] }] });
-  }, 0);
+  });
   it('names every PostgreSQL enum result type even on a one-row Console page', async () => {
     const fixture = currentFixture();
     await fixture.postgres.sql('dbw_selected',
@@ -74,7 +74,7 @@ describe('F2 composed Console cases', { concurrent: false }, () => {
           { type: 'text', value: 'paid' }, { type: 'text', value: 'normal' }, { type: 'text', value: '{paid}' },
         ] }],
       }] });
-  }, 0);
+  });
   it('binds typed parameters and returns exact cells to the requester', async () => {
     const sqlText = "'); SELECT 42; --";
     // The successful result returns to the requester. Derived booleans also
@@ -95,7 +95,7 @@ describe('F2 composed Console cases', { concurrent: false }, () => {
       { type: 'integer', value: String(sqlText.length) },
       { type: 'boolean', value: true }, { type: 'boolean', value: true }, { type: 'boolean', value: true },
     ] }] }] });
-  }, 0);
+  });
   it('pages duplicate labels without losing column positions', async () => {
     const pagedSql = 'SELECT ordinal AS duplicate, ordinal::text AS duplicate FROM generate_series(1, 2) AS ordinal ORDER BY ordinal';
     const firstPage = await read(pagedSql, { rows: 1 });
@@ -113,7 +113,7 @@ describe('F2 composed Console cases', { concurrent: false }, () => {
       operation: 'statement.run', results: [{ rows: [{ cells: [
         { type: 'integer', value: '2' }, { type: 'text', value: '2' },
       ] }], completeness: { complete: true } }] });
-  }, 0);
+  });
   it('explains, returns native error position, and recovers', async () => {
     const fixture = currentFixture();
     const explain = await fixture.executeDatabase(DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1,
@@ -125,7 +125,7 @@ describe('F2 composed Console cases', { concurrent: false }, () => {
     expect(await read('SELECT FROM WHERE')).toMatchObject({ ok: false, status: 'failed',
       cause: { source: 'engine', code: '42601', position: expect.any(Number) } });
     expect(await read('SELECT 1 AS recovered')).toMatchObject({ ok: true, operation: 'statement.run' });
-  }, 0);
+  });
   it('commits ordered writes and rolls back a later engine failure', async () => {
     const fixture = currentFixture();
     await fixture.postgres.sql('dbw_selected', 'CREATE TABLE dbw_console_write (id integer PRIMARY KEY, note text)');
@@ -146,7 +146,7 @@ describe('F2 composed Console cases', { concurrent: false }, () => {
       "INSERT INTO dbw_console_write VALUES (1, 'duplicate')"]))
       .toMatchObject({ ok: false, status: 'failed', cause: { source: 'engine', code: '23505', statementIndex: 1 } });
     expect(await fixture.postgres.sql('dbw_selected', 'SELECT note FROM dbw_console_write WHERE id=1')).toBe('second');
-  }, 0);
+  });
   it('cancels the exact admitted operation, removes its native query, and recovers', async () => {
     const fixture = currentFixture();
     const waiter = new AbortController();
@@ -182,7 +182,7 @@ describe('F2 composed Console cases', { concurrent: false }, () => {
       await active;
     } finally { waiter.abort(); await active.catch(() => undefined); }
     expect(await read('SELECT 1 AS after_cancel')).toMatchObject({ ok: true, operation: 'statement.run' });
-  }, 0);
+  });
 
   it('preserves an unknown COMMIT outcome at Action arrival and does not replay the write', async () => {
     const fixture = currentFixture();
@@ -216,5 +216,5 @@ describe('F2 composed Console cases', { concurrent: false }, () => {
       expect(await sql('SELECT count(*) FROM dbw_console_commit')).toBe('0');
       expect(await read('SELECT 1 AS after_unknown_commit')).toMatchObject({ ok: true, operation: 'statement.run' });
     } finally { waiter.abort(); await active.catch(() => undefined); }
-  }, 0);
+  });
 });

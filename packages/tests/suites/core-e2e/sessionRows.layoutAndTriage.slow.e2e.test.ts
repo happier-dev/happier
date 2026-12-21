@@ -82,4 +82,4 @@ it('keeps the UI and CLI layout in sync and applies only the selected triage eff
             try { await fixture.stop(); } finally { await postgres.stop(); }
         }
     }
-}, 0);
+});

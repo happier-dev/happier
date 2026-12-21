@@ -112,5 +112,5 @@ describe('AE.P02.F10-plugin-reverse-ui', () => {
         });
       }, 'Reverse UI-hosted plugin effect starts one review Run');
     } finally { await ui.close(); }
-  }, 0);
+  });
 });

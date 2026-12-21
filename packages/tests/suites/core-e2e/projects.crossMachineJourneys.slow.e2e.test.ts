@@ -126,7 +126,7 @@ it('connects two Account Machines to one real Home before cross-Machine journeys
   } finally {
     await fixture?.stop();
   }
-}, 0);
+});
 
 it('journey 1 exact replica commits All files through real Home', async () => {
   const journey = 'journey 1 exact replica';
@@ -208,4 +208,4 @@ it('journey 1 exact replica commits All files through real Home', async () => {
       expect(await readFile(join(targetPath, 'payload.txt'), 'utf8')).toBe('real Home exact replica');
     }, { confirmation: 'presented' });
   } finally { await home.stop(); }
-}, 0);
+});

@@ -55,26 +55,26 @@ describe('F3 composed editor cases', { concurrent: false }, () => {
     expect(await apply([update('1', 'committed', 'updated')])).toMatchObject({ ok: true,
       operation: 'edits.apply', status: 'committed', updated: '1' });
     expect(await currentFixture().postgres.sql('dbw_selected', 'SELECT note FROM dbw_f3 WHERE id=1')).toBe('updated');
-  }, 0);
+  });
   it('rolls back every change on an engine failure', async () => {
     const fixture = currentFixture();
     expect(await apply([update('1', 'committed', 'must-rollback-on-engine-error'), { kind: 'insert', values: [
       { column: 'id', value: { kind: 'value', cell: { type: 'integer', value: '2' } } },
     ] }])).toMatchObject({ ok: false, status: 'failed', cause: { source: 'engine', code: '23505' } });
     expect(await fixture.postgres.sql('dbw_selected', 'SELECT note FROM dbw_f3 ORDER BY id')).toBe('committed\nother');
-  }, 0);
+  });
   it('rolls back earlier changes when a row changed', async () => {
     const fixture = currentFixture();
     expect(await apply([update('1', 'committed', 'must-rollback'), update('2', 'stale', 'must-not-apply')]))
       .toMatchObject({ ok: false, status: 'conflict', code: 'database_edit_conflict', changeIndex: 1, reason: 'row_changed' });
     expect(await fixture.postgres.sql('dbw_selected', 'SELECT note FROM dbw_f3 ORDER BY id')).toBe('committed\nother');
-  }, 0);
+  });
   it('reports a row that was removed before Apply', async () => {
     const fixture = currentFixture();
     await fixture.postgres.sql('dbw_selected', 'DELETE FROM dbw_f3 WHERE id=2');
     expect(await apply([update('2', 'other', 'gone')])).toMatchObject({ ok: false, status: 'conflict',
       code: 'database_edit_conflict', reason: 'row_missing' });
-  }, 0);
+  });
   it('commits an insert and delete in one transaction', async () => {
     const fixture = currentFixture();
     await fixture.postgres.sql('dbw_selected', 'DELETE FROM dbw_f3 WHERE id=2');
@@ -84,7 +84,7 @@ describe('F3 composed editor cases', { concurrent: false }, () => {
     ] }, { kind: 'delete', key: [{ column: 'id', value: { type: 'integer', value: '1' } }] }]))
       .toMatchObject({ ok: true, status: 'committed', inserted: '1', deleted: '1' });
     expect(await fixture.postgres.sql('dbw_selected', "SELECT id || ':' || note FROM dbw_f3 ORDER BY id")).toBe('3:');
-  }, 0);
+  });
   it('keeps explicit SQL NULL distinct from a column default', async () => {
     const fixture = currentFixture();
     expect(await apply([
@@ -100,5 +100,5 @@ describe('F3 composed editor cases', { concurrent: false }, () => {
     expect(await fixture.postgres.sql('dbw_selected',
       "SELECT id::text || ':' || coalesce(note, '<null>') FROM dbw_f3 WHERE id >= 3 ORDER BY id"))
       .toBe('3:<null>\n4:insert-default');
-  }, 0);
+  });
 });

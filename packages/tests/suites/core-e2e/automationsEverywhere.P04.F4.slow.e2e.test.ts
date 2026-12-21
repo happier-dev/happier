@@ -88,5 +88,5 @@ describe('AE.P04.F4 Action attachment authoring', () => {
         triggerId: saved.triggerId,
       });
     }
-  }, 0);
+  });
 });

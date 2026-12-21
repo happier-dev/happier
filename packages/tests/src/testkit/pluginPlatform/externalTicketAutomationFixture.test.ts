@@ -20,4 +20,4 @@ it('builds the instrumented ticket plugin through the public author toolchain', 
     expect(JSON.parse(await readFile(join(pluginRoot, '.happier-plugin/plugin.json'), 'utf8')))
         .toMatchObject({ id: 'acme.tickets' });
     expect((await stat(join(pluginRoot, 'dist/index.js'))).size).toBeGreaterThan(0);
-}, 0);
+});

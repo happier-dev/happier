@@ -75,5 +75,5 @@ describe('AE approved trigger publication', () => {
     expect(set?.triggers).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: 'action', phase: 'before', actionIds: ['machines.command.run'] }),
     ]));
-  }, 0);
+  });
 });

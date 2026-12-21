@@ -157,4 +157,4 @@ it('keeps the exact published Theme in a different E2EE Account and opens it aft
         headers: { Authorization: `Bearer ${publisher.token}` },
     });
     expect(refused.status).toBe(404);
-}, 0);
+});

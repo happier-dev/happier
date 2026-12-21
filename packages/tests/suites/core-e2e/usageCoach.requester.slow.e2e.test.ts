@@ -138,4 +138,4 @@ it.each(['sqlite', 'postgres'] as const)('uses the requester’s Coach evidence 
   expect(await readBinding()).toMatchObject({ id: binding.id, enabled: false });
   await act(requester, 'usage.coach.undo', { ...apply, reversal: receipt.reversal });
   expect(await readBinding()).toMatchObject({ id: binding.id, target: binding.target, enabled: true });
-}, 0);
+});

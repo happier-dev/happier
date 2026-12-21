@@ -1,13 +1,14 @@
 import { playwrightRunnerTestApi } from '../../scripts/playwrightRunnerTestApi.mjs';
+import { resolveUiWebExportSuiteTimeoutMs } from '../../src/testkit/process/uiWebEnv';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startDatabaseWorkbenchBrowser } from '../../src/testkit/uiE2e/databaseWorkbenchBrowser';
 import { focusMonacoEditor } from '../../src/testkit/uiE2e/focusMonacoEditor';
 
 const { expect, test } = playwrightRunnerTestApi();
+test.describe.configure({ timeout: resolveUiWebExportSuiteTimeoutMs(process.env) });
 const run = createRunDirs({ runLabel: 'dbw-ship-journey' });
 
 test('a Workbench journey joins Worktree edits, a Capture repair and deployed access in one Session', async ({ page }) => {
-  test.setTimeout(0);
   const fixture = await startDatabaseWorkbenchBrowser({ page, testDir: run.testDir('worktree'),
     storageScope: run.runId, launchPostgres: true });
   try {

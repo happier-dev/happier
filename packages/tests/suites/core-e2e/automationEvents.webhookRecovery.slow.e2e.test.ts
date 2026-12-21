@@ -174,7 +174,7 @@ for (const { mode, title } of [
   { mode: 'plain', title: 'retains one Plain Run while its declaring Machine is offline' },
   { mode: 'e2ee', title: 'holds encrypted webhook events until the declaring Machine reconnects and filters them' },
 ] as const) {
-  it(`saves and verifies a webhook then ${title}`, ({ task }) => runWebhookRecovery(mode, task.name), 0);
+  it(`saves and verifies a webhook then ${title}`, ({ task }) => runWebhookRecovery(mode, task.name));
 }
 
 async function runWebhookRecovery(mode: 'plain' | 'e2ee', name: string) {

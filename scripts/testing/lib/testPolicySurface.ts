@@ -136,6 +136,33 @@ function isSpawnCallExpression(
     && bindings.namespaces.has(expression.expression.text);
 }
 
+export function countDisabledE2eTimeouts(filePath: string, content: string): number {
+  if (!filePath.startsWith('packages/tests/') || !/\b0\b/.test(content)) return 0;
+  const source = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, false, resolveScriptKind(filePath));
+  const zero = (value: ts.Node | undefined) => value && ts.isNumericLiteral(value) && Number(value.text) === 0;
+  let count = 0;
+  function visit(node: ts.Node): void {
+    if (ts.isCallExpression(node)) {
+      const { expression, arguments: args } = node;
+      // Follow it.each(...)(...) and test.skipIf(...)(...) to their root.
+      let root = expression;
+      while (ts.isCallExpression(root) || ts.isPropertyAccessExpression(root)) root = root.expression;
+      if (ts.isIdentifier(root)) {
+        if (ts.isPropertyAccessExpression(expression) && expression.name.text === 'setTimeout') {
+          if (['test', 'testInfo'].includes(root.text) && zero(args[0])) count++;
+        } else if (['it', 'test', 'describe'].includes(root.text) && (
+          zero(args[2]) || args.some(arg => ts.isObjectLiteralExpression(arg) && arg.properties.some(property =>
+            ts.isPropertyAssignment(property) && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name))
+            && property.name.text === 'timeout' && zero(property.initializer)))
+        )) count++;
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  return count;
+}
+
 export function countDirectDetachedSpawnCalls(filePath: string, content: string): number {
   const sourceFile = ts.createSourceFile(
     filePath,

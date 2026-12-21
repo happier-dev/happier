@@ -267,4 +267,4 @@ it('stops a scoped Session worker at its next request when the person signs out 
   for (const bearer of otherDevices) expect(await status(bearer)).toBe(200);
   expect(await status(`Bearer ${owner.auth.token}`)).toBe(200);
   expect(await status(`Bearer ${owner.credentials.token}`)).toBe(200);
-}, 0);
+});

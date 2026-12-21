@@ -220,7 +220,7 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
       context: { personalProjectDefaults: { approvalProfileId: personalProfile } }, source: null,
       unavailableDefaults: [{ ok: false, errorCode: 'source_unavailable', effectAttempted: false }],
     });
-  }, 0);
+  });
 
   it.each(entries.flatMap(entry => contexts.map(context => ({ entry, context }))))('$entry × $context', async ({ entry, context }) => {
     const actor = context === 'signed-home' || context === 'read-only-member' ? reader : owner;
@@ -376,5 +376,5 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
     }
     assertTightenOnly(metadata);
     assertRequestCustody();
-  }, 0);
+  });
 });

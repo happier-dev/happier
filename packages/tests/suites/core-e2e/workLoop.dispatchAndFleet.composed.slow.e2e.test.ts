@@ -126,7 +126,7 @@ it('admits a second scheduled Workflow on a one-slot Machine while the first is 
   await waitForPerson(first.id);
   const parked = InternalTaskReadOutputSchema.parse(await act('tasks.internal.read', { taskId: item.todo.id }));
   expect(parked).toMatchObject({ status: 'applied', todo: { version: claimed.todo.version, state: 'started', attemptBinding } });
-}, 0);
+});
 
 it('starts a Workflow when the direct Task edit Action commits a matching label', async () => {
   const home = fixture;
@@ -197,7 +197,7 @@ it('starts a Workflow when the direct Task edit Action commits a matching label'
   await edit(nearMatchVersion, ['reviewed', 'agent-ok']);
   await waitFor(async () => (await history()).length > 0, { context: 'The committed Task label admits its bound Workflow' });
   expect(await history()).toHaveLength(1);
-}, 0);
+});
 
 it('rejects retired legacy auto_start configs so all automatic starts flow through Workflow triggers only', async () => {
   const { HealthCheckSourceConfigV1Schema } = await import('@happier-dev/protocol/deployments/healthCheckSourceV1');
@@ -331,7 +331,7 @@ it('claims authored High work before older Normal work, then releases a capped R
   expect(released).toMatchObject({ observation: 'terminal', run: { state: 'succeeded' } });
   expect((await history(high.automationId)).find(run => run.id === secondHighId))
     .toMatchObject({ claimedByMachineId: waitingMachine.target.machineId });
-}, 0);
+});
 it('skips paused Bot schedules, Events and Channels input, refuses child starts, and resumes fresh work', async () => {
   const home = fixture;
   if (!home) throw new Error('Dispatch fixture did not start');
@@ -345,7 +345,7 @@ it('skips paused Bot schedules, Events and Channels input, refuses child starts,
   } finally {
     await slack.stop();
   }
-}, 0);
+});
 
 async function exerciseBotIntake(
   home: NonNullable<typeof fixture>,
@@ -663,4 +663,4 @@ it('admits a configured Task Event on an OpenCode Session produced by its enroll
     });
   }
   await act('workflow.trigger.remove', { automationId: unscoped.set.automationId, triggerId: unscoped.triggerId });
-}, 0);
+});

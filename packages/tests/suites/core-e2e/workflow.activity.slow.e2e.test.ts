@@ -183,5 +183,5 @@ describe('Workflow activity through the Account Action executor', () => {
       for (const release of releases) release();
       await ui.close();
     }
-  }, 0);
+  });
 });

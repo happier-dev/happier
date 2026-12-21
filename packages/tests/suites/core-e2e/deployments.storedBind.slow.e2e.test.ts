@@ -44,4 +44,4 @@ it('saves and deploys a captured bind through the enrolled daemon', async contex
     if (!releaseFolder) throw new Error('Native activation omitted the captured source folder');
     await expect(readFile(join(releaseFolder, sidecar.path), 'utf8')).resolves.toBe(sidecar.content);
   } finally { await fixture.stop(); }
-}, 0);
+});

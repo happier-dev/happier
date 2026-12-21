@@ -5,17 +5,18 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/plugin-sdk/actions';
 
 import { playwrightRunnerTestApi } from '../../scripts/playwrightRunnerTestApi.mjs';
+import { resolveUiWebExportSuiteTimeoutMs } from '../../src/testkit/process/uiWebEnv';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startDatabaseWorkbenchBrowser } from '../../src/testkit/uiE2e/databaseWorkbenchBrowser';
 import { focusMonacoEditor } from '../../src/testkit/uiE2e/focusMonacoEditor';
 
 const { expect, test } = playwrightRunnerTestApi();
+test.describe.configure({ timeout: resolveUiWebExportSuiteTimeoutMs(process.env) });
 const run = createRunDirs({ runLabel: 'dbw-phone' });
 
 // The UI consumes real owner admission and a saved-secret target. Native SQL is
 // used only to observe committed effects, never to replace a UI operation.
 test('DBW-F13 phone_browse_console_insights_review_continuity', async ({ page }) => {
-  test.setTimeout(0);
   const testDir = run.testDir('phone-workbench');
   const fixture = await startDatabaseWorkbenchBrowser({ page, testDir, storageScope: run.runId });
   const { ui } = fixture;

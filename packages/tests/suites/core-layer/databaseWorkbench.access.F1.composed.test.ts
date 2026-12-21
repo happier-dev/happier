@@ -63,4 +63,4 @@ it('TS.P3.F1: an agent reads a worktree database at Read and is refused at None'
   } finally {
     try { await agent?.stop(); } finally { await fixture.stop(); }
   }
-}, 0);
+});

@@ -71,4 +71,4 @@ it.each(['sqlite', 'postgres'] as const)('reads exact native turn usage from Hom
   expect(await read(account.execute)).toMatchObject(expected);
   expect(fixture.takeRequestObservations().filter(row => row.method === 'POST' && /^\/v2\/usage\/(query|query-batch)$/u.test(row.path)))
     .toHaveLength(1);
-}, 0);
+});

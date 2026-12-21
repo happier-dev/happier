@@ -217,4 +217,4 @@ it('describes the signed requester saved Provider on another person\'s Full Use 
     status: 'error', error: { code: 'provider_connection_not_found' },
   });
   expect(await describeConnection(ownerActions)).toMatchObject([{ ...expectedRequesterRow, displayName: ownerLabel }]);
-}, 0);
+});

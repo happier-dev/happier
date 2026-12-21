@@ -190,4 +190,4 @@ it.each(['long_lived', 'bounded'] as const)('answers only the named native reque
     expect(await execute('execution.run.stop', runAddress, target))
       .toMatchObject({ ok: true, result: { ok: true, status: 'cancelled' } });
   });
-}, 0);
+});

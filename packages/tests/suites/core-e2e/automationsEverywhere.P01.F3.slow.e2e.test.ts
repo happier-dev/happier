@@ -167,4 +167,4 @@ it('P01.F3 remote resource event reaches ordinary effects', async () => {
   if (!page.ok) throw new Error(page.error);
   const receipt = page.items.find(item => item.environmentId === deployInput.environmentId && item.state === 'failed');
   expect(receipt).toBeDefined();
-}, 0);
+});

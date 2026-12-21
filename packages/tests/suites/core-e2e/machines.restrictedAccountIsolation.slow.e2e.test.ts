@@ -389,4 +389,4 @@ it('never runs another person\'s Restricted Session on the Machine owner\'s Acco
       expect(call.happierCommand, label).toBe('not_authenticated');
     }
   }
-}, 0);
+});

@@ -191,7 +191,7 @@ it.each<Engine>(['postgresql', 'mysql', 'sqlite'])('F1 typed reference navigatio
   if (engine !== 'postgresql') {
     await exerciseSelectedEngine(fixture, { target, relation, sql }, engine);
   }
-}, 0);
+});
 
 async function exerciseSelectedEngine(
   fixture: Fixture,

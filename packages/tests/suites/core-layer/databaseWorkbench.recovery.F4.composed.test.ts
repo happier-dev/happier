@@ -588,4 +588,4 @@ it('R6 preserves native backup verification and isolated restore-drill outcomes 
             results: [{ rows: [{ cells: [{ type: 'text', value: marker }, { type: 'null' },
                 { type: 'text', value: '' }, { type: 'integer', value: '9007199254740993' }] }] }] });
     });
-}, 0);
+});

@@ -180,4 +180,4 @@ it('L12.Scripts: a person reads finite output, stops work, and re-runs a queued 
     expect(await output(admitted)).toMatchObject({ done: true, text: expect.stringContaining('DONE') });
     expect(await readFile(join(root, 'effects'), 'utf8')).toBe('reviewed\nchanged\n');
   } finally { await ui.close(); }
-}, 0);
+});

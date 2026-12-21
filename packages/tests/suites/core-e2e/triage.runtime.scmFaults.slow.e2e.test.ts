@@ -724,4 +724,4 @@ it('QB-34/QB-47 atomically admits one first writer, preserves same-body comment 
       await dispatcher.close();
     }
   }
-}, 0);
+});

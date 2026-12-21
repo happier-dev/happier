@@ -71,4 +71,4 @@ it('retains the native Codex model refusal in Home and offers Choose model', asy
   const presentation = presentUiProviderRuntimeIssue(issue);
   expect(presentation).toMatchObject({ recoveryAction: 'choose_model', unexplained: false });
   expect(JSON.stringify({ issue, presentation })).not.toContain('Private model lookup detail');
-}, 0);
+});

@@ -1007,4 +1007,4 @@ globalThis.fetch = (input, init) => external(input) ? originalUndiciFetch(input,
     for (const close of cleanup.reverse()) { try { await close(); } catch (error) { failures.push(error); } }
     if (failures.length) throw new AggregateError(failures, 'Source-read journey cleanup failed');
   }
-}, 0);
+});

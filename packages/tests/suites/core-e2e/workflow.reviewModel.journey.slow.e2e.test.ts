@@ -1520,5 +1520,5 @@ else {
     const refused = SessionSpawnNewActionResultV1Schema.parse(refusedResult.ok ? refusedResult.result : refusedResult.details);
     expect(refused, JSON.stringify(refused)).toMatchObject({ type: 'error', providerError: { code: 'provider_connection_not_found' } });
     expect(await openedModels()).toEqual([ordinaryOpen, ownerOpen, ownerOpen]);
-  }, 0);
+  });
 });

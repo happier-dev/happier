@@ -203,7 +203,7 @@ it('keeps explicit Queue input pending without reopening a stopped scoped Sessio
   expect(pending.data.pending).toEqual([expect.objectContaining({ localId, requestedAction, status: 'queued' })]);
   expect(await readSession()).toMatchObject({ active: false });
   expect(await fetchAllMessages(baseUrl, token, sessionId)).not.toContainEqual(expect.objectContaining({ localId }));
-}, 0);
+});
 
 it('uses a Session on another person\'s Machine without ever handing over a post-quantum Account\'s sign-in', async () => {
   const { fixture, owner, member, machine, accept, shareAs, start, takeSentActions, socketMessages, carriesSignIn, testDir, operationReads } =
@@ -323,7 +323,7 @@ it('uses a Session on another person\'s Machine without ever handing over a post
     `operation reads sent ${operationReads()}, opened ${openedReads}`].join('\n');
   expect(signIns, context).toEqual([]);
   expect(openedReads, context).toBe(operationReads());
-}, 0);
+});
 
 it('runs the member\'s own Before check once, before the Restricted start reaches the Home, and signs that rule into it', async () => {
   let checkFile: string | undefined;
@@ -356,7 +356,7 @@ it('runs the member\'s own Before check once, before the Restricted start reache
   expect(signed).toMatchObject([{ machineId: machine.target.machineId, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [
     { automationId: rule.set.automationId, triggerId: rule.triggerId, triggerRevision: rule.triggerRevision },
   ] }]);
-}, 0);
+});
 
 it('starts a member\'s own Agent and launch profile on that Machine after the member replaced their recovery key', async () => {
   const { fixture, workspace, member, machine, accept, grantAs, accountIdOf } = await shareMachineWithMember();
@@ -433,4 +433,4 @@ await import(${JSON.stringify(pathToFileURL(stubPath).href)});
       expect(packet.includes(encodeBase64(value, encoding)), `the packet holds the ${fact}`).toBe(false);
     }
   }
-}, 0);
+});

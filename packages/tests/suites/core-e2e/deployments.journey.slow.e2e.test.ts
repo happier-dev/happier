@@ -35,7 +35,7 @@ describe('deployment journeys through CLI Actions, PostgreSQL Home and native da
     const boundary = await startDeploymentProvidersHttp();
     try { await runBrokeredVercelDeploymentJourney(fixture, boundary, run.testDir(context.task.name)); }
     finally { await boundary.stop(); }
-  }, 0);
+  });
   describe('Neon', () => {
     let boundary: Awaited<ReturnType<typeof startDeploymentProvidersHttp>> | undefined;
     let freshAccount: PreparedDeploymentProviderAccount;
@@ -67,7 +67,7 @@ describe('deployment journeys through CLI Actions, PostgreSQL Home and native da
     it('own-server deploy settles and teardown retains verification proof', async () => {
       if (!fixture) throw new Error('Deployment journey fixture did not start');
       await runOwnServerDeploymentJourney(fixture, prepared);
-    }, 0);
+    });
     it('own-server Environment Delete retires unreferenced holder archives and keeps a promoted origin', async () => {
       if (!fixture) throw new Error('Deployment journey fixture did not start');
       await runOwnServerEnvironmentDeleteArchiveJourney(fixture, prepared);

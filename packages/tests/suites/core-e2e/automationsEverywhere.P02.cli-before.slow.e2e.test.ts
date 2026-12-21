@@ -42,6 +42,6 @@ describe('AE.P02 public CLI before check', () => {
       error: { code: 'action_interception_rejected', effectAttempted: false } });
     await expect(access(join(machine.workspaceDir, 'cli-effect.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await readFile(join(machine.workspaceDir, 'cli-check.txt'), 'utf8')).toContain('CHECK_EXECUTED');
-  }, 0);
+  });
 
 });

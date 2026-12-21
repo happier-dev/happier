@@ -135,4 +135,4 @@ it('reacquires the adopted projection after two Accounts and two Machines prewar
     await ui?.close();
     await fixture.stop();
   }
-}, 0);
+});

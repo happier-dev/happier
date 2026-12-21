@@ -101,6 +101,6 @@ describe('Shared approval profiles: native continuation', () => {
     // The inherited Allow still cannot loosen the Account's Ask afterwards.
     expect(await executeFromSource('session.stop', { sessionId: source.sessionId }))
       .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-  }, 0);
+  });
 
 });

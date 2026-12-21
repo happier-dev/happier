@@ -256,4 +256,4 @@ it('TH.J5 creates and archives a Team and lets its member delete their own conta
     { presentUserConfirmation: { actionId: 'teams.archive' } })).toMatchObject({ ok: true });
   expect(await owner.execute('teams.get', { v: 1, teamId: team.id }))
     .toMatchObject({ ok: true, result: { archivedAt: expect.any(Number) } });
-}, 0);
+});

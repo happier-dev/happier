@@ -142,7 +142,7 @@ it('MACH.J5 keeps a Can-use member Session acting as its member and refuses the 
     && isSignedPrompt(event.userText ?? event.userTextPreview ?? ''));
   expect(nativeSends).toHaveLength(1);
   console.info(JSON.stringify({ journey: 'MACH.J5', runtimeMs: Math.round(performance.now() - startedAt), testDir }));
-}, 0);
+});
 
 it('lets a person stop their own waiting Session after their access to its Machine ended, and gives nothing else back', async () => {
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`machine-stop-after-access-${randomUUID()}`);
@@ -275,7 +275,7 @@ it('lets a person stop their own waiting Session after their access to its Machi
       .toMatchObject({ ok: false });
   }
   expect(await invocations()).toHaveLength(people.length);
-}, 0);
+});
 
 it('refuses signed Run starts by a Machine Use guest on other people’s Sessions', async () => {
   const testDir = createRunDirs({ runLabel: 'core' }).testDir('machine-use-run-session-access');
@@ -339,7 +339,7 @@ it('refuses signed Run starts by a Machine Use guest on other people’s Session
       details: { phase: 'target_session_locality' } });
     expect(await readRuns(person, sessionId)).toEqual([]);
   }
-}, 0);
+});
 
 it('admits two separately confirmed saved Workflow Runs for the requester', async () => {
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`machine-use-workflow-start-${randomUUID()}`);
@@ -423,4 +423,4 @@ it('admits two separately confirmed saved Workflow Runs for the requester', asyn
   } finally {
     restoreSheet();
   }
-}, 0);
+});

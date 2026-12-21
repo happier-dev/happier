@@ -33,4 +33,4 @@ it('shows dotenv discovery evidence even when a required launch binding is absen
   } finally {
     await fixture.stop();
   }
-}, 0);
+});

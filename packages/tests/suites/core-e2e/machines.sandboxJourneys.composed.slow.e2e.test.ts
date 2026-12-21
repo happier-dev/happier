@@ -331,7 +331,7 @@ it('MACH-J1 adds a Docker sandbox, copies uncommitted Project files and brings b
   expect(await readFile(join(project, 'agent-edit.txt'), 'utf8')).toBe('edit from the sandbox agent\n');
   expect(await readFile(join(project, '.git/config'), 'utf8')).toBe(hostConfig);
   await expect(readFile(join(project, '.git/hooks/pre-commit'))).rejects.toMatchObject({ code: 'ENOENT' });
-}, 0);
+});
 
 it('MACH-J9 routes the Git panel directory request into its placed Session without executing host git', async () => {
   const { preset } = await createPreset('Directory Git journey');
@@ -363,7 +363,7 @@ it('MACH-J9 routes the Git panel directory request into its placed Session witho
   expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { success: true } });
   expect(JSON.stringify(result)).toContain('agent-edit.txt');
   await expect(readFile(join(project, '.git/host-git-ran'))).rejects.toMatchObject({ code: 'ENOENT' });
-}, 0);
+});
 
 it('MACH-J3 reuses a shared-kept guest after rename and never borrows the intermediate B guest for C', async () => {
   let saved = await createPreset('Shared A');
@@ -495,7 +495,7 @@ it.each([
   }, { timeoutMs: 60_000, context: `${ingress} native sandbox deletion and Home result settle` });
   expect(await read()).toMatchObject({ allocation: 'confirmed-absent', desired: 'delete' });
   console.info(JSON.stringify({ journey: 'MACH-J8', ingress, runtimeMs: Math.round(performance.now() - startedAt), testDir }));
-}, 0);
+});
 
 it('opens a due Run armed to an own preset controller and reopens it after restart', async () => {
   if (!fixture || !ui || !workspace) throw new Error('Own controller and App Account are required');
@@ -599,4 +599,4 @@ it('opens a due Run armed to an own preset controller and reopens it after resta
   const reopened = WorkflowRunGetResultV1Schema.parse(await action('workflow.run.get', { runId: due.id }));
   expect(reopened).toMatchObject({ run: { id: due.id, state: 'succeeded', machineId: guest.enrolledMachineId },
     authoredDefinition: { blocks: [{ id: 'own-unattended-step', document: { text: prompt } }] } });
-}, 0);
+});

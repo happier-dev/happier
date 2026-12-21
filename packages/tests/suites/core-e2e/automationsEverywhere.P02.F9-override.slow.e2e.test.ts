@@ -54,7 +54,7 @@ describe('AE.P02.F9-override', () => {
     expect(await fixture.actor.executeAsPerson('approval.request.decide', { artifactId: pending.artifactId, decision: 'approve' }))
       .toMatchObject({ ok: true });
     expect(await fixture.runs()).toHaveLength(1);
-  }, 0);
+  });
   it('keeps a denied ask check refused with its recorded failure and no effect', async () => {
     fixture = await startAutomaticCheckFixture('wait', 'ask', true, true);
     const pending = await fixture.invokePending();
@@ -73,6 +73,6 @@ describe('AE.P02.F9-override', () => {
     } });
     expect(await fixture.runs()).toHaveLength(1);
     await expect(access(fixture.effectPath)).rejects.toMatchObject({ code: 'ENOENT' });
-  }, 0);
+  });
 
 });

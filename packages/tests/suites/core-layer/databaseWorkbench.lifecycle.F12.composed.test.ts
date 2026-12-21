@@ -125,4 +125,4 @@ it('F12-known-good-enabled-workbench then disable and re-enable through lifecycl
   } finally {
     await fixture.stop();
   }
-}, 0);
+});

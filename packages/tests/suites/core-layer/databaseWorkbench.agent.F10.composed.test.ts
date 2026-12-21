@@ -156,7 +156,7 @@ describe('F10 real agent database access', { concurrent: false }, () => {
       expect(DatabaseOperationResultV1Schema.parse(result.result))
         .toMatchObject({ ok: true, operation: 'statement.explain' });
     }
-  }, 0);
+  });
 
   it('Read refuses a write and leaves native data unchanged', async () => {
     const { fixture, target, agent } = prepared;
@@ -171,7 +171,7 @@ describe('F10 real agent database access', { concurrent: false }, () => {
     }));
     expect(await fixture.postgres.sql('dbw_selected', 'SELECT target FROM sentinel WHERE id = 1')).toBe('dbw_selected');
     expect(denied).toMatchObject({ ok: false, errorCode: 'database_agent_access_read_only' });
-  }, 0);
+  });
 
   it('refuses another Account’s Agent Session access to the owner’s saved target', async () => {
     const { fixture, input, agent } = prepared;
@@ -192,7 +192,7 @@ describe('F10 real agent database access', { concurrent: false }, () => {
       expect(await stranger.execute(DATABASE_ROWS_READ_ACTION_ID_V1, input))
         .toMatchObject({ ok: false, errorCode: 'database_target_unavailable' });
     } finally { await stranger.stop(); }
-  }, 0);
+  });
 
   it('None refuses the agent while the person remains usable', async () => {
     const { fixture, target, input, agent } = prepared;
@@ -239,7 +239,7 @@ describe('F10 real agent database access', { concurrent: false }, () => {
     const recovered = await fixture.executeDatabaseAsPerson(DATABASE_ROWS_READ_ACTION_ID_V1, input);
     expect(recovered.ok, JSON.stringify(recovered)).toBe(true);
     if (recovered.ok) expect(DatabaseOperationResultV1Schema.parse(recovered.result)).toMatchObject({ ok: true, operation: 'rows.read' });
-  }, 0);
+  });
 
   it('the worktree asks-first level requires one person approval over an agent Allow before native Apply', async () => {
     const { fixture, agent, measure } = prepared;
@@ -358,7 +358,7 @@ describe('F10 real agent database access', { concurrent: false }, () => {
       expect(work.homeSql).toBeGreaterThan(0);
       expect(work.decrypts).toBeGreaterThan(0);
     }
-  }, 0);
+  });
 
   it('returns exact cells and a usable continuation to the admitted Agent tool', async () => {
     const { fixture, target, agent } = prepared;
@@ -400,7 +400,7 @@ describe('F10 real agent database access', { concurrent: false }, () => {
         completeness: { complete: true },
       },
     });
-  }, 0);
+  });
 
 
   it('shows SQL in one pending review, clears it on settlement, and rolls back a failed ordered batch', async () => {
@@ -490,5 +490,5 @@ describe('F10 real agent database access', { concurrent: false }, () => {
       .toMatchObject({ ok: false, status: 'failed', cause: { source: 'engine', code: '23505', statementIndex: 1 } });
     expect(await read()).toBe(parameterMarker);
     expect(await newApprovals()).toMatchObject([{ artifactId }]);
-  }, 0);
+  });
 });

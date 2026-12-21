@@ -72,7 +72,7 @@ describe('AE.P02.F4-shell-check: command input through the real Machine', () => 
     const reopened = await cli('shell-failure-reopened', ['actions', 'invoke', 'approval.request.get',
       '--input-json', JSON.stringify({ artifactId }), '--json']);
     expect(reopened).toMatchObject({ ok: true, data: { request: { status: 'failed', execution: expected } } });
-  }, 0);
+  });
 
   it('runs a saved shell check with the safe Action payload before deploying and refuses its non-zero exit', async () => {
     const setup = await startAutomationsEverywhereDeploymentFixture(await mkdtemp(join(tmpdir(), 'ae-p02-f4-trigger-')));
@@ -141,5 +141,5 @@ describe('AE.P02.F4-shell-check: command input through the real Machine', () => 
     expect(runs[0]).toMatchObject({ state: 'failed', errorCode: expect.any(String) });
     expect(runs[0]?.errorCode).toBeTruthy();
     expect(presentation?.message).toContain(runs[0]!.errorCode!);
-  }, 0);
+  });
 });

@@ -113,7 +113,7 @@ it('P7-F16 an approved scheduled Run adds one once trigger to its own saved Work
     expect(sets[0]?.triggers.filter(trigger => trigger.kind === 'schedule'
       && trigger.schedule.kind === 'once' && trigger.schedule.scheduledAt === scheduledAt)).toHaveLength(1);
   } finally { await fixture.stop(); }
-}, 0);
+});
 
 // Docker and the coding vendor executable are the only substituted boundaries.
 // Account credentials, Home/Postgres, enrolled daemon, deployment receipts,
@@ -639,4 +639,4 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
       try { await stopWorkload?.(); } finally { await fixture.stop(); }
     }
   }
-}, 0);
+});

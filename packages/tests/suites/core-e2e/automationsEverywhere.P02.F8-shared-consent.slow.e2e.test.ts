@@ -250,7 +250,7 @@ describe('AE.P02.F8-shared-consent', () => {
     };
     await exercisePhase('before');
     await exercisePhase('after');
-  }, 0);
+  });
 
   it('asks the execution Account before a shared check and keeps the consent row out of ordinary listings', async () => {
     const testDir = await mkdtemp(join(tmpdir(), 'ae-p02-f8-'));
@@ -858,5 +858,5 @@ describe('AE.P02.F8-shared-consent', () => {
         steps: expect.arrayContaining([{ actionId: pluginActionId, input: { source: 'F8 nested consent' } }]),
       }),
     })]));
-  }, 0);
+  });
 });

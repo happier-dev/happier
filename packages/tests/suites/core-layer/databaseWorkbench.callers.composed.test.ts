@@ -247,7 +247,7 @@ describe('encrypted Neon callers', () => {
         await sdk.close();
       }
     });
-  }, 0);
+  });
 
   it('reopens an encrypted Resource only with proven API-token content custody', async () => {
     const owner = await home.createAccount('resource-owner');
@@ -278,7 +278,7 @@ describe('encrypted Neon callers', () => {
         await Promise.all([bearerOnly.close(), protectedSdk.close()]);
       }
     });
-  }, 0);
+  });
 
   it('reopens and edits a saved encrypted Monitoring check with requester token custody', async () => {
     const { actionServerApiUrl: endpoint, serverId } = home;
@@ -387,7 +387,7 @@ describe('encrypted Neon callers', () => {
     const readback = WorkflowTriggerListResultV1Schema.parse(await signed('workflow.trigger.list', selection));
     expect(readback.healthSources).toMatchObject([{ automationId, triggerId, templateVersion: retained.templateVersion + 1,
       source: { checks: [expect.objectContaining({ checkId }), expect.objectContaining({ checkId: updatedCheckId })] } }]);
-  }, 0);
+  });
 
   it('refuses restricted E2EE content access before issuing a Neon token', async () => {
     const owner = await home.createAccount('restricted-owner');
@@ -403,7 +403,7 @@ describe('encrypted Neon callers', () => {
       ));
       expect(list.tokens.map(token => token.tokenId)).not.toContain(tokenId);
     });
-  }, 0);
+  });
 });
 
 it('issues a Plain token with only the requested Neon Action and Machine', async () => {
@@ -436,7 +436,7 @@ it('issues a Plain token with only the requested Neon Action and Machine', async
   } finally {
     try { await home?.stop(); } finally { await rm(testDir, { recursive: true, force: true }); }
   }
-}, 0);
+});
 
 it('refuses Database Access Set through a read-only PAT and preserves the grant', async () => {
   const testDir = await mkdtemp(join(tmpdir(), 'happier-dbw-callers-access-'));
@@ -500,7 +500,7 @@ it('refuses Database Access Set through a read-only PAT and preserves the grant'
   } finally {
     try { await fixture?.stop(); } finally { await rm(testDir, { recursive: true, force: true }); }
   }
-}, 0);
+});
 
 it('honors standalone MCP Stop policy while the public API can stop and recover', async () => {
   const testDir = await mkdtemp(join(tmpdir(), 'happier-dbw-callers-stop-'));
@@ -525,7 +525,7 @@ it('honors standalone MCP Stop policy while the public API can stop and recover'
   } finally {
     try { await fixture?.stop(); } finally { await rm(testDir, { recursive: true, force: true }); }
   }
-}, 0);
+});
 
 async function checkExternalMcp(params: Readonly<{
   testDir: string; endpoint: string; sourceOptions: string; token: string; input: unknown;

@@ -154,4 +154,4 @@ it('keeps Agent and MCP saves untrusted and remembers only the exact separately 
     workflow, expectedHash: digest(previous), yaml: authored,
   })))).toMatchObject({ consent: 'trusted', digest: digest(authored) });
   expect(WorkflowRunStartResultV1Schema.parse(result(await start()))).toMatchObject({ admission: 'created' });
-}, 0);
+});

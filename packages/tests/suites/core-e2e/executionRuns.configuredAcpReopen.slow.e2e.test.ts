@@ -101,4 +101,4 @@ for await (const line of createInterface({ input: process.stdin })) {
   } finally {
     await fixture.stop();
   }
-}, 0);
+});

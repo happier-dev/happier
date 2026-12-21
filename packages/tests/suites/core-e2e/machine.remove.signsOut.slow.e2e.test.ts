@@ -212,5 +212,5 @@ describe('Remove machine signs out a paired computer', () => {
     } finally {
       await postgres.stop();
     }
-  }, 0);
+  });
 });

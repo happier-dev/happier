@@ -214,4 +214,4 @@ ${playback}
         error instanceof Error ? error.message : String(error)).join('; ')}`);
     }
   }
-}, 0);
+});

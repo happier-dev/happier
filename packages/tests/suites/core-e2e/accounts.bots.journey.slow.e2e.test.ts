@@ -180,7 +180,7 @@ describe('Account and Bot uninterrupted journeys through signed-in UI Actions', 
       await waitFor(() => ui.isAccountReady(), { context: 'revoked Account reopen' });
       expect((await list()).accounts).toEqual([]);
     } finally { await ui.close(); }
-  }, 0);
+  });
 
   // MATRIX-1110 rows 40/103: identity and independent list/rail membership
   // survive reconnect. Carrier restarts and physical motion stay separate.
@@ -257,5 +257,5 @@ describe('Account and Bot uninterrupted journeys through signed-in UI Actions', 
       })).pin).toMatchObject({ listPinned: true, railPinned: false });
       expect((await snapshot()).pins).toContainEqual(expect.objectContaining({ sessionId: first.sessionId, listPinned: true, railPinned: false }));
     } finally { try { await mounted?.unmount(); } finally { await ui.close(); } }
-  }, 0);
+  });
 });

@@ -557,5 +557,5 @@ describe('Automations everywhere: composed ship journey', () => {
     await bPage.getByTestId('workflow-editor-save').click();
     await waitFor(async () => (await readDraftTriggers()).flatMap(set => set.triggers).length === 1,
       { context: 'Only Save persists the Event trigger added to the mounted draft' });
-  }, 0);
+  });
 });

@@ -176,5 +176,5 @@ describe('AE.P03.F9-profile-subject direct recipients', () => {
       await waitFor(async () => (await readPending(repeatedPending.data.artifactId)).status === 'executed',
         { context: 'Direct recipient current consent reuse', failFast: true });
     } else expect(repeated, JSON.stringify(repeated)).toMatchObject({ ok: true, result: { exitCode: 0 } });
-  }, 0);
+  });
 });

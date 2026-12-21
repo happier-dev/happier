@@ -179,4 +179,4 @@ it.skipIf(process.platform !== 'linux')('L12 row94: a bound Project terminal rec
     try { await retained?.close(); }
     finally { await ui.close(); }
   }
-}, 0);
+});

@@ -2,11 +2,13 @@ import type { Page } from '@playwright/test';
 import { join } from 'node:path';
 
 import { playwrightRunnerTestApi } from '../../scripts/playwrightRunnerTestApi.mjs';
+import { resolveUiWebExportSuiteTimeoutMs } from '../../src/testkit/process/uiWebEnv';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startDatabaseWorkbenchBrowser } from '../../src/testkit/uiE2e/databaseWorkbenchBrowser';
 import { focusMonacoEditor } from '../../src/testkit/uiE2e/focusMonacoEditor';
 
 const { expect, test } = playwrightRunnerTestApi();
+test.describe.configure({ timeout: resolveUiWebExportSuiteTimeoutMs(process.env) });
 
 const run = createRunDirs({ runLabel: 'dbw-desktop' });
 
@@ -30,7 +32,6 @@ async function withWorkbench(page: Page, caseName: string,
 }
 
 test('F2 mounted Console stops native SQL, reviews writes and restores history', async ({ page }) => {
-  test.setTimeout(0);
   await withWorkbench(page, 'f2-console', async fixture => {
     await page.getByRole('button', { name: 'Console', exact: true }).click();
     const editorSurface = page.locator('body');
@@ -100,7 +101,6 @@ test('F2 mounted Console stops native SQL, reviews writes and restores history',
 });
 
 test('F3 mounted staged edits review old to new, insert and delete before Apply', async ({ page }) => {
-  test.setTimeout(0);
   await withWorkbench(page, 'f3-staging', async fixture => {
     await page.getByRole('grid', { name: 'Tables', exact: true }).getByLabel('ui_stage', { exact: true }).click();
     await page.getByText('before', { exact: true }).click();

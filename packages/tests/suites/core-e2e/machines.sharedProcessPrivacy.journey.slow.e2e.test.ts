@@ -240,4 +240,4 @@ it.skipIf(process.platform === 'win32')('L12.J20.J53 shares work counts while ke
   const grants = MachineAccessGrantsListResponseV1Schema.parse(remaining.result);
   expect(grants.grants.some(grant => grant.principal.kind === 'account'
     && [memberId, observerId].includes(grant.principal.accountId))).toBe(false);
-}, 0);
+});

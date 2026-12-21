@@ -36,5 +36,5 @@ describe('AE.P02.F3-notify', () => {
       throw new Error(JSON.stringify({ invocations, ...(!observed.ok ? { errorCode: observed.errorCode } : {}) }), { cause });
     }
     expect(await fixture.runs()).toHaveLength(1);
-  }, 0);
+  });
 });

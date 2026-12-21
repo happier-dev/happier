@@ -206,4 +206,4 @@ it('launches the exact qualified Direct offer and presents incompatibility for a
     .toBe('provider_incompatible_with_agent');
   const { message, incompatibilityTitle } = presentUiProviderSpawnFailure(failure);
   expect(message).toContain(incompatibilityTitle);
-}, 0);
+});

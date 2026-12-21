@@ -366,19 +366,19 @@ ${MUSE_MSP_PLAYBACK_SCRIPT}
 }
 
 it('TH.J3 keeps the admitted Team broker job across a limit edit, refuses its next request at the ceiling, and ends it on membership removal',
-  () => exerciseTeamCredentialJourney('broker-limit'), 0);
+  () => exerciseTeamCredentialJourney('broker-limit'));
 
 it('F16 discovers an available Team model after an ordinary native launch',
-  () => exerciseTeamCredentialJourney('direct'), 0);
+  () => exerciseTeamCredentialJourney('direct'));
 
 it.fails('refuses a withdrawn Preset credential before birth and leaves the saved choice intact after a one-start override (Presets and Crews F16, PC-SPINE U1/U5 and PC-TEAM U3)',
-  () => exerciseTeamCredentialJourney('preset'), 0);
+  () => exerciseTeamCredentialJourney('preset'));
 
 it.fails('refuses a Crew lead without the selected credential and leaves unrelated member starts available (Presets and Crews F16, PC-SPINE U1/U5, Presets and Crews U3, PC-TEAM U3)',
-  () => exerciseTeamCredentialJourney('crew'), 0);
+  () => exerciseTeamCredentialJourney('crew'));
 
 it.fails('reopens a Team Project after its creator retires and withdraws only the saved credential grant (Team F3, PC-TEAM U2/U3 and PC-SPINE U1/U5)',
-  () => exerciseTeamCredentialJourney('project-source'), 0);
+  () => exerciseTeamCredentialJourney('project-source'));
 
 it.fails('reopens a role-less Crew row and launches its saved model, permission and Team credential (Presets and Crews F5, U3 and PC-TEAM U3)',
-  () => exerciseTeamCredentialJourney('crew-row'), 0);
+  () => exerciseTeamCredentialJourney('crew-row'));

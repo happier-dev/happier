@@ -220,7 +220,7 @@ describe('Team setup F: every launcher captures Session defaults', () => {
       approvalProfileId: firstProfile, approvalProfileTeamOrGroupDerived: false });
   // Server and daemon owners bound their lifecycle waits; resource admission
   // may remain queued without a competing whole-journey cutoff.
-  }, 0);
+  });
   it('TS.F.detachedRun captures Source approval defaults once and keeps them when resuming', async () => {
     const testDir = await mkdtemp(join(tmpdir(), 'team-setup-f-run-'));
     fixture = await startTeamSetupFFixture({ testDir, observeActionRequests: true, advertiseRequestObservationEndpoint: true });
@@ -319,7 +319,7 @@ describe('Team setup F: every launcher captures Session defaults', () => {
     expect(await readCaptured(await start())).toMatchObject({ approvalProfileId: profiles[1], approvalProfileTeamOrGroupDerived: true });
     expect(takeSourceReads()).toHaveLength(1);
     expect(await readCaptured(await start(null))).toMatchObject({ approvalProfileId: null, approvalProfileTeamOrGroupDerived: false });
-  }, 0);
+  });
   describe('Core F3: a signed detached Run on a shared Machine', () => {
     const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1('execution.run.start');
     type FixtureAccount = Awaited<ReturnType<TeamSetupFFixture['createAccount']>>;
@@ -427,13 +427,13 @@ describe('Team setup F: every launcher captures Session defaults', () => {
 
     it('opens and completes the ordinary detached Run on the installed Account’s Machine', async () => {
       await runNativeControl(custodian);
-    }, 0);
+    });
 
     it('retains the unrelated Machine’s signed requester through detached native delivery (Core F3, U3 and U4)', async () => {
       expect(await outsider.executeAsPerson('execution.run.start', { ...launch(), instructions: 'Reply ready.' }, context()))
         .toMatchObject({ ok: false });
       await runNativeControl(requester);
-    }, 0);
+    });
 
     async function configureProjectMcp(account: FixtureAccount, names: readonly string[]) {
       const list = await account.executeAsPerson('mcp.servers.list', {});
@@ -481,7 +481,7 @@ describe('Team setup F: every launcher captures Session defaults', () => {
           server: { id, name }, bindings: [{ target: { t: 'project', projectKey }, enabled: true }],
         } });
       }
-    }, 0);
+    });
 
     it('selects only the admitted Project MCP at a shared working directory (Core F3, U3 and U4, PC-SPINE U1)', async () => {
       // Creating encrypted Project rows needs the Account key. The separate
@@ -572,7 +572,7 @@ describe('Team setup F: every launcher captures Session defaults', () => {
           await completeProjectTurn(runId, reopenedInput, name, toolName);
         } finally { await stop(runId); }
       }
-    }, 0);
+    });
   });
   it('TS.F.workflow captures Source defaults through a saved Workflow Session launch', async () => {
     const features = { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1', HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1' };
@@ -681,5 +681,5 @@ describe('Team setup F: every launcher captures Session defaults', () => {
         automationId: trigger.set.automationId, triggerId: trigger.triggerId,
       })).toMatchObject({ ok: true });
     }
-  }, 0);
+  });
 });

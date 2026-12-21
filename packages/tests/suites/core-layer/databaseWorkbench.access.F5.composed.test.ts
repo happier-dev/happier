@@ -38,4 +38,4 @@ it('F5 saves a database agent access choice and reads it back through the same a
       expect(DatabaseAccessSetResultV1Schema.parse(repeated.result)).toEqual({ ok: true, agentAccess });
     }
   } finally { await fixture.stop(); }
-}, 0);
+});

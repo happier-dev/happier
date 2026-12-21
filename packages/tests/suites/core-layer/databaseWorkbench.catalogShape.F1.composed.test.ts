@@ -90,4 +90,4 @@ it('F1 catalog and F2 Console preserve selected statement counts with thousands 
   } finally {
     await fixture.stop();
   }
-}, 0);
+});

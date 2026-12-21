@@ -589,7 +589,7 @@ it('P4-F8-known-good-brief-delivery', async () => {
   } finally {
     await fixture.stop();
   }
-}, 0);
+});
 
 it('P4-F8 composes a selected statement finding when Side Chat cannot claim the route', async () => {
   const testDir = run.testDir('dbw-f8-ready-session');
@@ -708,7 +708,7 @@ it('P4-F8 composes a selected statement finding when Side Chat cannot claim the 
   } finally {
     await fixture.stop();
   }
-}, 0);
+});
 
 it('P4-F8-composes-selected-index-advice-from-the-displayed-estimates', async () => {
   const testDir = run.testDir('dbw-index-advice-f8');
@@ -798,4 +798,4 @@ it('P4-F8-composes-selected-index-advice-from-the-displayed-estimates', async ()
   } finally {
     await fixture.stop();
   }
-}, 0);
+});

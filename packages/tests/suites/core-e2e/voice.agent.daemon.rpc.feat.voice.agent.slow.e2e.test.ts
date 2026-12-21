@@ -362,7 +362,7 @@ describe('core e2e: voice agent daemon sessionRPC (execution runs)', () => {
     } finally {
       await ui.close();
     }
-  }, 0);
+  });
 
   it('keeps persistent transcript parity across resume and reconciles deterministic voice turn ids without duplicates', async () => {
     const testDir = run.testDir('voice-agent-daemon-rpc-persistent-transcript-resume');

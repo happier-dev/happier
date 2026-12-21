@@ -198,4 +198,4 @@ for await (const line of createInterface({ input: process.stdin })) {
   await answer(original, oldModel);
   await answer(await open(nextModel), nextModel);
   expect(upstreamRequests).toEqual([oldModel, oldModel, nextModel]);
-}, 0);
+});

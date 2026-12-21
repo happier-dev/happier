@@ -407,4 +407,4 @@ it.each(['plain', 'e2ee'] as const)('%s: keeps durable identity opaque and rejec
       expect(result.tag).not.toBe(firstTag);
     });
   }
-}, 0);
+});

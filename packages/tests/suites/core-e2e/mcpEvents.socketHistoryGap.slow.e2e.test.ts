@@ -192,4 +192,4 @@ it('retains the socket history gap when a later event produces a Run', async ({ 
   expect((await readHistory()).runs.map(row => row.id)).toContain(firstRun.id);
   expect(peer.methods).not.toContain('events/poll');
   expect((await readTrigger()).sourceStatus).toMatchObject({ state: 'attention', code: 'historyGap', admittedCount: 2 });
-}, 0);
+});
