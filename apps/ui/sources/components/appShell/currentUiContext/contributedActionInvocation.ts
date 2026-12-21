@@ -10,6 +10,7 @@ import { isPluginUiClientActionPending, isPluginUiClientExecutableAccountCurrent
     type PluginUiClientActionAdmissionSource } from '@/components/plugins/reactNative/clientActionAdmission';
 import { readPluginUiAccountExecutableOrigin, type PluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
 import { dispatchPluginSurfaceAction, isPluginSurfaceClientActionOccurrencePinned, type PluginSurfaceHostActionBinding } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
+import type { CurrentUiContextVoiceToolPort } from './currentUiContextVoiceToolPort';
 import { createPluginUiProjectedActionResolver, type PluginUiActionProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { readPluginUiContributionOrigin, resolvePluginUiExecutionDeclaration, type PluginUiContributionOriginV1 } from '@/sync/domains/plugins/ui/projectionUnion';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
@@ -135,7 +136,10 @@ export async function executeCapturedScopeContributedAction(
     request: Parameters<NonNullable<ActionExecutorDeps['invokeContributedAction']>>[0],
     hostAction: PluginSurfaceHostActionBinding,
     accountLifetime: ServerAccountScopeLifetime,
-    invokeMounted?: (expectedOccurrenceId?: string) => Promise<ActionExecuteResult>,
+    mounted?: Readonly<{
+        invoke(expectedOccurrenceId?: string): Promise<ActionExecuteResult>;
+        bindActionNavigation?: CurrentUiContextVoiceToolPort['bindActionNavigation'];
+    }>,
 ): Promise<ActionExecuteResult> {
     const refused = (errorCode: string): ActionExecuteResult => ({ ok: false, errorCode, error: errorCode,
         details: { actionHandlerInvocation: 'notStarted' } });
@@ -167,7 +171,7 @@ export async function executeCapturedScopeContributedAction(
                 return refused('plugin_action_generation_retired');
             }
             expectedOccurrenceId = declaration.occurrenceId;
-            if (invokeMounted) return invokeMounted(expectedOccurrenceId);
+            if (mounted) return mounted.invoke(expectedOccurrenceId);
             // The declaration can commit before the executable and presentation
             // port. Borrow the same AppShell readiness in the captured entry.
             capturedClientDeclaration = declaration;
@@ -178,7 +182,7 @@ export async function executeCapturedScopeContributedAction(
             });
         }
     }
-    if (resolved && invokeMounted) return invokeMounted();
+    if (resolved && mounted) return mounted.invoke();
     const followsAccountPublication = resolved?.action.execution.target === 'client'
         && !isPluginSurfaceClientActionOccurrencePinned({ hostAction,
             expectedContributorOccurrenceId: expectedOccurrenceId });
@@ -196,6 +200,9 @@ export async function executeCapturedScopeContributedAction(
         : capturedClientDeclaration ? undefined
             : machineId ?? request.context.executionRunTargetMachineId ?? request.context.defaultSessionMachineId;
     const sessionId = request.context.defaultSessionId ?? request.messageActionReference?.sessionId;
+    // Account acquisition may find a client declaration before the mounted
+    // projection can dispatch it. The original caller still owns presentation.
+    const openSurface = mounted?.bindActionNavigation?.(isCurrent, scope);
     const outcome = await dispatchPluginSurfaceAction({
         action: request.action, input: parsedInput.data,
         ...(request.context.invocationServices?.connectedAccountPurposeBinding
@@ -214,7 +221,8 @@ export async function executeCapturedScopeContributedAction(
         requiredDangerLevel: request.requiredDangerLevel,
         expectedContributorOccurrenceId: expectedOccurrenceId,
         clientAction: { ...(sessionId ? { sessionId } : {}),
-            ...(request.messageActionReference ? { messageActionReference: request.messageActionReference } : {}) },
+            ...(request.messageActionReference ? { messageActionReference: request.messageActionReference } : {}),
+            ...(openSurface ? { openSurface } : {}) },
         ...(daemonMachineId ? {
             contributedAction: { machineId: daemonMachineId, serverId: scope.serverId, accountLifetime,
                 ...(sessionId ? { sessionId } : {}),

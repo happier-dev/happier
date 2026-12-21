@@ -52,7 +52,8 @@ import { withSpokenActionAuthority } from '@/voice/tools/executeSpokenAction';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { PluginActionSurfaceV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { unavailable } from './currentUiContextVoiceToolBinding';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resolveCurrentContributedAction as resolveCurrentAction, isResolvedContributedActionCurrent as isResolvedActionCurrent,
     acquireCurrentContributedAction,
@@ -139,6 +140,7 @@ export type CurrentUiContextVoiceToolPort = CurrentUiContextReader & Readonly<{
     invokeAction?: (
         input: CurrentUiContextVoiceActionInvocationInput,
     ) => Promise<CurrentUiContextVoiceInvocationOutcome>;
+    bindActionNavigation?: (isCurrent: () => boolean, scope?: ServerAccountScope) => PluginSurfaceOpenHandler;
     /** Ordinary host dependency observation, not a Voice-attempt capability. */
     observeAction?: (input: CurrentUiContextVoiceActionInvocationInput & Readonly<{
         invalidate(): void;
@@ -274,6 +276,23 @@ export function createCurrentUiContextVoiceToolPort(
     const input = scope ? { ...providedInput,
         readProjection: () => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true }),
     } : providedInput;
+    const bindActionNavigation = (isCurrent: () => boolean, sourceAccount?: ServerAccountScope): PluginSurfaceOpenHandler =>
+        async surfaceRequest => {
+            const retired = { ok: false, code: 'stale_surface', reason: 'current_ui_action_retired' } as const;
+            if (!isCurrent()) return retired;
+            const navigation = input.readNavigationBinding();
+            if (!navigation) {
+                return { ok: false, code: 'unavailable', reason: 'current_ui_navigation_unavailable' };
+            }
+            if (!isCurrent()) return retired;
+            try {
+                return await navigation.openSurface(surfaceRequest, sourceAccount);
+            } catch {
+                return isCurrent()
+                    ? { ok: false, code: 'internal_error', reason: 'current_ui_navigation_failed' }
+                    : retired;
+            }
+        };
     const invokeProjectedAction = async (
         request: CurrentUiContextVoiceActionInvocationInput,
         isCallerCurrent: () => boolean,
@@ -341,26 +360,6 @@ export function createCurrentUiContextVoiceToolPort(
             mergedSignal.dispose();
             return stale();
         }
-        const openSurface = async (surfaceRequest: Parameters<PluginSurfaceDestinationNavigationBinding['openSurface']>[0]) => {
-            if (!isCurrent()) {
-                return { ok: false as const, code: 'stale_surface' as const, reason: 'current_ui_action_retired' };
-            }
-            const navigation = input.readNavigationBinding();
-            if (!navigation) {
-                return { ok: false as const, code: 'unavailable' as const, reason: 'current_ui_navigation_unavailable' };
-            }
-            if (!isCurrent()) {
-                return { ok: false as const, code: 'stale_surface' as const, reason: 'current_ui_action_retired' };
-            }
-            try {
-                const outcome = await navigation.openSurface(surfaceRequest);
-                return outcome;
-            } catch {
-                return isCurrent()
-                    ? { ok: false as const, code: 'internal_error' as const, reason: 'current_ui_navigation_failed' }
-                    : { ok: false as const, code: 'stale_surface' as const, reason: 'current_ui_action_retired' };
-            }
-        };
         try {
             const origin = PluginActionSurfaceV2Schema.safeParse(input.hostAction?.context?.actionCaller?.kind === 'plugin'
                 ? input.hostAction.context.actionCaller.originSurface : undefined);
@@ -406,7 +405,7 @@ export function createCurrentUiContextVoiceToolPort(
                 clientAction: retainedInvocation?.clientAction ?? {
                     ...(sessionId ? { sessionId } : {}),
                     ...(request.messageActionReference ? { messageActionReference: request.messageActionReference } : {}),
-                    openSurface,
+                    openSurface: bindActionNavigation(isCurrent),
                     ...(includeCurrentUiContext
                         ? {
                             currentUiContext: () => isCurrent()
@@ -669,6 +668,7 @@ export function createCurrentUiContextVoiceToolPort(
         ),
         invokeCurrentUiCommand,
         invokeAction,
+        bindActionNavigation,
         observeAction,
     });
 }
