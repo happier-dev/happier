@@ -440,6 +440,7 @@ describe('Trash with the real filesystem and native measurement', () => {
                     .toMatchObject({ freedBytes: bytes, outcomes: [{ status: 'deleted', reason: { code: 'operation_failed' } }] });
                 await expect(lstat(prepared.payloadPath)).rejects.toMatchObject({ code: 'ENOENT' });
             }
+            expect(await createTrashStore(f.deps).list()).toEqual([]);
         } finally { await unlink(log); await rename(retained, log); }
         await createTrashStore(f.deps).reconcile();
         const rows = (await f.activityLog.list({ range: 'today' })).entries;
@@ -677,6 +678,7 @@ describe('Trash with the real filesystem and native measurement', () => {
 
         await createTrashStore(deps).reconcile();
         expect((await store.read(entry.entryId))?.entryId).toBe(entry.entryId);
+        expect((await store.list({ entryIds: [entry.entryId] })).map(row => row.entryId)).toEqual([entry.entryId]);
         expect(await readFile(join(prepared.payloadPath, '0', 'companion'), 'utf8')).toBe('native sidecar');
     });
 

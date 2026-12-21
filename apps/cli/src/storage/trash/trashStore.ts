@@ -333,8 +333,19 @@ export function createTrashStore(deps: TrashStoreDeps) {
         async list(selection: TrashSelection = {}, visible?: (entry: TrashEntryV1, ownerData?: JsonValue) => Promise<boolean>,
             onPermissionDenied?: () => void): Promise<TrashEntryV1[]> {
             const entries: TrashEntryV1[] = [];
-            for (const { manifest } of await records(selection, onPermissionDenied)) {
-                if (manifest.phase !== 'prepared' && (!visible || await visible(manifest.entry, manifest.ownerData))) entries.push(manifest.entry);
+            for (const { manifest, payloadPath } of await records(selection, onPermissionDenied)) {
+                if (manifest.phase === 'prepared' || (visible && !await visible(manifest.entry, manifest.ownerData))) continue;
+                if (manifest.phase !== 'moved') {
+                    // A completed effect can leave its manifest until Activity receipt recovery succeeds.
+                    try {
+                        if (!await present(payloadPath)) continue;
+                    } catch (error) {
+                        if (!onPermissionDenied || !isPermissionError(error)) throw error;
+                        onPermissionDenied();
+                        continue;
+                    }
+                }
+                entries.push(manifest.entry);
             }
             return entries;
         },
