@@ -32,7 +32,7 @@ test('retiring independent exact turns leaves only shared tooling advertised for
       'commit', '--quiet', '-m', 'repair the worker while validation waits');
     const remote = join(repo, '.happier-stack/cache/commit-typecheck-worker/controller-state/repo.git');
     const advertised = () => new Set(git('--git-dir', remote, 'log', '--all', '--format=%T').split('\n').filter(Boolean));
-    const stage = (green, red) => stageExactTreePhase({ repo, selection: { repo }, toolingTree: queuedTooling,
+    const stage = (green, red) => stageExactTreePhase({ repo, selection: { repo: remote }, toolingRoot: repo, toolingTree: queuedTooling,
       id: green, request: { green, red, resourceClass: 'focused-validation' } },
       { phase: 'GREEN', worker: 'linux1', connection: { alias: 'fixture', config: '/dev/null', cliHomeDir: repo },
         signal: t.signal, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'controller-state') } });

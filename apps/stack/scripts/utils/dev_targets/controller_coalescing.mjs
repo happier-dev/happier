@@ -655,7 +655,11 @@ async function connectController(address) {
   return socket;
 }
 
-export async function runScheduledExactPhase({ repo, request, signal, preparePayload, onPending, onGrant, onOutput, onCleanupError }) {
+export function exactPlacementVersion(path) {
+  return lstatSync(path, { bigint: true, throwIfNoEntry: false })?.ctimeNs.toString();
+}
+
+export async function runScheduledExactPhase({ repo, request, signal, refreshWorkers, preparePayload, onPending, onGrant, onOutput, onCleanupError }) {
   const address = controllerAddress(repo, { exact: true });
   let announced = false;
   for (;;) {
@@ -690,6 +694,19 @@ export async function runScheduledExactPhase({ repo, request, signal, preparePay
         if (event.state === 'pending') continue;
         if (event.state === 'offer') {
           if (attempt || !event.attemptId) throw new Error('Invalid exact attempt offer');
+          if (refreshWorkers) {
+            const workers = await refreshWorkers();
+            if (!workers.length) return { code: 'no-compatible-worker' };
+            if (workers !== request.workers) {
+              // Reattach before acceptance so no broker acquires the old offer.
+              request = { ...request, workers };
+              if (!socket.destroyed) await new Promise(resolve => {
+                socket.once('close', resolve);
+                socket.end();
+              });
+              break;
+            }
+          }
           // Record the attempt before the controller can start its acquire.
           attempt = { id: event.attemptId, worker: event.worker };
           send(socket, { state: 'accept', attemptId: attempt.id });

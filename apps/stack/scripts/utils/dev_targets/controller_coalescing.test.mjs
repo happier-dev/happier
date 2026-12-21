@@ -83,6 +83,37 @@ test('a granted GREEN refused before tests preserves RED and never reports zero 
   assert.match(output, /pair verdict=invalid RED=137 GREEN=unknown/u);
 });
 
+test('a withdrawn worker cannot acquire a queued exact phase and remaining peers retain its arrival', {
+  timeout: 15000, skip: process.platform !== 'linux',
+}, async t => {
+  const { runExactSubmission } = await import('../../../../../scripts/testing/lib/exactTreeSubmit.mjs');
+  const { repo, nextPeer } = await exactSocketPeer(t);
+  const launcher = join(repo, 'apps/stack/bin/hstack-exec');
+  await mkdir(dirname(launcher), { recursive: true });
+  await writeFile(launcher, "#!/bin/sh\nfor name in $(cat targets); do printf '%s\\0' \"$name\" worker /config /home /bin '' '' /repo; done\n", { mode: 0o700 });
+  const path = join(repo, 'targets');
+  await writeFile(path, 'nl1 nl2');
+  const selection = { repo, workers: [{ name: 'nl1' }, { name: 'nl2' }],
+    placement: { path, version: (await stat(path, { bigint: true })).ctimeNs.toString() } };
+  const submission = { selection, request: { queueFirst: true, resourceClass: 'focused-validation' },
+    id: 'moving', arrivedAt: 1700000000000, phaseRequests: { GREEN: {} } };
+  const result = runExactSubmission(submission, { signal: t.signal });
+  const first = await nextPeer();
+  await writeFile(path, 'nl2 nl3');
+  const accepted = once(first.socket, 'data').then(() => 'accepted withdrawn worker');
+  first.publish({ state: 'offer', attemptId: 'old', worker: 'nl1' });
+  const second = await Promise.race([nextPeer(), accepted, result]);
+  assert.deepEqual(second.request, { ...first.request, workers: [{ name: 'nl2', connection: {
+    alias: 'worker', config: '/config', cliHomeDir: '/home', remotePath: ['/bin'], executorRepoDir: '/repo',
+  } }] });
+  second.publish({ state: 'offer', attemptId: 'peer', worker: 'nl2' });
+  assert.deepEqual(await second.next(), { state: 'accept', attemptId: 'peer' });
+  second.publish({ state: 'retired', attemptId: 'peer' });
+  await writeFile(path, 'nl3');
+  second.publish({ state: 'offer', attemptId: 'removed', worker: 'nl2' });
+  assert.deepEqual(await result, { code: 'no-compatible-worker' });
+});
+
 test('controller loss requeues an accepted offer before payload delivery at its original position', {
   timeout: 15000, skip: process.platform !== 'linux',
 }, async t => {

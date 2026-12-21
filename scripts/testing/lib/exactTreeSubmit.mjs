@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { readFileSync, unlinkSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runScheduledExactPhase } from '../../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs';
+import { exactPlacementVersion, runScheduledExactPhase } from '../../../apps/stack/scripts/utils/dev_targets/controller_coalescing.mjs';
 import { projectExactAdmission } from '../../../apps/stack/scripts/utils/proc/admission_client.mjs';
 import { exactBaselineRequest } from './exactTreeInput.mjs';
 import { judgeExactRedBaseline, readExactPhaseResult, reportPairVerdict } from './exactTreeVerdict.mjs';
@@ -40,6 +40,19 @@ export async function runExactSubmission(submission, { signal, counts }) {
     const phaseRequestedAt = Date.now();
     console.log(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} phaseRequestedAt=${phaseRequestedAt}`);
     const result = await runScheduledExactPhase({ repo: selection.repo, signal,
+      refreshWorkers: selection.placement && (async () => {
+        const { placement } = selection;
+        const version = exactPlacementVersion(placement.path);
+        if (version !== placement.version) {
+          const { exactConnections } = await import('../../workspaces/commitPackageTypecheck.mjs');
+          const { connections } = await exactConnections(selection.repo, process.env, request.resourceClass);
+          // Keep the submitted pin and refresh endpoints and floors together.
+          selection.workers = selection.workers.filter(({ name }) => connections.has(name))
+            .map(({ name }) => ({ name, connection: connections.get(name) }));
+          placement.version = version;
+        }
+        return selection.workers;
+      }),
       request: { id, phase: offeredPhase, arrivedAt, queueFirst: request.queueFirst, workers: selection.workers,
         admission: phaseSubmission.phaseRequests[offeredPhase] },
       onPending: () => console.error(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} pending`),
