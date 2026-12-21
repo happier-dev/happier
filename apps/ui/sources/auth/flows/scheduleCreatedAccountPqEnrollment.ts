@@ -12,13 +12,16 @@ import type { CreatedAccountHome } from './enrollCreatedAccountPq';
 
 type EnrollmentTransport = Pick<CreatedAccountHome, 'runtimeOrigin' | 'homeCarrier'>;
 const ENROLLMENT_NOTICE_KEY = 'auth.createdAccountPqEnrollment';
+const inFlightEnrollments = new Map<string, Promise<void>>();
 
 export function scheduleCreatedAccountPqEnrollment(
     home: CreatedAccountHome,
     token: string,
     acquireTransport?: () => Promise<Readonly<{ transport: EnrollmentTransport; close: () => Promise<void> }>>,
 ): void {
-    fireAndForget(whenLaunchUsable().then(async () => {
+    const key = JSON.stringify([home.serverIdentityId, token]);
+    if (inFlightEnrollments.has(key)) return;
+    const run = whenLaunchUsable().then(async () => {
         if (home.isCurrent?.() === false) return;
         const { enrollCreatedAccountPq } = await import('./enrollCreatedAccountPq');
         const acquired = await acquireTransport?.();
@@ -40,7 +43,11 @@ export function scheduleCreatedAccountPqEnrollment(
         } finally {
             await acquired?.close();
         }
-    }), {
+    }).finally(() => {
+        if (inFlightEnrollments.get(key) === run) inFlightEnrollments.delete(key);
+    });
+    inFlightEnrollments.set(key, run);
+    fireAndForget(run, {
         onError: (error) => {
             // Report only codes owned by enrollment. Transport errors may contain sensitive details.
             const code = error instanceof AccountPqModuleLoadError
