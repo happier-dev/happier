@@ -149,6 +149,8 @@
     "@modelcontextprotocol/server": "2.5.0",
     "@prisma/adapter-mariadb": "7.10.1",
     "@prisma/adapter-pg": "7.10.1",
+    "@peculiar/asn1-schema": "2.6.0",
+    "@peculiar/asn1-x509": "2.6.0",
     "@prisma/client": "7.10.1",
     "@prisma/driver-adapter-utils": "7.10.1",
     "@sentry/node": "10.76.2",
@@ -158,6 +160,7 @@
     "@types/semver": "^7.7.0",
     "@workos-inc/node": "^10.13.0",
     "@zip.js/zip.js": "^2.25.1",
+    "asn1js": "3.0.7",
     "axios": "^1.22.0",
     "chalk": "6.0.1",
     "cron-parser": "^5.10.5",
@@ -203,6 +206,7 @@
     "undici": "^8.5.0",
     "vite-tsconfig-paths": "^5.1.4",
     "vitest": "^5.1.2",
+    "structured-headers": "0.4.1",
     "zod": "4.6.7",
     "zod-to-json-schema": "^3.24.3"
   }

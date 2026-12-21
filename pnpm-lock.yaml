@@ -1253,6 +1253,12 @@ importers:
       '@prisma/adapter-pg':
         specifier: 7.10.1
         version: 7.10.1
+      '@peculiar/asn1-schema':
+        specifier: 2.6.0
+        version: 2.6.0
+      '@peculiar/asn1-x509':
+        specifier: 2.6.0
+        version: 2.6.0
       '@prisma/client':
         specifier: 7.10.1
         version: 7.10.1(patch_hash=3a0a9cc3102350e166008c5c3f5650142da7e31f4c42e787c3dfbb9673918157)(prisma@7.10.1(@types/node@22.20.5)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(typescript@5.9.3))(typescript@5.9.3)
@@ -1280,6 +1286,9 @@ importers:
       '@zip.js/zip.js':
         specifier: ^2.25.1
         version: 2.25.1
+      asn1js:
+        specifier: 3.0.7
+        version: 3.0.7
       axios:
         specifier: ^1.22.0
         version: 1.22.0(debug@4.4.3(supports-color@8.1.1))(supports-color@8.1.1)
@@ -1415,6 +1424,9 @@ importers:
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(patch_hash=f5a5f899a22d6049ba107688e94a9314a6e7d3a260aeb6b7c02a955001a57f95)(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(jsdom@31.0.1(@napi-rs/canvas@1.2.1)(@noble/hashes@2.5.0))(vite@8.4.2(patch_hash=978fda3f49b13888d739c562e161e5b2c006b803f376f21812ed510f0e97afaf)(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0(patch_hash=a16496ce0c8bd2747a6b9e4f66373c55944ae849317be8e1809c49812af3e3c1))(terser@5.46.0)(tsx@4.23.12(patch_hash=5e0667f0bfbbf80437284e956e73d2663b4649d5b6829dedd507e333668c3414))(yaml@2.9.0))
+      structured-headers:
+        specifier: 0.4.1
+        version: 0.4.1
       zod:
         specifier: 4.6.7
         version: 4.6.7
