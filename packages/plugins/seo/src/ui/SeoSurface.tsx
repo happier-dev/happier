@@ -219,17 +219,6 @@ export function SeoSiteSurface(
   const syncedAt = crawls?.searchSyncedAt ?? null;
   const [historyBaseline, setHistoryBaseline] = React.useState({ siteId, seen: false,
     syncedAt, latestCrawlId, deploymentCrawlIds, auditRevision: 0, reportRevision: 0 });
-  if (historyBaseline.siteId !== siteId || (crawls && (!historyBaseline.seen ||
-    historyBaseline.syncedAt !== syncedAt || historyBaseline.latestCrawlId !== latestCrawlId ||
-    historyBaseline.deploymentCrawlIds !== deploymentCrawlIds))) {
-    const changed = historyBaseline.siteId === siteId && historyBaseline.seen;
-    const auditChanged = changed && (historyBaseline.syncedAt !== syncedAt || historyBaseline.latestCrawlId !== latestCrawlId);
-    const reportChanged = auditChanged || (changed && historyBaseline.deploymentCrawlIds !== deploymentCrawlIds);
-    setHistoryBaseline({ siteId, seen: crawls !== null, syncedAt, latestCrawlId, deploymentCrawlIds,
-      auditRevision: historyBaseline.auditRevision + Number(auditChanged),
-      reportRevision: historyBaseline.reportRevision + Number(reportChanged) });
-  }
-
   const [reportRead, retryReport] = useSeoRead(
     site
       ? (signal) =>
@@ -255,6 +244,25 @@ export function SeoSiteSurface(
       : null,
     [exec, site?.id, historyBaseline.auditRevision],
   );
+
+  if (historyBaseline.siteId !== siteId || (crawls && (!historyBaseline.seen ||
+    historyBaseline.syncedAt !== syncedAt || historyBaseline.latestCrawlId !== latestCrawlId ||
+    historyBaseline.deploymentCrawlIds !== deploymentCrawlIds))) {
+    const sameSite = historyBaseline.siteId === siteId;
+    const laterHistory = sameSite && historyBaseline.seen;
+    const firstHistory = sameSite && !historyBaseline.seen && site ? crawls : null;
+    const auditedCrawlId = auditRead.kind === 'ready' ? auditRead.value.crawl?.crawlId ?? null : null;
+    const firstAuditNeedsRefresh = firstHistory !== null && (syncedAt !== null || auditedCrawlId !== latestCrawlId);
+    // The full Report does not expose a Search sync or the successful crawl behind its opportunities.
+    const firstReportNeedsRefresh = firstHistory !== null && (syncedAt !== null || latestCrawlId !== null ||
+      firstHistory.items.some(item => item.deploymentId !== null));
+    const crawlOrSyncChanged = laterHistory &&
+      (historyBaseline.syncedAt !== syncedAt || historyBaseline.latestCrawlId !== latestCrawlId);
+    const deploymentsChanged = laterHistory && historyBaseline.deploymentCrawlIds !== deploymentCrawlIds;
+    setHistoryBaseline({ siteId, seen: crawls !== null, syncedAt, latestCrawlId, deploymentCrawlIds,
+      auditRevision: historyBaseline.auditRevision + Number(firstAuditNeedsRefresh || crawlOrSyncChanged),
+      reportRevision: historyBaseline.reportRevision + Number(firstReportNeedsRefresh || crawlOrSyncChanged || deploymentsChanged) });
+  }
   const diffPaging = useSeoPagedRead<SeoDiff, string>(
     site && tab === 'audit' && auditMode === 'diff' && diffCrawlId
       ? (after, signal) => exec(SEO_ACTION_IDS.crawlDiff, { siteId, crawlId: diffCrawlId, ...(after ? { after } : {}) }, signal) : null,

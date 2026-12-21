@@ -871,10 +871,15 @@ describe('the site surface', () => {
     expect(requestCount(SEO_ACTION_IDS.audit)).toBe(2);
   });
 
-  it('loads one report and one audit when the first history snapshot is delayed', async () => {
+  it('loads one report and one audit when the delayed first history is empty', async () => {
     const boundary = handlers(false, []);
     const readHistory = Promise.withResolvers<typeof history>();
-    const executeAction = vi.fn(boundary.executeAction);
+    const executeAction = vi.fn(async (call: { action: unknown }) => {
+      const { localId } = call.action as { localId: string };
+      if (localId === SEO_ACTION_IDS.audit) return json({ crawl: null, findings: [], extensions: [], sourceErrors: [] });
+      if (localId === SEO_ACTION_IDS.gscReport) return json({ ...REPORT, daily: [], latestFinalDate: null, deploys: [] });
+      return boundary.executeAction(call);
+    });
     const readResource = vi.fn(() => readHistory.promise);
     mounted = await mountSeo(
       () => <SeoSiteSurface siteId="site-fathom" now={NOW} />,
@@ -887,13 +892,46 @@ describe('the site surface', () => {
       (call.action as { localId: string }).localId === localId).length;
     expect.soft(count(SEO_ACTION_IDS.gscReport)).toBe(1);
     expect.soft(count(SEO_ACTION_IDS.audit)).toBe(1);
-    await act(async () => { readHistory.resolve(history); });
-    await settle(mounted, '11.7k');
-    expect(mounted.text()).toContain('11.7k');
+    await act(async () => {
+      const bytes = new TextEncoder().encode(JSON.stringify({ items: [], searchSyncedAt: null }));
+      readHistory.resolve({ ...history, bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) });
+    });
     for (const localId of [SEO_ACTION_IDS.gscReport, SEO_ACTION_IDS.audit]) {
       expect(count(localId)).toBe(1);
     }
   });
+
+  it('reconciles early Report, filtered Report and Audit with a newer first History snapshot', async () => {
+    const boundary = handlers(false, []);
+    const readHistory = Promise.withResolvers<typeof history>();
+    let committed = false;
+    const audit = vi.fn(() => committed ? json(AUDIT) : json({ crawl: null, findings: [], extensions: [], sourceErrors: [] }));
+    const report = vi.fn((_device?: string) => committed ? json(REPORT)
+      : json({ ...REPORT, daily: [], latestFinalDate: null, deploys: [] }));
+    const executeAction = async (call: { action: unknown; input?: unknown }) => {
+      const { localId } = call.action as { localId: string };
+      if (localId === SEO_ACTION_IDS.audit) return audit();
+      if (localId === SEO_ACTION_IDS.gscReport) return report((call.input as { device?: string }).device);
+      return boundary.executeAction(call);
+    };
+    mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction, readResource: () => readHistory.promise },
+      { siteId: 'site-fathom' });
+    await settle(mounted, 'fathom.dev');
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('radio', { name: 'Mobile' })));
+    expect(report.mock.calls).toEqual([[undefined], ['mobile']]);
+    expect(audit).toHaveBeenCalledOnce();
+    expect(mounted.text()).not.toContain('11.7k');
+
+    await act(async () => {
+      committed = true;
+      readHistory.resolve(history);
+    });
+    await settle(mounted, '11.7k');
+    expect.soft(mounted.text()).toContain('11.7k');
+    expect.soft(mounted.text()).toContain('Fix 3 critical with agent');
+    expect.soft(report.mock.calls).toEqual([[undefined], ['mobile'], [undefined], ['mobile']]);
+    expect(audit).toHaveBeenCalledTimes(2);
+  }, 30000);
 
   it('reads the site, its history and audit, and asks the agent for the critical fix', async () => {
     const sessions: unknown[] = [];
