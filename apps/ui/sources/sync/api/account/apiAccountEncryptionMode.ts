@@ -83,6 +83,7 @@ type AccountEncryptionInvalidationEvent = AccountEncryptionInvalidation & Readon
 }>;
 const accountEncryptionModeCacheInvalidationListeners = new Set<(invalidation: AccountEncryptionInvalidationEvent) => void>();
 let accountEncryptionModeCacheRevision = 0;
+let accountEncryptionRealInvalidationRevision = 0;
 // Only revision projections for observed Homes: no mode, credential or authority
 // is retained here. Publication scopes these alongside the existing listeners.
 const accountEncryptionModeHomeRevisions = new Map<string, {
@@ -144,6 +145,9 @@ function publishAccountEncryptionInvalidation(options: AccountEncryptionInvalida
     accountEncryptionModeCacheRevision += 1;
     const event: AccountEncryptionInvalidationEvent = { ...options, home: readAccountEncryptionHomeBinding(options.serverId), source,
         ...(observation ? { observation } : {}) };
+    if (event.reason === undefined || (event.reason === 'scope-reset' && event.home !== null)) {
+        accountEncryptionRealInvalidationRevision += 1;
+    }
     if (event.home) {
         accountEncryptionModeReads.invalidate(event.home.profileId);
         accountEncryptionIdentityReads.invalidate(event.home.profileId);
@@ -539,6 +543,7 @@ async function readPendingAccountEncryptionCurrentness(
     const preSocketKey = sharesCanonicalHomeRead
         ? JSON.stringify(['home-identity-v1', homeScopeId, canonicalEndpoint, credScopeKey])
         : null;
+    const realInvalidationAtStart = accountEncryptionRealInvalidationRevision;
     if (sharesCanonicalHomeRead && effectiveServerId && !canonicalServerId) {
         const connectingCtrl = preSocketKey ? connectingSocketBootControllers.get(preSocketKey) : undefined;
         const connectingWitness = connectingCtrl?.peekBootWitness();
@@ -574,7 +579,7 @@ async function readPendingAccountEncryptionCurrentness(
     if (
         preSocketKey
         && effectiveServerId
-        && getAccountEncryptionModeCacheRevision(effectiveServerId) === revision
+        && accountEncryptionRealInvalidationRevision === realInvalidationAtStart
     ) {
         const connectingCtrl = connectingSocketBootControllers.get(preSocketKey);
         const existingBinding = sync?.getAccountEncryptionObservationBinding(credentials, effectiveServerId) ?? null;
