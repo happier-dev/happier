@@ -1,4 +1,5 @@
 // @happier-test-preparation source
+import { HOST_MEMORY_EMERGENCY_KIB } from '../proc/admission_memory.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -794,12 +795,11 @@ async function exerciseExactWorkerPool(t, {
   const gib = 1024 * 1024;
   const blockedWorkerBudgetKiB = 1536 * 1024;
   const totalMemoryKiB = 64 * gib;
-  // Leave the broker's physical host margin and a focused turn's envelope
-  // available while changing whether this worker's configured host floor fits.
-  const workerHostHeadroomKiB = 8 * gib;
-  const hostMemoryFloorKiB = workerHostHeadroomKiB + 2 * gib;
-  const partiallyRecoveredHostKiB = workerHostHeadroomKiB + 1792 * 1024;
-  const fallingHostKiB = [1536, 1280].map(mib => workerHostHeadroomKiB + mib * 1024);
+  // Keep the worker's shared headroom below a focused turn. Falling
+  // samples and a partial recovery must not wake parked offers.
+  const focusedTurnFitsKiB = HOST_MEMORY_EMERGENCY_KIB + gib;
+  const partiallyRecoveredHostKiB = HOST_MEMORY_EMERGENCY_KIB + 768 * 1024;
+  const fallingHostKiB = [512, 256].map(mib => HOST_MEMORY_EMERGENCY_KIB + mib * 1024);
   const count = 100;
   let grantReplyLost = false;
   const arrival = Date.now() - 3_600_000;
@@ -1195,7 +1195,7 @@ process.exit(${name === 'nl1' ? 1 : 0});
         return waiting;
       },
       connection: { alias: `${name}-fixture`, config: '/dev/null', cliHomeDir: join(home, 'cli'),
-      executorRepoDir, remotePath, hostMemoryFloorKiB: name === 'nl1' ? hostMemoryFloorKiB : 0, hostDiskFloorBytes: 0 } };
+      executorRepoDir, remotePath, hostDiskFloorBytes: 0 } };
   }));
 
   const { binDir } = writeFakeBin({ root: fixture.root, name: 'ssh', content: `#!${process.execPath}
@@ -1306,7 +1306,7 @@ main().catch(error => { console.error(error); process.exitCode = 1; });
     targets: (ioPlacement ? workers.toReversed() : workers).map(({ name, connection }) => ({
       name, platform: 'posix', ssh: connection.alias, sshConfigFile: connection.config,
       cliHomeDir: connection.cliHomeDir, repoDir: connection.executorRepoDir, remotePath: connection.remotePath,
-      autoHostMemoryFloorKiB: connection.hostMemoryFloorKiB, hostDiskFloorBytes: connection.hostDiskFloorBytes,
+      hostDiskFloorBytes: connection.hostDiskFloorBytes,
     })),
   };
   await writeFile(executorConfig, JSON.stringify(executionConfig));
@@ -2201,7 +2201,7 @@ await Promise.all(lifetimes);
     fallingSamples.push(await observeHostMemory(hostAvailableMemoryKiB));
   }
   assert.ok(fallingSamples.every(sample =>
-    sample.hostAvailableMemoryKiB < hostMemoryFloorKiB && sample.unreservedMemoryKiB >= gib));
+    sample.hostAvailableMemoryKiB < focusedTurnFitsKiB && sample.unreservedMemoryKiB < gib));
   const afterFalling = await readWire();
   const whileFalling = afterFalling.slice(beforeFallingMemory.length);
   const fallingWork = workCounts(whileFalling);
@@ -2250,7 +2250,7 @@ await Promise.all(lifetimes);
 
   const partialRecovery = await observeHostMemory(partiallyRecoveredHostKiB);
   assert.ok(partialRecovery.hostAvailableMemoryKiB > fallingSamples.at(-1).hostAvailableMemoryKiB);
-  assert.ok(partialRecovery.hostAvailableMemoryKiB < hostMemoryFloorKiB);
+  assert.ok(partialRecovery.hostAvailableMemoryKiB < focusedTurnFitsKiB);
   assert.equal((await waitForParked()).pendingExact, count);
   const beforeWake = await readWire();
   const rebound = beforeWake.slice(afterFalling.length);
@@ -2265,7 +2265,7 @@ await Promise.all(lifetimes);
   assert.ok(rebound.filter(row => row.kind === 'broker-acquire')
     .every(row => row.capacityWatchId === newBaseline.capacityWatchId));
   assert.ok(rebound.every(row => row.kind !== 'broker-wake-emitted'),
-    'reconnect baseline and partial recovery below the host floor emit no named edge');
+    'reconnect baseline and partial recovery below the focused reservation emit no named edge');
   const { attemptId: youngerAttemptId } = reboundOffers.find(row => row.arrivedAt === youngerArrival);
   const isYounger = row => row.attemptId === youngerAttemptId || row.arrivedAt === youngerArrival;
   const youngerWork = workCounts(rebound.filter(isYounger));
@@ -2285,7 +2285,7 @@ await Promise.all(lifetimes);
   const recoveredSample = await observeHostMemory(totalMemoryKiB);
   const { frame, deliver: deliverWake } = await delayedWake;
   assert.equal(frame.capacityReason, 'memory');
-  assert.ok(recoveredSample.hostAvailableMemoryKiB >= hostMemoryFloorKiB
+  assert.ok(recoveredSample.hostAvailableMemoryKiB >= focusedTurnFitsKiB
     && recoveredSample.unreservedMemoryKiB >= gib);
   const beforeDelivery = (await readWire()).slice(beforeWake.length);
   assert.deepEqual(workCounts(beforeDelivery), fallingWork,

@@ -2289,7 +2289,6 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
       'export HAPPIER_GIT_WORKER_REQUEST="$runner/worker-request.json"']),
     'export HAPPIER_DEV_TARGET_EXECUTION=1',
     ...(streamOutput ? ['export HAPPIER_GIT_WORKER_REPOSITORY="$repository"'] : []),
-    `export HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB=${ssh.hostMemoryFloorKiB}`,
     ...(args.includes('--worker-runtime-entry-loads') ? ['export HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR=1'] : []),
     ...(Number.isSafeInteger(ssh.hostDiskFloorBytes)
       ? [`export HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES=${ssh.hostDiskFloorBytes}`] : []),

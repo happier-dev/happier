@@ -8,6 +8,7 @@ import { after } from 'node:test';
 import { writeFakeBin } from './fake_bin_harness.mjs';
 import { createTempFixture } from './temp_fixture.mjs';
 import { withDependencyRefresh } from '../../utils/proc/dependency_refresh.mjs';
+import { HOST_MEMORY_EMERGENCY_KIB } from '../../utils/proc/admission_memory.mjs';
 
 const sourceRoot = resolve(import.meta.dirname, '../../../../..');
 
@@ -250,28 +251,24 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     }
     return processes;
   };
-  const readMemory = ({ waitingResidentMemoryKiB = 0 } = {}) => {
+  const readMemory = () => {
     if (existsSync(${JSON.stringify(memoryOverridePath)})) {
       const memory = JSON.parse(readFileSync(${JSON.stringify(memoryOverridePath)}, 'utf8'));
       return { hostAvailableMemoryKiB: memory.availableMemoryKiB, hostTotalMemoryKiB: memory.totalMemoryKiB,
-        ...memory, availableMemoryKiB: Math.min(memory.totalMemoryKiB, memory.availableMemoryKiB + waitingResidentMemoryKiB) };
+        ...memory };
     }
     const values = execFileSync('awk', ['/MemAvailable:/ {available=$2} /MemTotal:/ {total=$2} END {print available, total}', '/proc/meminfo'], { encoding: 'utf8' }).trim().split(/\\s+/u).map(Number);
     return { hostAvailableMemoryKiB: values[0], hostTotalMemoryKiB: values[1],
-      availableMemoryKiB: Math.min(values[1], values[0] + waitingResidentMemoryKiB), totalMemoryKiB: values[1] };
+      availableMemoryKiB: values[0], totalMemoryKiB: values[1] };
   };
   const broker = createAdmissionBroker({ root: ${JSON.stringify(admissionRoot)}, oldLockPath: ${JSON.stringify(join(admissionRoot, 'old-admission.lock'))},
     readCpuCapacity: ${totalCpuCores === undefined ? 'undefined' : '() => ' + JSON.stringify(totalCpuCores)},
     readHostLoad: ${hostLoad === undefined ? 'undefined' : '() => ' + JSON.stringify(hostLoad)},
     readSlotWorkingSetKiB: readProcessJobScopeWorkingSetKiB, readSlotCpuUsageUsec: readProcessJobScopeCpuUsageUsec,
     readSlotMemoryPeakBytes: readProcessJobScopeMemoryPeakBytes,
-    sampleResources: ({ slots, waiters }) => {
+    sampleResources: ({ slots }) => {
     appendFileSync(${JSON.stringify(resourceSamplesPath)}, 'sample\\n');
-    // Both OS readers must see the same simulated processes, never the runner's waiter pages.
-    let snapshot;
-    const processes = () => snapshot ??= readProcesses();
-    return readAdmissionMemorySample({ slots, waiters, readProcesses: processes, readMemory,
-      readWaitingResidentKiB: pid => processes().get(pid)?.pssKiB });
+    return readAdmissionMemorySample({ slots, readProcesses, readMemory });
   }, readHostMemory: readMemory });
   if (await serveAdmissionBroker(broker)) {
     // One fixture broker watches its owned root lifetime; teardown must not
@@ -301,7 +298,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     await writeFile(join(proc, 'admission_memory.mjs'), [
       `import { existsSync, readFileSync } from 'node:fs';`,
       `import { readLinuxHostAvailableMemoryKiB as readHost } from ${JSON.stringify(admissionMemory)};`,
-      `export { isInAdmissionJobsSlice, readLinuxFullPressureAvg10 } from ${JSON.stringify(admissionMemory)};`,
+      `export { HOST_MEMORY_EMERGENCY_KIB, isInAdmissionJobsSlice, readLinuxFullPressureAvg10 } from ${JSON.stringify(admissionMemory)};`,
       `export function readLinuxHostAvailableMemoryKiB() {`,
       `  const fixturePath = ${JSON.stringify(memoryOverridePath)};`,
       `  if (!existsSync(fixturePath)) return readHost();`,
@@ -414,8 +411,8 @@ export async function holdNativeAdmissionFixtureMemory(t, native, { totalKiB, av
   // observation file substitutes only OS memory, never broker admission state.
   await writeFile(native.memoryOverridePath, JSON.stringify({ availableMemoryKiB: totalKiB, totalMemoryKiB: totalKiB }));
   const client = pathToFileURL(native.admissionClientPath).href;
-  // The broker keeps 10% of the host free, so a whole-host floor is never admitted.
-  const floorKiB = Math.max(1, Math.min(totalKiB - availableKiB, Math.floor(totalKiB * 0.9)));
+  // Only the grant must fit. The observed pages can still put the host under pressure.
+  const floorKiB = Math.max(1, Math.min(totalKiB - availableKiB, totalKiB - HOST_MEMORY_EMERGENCY_KIB));
   const program = `import { runAdmissionCommand } from ${JSON.stringify(client)};
 process.exitCode = await runAdmissionCommand({ root: ${JSON.stringify(native.admissionRoot)},
   className: 'native-source-test', floorKiB: ${floorKiB}, machine: 'fixture',

@@ -91,12 +91,12 @@ bash apps/stack/scripts/qa/app-seat.sh stop --owner=<lane> <label>
 
 Placement probes registered native Linux workers for user systemd, cgroup v2,
 and Tailscale Serve access. The room required for a new seat is based on the
-highest measured cgroup memory peak for its mode across the workers, rounded
-up to a whole MiB. Home with `--with-ui` uses the paired Home and App
+highest measured cgroup memory peak for its mode across the workers. Home
+with `--with-ui` uses the paired Home and App
 measurement. Use `placement --only=home` or `placement --only=app` to check a
-standalone seat. The default checks a pair. Room is the smaller of available
-host memory above the target's reserve and space below the calculated QA
-slice throttle. Before selection, the worker disk budget checks the seat's
+standalone seat. The default checks a pair. Placement requires live host
+`MemAvailable` to cover the seat peak plus 10 GB of emergency headroom.
+Before selection, the worker disk budget checks the seat's
 measured installed footprint against the target's disk floor on the same
 write filesystems as the startup grant. If every worker refuses, the launcher exits
 with the reasons. It does not queue a seat request. Placement tries eligible
@@ -119,16 +119,9 @@ alongside the result of the served-bundle check. For another Home on the same
 App revision, set `HAPPIER_QA_APP_REUSE_LABEL=<your-ready-seat>` to use that
 seat's checkout and installation. Each label owns its own service and route.
 
-The worker limits disposable seat installers, Metro and Home server units
-together in `happier-qa.slice`. On dedicated workers its hard limit is physical
-memory left after the existing jobs limit (the hard cap, or the throttle on
-workers configured with a throttle only). On the controller host both jobs
-slices must have hard caps. The QA budget also leaves the broker's host margin
-and 84 GiB for controller sessions, based on the 65 GiB daemon and 18.1 GiB
-tmux cgroup peaks from the December 19 incident. The controller QA hard limit
-is at most 45 GiB so reductions in jobs caps preserve space for other work.
-The QA throttle is three quarters of the hard limit. Admission uses current cgroup memory, so a failed
-unit with no remaining charge consumes no seat room. List reports the lane's seats, HTTPS origins, and time since the most recent
+The worker runs disposable seat installers, Metro and Home server units
+in `happier-qa.slice`. Host infrastructure owns the slice's crash protection.
+List reports the lane's seats, HTTPS origins, and time since the most recent
 Home server or Metro journal entry, or `unknown` when neither has an entry.
 Use journal age as a review cue and verify ownership before deciding to stop a seat.
 Stop finds the lane's label across the default

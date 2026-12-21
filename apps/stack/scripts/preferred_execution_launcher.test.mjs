@@ -2944,15 +2944,15 @@ test('the worker connection query applies the dispatch pool and exclusions befor
   const guarded = spawnSync('/bin/sh', [launcher, '--execution-workers-with-memory-floor=compilation'],
     { ...fixture.invocation, env });
   assert.equal(guarded.status, 0, guarded.stderr);
-  assert.deepEqual(guarded.stdout.split('\0'), [...fields.slice(0, 5), String(30 * 1024 * 1024), '']);
+  assert.deepEqual(guarded.stdout.split('\0'), [...fields.slice(0, 5), '0', '']);
   const gitWorker = spawnSync('/bin/sh', [launcher, '--execution-workers-with-resource-floors=gate-entry-loads'],
     { ...fixture.invocation, env });
   assert.equal(gitWorker.status, 0, gitWorker.stderr);
-  assert.deepEqual(gitWorker.stdout.split('\0'), [...fields.slice(0, 5), String(30 * 1024 * 1024), '25000000000', '']);
+  assert.deepEqual(gitWorker.stdout.split('\0'), [...fields.slice(0, 5), '0', '25000000000', '']);
   const endpoint = spawnSync('/bin/sh', [launcher, '--execution-worker-endpoints=gate-entry-loads'],
     { ...fixture.invocation, env });
   assert.equal(endpoint.status, 0, endpoint.stderr);
-  assert.deepEqual(endpoint.stdout.split('\0'), [...gitWorker.stdout.split('\0').slice(0, -1),
+  assert.deepEqual(endpoint.stdout.split('\0'), [...fields.slice(0, 5), '', '25000000000',
     fixture.config.targets[1].executorRepoDir, '']);
 
   fixture.config.commandExecution = { mode: 'prefer-target', target: 'roomy', fallback: 'local' };
@@ -3003,7 +3003,7 @@ test('exact inventory follows the repository Stack when another Stack claims the
   assert.deepEqual(inventory(other), ['starved']);
 });
 
-test('the exact endpoint inventory preserves configured zero separately from missing floors', async t => {
+test('the exact endpoint inventory preserves zero disk floors and ignores legacy memory thresholds', async t => {
   const fixture = await memoryRoutingFixture(t);
   const [inherits, zero] = fixture.config.targets;
   for (const target of [inherits, zero]) target.sshConfigFile = '/dev/null';
@@ -3021,13 +3021,13 @@ test('the exact endpoint inventory preserves configured zero separately from mis
   assert.equal(legacy.status, 0, legacy.stderr);
   const legacyRows = parseExecutionWorkerConnections(legacy.stdout, { resourceFloors: true });
   assert.deepEqual([...legacyRows].map(([name, row]) => [name, row.hostMemoryFloorKiB, row.hostDiskFloorBytes]),
-    [[inherits.name, 0, 0], [zero.name, 0, 0]]);
+    [[inherits.name, undefined, 0], [zero.name, undefined, 0]]);
 
   const exact = spawnSync('/bin/sh', [launcher, '--execution-worker-endpoints=focused-validation'], fixture.invocation);
   assert.equal(exact.status, 0, exact.stderr);
   const endpoints = parseExecutionWorkerConnections(exact.stdout, { endpoints: true });
   assert.deepEqual([...endpoints].map(([name, row]) => [name, row.hostMemoryFloorKiB, row.hostDiskFloorBytes]),
-    [[inherits.name, undefined, undefined], [zero.name, 0, 0]]);
+    [[inherits.name, undefined, undefined], [zero.name, undefined, 0]]);
 });
 
 test('AUTO emits one typed exclusion per dropped candidate for fresh and retained probe failures', async t => {
@@ -3247,11 +3247,11 @@ case "$*" in
       *nl3-host*--class=gate-type-coherence*--identity-cwd=.*--projects=*apps/cli*apps/ui*packages/protocol*--identity-arg=node*--identity-arg=scripts/workspaces/checkCommitTypeCoherence.mjs*)
         printf '%s\\n' '${placementSample({ availableKiB: gibKiB(64), unreservedKiB: gibKiB(64), ceilingKiB: gibKiB(96), identityFloorKiB: gibKiB(44) })} 0 1'; exit 0 ;;
       *linux1-host*--class=compilation*--identity-cwd=.*--projects=.*--identity-arg=node*--identity-arg=scripts/workspaces/commitPackageTypecheck.mjs*)
-        printf '%s\\n' '${placementSample({ ceilingKiB: gibKiB(20), identityFloorKiB: gibKiB(25) })}'; exit 0 ;;
+        printf '%s\\n' '${placementSample({ ceilingKiB: gibKiB(20), identityFloorKiB: gibKiB(25) })} 0 0 waiting'; exit 0 ;;
       *linux1-host*--class=compilation*)
         printf '%s\\n' '${placementSample({ availableKiB: gibKiB(20), unreservedKiB: gibKiB(20), ceilingKiB: gibKiB(20) })}'; exit 0 ;;
       *linux1-host*--identity-cwd=apps/ui/sources*--projects=.*--identity-arg=vitest*)
-        printf '%s\\n' '${placementSample({ ceilingKiB: gibKiB(8), identityFloorKiB: gibKiB(12) })}'; exit 0 ;;
+        printf '%s\\n' '${placementSample({ ceilingKiB: gibKiB(8), identityFloorKiB: gibKiB(12) })} 0 0 waiting'; exit 0 ;;
     esac ;;
   *receive.denyNonFastForwards*) printf '%s\\n' "$*" >> "$DISPATCHES"; exit 1 ;;
 esac
@@ -3261,6 +3261,7 @@ exec "${ssh}.fixture" "$@"
     './apps/stack/bin/hstack-exec', '--heavyweight-admission', '--class=focused-validation-ui',
     '--identity-cwd=apps/ui/sources', '--projects=.', '--identity-arg=node', '--identity-arg=--test', '--', 'true'], fixture.invocation);
   assert.equal(warm.stdout, 'linux1\n', warm.stderr);
+  await writeFile(fixture.invocation.env.FIXTURE_TRACE, '');
   for (const file of ['private-file.test.ts', 'another-file.test.ts']) {
     const result = await runExactTreeValidation({ repo, toolingTree: tree,
       env: { ...fixture.invocation.env, HAPPIER_COMMIT_TYPECHECK_DIR: state, HAPPIER_COMMIT_TYPECHECK_WORKERS: 'linux1 nl3' },
@@ -3271,7 +3272,10 @@ exec "${ssh}.fixture" "$@"
   assert.doesNotMatch(await readFile(fixture.invocation.env.DISPATCHES, 'utf8'), /linux1-host/);
   const probes = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
   assert.doesNotMatch(probes, /private-file|another-file/);
-  assert.equal(probes.match(/--heavyweight-memory-sample/g)?.length, 4, 'one observation per worker for each distinct identity');
+  // Both workers must answer the compact Vitest probe. A hard-capacity
+  // result remains reusable across the two file paths of that identity.
+  assert.match(probes, /linux1-host.*[\s\S]*--heavyweight-memory-sample[^\n]*--identity-arg=vitest/u);
+  assert.match(probes, /nl3-host.*[\s\S]*--heavyweight-memory-sample[^\n]*--identity-arg=vitest/u);
 
   // Same suite, same warm probe cache. Only the older priority arrival beats nl3.
   for (const [arrival, queueFirst, worker] of [
@@ -3317,13 +3321,13 @@ exec "${ssh}.fixture" "$@"
   assert.match(await readFile(fixture.invocation.env.DISPATCHES, 'utf8'), /nl3-host/);
 });
 
-test('AUTO excludes only workers whose broker ceiling cannot hold the floor; low achievable memory queues', { skip: process.platform !== 'linux' }, async t => {
+test('AUTO excludes only workers whose broker reports impossible capacity; low achievable memory queues', { skip: process.platform !== 'linux' }, async t => {
   // Reported 2026-11-16: nl1's achievable memory dipped below a UI compiler
   // floor and placement refused it, although its broker would admit it later.
   const fixture = await placementFleet(t, {
-    // Host totals fit every UI compiler floor; only the admission ceiling differs.
-    'windows2-linux': placementSample({ totalKiB: gibKiB(25.4), availableKiB: gibKiB(8), achievableKiB: gibKiB(8.5), ceilingKiB: gibKiB(9), queuedKiB: gibKiB(10), expectedStartMs: 60_000 }),
-    nl1: placementSample({ totalKiB: gibKiB(125), availableKiB: gibKiB(9), achievableKiB: gibKiB(9.5), ceilingKiB: gibKiB(100.2), queuedKiB: gibKiB(300), expectedStartMs: 3_600_000 }),
+    // The broker reports a hard capacity refusal for the first host.
+    'windows2-linux': placementSample({ totalKiB: gibKiB(25.4), availableKiB: gibKiB(8), achievableKiB: gibKiB(8.5), ceilingKiB: gibKiB(9), queuedKiB: gibKiB(10), expectedStartMs: 60_000 }) + ' 0 0 waiting',
+    nl1: placementSample({ totalKiB: gibKiB(125), availableKiB: gibKiB(9), achievableKiB: gibKiB(9.5), ceilingKiB: gibKiB(100.2), queuedKiB: gibKiB(300), expectedStartMs: 3_600_000 }) + ' 0 1 waiting',
   });
   const result = spawnSync('/bin/sh', [launcher, '--', 'node', 'scripts/workspaces/runTypeScriptCli.mjs', '--noEmit', '-p', 'apps/ui/tsconfig.json'], fixture.invocation);
   assert.equal(result.status, 0, result.stderr);
@@ -3517,11 +3521,12 @@ test('Mac CPU saturation refuses pinned and automatic dispatch above 1.5 times i
   assert.equal(allowed.stdout, 'remote:mac-host\n');
 });
 
-test('AUTO typecheck affinity requires the active worker to pass the host memory floor', { skip: process.platform !== 'linux' }, async t => {
-  const nl1 = { cores: 48, load: 75, availableKiB: gibKiB(18), unreservedKiB: gibKiB(18), totalKiB: gibKiB(125) };
-  const nl3 = placementSample({ cores: 128, load: 35, availableKiB: gibKiB(120), unreservedKiB: gibKiB(120), totalKiB: gibKiB(251) });
-  const healthyNl1 = placementSample({ ...nl1, availableKiB: gibKiB(45), unreservedKiB: gibKiB(45) });
-  const fixture = await placementFleet(t, { nl1: placementSample(nl1), nl3 });
+test('AUTO typecheck affinity requires the active worker to have a ready broker verdict', { skip: process.platform !== 'linux' }, async t => {
+  const nl1 = { cores: 48, load: 75, availableKiB: gibKiB(18), unreservedKiB: gibKiB(4), totalKiB: gibKiB(125) };
+  const nl3 = placementSample({ cores: 128, load: 35, availableKiB: gibKiB(120), unreservedKiB: gibKiB(120), totalKiB: gibKiB(251) }) + ' 0 1 ready';
+  const healthyNl1 = placementSample({ ...nl1, availableKiB: gibKiB(45), unreservedKiB: gibKiB(45) }) + ' 0 1 ready';
+  const waitingNl1 = placementSample({ ...nl1, expectedStartMs: 600_000 }) + ' 0 1 waiting';
+  const fixture = await placementFleet(t, { nl1: waitingNl1, nl3 });
   for (const target of fixture.config.targets) target.autoHostMemoryFloorKiB = gibKiB(25);
   await writeFile(fixture.configPath, JSON.stringify(fixture.config));
   await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
@@ -3554,20 +3559,11 @@ test('AUTO typecheck affinity requires the active worker to pass the host memory
     assert.equal(ready.stdout, 'remote:nl3\n', 'a worker with room takes the follower');
 
     const cacheDir = join(fixture.stackDir, 'dev-target-command-load-native');
-    const refresh = nl3.split(' ');
-    refresh[17] = '1';
-    await executable(ssh, pausingTransport.replace(nl3, refresh.join(' ')));
-    await Promise.all(['nl1', 'nl3'].map(name => unlink(join(cacheDir, name + '.cache'))));
-    const waiting = follow();
-    assert.equal(waiting.status, 0, waiting.stderr);
-    assert.match(waiting.stderr, /nl3 dependency refresh active/);
-    assert.equal(waiting.stdout, 'remote:nl3\n', 'a below-floor leader does not get affinity against a worker with room that is busy preparing');
-
-    await executable(ssh, pausingTransport.replace(placementSample(nl1), healthyNl1));
+    await executable(ssh, pausingTransport.replace(waitingNl1, healthyNl1));
     await Promise.all(['nl1', 'nl3'].map(name => unlink(join(cacheDir, name + '.cache'))));
     const healthy = follow();
     assert.equal(healthy.status, 0, healthy.stderr);
-    assert.equal(healthy.stdout, 'remote:nl1\n', 'when both hosts pass the floor the follower stays with its leader');
+    assert.equal(healthy.stdout, 'remote:nl1\n', 'when both brokers can admit the job the follower stays with its leader');
   } finally {
     await writeFile(release, '');
     await completed;
@@ -3714,6 +3710,30 @@ test('AUTO sends test overflow to a Mac only while every Linux worker would queu
     'a Mac whose run queue exceeds its cores takes no overflow');
 });
 
+test('Darwin test placement preserves the emergency headroom', { skip: process.platform !== 'linux' }, async t => {
+  const linux = placementSample({ totalKiB: gibKiB(128), achievableKiB: gibKiB(64), queuedKiB: gibKiB(32),
+    expectedStartMs: 600_000 });
+  const mac = { platform: 'darwin', cores: 18, load: 4, totalKiB: gibKiB(128) };
+  for (const [memoryGiB, selected] of [[8, 'nl1'], [16, 'mac-host']]) {
+    const room = gibKiB(memoryGiB);
+    const fixture = await placementFleet(t, { nl1: linux,
+      'mac-host': placementSample({ ...mac, availableKiB: room, unreservedKiB: room }) });
+    const payload = ['--', 'node', '--test', 'focused.test.mjs'];
+    const result = spawnSync('/bin/sh', [launcher, ...payload], fixture.invocation);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, `remote:${selected}\n`);
+    const pinned = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=mac-host', ...payload], fixture.invocation);
+    if (selected === 'mac-host') {
+      assert.equal(pinned.status, 0, pinned.stderr);
+      assert.equal(pinned.stdout, 'remote:mac-host\n');
+    } else {
+      assert.equal(pinned.status, 75, pinned.stderr);
+      assert.equal(pinned.stdout, '');
+      assert.match(pinned.stderr, /target=mac-host reason=memory-headroom/u);
+    }
+  }
+});
+
 // P03-SPLIT-AUDIT-A P1-5: a Mac that cannot take a heavy command reported no
 // projection, which turned projected-finish placement off for every Linux worker.
 test('AUTO keeps projected-finish placement for heavy commands a Mac in the pool cannot take', { skip: process.platform !== 'linux' }, async t => {
@@ -3758,7 +3778,7 @@ test('AUTO sizes a heavy command by the floor each worker\'s broker would reserv
 
 test('S1b AUTO picks the worker that can grant the named compiler before transferring', { skip: process.platform !== 'linux' }, async t => {
   const identity = { resourceClass: 'compilation', component: '.', entry: 'node compiler.mjs',
-    projects: ['.'], floorKiB: gibKiB(17), compilerBudget: { reserveKiB: gibKiB(25) } };
+    projects: ['.'], floorKiB: gibKiB(17), autoHostMemoryFloorKiB: 0 };
   const hostAnswer = async (availableGiB, load) => {
     const root = await mkdtemp('/tmp/s1b-router-');
     const availableMemoryKiB = gibKiB(availableGiB);
@@ -3777,8 +3797,8 @@ test('S1b AUTO picks the worker that can grant the named compiler before transfe
       expectedStartMs: answer.expectedStartMs ?? 'unknown' })
       + ` 0 ${Number(answer.identityMemoryCapacityFits)} ${answer.placementFit ?? 'unknown'}`;
   };
-  const fixture = await placementFleet(t, { tight: await hostAnswer(30, 0), fitting: await hostAnswer(50, 90) });
-  for (const target of fixture.config.targets) target.autoHostMemoryFloorKiB = gibKiB(25);
+  const fixture = await placementFleet(t, { tight: await hostAnswer(16, 0), fitting: await hostAnswer(32, 90) });
+  for (const target of fixture.config.targets) target.autoHostMemoryFloorKiB = gibKiB(45);
   await writeFile(fixture.configPath, JSON.stringify(fixture.config));
   await writeNativeProjectionFixture(join(fixture.stackDir, 'dev-target-exec-v1.sh'),
     renderNativeExecutionProjection(fixture.config, { repoRoot }));
@@ -3791,7 +3811,7 @@ test('S1b AUTO picks the worker that can grant the named compiler before transfe
       '--class=compilation', '--identity-cwd=.', '--projects=.', '--identity-arg=node',
       `--identity-arg=${script}`, '--', 'true'], fixture.invocation);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout, 'fitting\n', `${script}: pick the worker that actually fits the combined reserve and compilation floor`);
+    assert.equal(result.stdout, 'fitting\n', `${script}: pick the worker that reports a ready broker verdict`);
   }
   assert.match(await readFile(trace, 'utf8'), /--identity-arg=second-compiler\.mjs/u);
 });
@@ -5133,10 +5153,10 @@ test('native AUTO cleans up placement probes when it selects a local command', a
   assert.deepEqual((await readdir(root)).filter(name => name.startsWith('hstack-exec.')), []);
 });
 
-test('AUTO gates browser and heavy work while keeping focused validation eligible below the host memory floor', async t => {
+test('routed heavy commands and QA browser placement ignore stale configured host memory thresholds', async t => {
   const gibKiB = 1024 * 1024;
   const fixture = await memoryRoutingFixture(t, {
-    availableKiB: 14 * gibKiB, totalKiB: 128 * gibKiB,
+    availableKiB: 23 * gibKiB, totalKiB: 128 * gibKiB,
     roomyAvailableKiB: 30 * gibKiB, roomyTotalKiB: 128 * gibKiB,
   });
   delete fixture.invocation.env.CI;
@@ -5151,8 +5171,15 @@ test('AUTO gates browser and heavy work while keeping focused validation eligibl
   ]) {
     const routed = spawnSync('/bin/sh', [launcher, '--', ...args], fixture.invocation);
     assert.equal(routed.status, 0, routed.stderr);
-    assert.equal(routed.stdout, 'remote:roomy\n', args.join(' '));
+    assert.equal(routed.stdout, 'remote:starved\n', args.join(' '));
   }
+
+  const pinned = spawnSync('/bin/sh', [launcher, '--allow-target', '--target=starved', '--',
+    'vitest', 'run'], fixture.invocation);
+  assert.equal(pinned.status, 0, pinned.stderr);
+  assert.equal(pinned.stdout, 'remote:starved\n');
+  const wire = await readFile(fixture.invocation.env.FIXTURE_TRACE, 'utf8');
+  assert.doesNotMatch(wire, /HAPPIER_ADMISSION_(?:AUTO_HOST_MEMORY_FLOOR|PINNED_HOST_MEMORY_FLOOR|SAMPLE_HOST_RESERVE)_KIB/u);
 
   const focused = spawnSync('/bin/sh', [launcher, '--', 'node', '--test',
     'apps/stack/scripts/preferred_execution_launcher.test.mjs'], fixture.invocation);
@@ -5169,11 +5196,11 @@ test('AUTO gates browser and heavy work while keeping focused validation eligibl
   }, { runCaptureResult: async (_command, args) => {
     const starved = args.includes('--allow-target', '--target=starved');
     const host = { platform: 'linux', arch: 'x64', remote: true,
-      hostAvailableMemoryKiB: (starved ? 14 : 30) * gibKiB,
-      unreservedMemoryKiB: (starved ? 14 : 8) * gibKiB };
+      hostAvailableMemoryKiB: (starved ? 23 : 30) * gibKiB,
+      unreservedMemoryKiB: (starved ? 13 : 8) * gibKiB };
     return { ok: true, out: 'HSTACK_QA_HOST=' + JSON.stringify(host) };
   }, logger: { warn() {} } });
-  assert.equal(selected.target.name, 'roomy');
+  assert.equal(selected.target.name, 'starved');
 });
 
 test('memory-aware cache ranks heavyweight work using a trivial command reachable result', async (t) => {

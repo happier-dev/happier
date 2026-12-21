@@ -123,7 +123,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
   const connection = resolveDevServerConnection({ flags, kv, env,
     resolvedLocalUrls: { internalServerUrl: '', publicServerUrl: '' } });
   const placement = onHost || flags.has('--no-dev-targets') ? null : await resolveControlledRuntimePlacement({
-    stackName, stackBaseDir, sourceDir: repoDir, env, runtimeMode: 'source-snapshot' });
+    stackName, stackBaseDir, sourceDir: repoDir, env });
   const pending = await beginPendingSourceStart({ stackBaseDir, onPhase, repoDir, env,
     requestId: sourceStartRequestId ?? kv.get('--source-start-request-id'),
     ...(onHost ? { replacePending: true } : {}) });

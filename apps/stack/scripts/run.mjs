@@ -238,8 +238,7 @@ async function main() {
   let controlledPlacement = requestedRuntimeMode !== 'source'
     && !flags.has('--no-dev-targets')
     ? await resolveControlledRuntimePlacement({ stackName: autostart.stackName, stackBaseDir: autostart.baseDir,
-      sourceDir: process.env.HAPPIER_STACK_REPO_DIR, runtimeMode: requestedRuntimeMode,
-      daemonLaunchRequested: daemonRequested, env: process.env })
+      sourceDir: process.env.HAPPIER_STACK_REPO_DIR, env: process.env })
     : null;
   const requiredComponents = process.env.HAPPIER_STACK_SHARED_DB_SOURCE_STACK ? ['server'] : undefined;
   let runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv, env: process.env,
@@ -291,8 +290,8 @@ async function main() {
       unavailableTargets.push(controlledPlacement.target.name);
       console.warn(`[dev-targets] QA target ${controlledPlacement.target.name} became unavailable before dispatch; selecting another runtime host`);
       controlledPlacement = await resolveControlledRuntimePlacement({ stackName: autostart.stackName,
-        stackBaseDir: autostart.baseDir, sourceDir: getRepoDir(rootDir), daemonLaunchRequested: daemonRequested,
-        runtimeMode: requestedRuntimeMode, env: process.env, excludeTargetNames: unavailableTargets });
+        stackBaseDir: autostart.baseDir, sourceDir: getRepoDir(rootDir),
+        env: process.env, excludeTargetNames: unavailableTargets });
       runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv, env: process.env,
         target: controlledPlacement.runtimeTarget, requiredComponents, purpose: 'deployment', placement: controlledPlacement });
       runtimeSnapshot = runtimeLaunchContext.snapshot;

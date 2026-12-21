@@ -77,8 +77,8 @@ createInterface({input: process.stdin}).on('line', line => {
     return;
   }
   if (kind === 'offer') {
-    const expected = attemptId === 'refusal-1' ? [0, undefined] : [2048, 3_000_000_000];
-    if (hostMemoryFloorKiB !== expected[0] || hostDiskFloorBytes !== expected[1]) {
+    const expectedDiskFloor = attemptId === 'refusal-1' ? undefined : 3_000_000_000;
+    if (hostMemoryFloorKiB !== undefined || hostDiskFloorBytes !== expectedDiskFloor) {
       send({kind: 'settled', attemptId, status: 1, code: 'fixture-wrong-floors'});
       return;
     }

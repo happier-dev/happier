@@ -203,84 +203,35 @@ test('service RSS uses current canonical generations and counts overlapping root
   assert.equal(observe().serviceRssKiB, 0, 'an unscoped process-kind label is not service authority');
 });
 
-test('admission uses jobs cgroup headroom rather than host memory', { skip: process.platform !== 'linux' }, async t => {
-  const { createAdmissionBroker, readAdmissionMemorySample } = await import('./admission_broker.mjs');
+test('admission uses live host memory when the jobs slice has exhausted its guard', { skip: process.platform !== 'linux' }, async t => {
+  const { createAdmissionBroker } = await import('./admission_broker.mjs');
   const { requestAdmissionSample } = await import('./admission_client.mjs');
-  const cgroup = `/sys/fs/cgroup/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/happier.slice/happier-jobs.slice`;
-  const cases = [
-    // nl1 /proc/meminfo + jobs memory.{high,max,current,stat}, 2026-11-10 16:02:58Z.
-    // Charged file LRUs and reclaimable slab do not consume job working set.
-    { name: 'nl1 reclaimable cache does not consume admission headroom',
-      meminfo: 'MemTotal: 131348608 kB\nMemAvailable: 65598876 kB\nMemFree: 8165464 kB\nCached: 36107036 kB\nSReclaimable: 16705680 kB\n',
-      high: '107600777216', max: 'max', current: '88252342272',
-      stat: 'inactive_file 28026961920\nactive_file 1158443008\nslab_reclaimable 4788865112\n',
-      total: 105078884, available: 52072954 },
-    // windows2-linux kernel observations, 2026-11-13 06:03:24Z.
-    { name: 'windows2 active file cache and reclaimable slab preserve admission headroom',
-      meminfo: 'MemTotal: 26676008 kB\nMemAvailable: 18984828 kB\n',
-      high: '21852983296', max: 'max', current: '14815215616',
-      stat: 'anon 5203443712\nfile 8617799680\nshmem 16384\ninactive_file 1516421120\nactive_file 7101362176\nslab_reclaimable 833288512\n',
-      total: 21340804, available: 16102382 },
-    { name: 'windows2 cache credit remains bounded by host availability',
-      meminfo: 'MemTotal: 26676008 kB\nMemAvailable: 5476744 kB\n',
-      high: '21852983296', max: 'max', current: '14815215616',
-      stat: 'inactive_file 1516421120\nactive_file 7101362176\nslab_reclaimable 833288512\n',
-      total: 21340804, available: 5476744 },
-    { name: 'anonymous and shared-memory file charges remain in the working set',
-      meminfo: 'MemTotal: 26676008 kB\nMemAvailable: 18984828 kB\n',
-      high: '21852983296', max: 'max', current: '14815215616',
-      stat: 'anon 5203443712\nfile 8617799680\nshmem 7101362176\ninactive_file 1516421120\nactive_file 0\nslab_reclaimable 0\n',
-      total: 21340804, available: 8353700 },
-    { name: 'reclaimable cache remains capped by host MemAvailable', high: '2048000', max: 'max', current: '1638400', stat: 'inactive_file 819200\n', total: 1000, available: 900 },
-    { name: 'cache cannot enlarge cgroup capacity', high: '614400', max: 'max', current: '102400', stat: 'inactive_file 204800\n', total: 600, available: 600 },
-    { name: 'memory.high below host', high: '614400', max: '819200', current: '409600', total: 600, available: 200 },
-    { name: 'memory.max below high', high: '819200', max: '614400', current: '409600', total: 600, available: 200 },
-    { name: 'host availability below cgroup headroom', high: '2048000', max: 'max', current: '0', total: 1000, available: 900 },
-    { name: 'usage exceeds the soft limit', high: '614400', max: 'max', current: '716800', total: 600, available: 0 },
-    { name: 'zero cgroup limit has zero capacity', high: '0', max: 'max', current: '0', total: 0, available: 0 },
-    { name: 'unlimited cgroup preserves host capacity', high: 'max', max: 'max', total: 1000, available: 900 },
-    { name: 'absent cgroup preserves host capacity', total: 1000, available: 900 },
-    { name: 'waiting clients cannot enlarge jobs cgroup headroom', high: '614400', max: '819200', current: '409600', total: 600, available: 200, waitingPages: 300 },
-    { name: 'waiting client credit is capped at physical memory', total: 1000, available: 1000, waitingPages: 300 },
-    // nl1 2026-11-14 18:4xZ: 103 admission clients (8,066 MiB PSS) ran inside the jobs slice.
-    // A queued client's own pages inside the slice must not consume the headroom it waits for.
-    { name: 'waiting clients inside the jobs slice return their own charged pages', high: '614400', max: '819200', current: '409600',
-      total: 600, available: 500, waitingPages: 300, waiterInSlice: true },
-  ];
-  for (const scenario of cases) await t.test(scenario.name, async t => {
-    const readFile = fs.readFileSync;
-    t.mock.method(fs, 'readFileSync', (path, ...args) => {
-      if (path === '/proc/meminfo') return scenario.meminfo ?? 'MemTotal: 1000 kB\nMemAvailable: 900 kB\n';
-      if (path === '/proc/10/cgroup') return scenario.waiterInSlice
-        ? `0::${cgroup.slice('/sys/fs/cgroup'.length)}/happier-jobs-10-1.scope\n` : '0::/user.slice\n';
-      if (String(path).startsWith(`${cgroup}/`)) {
-        if (String(path).endsWith('/memory.stat')) return scenario.stat ?? 'inactive_file 0\n';
-        const value = scenario[String(path).slice(`${cgroup}/memory.`.length)];
-        if (value !== undefined) return `${value}\n`;
-        throw Object.assign(new Error('No cgroup file'), { code: 'ENOENT' });
-      }
-      return readFile(path, ...args);
-    });
-    syncBuiltinESMExports();
-    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
-    const sockets = await createTempFixture(t, { parentDir: '/tmp', prefix: 'ha-' });
-    const broker = createAdmissionBroker({ root: sockets.root, oldLockPath: join(sockets.root, 'old.lock'),
-      sampleResources: ({ slots }) => readAdmissionMemorySample({ slots, waiters: [{ pid: 10 }],
-        readWaitingResidentKiB: () => scenario.waitingPages ?? 0 }) });
-    await broker.start();
-    t.after(() => broker.close());
-    const sample = await requestAdmissionSample(sockets.root);
-    assert.equal(sample.totalMemoryKiB, scenario.total);
-    assert.equal(sample.availableMemoryKiB, scenario.available);
-    assert.equal(sample.achievableMemoryKiB, scenario.available);
-    const check = floorKiB => requestAdmissionSample(sockets.root, { kind: 'check', floorKiB });
-    assert.equal((await check(700)).kind, scenario.total < 700 ? 'refused' : 'admitted');
-    if (scenario.total < 700) assert.equal((await check(700)).reason, 'HSTACK_MEMORY_CAPACITY');
-    assert.equal((await check(300)).kind, scenario.available < 300 ? 'refused' : 'admitted');
-    if (scenario.available < 300) assert.equal((await check(300)).reason,
-      scenario.total < 300 ? 'HSTACK_MEMORY_CAPACITY' : 'HSTACK_MEMORY_BUSY');
-    if (scenario.available > 0) assert.equal((await check(scenario.available)).kind, 'admitted');
+  const { HOST_MEMORY_EMERGENCY_KIB } = await import('./admission_memory.mjs');
+  const readFile = fs.readFileSync;
+  // nl1 MemAvailable and MemTotal, 2026-11-10 16:02:58Z.
+  const available = 65598876, total = 131348608;
+  t.mock.method(fs, 'readFileSync', (path, ...args) => {
+    if (path === '/proc/meminfo') return `MemTotal: ${total} kB\nMemAvailable: ${available} kB\n`;
+    if (/\/happier-jobs\.slice\/memory\.(high|max|current)$/.test(path)) return '614400\n';
+    if (String(path).endsWith('/memory.pressure')) return 'full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n';
+    return readFile(path, ...args);
   });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const sockets = await createTempFixture(t, { parentDir: '/tmp', prefix: 'ha-' });
+  const broker = createAdmissionBroker({ root: sockets.root, oldLockPath: join(sockets.root, 'old.lock'),
+    readCpuPressure: () => 0 });
+  await broker.start();
+  t.after(() => broker.close());
+  const sample = await requestAdmissionSample(sockets.root);
+  assert.equal(sample.totalMemoryKiB, total);
+  assert.equal(sample.availableMemoryKiB, available);
+  const spendable = available - HOST_MEMORY_EMERGENCY_KIB;
+  assert.equal(sample.achievableMemoryKiB, spendable);
+  const check = floorKiB => requestAdmissionSample(sockets.root, { kind: 'check', floorKiB });
+  assert.equal((await check(spendable)).kind, 'admitted');
+  assert.equal((await check(spendable + 1)).reason, 'HSTACK_MEMORY_BUSY');
+  assert.equal((await check(total - HOST_MEMORY_EMERGENCY_KIB + 1)).reason, 'HSTACK_MEMORY_CAPACITY');
 });
 
 test('admission status consumes the broker cached sample without a process walk', { skip: process.platform !== 'linux' }, async t => {

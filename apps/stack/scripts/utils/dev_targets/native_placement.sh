@@ -14,22 +14,6 @@ execution_target_accepts_resource_class() {
   esac
 }
 
-execution_target_host_memory_floor_kib() {
-  # One explicit native test can retain the validation class when it uses a subprocess.
-  if heavyweight_focused_test_class "$policy_heavyClass" || [ "$policy_heavyClass" = native-source-test ] ||
-    { [ "$policy_heavyClass" = validation ] && [ "$policy_nativeTest" = 1 ] && [ -n "${policy_nativeTestPath-}" ]; }; then
-    printf 0
-    return
-  fi
-  if heavyweight_host_memory_floor_class "$heavyweight_placement_class" ||
-    { [ "$heavyweight_placement_class" = validation ] && [ "$policy_testRunner" = 1 ]; }; then
-    floor=$(value_for_target auto_host_memory_floor_kib "$1")
-    printf '%s' "${floor:-0}"
-  else
-    printf 0
-  fi
-}
-
 execution_target_is_excluded() {
   case " ${HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS-} " in
     *" $1 "*) return 0 ;;
@@ -61,19 +45,17 @@ print_execution_worker_connections() (
         printf '%s\0%s\0%s\0%s\0%s\0' "$worker_name" "$(value_for_target ssh "$worker_number")" \
           "$(execution_target_ssh_config "$worker_number")" "$(value_for_target cli_home "$worker_number")" \
           "$(value_for_target remote_path "$worker_number")"
-        if [ "${2-0}" -ge 1 ]; then
-          memory_floor=$(value_for_target auto_host_memory_floor_kib "$worker_number")
-          if [ "$2" = 3 ]; then
-            printf '%s\0%s\0%s\0' "$memory_floor" "$(value_for_target host_disk_floor_bytes "$worker_number")" \
-              "$(value_for_target executor_repo_dir "$worker_number")"
-          else
-            printf '%s\0' "${memory_floor:-0}"
-            if [ "$2" = 2 ]; then
-              disk_floor=$(value_for_target host_disk_floor_bytes "$worker_number")
-              printf '%s\0' "${disk_floor:-0}"
-            fi
-          fi
-        fi
+        # Keep the retired memory field at the existing wire position for
+        # readers deployed separately from this launcher.
+        case "${2-0}" in
+          1) printf '0\0' ;;
+          2)
+            disk_floor=$(value_for_target host_disk_floor_bytes "$worker_number")
+            printf '0\0%s\0' "${disk_floor:-0}" ;;
+          3)
+            printf '\0%s\0%s\0' "$(value_for_target host_disk_floor_bytes "$worker_number")" \
+              "$(value_for_target executor_repo_dir "$worker_number")" ;;
+        esac
       fi
     fi
     worker_number=$((worker_number + 1))

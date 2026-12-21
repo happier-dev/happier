@@ -176,18 +176,24 @@ esac
   await t.test('scoped inventory reaches the primary launcher from linked tooling without an installation', async () => {
     // The test process has workspace packages and a source loader. A sparse
     // submitter has neither, including while decoding the worker endpoints.
-    await extractWorkerTools(fileURLToPath(new URL('../../', import.meta.url)), linked);
+    const source = fileURLToPath(new URL('../../', import.meta.url));
+    await extractWorkerTools(source, linked);
+    for (const path of [commandPolicy, 'apps/stack/scripts/utils/proc/admission_memory.mjs']) {
+      await cp(join(source, path), join(linked, path));
+    }
     const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
       const { prepareExactTreeSubmission } = await import('./scripts/workspaces/commitPackageTypecheck.mjs');
       const submission = await prepareExactTreeSubmission(JSON.parse(process.argv[1]));
       console.log(JSON.stringify(submission.selection));
     `, JSON.stringify(input)], { cwd: linked, encoding: 'utf8', env: { ...submissionEnv, NODE_OPTIONS: '' } });
-    assert.deepEqual(JSON.parse(output), { repo, workers: [{
+    const selection = JSON.parse(output);
+    assert.equal(selection.repo, repo);
+    assert.deepEqual(selection.workers, [{
       name: 'nl4', connection: {
         alias: 'fixture-scoped', config: '/dev/null', cliHomeDir: '/tmp', remotePath: ['/usr/bin'],
-        hostMemoryFloorKiB: 0, executorRepoDir: '/deployed/runner',
+        executorRepoDir: '/deployed/runner',
       },
-    }] });
+    }]);
     assert.equal(existsSync(sshAttempts), false);
   });
   const coherence = { repo: linked, state: join(root, 'state') };
@@ -2634,7 +2640,7 @@ done
 [ "$1" = configured-worker ] || exit 90
 export HOME=${JSON.stringify(workerHome)}
 unset HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED
-unset HAPPIER_COMMIT_GATE_ARRIVED_AT
+unset HAPPIER_COMMIT_GATE_ARRIVED_AT HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB
 cd "$HOME" || exit
 exec /bin/bash -c "$2"
 `, 0o755);
@@ -2678,7 +2684,7 @@ case "$1" in
   --select-git-worker) printf '%s\\n' ${worker}; exit 0 ;;
 esac
 if [ "$1" = --heavyweight-admission ]; then
-  [ "\${HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB-}" = 31457280 ] || exit 93
+  [ -z "\${HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB+x}" ] || exit 93
   case "$2" in --class=dependency-install|--class=gate-package-typecheck|--class=compilation|--class=compilation-ui-tsrs|--class=compilation-ui|--class=compilation-cli|--class=compilation-server|--class=focused-validation) ;; *) exit 94;; esac
   export FIXTURE_WORKER_CLASS="\${2#--class=}"
   printf 'admit %s\\n' "$FIXTURE_WORKER_CLASS" >> ${JSON.stringify(admissionLog)}

@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
-import { isInAdmissionJobsSlice, readLinuxHostAvailableMemoryKiB, readOwnJobScopeMemoryMax, readOwnJobScopeMemoryMeasurement, readProcessJobScopeCpuUsageUsec, readProcessJobScopeOomCount, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
+import { HOST_MEMORY_EMERGENCY_KIB, isInAdmissionJobsSlice, readLinuxHostAvailableMemoryKiB, readOwnJobScopeMemoryMax, readOwnJobScopeMemoryMeasurement, readProcessJobScopeCpuUsageUsec, readProcessJobScopeOomCount, readProcessJobScopeWorkingSetKiB } from './admission_memory.mjs';
 import { getCanonicalHomeDirFromEnv } from '../paths/canonical_home.mjs';
 import { brokerAddress, HOST_ADMISSION_ROOT } from './admission_socket.mjs';
 import { resolveReleasedUserService } from './released_spawn.mjs';
@@ -258,17 +258,6 @@ function failure(reason, failureId, cause, { refusal, exact, payloadStarted } = 
   return 75;
 }
 
-export function assertPinnedHostMemoryFloor(floorKiB, { machine, availableMemoryKiB } = {}) {
-  const floor = Number(floorKiB ?? 0);
-  if (!(floor > 0)) return;
-  const available = availableMemoryKiB ?? readLinuxHostAvailableMemoryKiB();
-  if (available >= floor) return;
-  const host = machine ? ` on ${machine}` : '';
-  const observed = Number.isFinite(available) ? `${available} KiB available` : 'available memory unknown';
-  throw new AdmissionRefusal('HSTACK_HOST_MEMORY_FLOOR',
-    `host below memory floor${host} (${observed}, ${floor} KiB required), retry or pick another host`);
-}
-
 const COMPILER_MEASUREMENT_MEMORY_KIB = Object.freeze({
   [COMMIT_TYPE_COHERENCE_ADMISSION_CLASS]: 56 * 1024 * 1024,
   'compilation-cli': 24 * 1024 * 1024,
@@ -284,27 +273,25 @@ function compilerMeasurementFloorKiB(className, projects, { measureFullCoherence
   return COMPILER_MEASUREMENT_MEMORY_KIB[expectedClass];
 }
 
-function resolveWorkerCompilerScopeBudget(className, hostFloorKiB, measurementKiB) {
+function resolveWorkerCompilerScopeBudget(className, measurementKiB) {
   const scope = readOwnJobScopeMemoryMax();
-  // Retained brokers use the existing catalog cap and combined host floor.
+  // Retain the catalog crash guard when measured admission uses fewer bytes.
   const ceiling = (measurementKiB ?? HEAVYWEIGHT_COMMAND_RESOURCES[className].memoryKiB) * 1024;
   const bytes = scope ? Math.min(scope.bytes, ceiling) : ceiling;
   if (measurementKiB && (!scope || bytes !== ceiling)) {
     throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT',
       `compiler measurement requires a jobs scope that can hold ${measurementKiB} KiB`);
   }
-  return { bytes, requiredHostMemoryFloorKiB: hostFloorKiB + Math.ceil(bytes / 1024),
+  return { bytes,
     ...(Number.isFinite(scope?.bytes) ? { scopeLimitKiB: Math.floor(scope.bytes / 1024) } : {}) };
 }
 
-async function limitWorkerCompilerScope(budget, { env, machine, signal, hostMemoryFloorChecked }) {
+async function limitWorkerCompilerScope(budget, { env, signal }) {
   const scope = readOwnJobScopeMemoryMax();
   if (!scope) {
     throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT', 'worker compiler requires a dedicated user-systemd jobs scope with memory.max');
   }
   const bytes = Math.min(scope.bytes, budget.bytes);
-  // A retained broker can grant without rechecking the host at the ready handshake.
-  if (!hostMemoryFloorChecked) assertPinnedHostMemoryFloor(budget.requiredHostMemoryFloorKiB, { machine });
   if (scope.bytes > bytes) {
     try {
       const { buildSystemdUserRuntimePropertiesArgs } = await import('../../../../../packages/cli-common/src/service/systemd.ts');
@@ -561,12 +548,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     const arrivedAt = runArrivedAt;
     const ownsScope = !env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT && !env.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN;
     const ownsWorkerScope = ownsScope && process.platform === 'linux' && env.HAPPIER_DEV_TARGET_EXECUTION === '1';
-    const pinnedHostFloorKiB = process.platform === 'linux'
-      ? Number(env.HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB ?? 0) : 0;
-    const hostFloorKiB = Math.max(pinnedHostFloorKiB, Number(env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB ?? 0));
     const compilerScopeBudget = ownsWorkerScope && isTypeScriptCompilationClass(resourceClass)
-      ? resolveWorkerCompilerScopeBudget(resourceClass, hostFloorKiB, measurementKiB) : null;
-    const autoHostMemoryFloorKiB = compilerScopeBudget?.requiredHostMemoryFloorKiB ?? hostFloorKiB;
+      ? resolveWorkerCompilerScopeBudget(resourceClass, measurementKiB) : null;
     const diskFloor = env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES;
     const commandScratch = env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
     const effectiveScratch = env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR;
@@ -593,12 +576,11 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
       ...(exactAdmission && capacityWatchId ? { capacityWatchId, ...(capacityHeadId ? { capacityHeadId } : {}),
         ...(exactAdmission.capacityOfferId ? { capacityOfferId: exactAdmission.capacityOfferId } : {}) } : {}),
       ...(measurementKiB ? { compilerMemoryMeasurement: true } : compilerScopeBudget ? {
-        compilerBudget: { reserveKiB: hostFloorKiB, scopeLimitKiB: compilerScopeBudget.scopeLimitKiB },
+        compilerBudget: { reserveKiB: 0, scopeLimitKiB: compilerScopeBudget.scopeLimitKiB },
       } : {}),
       ...(queueFirst ? { queueFirst: true } : {}),
       ...(durationClass && Number.isFinite(p99DurationMs) && p99DurationMs > 0 ? { durationClass, p99DurationMs } : {}),
       cpuCost,
-      ...(autoHostMemoryFloorKiB > 0 ? { autoHostMemoryFloorKiB } : {}),
       ...(diskFloor !== undefined ? { minimumFreeBytes: /^\d+$/u.test(diskFloor) ? Number(diskFloor) : null } : {}),
       ...(requiredAdditionalBytes !== undefined ? { requiredAdditionalBytes } : {}),
       ...(diskScratch ? { diskScratch } : {}),
@@ -690,7 +672,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             selectedFloorKiB = response.floorKiB;
             const managedCompilerBudget = request.compilerBudget && response.compilerBudget === true;
             selectedCompilerScopeBudget = managedCompilerBudget
-              ? { bytes: selectedFloorKiB * 1024, requiredHostMemoryFloorKiB: hostFloorKiB + selectedFloorKiB }
+              ? { bytes: Math.max(compilerScopeBudget.bytes, selectedFloorKiB * 1024) }
               : compilerScopeBudget;
             if (measurementKiB && (selectedFloorKiB !== measurementKiB
               || (measureCompilerMemory && response.compilerMemoryMeasurement !== true))) {
@@ -782,8 +764,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               slotServer.listen(response.slotAddress, ready);
             });
             readySent = true;
-            control.write(JSON.stringify({ kind: 'ready', reportsPayloadStart: true,
-              ...(compilerScopeBudget || pinnedHostFloorKiB > 0 ? { recheckHostMemoryFloor: true } : {}) }) + '\n');
+            control.write(JSON.stringify({ kind: 'ready', reportsPayloadStart: true }) + '\n');
           }
           if (response.kind === 'admitted' && response.inheritedSlot !== undefined) {
             if (requiredAdditionalBytes > 0 && (className !== 'dependency-install' || response.coveredInstallBytes !== requiredAdditionalBytes)) {
@@ -836,8 +817,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             const report = line => Promise.all([...slotConnections].map(socket =>
               new Promise(done => socket.write(JSON.stringify(line) + '\n', () => done()))));
             const compilerScope = selectedCompilerScopeBudget
-              ? await limitWorkerCompilerScope(selectedCompilerScopeBudget, { env: acquiredEnv, machine, signal: cancellation.signal,
-                hostMemoryFloorChecked: response.hostMemoryFloorChecked === true })
+              ? await limitWorkerCompilerScope(selectedCompilerScopeBudget, { env: acquiredEnv, signal: cancellation.signal })
               : null;
             if (measurementKiB && compilerScope.bytes !== compilerScopeBudget.bytes) {
               throw new AdmissionRefusal('HSTACK_COMPILER_MEMORY_LIMIT',
@@ -867,7 +847,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
                 const event = measureFullCoherenceMemory ? 'HSTACK_COHERENCE_MEMORY_MEASUREMENT' : 'HSTACK_COMPILER_MEMORY_MEASUREMENT';
                 console.error(event + ' ' + JSON.stringify({
                   unit: compilerScope.unit, capBytes: compilerScope.bytes, reservedKiB: selectedFloorKiB,
-                  hostRequiredKiB: autoHostMemoryFloorKiB, treeIds, status: result, ...readOwnJobScopeMemoryMeasurement(),
+                  hostRequiredKiB: HOST_MEMORY_EMERGENCY_KIB + selectedFloorKiB, treeIds, status: result, ...readOwnJobScopeMemoryMeasurement(),
                 }));
               }
               if (result === 134 && isTypeScriptCompilationClass(className)) {
@@ -1466,10 +1446,10 @@ export async function runAdmissionClient(argv = process.argv.slice(2)) {
   const measureCompilerMemory = options.includes('--measure-cli-compiler-memory');
   if (options.some(option => ['--sample', '--queue-snapshot', '--active-count', '--waiting-count', '--unreserved-memory', '--check'].includes(option))) {
     const resourceClass = value('class');
-    const reserveKiB = Number(process.env.HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB ?? NaN);
-    const workerMemoryPolicy = Number.isSafeInteger(reserveKiB) && reserveKiB >= 0
-      ? isTypeScriptCompilationClass(resourceClass) ? { compilerBudget: { reserveKiB } } : { autoHostMemoryFloorKiB: reserveKiB }
-      : {};
+    // Retained brokers recognize a named placement probe by this field.
+    // Zero asks for an offer projection without adding a host reserve.
+    const workerMemoryPolicy = process.env.HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB === undefined ? {}
+      : isTypeScriptCompilationClass(resourceClass) ? { compilerBudget: { reserveKiB: 0 } } : { autoHostMemoryFloorKiB: 0 };
     const sample = await requestAdmissionSample(root, options.includes('--check')
       ? { kind: 'check', className: value('class'), floorKiB: Number(value('floor-kib')),
         cpuCost: resolveAdmissionCpuCost(value('class')) }

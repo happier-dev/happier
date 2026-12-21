@@ -16,6 +16,7 @@ import { REQUIRED_MANAGED_LIMA_GUEST_TOOLCHAIN } from '../managed_lima/guest_too
 import { DEFAULT_LOAD_PROBE_TTL_MS } from './config.mjs';
 import { resolveRemoteStackStorageDir } from './stack_paths.mjs';
 import { collectWorkspacePackageJsonPaths, isYarnWorkspace } from '../proc/workspace_package_manifests.mjs';
+import { HOST_MEMORY_EMERGENCY_KIB } from '../proc/admission_memory.mjs';
 import { resolveDependencyRefreshLockPath } from '../proc/dependency_refresh.mjs';
 import { nativeTestPreparationDeclaration, readNativeTestPreparationDemand } from '../fs/nativeTestInputs.mjs';
 import { resolveWorkspaceTypeScriptCompilerArgs } from '../../../../../packages/cli-common/workspaceChildBuildEnv.mjs';
@@ -1642,21 +1643,6 @@ function renderNativeCpuPolicy() {
   ];
 }
 
-const HOST_MEMORY_FLOOR_CLASSES = Object.entries(HEAVYWEIGHT_COMMAND_RESOURCES)
-  .filter(([className, resource]) => className === 'package-dist' || className === SOURCE_RELOAD_ADMISSION_CLASS
-    || ['compilation', 'runtime-build', 'source-bundle', 'source-web-export'].includes(resource.diskClass))
-  .map(([className]) => className);
-
-export function commandUsesHostMemoryFloor(policy, commandArgs) {
-  if (FOCUSED_TEST_ADMISSION_CLASSES.includes(policy.heavyClass) || policy.heavyClass === 'native-source-test') return false;
-  const placementClass = policy.placementHeavyClass || policy.heavyClass;
-  if (policy.heavyClass === 'validation' && policy.testRunner === '1') {
-    const facts = normalizeCommandArguments(commandArgs);
-    if (facts.nativeTest === '1' && facts.nativeTestPath) return false;
-  }
-  return HOST_MEMORY_FLOOR_CLASSES.includes(placementClass) || (placementClass === 'validation' && policy.testRunner === '1');
-}
-
 export function renderNativeCommandPolicy() {
   const [serialSegment, parallelSegment] = EXPORT_MEMORY_SEGMENTS.map(segment =>
     `b=${segment.baseNumerator}; n=${segment.numerator}; d=${segment.denominator}`);
@@ -1672,9 +1658,9 @@ export function renderNativeCommandPolicy() {
     // attempts, using OpenSSH's integral-second unit. This is independent of
     // configured cache reuse; it must not shorten exact or payload connections.
     `placement_probe_connect_timeout_seconds() { printf '%s' '${Math.max(1, Math.floor(DEFAULT_LOAD_PROBE_TTL_MS / 2 / 1000))}'; }`,
+    `host_memory_emergency_kib=${HOST_MEMORY_EMERGENCY_KIB}`,
     ...renderNativeCpuPolicy(),
     `heavyweight_focused_test_class() { case "$1" in ${FOCUSED_TEST_ADMISSION_CLASSES.join('|')}) return 0 ;; *) return 1 ;; esac; }`,
-    `heavyweight_host_memory_floor_class() { case "$1" in ${HOST_MEMORY_FLOOR_CLASSES.join('|')}) return 0 ;; *) return 1 ;; esac; }`,
     'heavyweight_memory_floor_kib() {',
     '  case "$1" in',
     ...Object.keys(HEAVYWEIGHT_COMMAND_RESOURCES).map(name => `    ${name}) heavyweight_policy_floor=${posixQuote(String(resolveHeavyweightMemoryFloorKiB(name)))} ;;`),
@@ -3577,16 +3563,13 @@ export function parseExecutionWorkerConnections(output, { resourceFloors, endpoi
   const fieldCount = endpoints ? 8 : resourceFloors ? 7 : 6;
   const connections = new Map();
   for (let i = 0; i + fieldCount <= fields.length - 1; i += fieldCount) {
-    const [name, alias, config, cliHomeDir, remotePath, floor, diskFloor, executorRepoDir] = fields.slice(i, i + fieldCount);
-    const hostMemoryFloorKiB = endpoints && floor === '' ? undefined : Number(floor);
+    const [name, alias, config, cliHomeDir, remotePath, , diskFloor, executorRepoDir] = fields.slice(i, i + fieldCount);
     const hostDiskFloorBytes = endpoints && diskFloor === '' ? undefined : Number(diskFloor);
     if (!name || !alias || !config || !cliHomeDir) continue;
-    if (hostMemoryFloorKiB !== undefined && (!Number.isSafeInteger(hostMemoryFloorKiB) || hostMemoryFloorKiB < 0)) continue;
     if ((resourceFloors || endpoints) && hostDiskFloorBytes !== undefined
       && (!/^\d+$/u.test(diskFloor ?? '') || !Number.isSafeInteger(hostDiskFloorBytes))) continue;
     if (endpoints && !posix.isAbsolute(executorRepoDir)) continue;
     connections.set(name, { alias, config, cliHomeDir,
-      ...(hostMemoryFloorKiB !== undefined ? { hostMemoryFloorKiB } : {}),
       ...((resourceFloors || endpoints) && hostDiskFloorBytes !== undefined ? { hostDiskFloorBytes } : {}),
       ...(endpoints ? { executorRepoDir } : {}), remotePath: remotePath.split(':').filter(Boolean) });
   }

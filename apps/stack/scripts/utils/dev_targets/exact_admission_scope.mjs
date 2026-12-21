@@ -82,7 +82,7 @@ async function forwardAttemptOutput(readable, observe, isPayload, forward) {
 }
 
 function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWatchId, capacityHeadId, capacityOfferId,
-  hostMemoryFloorKiB, hostDiskFloorBytes }, cliHomeDir, worker) {
+  hostDiskFloorBytes }, cliHomeDir, worker) {
   const execution = randomUUID();
   // The launcher's Go-only check resolves the executable with command -v.
   // Other requirements may hand scratch to external readiness probes.
@@ -90,7 +90,6 @@ function startAttempt({ attemptId, admission, arrivedAt, queueFirst, capacityWat
   const env = { ...process.env, HAPPIER_REMOTE_EXEC_LIFELINE: '1', HAPPIER_REMOTE_EXEC_CONTROL_STDIN: '1',
     HAPPIER_REMOTE_EXEC_OWN_JOB_SCOPE: '1',
     HAPPIER_REMOTE_EXEC_EXACT_LAUNCH: canReserveEmptyScratch ? '1' : '0' };
-  if (hostMemoryFloorKiB !== undefined) env.HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB = String(hostMemoryFloorKiB);
   if (hostDiskFloorBytes !== undefined) env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES = String(hostDiskFloorBytes);
   if (env.TMPDIR === env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP) delete env.TMPDIR;
   delete env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
@@ -229,9 +228,8 @@ async function runScope(cliHomeDir, worker) {
           send({ kind: 'settled', attemptId, status: 75, code: 'worker-admission-broker-disconnected' });
           continue;
         }
-        if ([frame.hostMemoryFloorKiB, frame.hostDiskFloorBytes].some(
-          floor => floor !== undefined && (!Number.isSafeInteger(floor) || floor < 0),
-        )) {
+        if (frame.hostDiskFloorBytes !== undefined
+          && (!Number.isSafeInteger(frame.hostDiskFloorBytes) || frame.hostDiskFloorBytes < 0)) {
           send({ kind: 'settled', attemptId, status: 75, code: 'HSTACK_INVALID_ADMISSION' });
           continue;
         }

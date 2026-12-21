@@ -195,7 +195,7 @@ fi
 placement_mode=$mode
 if [[ $home_ui == true ]]; then placement_mode=both; fi
 selection=$(node "$placement" select "$target_override" "$reuse_label" "$placement_mode")
-IFS=$'\t' read -r target ssh_host ssh_config target_home dns memory_high memory_max executor_dir disk_floor <<< "$selection"
+IFS=$'\t' read -r target ssh_host ssh_config target_home dns executor_dir disk_floor <<< "$selection"
 printf 'Seat %s owned by %s on %s\n' "$label" "$owner" "$target" >&2
 base=$revision
 bundle=
@@ -212,7 +212,7 @@ if [[ $current_source == false ]]; then
     printf 'Source bundle ready (%s bytes) from %s\n' "$(wc -c < "$bundle")" "$base" >&2
   fi
 fi
-start_args=("$target_home" "$owner" "$mode" "$label" "$revision" "$home_origin" "$reuse_label" "$home_wait" "$dns" "$home_ui" "$base" "$memory_high" "$memory_max" "${home_env[@]}")
+start_args=("$target_home" "$owner" "$mode" "$label" "$revision" "$home_origin" "$reuse_label" "$home_wait" "$dns" "$home_ui" "$base" "${home_env[@]}")
 if [[ -n "$home_stack" ]]; then
   result=$(start_at_home_cut "${start_args[@]}")
 else

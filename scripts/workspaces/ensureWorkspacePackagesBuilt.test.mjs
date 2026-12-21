@@ -158,11 +158,7 @@ process.exitCode = result.status ?? 1;
     workspaceBuildBoundary: { ...defaultWorkspaceBuildBoundary, workerLauncherPath: launcher } };
   let build;
   if (preparation === 'plugin-pack') {
-    // The host passes its raw-memory floor while the jobs budget cannot fit the SDK build.
-    const gib = 1024 * 1024;
-    await native.setMemoryObservation({ hostAvailableMemoryKiB: 27 * gib, availableMemoryKiB: 1, totalMemoryKiB: 70 * gib });
-    withPatchedProcessEnv(t, { ...env, HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB: undefined,
-      HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB: String(25 * gib) });
+    withPatchedProcessEnv(t, env);
     build = prepareSourceDevAuthorPackages({ repoRoot, packageNames: [name], signal: t.signal });
   } else if (preparation === 'named') {
     build = ensureWorkspacePackagesBuiltByName(repoRoot, [name], buildOptions);

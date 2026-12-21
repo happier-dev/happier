@@ -9,6 +9,7 @@ import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
 import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 import { resolveHeavyweightMemoryFloorKiB } from '../dev_targets/remote_commands.mjs';
+import { HOST_MEMORY_EMERGENCY_KIB } from '../proc/admission_memory.mjs';
 
 import { buildNodeTestArgs, runNodeTestFiles, runStackTestFiles } from './test_process.mjs';
 
@@ -43,7 +44,7 @@ test('Stack suite admission covers a nested source bundle when no capacity remai
   const fixture = await createTempFixture(t);
   const native = await installNativeAdmissionFixture({ root: fixture.root });
   const { launcher, memoryOverridePath } = native;
-  const floor = resolveHeavyweightMemoryFloorKiB('source-bundle');
+  const floor = HOST_MEMORY_EMERGENCY_KIB + resolveHeavyweightMemoryFloorKiB('source-bundle');
   await native.setMemoryObservation({ availableMemoryKiB: floor, totalMemoryKiB: floor });
   writeFakeBin({ root: fixture.root, name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
   const file = fixture.path('nested.test.mjs');

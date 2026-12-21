@@ -6,9 +6,7 @@ import { basename } from 'node:path';
 const jobsSlice = uid => `/user.slice/user-${uid}.slice/user@${uid}.service/happier.slice/happier-jobs.slice`;
 const jobsSliceDirectory = () => `/sys/fs/cgroup${jobsSlice(process.getuid())}`;
 
-/** Remote dispatch wrappers place queued admission clients inside the jobs
- * slice (nl1 2026-11-14: 103 clients, 8,066 MiB PSS), so their own pages are
- * charged to the headroom they wait for. Clients elsewhere are not. */
+/** Native reentry can reuse an existing jobs slice for the payload. */
 export function isInAdmissionJobsSlice(pid) {
   try {
     const path = readFileSync(`/proc/${pid}/cgroup`, 'utf8').match(/^0::(.*)$/m)?.[1] ?? '';
@@ -29,10 +27,6 @@ function readJobScopePath(pid, read) {
   const path = readProcessCgroup(pid, read);
   return path.startsWith(`${jobsSlice(process.getuid())}/`)
     && /\/happier-jobs-\d+-[^/]+\.scope$/.test(path) ? path : null;
-}
-
-export function readProcessAdmissionJobScope(pid, read = readFileSync) {
-  try { return readJobScopePath(pid, read); } catch { return null; }
 }
 
 /** Read resources only from a dedicated scope attributable to this workload. */
@@ -179,10 +173,8 @@ export function readOwnJobScopeMemoryMeasurement(read = readFileSync) {
   } catch { return { peakBytes, events: null }; }
 }
 
-// Keep the last tenth of installed memory available for other host processes.
-export function hostMemoryMarginKiB(hostTotalMemoryKiB) {
-  return Math.ceil(hostTotalMemoryKiB / 10);
-}
+// Host emergency level is 10 decimal GB. Linux MemAvailable is in KiB.
+export const HOST_MEMORY_EMERGENCY_KIB = 10_000_000_000 / 1024;
 
 export function readLinuxHostAvailableMemoryKiB(memory = readFileSync('/proc/meminfo', 'utf8')) {
   return Number(/^MemAvailable:\s+(\d+)/m.exec(memory)?.[1]);
@@ -226,7 +218,7 @@ export function readLinuxHostMemory() {
   const swapUsedKiB = Math.max(0, swapTotalKiB - swapFreeKiB);
   const swapCachedKiB = Number(/^SwapCached:\s+(\d+)/m.exec(memory)?.[1] ?? 0);
   // MemAvailable already charges resident Shmem and the resident swap cache.
-  // Keep headroom for pages currently held only in swap to return to RAM.
+  // Report swap separately. It is not a second reservation against MemAvailable.
   const swappedOutKiB = Math.max(0, swapUsedKiB - swapCachedKiB);
   // Sibling slices can stall at their own memory.high with plenty of host
   // RAM left. Admission gates on its jobs slice, with host PSI for hosts
@@ -237,36 +229,8 @@ export function readLinuxHostMemory() {
     ...(memoryFullPressureAvg10 === undefined ? {} : { memoryFullPressureAvg10 }) };
 }
 
-export function readLinuxAdmissionMemory({ waitingResidentMemoryKiB = 0, waitingSliceResidentMemoryKiB = 0 } = {}) {
-  const hostMemory = readLinuxHostMemory();
-  const { hostAvailableMemoryKiB, hostTotalMemoryKiB, swappedOutKiB } = hostMemory;
-  const availableMemoryKiB = Math.max(0,
-    Math.min(hostTotalMemoryKiB, hostAvailableMemoryKiB + waitingResidentMemoryKiB) - swappedOutKiB);
-  const cgroup = jobsSliceDirectory();
-  const readLimit = name => {
-    try {
-      const value = readFileSync(`${cgroup}/${name}`, 'utf8').trim();
-      return value === 'max' ? Infinity : Number(value);
-    } catch (error) {
-      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return Infinity;
-      throw error;
-    }
-  };
-  const limit = Math.min(readLimit('memory.high'), readLimit('memory.max'));
-  if (limit === Infinity) return { ...hostMemory, availableMemoryKiB, totalMemoryKiB: hostTotalMemoryKiB };
-  // memory.high is the kernel's existing throttle boundary, not a new budget.
-  // A finite limit requires its usage observation; never fall back to the host
-  // when that observation is unavailable.
-  const current = Number(readFileSync(`${cgroup}/memory.current`, 'utf8').trim());
-  // File LRUs and reclaimable slab can be reclaimed under memory pressure.
-  // Crediting only inactive_file discarded windows2's active file cache and
-  // reclaimable slab (7.4 GiB, 2026-11-13). Anonymous/shmem and unevictable
-  // pages stay charged. Keep both the slice limit and host MemAvailable caps.
-  const stat = readFileSync(`${cgroup}/memory.stat`, 'utf8');
-  const inactiveFile = Number(/^inactive_file\s+(\d+)/m.exec(stat)?.[1]);
-  const activeFile = Number(/^active_file\s+(\d+)/m.exec(stat)?.[1] ?? 0);
-  const reclaimableSlab = Number(/^slab_reclaimable\s+(\d+)/m.exec(stat)?.[1] ?? 0);
-  const workingSet = Math.max(0, current - inactiveFile - activeFile - reclaimableSlab - waitingSliceResidentMemoryKiB * 1024);
-  return { ...hostMemory, totalMemoryKiB: Math.min(hostTotalMemoryKiB, Math.floor(limit / 1024)),
-    availableMemoryKiB: Math.min(availableMemoryKiB, Math.max(0, Math.floor((limit - workingSet) / 1024))) };
+export function readLinuxAdmissionMemory() {
+  const host = readLinuxHostMemory();
+  // The jobs slice is a kernel crash guard. Only live host memory funds offers.
+  return { ...host, availableMemoryKiB: host.hostAvailableMemoryKiB, totalMemoryKiB: host.hostTotalMemoryKiB };
 }

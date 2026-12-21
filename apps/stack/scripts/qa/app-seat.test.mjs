@@ -34,26 +34,20 @@ done <<EOF
 $command
 EOF
 case "$host" in
-  nl1) printf 'linux\n134217728\n83886080\nnl1.test\n'; jobs=103079215104; load=.3;;
-  nl3) printf 'linux\n268435456\n125829120\nnl3.test\n'; jobs=206158430208; load=.2;;
-  nl4) printf 'linux\n524288000\n314572800\nnl4.test\n'; jobs=429496729600; load=1.2
-    if [ "\${TEST_CONTROLLER_FIRST:-}" = yes ]; then jobs=111669149696; load=.1; fi;;
-  nl2) [ "\${TEST_OTHER:-}" = yes ] || exit 1
-    printf 'linux\n201326592\n167772160\nnl2.test\n'; jobs=137438953472; load=.1;;
+  nl1) available=83886080; load=.3;;
+  nl3) available=125829120; load=.2;;
+  nl4) available=314572800; load=1.2;;
+  nl2) [ "\${TEST_OTHER:-}" = yes ] || exit 1; available=167772160; load=.1;;
   *) exit 2;;
 esac
 case "\${TEST_SEAT_PRESSURE:-none}:$host" in
-  nl3:nl3) echo 45097156608;;
-  all:nl1) echo 24696061952;;
-  all:nl3) echo 50465865728;;
-  *) echo 8589934592;;
+  nl3:nl3|all:nl1|all:nl3) available=10000000;;
 esac
+worker="$host-worker.test"
 if [ "\${TEST_CONTROLLER_FIRST:-}:$host" = yes:nl4 ]; then
-  printf 'MemoryHigh=%s\nMemoryMax=%s\n%s\n%s\n' "$jobs" "$jobs" "$TEST_HOSTNAME" "$load"
-else
-  printf 'MemoryHigh=%s\nMemoryMax=infinity\n%s-worker.test\n%s\n' "$jobs" "$host" "$load"
-fi`,
-    systemctl: 'echo MemoryMax=77309411328',
+  worker=$TEST_HOSTNAME; load=.1
+fi
+printf 'linux\n%s\n%s.test\n%s\n%s\n' "$available" "$host" "$worker" "$load"`,
     df: `free=30000000
 if [ "\${TEST_DISK_PRESSURE:-}" = yes ]; then
   case "$TEST_HOST" in nl3) free=19531249;; esac
@@ -106,7 +100,7 @@ printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\nfixture 40000
   assert.equal(flow().stdout.trim(), 'nl4');
 });
 
-test('seat admission spends the residual host budget after both jobs slices and the controller reserve', t => {
+test('seat placement leaves 10 GB of live host memory after the measured peak for each mode', t => {
   const root = mkdtempSync(join(tmpdir(), 'app-seat-budget-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   execFileSync('git', ['init', '--quiet', root]);
@@ -114,11 +108,10 @@ test('seat admission spends the residual host budget after both jobs slices and 
   mkdirSync(bin);
   for (const [command, body] of Object.entries({
     git: 'if [ "$1" = ls-remote ]; then printf "%040d refs/heads/v0.3\\n" 1; else exec "$TEST_GIT" "$@"; fi',
-    systemctl: 'printf "MemoryHigh=60129542144\\nMemoryMax=%s\\n" "$CONTROLLER_MAX"',
     ssh: [
       'for arg; do last=$arg; done',
       'case "$last" in',
-      '  *" app-seat memory-current"*) printf "linux\\n524288000\\n209715200\\nnl4.test\\n%s\\nMemoryHigh=94489280512\\nMemoryMax=111669149696\\n%s\\n1.2\\n" "$SEAT_CURRENT" "$CONTROLLER_HOST";;',
+      '  *"/proc/meminfo"*) case "$last" in *MemoryHigh*|*MemoryMax*|*memory-current*) exit 85;; esac; printf "linux\\n%s\\nnl4.test\\n%s\\n1.2\\n" "$MEM_AVAILABLE" "$CONTROLLER_HOST";;',
       '  "node --input-type=module -e "*) printf "%s\\n" "$last" > "$TEST_FINITE_START"; printf "https://nl4.test:9480\\n19480\\nnone\\nSOURCE %040d\\n" 1;;',
       '  *" app-seat \'prepare\' "*) printf "%s\\n" "$last" > "$TEST_PREPARE";;',
       '  *" app-seat \'fetch-base\' "*) :;;',
@@ -131,41 +124,38 @@ test('seat admission spends the residual host budget after both jobs slices and 
   const config = join(root, 'dev-targets.json');
   writeFileSync(config, JSON.stringify({ version: 3, targets: [{
     name: 'nl4', platform: 'posix', ssh: 'nl4', repoDir: '/mirror', cliHomeDir: '/worker/nl4', hostDiskFloorBytes: 8_600_000_000,
+    autoHostMemoryFloorKiB: 75_000_000,
   }] }));
   const prepare = join(root, 'prepare');
-  const belowThrottle = roomMiB => String(36_238_786_560 - roomMiB * 1024 ** 2);
+  const withEmergencyRoom = peakBytes => String((10_000_000_000 + peakBytes) / 1024);
   const env = {
     ...process.env, PATH: bin + ':' + process.env.PATH, HAPPIER_EXEC_CONFIG_PATH: config,
     TEST_GIT: execFileSync('which', ['git'], { encoding: 'utf8' }).trim(),
     CONTROLLER_HOST: execFileSync('hostname', { encoding: 'utf8' }).trim(),
-    CONTROLLER_MAX: '77309411328', SEAT_CURRENT: belowThrottle(19_255), TEST_PREPARE: prepare,
+    TEST_PREPARE: prepare,
     TEST_FINITE_START: join(root, 'finite-start'),
   };
   const flow = (...args) => spawnSync('bash', [launcher, ...args], { cwd: root, env, encoding: 'utf8' });
   const startApp = () => flow('start', '--only=app', '--owner=lane-a', '--home=https://home.test', 'demo');
-  env.SEAT_CURRENT = belowThrottle(19_254);
+  env.MEM_AVAILABLE = withEmergencyRoom(20_189_880_320 - 1024);
   const refused = startApp();
   assert.notEqual(refused.status, 0, 'Metro admission needs room for its measured peak');
-  assert.match(refused.stderr, /19254 MiB free, 19255 MiB required/);
+  assert.match(refused.stderr, /insufficient QA seat headroom/);
   assert.equal(existsSync(env.TEST_FINITE_START), false);
 
-  env.SEAT_CURRENT = belowThrottle(19_255);
+  env.MEM_AVAILABLE = withEmergencyRoom(20_189_880_320);
   const start = startApp();
   assert.equal(start.status, 0, start.stderr);
   assert.equal(existsSync(prepare), false, 'seat preparation must happen inside the finite startup grant');
   const command = readFileSync(env.TEST_FINITE_START, 'utf8').trimEnd();
   assert.match(command, /-- '\/mirror' '8600000000'/);
-  assert.match(command, /'36238786560' '48318382080'$/);
-  env.SEAT_CURRENT = belowThrottle(14_679);
-  assert.match(flow('placement').stderr, /14679 MiB free, 14680 MiB required/);
-  env.SEAT_CURRENT = belowThrottle(14_680);
-  assert.equal(flow('placement').stdout.trim(), 'nl4');
-  env.SEAT_CURRENT = belowThrottle(4_016);
-  assert.match(flow('placement', '--only=home').stderr, /4016 MiB free, 4017 MiB required/);
-  env.SEAT_CURRENT = belowThrottle(4_017);
-  assert.equal(flow('placement', '--only=home').stdout.trim(), 'nl4');
-  env.CONTROLLER_MAX = 'infinity';
-  assert.match(flow('placement').stderr, /controller.*hard memory cap/);
+  assert.match(command, /'nl4\.test' 'false' 'current'$/);
+  for (const [options, peakBytes] of [[[], 15_392_083_968], [['--only=home'], 4_211_683_328]]) {
+    env.MEM_AVAILABLE = withEmergencyRoom(peakBytes - 1024);
+    assert.match(flow('placement', ...options).stderr, /insufficient QA seat headroom/);
+    env.MEM_AVAILABLE = withEmergencyRoom(peakBytes);
+    assert.equal(flow('placement', ...options).stdout.trim(), 'nl4');
+  }
 });
 
 test('seat list and stop are scoped to the recorded owner and exact unit', t => {
@@ -518,13 +508,12 @@ function seatWorkerFixture(t, files = {}) {
   const bin = join(root, 'bin');
   const source = join(root, 'source');
   const state = join(root, 'app-seats');
-  const cgroup = join(root, 'cgroup');
   const config = join(root, 'config');
+  const slice = join(config, 'systemd/user/happier-qa.slice');
+  const sliceConfiguration = '[Slice]\nMemoryMax=2097152\n';
   const store = join(root, 'pnpm-store with space');
-  for (const dir of [bin, state, cgroup, join(config, 'systemd/user')]) mkdirSync(dir, { recursive: true });
-  writeFileSync(join(config, 'systemd/user/happier-qa.slice'), '');
-  writeFileSync(join(cgroup, 'memory.high'), '1048576\n');
-  writeFileSync(join(cgroup, 'memory.max'), '2097152\n');
+  for (const dir of [bin, state, join(config, 'systemd/user')]) mkdirSync(dir, { recursive: true });
+  writeFileSync(slice, sliceConfiguration);
   execFileSync('git', ['init', '--quiet', source]);
   writeFileSync(join(source, 'package.json'), '{"packageManager":"pnpm@12.14.0+sha512.fixture"}\n');
   for (const [file, contents] of Object.entries(files)) {
@@ -537,13 +526,15 @@ function seatWorkerFixture(t, files = {}) {
   execFileSync('git', ['clone', '--quiet', '--bare', source, join(state, 'source.git')]);
   const revision = execFileSync('git', ['-C', source, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   const env = {
-    ...process.env, PATH: bin + ':' + process.env.PATH, XDG_CONFIG_HOME: config, TEST_CGROUP: cgroup,
+    ...process.env, PATH: bin + ':' + process.env.PATH, XDG_CONFIG_HOME: config,
     pnpm_config_store_dir: store,
   };
   return {
     root,
     state,
     env,
+    slice,
+    sliceConfiguration,
     mock(commands) {
       for (const [command, body] of Object.entries(commands)) {
         writeFileSync(join(bin, command), '#!/bin/sh\n' + body + '\n', { mode: 0o755 });
@@ -552,7 +543,7 @@ function seatWorkerFixture(t, files = {}) {
     start(mode, label, ...pairs) {
       return spawnSync('bash', [
         worker, 'start', root, 'lane-a', mode, label, revision, 'https://peer.test', '-', 'default',
-        'worker.test', 'false', revision, '1048576', '2097152', ...pairs,
+        'worker.test', 'false', revision, ...pairs,
       ], { env, encoding: 'utf8' });
     },
   };
@@ -561,13 +552,14 @@ function seatWorkerFixture(t, files = {}) {
 test('a failed seat install passes the worker store and retires its partial checkout', { skip: process.platform !== 'linux' }, t => {
   const fixture = seatWorkerFixture(t);
   fixture.mock({
-    systemctl: 'case "$2" in show) printf "/../../..%s\n" "$TEST_CGROUP";; is-active) exit 3;; esac',
+    systemctl: 'case "$2" in is-active) exit 3;; daemon-reload|set-property) exit 99;; esac',
     pnpm: 'printf "12.14.0\n"',
-    'systemd-run': 'for arg; do if [ "$arg" = "--store-dir=$pnpm_config_store_dir" ]; then echo fixture-install-failed; exit 42; fi; done; exit 99',
+    'systemd-run': 'case "$2" in --slice=happier-qa.slice) ;; *) exit 99;; esac; for arg; do if [ "$arg" = "--store-dir=$pnpm_config_store_dir" ]; then echo fixture-install-failed; exit 42; fi; done; exit 99',
   });
   const result = fixture.start('app', 'demo');
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Install failed .*exit 42/);
+  assert.equal(readFileSync(fixture.slice, 'utf8'), fixture.sliceConfiguration);
   assert.equal(existsSync(join(fixture.state, 'demo', 'checkout')), false, 'failed startup retires its worktree');
   assert.match(readFileSync(join(fixture.state, 'demo', 'install.log'), 'utf8'), /fixture-install-failed/);
 });
@@ -586,10 +578,7 @@ test('Home seats advertise the caller public origin and default to their own ing
   fixture.env.TEST_SERVICE_ARGS = join(fixture.root, 'service-args');
   fixture.env.TEST_LISTENER_PID = String(process.pid);
   fixture.mock({
-    systemctl: `case "$2:$3" in
-      show:happier-qa.slice) printf "/../../..%s\n" "$TEST_CGROUP";;
-      show:*) cut -d: -f3 "/proc/$TEST_LISTENER_PID/cgroup";;
-    esac`,
+    systemctl: 'case "$2" in show) cut -d: -f3 "/proc/$TEST_LISTENER_PID/cgroup";; esac',
     pnpm: 'printf "12.14.0\n"',
     'systemd-run': 'case "$*" in *--wait*) ;; *) printf "%s\n" "$@" > "$TEST_SERVICE_ARGS";; esac',
     ss: 'case "$*" in *"( sport"*) ;; *) echo "pid=$TEST_LISTENER_PID";; esac',
@@ -629,8 +618,8 @@ test('one command starts a paired bed at the revision acquired by the worker and
       'for arg; do case "$arg" in nl1|nl3|nl4) host=$arg;; -n) no_stdin=yes;; esac; last=$arg; done',
       'case "$last" in *" app-seat \'list\' "*) if [ "${no_stdin:-no}" != yes ]; then cat >/dev/null; fi;; esac',
       'case "$last" in',
-      '  *" app-seat memory-current"*) case "$host" in nl1) m=130000000;; *) m=80000000;; esac; printf "linux\\n200000000\\n%s\\n%s.test\\n0\\nMemoryHigh=161061273600\\nMemoryMax=infinity\\n%s-worker.test\\n.2\\n" "$m" "$host" "$host";;',
-      '  "node --input-type=module -e "*"\'demo\' \'current\' "*" \'current\' "*) if [ "$host" != nl1 ]; then exit 86; fi; printf "%s\\n" https://nl1.test:9480 19480 none https://nl1.test:9481 19481 "SOURCE $TEST_REVISION";;',
+      '  *"/proc/meminfo"*) case "$host" in nl1) m=130000000;; *) m=80000000;; esac; printf "linux\\n%s\\n%s.test\\n%s-worker.test\\n.2\\n" "$m" "$host" "$host";;',
+      '  "node --input-type=module -e "*"\'demo\' \'current\' "*" \'current\'"*) if [ "$host" != nl1 ]; then exit 86; fi; printf "%s\\n" https://nl1.test:9480 19480 none https://nl1.test:9481 19481 "SOURCE $TEST_REVISION";;',
       '  "node --input-type=module -e "*"\'viewer\' \'current\' "*"\'HAPPIER_PUBLIC_SERVER_URL=https://viewer.test:10004\'"*) printf "%s\\n" https://nl1.test:9480 19480 none "SOURCE $TEST_REVISION";;',
       '  "node --input-type=module -e "*"\'named\' \'home-cut\' "*)',
       '    cp "$TEST_NEXT_HOME_RELOAD" "$TEST_HOME_RELOAD"',

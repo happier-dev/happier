@@ -5,15 +5,6 @@ set -euo pipefail
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 seat_slice=happier-qa.slice
 
-seat_memory_current() {
-  local cgroup
-  cgroup=$(systemctl --user show "$seat_slice" -p ControlGroup --value)
-  if [[ -z "$cgroup" ]]; then
-    printf '0\n'
-  else
-    cat "/sys/fs/cgroup$cgroup/memory.current"
-  fi
-}
 seat_unit() {
   local role=metro
   if [[ $2 != app ]]; then role=server; fi
@@ -26,41 +17,10 @@ require_owner() {
     [[ $recorded_owner == "$2" ]] || fail 'Seat does not belong to this lane'
 }
 
-prepare_slice() {
-  local state=$1 memory_high=$2 memory_max=$3
-  local dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user" file tmp cgroup current high max
-  file="$dir/$seat_slice"
-  mkdir -p "$dir"
-  (
-    flock 7
-    if [[ ! -f "$file" ]]; then
-      tmp=$(mktemp "$dir/.$seat_slice.XXXXXX")
-      printf '[Unit]\nDescription=Disposable Happier QA seats\n[Slice]\nMemoryHigh=%s\nMemoryMax=%s\n' "$memory_high" "$memory_max" > "$tmp"
-      mv "$tmp" "$file"
-      systemctl --user daemon-reload
-    fi
-    systemctl --user start "$seat_slice"
-    cgroup=$(systemctl --user show "$seat_slice" -p ControlGroup --value)
-    [[ -n "$cgroup" ]] || fail "$seat_slice has no active cgroup"
-    cgroup="/sys/fs/cgroup$cgroup"
-    read -r high < "$cgroup/memory.high"
-    read -r max < "$cgroup/memory.max"
-    if [[ $high != "$memory_high" || $max != "$memory_max" ]]; then
-      read -r current < "$cgroup/memory.current"
-      (( current < memory_high )) || fail "$seat_slice is already above the proposed memory throttle"
-      systemctl --user set-property "$seat_slice" "MemoryHigh=$memory_high" "MemoryMax=$memory_max"
-      read -r high < "$cgroup/memory.high"
-      read -r max < "$cgroup/memory.max"
-      [[ $high == "$memory_high" && $max == "$memory_max" ]] || fail "$seat_slice did not apply the proposed memory limits"
-    fi
-  ) 7>"$state/slice.lock"
-}
-
 prepare() {
   local state="$1/app-seats" owner=$2 mode=$3 label=$4 seat="$1/app-seats/$4"
   umask 077
   mkdir -p "$state"
-  prepare_slice "$state" "$5" "$6"
   (
     flock 7
     if ! git -C "$state/source.git" rev-parse --is-bare-repository >/dev/null 2>&1; then
@@ -542,8 +502,8 @@ start_seat() {
     launch_args[4]=$revision
     base=$revision
   fi
-  prepare "$target_home" "$owner" "$mode" "$label" "${12}" "${13}"
-  shift 13
+  prepare "$target_home" "$owner" "$mode" "$label"
+  shift 11
   # On failed or interrupted startup, stop any detached writes before the
   # admission client releases its reservation.
   printf -v cleanup_args ' %q' "$target_home" "$owner" "$label"
@@ -562,7 +522,6 @@ start_seat() {
 }
 
 case "$1" in
-  memory-current) seat_memory_current ;;
   start) shift; start_seat "$@" ;;
   list) shift; list_seats "$@" ;;
   stop) shift; stop_seat "$@" ;;

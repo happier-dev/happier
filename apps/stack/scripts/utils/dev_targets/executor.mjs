@@ -10,7 +10,6 @@ import {
   buildRemoteCancelCommand,
   buildRemoteExecCommand,
   buildSshWorkerArgs,
-  commandUsesHostMemoryFloor,
   resolvePackageCommandPolicy,
 } from './remote_commands.mjs';
 import {
@@ -177,7 +176,7 @@ export async function watchDevTargetAdmission({ target, stackBaseDir, env = proc
 /** One existing SSH and custody lifetime carries the worker's offers. */
 export function openDevTargetExactAdmission({ worker, env = process.env, signal, onCapacity, onUnavailable }, dependencies = {}) {
   const { name, connection } = worker;
-  const { alias, config, cliHomeDir, executorRepoDir, remotePath, hostMemoryFloorKiB, hostDiskFloorBytes } = connection;
+  const { alias, config, cliHomeDir, executorRepoDir, remotePath, hostDiskFloorBytes } = connection;
   const target = { name, platform: 'posix', ssh: alias, sshConfigFile: config, cliHomeDir, repoDir: executorRepoDir, remotePath };
   const stop = new AbortController();
   const scopeSignal = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
@@ -328,7 +327,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
       }
     },
     async attempt({ attemptId, admission, arrivedAt, queueFirst, capacityHeadId, capacityOfferId, signal: attemptSignal,
-      floors = { hostMemoryFloorKiB, hostDiskFloorBytes }, onGrant, preparePayload, onOutput }) {
+      floors = { hostDiskFloorBytes }, onGrant, preparePayload, onOutput }) {
       const offeredWatchId = capacityWatchId;
       const cancelled = Promise.withResolvers();
       const cancel = () => cancelled.resolve(false);
@@ -353,7 +352,7 @@ export function openDevTargetExactAdmission({ worker, env = process.env, signal,
       attempts.set(attemptId, attempt);
       try {
         send({ kind: 'offer', attemptId, admission, arrivedAt, queueFirst, capacityWatchId, capacityHeadId, capacityOfferId,
-          hostMemoryFloorKiB: floors.hostMemoryFloorKiB, hostDiskFloorBytes: floors.hostDiskFloorBytes });
+          hostDiskFloorBytes: floors.hostDiskFloorBytes });
         attemptSignal?.addEventListener('abort', attempt.cancel, { once: true });
         if (attemptSignal?.aborted) attempt.cancel();
         return await attempt.done.promise;
@@ -623,9 +622,6 @@ export async function runDevTargetCommand(
       [RETAINED_QA_CUTS_ENV]: JSON.stringify([...await readRetainedNamedQaCuts({
         repoDir: sourceDir, stacksRoot: resolveStacksStorageRoot(env), env,
       })]),
-      ...(target.autoHostMemoryFloorKiB > 0 && commandUsesHostMemoryFloor(commandPolicy, commandArgs) ? {
-        HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB: String(target.autoHostMemoryFloorKiB),
-      } : {}),
       ...(sourceTree ? { HAPPIER_ADMISSION_SOURCE_TREE: sourceTree } : {}),
       ...(durationP99 === null ? {} : {
         HAPPIER_ADMISSION_DURATION_CLASS: commandPolicy.commandClass,

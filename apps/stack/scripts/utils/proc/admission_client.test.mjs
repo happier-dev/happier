@@ -2012,7 +2012,7 @@ test('a scoped carrier suppresses a detached offer and rebinds a fresh native ac
     }
   });
 
-test('one scoped capacity watch preserves each offer’s host floors and incumbent carry',
+test('one scoped capacity watch preserves disk floors and ignores retained host memory policy',
   { skip: process.platform !== 'linux', timeout: 10_000 }, async t => {
     const fixture = await restartFixture(t);
     const sockets = new Set();
@@ -2072,16 +2072,16 @@ test('one scoped capacity watch preserves each offer’s host floors and incumbe
       const offer = (attemptId, floors) => child.stdin.write(frame({
         kind: 'offer', attemptId, admission, arrivedAt: Date.now(), capacityWatchId: watchId, ...floors,
       }));
-      for (const [attemptId, floors, expectedMemoryKiB, expectedDiskBytes] of [
-        ['incumbent', undefined, 1024, 4_000_000_000],
-        ['configured', { hostMemoryFloorKiB: 2048, hostDiskFloorBytes: 0 }, 2048, 0],
-        ['zero-memory', { hostMemoryFloorKiB: 0 }, 512, 4_000_000_000],
+      for (const [attemptId, floors, expectedDiskBytes] of [
+        ['incumbent', undefined, 4_000_000_000],
+        ['configured', { hostMemoryFloorKiB: 2048, hostDiskFloorBytes: 0 }, 0],
+        ['zero-memory', { hostMemoryFloorKiB: 0 }, 4_000_000_000],
       ]) {
         offer(attemptId, floors);
         assert.deepEqual(await next(), { kind: 'settled', attemptId, status: 75, code: refusal, preGrant: true });
         const observed = requests.at(-1);
         assert.deepEqual([observed.capacityWatchId, observed.autoHostMemoryFloorKiB, observed.minimumFreeBytes],
-          [watchId, expectedMemoryKiB, expectedDiskBytes], attemptId);
+          [watchId, undefined, expectedDiskBytes], attemptId);
       }
       assert.equal(baseline.offerVersion, 2);
       offer('malformed', { hostDiskFloorBytes: -1 });
@@ -2171,45 +2171,21 @@ test('Git gate client forwards its scratch floor and restores its disk charge on
     }
   });
 
-test('pinned heavyweight admission waits at the broker until its host memory floor is available',
+test('pinned heavyweight admission drops retained host floors, including a floor above host capacity',
   { skip: process.platform !== 'linux', timeout: 10_000 }, async t => {
     const fixture = await restartFixture(t);
-    let hostAvailableMemoryKiB = 20;
-    const read = fs.readFileSync;
-    t.mock.method(fs, 'readFileSync', (path, ...args) => path === '/proc/meminfo'
-      ? `MemAvailable: ${hostAvailableMemoryKiB} kB\n` : read(path, ...args));
-    syncBuiltinESMExports();
-    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
     const broker = createAdmissionBroker({ root: fixture.native.admissionRoot,
       oldLockPath: join(fixture.root, 'old-admission.lock'), readCpuPressure: () => 0,
-      sampleResources: async () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100,
-        hostAvailableMemoryKiB, hostTotalMemoryKiB: 128 }) });
+      sampleResources: async () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }),
+      readHostMemory: () => ({ hostAvailableMemoryKiB: 10_000_000_000 / 1024 + 1 }) });
     await broker.start();
     t.after(() => broker.close());
-    const queued = Promise.withResolvers();
-    t.mock.method(console, 'error', message => {
-      if (message.includes('waiting for admission')) queued.resolve('queued');
-    });
     const options = { root: fixture.native.admissionRoot, className: 'validation', floorKiB: 1,
       machine: 'fixture', repoDir: fixture.root, failureId: 'pinned-floor',
       command: process.execPath, args: ['-e', 'process.exit(42)'] };
-    const withHostFloor = floor => ({ ...buildNativeAdmissionFixtureEnv(),
-      HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB: String(floor) });
-    const cancel = new AbortController();
-    const pending = runAdmissionCommand({ ...options, signal: cancel.signal, env: withHostFloor(30) });
-    try {
-      assert.equal(await Promise.race([pending, queued.promise]), 'queued');
-      assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).waitingCount, 1);
-      assert.equal(await runAdmissionCommand({ ...options, env: withHostFloor(10) }), 42,
-        'an unattainable host floor cannot hold a fitting job');
-      hostAvailableMemoryKiB = 30;
-      assert.equal(await pending, 42, 'the original pinned request runs once the floor is available');
-      assert.equal(await runAdmissionCommand({ ...options, env: withHostFloor(129) }), 75,
-        'a floor above physical RAM is still a capacity refusal');
-    } finally {
-      cancel.abort();
-      await pending;
-    }
+    const env = { ...buildNativeAdmissionFixtureEnv(),
+      HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB: String(1024 ** 3) };
+    assert.equal(await runAdmissionCommand({ ...options, env }), 42);
   });
 
 test('admitted payloads propagate ESBUILD_WORKER_THREADS and Vitest concurrency strictly from the broker slot budget while preserving explicit --maxWorkers',
@@ -2321,7 +2297,7 @@ node -e 'require("fs").writeFileSync(process.env.PROBE_OUT, JSON.stringify({
     assert.equal(JSON.parse(await readFile(probePath, 'utf8')).esbuild, '6');
   });
 
-test('worker compiler sends its compiler-scope host memory floor so the broker queues instead of granting and failing exit 75',
+test('worker compiler queues at live emergency, keeps READY ownership and applies its independent scope limit',
   { skip: process.platform !== 'linux', timeout: 10_000 }, async t => {
     const fixture = await restartFixture(t);
     const gib = 1024 * 1024;
@@ -2334,23 +2310,27 @@ test('worker compiler sends its compiler-scope host memory floor so the broker q
     await writeFile(join(fixture.native.admissionRoot, 'identity-kernel-peaks.json'), JSON.stringify({
       [measuredKey]: [37_739_112], [cliKey]: [15 * gib - 128], [warmedCliKey]: [16.5 * gib],
     }));
-    let hostAvailable = 54 * gib;
+    const emergencyKiB = 10_000_000_000 / 1024;
+    let hostAvailable = emergencyKiB + 43.5 * gib - 1;
+    let completedPeakBytes = null;
     let hostTotal = 128 * gib;
-    let onSample;
+    let onQueued;
     const broker = createAdmissionBroker({
       root: fixture.native.admissionRoot,
       oldLockPath: join(fixture.root, 'old-admission.lock'),
       readCpuCapacity: () => 48,
       readCpuPressure: () => 0,
+      // This simulated worker has a different scope from the outer test runner.
+      readSlotMemoryPeakBytes: () => completedPeakBytes,
+      readSlotWorkingSetKiB: () => null,
+      readHostMemory: () => ({ hostAvailableMemoryKiB: hostAvailable, hostTotalMemoryKiB: hostTotal }),
       sampleResources: async ({ slots }) => {
-        const result = await readAdmissionMemorySample({
+        return readAdmissionMemorySample({
           slots,
           readProcesses: () => new Map(),
           readMemory: () => ({ availableMemoryKiB: hostAvailable, totalMemoryKiB: 128 * gib,
             hostAvailableMemoryKiB: hostAvailable, hostTotalMemoryKiB: hostTotal }),
         });
-        onSample?.();
-        return result;
       },
     });
     await broker.start();
@@ -2411,7 +2391,10 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
               beforeNextReady = undefined;
               beforeReady();
             }
-            if (parsed.kind === 'queued' && parsed.floorKiB === 43.5 * gib) observeRequeuedCompiler?.();
+            if (parsed.kind === 'queued') {
+              onQueued?.();
+              if (parsed.floorKiB === 43.5 * gib) observeRequeuedCompiler?.();
+            }
           } catch {}
         }
       }
@@ -2428,12 +2411,11 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
       ...extra,
     });
 
-    // A cold 36 GiB coherence class needs 43.5 GiB with headroom, plus the 25 GiB host reserve.
-    // The broker leaves the request queued while available memory is 54 GiB.
+    // The cold coherence request is one KiB short of its 43.5 GiB reservation.
     let settledStatus;
-    const observed = new Promise(resolve => { onSample = resolve; });
+    const observed = new Promise(resolve => { onQueued = resolve; });
     const pending = runAdmissionCommand({
-      root: fixture.native.admissionRoot,
+      signal: t.signal, root: fixture.native.admissionRoot,
       className: 'gate-type-coherence',
       floorKiB: 36 * gib,
       machine: 'fixture',
@@ -2449,30 +2431,30 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     await observed;
     const snapshot = await requestAdmissionSample(fixture.native.admissionRoot);
     assert.equal(admittedMessages.length, 0,
-      `broker must not grant compiler slot at 54 GiB when 68.5 GiB is required (settled=${settledStatus}, stderr=${stderrLines.join(' | ')})`);
+      `broker must not grant a compiler before it fits (settled=${settledStatus}, stderr=${stderrLines.join(' | ')})`);
     assert.equal(settledStatus, undefined,
       `compiler must queue instead of failing early (exit=${settledStatus}, stderr=${stderrLines.join(' | ')})`);
     assert.equal(snapshot.waitingCount, 1, 'compiler request must wait in broker queue below required host floor');
-    assert.equal(acquires[0]?.autoHostMemoryFloorKiB, 61 * gib,
-      'retained brokers still receive the combined legacy host floor');
+    assert.equal(acquires[0]?.autoHostMemoryFloorKiB, undefined);
+    assert.equal(acquires[0]?.compilerBudget.reserveKiB, 0);
     assert.ok(!stderrLines.some(line => line.includes('HSTACK_HOST_MEMORY_FLOOR')),
       `must not fail inside limitWorkerCompilerScope with HSTACK_HOST_MEMORY_FLOOR: ${stderrLines.join(' | ')}`);
 
-    hostAvailable = 69 * gib;
+    hostAvailable = emergencyKiB + 43.5 * gib;
     await Promise.all([...activeRecovery.values()].map(fn => fn()));
-    assert.equal(await pending, 0, `compiler must succeed once host memory reaches 69 GiB: ${stderrLines.join(' | ')}`);
+    assert.equal(await pending, 0, `compiler must succeed at the emergency boundary: ${stderrLines.join(' | ')}`);
     assert.equal(Number(await readFile(limitFile, 'utf8')), 43.5 * gib * 1024);
 
     // Outside pressure consumed headroom after the offer, before the launch handshake.
     const requeued = new Promise(resolve => {
       beforeNextReady = () => {
-        hostAvailable = 68 * gib;
+        hostAvailable = emergencyKiB + 43.5 * gib - 1;
         observeRequeuedCompiler = () => resolve('waiting');
       };
     });
     const launchesBeforeDip = admittedMessages.length;
     const launchAfterDip = runAdmissionCommand({
-      root: fixture.native.admissionRoot,
+      signal: t.signal, root: fixture.native.admissionRoot,
       className: 'gate-type-coherence',
       floorKiB: 36 * gib,
       machine: 'fixture',
@@ -2488,19 +2470,19 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
       'the same request should keep waiting when memory falls before launch');
     assert.equal(admittedMessages.length, launchesBeforeDip, 'a deferred offer must not be recorded as a grant');
     assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).waitingCount, 1);
-    hostAvailable = 69 * gib;
+    hostAvailable = emergencyKiB + 43.5 * gib;
     await Promise.all([...activeRecovery.values()].map(fn => fn()));
     assert.equal(await launchAfterDip, 0);
     assert.equal(acquires.length, 2, 'the second compiler kept its original acquire on the same connection');
     assert.equal(admittedMessages.length, launchesBeforeDip + 1);
 
-    // Tighter existing scope memory.max (10 GiB < 36 GiB) + pinned floor (25 GiB) => 35 GiB required.
+    // The existing 10 GiB scope limit fits at the emergency boundary.
     await writeFile(limitFile, String(10 * gib * 1024));
-    hostAvailable = 34 * gib;
+    hostAvailable = emergencyKiB + 10 * gib - 1;
     let pinnedSettled;
-    const pinnedObserved = new Promise(resolve => { onSample = resolve; });
+    const pinnedObserved = new Promise(resolve => { onQueued = resolve; });
     const pinnedPending = runAdmissionCommand({
-      root: fixture.native.admissionRoot,
+      signal: t.signal, root: fixture.native.admissionRoot,
       className: 'gate-type-coherence',
       floorKiB: 10 * gib,
       machine: 'fixture',
@@ -2515,15 +2497,15 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     await pinnedObserved;
     assert.equal((await requestAdmissionSample(fixture.native.admissionRoot)).waitingCount, 1);
     assert.equal(pinnedSettled, undefined);
-    assert.equal(acquires[2]?.autoHostMemoryFloorKiB, 35 * gib);
-    hostAvailable = 36 * gib;
+    assert.equal(acquires[2]?.autoHostMemoryFloorKiB, undefined);
+    hostAvailable = emergencyKiB + 10 * gib;
     await Promise.all([...activeRecovery.values()].map(fn => fn()));
     assert.equal(await pinnedPending, 0);
 
-    // Non-compiler class preserves exact autoHostMemoryFloorKiB without adding class ceiling.
+    // Retained non-compiler host floors cannot introduce a second memory threshold.
     hostAvailable = 26 * gib;
     const validationStatus = await runAdmissionCommand({
-      root: fixture.native.admissionRoot,
+      signal: t.signal, root: fixture.native.admissionRoot,
       className: 'validation',
       floorKiB: 2 * gib,
       machine: 'fixture',
@@ -2535,14 +2517,14 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
       args: ['-e', 'process.exit(0)'],
     });
     assert.equal(validationStatus, 0);
-    assert.equal(acquires[3]?.autoHostMemoryFloorKiB, 25 * gib);
+    assert.equal(acquires[3]?.autoHostMemoryFloorKiB, undefined);
 
     // The failed exact run's learned peak was censored at 36 GiB. Keep the
     // measured run's whole 56 GiB budget charged even with that warm identity.
     await writeFile(limitFile, 'max');
     hostAvailable = 82 * gib;
     const measurementStatus = await runAdmissionCommand({
-      root: fixture.native.admissionRoot,
+      signal: t.signal, root: fixture.native.admissionRoot,
       className: 'gate-type-coherence',
       floorKiB: 36 * gib,
       ...measuredIdentity,
@@ -2557,7 +2539,7 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     });
     assert.equal(measurementStatus, 0);
     assert.equal(Number(await readFile(limitFile, 'utf8')), 56 * gib * 1024, 'apply the one-run compiler cap');
-    assert.equal(acquires.at(-1)?.autoHostMemoryFloorKiB, 81 * gib, 'reserve the worker host floor in addition to the compiler cap');
+    assert.equal(acquires.at(-1)?.autoHostMemoryFloorKiB, undefined);
     assert.equal(admittedMessages.at(-1)?.floorKiB, 56 * gib, 'reserve the whole compiler budget despite censored history');
     const measurementPrefix = 'HSTACK_COHERENCE_MEMORY_MEASUREMENT ';
     const measurement = JSON.parse(stderrLines.find(line => line.startsWith(measurementPrefix)).slice(measurementPrefix.length));
@@ -2567,7 +2549,7 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     await writeFile(limitFile, 'max');
     hostAvailable = 50 * gib;
     const cliMeasurementStatus = await runAdmissionCommand({
-      root: fixture.native.admissionRoot,
+      signal: t.signal, root: fixture.native.admissionRoot,
       className: 'compilation-cli',
       floorKiB: 15 * gib,
       ...cliIdentity,
@@ -2582,11 +2564,11 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     });
     assert.equal(cliMeasurementStatus, 0);
     assert.equal(Number(await readFile(limitFile, 'utf8')), 24 * gib * 1024, 'apply the one-run CLI cap');
-    assert.equal(acquires.at(-1)?.autoHostMemoryFloorKiB, 49 * gib);
+    assert.equal(acquires.at(-1)?.autoHostMemoryFloorKiB, undefined);
     assert.equal(admittedMessages.at(-1)?.floorKiB, 24 * gib, 'reserve the whole budget despite the censored CLI run');
 
     const runWarmedCli = () => runAdmissionCommand({
-      root: fixture.native.admissionRoot,
+      signal: t.signal, root: fixture.native.admissionRoot,
       className: 'compilation-cli',
       floorKiB: 15 * gib,
       ...warmedCliIdentity,
@@ -2606,9 +2588,17 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
     assert.equal(admittedMessages.at(-1)?.floorKiB, 20 * gib, 'broker must charge the entire scope limit');
 
     await writeFile(limitFile, 'max');
+    completedPeakBytes = 6 * gib * 1024;
     hostTotal = hostAvailable = 44 * gib;
     assert.equal(await runWarmedCli(), 0);
-    assert.equal(Number(await readFile(limitFile, 'utf8')), 19 * gib * 1024,
-      'cap must fit physical memory after the 25 GiB host reserve');
-    assert.equal(admittedMessages.at(-1)?.floorKiB, 19 * gib);
+    assert.equal(Number(await readFile(limitFile, 'utf8')), 20 * gib * 1024,
+      'changing host size does not reinstate the retired 25 GiB reserve');
+    assert.equal(admittedMessages.at(-1)?.floorKiB, 20 * gib);
+
+    await writeFile(limitFile, 'max');
+    hostAvailable = emergencyKiB + 6 * gib;
+    assert.equal(await runWarmedCli(), 0);
+    assert.equal(admittedMessages.at(-1)?.floorKiB, 6 * gib, 'the completed kernel peak funds the next grant');
+    assert.equal(Number(await readFile(limitFile, 'utf8')), 15 * gib * 1024,
+      'a lower admission charge cannot shrink the compiler crash guard below its catalog limit');
   });

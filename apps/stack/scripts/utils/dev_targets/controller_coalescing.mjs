@@ -478,8 +478,8 @@ function createExactPendingQueue(onIdle) {
       calls.set(call.id, call);
       send(socket, { state: 'pending' });
       for (const { name, connection } of request.workers) {
-        const { alias, config, cliHomeDir, executorRepoDir, remotePath, hostMemoryFloorKiB, hostDiskFloorBytes } = connection;
-        // Transport and its selection lock belong to the worker. Floors belong to the offer.
+        const { alias, config, cliHomeDir, executorRepoDir, remotePath, hostDiskFloorBytes } = connection;
+        // Transport and its selection lock belong to the worker. The disk floor belongs to the offer.
         const key = JSON.stringify([name, alias, config, cliHomeDir, executorRepoDir, remotePath]);
         let worker = workers.get(key);
         const starts = !worker;
@@ -487,7 +487,7 @@ function createExactPendingQueue(onIdle) {
           worker = { key, endpoint: { name, connection: { alias, config, cliHomeDir, executorRepoDir, remotePath } }, calls: new Set() };
           workers.set(key, worker);
         }
-        call.workers.set(worker, { hostMemoryFloorKiB, hostDiskFloorBytes });
+        call.workers.set(worker, { hostDiskFloorBytes });
         worker.calls.add(call);
         // Older calls can stay parked on a peer after this scope retires.
         // A later arrival reopens the worker once its previous scope has ended.

@@ -57,7 +57,7 @@ if [ -n "$command_repo_root" ]; then
 fi
 list_execution_workers=0
 list_execution_workers_class=
-list_execution_workers_with_memory_floor=0
+list_execution_worker_fields=0
 select_git_worker=0
 case "${1-}" in
   --select-git-worker) select_git_worker=1; shift ;;
@@ -69,17 +69,17 @@ case "${1-}" in
     [ "$#" -eq 1 ] || exit 64
     list_execution_workers=1
     list_execution_workers_class=${1#*=}
-    list_execution_workers_with_memory_floor=1 ;;
+    list_execution_worker_fields=1 ;;
   --execution-workers-with-resource-floors=?*)
     [ "$#" -eq 1 ] || exit 64
     list_execution_workers=1
     list_execution_workers_class=${1#*=}
-    list_execution_workers_with_memory_floor=2 ;;
+    list_execution_worker_fields=2 ;;
   --execution-worker-endpoints=?*)
     [ "$#" -eq 1 ] || exit 64
     list_execution_workers=1
     list_execution_workers_class=${1#*=}
-    list_execution_workers_with_memory_floor=3 ;;
+    list_execution_worker_fields=3 ;;
   --execution-workers=|--execution-workers-with-memory-floor|--execution-workers-with-memory-floor=|--execution-workers-with-resource-floors|--execution-workers-with-resource-floors=|--execution-worker-endpoints|--execution-worker-endpoints=) exit 64 ;;
 esac
 
@@ -151,17 +151,16 @@ run_remote_ssh_probe() {
 }
 
 score_load_sample() {
-  # A named worker sample supplies the broker's hard-capacity verdict (29),
-  # including compiler headroom and the host reserve. Older and unnamed
-  # samples retain the physical and jobs-slice bounds. Current pressure
-  # orders eligible candidates and leaves temporary waits admissible.
+  # A named worker sample supplies the broker's hard-capacity verdict (29).
+  # Older and unnamed samples can establish the physical bound. Current
+  # pressure orders eligible candidates and leaves temporary waits admissible.
   printf '%s\n' "$1" | awk -v heavy="${2-0}" -v minimum_capacity="${3-0}" '
     {
       if ($1 <= 0 || $2 < 0) exit
       if (minimum_capacity > 0 && $27 ~ /^[0-9]+$/ && $27 > 0) minimum_capacity = $27
       if (minimum_capacity > 0) {
         if ($29 == "0") exit
-        if ($29 != "1" && ($8 < minimum_capacity || ($25 ~ /^[0-9]+$/ && $25 < minimum_capacity))) exit
+        if ($29 != "1" && $8 < minimum_capacity) exit
       }
       ratio = $3
       if ($8 > 0) ratio = $7 / $8
@@ -1309,7 +1308,7 @@ load_current_execution_projection() {
   }
   # A v2 cache uses zero for both an omitted and an explicit host floor.
   # Legacy inventory still accepts it; exact offers require presence.
-  case "${HSTACK_EXEC_PROJECTION_VERSION-}:$list_execution_workers_with_memory_floor" in
+  case "${HSTACK_EXEC_PROJECTION_VERSION-}:$list_execution_worker_fields" in
     2:0|2:1|2:2|3:*) ;;
     *) return 1 ;;
   esac
@@ -1417,7 +1416,7 @@ if [ -n "$command_repo_root" ]; then
 fi
 
 if [ "$list_execution_workers" = 1 ]; then
-  print_execution_worker_connections "$list_execution_workers_class" "$list_execution_workers_with_memory_floor"
+  print_execution_worker_connections "$list_execution_workers_class" "$list_execution_worker_fields"
   exit $?
 fi
 
@@ -1890,7 +1889,8 @@ placement_fit=unknown"
   if [ "$heavyweight_placement_required" -eq 1 ]; then
     probe="$probe
 if [ \"\$platform\" = linux ]; then
-  budget=\$(HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB=$(quote_remote "$sample_host_reserve") HAPPIER_COMMIT_GATE_ARRIVED_AT=$(quote_remote "$admission_arrived_at") HAPPIER_ADMISSION_SAMPLE_QUEUE_FIRST=${queue_first_option:+1} HAPPIER_ADMISSION_SAMPLE_EXACT_PREPARATION_SCOPE=$(quote_remote "${HAPPIER_ADMISSION_SAMPLE_EXACT_PREPARATION_SCOPE-}") $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-memory-sample$placement_identity_sample_options) || exit 1
+  # Older worker clients use the retired reserve field to identify a placement probe.
+  budget=\$(HAPPIER_ADMISSION_SAMPLE_HOST_RESERVE_KIB=0 HAPPIER_COMMIT_GATE_ARRIVED_AT=$(quote_remote "$admission_arrived_at") HAPPIER_ADMISSION_SAMPLE_QUEUE_FIRST=${queue_first_option:+1} HAPPIER_ADMISSION_SAMPLE_EXACT_PREPARATION_SCOPE=$(quote_remote "${HAPPIER_ADMISSION_SAMPLE_EXACT_PREPARATION_SCOPE-}") $(quote_remote "$remote_executor_repo/apps/stack/bin/hstack-exec") --heavyweight-memory-sample$placement_identity_sample_options) || exit 1
   achievable_memory=\$(printf '%s\\n' \"\$budget\" | sed -n 's/.*\"achievableMemoryKiB\":\([0-9][0-9]*\).*/\1/p')
   [ -n \"\$achievable_memory\" ] || achievable_memory=unknown
   unreserved_memory=\$(printf '%s\\n' \"\$budget\" | sed -n 's/.*\"unreservedMemoryKiB\":\(-\{0,1\}[0-9][0-9]*\).*/\1/p')
@@ -2071,11 +2071,9 @@ probe_target() {
   if [ -n "$heavyweight_placement_class" ]; then
     command_key="$command_key:$heavyweight_placement_class"
   fi
-  sample_host_reserve=
   if [ -n "$placement_identity_key" ]; then
-    sample_host_reserve=$(execution_target_host_memory_floor_kib "$number")
     # A carried arrival keeps its own place within its tier.
-    command_key="$command_key:reserve:$sample_host_reserve:rank:${queue_first_option:+1}:$placement_carried_arrival"
+    command_key="$command_key:rank:${queue_first_option:+1}:$placement_carried_arrival"
   fi
   cache_path="$cache_dir/$name.cache"
   now=$(date +%s)
@@ -2376,7 +2374,7 @@ acquire_placement_decision "$cache_dir" || {
 }
 : > "$candidates"
 typecheck_running_target=
-mac_cpu_refused=0
+mac_placement_refused=0
 if [ -n "$typecheck_affinity_key" ] && [ -z "$explicit_target_number" ] && [ "$policy_kind" = typecheck ]; then
   for typecheck_active in "$cache_dir"/*.active.*; do
     [ -f "$typecheck_active" ] || continue
@@ -2436,33 +2434,6 @@ for result_path in "$probe_tmp"/[0-9]* "$probe_tmp/local"; do
     candidate_available=0
     candidate_cache=overflow-only
   fi
-  if { [ "$candidate_available" = 1 ] || [ "$candidate_available" = busy ]; } \
-    && [ "$candidate_name" != local ] && [ "$command_class" != host-observation ] \
-    && [ "$command_mode" = auto ] && [ -z "$explicit_target_number" ] \
-    && [ -z "$candidate_placement_fit" ]; then
-    candidate_host_floor=$(execution_target_host_memory_floor_kib "$candidate_number")
-    if [ "${candidate_host_floor:-0}" -gt 0 ]; then
-      candidate_host_memory=$(awk '{print $7, $8, $16}' "$cache_dir/$candidate_name.telemetry" 2>/dev/null) || candidate_host_memory='0 0 unknown'
-      IFS=' ' read -r candidate_host_available candidate_host_total candidate_host_platform <<EOF
-$candidate_host_memory
-EOF
-      if [ "${candidate_host_total:-0}" -lt "$candidate_host_floor" ]; then
-        candidate_available=0
-        candidate_cache=memory-capacity
-      elif [ "${candidate_host_available:-0}" -lt "$candidate_host_floor" ]; then
-        # Prefer a healthy target. Only a Linux job with an existing admission
-        # path can wait at this host for the same headroom to become available.
-        if [ "$candidate_host_platform" = linux ] && [ "$heavyweight_admission_required" = 1 ]; then
-          candidate_available=busy
-          printf 'HSTACK_PLACEMENT_WAIT target=%s reason=host-memory-floor availableKiB=%s floorKiB=%s\n' \
-            "$candidate_name" "$candidate_host_available" "$candidate_host_floor" >&2
-        else
-          candidate_available=0
-          candidate_cache=host-memory-floor
-        fi
-      fi
-    fi
-  fi
   # Linux load counts I/O wait. Its broker uses runnable tasks instead.
   if [ -n "$queue_first_option" ] && { [ "$candidate_name" = local ] ||
     [ "$(awk '{print $16}' "$cache_dir/$candidate_name.telemetry" 2>/dev/null)" != linux ]; }; then
@@ -2489,7 +2460,7 @@ EOF
     darwin\ *)
       candidate_available=0
       candidate_cache=cpu-saturation
-      mac_cpu_refused=1
+      mac_placement_refused=1
       printf 'HSTACK_PLACEMENT_CPU_REFUSED target=%s reason=cpu-saturation %s\n' \
         "$candidate_name" "${candidate_cpu_saturation#darwin }" >&2
       ;;
@@ -2572,8 +2543,16 @@ EOF
         # A Mac runs no admission broker, so it never "fits now" ahead of the
         # Linux fleet. It takes test overflow (projected start 0, ahead of every
         # queued Linux worker) while its run queue fits its cores and its free
-        # memory still holds this floor beside one floor per active dispatch.
+        # memory holds the emergency headroom and class reservation for
+        # this job and each active dispatch.
         candidate_native_preference=$((candidate_base_preference + 4))
+        mac_fit=$(awk -v floor="$minimum_memory_capacity_kib" -v active="$candidate_active" \
+          -v emergency="$host_memory_emergency_kib" '
+          NR == 2 {
+            memory=($17 ~ /^[0-9]+$/ ? $17 : $7)
+            if (memory < emergency + (active + 1) * floor) print "memory"
+            else if ($2 < $1) print "ready"
+          }' "$result_path")
         # Tests only: the placement class must be the validation class or a
         # focused test class; package builds and compilers stay on Linux.
         mac_test_class=0
@@ -2581,9 +2560,7 @@ EOF
         case "$mac_test_class:$command_class:$policy_kind" in
           1:targeted-validation:runtime|1:full-validation:runtime|1:validation:runtime|\
           1:targeted-validation:source-test|1:full-validation:source-test|1:validation:source-test)
-            if awk -v floor="$minimum_memory_capacity_kib" -v active="$candidate_active" \
-              '{memory=($17 ~ /^[0-9]+$/ ? $17 : $7); exit !($2 < $1 && memory - active * floor >= floor)}' \
-              "$cache_dir/$candidate_name.telemetry" 2>/dev/null; then
+            if [ "$mac_fit" = ready ]; then
               candidate_native_preference=$((candidate_base_preference + 2))
               candidate_queue_pressure=0
               candidate_expected_start=0
@@ -2592,8 +2569,14 @@ EOF
         # Test overflow only (owner ruling 2026-11-17): a Mac that cannot take this
         # command now is no AUTO candidate for it, as for light commands. Kept, it
         # had no projected start and turned projected-finish placement off for
-        # every Linux worker (P03-SPLIT-AUDIT-A P1-5). Explicit pins still reach it.
-        if [ "$candidate_expected_start" != 0 ] && [ -z "$explicit_target_number" ]; then
+        # every Linux worker (P03-SPLIT-AUDIT-A P1-5). Explicit pins also
+        # require the same memory headroom.
+        if [ "$mac_fit" = memory ] && [ -n "$explicit_target_number" ]; then
+          candidate_available=0
+          candidate_cache=memory-headroom
+          mac_placement_refused=1
+          report_placement_exclusion "$candidate_name" "$candidate_cache"
+        elif [ "$candidate_expected_start" != 0 ] && [ -z "$explicit_target_number" ]; then
           candidate_available=0
           candidate_cache=overflow-only
           report_placement_exclusion "$candidate_name" "$candidate_cache"
@@ -2717,7 +2700,7 @@ selected=$(awk '
 ' "$candidates")
 if [ -z "$selected" ]; then
   release_placement_decision
-  [ "$mac_cpu_refused" = 0 ] || exit 75
+  [ "$mac_placement_refused" = 0 ] || exit 75
   for refusal in ${HSTACK_EXEC_PRE_DISPATCH_REFUSALS-}; do
     case "$refusal" in
       *=ssh) ;;
@@ -2986,14 +2969,6 @@ remote_script="set -euo pipefail; export HAPPIER_DEV_TARGET_EXECUTION=1; export 
 selected_disk_floor=$(value_for_target host_disk_floor_bytes "$selected_number")
 if [ "${selected_disk_floor:-0}" -gt 0 ] && [ "$command_class" != host-observation ]; then
   remote_script="$remote_script export HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES=$(quote_remote "$selected_disk_floor");"
-fi
-selected_host_floor=$(execution_target_host_memory_floor_kib "$selected_number")
-if [ "${selected_host_floor:-0}" -gt 0 ] && [ "$telemetry_platform" = linux ] && [ "$command_class" != host-observation ]; then
-  if [ "$command_mode" = auto ] && [ -z "$explicit_target_number" ]; then
-    remote_script="$remote_script export HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB=$(quote_remote "$selected_host_floor");"
-  else
-    remote_script="$remote_script export HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB=$(quote_remote "$selected_host_floor");"
-  fi
 fi
 # Worker mirrors omit Git metadata. Carry the primary checkout's baseline
 # into both preparation and payload admission without serializing any Git data.
