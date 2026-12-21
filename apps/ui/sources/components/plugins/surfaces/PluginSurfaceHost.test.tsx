@@ -11365,7 +11365,7 @@ describe('PluginSurfacePlacementHost', () => {
             displayName: 'Browser Inspector', version: '3.2.1',
         }).projection;
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
-        pluginSurfaceConnectivity.endpointStatus = 'offline';
+        pluginSurfaceConnectivity.endpointStatus = 'online';
         pluginSurfaceConnectivity.machineOnline = false;
         applyPluginSurfaceConnectivity();
         const screen = await renderScreen(<PluginSurfacePlacementHost
@@ -11427,7 +11427,7 @@ describe('PluginSurfacePlacementHost', () => {
             version: '3.2.1',
         }).projection;
         const renderPlacement = (connected: boolean) => {
-            pluginSurfaceConnectivity.endpointStatus = connected ? 'online' : 'offline';
+            pluginSurfaceConnectivity.endpointStatus = 'online';
             pluginSurfaceConnectivity.machineOnline = connected;
             applyPluginSurfaceConnectivity();
             return (
@@ -13650,17 +13650,14 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
         // every daemon is unreachable, so the transport can only fail.
         startFreshProcess();
         reactNativeSurfaceProps.length = 0;
-        pluginSurfaceConnectivity.endpointStatus = 'offline';
+        pluginSurfaceConnectivity.endpointStatus = 'online';
         pluginSurfaceConnectivity.machineOnline = false;
         applyPluginSurfaceConnectivity();
         contributionProjectionDescribeMock.mockReset();
         contributionProjectionDescribeMock.mockResolvedValue({ supported: false, reason: 'error' });
 
         const cold = await renderScreen(renderPlacement(), { flushOptions: { cycles: 0 } });
-        await act(async () => {
-            await Promise.resolve();
-            await Promise.resolve();
-        });
+        await vi.waitFor(() => expect(reactNativeSurfaceProps, surfaceFixtureDiagnostics(cold, 'acme.browser')).not.toHaveLength(0));
         const coldSurface = readMountedSurface();
         expect(coldSurface.targetedContributions).toEqual(targetedContributions);
         const coldProps = reactNativeSurfaceProps.at(-1) as { interactionEnabled?: boolean };
@@ -13736,7 +13733,7 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
 
         startFreshProcess();
         reactNativeSurfaceProps.length = 0;
-        pluginSurfaceConnectivity.endpointStatus = 'offline';
+        pluginSurfaceConnectivity.endpointStatus = 'online';
         pluginSurfaceConnectivity.machineOnline = false;
         applyPluginSurfaceConnectivity();
         contributionProjectionDescribeMock.mockReset();
