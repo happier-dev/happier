@@ -135,6 +135,8 @@ export function createServiceCheckRowFixture(
     /** A Key flow check; absent, an HTTP check on `target`. */
     keyFlow?: TelemetryKeyFlowConfigV1;
     target?: string;
+    /** The name the person gave the Check ("Billing API answers"); absent, it is titled by its kind and target. */
+    customName?: string;
     /** The failing Key flow's newest measured value. */
     failingValue?: number;
     nowMs?: number;
@@ -174,6 +176,7 @@ export function createServiceCheckRowFixture(
           checkId: input.key,
           name: keyFlow ? 'Key flow' : 'HTTP',
           targetLabel: target,
+          ...(input.customName ? { customName: input.customName } : {}),
           periodMs: MINUTE,
           domainId: null,
           keyFlow,

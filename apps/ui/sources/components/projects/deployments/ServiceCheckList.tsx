@@ -16,6 +16,7 @@ import { RowMark } from '@/components/store/inventory/ManagedInventoryDirectory'
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { Text } from '@/components/ui/text/Text';
+import { useIsWidgetFrameBody } from '@/components/widgets/frame/widgetFrameBody';
 import { Typography } from '@/constants/Typography';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
@@ -134,6 +135,13 @@ type RowInput = Readonly<{
   projectKey: null;
 }>;
 const keyOfCheck = (row: ServiceCheckRow) => row.key;
+/** The columns a Home card keeps (lab Checks): the last checks and the result. */
+const CARD_FIELD_KEYS: ReadonlySet<string> = new Set(['recent', 'response']);
+/** A card's result column holds the value alone ("1.4 s", "41 days left"); the trend stays on the page. */
+const CARD_VALUE_MIN_WIDTH_PX = 88;
+type CheckFields = NonNullable<CollectionAnatomy<ServiceCheckRow>['fields']>;
+const cardFields = (inCard: boolean, fields: CheckFields): CheckFields =>
+  inCard ? fields.filter((field) => CARD_FIELD_KEYS.has(field.key)) : fields;
 
 type ServiceCheckListProps = Readonly<{
   rows: readonly ServiceCheckRow[];
@@ -145,6 +153,8 @@ type ServiceCheckListProps = Readonly<{
   accessibilityLabel: string;
   grouping?: 'attention';
   presentation?: 'list' | 'grid';
+  /** The Check whose cause the surface above already states: its row says what it is instead of the cause again. */
+  causeStatedFor?: string;
 }>;
 
 /**
@@ -170,7 +180,7 @@ function ServiceCheckListBody(
     offlineObservers: ReadonlySet<string>;
   }>,
 ) {
-  const { rows, selection, offlineObservers } = props;
+  const { rows, selection, offlineObservers, causeStatedFor } = props;
   const { theme } = useUnistyles();
   const { onSelect, onSelectedRow } = selection;
   const input = React.useMemo<RowInput>(
@@ -249,6 +259,9 @@ function ServiceCheckListBody(
     onOpenChange: open,
   });
   const scope = props.scope;
+  // A Home card (lab Checks) shows each Check's last checks and its result beside its name; uptime and the state
+  // column stay on the page, and a state that speaks colours the row's own line.
+  const inCard = useIsWidgetFrameBody();
   const anatomy = React.useMemo<
     CollectionAnatomy<ServiceCheckRow>
   >(() => {
@@ -277,7 +290,7 @@ function ServiceCheckListBody(
       // Line 2 says what the check is, or why it fails when it does; a phone (no columns) also draws its bars there.
       // A row with nothing to say on line 2 passes no line, so a speaking state word stands alone instead of
       // trailing a separator before an empty element (PAGE-ACCEPT-176 R3-D7).
-      byline: (row, layout) => checkBylineEmpty(row, factsOf(row), staleOf(row), layout?.fieldColumns === true) ? null : (
+      byline: (row, layout) => checkBylineEmpty(row, factsOf(row), staleOf(row), layout?.fieldColumns === true, row.key === causeStatedFor) ? null : (
         <CheckByline
           row={row}
           facts={factsOf(row)}
@@ -286,13 +299,14 @@ function ServiceCheckListBody(
           loading={settling}
           columns={layout?.fieldColumns === true}
           resultInColumn={layout?.shownColumnKeys?.has('response') === true}
+          causeStated={row.key === causeStatedFor}
         />
       ),
       bylineLead: (row, layout) =>
         layout?.fieldColumns !== true && checkStateSpeaks(row, factsOf(row), staleOf(row))
           ? state(row)
           : null,
-      fields: [
+      fields: cardFields(inCard, [
         {
           key: 'recent',
           title: t(`${m}.columnRecent`, { count: SERVICE_CHECK_ROW_BARS }),
@@ -309,7 +323,8 @@ function ServiceCheckListBody(
           align: 'end',
           listColumn: true,
           control: true,
-          render: (row) => <CheckResponse facts={factsOf(row)} scope={row.scope} />,
+          ...(inCard ? { minWidth: CARD_VALUE_MIN_WIDTH_PX, render: (row: ServiceCheckRow) => <CheckValue facts={factsOf(row)} /> }
+            : { render: (row: ServiceCheckRow) => <CheckResponse facts={factsOf(row)} scope={row.scope} /> }),
         },
         {
           key: 'uptime',
@@ -330,7 +345,7 @@ function ServiceCheckListBody(
           // A long state ("Not checked since Nov 15, 4:26 PM") takes the row's second line, never an ellipsis (R2-D13).
           render: (row) => settling ? null : <CheckState row={row} facts={factsOf(row)} stale={staleOf(row)} column />,
         },
-      ],
+      ]),
       card: {
         headerRight: state,
         // D36 2B: the response area and its latest value with 30-day uptime, then the last checks.
@@ -357,7 +372,7 @@ function ServiceCheckListBody(
       },
       columnTitles: { title: t(`${k}.columnCheck`) },
     };
-  }, [facts, input, scope, offlineObservers, settling, theme]);
+  }, [causeStatedFor, facts, inCard, input, scope, offlineObservers, settling, theme]);
   return (
     <ServicesPageList<ServiceCheckRow>
       testID={props.testID}
@@ -459,6 +474,19 @@ function CheckResponse(props: Readonly<{ facts: ServiceCheckListFacts; scope: Se
   return (
     <ServiceCheckResponseTrend facts={props.facts} scope={props.scope} form="line" label={result.history}
       inlineReadout={{ label: result.readout, value }} />
+  );
+}
+
+/** The result's value alone, in its tone, for a card's narrow result column. */
+function CheckValue(props: Readonly<{ facts: ServiceCheckListFacts }>) {
+  const { theme } = useUnistyles();
+  const result = useCheckResult(props.facts);
+  if (result.value === null) return null;
+  return (
+    <Text style={{ ...Typography.variant('meta'), color: result.tone ?? theme.colors.text.secondary, fontVariant: ['tabular-nums'] }}
+      numberOfLines={1}>
+      {result.value}
+    </Text>
   );
 }
 
@@ -564,15 +592,15 @@ const CheckState = React.memo(function CheckState(
 });
 
 /** Whether {@link CheckByline} would draw nothing: the same branches, decided before it mounts. */
-function checkBylineEmpty(row: ServiceCheckRow, facts: ServiceCheckListFacts, stale: boolean, columns: boolean): boolean {
+function checkBylineEmpty(row: ServiceCheckRow, facts: ServiceCheckListFacts, stale: boolean, columns: boolean, causeStated: boolean): boolean {
   if (!columns && !checkStateSpeaks(row, facts, stale)) return false;
   // It always says whose it is.
   if (row.kind === 'sharedCheck') return false;
   if (stale && facts.observerMachineId) return false;
   if (row.native.enabled && facts.observationDisclosure) return false;
-  const failing = row.native.enabled && (facts.status === 'down' || (facts.status === 'degraded' && facts.causeText !== null));
+  const failing = !causeStated && row.native.enabled && (facts.status === 'down' || (facts.status === 'degraded' && facts.causeText !== null));
   if (failing) return !facts.causeText && facts.failingSince === null;
-  const slow = row.native.enabled && facts.status === 'degraded' && facts.latencyMs !== null && facts.usualMs !== null;
+  const slow = !causeStated && row.native.enabled && facts.status === 'degraded' && facts.latencyMs !== null && facts.usualMs !== null;
   return !slow && !facts.kind && !facts.every;
 }
 
@@ -591,9 +619,13 @@ const CheckByline = React.memo(function CheckByline(
     columns: boolean;
     /** The Response column states the saved result: line 2 then says what it was judged on, not the value again. */
     resultInColumn?: boolean;
+    /** The card's summary already says this Check's cause. */
+    causeStated?: boolean;
   }>,
 ) {
   const { theme } = useUnistyles();
+  // A card fits each row at one row height; its failing cause ellipsizes there and the Check page carries it whole.
+  const inCard = useIsWidgetFrameBody();
   const { facts, row, stale } = props;
   const observer = useServerScopedMachineLabel(
     props.scope?.serverId ?? null,
@@ -607,11 +639,12 @@ const CheckByline = React.memo(function CheckByline(
   // A failing row says why: its cause (a Key flow's measurement) and since when. A degraded row without a cause says
   // how much slower it answers than usual.
   // A colleague's failing check has no cause to name here: it still says since when.
-  const failing = row.native.enabled && (facts.status === 'down'
+  const failing = !props.causeStated && row.native.enabled && (facts.status === 'down'
     || (facts.status === 'degraded' && (facts.causeText !== null || row.kind === 'sharedCheck')));
   const slow =
     row.native.enabled &&
     !failing &&
+    !props.causeStated &&
     facts.status === 'degraded' &&
     facts.latencyMs !== null &&
     facts.usualMs !== null;
@@ -705,7 +738,7 @@ const CheckByline = React.memo(function CheckByline(
     ? facts.lastTone === 'danger' ? theme.colors.state.danger.textForeground
       : facts.lastTone === 'warning' ? theme.colors.state.warning.textForeground : null : null;
   return said ? (
-    <Text style={causeTone ? { ...meta, color: causeTone } : meta} numberOfLines={failing || (stale && observer) || (shared && !props.columns) ? 2 : 1}>
+    <Text style={causeTone ? { ...meta, color: causeTone } : meta} numberOfLines={!inCard && (failing || (stale && observer) || (shared && !props.columns)) ? 2 : 1}>
       {said}
     </Text>
   ) : null;

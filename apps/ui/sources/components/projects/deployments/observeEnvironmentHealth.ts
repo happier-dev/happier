@@ -227,11 +227,11 @@ function createMachineHealthWatch(lifetime: ServerAccountScopeLifetime, machineI
     const listeners = new Map<() => void, string>();
     let stop: (() => void) | undefined;
     let stopPresence: (() => void) | null = null;
-    let live = environmentId !== undefined;
+    let presence: ReturnType<typeof resolveMachinePresence> = environmentId === undefined ? 'unknown' : 'online';
     let indexedRows: NativeServiceRows | undefined;
     let byEnvironment = new Map<string, NativeServiceRows[number][]>();
     let lastMachineMeta: Readonly<{
-        live: boolean;
+        presence: ReturnType<typeof resolveMachinePresence>;
         kind: MachineServicesList['kind'] | undefined;
         reason: string | undefined;
         freshness: string | undefined;
@@ -260,10 +260,10 @@ function createMachineHealthWatch(lifetime: ServerAccountScopeLifetime, machineI
 
     function notify() {
         const snapshot = selection.getSnapshot();
-        const rows = live && snapshot.value?.kind === 'snapshot' ? snapshot.value.services : NO_NATIVE_ROWS;
+        const rows = presence === 'online' && snapshot.value?.kind === 'snapshot' ? snapshot.value.services : NO_NATIVE_ROWS;
         const previousByEnv = syncRows(rows);
         const nextMeta = retainDeep(lastMachineMeta, {
-            live,
+            presence,
             kind: snapshot.value?.kind,
             reason: snapshot.value?.kind === 'unavailable' ? snapshot.value.reason : undefined,
             freshness: snapshot.freshness,
@@ -281,10 +281,10 @@ function createMachineHealthWatch(lifetime: ServerAccountScopeLifetime, machineI
     function reconcilePresence() {
         const state = readRegisteredStorageState();
         const machine = state && resolveServerScopedMachine(state, lifetime.scope.serverId, machineId);
-        const next = lifetime.isCurrent() && !!machine && resolveMachinePresence(machine) === 'online';
-        if (next === live) return;
-        live = next;
-        if (next) stop = selection.subscribe(notify, true);
+        const next = lifetime.isCurrent() && machine ? resolveMachinePresence(machine) : 'unknown';
+        if (next === presence) return;
+        presence = next;
+        if (next === 'online') stop = selection.subscribe(notify, true);
         else { stop?.(); stop = undefined; }
         notify();
     }
@@ -292,9 +292,9 @@ function createMachineHealthWatch(lifetime: ServerAccountScopeLifetime, machineI
     return {
         read(id: string) {
             const snapshot = selection.getSnapshot();
-            const rows = live && snapshot.value?.kind === 'snapshot' ? snapshot.value.services : NO_NATIVE_ROWS;
+            const rows = presence === 'online' && snapshot.value?.kind === 'snapshot' ? snapshot.value.services : NO_NATIVE_ROWS;
             syncRows(rows);
-            return { snapshot, rows: byEnvironment.get(id) ?? NO_NATIVE_ROWS, live };
+            return { snapshot, rows: byEnvironment.get(id) ?? NO_NATIVE_ROWS, presence };
         },
         subscribe(targetEnvironmentId: string, listener: () => void) {
             listeners.set(listener, targetEnvironmentId);
@@ -364,7 +364,7 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
         if (borrowers.size === 0) return;
         const observations: EnvironmentHealthObservation[] = [];
         const members = bindings.map(({ member, owner }): DeploymentEnvironmentHealthMemberV1 => {
-            const { snapshot, rows, live } = owner.read(environment.id);
+            const { snapshot, rows, presence } = owner.read(environment.id);
             const value = snapshot.value;
             // A currently reachable Machine may have replaced the installation the Environment names.
             const services = rows.flatMap(row => row.deployment?.installationId !== member.installationId ? [] : [{ serviceId: row.serviceId,
@@ -372,7 +372,7 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
                 reason: row.health?.reason ?? (row.health ? null : 'coverage_unavailable'),
                 ...(row.health?.expectedDown ? { expectedDown: row.health.expectedDown } : {}),
             }]);
-            const failure = !live ? { code: 'machine_unavailable', retryable: false }
+            const failure = presence !== 'online' ? { code: 'machine_unavailable', retryable: false }
                 : snapshot.error ? { code: snapshot.error.code ?? 'deployment_read_failed', retryable: snapshot.error.retryable ?? false }
                 : value?.kind === 'unavailable' ? { code: value.reason, retryable: false }
                 : services.length !== rows.length ? { code: 'target_mismatch', retryable: false } : undefined;
@@ -388,6 +388,11 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
                             ...(service.expectedDown ? { expectedDown: service.expectedDown } : {}),
                         } }),
                     })),
+                });
+            } else if (link && presence === 'offline') {
+                observations.push({ environmentId: environment.id, targetLinkId: link.id, targetLinkRevision: link.revision,
+                    machineId: member.machineId, installationId: member.installationId, role: 'runtime',
+                    source: { kind: 'presence' }, status: 'unknown', reason: 'machine_offline', observedAtMs: Date.now(),
                 });
             }
             return { machineId: member.machineId, installationId: member.installationId, services, status,

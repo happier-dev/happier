@@ -1,21 +1,27 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { Status } from '@happier-dev/plugin-ui';
-import { HappierDataMetric, HAPPIER_DATA_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { fitWidgetBodyRows, Status, useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { HAPPIER_DATA_METRICS, HAPPIER_PAGE_TEXT, ReadingDots, resolveHappierDataGridGeometry } from '@happier-dev/plugin-ui/presentation';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { SavedHealthCheckRefV1Schema } from '@happier-dev/protocol/inputs/savedHealthCheckOptions';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import type { ManagedConfiguredCheckRow } from '@/components/store/inventory/managedOperationalInventory';
 import { useAccountConfiguredChecks } from '@/components/store/inventory/managedOperationalInventory';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useWidgetBodyRowHeight, WidgetFrameBodyRowsContext } from '@/components/widgets/frame/widgetFrameBody';
+import { WidgetDotStrip, type WidgetDotStripItem } from '@/components/widgets/frame/WidgetDotStrip';
+import { useWidgetSummaryHeightPx, WidgetSummary } from '@/components/widgets/frame/WidgetSummary';
 import {
   useWidgetFrameBodyCaption,
   useWidgetFrameBodyIdentity,
+  useWidgetFrameBodyOpen,
   useWidgetFrameBodyMeta,
 } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { Typography } from '@/constants/Typography';
@@ -23,36 +29,151 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 
+import { SERVICES_ROUTE } from './deploymentNavigation';
+import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 import { ServiceCheckBars, type ServiceCheckBarCell } from './ServiceCheckBars';
+import { ServiceCheckList } from './ServiceCheckList';
+import { serviceCheckRowHref, type ServiceCheckRow } from './sharedServiceChecks';
 import {
   SERVICE_CHECK_ROW_BARS,
+  readServiceCheckFacts,
   serviceCheckListFacts,
+  serviceCheckMonitorSummary,
   serviceCheckShownDefinition,
+  serviceCheckStale,
   serviceCheckStatusTone,
   serviceCheckStatusWord,
   serviceCheckUptimeText,
+  type ServiceCheckListFacts,
 } from './serviceCheckPresentation';
+import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
 
 const m = 'projects.deployments.monitoring' as const;
+const NO_READINGS: ServiceCheckListFacts['readings'] = [];
+const GLANCE_MIN_PLOT_PX = 40;
+const GLANCE_OUTCOMES_HEIGHT_PX = resolveHappierDataGridGeometry({ variant: 'heatmap', layout: 'bars', size: 'inline',
+  rows: 1, columns: SERVICE_CHECK_ROW_BARS }).bar?.height ?? 0;
+const GLANCE_SUMMARY_SHARE = 0.44;
+const GLANCE_SUMMARY_MAX_PX = 340;
 const NO_MARK_TITLE = null;
 
 /**
- * Read the chosen Check through the same definition and result owner as Monitoring, only while presented.
+ * Read saved Checks through the same definition and result owner as Monitoring, only while presented.
  */
 export function ServiceCheckWidgetBody(props: Readonly<{ input: Readonly<Record<string, JsonValue>>; serverId: string; testID: string }>) {
   const parsed = SavedHealthCheckRefV1Schema.safeParse(props.input.check);
+  const selected = Object.hasOwn(props.input, 'check');
   const address = parsed.success && areServerProfileIdentifiersEquivalent(parsed.data.serverId, props.serverId) ? parsed.data : null;
   const presented = useLayoutPresentationActive();
   const lifetime = useActiveServerAccountScopeLifetime();
   const scope = lifetime && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, props.serverId) ? lifetime.scope : null;
-  const checks = useAccountConfiguredChecks(scope, presented && address !== null, address ?? undefined);
-  const row = checks.rows[0];
+  const checks = useAccountConfiguredChecks(scope, presented && (!selected || address !== null), address ?? undefined, !selected);
+  const row = selected ? checks.rows[0] : undefined;
   const head = row ? serviceCheckShownDefinition(row.definitionFacts, null) : null;
   const environment = presented && head?.kind === 'available' ? head.definition.keyFlowEnvironmentName ?? null : null;
+  if (!selected) return <AllChecksWidget checks={checks} scope={scope} testID={props.testID} />;
   if (!address) return <ServiceCheckWidgetState text={t(`${m}.widgetChooseCheck`)} testID={`${props.testID}.choose`} />;
   if (row) return <ServiceCheckWidgetView row={row} environmentName={environment} testID={props.testID} />;
   return checks.coverage === 'loading' ? <ServiceCheckWidgetLoading testID={`${props.testID}.loading`} />
     : <ServiceCheckWidgetState text={t(`${m}.widgetCheckMissing`)} testID={`${props.testID}.missing`} />;
+}
+
+function AllChecksWidget({ checks, scope, testID }: Readonly<{
+  checks: ReturnType<typeof useAccountConfiguredChecks>;
+  scope: Parameters<typeof useAccountConfiguredChecks>[0];
+  testID: string;
+}>) {
+  const offline = useServiceCheckOfflineObservers(checks.rows, scope);
+  return <AllChecksWidgetView rows={checks.rows} coverage={checks.coverage} continuation={checks.continuation}
+    scope={scope} offline={offline} testID={testID} />;
+}
+
+/**
+ * Every saved Check (lab Checks): how many pass as the card's figure, the one that needs the person as its sentence,
+ * then the Checks that fit, those needing the person first. Small has no room for a row: its Checks are a strip of named
+ * dots, as Machines Small is.
+ */
+export function AllChecksWidgetView({ rows, coverage, continuation, scope, offline, testID }: Readonly<{
+  rows: readonly ManagedConfiguredCheckRow[];
+  coverage: ReturnType<typeof useAccountConfiguredChecks>['coverage'];
+  continuation: ReturnType<typeof useAccountConfiguredChecks>['continuation'];
+  scope: Parameters<typeof useAccountConfiguredChecks>[0];
+  offline: ReadonlySet<string>;
+  testID: string;
+}>) {
+  const router = useRouter();
+  const { theme } = useUnistyles();
+  const presentation = useWidgetPresentation();
+  const small = presentation?.size === 'small';
+  const title = t(`${m}.checks`);
+  const identity = React.useMemo(() => ({ title }), [title]);
+  useWidgetFrameBodyIdentity(identity);
+  const rowsFit = React.useContext(WidgetFrameBodyRowsContext) ?? 1;
+  const rowHeight = useWidgetBodyRowHeight();
+  const summary = React.useMemo(() => serviceCheckMonitorSummary(rows, offline), [rows, offline]);
+  const complete = coverage === 'available';
+  const pending = coverage === 'loading';
+  const ordered = React.useMemo(() => {
+    const down: ManagedConfiguredCheckRow[] = [];
+    const degraded: ManagedConfiguredCheckRow[] = [];
+    const rest: ManagedConfiguredCheckRow[] = [];
+    for (const row of rows) {
+      if (!summary.needsYou.has(row.key)) rest.push(row);
+      else if (readServiceCheckFacts(row.lastResults).status === 'down') down.push(row);
+      else degraded.push(row);
+    }
+    return [...down, ...degraded, ...rest];
+  }, [rows, summary.needsYou]);
+  const lead = ordered[0] && summary.needsYou.has(ordered[0].key) ? serviceCheckListFacts(ordered[0]) : null;
+  const counted = summary.passing + summary.degraded + summary.down + summary.notChecked;
+  const sentence = lead ? t(`${m}.widgetLeadingProblem`, { name: lead.title, state: lead.causeText ?? lead.lastResult ?? serviceCheckStatusWord(lead.status) })
+    : summary.notChecked > 0 ? t(`${m}.glanceNotChecked`, { count: summary.notChecked }) : undefined;
+  const summaryHeight = useWidgetSummaryHeightPx(counted > 0 ? { unit: true, sentence: sentence !== undefined } : null);
+  // The rows that fit under the summary; what is left is said in the frame's one footer ("3 more · Open Deployments"),
+  // so only a partial read charges the body a line of its own.
+  const fit = fitWidgetBodyRows({ count: ordered.length, allowance: rowsFit * rowHeight, rowHeight,
+    leadingHeight: summaryHeight + (complete ? 0 : rowHeight), overflowHeight: 0 });
+  const hidden = rows.length - fit.count;
+  const shown = React.useMemo(() => ordered.slice(0, fit.count), [ordered, fit.count]);
+  const selection = React.useMemo(() => ({ selectedKey: null, onSelectedRow: () => undefined,
+    onSelect: (row: ServiceCheckRow) => router.push(serviceCheckRowHref(row) as never) }), [router]);
+  const openDeployments = React.useCallback(() => router.push(SERVICES_ROUTE as never), [router]);
+  const destination = t('projects.pages.deployments');
+  const attention = complete && !small && hidden > 0 ? t('tools.common.more', { count: hidden }) : undefined;
+  const open = React.useMemo(() => ({ destination, onPress: openDeployments, ...(attention ? { attention } : {}) }),
+    [attention, destination, openDeployments]);
+  useWidgetFrameBodyOpen(rows.length > 0 ? open : null);
+  const strip = React.useMemo(() => !small ? null : ordered.map((row): WidgetDotStripItem => {
+    const { colors } = theme;
+    const name = serviceCheckListFacts(row).title;
+    const status = serviceCheckStale(row, offline) ? 'notChecked' as const : readServiceCheckFacts(row.lastResults).status;
+    const tone = row.native.enabled ? serviceCheckStatusTone(status) : null;
+    const word = !row.native.enabled ? t('projects.deployments.services.paused') : status === 'up' ? null : serviceCheckStatusWord(status);
+    return {
+      key: row.key,
+      name,
+      color: tone ? colors.state[tone].foreground : row.native.enabled && status === 'up' ? colors.state.success.foreground : colors.text.tertiary,
+      accessibilityLabel: word ? `${name}, ${word}` : name,
+      testID: `${testID}.strip.${row.key}`,
+      onPress: () => selection.onSelect(row),
+    };
+  }), [offline, ordered, selection, small, testID, theme]);
+  if (pending && rows.length === 0) return <ServiceCheckWidgetLoading testID={`${testID}.loading`} />;
+  if (complete && rows.length === 0) return <SurfaceStateCard kind="empty" replacesContent testID={`${testID}.empty`}
+    title={t(`${m}.widgetNoChecks`)} action={{ label: t(`${m}.openServices`), onPress: openDeployments }} />;
+  return <>
+    {counted > 0 ? <WidgetSummary testID={`${testID}.summary`} figure={t(`${m}.widgetSummaryOf`, { count: summary.passing, total: counted })}
+      unit={t(`${m}.widgetChecksPassing`, { total: counted })} {...(sentence ? { sentence } : {})}
+      {...(lead?.lastTone ? { tone: lead.lastTone } : {})} /> : null}
+    {strip ? strip.length === 0 ? null : <WidgetDotStrip testID={testID} items={strip} total={strip.length} width={presentation?.geometry?.width}
+      onOpenAll={openDeployments} />
+    : shown.length > 0 ? <ServiceCheckList rows={shown} {...(lead?.causeText ? { causeStatedFor: ordered[0]!.key } : {})} scope={scope} offlineObservers={offline} selection={selection}
+      testID={testID} accessibilityLabel={title} /> : null}
+    {complete ? null : <SurfaceStateCard kind="unavailable" size="line" testID={`${testID}.coverage`}
+      // Some checks read: how many at least; none read: that the saved checks could not be read.
+      title={rows.length > 0 ? t(`${m}.checksAtLeast`, { count: rows.length }) : t(`${m}.widgetChecksUnread`)}
+      {...(continuation ? { action: { label: t('common.retry'), onPress: continuation } } : {})} />}
+  </>;
 }
 
 function ServiceCheckWidgetState(props: Readonly<{ text: string; testID: string }>) {
@@ -81,41 +202,91 @@ export function ServiceCheckWidgetView(props: Readonly<{ row: ManagedConfiguredC
   useWidgetFrameBodyMeta(meta);
   const uptime = serviceCheckUptimeText(facts.uptimePercent);
   const caption = facts.ruleText ?? (tone !== null && facts.causeText ? facts.causeText : uptime ? t(`${m}.uptimeOverDays`, { percent: uptime }) : null);
-  const cells = React.useMemo((): readonly ServiceCheckBarCell[] => facts.recent.bars.map((bar) => ({ key: bar.key, tone: bar.tone, label: '' })),
+  const cells = React.useMemo((): readonly ServiceCheckBarCell[] => facts.recent.bars.map((bar) => ({
+    key: bar.key, tone: bar.tone,
+    label: bar.observedAt === null ? t('projects.deployments.healthNotChecked') : formatServiceCheckMoment(bar.observedAt),
+    valueLabel: [bar.status ? serviceCheckStatusWord(bar.status) : null, bar.valueLabel].filter(Boolean).join(' · ') || undefined,
+  })),
     [facts.recent.bars]);
   return (
     <ServiceCheckGlance testID={props.testID} cells={facts.status === 'loading' ? 'loading' : cells} partialLead={facts.recent.partialLead}
-      metric={{ label: facts.title, value: facts.valueText ?? '—', ...(caption ? { caption } : {}), ...(tone && facts.valueText ? { tone } : {}) }} />
+      readings={facts.status === 'loading' ? 'loading' : facts.readings} limit={facts.limit}
+      until={facts.recent.bars.at(-1)?.observedAt ?? null}
+      metric={{ value: facts.valueText ?? '—', ...(facts.valueLabel ? { unit: facts.valueLabel } : {}),
+        ...(caption ? { caption } : {}), ...(tone && caption ? { tone } : {}) }} />
   );
 }
 
 /** A Check still being read: the glance's own shape, so the Check lands in place. */
 export function ServiceCheckWidgetLoading(props: Readonly<{ testID: string }>) {
-  return <ServiceCheckGlance testID={props.testID} metric={null} cells="loading" partialLead={false} />;
+  return <ServiceCheckGlance testID={props.testID} metric={null} cells="loading" readings="loading" limit={null} until={null} partialLead={false} />;
 }
 
 /**
- * The glance's one shape: the figure with its line under it, then the last checks as bars. A Check still being read
- * (`metric: null`) holds that same shape (the figure's lines as quiet bars, the bars' empty slots), so the Check lands
- * in place instead of replacing a list of placeholder rows.
+ * The glance's one shape: the card summary (Home widgets r5: the value, what it measures, the limit or cause line),
+ * then the last checks as bars. A Check still being read (`metric: null`) holds that same shape (the summary's pending
+ * lines, the bars' empty slots), so the Check lands in place instead of replacing a list of placeholder rows.
  */
 function ServiceCheckGlance(props: Readonly<{
   testID: string;
-  metric: Readonly<{ label: string; value: string; caption?: string; tone?: 'warning' | 'danger' }> | null;
+  metric: Readonly<{ value: string; unit?: string; caption?: string; tone?: 'warning' | 'danger' }> | null;
   cells: React.ComponentProps<typeof ServiceCheckBars>['cells'];
+  /** The measured runs in the same window as the outcome cells. */
+  readings: ServiceCheckListFacts['readings'] | 'loading';
+  limit: ServiceCheckListFacts['limit'];
+  /** The latest run: the dots' axis ends there, so runs without a value leave the end empty instead of shifting it. */
+  until: number | null;
   partialLead: boolean;
 }>) {
   const { theme } = useUnistyles();
   const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
+  const widget = useWidgetPresentation();
+  // A compact card sets the summary beside the dots; a taller one stands them under it.
+  const side = widget?.footprint.height === 'compact';
+  const axisHeight = HAPPIER_DATA_METRICS.axisGapPx + Number(HAPPIER_PAGE_TEXT.meta.lineHeight);
+  const summaryHeight = useWidgetSummaryHeightPx(side ? null : {
+    unit: Boolean(props.metric?.unit),
+    sentence: true,
+    pending: props.metric === null,
+    hairline: false,
+  });
+  const outcomesRoom = GLANCE_OUTCOMES_HEIGHT_PX + HAPPIER_DATA_METRICS.blockGapPx;
+  const plotHeight = widget?.bodyAllowance === undefined ? undefined
+    : Math.max(GLANCE_MIN_PLOT_PX, widget.bodyAllowance - axisHeight - outcomesRoom
+      - (side ? 0 : summaryHeight + HAPPIER_DATA_METRICS.blockGapPx));
+  const readings = props.readings === 'loading' ? NO_READINGS : props.readings;
+  const dotted = props.readings === 'loading' || props.readings.length > 0;
+  const bodyWidthPx = widget?.geometry?.width;
+  const summaryWidthPx = side && dotted && bodyWidthPx !== undefined
+    ? Math.min(bodyWidthPx * GLANCE_SUMMARY_SHARE, GLANCE_SUMMARY_MAX_PX) : bodyWidthPx;
+  const summary = props.metric ? (
+    <WidgetSummary testID={`${props.testID}.value`} hairline={false} figure={props.metric.value} widthPx={summaryWidthPx}
+      {...(props.metric.unit ? { unit: props.metric.unit } : {})}
+      {...(props.metric.caption ? { sentence: props.metric.caption } : {})}
+      {...(props.metric.tone ? { tone: props.metric.tone } : {})} />
+  ) : (
+    // The sentence line (the uptime or the Key flow's rule) is held too: a Check almost always has one.
+    <WidgetSummary testID={`${props.testID}.value`} hairline={false} figure={t('common.loading')} pending />
+  );
+  const outcomes = <ServiceCheckBars testID={`${props.testID}.bars`} cells={props.cells} slots={SERVICE_CHECK_ROW_BARS}
+    size="inline" label={t(`${m}.columnRecent`, { count: SERVICE_CHECK_ROW_BARS })} partialLead={props.partialLead} decorative={false} />;
+  const dots = dotted ? (
+      <CorePluginUiPresentationScope>
+        <ReadingDots theme={pluginTheme} testID={`${props.testID}.readings`}
+          label={t(`${m}.columnRecent`, { count: readings.length })} readings={readings} limit={props.limit}
+          {...(plotHeight === undefined ? {} : { plotHeight })}
+          {...(props.until === null ? {} : { until: props.until })}
+          startLabel={readings[0] ? formatShortRelativeTime(readings[0].at) : ''}
+          endLabel={readings.length > 0 ? t('homeWidgets.latestRunsNow') : ''} />
+      </CorePluginUiPresentationScope>
+  ) : null;
   return (
     <View testID={props.testID} style={{ flexGrow: 1, justifyContent: 'space-between', gap: HAPPIER_DATA_METRICS.blockGapPx }}>
-      <CorePluginUiPresentationScope>
-        {props.metric ? <HappierDataMetric theme={pluginTheme} size="stat" testID={`${props.testID}.value`} {...props.metric} />
-          // The caption line (the uptime or the Key flow's rule) is held too: a Check almost always has one.
-          : <HappierDataMetric theme={pluginTheme} size="stat" testID={`${props.testID}.value`} label={t('common.loading')} value="" caption="" pending />}
-      </CorePluginUiPresentationScope>
-      <ServiceCheckBars testID={`${props.testID}.bars`} cells={props.cells} slots={SERVICE_CHECK_ROW_BARS}
-        size="inline" label={t(`${m}.columnRecent`, { count: SERVICE_CHECK_ROW_BARS })} partialLead={props.partialLead} />
+      {side && dots ? <View style={{ flexDirection: 'row', gap: HAPPIER_DATA_METRICS.blockGapPx * 2 }}>
+        <View style={{ width: `${GLANCE_SUMMARY_SHARE * 100}%`, maxWidth: GLANCE_SUMMARY_MAX_PX }}>{summary}</View>
+        <View style={{ flex: 1, minWidth: 0 }}>{dots}</View>
+      </View> : <>{summary}{dots}</>}
+      {outcomes}
     </View>
   );
 }

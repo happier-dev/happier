@@ -555,14 +555,15 @@ describe('WidgetSetupStep discovery', () => {
         expect(submit).toHaveBeenCalledWith({ size: 'large', bindings: { filter: { kind: 'value', value: 'open' } } });
     });
 
-    it('says a required input with nothing to choose once, on its row: the preview and footer do not repeat it', async () => {
+    it('adds the all-Checks widget without selecting a saved Check', async () => {
         const { selectBuiltinWidgetCandidates } = await import('@/components/widgets/widgetCatalog');
         const check = selectBuiltinWidgetCandidates().find(entry => entry.definition?.kind === 'builtin' && entry.definition.id === 'service_check')!;
         // The Account has no saved Checks: the Check list's own private Automation read answers empty.
         homes.answer(scope.serverId, 'POST /v3/automations/query', { body: { automations: [], nextCursor: null } });
         homes.answer(scope.serverId, 'GET /v3/automations', { body: { automations: [], nextCursor: null } });
+        const submit = vi.fn(async () => ({ ok: true as const }));
         const setup = buildWidgetCandidateSetup({ candidate: check, scope: { ...scope, owner: { kind: 'home' } }, audience: 'personal', context: {},
-            mode: { kind: 'add', submitLabel: 'Add' }, submit: async () => ({ ok: true }), renderPreview: () => null });
+            mode: { kind: 'add', submitLabel: 'Add' }, submit, renderPreview: () => <></> });
         const screen = await renderScreen(<WidgetSetupStep setup={setup} phone={false} presentation="pane" serverId={scope.serverId}
             onDone={() => {}} testID="no-checks" />);
         const row = () => screen.findAllByType(WidgetSetupFieldRow)[0]!;
@@ -570,7 +571,9 @@ describe('WidgetSetupStep discovery', () => {
         expect(screen.getTextContent()).toContain('projects.deployments.monitoring.widgetNoChecks');
         expect(screen.findByTestId('no-checks.previewWaiting')).toBeNull();
         expect(screen.getTextContent()).not.toContain('widgetAdd.stillNeeded');
-        expect(screen.findByTestId('no-checks.submit')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('no-checks.submit')?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync('no-checks.submit');
+        expect(submit).toHaveBeenCalledWith({ size: 'medium', bindings: {} });
         await screen.unmount();
     });
 

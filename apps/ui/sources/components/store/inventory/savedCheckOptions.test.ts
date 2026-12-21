@@ -3,10 +3,7 @@ import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/pl
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createElement } from 'react';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
-import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import {
   createProviderSettingsAccountHarness,
   createProviderSettingsHarness,
@@ -24,7 +21,7 @@ const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
 const { storage } = await import('@/sync/domains/state/storage');
-const { listSavedServiceCheckOptions } = await import('./savedCheckOptions');
+const { listSavedServiceCheckOptions, readSavedCheckPresence } = await import('./savedCheckOptions');
 const { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } =
   await import('@happier-dev/protocol/deployments/healthCheckV1');
 const { TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } =
@@ -33,6 +30,22 @@ const { readAutomationDefinitionDetailsDemand } =
   await import('@/sync/domains/automations/automationReadDemand');
 const { captureActiveServerAccountScopeLifetime } =
   await import('@/sync/domains/scope/activeServerAccountScope');
+
+const [
+  { buildAccountWidgetAddSections },
+  { selectBuiltinWidgetCandidates },
+  { createActionExecutor },
+  { resolveConfiguredWidgetInputs },
+  { ServiceCheckWidgetBody },
+  { formatServiceCheckLatency },
+] = await Promise.all([
+  import('@/components/widgets/add/accountWidgetAddSections'),
+  import('@/components/widgets/widgetCatalog'),
+  import('@happier-dev/protocol/actions/actionExecutor'),
+  import('@happier-dev/protocol/widgets'),
+  import('@/components/projects/deployments/ServiceCheckWidget'),
+  import('@/components/projects/deployments/serviceCheckPresentation'),
+]);
 
 afterEach(async () => {
   standardCleanup();
@@ -133,6 +146,134 @@ async function savedCheck(
   });
 }
 
+it.each([true, false])('reopens a selected Check without a read and reads its next revision once (cached=%s)', async cached => {
+  const { useConfiguredCheckDefinitions } = await import('./useConfiguredCheckDefinitions');
+  const { createAutomationDefinitionFromDetail, createAutomationDefinitionSummary } =
+    await import('@/sync/domains/automations/automationDefinitionProjection');
+  const definition = await savedCheck('1', 'Billing availability', {
+    kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' },
+    config: { endpoint: 'https://billing.acme.dev/health', expectStatus: 200 },
+  });
+  const { serverId } = await account.restore({ serverIdentityId: 'srv_cached_bound_check', machines: [], httpAnswers: {
+    'GET /v3/automations/automation-1': { body: definition },
+  } });
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  const triggerId = definition.triggers[0]!.id;
+  if (cached) storage.getState().applyAutomations([createAutomationDefinitionFromDetail(definition)]);
+  const subscriptions = await import('@/sync/domains/state/storageSubscriptions');
+  const subscribe = subscriptions.subscribeStoragePaths;
+  let selectedNotifications = 0;
+  // Observe the existing index's delivery to the selected Check. Keep real routing and storage.
+  const deliveries = vi.spyOn(subscriptions, 'subscribeStoragePaths').mockImplementation((paths, notify) => {
+    const readsProfile = paths.some(([, key]) => key === 'profileScope');
+    const readsSelectedAutomation = paths.some(([, key, id]) => key === 'automations' && (id === undefined || id === definition.id));
+    if (!readsProfile || !readsSelectedAutomation) return subscribe(paths, notify);
+    return subscribe(paths, event => {
+      selectedNotifications += 1;
+      notify(event);
+    });
+  });
+  const read = await renderHook((presented: boolean) => useConfiguredCheckDefinitions(lifetime, presented,
+    { automationId: definition.id, triggerId }), { initialProps: true });
+  const exactReads = () => account.home.requests.filter(request => request.path === `/v3/automations/${definition.id}`).length;
+  try {
+    await expect.poll(() => read.getCurrent().read?.kind, { timeout: 5_000 }).toBe('available');
+    const before = exactReads();
+    expect(before).toBe(cached ? 0 : 1);
+    const unrelated = await savedCheck('2', 'Unrelated Check', {
+      kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' },
+      config: { endpoint: 'https://other.acme.dev/health', expectStatus: 200 },
+    });
+    const initialNotifications = selectedNotifications;
+    await act(async () => {
+      storage.setState(state => ({
+        automations: { ...state.automations, [unrelated.id]: createAutomationDefinitionSummary(unrelated) },
+      }));
+    });
+    expect(selectedNotifications).toBe(initialNotifications);
+    expect(exactReads()).toBe(before);
+    await read.rerender(false);
+    await read.rerender(true);
+    await flushHookEffects();
+    expect.soft(exactReads()).toBe(before);
+    const readsOnReturn = exactReads();
+    await read.rerender(false);
+    account.home.answer(serverId, 'GET /v3/automations/automation-1', { status: 404, body: { error: 'automation_not_found' } });
+    await act(async () => {
+      storage.getState().applyAutomations([
+        createAutomationDefinitionSummary({ ...definition, templateVersion: definition.templateVersion + 1 }),
+      ]);
+    });
+    expect(exactReads()).toBe(readsOnReturn);
+    expect(selectedNotifications).toBe(initialNotifications);
+    await read.rerender(true);
+    await expect.poll(() => read.getCurrent().read?.kind, { timeout: 5_000 }).toBe('missing');
+    expect(exactReads()).toBe(readsOnReturn + 1);
+  } finally {
+    await read.unmount();
+    deliveries.mockRestore();
+  }
+});
+
+it('discovers a never-run saved Check after an empty page without reading its results', async () => {
+  const check = await savedCheck('1', 'Billing availability', {
+    kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' },
+    config: { endpoint: 'https://billing.acme.dev/health', expectStatus: 200 },
+  });
+  await account.restore({ serverIdentityId: 'srv_saved_check_presence', machines: [], httpAnswers: {
+    'POST /v3/automations/query': { select: input => {
+      const { cursor, managedTargetUnindexed, legacySessionLifecycleSelections } = input as {
+        cursor?: string; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean;
+      };
+      if (managedTargetUnindexed || legacySessionLifecycleSelections) return { body: { automations: [], nextCursor: null } };
+      if (cursor === 'saved') return { body: { automations: [check], nextCursor: 'unneeded' } };
+      if (cursor === 'unneeded') throw new Error('Presence should stop on the first saved Check');
+      return { body: { automations: [], nextCursor: 'saved' } };
+    } },
+  } });
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  expect(await readSavedCheckPresence(lifetime)).toBe('present');
+});
+
+it('offers Status in the mounted catalogue after saving a Check and withdraws it on removal', async () => {
+  const { DEPLOYMENT_STATUS_WIDGET_ID_V1 } = await import('@happier-dev/protocol/widgets/builtinWidgetDescriptorV1');
+  const { useWidgetCatalogueOffers } = await import('@/components/widgets/widgetCatalogueOffers');
+  const check = await savedCheck('1', 'Billing availability', {
+    kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' },
+    config: { endpoint: 'https://billing.acme.dev/health', expectStatus: 200 },
+  });
+  let definitions: (typeof check)[] = [];
+  await account.restore({ serverIdentityId: 'srv_shared_check_offer', machines: [], httpAnswers: {
+    'POST /v3/automations/query': { select: () => ({ body: { automations: definitions, nextCursor: null } }) },
+  } });
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  const surface = { ...lifetime.scope, owner: { kind: 'home' as const } };
+  const candidates = selectBuiltinWidgetCandidates();
+  const hasOffer = (offers: typeof candidates) => offers.some(candidate => candidate.definition?.kind === 'builtin'
+    && candidate.definition.id === DEPLOYMENT_STATUS_WIDGET_ID_V1);
+  const { buildHomeWidgetAddSections } = await import('@/components/widgets/add/HomeWidgetAddPopover');
+  const monitoring = (offers: typeof candidates) => buildHomeWidgetAddSections({
+    candidates: offers, instances: [], addInstance: async () => ({ ok: true }), scope: surface,
+  }).flatMap(section => section.entries.map(entry => entry.id)).filter(id =>
+    id === 'plugin-builtin:service_check' || id === 'plugin-builtin:machine_fleet'
+    || id === `plugin-builtin:${DEPLOYMENT_STATUS_WIDGET_ID_V1}`);
+  const picker = await renderHook(() => useWidgetCatalogueOffers(candidates, surface, lifetime));
+  expect(monitoring(picker.getCurrent())).toEqual(['plugin-builtin:service_check', 'plugin-builtin:machine_fleet']);
+  definitions = [check];
+  const { sync } = await import('@/sync/sync');
+  await act(async () => { await sync.ensureCompleteFocusedAutomationDetails(lifetime, { forceRefresh: true }); });
+  const offers = () => picker.getCurrent();
+  await vi.waitFor(() => expect(hasOffer(offers())).toBe(true));
+  expect(offers().map(candidate => candidate.key)).not.toContain('builtin:project_readiness');
+  expect(offers().map(candidate => candidate.key)).not.toContain('builtin:project_automations');
+  await vi.waitFor(() => expect(monitoring(picker.getCurrent())).toEqual([
+    'plugin-builtin:service_check', 'plugin-builtin:machine_fleet', `plugin-builtin:${DEPLOYMENT_STATUS_WIDGET_ID_V1}`,
+  ]));
+  definitions = [];
+  await act(async () => { await sync.ensureCompleteFocusedAutomationDetails(lifetime, { forceRefresh: true }); });
+  await vi.waitFor(() => expect(hasOffer(picker.getCurrent())).toBe(false));
+});
+
 it('adds saved Key flow timing from the Telemetry Gallery and keeps every Check on the ordinary picker', async () => {
   const declaration = await projectBundledPluginUiDeclaration({
     packageName: '@happier-dev/plugins-machine-services', packageVersion: bundledMachineServices.version,
@@ -172,9 +313,6 @@ it('adds saved Key flow timing from the Telemetry Gallery and keeps every Check 
   ];
   const page = (cursor?: string | null) => ({ body: pages[cursor === 'billing' ? 1 : cursor === 'local' ? 2 : 0] });
   const serverIdentityId = 'srv_saved_check_options';
-  const environment = createDeploymentEnvironmentHeaderV1({
-    id: 'env-billing-prod', serverId: serverIdentityId, contentArtifactId: 'artifact-billing-production',
-  });
   await account.restore({
     serverIdentityId,
     machines: [],
@@ -186,38 +324,34 @@ it('adds saved Key flow timing from the Telemetry Gallery and keeps every Check 
       } },
       'GET /v3/automations': { select: (_input, request) => page(new URL(request.url).searchParams.get('cursor')) },
       'GET /v3/automations/automation-1': { body: automations[0] },
-      'GET /v1/deployments/environments': { body: { ok: true, items: [environment], nextCursor: null } },
+      // The named Environment is unavailable. The saved trigger and target are still readable.
+      'GET /v1/deployments/environments': { body: { ok: true, items: [], nextCursor: null } },
     },
   });
   const scope = storage.getState().settingsScope!;
-  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-  const writer = await captureLazyActionAccountContext(scope.serverId);
-  try {
-    const { content } = createDeploymentEnvironmentDetailV1({ environment });
-    await writer.createArtifactDocument({ artifactId: environment.contentArtifactId,
-      header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Billing production' },
-      body: JSON.stringify({ ...content, name: 'Billing production' }),
-    });
-  } finally { writer.dispose(); }
+  const environmentReads = () => account.home.requests.filter(({ path }) =>
+    path.split('?')[0] === '/v1/deployments/environments');
+  const beforeEnvironmentReads = environmentReads().length;
   const listed = await listSavedServiceCheckOptions(
     { serverId: scope.serverId },
     undefined,
   );
+  expect(environmentReads()).toHaveLength(beforeEnvironmentReads);
   expect(listed).toEqual({
     items: [
+      {
+        automationId: 'automation-3',
+        triggerId: localHttp.triggers[0]!.id,
+        sourceInstanceId: 'health:billing:3',
+        label: 'Billing local',
+        description: '127.0.0.1:8080/health',
+      },
       {
         automationId: 'automation-1',
         triggerId: automations[0]!.triggers[0]!.id,
         sourceInstanceId: 'health:billing:1',
         label: 'Checkout',
         description: 'GET /api/cart, POST /checkout',
-      },
-      {
-        automationId: 'automation-3',
-        triggerId: localHttp.triggers[0]!.id,
-        sourceInstanceId: 'health:billing:3',
-        label: 'HTTP · Billing production',
-        description: '127.0.0.1:8080/health',
       },
       {
         automationId: 'automation-2',
@@ -229,12 +363,6 @@ it('adds saved Key flow timing from the Telemetry Gallery and keeps every Check 
     ],
   });
 
-  const { buildAccountWidgetAddSections } = await import('@/components/widgets/add/accountWidgetAddSections');
-  const { selectBuiltinWidgetCandidates } = await import('@/components/widgets/widgetCatalog');
-  const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
-  const { resolveConfiguredWidgetInputs } = await import('@happier-dev/protocol/widgets');
-  const { ServiceCheckWidgetBody } = await import('@/components/projects/deployments/ServiceCheckWidget');
-  const { formatServiceCheckLatency } = await import('@/components/projects/deployments/serviceCheckPresentation');
   const telemetry = TELEMETRY_KEY_FLOW_HEALTH_KIND_V1;
   const candidates = selectBuiltinWidgetCandidates();
   const checkWidget = candidates.find(row => row.definition?.kind === 'builtin' && row.definition.id === 'service_check')!;
@@ -296,6 +424,20 @@ it('adds saved Key flow timing from the Telemetry Gallery and keeps every Check 
           text: 'Checkout exceeded its p95 threshold' }] } } }],
     }),
   }, undefined);
+  const billing = automations[1]!;
+  const billingTrigger = billing.triggers[0]!;
+  if (billingTrigger.kind !== 'pluginEvent') throw new Error('Expected a saved Billing Check');
+  const billingSourceId = 'health:billing:2';
+  setPluginAccountKvEntryV1(checkpoint, healthResultCheckpointKey(billingSourceId), {
+    source: healthResultSourceSchema.parse({ sourceInstanceId: billingSourceId, subject: { kind: 'environment', environmentId: 'env-billing-prod' } }),
+    current: healthResultProjectionSchema.parse({ v: 1,
+      members: [{ automationId: billing.id, triggerId: billingTrigger.id,
+        triggerRevision: billingTrigger.revision, sourceSelectorId: billingTrigger.sourceSelectorId }],
+      checks: [{ checkId: 'c', result: { status: 'down', observedAt,
+        evidence: { v: 1, items: [{ source: { kind: 'alert', label: 'HTTP' }, author: { kind: 'process' },
+          text: 'Billing health endpoint returned 503' }] } } }],
+    }),
+  }, undefined);
   account.home.answer(scope.serverId, `GET /v1/account/plugin-storage/${HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1}`,
     { body: { status: 'present', revision: 1, content: { t: 'plain', v: checkpoint } } });
   const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest/ingest');
@@ -323,6 +465,16 @@ it('adds saved Key flow timing from the Telemetry Gallery and keeps every Check 
   try {
     await vi.waitFor(() => expect(screen.getTextContent().replace(/\u00a0/g, ' ')).toContain(formatServiceCheckLatency(1420)));
   } finally { await screen.unmount(); }
+  const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
+  const allChecks = await renderScreen(createElement(WidgetFrameBodyRowsContext.Provider, { value: 3 },
+    createElement(ServiceCheckWidgetBody, { input: {}, serverId: scope.serverId, testID: 'all-checks' })));
+  try {
+    // The shared summary leaves room for one Check. The second page's Down beats the first page's Degraded.
+    const downRowId = `services.checks.row.${billing.id}.${billingTrigger.id}.c`;
+    const degradedRowId = `services.checks.row.${address.automationId}.${address.triggerId}.c`;
+    await vi.waitFor(() => expect(allChecks.findByTestId(downRowId)).not.toBeNull());
+    expect(allChecks.findByTestId(degradedRowId)).toBeNull();
+  } finally { await allChecks.unmount(); }
   expect(
     readAutomationDefinitionDetailsDemand(
       captureActiveServerAccountScopeLifetime(),

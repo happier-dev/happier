@@ -1911,6 +1911,8 @@ export type ActionExecutorDeps = Readonly<{
     /** Admitted page/area display metadata. Never participates in target selection or access. */
     describeSurface?(surface: WidgetSurfaceRefV1, context: ActionExecutorContext, signal?: AbortSignal): Promise<Readonly<{ pageName?: string; areaName?: string }> | null>;
     list(surface: WidgetSurfaceRefV1, context: ActionExecutorContext, signal?: AbortSignal, boundSession?: Readonly<{ serverId: string; sessionId: string }>): Promise<readonly WidgetCatalogSourceEntryV1[] | ActionExecuteFailure>;
+    /** The admitted catalogue calls this Account reader only for an offer that needs saved-Check presence. */
+    readSavedCheckPresence?(context: ActionExecutorContext, signal?: AbortSignal): Promise<import('../../deployments/savedCheckPresenceV1.js').SavedCheckPresenceV1>;
     /** Exact declaration metadata, without saved placements or Account definition inventory reads. */
     readInstalledDescriptor?(args: Readonly<{
       surface: WidgetSurfaceRefV1;

@@ -6,7 +6,17 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
+import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema, HomeMonitorStoredAutomationDefinitionV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
+import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
+import { prepareRequesterAccountActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { encodeRequesterCredentials } from '@/persistence';
+import { resolveSessionRoleRpcOrigin } from '@/session/actions/sessionRoleRpcOrigin';
 import type { RpcLocalActionContext } from '@/api/rpc/types';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
@@ -19,6 +29,7 @@ const homeId = 'srv_widget_catalog_pat';
 const machineId = 'widget-catalog-machine';
 const installationId = 'widget-catalog-installation';
 const owner = 'machine-owner';
+const requesterSessionId = 'requester-session';
 const jwt = (sub: string) => `header.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -38,8 +49,14 @@ function setupReceiver() {
   // A fall-through to Home Machine RPC would use the installed Account's sign-in.
   const networkRpc = vi.spyOn(machineRpc, 'callMachineRpc').mockRejectedValue(new RpcError('unexpected Home RPC', 'unexpected_rpc'));
   const exactRpc = vi.spyOn(machineRpc, 'callExactMachineRpc').mockRejectedValue(new RpcError('unexpected Home RPC', 'unexpected_rpc'));
-  const executor = createCliActionExecutor({
-    credentials, token: credentials.token, mode: 'plain', ctx: null, sessionId: 'cli-global',
+  const createExecutor = (requester?: RequesterAccountActionContext) => createCliActionExecutor({
+    credentials: requester?.credentials ?? credentials, token: requester?.credentials.token ?? credentials.token,
+    mode: 'plain', ctx: null, sessionId: requester ? requesterSessionId : 'cli-global',
+    ...(requester ? {
+      getCurrentSessionMetadata: () => ({ machineId, path: '/requester-workspace' }),
+      admittedAccountEncryptionMode: requester.accountEncryptionCurrentness.mode,
+      savedSecretOperationContext: requester.savedSecretOperationContext,
+    } : {}),
     serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: home,
     externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: installation.secretKey,
     machineActionDirectTargetTransport: {
@@ -52,11 +69,12 @@ function setupReceiver() {
       },
     },
   });
-  return { app, restore, installation, credentials, executor, projectionReads, networkRpc, exactRpc };
+  return { app, restore, installation, credentials, executor: createExecutor(), createExecutor, projectionReads, networkRpc, exactRpc };
 }
 
 async function callCatalog(receiver: ReturnType<typeof setupReceiver>, input: Readonly<{
   requester: string; requestId: string; role?: 'use' | 'manage'; verified?: boolean; surfaceAccountId?: string;
+  agentSession?: true;
   actionId?: 'widgets.catalog.list' | 'home.hub.layout.get' | 'home.hub.layout.update'; input?: Record<string, unknown>;
 }>) {
   const actionId = input.actionId ?? 'widgets.catalog.list';
@@ -65,12 +83,38 @@ async function callCatalog(receiver: ReturnType<typeof setupReceiver>, input: Re
   const credentialId = '00000000-0000-4000-8000-0000000000' + (input.requester === owner ? '01' : '02');
   const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: input.requestId, target, input: input.input ?? { surface } });
   const token = { accountId: input.requester, principalId: `principal-${input.requester}`, credentialId, grant: API_TOKEN_FULL_GRANT_V1 };
-  const principal: ExternalActionPrincipal = { ...token, authority: 'account_automation' };
-  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `pat-root-${input.requestId}`, binding: {
-    ...token, serverIdentityId: homeId, custodianAccountId: owner, accountEncryptionMode: 'plain',
-    admittedMachineRole: input.role ?? 'use', machineId, installationId, actionId,
+  const sessionActionOrigin = input.agentSession ? SessionActionRpcOriginV1Schema.parse(resolveSessionRoleRpcOrigin({
+    actionCaller: { kind: 'session', sessionId: requesterSessionId, starterDepth: 1, turnDepth: 1 },
+    sessionInputSource: { sourceSessionId: requesterSessionId, sourceTurnId: 'turn', sourceInputId: 'input' },
+    actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({ requestRef: 'input',
+      persona: { serverId: homeId, sessionId: requesterSessionId }, messageRole: 'user', origin: null,
+      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: input.requester, sessionRelationship: 'owner' } }) ?? undefined,
+    callerPermissionMode: 'read-only',
+    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+    workspaceWrites: 'deny', actionRequestId: input.requestId,
+  })) : undefined;
+  const authentication = { kind: 'account' as const, tokenEpoch: 7 };
+  const principal: ExternalActionPrincipal = sessionActionOrigin
+    ? { accountId: input.requester, authority: 'account_automation', authentication, sessionActionOrigin }
+    : { ...token, authority: 'account_automation' };
+  const issuer = sessionActionOrigin
+    ? { accountId: input.requester, authentication, sessionActionOrigin,
+      sessionActionSource: { machineId: 'requester-machine', installationId: 'requester-installation' },
+      admittedMachineRole: input.role ?? 'use' }
+    : { ...token, admittedMachineRole: input.role ?? 'use' };
+  const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `catalog-root-${input.requestId}`, binding: {
+    ...issuer, serverIdentityId: homeId, custodianAccountId: owner, accountEncryptionMode: 'plain',
+    machineId, installationId, actionId,
     requestId: input.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
   } });
+  const authorization = sessionActionOrigin ? sealExternalActionRequesterAccountContextV1({
+    authorization: root,
+    credentials: encodeRequesterCredentials({ token: jwt(input.requester), encryption: null }),
+    purpose: { kind: 'external_action' },
+    installationPublicKey: receiver.installation.publicKey,
+    randomBytes: tweetnacl.randomBytes,
+  }) : root;
+  const verifyExecutionAuthorization = async () => input.verified ?? true;
   const response = await executeExternalAction({
     actionId, envelope, principal,
     currentServerHttpBaseUrl: home, currentMachineId: machineId, currentAccountId: owner,
@@ -78,11 +122,19 @@ async function callCatalog(receiver: ReturnType<typeof setupReceiver>, input: Re
     executionAuthorization: authorization, externalActionMachineRequestPrivateKey: receiver.installation.secretKey,
     machineAdmission: { machineId, installationId, actorAccountId: input.requester, custodianAccountId: owner,
       role: input.role ?? 'use', encryptionMode: 'plain' },
-    verifyExecutionAuthorization: async () => input.verified ?? true,
+    verifyExecutionAuthorization,
     isInstallationCurrent: () => true,
     resolveTarget: createDaemonExternalActionTargetResolver({ credentials: receiver.credentials }),
     executor: receiver.executor,
-    prepareRequesterAccountContext: () => { throw new Error('a PAT catalog read must not request full Account sign-in'); },
+    prepareRequesterAccountContext: sessionActionOrigin
+      ? request => prepareRequesterAccountActionContext({
+        ...request, purpose: { kind: 'external_action' }, machineId, installationId,
+        installationPrivateKey: receiver.installation.secretKey, ownCredentials: receiver.credentials,
+        serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: home,
+        isCurrent: verifyExecutionAuthorization, isCustodyCurrent: async () => true,
+        createExecutor: receiver.createExecutor,
+      })
+      : () => { throw new Error('a PAT catalog read must not request full Account sign-in'); },
   });
   expect(response, JSON.stringify(response)).toMatchObject({ kind: 'response' });
   if (response.kind !== 'response' || !('execution' in response.response)) throw new Error(JSON.stringify(response));
@@ -188,5 +240,70 @@ describe('Home layout over a member personal access token (HTTP and SDK receiver
         actionId: 'home.hub.layout.get', input: inputs['home.hub.layout.get'] });
       expect(execution, JSON.stringify(execution)).toMatchObject({ ok: true, result: { layout: { v: 1 } } });
     } finally { receiver.restore(); await receiver.app.close(); }
+  });
+});
+
+describe('widgets.catalog.list from an admitted agent Session', () => {
+  it('offers the requester’s saved Check on their Home and refuses the installed Account’s Home before catalog reads', async () => {
+    const channel = await createRequesterCurrentnessSocketHarness();
+    const receiver = setupReceiver();
+    const requester = 'agent-requester';
+    try {
+      const requesterBearer = `Bearer ${jwt(requester)}`;
+      const installedBearer = `Bearer ${receiver.credentials.token}`;
+      const installedAccountReads: string[] = [];
+      const catalogReads: string[] = [];
+      receiver.app.addHook('onRequest', async request => {
+        const url = new URL(request.url, home);
+        const bearer = request.headers.authorization;
+        if (bearer === installedBearer) installedAccountReads.push(request.url);
+        // The Agent approval owner can read only the caller’s own Session consents before the target is admitted.
+        const callerConsentRead = bearer === requesterBearer && url.pathname === '/v1/artifacts'
+          && url.searchParams.get('approvalSessionIds') === JSON.stringify([requesterSessionId])
+          && url.searchParams.get('kinds') === JSON.stringify([SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1]);
+        const catalogDemand = /^\/v1\/(?:artifacts|machines)(?:\/|$)/u.test(url.pathname)
+          || url.pathname === '/v3/automations/query';
+        if (catalogDemand && !callerConsentRead) catalogReads.push(url.pathname);
+      });
+      const features = registerAccountHomeHttp(receiver.app, { accountId: requester, serverId: homeId });
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(features));
+      registerPlainArtifactRoutes(receiver.app, requester);
+      receiver.app.get('/v2/changes', async () => ({ changes: [], nextCursor: 0 }));
+      const savedCheck = AutomationDefinitionDetailsResponseSchema.parse({ automations: [{
+        id: 'requester-check', name: 'Requester website', description: null, enabled: true,
+        targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+        assignments: [], managedTarget: null, observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+        triggers: [{
+          id: '33333333-3333-4333-8333-333333333333', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+          kind: 'pluginEvent', eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor,
+          sourceSelectorId: '22222222-2222-4222-8222-222222222222', sourceContractVersion: 1,
+          observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null,
+          triggerDefinitionEnvelope: JSON.stringify(HomeMonitorStoredAutomationDefinitionV1Schema.parse({ v: 1,
+            definition: { kind: 'http', target: { endpoint: 'https://requester.example/health', expectStatus: 200 },
+              intervalSeconds: 300, timeoutMs: 1000, consecutiveFailuresBeforeAlerting: 1 } })),
+        }],
+      }], nextCursor: null });
+      receiver.app.post('/v3/automations/query', async request => {
+        AutomationDefinitionDetailsRequestSchema.parse(request.body);
+        return request.headers.authorization === requesterBearer ? savedCheck : { automations: [], nextCursor: null };
+      });
+
+      const foreign = await callCatalog(receiver, { requester, surfaceAccountId: owner, requestId: 'agent-foreign', agentSession: true });
+      expect(foreign).toMatchObject({ ok: false, errorCode: 'account_target_mismatch' });
+      expect(receiver.projectionReads).toEqual([]);
+      expect(catalogReads).toEqual([]);
+
+      const own = await callCatalog(receiver, { requester, surfaceAccountId: requester, requestId: 'agent-own', agentSession: true });
+      expect(own).toMatchObject({ ok: true, result: {
+        surface: { serverId: homeId, accountId: requester, owner: { kind: 'home' } },
+        entries: expect.arrayContaining([
+          expect.objectContaining({ definition: { kind: 'installed', surface: { pluginId: 'example.widgets', localId: 'counter' } } }),
+          expect.objectContaining({ definition: { kind: 'builtin', id: 'deployment_status' } }),
+        ]),
+      } });
+      expect(installedAccountReads).toEqual([]);
+      expect(receiver.networkRpc).not.toHaveBeenCalled();
+      expect(receiver.exactRpc).not.toHaveBeenCalled();
+    } finally { receiver.restore(); await receiver.app.close(); await channel.close(); }
   });
 });

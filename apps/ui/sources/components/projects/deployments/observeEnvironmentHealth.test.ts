@@ -245,6 +245,7 @@ it.each([
     const anyDescriptor = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
     if (recovery === 'steady-detail') Object.defineProperty(AbortSignal, 'any', { configurable: true, value: undefined });
     const publishDetail = vi.fn();
+    const publishCollection = vi.fn();
     const firstRow = rows[0]!;
     let currentDetail = createDeploymentEnvironmentDetailV1({ environment: firstRow.environment,
         targetLinks: [{ targetLink: firstRow.runtimeTargetLink }] });
@@ -255,7 +256,7 @@ it.each([
         ? controller.acquireEnvironment(firstRow.environment.id, { mounted: true, visible: true, focused: true }, { health: true })
         : null;
     const stop = detailLease ? detailLease.subscribe(publishDetail)
-        : transport.observeEnvironmentCollectionHealth!(scope, rows, () => {}, { signal: abort.signal });
+        : transport.observeEnvironmentCollectionHealth!(scope, rows, publishCollection, { signal: abort.signal });
     try {
         await vi.waitFor(() => expect(requests).toContain(open));
         expect(admissions.filter(admission => admission.method === read).map(admission => admission.machineId)).toEqual([machineId]);
@@ -299,6 +300,13 @@ it.each([
         }
         await vi.advanceTimersByTimeAsync(60_000);
         expect(requests.slice(openCount)).toEqual([]);
+        if (recovery === 'registry') {
+            const offline = [...publishCollection.mock.calls].reverse().find(([id]) => id === 'offline-app')?.[1];
+            expect(offline).toMatchObject({
+                status: 'unknown',
+                members: [{ evidence: [{ source: 'presence', reason: 'machine_offline' }] }],
+            });
+        }
         if (refusal === 'credential_scope_denied') {
             expect(resource.selection.getSnapshot()).toMatchObject({
                 pending: 'idle', subscription: 'ended', error: { code: 'denied', diagnostics: [refusal] },

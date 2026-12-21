@@ -1295,6 +1295,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/deployments/machineSessionSecretGrantV1',
     '@happier-dev/protocol/deployments/promoteInput',
     '@happier-dev/protocol/deployments/resolvePublishTargetRecommendation',
+    '@happier-dev/protocol/deployments/savedCheckPresenceV1',
     '@happier-dev/protocol/deployments/storedAppInputV1',
     '@happier-dev/protocol/deployments/suggestions/actionsV1',
     '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1',

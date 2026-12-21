@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema, lazyDefinition } from '../lazyZodSchema.js';
+import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { PluginJsonValueV2Schema } from '../plugins/contributions/publicTypes.js';
@@ -160,6 +161,7 @@ export const HealthCheckSourceConfigV1Schema = lazyZodSchema(() => z.union([
     HealthCheckSourceConfigV1BaseSchema.check(z.refine(hasConsistentChecks)), environmentNotificationSource,
 ]));
 export type HealthCheckSourceConfigV1 = z.infer<typeof HealthCheckSourceConfigV1Schema>;
+export const StoredHealthCheckSourceConfigV1Schema = createStoredReadSchema(HealthCheckSourceConfigV1Schema);
 export const HealthCheckSourceConfigV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(HealthCheckSourceConfigV1Schema));
 
 export const HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 = {

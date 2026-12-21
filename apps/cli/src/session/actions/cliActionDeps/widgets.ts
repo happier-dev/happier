@@ -13,6 +13,7 @@ import { createCliWidgetDefinitionActionDepsV1 } from '../widgetDefinitionAction
 import { BUILTIN_WIDGET_DESCRIPTORS_V1, countWidgetInstancesV1, isSameWidgetDefinitionV1, widgetCandidateDefinitionV1 } from '@happier-dev/protocol/widgets/builtinWidgetDescriptorV1';
 import { readWidgetActionSurfacePortV1 } from '@happier-dev/protocol/widgets/executeWidgetInstanceActionV1';
 import { readWidgetActionSessionTargetV1 } from '@happier-dev/protocol/widgets/actionsV1';
+import { WIDGET_CATALOG_LIST_ACTION_ID_V1, WIDGET_INPUTS_VALIDATE_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { createHomeHubArtifactPortV1 } from '@happier-dev/protocol/home/homeHubArtifactV1';
 import type { HomeHubLayoutValue } from '@happier-dev/protocol/home';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -21,7 +22,6 @@ import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ARTIFACT_ENCRYPTION_MATERIAL_UNAVAILABLE, createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import type { listCurrentAccountAdministrationMachines } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { isMachineRequestReachabilityFailureV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { createSessionBoardActionDeps } from '@/session/board/sessionBoardActionDeps';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
@@ -83,15 +83,14 @@ export function createCliWidgetActionDeps(
   readBaseActionDeps: () => ActionExecutorDeps,
 ): CliWidgetActionDeps {
 
-  const resolveWidgetSessionTransport = async (sessionRef: Readonly<{ serverId: string; sessionId: string }>, signal?: AbortSignal) => {
+  const resolveWidgetSessionTransport = async (sessionRef: Readonly<{ serverId: string; sessionId: string }>, signal?: AbortSignal, context?: ActionExecutorContext) => {
     signal?.throwIfAborted();
     if (!isSameActionHomeId(sessionRef.serverId)) {
       throw new RpcError('server_scope_mismatch', 'server_scope_mismatch');
     }
-    const transport = await resolveTransportForSession(sessionRef.sessionId, signal);
-    if (!transport.ok) {
-      throw new RpcError(`widget_catalog_unavailable: the selected Session is unavailable (${transport.code}).`, 'widget_catalog_unavailable');
-    }
+    const transport = await resolveTransportForSession(sessionRef.sessionId, signal,
+      context ? { context, actionId: WIDGET_INPUTS_VALIDATE_ACTION_ID_V1 } : undefined);
+    if (!transport.ok) throw new RpcError(transport.code, transport.code);
     if (transport.sessionId !== sessionRef.sessionId) {
       throw new RpcError('widget_catalog_unavailable: the selected Session resolved to a different Session.', 'widget_catalog_unavailable');
     }
@@ -102,6 +101,9 @@ export function createCliWidgetActionDeps(
     }
     return transport;
   };
+  // The merged projection is the Machine's installed, public Widget declaration. It is read on the
+  // Machine's own catalog transport, never under a caller's signed Action root: that root admits the
+  // caller's Action, not this projection method, and the declaration is the same for every caller.
   const describeWidgetProjection = async (machineId: string, signal?: AbortSignal) => {
     const result = DaemonContributionRegistryProjectionDescribeResponseSchema.safeParse(await callMachineAction({
       machineId, serverId: params.serverId ?? configuration.activeServerId,
@@ -160,17 +162,32 @@ export function createCliWidgetActionDeps(
     if (unavailable) throw unavailable;
     return null;
   };
-  const readWidgetProjection = async (signal?: AbortSignal, sessionRef?: Readonly<{ serverId: string; sessionId: string }>, requiredPluginId?: string) => {
+  const readWidgetProjection = async (signal?: AbortSignal, sessionRef?: Readonly<{ serverId: string; sessionId: string }>, requiredPluginId?: string, context?: ActionExecutorContext) => {
     signal?.throwIfAborted();
-    const transport = sessionRef ? await resolveWidgetSessionTransport(sessionRef, signal) : null;
-    const machineId = transport?.ok
-      ? normalizeStringValue(readTransportSessionOwnerMetadata(transport)?.machineId)
-      : params.machineActionDirectTargetTransport?.machineId ?? normalizeStringValue(await resolveCurrentSessionValue('machineId'));
-    if (machineId) return await describeWidgetProjection(machineId, signal);
-    return transport ? null : await readAccountWidgetProjection(signal, requiredPluginId);
+    const binding = context?.externalActionExecutionAuthorization?.binding;
+    const localMachineId = params.machineActionDirectTargetTransport?.machineId;
+    if (sessionRef) {
+      const session = await resolveWidgetSessionTransport(sessionRef, signal, context);
+      const machineId = normalizeStringValue(readTransportSessionOwnerMetadata(session)?.machineId);
+      if (!machineId) return null;
+      if (binding && binding.accountId !== homeAccountId && machineId !== localMachineId) {
+        throw new RpcError('widget_catalog_unavailable', 'widget_catalog_unavailable');
+      }
+      return await describeWidgetProjection(machineId, signal);
+    }
+    if (binding) {
+      // The signed invocation already selected its receiver. A foreign requester uses
+      // that receiver's local declaration without borrowing the installed Account's transport.
+      if (binding.accountId !== homeAccountId && binding.machineId !== localMachineId) {
+        throw new RpcError('widget_catalog_unavailable', 'widget_catalog_unavailable');
+      }
+      return await describeWidgetProjection(binding.machineId, signal);
+    }
+    const machineId = localMachineId ?? normalizeStringValue(await resolveCurrentSessionValue('machineId'));
+    return machineId ? await describeWidgetProjection(machineId, signal) : await readAccountWidgetProjection(signal, requiredPluginId);
   };
-  const readWidgetCandidates = async (signal?: AbortSignal, sessionRef?: Readonly<{ serverId: string; sessionId: string }>, requiredPluginId?: string) => {
-    const projection = await readWidgetProjection(signal, sessionRef, requiredPluginId);
+  const readWidgetCandidates = async (signal?: AbortSignal, sessionRef?: Readonly<{ serverId: string; sessionId: string }>, requiredPluginId?: string, context?: ActionExecutorContext) => {
+    const projection = await readWidgetProjection(signal, sessionRef, requiredPluginId, context);
     const { readCliWidgetCatalogProjectionV1 } = await import("../widgetCatalogProjection");
     return projection ? readCliWidgetCatalogProjectionV1(projection)
       : BUILTIN_WIDGET_DESCRIPTORS_V1.map(candidate => ({ ...candidate, fields: candidate.inputs?.fields ?? [], connectedAccountPurposeBindings: [] }));
@@ -273,10 +290,10 @@ input: createCliWidgetInputActionDepsV1({
       serverId: widgetHomeId, accountId: homeAccountId,
       getDeps: () => readEffectiveActionDeps(), readCandidates: readWidgetCandidates,
       readWorkspaceRefs: async (signal, context) => (await readAdmittedProjectRows({ kinds: ['workspace-ref'], serverId: await resolveProjectHomeIdentity() },
-        signal, context, 'widgets.item.inputs.validate'))?.workspaceRefs ?? null,
-      readInputTypes: async (signal, session, pluginId) => (await readWidgetProjection(signal, session, pluginId))?.familiesById.inputTypes,
-      readResources: async (signal, session) => {
-        const projection = await readWidgetProjection(signal, session);
+        signal, context, WIDGET_INPUTS_VALIDATE_ACTION_ID_V1))?.workspaceRefs ?? null,
+      readInputTypes: async (signal, session, pluginId, context) => (await readWidgetProjection(signal, session, pluginId, context))?.familiesById.inputTypes,
+      readResources: async (signal, session, context) => {
+        const projection = await readWidgetProjection(signal, session, undefined, context);
         return { resources: Object.values(projection?.resourcesById ?? {}),
           connectedAccountDescriptors: Object.values(projection?.familiesById.connectedAccounts?.entriesById ?? {}) };
       },
@@ -287,7 +304,7 @@ input: createCliWidgetInputActionDepsV1({
         const home = operationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
         const read = async () => {
           const authorizeRequest = (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
-            resolveServerRequestHeaders(context, context.externalActionExecutionAuthorization?.binding.actionId ?? 'widgets.catalog.list', request);
+            resolveServerRequestHeaders(context, context.externalActionExecutionAuthorization?.binding.actionId ?? WIDGET_CATALOG_LIST_ACTION_ID_V1, request);
           const catalogInput = { credentials, signal, operationContext, authorizeRequest };
           const [{ createCliConnectedAccountCatalogStore }, { readActiveConnectedAccountCatalog }, { fetchAccountProfile }] = await Promise.all([import("@/settings/connectedAccounts/connectedAccountCatalogStore"), import("@/settings/connectedAccounts/hydrateConnectedAccountCatalog"), import("@/api/accountProfile")]);
           const store = createCliConnectedAccountCatalogStore(catalogInput);
@@ -304,18 +321,19 @@ input: createCliWidgetInputActionDepsV1({
         };
         return runWithServerHttpBaseUrl(home, read);
       },
-      validateSession: async (session, signal) => {
+      validateSession: async (session, signal, context) => {
         if (!isSameActionHomeId(session.serverId)) return false;
-        const transport = await resolveTransportForSession(session.sessionId, signal);
-        return transport.ok && transport.sessionId === session.sessionId;
+        const transport = await resolveTransportForSession(session.sessionId, signal, { context, actionId: WIDGET_INPUTS_VALIDATE_ACTION_ID_V1 });
+        return transport.ok ? transport.sessionId === session.sessionId
+          : { status: 'unavailable', reasonCode: transport.code };
       },
     }),
 widgetAccountScope: () => {
       const accountId = params.credentials ? readAccountIdFromToken(params.credentials.token) : null;
       return accountId ? { serverId: widgetHomeId, accountId, isSameServerId: isSameActionHomeId } : null;
     },
-widgetCatalog: { describeSurface: async (surface, _context, signal) => {
-      const projection = await readWidgetProjection(signal, undefined, surface.owner.kind === 'pluginArea' ? surface.owner.pluginId : undefined);
+widgetCatalog: { describeSurface: async (surface, context, signal) => {
+      const projection = await readWidgetProjection(signal, undefined, surface.owner.kind === 'pluginArea' ? surface.owner.pluginId : undefined, context);
       return describeWidgetAreaApprovalSurfaceV1(surface, Object.values(projection?.familiesById.pluginUi?.entriesById ?? {}));
     }, readInstalledDescriptor: async ({ surface, definition, context, signal, boundSession }) => {
       const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
@@ -330,21 +348,31 @@ widgetCatalog: { describeSurface: async (surface, _context, signal) => {
       if (!await isCurrent()) return { ok: false, errorCode: 'widget_scope_unavailable', error: 'widget_scope_unavailable' };
       const physicalSession = readWidgetActionSessionTargetV1(surface);
       const candidates = await readWidgetCandidates(signal, readWidgetActionSessionTargetV1(surface, boundSession),
-        definition.surface.pluginId);
+        definition.surface.pluginId, context);
       if (physicalSession && boundSession && physicalSession.sessionId !== boundSession.sessionId) {
-        await resolveWidgetSessionTransport(physicalSession, signal);
+        await resolveWidgetSessionTransport(physicalSession, signal, context);
       }
       signal?.throwIfAborted();
       if (!await isCurrent()) return { ok: false, errorCode: 'widget_scope_unavailable', error: 'widget_scope_unavailable' };
       const candidate = candidates.find(candidate => isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), definition));
       return candidate ?? null;
+    }, readSavedCheckPresence: async (context, signal) => {
+      const authorization = context.externalActionExecutionAuthorization;
+      const checkAccount = authorization ? readRequesterAccountActionContext(authorization)
+        : sessionContentCredentials && { credentials: sessionContentCredentials, serverHttpBaseUrl: todoHomeBaseUrl };
+      if (!checkAccount) return 'unavailable';
+      const { readCliSavedCheckPresence } = await import('../workflowTriggers');
+      return readCliSavedCheckPresence({
+        credentials: checkAccount.credentials, serverHttpBaseUrl: checkAccount.serverHttpBaseUrl, signal,
+      }).catch(() => 'unavailable');
     }, list: async (surface, _context, signal, boundSession) => {
       const port = readWidgetActionSurfacePortV1(readBaseActionDeps(), surface);
       if (!port) return { ok: false, errorCode: 'unsupported_widget_surface', error: 'unsupported_widget_surface' };
-      const sessionRef = readWidgetActionSessionTargetV1(surface, boundSession);
-      const candidates = await readWidgetCandidates(signal, sessionRef);
       const read = await port.read(surface, _context, signal);
       if ('ok' in read) return read;
+      const sessionRef = readWidgetActionSessionTargetV1(surface, boundSession);
+      const candidates = await readWidgetCandidates(signal, sessionRef, undefined, _context);
+      signal?.throwIfAborted();
       const instances = read.instances.map(entry => entry.instance);
       const { cliWidgetCatalogEntryV1 } = await import("../widgetCatalogProjection");
       const entries = candidates.map(candidate => cliWidgetCatalogEntryV1(candidate, countWidgetInstancesV1(instances, widgetCandidateDefinitionV1(candidate))));

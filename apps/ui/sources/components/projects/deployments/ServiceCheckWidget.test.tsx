@@ -1,6 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import * as React from 'react';
 
+import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
+import { getWidgetSizeFootprintV1 } from '@happier-dev/protocol/widgets';
+
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import {
   createProviderSettingsAccountHarness,
@@ -25,11 +28,14 @@ const rpc = createProviderSettingsHarness({ machines: [] });
 installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
 await loadSyncSingletonForTests();
-const { ServiceCheckWidgetBody, ServiceCheckWidgetView } =
+const { AllChecksWidgetView, ServiceCheckWidgetBody, ServiceCheckWidgetView } =
   await import('./ServiceCheckWidget');
-const { formatServiceCheckLatency } =
+const { formatServiceCheckLatency, SERVICE_CHECK_ROW_BARS, serviceCheckListFacts } =
   await import('./serviceCheckPresentation');
+const { buildServiceCheckHref } = await import('./deploymentNavigation');
+const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
 const { storage } = await import('@/sync/domains/state/storage');
+const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
 
 afterEach(async () => {
   standardCleanup();
@@ -78,7 +84,7 @@ function framed(children: React.ReactNode) {
   return { element, lent };
 }
 
-it('draws a failing Key flow as its measured value against its limit, with its recent bars, and names it in the frame', async () => {
+it('draws a failing Key flow as its measured value against its limit, with its recent runs, and names it in the frame', async () => {
   const row = createServiceCheckRowFixture({
     key: 'checkout',
     keyFlow: checkout,
@@ -99,11 +105,51 @@ it('draws a failing Key flow as its measured value against its limit, with its r
   expect(text).toContain(formatServiceCheckLatency(1420));
   expect(text).toContain(formatServiceCheckLatency(800));
   expect(text).toContain('p95');
-  expect(screen.findByTestId('w.bars')).not.toBeNull();
+  expect(screen.findByTestId('w.readings')).not.toBeNull();
   expect(lent.identity?.title).toBe('Checkout');
   expect(lent.caption).toBe('Key flow · Production');
   const meta = await renderScreen(<>{lent.meta}</>);
   expect(meta.getTextContent()).toBe('Failing');
+});
+
+it('leads one Check with the card summary: its value, what it measures and the toned limit line, then a pending summary while read', async () => {
+  const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
+  const { ServiceCheckWidgetLoading } = await import('./ServiceCheckWidget');
+  const row = createServiceCheckRowFixture({ key: 'checkout', keyFlow: checkout, state: 'failing', failingValue: 1420, nowMs: NOW });
+  const screen = await renderScreen(framed(<ServiceCheckWidgetView row={row} environmentName="Production" testID="w" />).element);
+  const summary = screen.findAllByType(WidgetSummary)[0]?.props;
+  expect(summary).toMatchObject({ figure: formatServiceCheckLatency(1420), hairline: false, tone: 'warning' });
+  expect(summary?.unit).toEqual(expect.any(String));
+  expect(summary?.sentence).toContain('p95');
+  const loading = await renderScreen(<ServiceCheckWidgetLoading testID="l" />);
+  expect(loading.findAllByType(WidgetSummary)[0]?.props).toMatchObject({ pending: true, hairline: false });
+  expect(loading.findByTestId('l.readings')).not.toBeNull();
+});
+
+it('draws one Check’s last runs as dots by their value, the ones past its limit flagged, under the limit as a labelled rule', async () => {
+  const { ReadingDots } = await import('@happier-dev/plugin-ui/presentation');
+  const row = createServiceCheckRowFixture({ key: 'checkout', keyFlow: checkout, state: 'failing', failingValue: 1420, nowMs: NOW });
+  const screen = await renderScreen(framed(<ServiceCheckWidgetView row={row} environmentName="Production" testID="w" />).element);
+  const dots = screen.findAllByType(ReadingDots)[0]?.props;
+  expect(dots?.readings).toHaveLength(SERVICE_CHECK_ROW_BARS);
+  // The fixture's last three runs measured 1380–1420 ms against an 800 ms limit.
+  expect(dots?.readings.filter((reading: { flagged?: boolean }) => reading.flagged)
+    .map((reading: { value: number }) => reading.value)).toEqual([1380, 1400, 1420]);
+  expect(dots?.limit).toMatchObject({ value: 800, label: expect.stringContaining('Your limit') });
+  expect(screen.findByTestId('w.bars')).not.toBeNull();
+});
+
+it('keeps a Down outcome with its observed time when the run has no value to plot', async () => {
+  const { Heatmap, ReadingDots } = await import('@happier-dev/plugin-ui/presentation');
+  const { formatServiceCheckMoment } = await import('./formatServiceCheckMoment');
+  const row = createServiceCheckRowFixture({ key: 'http', target: 'billing.acme.dev/health', state: 'down', nowMs: NOW });
+  const screen = await renderScreen(framed(<ServiceCheckWidgetView row={row} environmentName={null} testID="w" />).element);
+  const dots = screen.findAllByType(ReadingDots)[0]?.props;
+  expect(dots?.readings).toHaveLength(SERVICE_CHECK_ROW_BARS - 4);
+  expect(dots?.until).toBe(NOW);
+  const outcomes = screen.findAllByType(Heatmap)[0]?.props.cells;
+  expect(outcomes).toHaveLength(SERVICE_CHECK_ROW_BARS);
+  expect(outcomes?.at(-1)).toMatchObject({ label: formatServiceCheckMoment(NOW), valueLabel: 'Down', value: 1 });
 });
 
 it('says a Key flow with no traffic is unknown, with no value, quietly', async () => {
@@ -126,6 +172,12 @@ it('says a Key flow with no traffic is unknown, with no value, quietly', async (
   expect(text).toContain('—');
   expect(text).toContain('no requests in');
   expect(text).not.toContain('limit');
+  // Its latest runs saw no traffic and carry no value (a probe's own response time is not the flow's p95): the dots
+  // stop at the last measured run, short of the axis's end at the latest run.
+  const { ReadingDots } = await import('@happier-dev/plugin-ui/presentation');
+  const dots = screen.findAllByType(ReadingDots)[0]?.props;
+  expect(dots?.until).toBe(NOW);
+  expect(Math.max(...dots!.readings.map((reading: { at: number }) => reading.at))).toBeLessThan(NOW);
   expect(lent.identity?.title).toBe('Assist');
   const meta = await renderScreen(<>{lent.meta}</>);
   expect(meta.getTextContent()).not.toBe('');
@@ -173,7 +225,7 @@ it('draws any other saved check by its latest response and 30-day uptime, saying
   expect(lent.meta).toBeNull();
 });
 
-it('reads nothing while the widget is not presented, and asks for a check when none is chosen', async () => {
+it('reads nothing while hidden and keeps a malformed selection out of the all-Checks read', async () => {
   await account.restore({ serverIdentityId: 'srv_check_widget', machines: [] });
   const scope = storage.getState().settingsScope!;
   const automationReads = () =>
@@ -198,12 +250,48 @@ it('reads nothing while the widget is not presented, and asks for a check when n
   );
   expect(automationReads()).toBe(before);
   await hidden.unmount();
-  const unbound = await renderScreen(
+  const malformed = await renderScreen(
+    <ServiceCheckWidgetBody input={{ check: null }} serverId={scope.serverId} testID="w" />,
+  );
+  expect(malformed.findByTestId('w.choose')).not.toBeNull();
+  expect(automationReads()).toBe(before);
+  await malformed.unmount();
+});
+
+it.each(['available', 'retry'] as const)('settles the unbound Checks widget across Automation pages (%s)', async (mode) => {
+  const cursors: (string | undefined)[] = [];
+  let finalPageAvailable = mode === 'available';
+  await account.restore({ serverIdentityId: 'srv_check_widget_all', machines: [], httpAnswers: {
+    'POST /v3/automations/query': {
+      select: input => {
+        const query = input as { cursor?: string; details?: boolean; managedTargetUnindexed?: boolean; legacySessionLifecycleSelections?: boolean };
+        if (query.details !== true || query.managedTargetUnindexed || query.legacySessionLifecycleSelections) return { body: { automations: [], nextCursor: null } };
+        cursors.push(query.cursor);
+        if (query.cursor === 'second-page' && !finalPageAvailable) return { status: 503, body: { error: 'database_connection_unavailable' } };
+        return { body: { automations: [], nextCursor: query.cursor ? null : 'second-page' } };
+      },
+    },
+  } });
+  const scope = storage.getState().settingsScope!;
+  const screen = await renderScreen(
     <ServiceCheckWidgetBody input={{}} serverId={scope.serverId} testID="w" />,
   );
-  expect(unbound.findByTestId('w.choose')).not.toBeNull();
-  expect(automationReads()).toBe(before);
-  await unbound.unmount();
+  try {
+    if (mode === 'retry') {
+      await vi.waitFor(() => {
+        expect(cursors).toEqual([undefined, 'second-page']);
+        expect(screen.findByTestId('w.coverage-action')).not.toBeNull();
+        expect(screen.findByTestId('w.empty')).toBeNull();
+      });
+      // With no Check read yet the footer still says what happened, beside its retry.
+      const footer = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'w.coverage');
+      expect(footer?.props.title).toEqual(expect.any(String));
+      finalPageAvailable = true;
+      await screen.pressByTestIdAsync('w.coverage-action');
+    }
+    await vi.waitFor(() => expect(screen.findByTestId('w.empty')).not.toBeNull());
+    expect(cursors).toEqual(mode === 'retry' ? [undefined, 'second-page', undefined, 'second-page'] : [undefined, 'second-page']);
+  } finally { await screen.unmount(); }
 });
 
 it('opens only the saved Check by its address and leaves the Inbox closed', async () => {
@@ -222,4 +310,76 @@ it('opens only the saved Check by its address and leaves the Inbox closed', asyn
       .map(request => request.path)).toEqual(['/v3/automations/removed-check']);
     expect(account.home.requests.filter(request => request.path === '/v1/artifacts')).toHaveLength(0);
   } finally { await screen.unmount(); }
+});
+
+/** Three saved Checks, the failing one last as the inventory lists them. */
+function allChecks(size: 'small' | 'medium', width: number) {
+  const rows = [
+    createServiceCheckRowFixture({ key: 'site', customName: 'Site', target: 'acme.dev', state: 'passing', nowMs: NOW }),
+    createServiceCheckRowFixture({ key: 'api', customName: 'API', target: 'api.acme.dev/health', state: 'passing', nowMs: NOW }),
+    createServiceCheckRowFixture({ key: 'billing', customName: 'Billing', target: 'billing.acme.dev/health', state: 'down', nowMs: NOW }),
+  ];
+  return { rows, element: (
+    <WidgetPresentationProvider value={{ size, footprint: getWidgetSizeFootprintV1('home', size)!, geometry: { width, height: 240 } }}>
+      <WidgetFrameBodyRowsContext.Provider value={getWidgetSizeFootprintV1('home', size)!.rowSpan * 2}>
+        <AllChecksWidgetView rows={rows} coverage="available" continuation={undefined} scope={null} offline={new Set()} testID="w" />
+      </WidgetFrameBodyRowsContext.Provider>
+    </WidgetPresentationProvider>
+  ) };
+}
+
+it('names a Small card’s Checks in one strip under the summary, the failing one first, and opens the one pressed', async () => {
+  const { router } = await import('expo-router');
+  const { rows, element } = allChecks('small', 1000);
+  const screen = await renderScreen(element);
+  try {
+    const strip = screen.findAll(node => typeof node.type === 'string' && /^w\.strip\.[a-z]+$/.test(String(node.props.testID)))
+      .map(node => String(node.props.testID).split('.').at(-1));
+    expect(strip).toEqual(['billing', 'site', 'api']);
+    // The state is never in the dot alone.
+    expect(screen.findByTestId('w.strip.billing')?.props.accessibilityLabel).toMatch(/^Billing, ./);
+    expect(screen.findByTestId('w.strip.site')?.props.accessibilityLabel).toBe('Site');
+    await screen.pressByTestIdAsync('w.strip.billing');
+    expect(router.push).toHaveBeenLastCalledWith(buildServiceCheckHref(rows[2]!));
+  } finally { await screen.unmount(); }
+  const narrow = await renderScreen(allChecks('small', 120).element);
+  try { expect(narrow.findByTestId('w.more')).not.toBeNull(); } finally { await narrow.unmount(); }
+});
+
+it('says a failing Check’s cause once: in the summary, not again on its row', async () => {
+  const { rows, element } = allChecks('medium', 480);
+  const cause = serviceCheckListFacts(rows[2]!).causeText!;
+  const screen = await renderScreen(element);
+  try {
+    const text = screen.getTextContent();
+    expect(text).toContain('Billing');
+    expect(text.split(cause)).toHaveLength(2);
+  } finally { await screen.unmount(); }
+});
+
+it('does not read the pinned automation row until its widget is presented', async () => {
+  await account.restore({ serverIdentityId: 'srv_check_widget_covered', machines: [], httpAnswers: {
+    'GET /v3/automations/covered-check': { status: 404, body: { error: 'automation_not_found' } },
+  } });
+  const scope = storage.getState().settingsScope!;
+  const original = storage.getState().automations;
+  let selectedReads = 0;
+  storage.setState({ automations: new Proxy(original, {
+    get(target, key, receiver) {
+      if (key === 'covered-check') selectedReads += 1;
+      return Reflect.get(target, key, receiver);
+    },
+  }) });
+  const scene = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>
+    <ServiceCheckWidgetBody input={{ check: { serverId: scope.serverId, automationId: 'covered-check', triggerId: 'trigger-1' } }}
+      serverId={scope.serverId} testID="covered" />
+  </PluginSurfaceFocusEligibilityProvider>;
+  const screen = await renderScreen(scene(false));
+  try {
+    expect(selectedReads).toBe(0);
+    await screen.update(scene(true));
+    await vi.waitFor(() => expect(screen.findByTestId('covered.missing')).not.toBeNull());
+    expect(selectedReads).toBeGreaterThan(0);
+    expect(account.home.requests.filter(request => request.path === '/v3/automations/covered-check')).toHaveLength(1);
+  } finally { await screen.unmount(); storage.setState({ automations: original }); }
 });

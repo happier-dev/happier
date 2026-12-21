@@ -1,4 +1,4 @@
-import type { DeploymentSavedCheckObservationV1 } from '@happier-dev/deployments';
+import { readPrimaryDeploymentSavedCheckV1, type DeploymentSavedCheckObservationV1 } from '@happier-dev/deployments';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import { isWorkflowTriggerHealthSourceMemberV1, type WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -14,6 +14,7 @@ import { readSharedEnvironmentSavedHealth, savedHealthReadFailure, type SavedHea
 import { projectServiceCheckDefinition, serviceCheckTitle } from './serviceCheckPresentation';
 
 type Result = NonNullable<ReturnType<Awaited<ReturnType<typeof readHealthResultProjectionsForSources>>['get']>>;
+type History = NonNullable<Result['projection']['checks'][number]['history']>;
 type StatusProjection = Readonly<{
     members: Result['projection']['members'];
     checks: readonly Readonly<{ checkId: string; status: DeploymentSavedCheckObservationV1['status'] }>[];
@@ -30,6 +31,7 @@ export type DeploymentSavedCheckSnapshot = Readonly<{
     observations: readonly DeploymentSavedCheckObservationV1[];
     result: StatusProjection | undefined;
     shared?: SharedRead;
+    primaryHistory?: Readonly<{ name: string; history: History | null }>;
     definitions: Readonly<{ status: 'loading' | 'ready' | 'failed'; sources: readonly Source[]; failure?: unknown }>;
 }>;
 const EMPTY = Object.freeze([]);
@@ -225,7 +227,7 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                     storageUnavailable = true;
                     for (const [id, target] of selected) {
                         if (signal.aborted || targets.get(id) !== target) continue;
-                        publish(target, { ...target.snapshot, pending: false, observations: EMPTY, result: undefined });
+                        publish(target, { ...target.snapshot, pending: false, observations: EMPTY, result: undefined, primaryHistory: undefined });
                     }
                     continue;
                 }
@@ -238,7 +240,7 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                     const inScope = result && (!result.source || result.source.sourceInstanceId === id
                         && result.source.subject.kind === 'environment' && result.source.subject.environmentId === target.environmentId);
                     if (!inScope) {
-                        publish(target, { ...target.snapshot, pending: false, observations: EMPTY, result: undefined });
+                        publish(target, { ...target.snapshot, pending: false, observations: EMPTY, result: undefined, primaryHistory: undefined });
                         continue;
                     }
                     inScopeEntries.push({ id, target, result, basis: retainDeep(target.memberBasis, result.projection.members) });
@@ -268,7 +270,10 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                                 name: serviceCheckTitle(definition).title, status }];
                         });
                     });
-                    publish(target, { ...target.snapshot, pending: false, observations, result: statusProjection });
+                    const primary = readPrimaryDeploymentSavedCheckV1(observations);
+                    const history = primary ? result.projection.checks.find(check => check.checkId === primary.checkId)?.history : undefined;
+                    publish(target, { ...target.snapshot, pending: false, observations, result: statusProjection,
+                        primaryHistory: primary ? { name: primary.name, history: history ?? null } : undefined });
                 }
             }
         } finally { reading = false; }

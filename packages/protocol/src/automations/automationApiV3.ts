@@ -1811,6 +1811,15 @@ export const HomeMonitorStoredAutomationDefinitionV1Schema = lazyZodSchema(() =>
   machineTrigger: z.optional(AutomationPluginEventDefinitionTriggerSchema),
 }));
 
+export function readHomeMonitorStoredAutomationDefinitionV1(envelope: string) {
+  try {
+    const parsed = HomeMonitorStoredAutomationDefinitionV1Schema.safeParse(JSON.parse(envelope));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('placement', [
   z.strictObject({
     placement: z.literal('server'), automationId: DeploymentIdentifierV1Schema, triggerId: AutomationTriggerIdSchema,

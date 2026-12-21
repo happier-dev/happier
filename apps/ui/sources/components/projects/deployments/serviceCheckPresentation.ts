@@ -1,6 +1,7 @@
 import {
   HealthCheckServiceHttpConfigV1Schema,
   HealthCheckSourceConfigV1Schema,
+  StoredHealthCheckSourceConfigV1Schema,
   HealthCheckTcpConfigV1Schema,
   HealthCheckDnsConfigV1Schema,
   type HealthCheckDefinitionV1,
@@ -200,7 +201,7 @@ export type ServiceCheckDefinitionReadOptions = Readonly<{
     content: DeploymentDomainContentV1;
   }>[];
 }>;
-const storedHealthSource = createStoredReadSchema(HealthCheckSourceConfigV1Schema);
+const storedHealthSource = StoredHealthCheckSourceConfigV1Schema;
 const storedHttpConfig = createStoredReadSchema(HealthCheckServiceHttpConfigV1Schema);
 const storedTcpConfig = createStoredReadSchema(HealthCheckTcpConfigV1Schema);
 const storedDnsConfig = createStoredReadSchema(HealthCheckDnsConfigV1Schema);
@@ -435,6 +436,9 @@ export type ServiceCheckBar = Readonly<{
   tone: ServiceCheckDay['tone'];
   observedAt: number | null;
   status: ServiceCheckStatus | null;
+  valueLabel?: string;
+  /** The run's measured value: a Key flow's measure only (a probe's response time is not its p95), else its response in ms. */
+  value?: number;
 }>;
 export type ServiceCheckBars = Readonly<{
   bars: readonly ServiceCheckBar[];
@@ -448,14 +452,21 @@ const RESULT_TONE = { up: 'up', down: 'down', degraded: 'degraded', unknown: 'un
  * The last `slots` retained results as bars (lab CheckHistoryBars), oldest first, each in its own result's tone. Slots
  * before the first kept result stay empty, so a new check reserves its bars and nothing moves when results arrive.
  */
-export function serviceCheckRecentBars(recent: ServiceCheckRecent | null, slots: number): ServiceCheckBars {
+export function serviceCheckRecentBars(recent: ServiceCheckRecent | null, slots: number, keyFlow?: TelemetryKeyFlowConfigV1 | null): ServiceCheckBars {
   const kept = recent ? recent.results.slice(0, slots).reverse() : [];
   const empty = slots - kept.length;
   return {
     bars: [
       ...Array.from({ length: empty }, (_, index): ServiceCheckBar => ({ key: `empty:${index}`, tone: 'unobserved', observedAt: null, status: null })),
-      ...kept.map((result): ServiceCheckBar => ({ key: String(result.observedAt), tone: RESULT_TONE[result.status], observedAt: result.observedAt,
-        status: result.status })),
+      ...kept.map((result): ServiceCheckBar => {
+        const measured = result.measurements;
+        const valueLabel = measured?.value !== undefined
+          ? keyFlow ? formatServiceCheckKeyFlowValue(keyFlow, measured.value) : `${measured.value} ${measured.unit}`.trim()
+          : result.latencyMs === undefined ? undefined : formatServiceCheckLatency(result.latencyMs);
+        const value = keyFlow ? measured?.value : measured?.value ?? result.latencyMs;
+        return { key: String(result.observedAt), tone: RESULT_TONE[result.status], observedAt: result.observedAt,
+          status: result.status, ...(valueLabel === undefined ? {} : { valueLabel }), ...(value === undefined ? {} : { value }) };
+      }),
     ],
     partialLead: recent?.partial === true && empty > 0,
   };
@@ -723,16 +734,17 @@ export function formatServiceCheckPeriod(ms: number): string {
 
 /**
  * The heading uses the Check's saved name or its kind and checked subject.
- * The Automation name can be a generated storage label, so it is only a fallback for an unopened picker option.
+ * A picker option can use its saved display name when the definition or its Environment title is unavailable.
  */
 export function serviceCheckTitle(
   definition: Pick<ServiceCheckDefinitionFacts, 'targetLabel' | 'titleTarget' | 'keyFlow' | 'name' | 'customName'> | null,
   environmentNames?: ReadonlyMap<string, string>,
-  unopenedOptionName?: string,
+  savedOptionName?: string,
 ): Readonly<{ title: string; identifier: boolean }> {
   const fallback = t('projects.deployments.services.checkPageTitle');
+  const savedName = savedOptionName === undefined ? undefined : workflowTriggerDisplayNameV1({ name: savedOptionName });
   if (!definition) {
-    return { title: workflowTriggerDisplayNameV1({ name: unopenedOptionName }) ?? fallback, identifier: false };
+    return { title: savedName ?? fallback, identifier: false };
   }
   const { customName, keyFlow, targetLabel, titleTarget } = definition;
   if (customName?.trim()) return { title: customName.trim(), identifier: false };
@@ -740,7 +752,8 @@ export function serviceCheckTitle(
   if (keyFlow && targetLabel) return { title: targetLabel, identifier: true };
   const kind = definition.name ?? fallback;
   const subject = titleTarget?.kind === 'environment' ? environmentNames?.get(titleTarget.id) : titleTarget?.label;
-  return { title: subject ? [kind, subject].join(' · ') : kind, identifier: false };
+  if (subject) return { title: [kind, subject].join(' · '), identifier: false };
+  return { title: titleTarget?.kind === 'environment' ? savedName ?? kind : kind, identifier: false };
 }
 
 type ListedCheck = Readonly<{
@@ -775,6 +788,13 @@ export type ServiceCheckListFacts = Readonly<{
   status: ServiceCheckStatus;
   /** The shown target's last results as bars. */
   recent: ServiceCheckBars;
+  /**
+   * The bars' runs that carry a value, oldest first: flagged past a Key flow's limit, else when the run was not up
+   * (Home widgets r5 Check dots).
+   */
+  readings: readonly Readonly<{ at: number; value: number; flagged: boolean }>[];
+  /** A Key flow's limit in its own unit, with its label ("Your limit, 1.2 s"); null for every other kind. */
+  limit: Readonly<{ value: number; label: string }> | null;
   latencyMs: number | null;
   /** The shown target's retained responses over the 24 hours before its newest result, oldest first (D36 2A/2B). */
   response24h: readonly Readonly<{ observedAt: number; latencyMs: number | null }>[];
@@ -844,6 +864,8 @@ export function serviceCheckListFacts(row: ListedCheck, slots: number = SERVICE_
   const newest = recent?.results[0]?.observedAt;
   const collectorTrend = shownDefinition?.collectorMachineId && keyFlow && newest !== undefined && shownDefinition.periodMs !== null
     ? { collectorMachineId: shownDefinition.collectorMachineId, config: keyFlow, periodMs: shownDefinition.periodMs, until: newest } : null;
+  const bars = serviceCheckRecentBars(recent, slots, keyFlow);
+  const threshold = keyFlow?.threshold ?? null;
   const named = serviceCheckTitle(definition ? { ...definition, keyFlow } : null,
     row.definitionFacts.kind === 'available' ? row.definitionFacts.environmentNames : undefined);
   return {
@@ -857,7 +879,14 @@ export function serviceCheckListFacts(row: ListedCheck, slots: number = SERVICE_
       .filter(Boolean).join(' · ') : null,
     lastTone: shown ? serviceCheckStatusTone(shown.result.status) : null,
     status: facts.status,
-    recent: serviceCheckRecentBars(recent, slots),
+    recent: bars,
+    readings: bars.bars.flatMap((bar) => bar.observedAt === null || bar.value === undefined ? [] : [{
+      at: bar.observedAt, value: bar.value,
+      flagged: threshold ? (threshold.operator === 'above' ? bar.value > threshold.value : bar.value < threshold.value)
+        : bar.status !== 'up',
+    }]),
+    limit: keyFlow ? { value: keyFlow.threshold.value, label: t('projects.deployments.monitoring.yourLimit', {
+      limit: formatServiceCheckKeyFlowValue(keyFlow, keyFlow.threshold.value) }) } : null,
     latencyMs: shown?.result.latencyMs ?? null,
     response24h: recent && !keyFlow && !measured ? serviceCheckResponseSeries(recent, SERVICE_CHECK_RESPONSE_WINDOW_MS) : [],
     collectorTrend,

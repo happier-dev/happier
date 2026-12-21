@@ -23,20 +23,7 @@ export type DeploymentSavedCheck = Readonly<{
 export function useDeploymentSavedChecks(
     lifetime: ServerAccountScopeLifetime | null, environmentId: string, demanded: boolean, environmentName?: string,
 ) {
-    const [observed, setObserved] = React.useState<Readonly<{
-        lifetime: ServerAccountScopeLifetime; environmentId: string; snapshot: DeploymentSavedCheckSnapshot;
-    }> | null>(null);
-    const read = React.useRef<ReturnType<typeof observeDeploymentSavedChecks> | null>(null);
-    React.useEffect(() => {
-        if (!lifetime || !demanded) return;
-        const observation = observeDeploymentSavedChecks(lifetime, environmentId, snapshot => {
-            setObserved({ lifetime, environmentId, snapshot });
-        }, { definitions: true });
-        read.current = observation;
-        return () => { observation.dispose(); read.current = null; };
-    }, [lifetime, environmentId, demanded]);
-    const retry = React.useCallback(() => read.current?.retry(), []);
-    const snapshot = observed?.lifetime === lifetime && observed?.environmentId === environmentId ? observed.snapshot : undefined;
+    const { snapshot, retry } = useDeploymentSavedCheckSnapshot(lifetime, environmentId, demanded, true);
     const sources = snapshot?.definitions.sources;
     const result = snapshot?.result;
     const rows = React.useMemo<readonly DeploymentSavedCheck[]>(() => {
@@ -48,6 +35,26 @@ export function useDeploymentSavedChecks(
         })) ?? [];
     }, [sources, environmentId, environmentName, result]);
     return { status: snapshot?.definitions.status ?? 'loading', failure: snapshot?.definitions.failure, rows, retry };
+}
+
+export function useDeploymentSavedCheckSnapshot(
+    lifetime: ServerAccountScopeLifetime | null, environmentId: string, demanded: boolean, definitions: boolean,
+) {
+    const [observed, setObserved] = React.useState<Readonly<{
+        lifetime: ServerAccountScopeLifetime; environmentId: string; snapshot: DeploymentSavedCheckSnapshot;
+    }> | null>(null);
+    const read = React.useRef<ReturnType<typeof observeDeploymentSavedChecks> | null>(null);
+    React.useEffect(() => {
+        if (!lifetime || !demanded) return;
+        const observation = observeDeploymentSavedChecks(lifetime, environmentId, snapshot => {
+            setObserved({ lifetime, environmentId, snapshot });
+        }, { definitions });
+        read.current = observation;
+        return () => { observation.dispose(); read.current = null; };
+    }, [lifetime, environmentId, demanded, definitions]);
+    const retry = React.useCallback(() => read.current?.retry(), []);
+    const snapshot = demanded && observed?.lifetime === lifetime && observed?.environmentId === environmentId ? observed.snapshot : undefined;
+    return { snapshot, retry };
 }
 
 export async function removeCheckFromSharedHealthSource(lifetime: ServerAccountScopeLifetime,

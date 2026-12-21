@@ -53,6 +53,14 @@ type Member = Readonly<Pick<DeploymentHealthMemberV1, 'machineId' | 'installatio
 type RankedHealthEvidence = Readonly<Pick<DeploymentHealthRoleEvidenceV1, 'status' | 'reason'>>;
 const key = (machineId: string, role: DeploymentHealthRoleV1) => JSON.stringify([machineId, role]);
 const rank: Record<DeploymentHealthStatusV1, number> = { up: 0, degraded: 2, unknown: 3, down: 4 };
+
+export function readPrimaryDeploymentSavedCheckV1(checks: readonly DeploymentSavedCheckSummaryV1[]) {
+    let primary: DeploymentSavedCheckSummaryV1 | undefined;
+    for (const check of checks) {
+        if (!primary || rank[check.status] > rank[primary.status]) primary = check;
+    }
+    return primary;
+}
 export const DEPLOYMENT_RUNNING_UNVERIFIED_REASON_V1 = 'running_unverified';
 
 /** Current native liveness with no reported readiness check. */
@@ -278,12 +286,7 @@ export function projectDeploymentHealthFactsV1({ environment, targetLink, observ
             : down > 0 || degraded > 0 || expectedStop ? 'degraded' : unknown > 0 ? 'unknown' : 'up';
     const environmentSavedChecks = savedChecks?.flatMap(({ environmentId, ...check }): DeploymentSavedCheckSummaryV1[] =>
         environmentId === environment.id ? [check] : []);
-    let primarySavedCheck: DeploymentSavedCheckSummaryV1 | undefined;
-    for (const check of environmentSavedChecks ?? []) {
-        if (!primarySavedCheck || rank[check.status] > rank[primarySavedCheck.status]) {
-            primarySavedCheck = check;
-        }
-    }
+    let primarySavedCheck = readPrimaryDeploymentSavedCheckV1(environmentSavedChecks ?? []);
     const priorPrimary = prior?.primarySavedCheck;
     const samePrimary = priorPrimary === primarySavedCheck || Boolean(priorPrimary && primarySavedCheck
         && priorPrimary.sourceInstanceId === primarySavedCheck.sourceInstanceId

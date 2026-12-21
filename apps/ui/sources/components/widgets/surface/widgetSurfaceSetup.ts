@@ -150,6 +150,7 @@ export function groupWidgetCandidatesByPlugin(
     if (telemetry && serviceCheck) {
         telemetry.candidates.unshift({
             ...serviceCheck, key: `${pluginId}/${localId}`, title: t('projects.deployments.monitoring.keyFlowTitle'),
+            inputs: serviceCheck.inputs && { ...serviceCheck.inputs, fields: serviceCheck.inputs.fields.map(field => ({ ...field, required: true })) },
             addOptionsDraft: { scope: SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1 },
         });
     }

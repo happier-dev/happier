@@ -1,10 +1,12 @@
 import type { JsonValue } from '../json/strictJsonValue.js';
+import type { SavedCheckPresenceV1 } from '../deployments/savedCheckPresenceV1.js';
 import {
     readBuiltinPublicPresentationDescriptorV1,
     BuiltinStorePublishedPublicPresentationV1Schema,
     BuiltinUsagePublicPresentationV1Schema,
+    widgetOfferRequiresSavedCheckV1,
 } from './builtinWidgetDescriptorV1.js';
-import type { WidgetInputDescriptorV1 } from './widgetInputAdmissionV1.js';
+import { isWidgetTargetHostableV1, type WidgetInputDescriptorV1 } from './widgetInputAdmissionV1.js';
 import type { WidgetDefinitionRefV1, WidgetInstanceV1, WidgetSurfaceRefV1 } from './widgetInstanceV1.js';
 import { WidgetPublicSnapshotPresentationV1Schema } from './widgetPublicSnapshotV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -40,6 +42,29 @@ export function projectWidgetPublicProfileDescriptorV1<T extends WidgetInputDesc
     if (!presentation.success) return null;
     return { ...descriptor, sessionInputPath: undefined, connectedAccountPurposeBindings: undefined,
         inputs: { fields: [] }, inputSchema: { type: 'object', properties: {}, additionalProperties: false } };
+}
+
+/** Catalogue admission precedes optional Account discovery reads. Placement has its own admission. */
+export function admitWidgetCatalogueOffersV1<T extends WidgetInputDescriptorV1>(
+    candidates: readonly T[],
+    surface: WidgetSurfaceRefV1 | null,
+    definitionOf: (candidate: T) => WidgetDefinitionRefV1,
+): Readonly<{ needsSavedCheck: boolean; offers(presence: SavedCheckPresenceV1 | null): readonly T[] }> {
+    const publicProfile = surface !== null && isPublicProfileWidgetSurfaceV1(surface);
+    const admitted: T[] = [];
+    const ordinary: T[] = [];
+    for (const candidate of candidates) {
+        const definition = definitionOf(candidate);
+        const projected = publicProfile ? projectWidgetPublicProfileDescriptorV1(definition, candidate) : candidate;
+        if (!projected || (surface && !isWidgetTargetHostableV1(projected, surface.owner.kind))) continue;
+        admitted.push(projected);
+        if (!widgetOfferRequiresSavedCheckV1(definition)) ordinary.push(projected);
+    }
+    const needsSavedCheck = surface !== null && admitted.length !== ordinary.length;
+    return {
+        needsSavedCheck,
+        offers: presence => needsSavedCheck && presence === 'present' ? admitted : ordinary,
+    };
 }
 
 /** Explicit Add-to transformation: discard private pins and retain only supported presentation choices. */

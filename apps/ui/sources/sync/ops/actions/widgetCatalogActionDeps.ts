@@ -178,6 +178,9 @@ export function createWidgetCatalogActionDepsV1(account: LazyActionAccountContex
             const descriptor = readWidgetDescriptor(runtime.declarations, definition);
             return descriptor ? { ...descriptor, availability: runtime.candidates.some(candidate =>
                 isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), definition)) ? 'available' : 'unavailable' } : null;
+        }, readSavedCheckPresence: async (_context, signal) => {
+            const { readWidgetCatalogueSavedCheckPresence } = await import('@/components/widgets/widgetCatalogueOffers');
+            return readWidgetCatalogueSavedCheckPresence(account.accountLifetime, signal);
         }, list: async (surface, context, signal, boundSession) => {
             const port = readWidgetSurfaceActionPortV1(catalogDeps, surface);
             if (!port) return unavailable('unsupported_widget_surface');
@@ -185,6 +188,7 @@ export function createWidgetCatalogActionDepsV1(account: LazyActionAccountContex
             if ('ok' in read) return read;
             const candidates = await readWidgetActionCandidatesV1(surface, account, signal, boundSession, catalogDeps, {});
             if ('ok' in candidates) return candidates;
+            signal?.throwIfAborted();
             const definitions = catalogDeps.widgetDefinitionArtifacts ? await catalogDeps.widgetDefinitionArtifacts.list(signal) : [];
             const authored = definitions.map(summary => describeWidgetDefinitionSummaryV1(summary,
                 summary.sourceDefinition ? candidates.find(candidate => isSameWidgetDefinitionV1(widgetCandidateDefinitionV1(candidate), summary.sourceDefinition!)) : null));

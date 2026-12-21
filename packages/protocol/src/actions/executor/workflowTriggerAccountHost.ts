@@ -73,6 +73,7 @@ import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealH
 import { sealAccountScopedBlobCiphertext } from '../../crypto/accountScopedCipher.js';
 import type { WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import { readTriggerTargetV1 } from '../../workflows/triggers/triggerTargetV1.js';
+import { readSavedCheckPresenceV1 } from '../../deployments/savedCheckPresenceV1.js';
 import {
   createWorkflowTriggerActions,
   readManagedMachineTriggerAction,
@@ -1323,6 +1324,31 @@ type HealthCheckSourceReaderParams = Readonly<{
 
 function assertSameAccountEncryption(opened: AvailableAutomationAccountEncryptionV1, current: AvailableAutomationAccountEncryptionV1): void {
   if (!sameAvailableAutomationAccountContentIdentityV1(opened, current)) unavailable();
+}
+
+export function createAccountSavedCheckPresenceReaderV1(params: HealthCheckSourceReaderParams) {
+  return (signal?: AbortSignal) => withRetainedAccountHistory(async readHistory => {
+    let encryption: Promise<AvailableAutomationAccountEncryptionV1> | undefined;
+    async function* definitions() {
+      let cursor: string | null = null;
+      do {
+        signal?.throwIfAborted();
+        const page = await params.automations.listDetails(cursor ? { cursor } : {});
+        yield* page.automations;
+        cursor = page.nextCursor;
+      } while (cursor);
+    }
+    const presence = await readSavedCheckPresenceV1(definitions(), async (definition, trigger) => {
+      const current = await (encryption ??= params.resolveEncryption());
+      return (await openRetainedAccountDefinition(readHistory, current,
+        history => readAccountStoredPluginEventTriggerV1(definition, trigger.id, current, history))).definition;
+    }, signal);
+    if (presence === 'present' && encryption) {
+      const opened = await encryption.catch(() => null);
+      if (opened) await assertAccountDisclosureCurrent(opened, params.resolveEncryption);
+    }
+    return presence;
+  });
 }
 
 async function assertAccountDisclosureCurrent(opened: AvailableAutomationAccountEncryptionV1,

@@ -38,11 +38,15 @@ afterEach(() => {
     readHealthResultProjectionsForSourcesMock.mockReset();
 });
 
-function buildFixture(environmentId: string, idx: number) {
+function buildFixture(environmentId: string, idx: number, withHistory: boolean) {
     const automationId = `auto-${environmentId}`;
     const triggerId = `33333333-3333-4333-8333-33333333330${idx}` as WorkflowTriggerHealthSourceV1['triggerId'];
     const sourceInstanceId = createHealthCheckSourceInstanceIdV1({ kind: 'environment', environmentId });
     const checkId = `check-${environmentId}`;
+    const history = withHistory ? { lastObservedAt: 1, uptimePercent: 0, days: [
+        { dayStartAt: 0, up: 0, down: 1, degraded: 0, unknown: 0, uptimePercent: 0 },
+    ] } : null;
+    const healthy = { checkId: `healthy-${environmentId}`, name: `Healthy for ${environmentId}` };
     const source: WorkflowTriggerHealthSourceV1 = {
         sourceInstanceId,
         revision: workflowTriggerHealthSourceRevisionV1(automationId, triggerId, 1),
@@ -56,6 +60,7 @@ function buildFixture(environmentId: string, idx: number) {
             subject: { kind: 'environment', environmentId },
             checks: [{
                 checkId,
+                name: `Primary for ${environmentId}`,
                 kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' },
                 binding: { kind: 'healthCheck' },
                 config: { endpoint: `https://${environmentId}.test/health`, expectStatus: 200 },
@@ -64,19 +69,25 @@ function buildFixture(environmentId: string, idx: number) {
             }],
         },
     };
+    const [primary] = source.source.checks;
+    if (!primary) throw new Error('Missing primary fixture Check');
+    const boundSource = { ...source, source: { ...source.source, checks: [{ ...primary, ...healthy }, primary] } };
     const projection = {
         source: { sourceInstanceId, subject: { kind: 'environment' as const, environmentId } },
         projection: {
             members: [{ automationId, triggerId, triggerRevision: 1 }],
-            checks: [{ checkId, result: { status: 'up' as const, observedAt: 1 } }],
+            checks: [{ checkId: healthy.checkId, result: { status: 'up' as const, observedAt: 1 },
+                history: { lastObservedAt: 1, uptimePercent: 100, days: [] } },
+            { checkId, result: { status: 'down' as const, observedAt: 1 }, ...(history ? { history } : {}) }],
         },
     };
-    return { environmentId, automationId, triggerId, sourceInstanceId, checkId, source, projection };
+    return { environmentId, automationId, triggerId, sourceInstanceId, checkId, source: boundSource, projection, history };
 }
 
 it('batches multi-environment saved-check definition reads into 1 sourceInstanceIds RPC in refresh and stopDefinitionChanges (W3-1)', async () => {
     const envs = ['env-a', 'env-b', 'env-c'] as const;
-    const fixtures = envs.map((envId, idx) => buildFixture(envId, idx + 1));
+    // Available history on a different Check cannot stand in for the primary's missing history.
+    const fixtures = envs.map((envId, idx) => buildFixture(envId, idx + 1, envId !== 'env-c'));
     const lifetime = { scope: { serverId: 'srv-batch', accountId: 'acct-1' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
 
     readHealthResultProjectionsForSourcesMock.mockImplementation(async (_kv: unknown, sourceIds: readonly string[]) => {
@@ -102,14 +113,17 @@ it('batches multi-environment saved-check definition reads into 1 sourceInstance
     const subs = envs.map(envId => observeDeploymentSavedChecks(lifetime, envId, snap => snapshots.set(envId, snap)));
     try {
         await vi.waitFor(() => {
-            for (const envId of envs) {
+            for (const { environmentId: envId } of fixtures) {
                 expect(snapshots.get(envId)?.pending).toBe(false);
-                expect(snapshots.get(envId)?.observations).toHaveLength(1);
+                expect(snapshots.get(envId)?.observations).toHaveLength(2);
                 expect(snapshots.get(envId)?.observations[0]?.environmentId).toBe(envId);
                 expect(snapshots.get(envId)?.definitions.sources).toHaveLength(1);
                 expect(snapshots.get(envId)?.definitions.sources[0]?.automationId).toBe(`auto-${envId}`);
             }
         });
+        for (const { environmentId, history } of fixtures) {
+            expect(snapshots.get(environmentId)?.primaryHistory).toEqual({ name: `Primary for ${environmentId}`, history });
+        }
 
         // N=3 environments must fan in to 1 batched listWorkflowTriggerPage call using sourceInstanceIds.
         expect(listWorkflowTriggerPageMock).toHaveBeenCalledTimes(1);

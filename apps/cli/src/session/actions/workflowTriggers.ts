@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createAccountHealthCheckSourceReaderV1, createAccountHealthCheckSourceSnapshotReaderV1,
-  createAccountSavedEnvironmentHealthCheckDefinitionsReaderV1,
+  createAccountSavedCheckPresenceReaderV1, createAccountSavedEnvironmentHealthCheckDefinitionsReaderV1,
   createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import type { WorkflowTriggerActionsDependencies } from '@happier-dev/protocol';
 import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -117,6 +117,16 @@ export function createCliHealthCheckSourceReader(params: Readonly<{
         ...(params.signal ? { signal: params.signal } : {}) })) },
     resolveEncryption: createCliAutomationEncryptionResolver(params),
   });
+}
+
+export function readCliSavedCheckPresence(params: Readonly<{
+  credentials: StoredCredentials; serverHttpBaseUrl: string; signal?: AbortSignal;
+}>) {
+  return createAccountSavedCheckPresenceReaderV1({
+    automations: { listDetails: input => runWithServerHttpBaseUrl(params.serverHttpBaseUrl,
+      () => listAutomationDefinitionDetails({ token: params.credentials.token, ...input, signal: params.signal })) },
+    resolveEncryption: createCliAutomationEncryptionResolver(params),
+  })(params.signal);
 }
 
 /** The existing automation assembly borrows the complete typed source projection. */

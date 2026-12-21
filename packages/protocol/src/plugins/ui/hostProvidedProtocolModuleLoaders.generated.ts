@@ -1296,6 +1296,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/deployments/machineSessionSecretGrantV1': () => require('@happier-dev/protocol/deployments/machineSessionSecretGrantV1'),
     '@happier-dev/protocol/deployments/promoteInput': () => require('@happier-dev/protocol/deployments/promoteInput'),
     '@happier-dev/protocol/deployments/resolvePublishTargetRecommendation': () => require('@happier-dev/protocol/deployments/resolvePublishTargetRecommendation'),
+    '@happier-dev/protocol/deployments/savedCheckPresenceV1': () => require('@happier-dev/protocol/deployments/savedCheckPresenceV1'),
     '@happier-dev/protocol/deployments/storedAppInputV1': () => require('@happier-dev/protocol/deployments/storedAppInputV1'),
     '@happier-dev/protocol/deployments/suggestions/actionsV1': () => require('@happier-dev/protocol/deployments/suggestions/actionsV1'),
     '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1': () => require('@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1'),

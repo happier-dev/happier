@@ -23,6 +23,7 @@ import { ItemGroup, ItemGroupDefaultSurfaceProvider } from '@/components/ui/list
 import { useItemGroupRowPosition } from '@/components/ui/lists/ItemGroupRowPosition';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
+import { useIsWidgetFrameBody } from '@/components/widgets/frame/widgetFrameBody';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text } from '@/components/ui/text/Text';
 import { useCompactRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
@@ -477,6 +478,9 @@ export function ServicesPageList<Item>(props: Readonly<{
   const inSection = useItemGroupRowPosition() !== null;
   const enclosingEdgePx = React.useContext(HappierColumnEdgeContext);
   const sheetAfter = React.useContext(ServicesPageSheetAfterContext);
+  // A Home card's body is its own list scope (the frame starts it): the rows stand on the card's edges under its
+  // summary, with no page column and no column bar (lab Checks and Status cards).
+  const inCard = useIsWidgetFrameBody();
   const collection = (
     <CoreCollectionScope renderCollectionRowPresentation={props.columns ? renderServiceColumnRowPresentation : undefined}>
       <Collection<Item>
@@ -486,7 +490,7 @@ export function ServicesPageList<Item>(props: Readonly<{
         anatomy={props.anatomy}
         accessibilityLabel={props.accessibilityLabel}
         presentation={props.presentation ?? 'list'}
-        {...(props.hideListColumnHeader ? { hideListColumnHeader: true } : {})}
+        {...(props.hideListColumnHeader || inCard ? { hideListColumnHeader: true } : {})}
         detail="none"
         scroll="page"
         minListWidth={0}
@@ -500,6 +504,7 @@ export function ServicesPageList<Item>(props: Readonly<{
       />
     </CoreCollectionScope>
   );
+  if (inCard) return collection;
   return (
     <HappierColumnEdgeContext.Provider value={inSection ? HAPPIER_PAGE_METRICS.sheetInsetPx : enclosingEdgePx}>
     <ListPresentationProvider value="page" pageInsets="contained">

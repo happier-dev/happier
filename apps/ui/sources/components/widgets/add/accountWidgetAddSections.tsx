@@ -1,10 +1,13 @@
 import * as React from 'react';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { MACHINE_BUILTIN_WIDGET_IDS_V1, PROJECT_BUILTIN_WIDGET_IDS_V1, SESSION_COMPANION_BUILTIN_ITEM_IDS, USAGE_BUILTIN_WIDGET_IDS_V1, WidgetAreaReadFailureDetailsV1Schema, isPublicProfileWidgetSurfaceV1, normalizeWidgetSizeForSurfaceV1, supportsWidgetGroupsV1, type WidgetLayoutFragmentSummaryV1, type WidgetProjectAreaV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
+import { DEPLOYMENT_STATUS_WIDGET_ID_V1, MACHINE_BUILTIN_WIDGET_IDS_V1, PROJECT_BUILTIN_WIDGET_IDS_V1, SESSION_COMPANION_BUILTIN_ITEM_IDS, USAGE_BUILTIN_WIDGET_IDS_V1, WidgetAreaReadFailureDetailsV1Schema, isPublicProfileWidgetSurfaceV1, normalizeWidgetSizeForSurfaceV1, supportsWidgetGroupsV1, type WidgetLayoutFragmentSummaryV1, type WidgetProjectAreaV1, type WidgetInputBindingsV1, type WidgetInstanceV1, type WidgetSurfaceRefV1, type WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { prepareCurrentAppShellWidgetDeclarations } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { useHomeWidgetCandidates } from '@/components/hub/layout/useHomeWidgetCandidates';
+import { useWidgetCatalogueOffers } from '@/components/widgets/widgetCatalogueOffers';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { useYourWidgetCandidatesState, type AccountInventoryStatus } from '@/components/widgets/definitions/useYourWidgetCandidates';
@@ -19,7 +22,6 @@ import {
     groupWidgetCandidatesByPlugin,
     isConfigurableWidgetCandidate,
     partitionWidgetCandidatesBySource,
-    selectHostableWidgetCandidates,
     runAcknowledgedWidgetSetupCommand,
     runWidgetSetupCommand,
     widgetDefinitionOfCandidate,
@@ -43,6 +45,7 @@ import type { WidgetSetupAdmissionResult, WidgetSetupDraft } from './widgetSetup
  */
 const NO_CONTEXT: WidgetSurfaceContext = Object.freeze({});
 const NO_PROVIDED_CONTEXT = Object.freeze({});
+const HOME_MONITORING_WIDGET_ORDER = ['service_check', 'machine_fleet', DEPLOYMENT_STATUS_WIDGET_ID_V1] as const;
 
 /** What a personal surface says about its copies and where an add goes ("2 on Home", "Add to Home"). */
 export type AccountWidgetSurfaceLabels = Readonly<{
@@ -51,6 +54,7 @@ export type AccountWidgetSurfaceLabels = Readonly<{
 }>;
 
 export type AccountWidgetAddInput = Readonly<{
+    /** The catalogue has admitted these candidates for the selected surface. */
     candidates: readonly WidgetCandidate[];
     /** The surface's current copies; the gallery counts them by definition. */
     instances: readonly WidgetInstanceV1[];
@@ -137,7 +141,7 @@ export function buildAccountWidgetAddSections(input: AccountWidgetAddInput): rea
             setup: () => setup,
         };
     };
-    const widgets = partitionWidgetCandidatesBySource(input.scope ? selectHostableWidgetCandidates(input.candidates, input.scope.owner.kind) : input.candidates);
+    const widgets = partitionWidgetCandidatesBySource(input.candidates);
     const { addGroup, reviewGroup } = input;
     const groupDraft = (saved: WidgetLayoutFragmentSummaryV1, draft: WidgetSetupDraft) => ({ ...saved, group: {
         ...saved.group, context: draft.bindings, ...(draft.width ? { width: draft.width } : {}),
@@ -152,15 +156,19 @@ export function buildAccountWidgetAddSections(input: AccountWidgetAddInput): rea
     const owner = input.scope?.owner;
     const ownScope = (family: BuiltinWidgetFamily) => owner !== undefined && family.ownerKind === owner.kind
         && (owner.kind !== 'corePage' || family.pageId === owner.pageId);
+    const monitoring = owner?.kind === 'home' ? HOME_MONITORING_WIDGET_ORDER.flatMap(id =>
+        widgets.builtIn.find(candidate => candidate.definition?.kind === 'builtin' && candidate.definition.id === id) ?? []) : [];
+    const otherCandidates = widgets.builtIn.filter(candidate => !monitoring.includes(candidate));
     const families = [...BUILTIN_WIDGET_FAMILIES].sort((a, b) => Number(ownScope(b)) - Number(ownScope(a)))
-        .map(family => ({ family, candidates: widgets.builtIn.filter(candidate => builtinWidgetFamilyOf(candidate) === family) }))
-        .filter(({ candidates }) => candidates.length > 0);
-    const otherBuiltIns = widgets.builtIn.filter(candidate => builtinWidgetFamilyOf(candidate) === null);
+        .map(family => ({ family, candidates: otherCandidates.filter(candidate => builtinWidgetFamilyOf(candidate) === family) }))
+        .filter(({ candidates }) => candidates.length > 0)
+        .map(({ family, candidates }) => ({ id: `builtins:${family.id}`, title: family.title(),
+            hint: t('widgetAdd.builtIn').toLocaleLowerCase(), family: true as const, entries: candidates.map(entry) }));
+    const otherBuiltIns = otherCandidates.filter(candidate => builtinWidgetFamilyOf(candidate) === null);
+    const builtInSection = { id: 'builtins', title: t('widgetAdd.builtIn'), entries: [...monitoring, ...otherBuiltIns].map(entry) };
     const builtInsForPluginSections = input.scope && isPublicProfileWidgetSurfaceV1(input.scope) ? [] : widgets.builtIn;
     return [
-        ...families.map(({ family, candidates }) => ({ id: `builtins:${family.id}`, title: family.title(),
-            hint: t('widgetAdd.builtIn').toLocaleLowerCase(), family: true as const, entries: candidates.map(entry) })),
-        { id: 'builtins', title: t('widgetAdd.builtIn'), entries: otherBuiltIns.map(entry) },
+        ...(monitoring.length > 0 ? [builtInSection, ...families] : [...families, builtInSection]),
         ...groupWidgetCandidatesByPlugin(widgets.fromPlugins, builtInsForPluginSections).map((group) => ({
             id: `plugin:${group.id}`, title: group.title, hint: t('widgetAdd.pluginTag'), pluginId: group.id, entries: group.candidates.map(entry),
         })),
@@ -210,6 +218,8 @@ export function useAccountWidgetAddSections(input: Readonly<{
     const serverId = scope?.serverId;
     const accountId = scope?.accountId;
     const accountScope = React.useMemo(() => serverId && accountId ? { serverId, accountId } : null, [accountId, serverId]);
+    const active = useActiveServerAccountScopeLifetime();
+    const lifetime = active && accountScope && areServerAccountScopesEqual(active.scope, accountScope) ? active : null;
     const availability = usePluginAccountAvailabilityReader(accountScope, undefined, { enabled: presented });
     const installationInventory = presented ? availability?.readInstalledPlugins() : undefined;
     const installations = installationInventory?.kind === 'available' ? installationInventory.plugins : null;
@@ -221,7 +231,8 @@ export function useAccountWidgetAddSections(input: Readonly<{
         return () => request.abort();
     }, [accountScope, installations]);
     const { candidates: yours, status: yoursStatus, retry: retryYours } = useYourWidgetCandidatesState(scope ? { serverId: scope.serverId, accountId: scope.accountId } : null, pluginUiProjection);
-    const candidates = React.useMemo(() => (yours.length > 0 ? [...installed, ...yours] : installed), [installed, yours]);
+    const discovered = React.useMemo(() => yours.length > 0 ? [...installed, ...yours] : installed, [installed, yours]);
+    const candidates = useWidgetCatalogueOffers(discovered, scope, presented ? lifetime : null);
     const phone = useDeviceType() === 'phone';
     // Saved groups only where groups can be placed (Home, Project, plugin and core-page areas).
     const groupCapable = scope !== null && supportsWidgetGroupsV1(scope.owner.kind);
