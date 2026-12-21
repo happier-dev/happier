@@ -20,7 +20,7 @@ import {
 import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { listAutomationDefinitions } from '@/sync/api/automations/apiAutomations';
+import { listAutomationDefinitions, requireEveryAutomationRow } from '@/sync/api/automations/apiAutomations';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
 import { serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -326,8 +326,9 @@ export async function disarmHostedDataViewBrokerForArtifact(artifactId: string, 
     try {
         let cursor: string | null = null;
         do {
-            const page = await listAutomationDefinitions(account.credentials,
-                { hostedDataViewArtifactId: artifactId, ...(cursor ? { cursor } : {}) }, account);
+            // Disarming must reach every Automation of the Artifact; an unreadable one refuses rather than staying armed.
+            const page = requireEveryAutomationRow(await listAutomationDefinitions(account.credentials,
+                { hostedDataViewArtifactId: artifactId, ...(cursor ? { cursor } : {}) }, account));
             account.assertCurrent();
             signal?.throwIfAborted();
             for (const definition of page.automations) {

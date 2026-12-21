@@ -16,7 +16,9 @@ import {
     runAutomationDefinitionNow,
     updateAutomationSettings,
     reconcileAutomationDefinition,
+    requireEveryAutomationRow,
 } from './apiAutomations';
+import { InvalidateSync } from '@/utils/sessions/sync';
 
 vi.mock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
@@ -513,7 +515,47 @@ describe('apiAutomations', () => {
         }) as Response);
         vi.stubGlobal('fetch', fetchSpy as unknown as typeof fetch);
 
-        await expect(listAutomationDefinitions(credentials)).rejects.toThrow();
+        // The row is not read as a summary: it is named unavailable with its typed cause.
+        await expect(listAutomationDefinitions(credentials)).resolves.toEqual({
+            automations: [], nextCursor: null,
+            unavailableAutomations: [{ id: eventSummary.id, reason: 'contentInvalid' }],
+        });
+    });
+
+    describe('one unreadable stored row', () => {
+        const lifecycleRow = (id: string, field: string) => ({ ...eventSummary, id, triggers: [{
+            id: '44444444-4444-4444-8444-444444444444', revision: 1, enabled: true,
+            createdAt: 1_786_257_600_000, updatedAt: 1_786_257_600_000,
+            kind: 'sessionLifecycle' as const, events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' as const },
+            remainingOccurrences: null, status: { state: 'waiting' as const, runId: null },
+            filter: { v: 1, all: [{ op: 'eq', field, value: true }] },
+        }] });
+
+        it('loads the readable rows and names the unreadable one with its typed cause', async () => {
+            // HTTP boundary: the Home serves a stored filter clause on a field the current schema does not declare.
+            const unreadable = lifecycleRow('automation-unreadable-1', '/notAField');
+            const readable = lifecycleRow('automation-lifecycle-1', '/changedFiles');
+            const request = vi.fn(async () => Response.json({ automations: [unreadable, readable, eventSummary], nextCursor: 'page-2' }));
+
+            const page = await listAutomationDefinitions(credentials, {}, { serverId: 'test', request });
+
+            expect(page.automations.map(row => row.id)).toEqual(['automation-lifecycle-1', eventSummary.id]);
+            expect(page.nextCursor).toBe('page-2');
+            expect(page.unavailableAutomations).toEqual([{ id: 'automation-unreadable-1', reason: 'contentInvalid' }]);
+            // A reader that must account for every row (cleanup, reference census) refuses instead of skipping it.
+            expect(() => requireEveryAutomationRow(page)).toThrowError(expect.objectContaining({ code: 'contentInvalid' }));
+        });
+
+        it('settles a page it cannot read in the sync queue instead of re-reading it', async () => {
+            // HTTP boundary: the same bytes come back on every read, so a retry cannot change the answer.
+            const request = vi.fn(async () => Response.json({ automations: 'not-a-page', nextCursor: null }));
+            const queue = new InvalidateSync(async () => {
+                await listAutomationDefinitions(credentials, {}, { serverId: 'test', request });
+            }, { backoff: { minDelayMs: 0, maxDelayMs: 0, maxFailureCount: 3 } });
+
+            await expect(queue.invalidateAndAwait()).rejects.toMatchObject({ code: 'contentInvalid' });
+            expect(request).toHaveBeenCalledTimes(1);
+        });
     });
 
     it('keeps Event lifecycle mutations in the incumbent owner', async () => {

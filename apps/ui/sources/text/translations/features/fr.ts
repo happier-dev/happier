@@ -23040,6 +23040,8 @@ const fr: WorkflowTriggersCopy = {
         add: 'Ajouter un déclencheur',
         loadFailed: 'Impossible de charger les déclencheurs de cette session.',
         accountLoadFailed: 'Impossible de charger certains workflows.',
+        automationUnreadable: 'Impossible de lire une automatisation.',
+        automationUnreadableReason: 'Son déclencheur enregistré n’est pas valide dans cette version.',
         automationsLoadFailed: "Impossible de charger les automatisations.",
         automationsSubjectUnreachable: 'Sa machine ne répond pas.',
         automationsSubjectFailed: 'Ses détails ne se sont pas chargés.',

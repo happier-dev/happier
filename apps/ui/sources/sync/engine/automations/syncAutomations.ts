@@ -2,6 +2,7 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type {
     AutomationDefinition,
     AutomationDefinitionRun,
+    AutomationDefinitionUnavailableRow,
 } from '@/sync/domains/automations/automationTypes';
 import { createAutomationDefinitionSummary, createAutomationDefinitionFromDetail } from '@/sync/domains/automations/automationDefinitionProjection';
 import {
@@ -256,7 +257,9 @@ export async function fetchAndApplyAutomations(params: {
     shouldContinue?: () => boolean;
     /** A first-read continuation can consume the feature-admitted response. */
     onDefinitionsRead?: (page: AutomationDefinitionListResponse) => void;
-}): Promise<{ nextCursor: string | null; traversalToken: number | null }> {
+}): Promise<{ nextCursor: string | null; traversalToken: number | null;
+    /** Stored rows on the applied page this client could not read; the read owner keeps them visible. */
+    unavailableAutomations?: readonly AutomationDefinitionUnavailableRow[] }> {
     const shouldContinue = params.shouldContinue ?? (() => true);
     if (!params.credentials) {
         return { nextCursor: null, traversalToken: null };
@@ -274,13 +277,14 @@ export async function fetchAndApplyAutomations(params: {
     if (!shouldContinue()) return { nextCursor: null, traversalToken: null };
 
     const projectPage = async <T extends AutomationDefinitionListResponse['automations'][number]>(
-        page: Readonly<{ automations: T[]; nextCursor: string | null }>, project: (value: T) => AutomationDefinition,
+        page: Readonly<{ automations: T[]; nextCursor: string | null;
+            unavailableAutomations?: readonly AutomationDefinitionUnavailableRow[] }>, project: (value: T) => AutomationDefinition,
     ) => {
-        if (!shouldContinue()) return { automations: [], nextCursor: null };
+        if (!shouldContinue()) return { automations: [], nextCursor: null, unavailableAutomations: undefined };
         params.onDefinitionsRead?.(page);
         const opened = await openAutomationListDisplays({ credentials: params.credentials!, requestContext: params.requestContext,
             serverId, automations: page.automations, shouldContinue });
-        return { automations: opened.map(project), nextCursor: page.nextCursor };
+        return { automations: opened.map(project), nextCursor: page.nextCursor, unavailableAutomations: page.unavailableAutomations };
     };
     const query = { ...(params.cursor ? { cursor: params.cursor } : {}) };
     const result = params.includePrivateDefinitions
@@ -315,8 +319,9 @@ export async function fetchAndApplyAutomations(params: {
             : params.applyAutomations(automations, result.nextCursor);
     }
 
+    const unavailable = result.unavailableAutomations ? { unavailableAutomations: result.unavailableAutomations } : {};
     if (params.cursor || !params.refreshAutomationRunsWindow || !params.getDemandedAutomationRunIds) {
-        return { nextCursor: result.nextCursor, traversalToken };
+        return { nextCursor: result.nextCursor, traversalToken, ...unavailable };
     }
 
     await refreshDemandedAutomationRunWindows({
@@ -329,7 +334,7 @@ export async function fetchAndApplyAutomations(params: {
         shouldContinue,
         skipFeatureDecisionCheck: true,
     });
-    return { nextCursor: result.nextCursor, traversalToken };
+    return { nextCursor: result.nextCursor, traversalToken, ...unavailable };
 }
 
 export async function fetchAndApplyAutomationRuns(params: {

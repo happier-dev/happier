@@ -3,7 +3,9 @@ import type { HappyError } from '@/utils/errors/errors';
 import type {
     AutomationDefinition,
     AutomationDefinitionRun,
+    AutomationDefinitionUnavailableRow,
 } from '@/sync/domains/automations/automationTypes';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import {
     applyAutomationDefinitionDetail,
     attachAutomationDefinitionDetail,
@@ -289,7 +291,8 @@ function retainCurrentDefinitionDetail(params: Readonly<{
 
 export type AutomationsDomain = {
     automationDefinitionRead: Readonly<{ lifetime: ServerAccountScopeLifetime; result:
-        | Readonly<{ kind: 'available' }>
+        /** `unavailableAutomations`: stored rows the read could not read; every other row loaded. */
+        | Readonly<{ kind: 'available'; unavailableAutomations?: readonly AutomationDefinitionUnavailableRow[] }>
         | Readonly<{ kind: 'unavailable'; reason: Readonly<{ code: string; status?: number; failureCause?: HappyError['failureCause'] }> }> }> | null;
     setAutomationDefinitionRead: (read: AutomationsDomain['automationDefinitionRead']) => void;
     /** Opened trigger content lives once; surfaces retain only query membership and drafts. */
@@ -605,7 +608,13 @@ export function createAutomationsDomain<S extends AutomationsDomain & Automation
 
     return {
         automationDefinitionRead: null,
-        setAutomationDefinitionRead: automationDefinitionRead => set(state => ({ ...state, automationDefinitionRead })),
+        setAutomationDefinitionRead: automationDefinitionRead => set(state => {
+            const previous = state.automationDefinitionRead;
+            // A re-read that ends the way the last one did publishes nothing new.
+            if (previous && automationDefinitionRead && previous.lifetime === automationDefinitionRead.lifetime
+                && retainDeep(previous.result, automationDefinitionRead.result) === previous.result) return state;
+            return { ...state, automationDefinitionRead };
+        }),
         workflowTriggerSetsById: {},
         workflowTriggerSetIdsByQuery: {},
         focusedAccountTriggerCensus: null,

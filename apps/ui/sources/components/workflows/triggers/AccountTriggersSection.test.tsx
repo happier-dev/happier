@@ -2014,6 +2014,26 @@ describe('Account Workflow Library and settings', () => {
         expect(home.requests.some(request => request.path.includes('/sessions') && request.method === 'POST')).toBe(false);
     });
 
+    it('keeps the readable triggers and names a stored Automation it cannot read', async () => {
+        serve(fixture());
+        // HTTP boundary: the Home serves one stored row whose Session lifecycle filter names an undeclared field.
+        const unreadable = { ...rows[0]!, id: 'unreadable-automation', triggers: [{
+            id: '44444444-4444-4444-8444-444444444444', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+            kind: 'sessionLifecycle', events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' },
+            remainingOccurrences: null, status: { state: 'waiting', runId: null }, triggerDefinitionEnvelope: null,
+            filter: { v: 1, all: [{ op: 'eq', field: '/notAField', value: true }] },
+        }] };
+        home.answer(serverId, 'POST /v3/automations/query', { select: input => ({ body: input && typeof input === 'object'
+            && 'details' in input && input.details === true
+            ? { automations: [unreadable, rows[0]], nextCursor: null } : { automations: [], nextCursor: null } }) });
+
+        const screen = await renderAccountScreen(<AccountTriggersSection />);
+
+        await waitForHomeGovernance(() => expect(screen.findByTestId('account-triggers-unreadable:unreadable-automation')).not.toBeNull());
+        expect(screen.findByTestId('workflows-column:trigger:digest')).not.toBeNull();
+        expect(screen.findByTestId('account-triggers-read')).toBeNull();
+    });
+
     it('demands workflow options only while the trigger picker is open', async () => {
         serve(fixture());
         const screen = await renderAccountScreen(<AccountTriggersSection />);

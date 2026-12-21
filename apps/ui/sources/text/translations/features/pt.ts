@@ -22946,6 +22946,8 @@ const pt: WorkflowTriggersCopy = {
         add: 'Adicionar um gatilho',
         loadFailed: 'Não foi possível carregar os gatilhos desta sessão.',
         accountLoadFailed: 'Não foi possível carregar alguns fluxos.',
+        automationUnreadable: 'Não foi possível ler uma automação.',
+        automationUnreadableReason: 'O gatilho salvo não é válido nesta versão.',
         automationsLoadFailed: "Não foi possível carregar as automações.",
         automationsSubjectUnreachable: 'A máquina dele não responde.',
         automationsSubjectFailed: 'Os detalhes não carregaram.',

@@ -22836,6 +22836,8 @@ const zhHans: WorkflowTriggersCopy = {
         add: '添加触发器',
         loadFailed: '无法加载此会话的触发器。',
         accountLoadFailed: '部分工作流无法加载。',
+        automationUnreadable: '无法读取一个自动化。',
+        automationUnreadableReason: '其保存的触发器在此版本中无效。',
         automationsLoadFailed: "无法加载自动化。",
         automationsSubjectUnreachable: '它的机器没有响应。',
         automationsSubjectFailed: '未能加载它的详细信息。',

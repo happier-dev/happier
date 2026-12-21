@@ -22856,6 +22856,8 @@ const zhHant: WorkflowTriggersCopy = {
         add: '新增觸發器',
         loadFailed: '無法載入此工作階段的觸發器。',
         accountLoadFailed: '部分工作流程無法載入。',
+        automationUnreadable: '無法讀取一個自動化。',
+        automationUnreadableReason: '其儲存的觸發器在此版本中無效。',
         automationsLoadFailed: "無法載入自動化。",
         automationsSubjectUnreachable: '它的機器沒有回應。',
         automationsSubjectFailed: '未能載入它的詳細資訊。',

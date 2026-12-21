@@ -423,6 +423,7 @@ import type { ArtifactBodyInput, ArtifactHeader, DecryptedArtifact } from './dom
 import type {
     AutomationDefinition,
     AutomationDefinitionRun,
+    AutomationDefinitionUnavailableRow,
 } from './domains/automations/automationTypes';
 import { getUserProfiles } from './api/social/apiFriends';
 import {
@@ -1106,6 +1107,11 @@ function createDefaultMessageTransport(): SyncMessageTransport {
             apiSocket.emitWithAck<T>(event, payload, opts),
         send: (event: string, payload: unknown) => apiSocket.send(event, payload),
     };
+}
+
+/** A settled definition read; the rows it could not read stay named beside the ones it loaded. */
+function availableAutomationDefinitionRead(unavailableAutomations: readonly AutomationDefinitionUnavailableRow[]) {
+    return unavailableAutomations.length > 0 ? { kind: 'available' as const, unavailableAutomations } : { kind: 'available' as const };
 }
 
 function shouldRetrySyncInvalidation(error: unknown): boolean {
@@ -10181,6 +10187,7 @@ class Sync {
         const { requestContext, shouldContinue } = this.prepareAppliedAutomationExecution();
         const lifetime = captureActiveServerAccountScopeLifetime();
         let nextCursor: string | null = expectedCursor;
+        const unavailable: AutomationDefinitionUnavailableRow[] = [];
         try {
             do {
                 let pageDefinitions: readonly AutomationDefinition[] = [];
@@ -10207,10 +10214,17 @@ class Sync {
                 if (this.automationDefinitionTraversalToken === expectedTraversalToken) {
                     this.automationDefinitionTraversalToken = result.traversalToken;
                 }
+                unavailable.push(...result.unavailableAutomations ?? []);
                 nextCursor = result.nextCursor;
                 if (!shouldContinue() || !options?.until || options.until(pageDefinitions)) break;
             } while (nextCursor);
-            if (shouldContinue() && lifetime) storage.getState().setAutomationDefinitionRead({ lifetime, result: { kind: 'available' } });
+            if (shouldContinue() && lifetime) {
+                // A continuation adds its unreadable rows to the ones page one already named.
+                const prior = storage.getState().automationDefinitionRead;
+                const named = prior?.lifetime === lifetime && prior.result.kind === 'available' ? prior.result.unavailableAutomations ?? [] : [];
+                const added = unavailable.filter(row => row.id === null || !named.some(entry => entry.id === row.id));
+                storage.getState().setAutomationDefinitionRead({ lifetime, result: availableAutomationDefinitionRead([...named, ...added]) });
+            }
             return { nextCursor };
         } catch (error) {
             if (shouldContinue() && lifetime) this.recordAutomationDefinitionReadFailure(lifetime, error);
@@ -11686,7 +11700,8 @@ class Sync {
             });
             this.automationDefinitionTraversalToken = result.traversalToken;
             if (shouldContinue()) {
-                if (historyLifetime) storage.getState().setAutomationDefinitionRead({ lifetime: historyLifetime, result: { kind: 'available' } });
+                if (historyLifetime) storage.getState().setAutomationDefinitionRead({ lifetime: historyLifetime,
+                    result: availableAutomationDefinitionRead(result.unavailableAutomations ?? []) });
                 this.automationsReadForCredentials = catalogApplied ? credentials : null;
                 if (catalogApplied && targetCursor > 0) {
                     this.automationSummariesAppliedCursor = Math.max(this.automationSummariesAppliedCursor, targetCursor);

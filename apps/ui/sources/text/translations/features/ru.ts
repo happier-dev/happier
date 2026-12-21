@@ -22999,6 +22999,8 @@ const ru: WorkflowTriggersCopy = {
         add: 'Добавить триггер',
         loadFailed: 'Не удалось загрузить триггеры этой сессии.',
         accountLoadFailed: 'Не удалось загрузить некоторые рабочие процессы.',
+        automationUnreadable: 'Не удалось прочитать автоматизацию.',
+        automationUnreadableReason: 'Её сохранённый триггер недействителен в этой версии.',
         automationsLoadFailed: "Не удалось загрузить автоматизации.",
         automationsSubjectUnreachable: 'Его машина не отвечает.',
         automationsSubjectFailed: 'Его данные не загрузились.',

@@ -214,6 +214,8 @@ export const en = {
         add: 'Add a trigger',
         loadFailed: 'Could not load triggers.',
         accountLoadFailed: 'Some workflows couldn’t load.',
+        automationUnreadable: 'An automation couldn’t be read.',
+        automationUnreadableReason: 'Its saved trigger isn’t valid in this version.',
         automationsLoadFailed: "Couldn’t load automations.",
         automationsSubjectUnreachable: 'Its Machine isn’t answering.',
         automationsSubjectFailed: 'Its details didn’t load.',

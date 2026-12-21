@@ -22,9 +22,10 @@ import { findAccountReviewHabit, readReviewHabitLaunchProfile, setReviewHabitLau
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useStorage } from '@/sync/domains/state/storage';
+import type { AutomationDefinitionUnavailableRow } from '@/sync/domains/automations/automationTypes';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
-import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
@@ -130,6 +131,19 @@ function AccountTriggerRows(props: Readonly<{ first?: boolean; answersLink?: boo
 }
 
 const NO_TRIGGER_LIST = { sets: [], retry: () => {}, attachedPage: undefined } as const;
+const NO_UNREADABLE_AUTOMATIONS: readonly AutomationDefinitionUnavailableRow[] = Object.freeze([]);
+
+/** Stored Automations this Account's definition read could not read, named by the read owner. */
+function useUnreadableAutomations(accountLifetime: ServerAccountScopeLifetime | null | undefined) {
+    const active = useActiveServerAccountScopeLifetime();
+    const lifetime = accountLifetime === undefined ? active : accountLifetime;
+    return useStorage(state => {
+        const read = state.automationDefinitionRead;
+        return lifetime && read?.result.kind === 'available' && read.result.unavailableAutomations
+            && areServerAccountScopesEqual(read.lifetime.scope, lifetime.scope)
+            ? read.result.unavailableAutomations : NO_UNREADABLE_AUTOMATIONS;
+    });
+}
 
 /** A transcript link opens the one saved trigger through the editor's exact read. */
 function AccountTriggerReviewLink({ automationId, triggerId, intent, accountLifetime, anchor }: AutomationTriggerReferenceV1 & Readonly<{
@@ -226,7 +240,8 @@ export function AccountTriggersReadContent(props: Readonly<{ first?: boolean; an
         return first;
     }, [rows]);
     const params = useGlobalSearchParams<{ trigger?: string }>();
-    if (rows.length === 0 && status === 'ready') return null;
+    const unreadable = useUnreadableAutomations(props.accountLifetime);
+    if (rows.length === 0 && unreadable.length === 0 && status === 'ready') return null;
     // Between other sections, a section whose existence is not yet known draws nothing: a "Triggers ·
     // Loading…" inserted after the column drew, then removed for an Account with none, pushed the
     // sections under it twice (DESIGN-14 D12). As the page's only section it keeps the loading line.
@@ -236,7 +251,7 @@ export function AccountTriggersReadContent(props: Readonly<{ first?: boolean; an
             <CollectionListGroupLabel
                 testID="workflows-column:group:triggers"
                 title={t('workflows.destination.sections.triggers')}
-                count={rows.length > 0 ? rows.length : undefined}
+                count={rows.length + unreadable.length > 0 ? rows.length + unreadable.length : undefined}
                 {...(props.first ? { first: true } : {})}
             />
             {/* Nothing to say while the retained rows refresh: they stay put at full strength. With
@@ -261,6 +276,14 @@ export function AccountTriggersReadContent(props: Readonly<{ first?: boolean; an
                     />
                 );
             })}
+            {/* A stored Automation that couldn't be read keeps its place in the list, named by id, so the
+                rows beside it still load and it does not silently disappear. */}
+            {unreadable.map((row, index) => (
+                <SurfaceStateCard key={row.id ?? `unreadable:${index}`} testID={`account-triggers-unreadable:${row.id ?? index}`}
+                    size="line" kind="unavailable" title={t('workflows.triggers.section.automationUnreadable')}
+                    reason={t('workflows.triggers.section.automationUnreadableReason')}
+                    {...(row.id === null ? {} : { detail: row.id })} diagnosticCode={row.reason} />
+            ))}
             {/* A failed refresh is stale content: said once, under the rows it concerns, so the rows
                 themselves never move when it arrives. */}
             {rows.length > 0 && status === 'failed' ? (

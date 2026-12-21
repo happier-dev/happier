@@ -22896,6 +22896,8 @@ const ja: WorkflowTriggersCopy = {
         add: 'トリガーを追加',
         loadFailed: 'このセッションのトリガーを読み込めませんでした。',
         accountLoadFailed: '一部のワークフローを読み込めませんでした。',
+        automationUnreadable: '自動化を読み込めませんでした。',
+        automationUnreadableReason: '保存されたトリガーはこのバージョンでは無効です。',
         automationsLoadFailed: "オートメーションを読み込めませんでした。",
         automationsSubjectUnreachable: 'そのマシンが応答しません。',
         automationsSubjectFailed: '詳細を読み込めませんでした。',

@@ -22900,6 +22900,8 @@ const es: WorkflowTriggersCopy = {
         add: 'Añadir un disparador',
         loadFailed: 'No se pudieron cargar los disparadores de esta sesión.',
         accountLoadFailed: 'No se pudieron cargar algunos flujos.',
+        automationUnreadable: 'No se pudo leer una automatización.',
+        automationUnreadableReason: 'Su disparador guardado no es válido en esta versión.',
         automationsLoadFailed: "No se pudieron cargar las automatizaciones.",
         automationsSubjectUnreachable: 'Su máquina no responde.',
         automationsSubjectFailed: 'Sus detalles no se cargaron.',

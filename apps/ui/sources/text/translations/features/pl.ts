@@ -22988,6 +22988,8 @@ const pl: WorkflowTriggersCopy = {
         add: 'Dodaj wyzwalacz',
         loadFailed: 'Nie udało się wczytać wyzwalaczy tej sesji.',
         accountLoadFailed: 'Nie udało się wczytać niektórych workflow.',
+        automationUnreadable: 'Nie udało się odczytać automatyzacji.',
+        automationUnreadableReason: 'Jej zapisany wyzwalacz jest nieprawidłowy w tej wersji.',
         automationsLoadFailed: "Nie udało się wczytać automatyzacji.",
         automationsSubjectUnreachable: 'Jego maszyna nie odpowiada.',
         automationsSubjectFailed: 'Jego szczegóły się nie wczytały.',

@@ -22978,6 +22978,8 @@ const ca: WorkflowTriggersCopy = {
         add: 'Afegeix un activador',
         loadFailed: "No s'han pogut carregar els activadors d'aquesta sessió.",
         accountLoadFailed: "No s'han pogut carregar alguns fluxos.",
+        automationUnreadable: "No s'ha pogut llegir una automatització.",
+        automationUnreadableReason: "El seu activador desat no és vàlid en aquesta versió.",
         automationsLoadFailed: "No s’han pogut carregar les automatitzacions.",
         automationsSubjectUnreachable: 'La seva màquina no respon.',
         automationsSubjectFailed: 'Els seus detalls no s’han carregat.',

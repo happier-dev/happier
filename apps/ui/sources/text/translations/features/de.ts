@@ -22472,6 +22472,8 @@ const de: WorkflowTriggersCopy = {
         add: 'Auslöser hinzufügen',
         loadFailed: 'Die Auslöser dieser Sitzung konnten nicht geladen werden.',
         accountLoadFailed: 'Einige Workflows konnten nicht geladen werden.',
+        automationUnreadable: 'Eine Automatisierung konnte nicht gelesen werden.',
+        automationUnreadableReason: 'Ihr gespeicherter Auslöser ist in dieser Version ungültig.',
         automationsLoadFailed: "Automatisierungen konnten nicht geladen werden.",
         automationsSubjectUnreachable: 'Seine Maschine antwortet nicht.',
         automationsSubjectFailed: 'Seine Details wurden nicht geladen.',

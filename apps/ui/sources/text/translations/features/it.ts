@@ -22960,6 +22960,8 @@ const it: WorkflowTriggersCopy = {
         add: 'Aggiungi un trigger',
         loadFailed: 'Impossibile caricare i trigger di questa sessione.',
         accountLoadFailed: 'Impossibile caricare alcuni workflow.',
+        automationUnreadable: 'Impossibile leggere un’automazione.',
+        automationUnreadableReason: 'Il suo trigger salvato non è valido in questa versione.',
         automationsLoadFailed: "Impossibile caricare le automazioni.",
         automationsSubjectUnreachable: 'La sua macchina non risponde.',
         automationsSubjectFailed: 'I suoi dettagli non si sono caricati.',
