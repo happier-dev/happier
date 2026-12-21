@@ -7,6 +7,7 @@ import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveHom
 import {
     captureActiveServerRuntimeTarget,
     getActiveServerHomeCarrier,
+    getActiveServerCertificateEndpoint,
     subscribeActiveServer,
     publishActiveServerRuntimeOrigin,
     releaseActiveServerRuntimeOrigin,
@@ -15,6 +16,7 @@ import { ServerScopedTransportUnavailableError } from './serverScopedRpc/resolve
 import {
     admitHomeCredential,
     captureHomeCredentialReadSuccessor,
+    readHomeCredentialObservation,
     readObservedHomeCredential,
     registerAppliedActiveServerCredentialAuthorityRetirer,
     retainsObservedHomeCredential,
@@ -32,6 +34,7 @@ import {
     startServerReachabilitySupervisor,
     stopServerReachabilitySupervisor,
     subscribeServerReachabilityState,
+    withdrawServerReachabilityTransport,
     type ServerReachabilityLease,
 } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { getIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
@@ -47,6 +50,11 @@ import type { IrohHomeTunnelRuntime, IrohHomeTunnelAcquireInput, IrohHomeRuntime
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { refreshDegradedHomeDescriptor } from './refreshDegradedHomeDescriptor';
 import type { LocalSettings } from '@/sync/domains/settings/localSettings';
+import {
+    prepareHomeClientCertificateEndpoint,
+    subscribeHomeClientCertificateEndpointRecovery,
+    type PreparedHomeCertificateEndpoint,
+} from '@/sync/runtime/homeClientCertificates/runtime';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import {
     getAppliedActiveServerId,
@@ -148,12 +156,13 @@ function recoverFailedApplyWhenHomeAnswers(
     // published no carrier (unavailable) is watched through its public health instead; once it
     // answers, Retry runs the carrier policy, which checks the Home before any sign-in leaves.
     const probeToken = isServerRuntimeTransportPublished(snapshot) ? token : null;
+    const certificateEndpoint = getActiveServerCertificateEndpoint() ?? undefined;
     let subscribed = false;
     const stop = (): void => {
         if (stopFailedApplyRecovery === stop) stopFailedApplyRecovery = null;
         unsubscribe();
         unsubscribeFocus();
-        fireAndForget(stopServerReachabilitySupervisor(snapshot.serverUrl, probeToken), {
+        fireAndForget(stopServerReachabilitySupervisor(snapshot.serverUrl, probeToken, certificateEndpoint), {
             tag: 'connectionManager.failedApplyRecovery.stop',
         });
     };
@@ -164,7 +173,7 @@ function recoverFailedApplyWhenHomeAnswers(
         fireAndForget(retryActiveServerConnection(), {
             tag: 'connectionManager.failedApplyRecovery.retry',
         });
-    }, probeToken);
+    }, probeToken, certificateEndpoint);
     const unsubscribeFocus = subscribeActiveServer(() => {
         if (!capturePublicationTargetForSnapshot(snapshot)) stop();
     });
@@ -175,6 +184,7 @@ function recoverFailedApplyWhenHomeAnswers(
         token: probeToken,
         ...(snapshot.runtimeOrigin ? { runtimeOrigin: snapshot.runtimeOrigin } : {}),
         homeCarrier: getActiveServerHomeCarrier(),
+        ...(certificateEndpoint ? { certificateEndpoint } : {}),
     }), { tag: 'connectionManager.failedApplyRecovery.start' });
 }
 
@@ -304,14 +314,26 @@ export async function resolveCredentialsForActiveServer(
     if (!stored || !shouldRenew) return stored;
     const profile = getServerProfileById(target.serverId);
     const descriptor = profile ? resolveHomeCarrierDescriptor(profile) : null;
-    const renew = (routing?: { homeCarrier?: HomeCarrier; runtimeOrigin?: string }) => {
+    const renew = (routing?: {
+        homeCarrier?: HomeCarrier;
+        runtimeOrigin?: string;
+        certificateEndpoint?: PreparedHomeCertificateEndpoint;
+    }) => {
         const current = currentCandidate(stored);
         if (!current || !areCredentialsEqual(stored, current)) return Promise.resolve(current);
         return refreshStoredCredentialsForServer({ ...target, ...routing, credentials: stored });
     };
+    const renewHttps = async (runtimeOrigin: string) => {
+        const certificateEndpoint = await prepareHomeClientCertificateEndpoint(runtimeOrigin, null);
+        try {
+            return await renew({ runtimeOrigin, ...(certificateEndpoint ? { certificateEndpoint } : {}) });
+        } finally {
+            await certificateEndpoint?.endpoint.release();
+        }
+    };
     try {
         if (!descriptor) {
-            const renewed = await renew();
+            const renewed = await renewHttps(snapshot.serverUrl);
             return classifyCurrent(renewed);
         }
         const provisional = await acquireEligibleHomeCarrier({
@@ -321,9 +343,10 @@ export async function resolveCredentialsForActiveServer(
         try {
             if (provisional.kind === 'browser_iroh') {
                 renewed = await renew({ homeCarrier: provisional.carrier });
-            } else if (provisional.kind === 'native_iroh' || provisional.kind === 'https') {
-                renewed = await renew({ runtimeOrigin: provisional.kind === 'native_iroh'
-                    ? provisional.lease.runtimeOrigin : provisional.runtimeOrigin });
+            } else if (provisional.kind === 'native_iroh') {
+                renewed = await renew({ runtimeOrigin: provisional.lease.runtimeOrigin });
+            } else if (provisional.kind === 'https') {
+                renewed = await renewHttps(provisional.runtimeOrigin);
             } else {
                 throw new ServerScopedTransportUnavailableError();
             }
@@ -354,6 +377,7 @@ function bootstrapAppliedCredentials(credentials: AuthCredentials | null, target
             bootstrap: true,
             ...(target.runtimeOrigin ? { runtimeOrigin: target.runtimeOrigin } : {}),
             ...(target.homeCarrier ? { homeCarrier: target.homeCarrier } : {}),
+            ...(target.certificateEndpoint ? { certificateEndpoint: target.certificateEndpoint } : {}),
         })), { tag: 'connectionManager.bootstrapAppliedCredentials', logError: false });
 }
 
@@ -396,6 +420,7 @@ function capturePreparedSyncTarget(
         || current.serverUrl !== snapshot.serverUrl
         || current.generation !== snapshot.generation
     ) return null;
+    const certificateEndpoint = getActiveServerCertificateEndpoint();
     return {
         serverId: current.serverId,
         serverUrl: current.serverUrl,
@@ -403,6 +428,7 @@ function capturePreparedSyncTarget(
         ...(current.runtimeOrigin ? { runtimeOrigin: current.runtimeOrigin } : {}),
         ...(current.carrier ? { carrier: current.carrier } : {}),
         homeCarrier: getActiveServerHomeCarrier(),
+        ...(certificateEndpoint ? { certificateEndpoint } : {}),
     };
 }
 
@@ -413,44 +439,85 @@ function isPublicationTargetCurrent(
     return current.serverId === target.serverId && current.generation === target.generation;
 }
 
-/**
- * Focused-Home browser Iroh carriers this switch owner holds, keyed by lease.
- * A browser has no loopback listener to lease, so these handles — not a runtime
- * origin — are what the switch owns and must release when the Home, credential,
- * or generation changes.
- *
- * It is a keyed collection rather than one slot for the same reason the native
- * runtime keeps `publicationsByLeaseId`: a lease whose release failed stays
- * owned here so a later switch, retry, or logout retries exactly that lease,
- * and acquiring the next carrier can never overwrite that custody. Secondary
- * Homes are owned by the concurrent-server cache and are never released here.
- */
 type AcquiredBrowserHomeCarrier = Extract<AcquiredHomeCarrier, { kind: 'browser_iroh' }>['carrier'];
 
-type HeldBrowserHomeCarrier = Readonly<{
-    carrier: AcquiredBrowserHomeCarrier;
+type HeldFocusedHomeLease = Readonly<{
+    leaseId: string;
     release: () => Promise<void>;
     target: ReturnType<typeof captureActiveServerRuntimeTarget>;
+    carrier?: AcquiredBrowserHomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
 }>;
 
-const activeBrowserHomeCarriers = new Map<string, HeldBrowserHomeCarrier>();
+// Keep exact release custody through retry, switch and logout, including a failed stop.
+const heldFocusedHomeLeases = new Set<HeldFocusedHomeLease>();
+let certificateRecoveryStarted = false;
 
-/** Release only the leases this attempt held, even if another Home was applied while it waited. */
-async function releaseBrowserHomeCarriers(held: readonly HeldBrowserHomeCarrier[]): Promise<void> {
+function startActiveCertificateRecoveryLifecycle(): void {
+    if (certificateRecoveryStarted) return;
+    certificateRecoveryStarted = true;
+    subscribeHomeClientCertificateEndpointRecovery((leaseId, change) => {
+        const endpoint = getActiveServerCertificateEndpoint();
+        if (endpoint?.endpoint.leaseId !== leaseId) return;
+        if (change === 'removed') {
+            const held = [...heldFocusedHomeLeases].find(lease => lease.certificateEndpoint === endpoint);
+            if (!held || !releaseActiveServerRuntimeOrigin({ target: held.target, leaseId })) return;
+            const applied = getAppliedActiveServerSnapshot();
+            if (applied.serverId === held.target.serverId && applied.generation === held.target.generation) {
+                publishAppliedActiveServerRuntimeAvailability(false);
+                retireRefusedHomeRequests();
+                abortServerFetches();
+            }
+            fireAndForget(releaseFocusedHomeLeases([held]), { tag: 'connectionManager.removedHomeCertificate' });
+            return;
+        }
+        fireAndForget(retryActiveHomeConnection(endpoint), {
+            tag: 'connectionManager.retryActiveServerConnection.certificateChanged',
+        });
+    });
+    startNativeLoopbackTunnelRuntimeAppStateLifecycle();
+}
+
+async function releaseFocusedHomeLeases(held: readonly HeldFocusedHomeLease[]): Promise<void> {
     for (const published of held) {
-        const { leaseId } = published.carrier;
-        if (activeBrowserHomeCarriers.get(leaseId) !== published) continue;
-        releaseActiveServerRuntimeOrigin({ target: published.target, leaseId });
+        if (!heldFocusedHomeLeases.has(published)) continue;
+        releaseActiveServerRuntimeOrigin({ target: published.target, leaseId: published.leaseId });
         try {
             await published.release();
-            if (activeBrowserHomeCarriers.get(leaseId) === published) {
-                activeBrowserHomeCarriers.delete(leaseId);
-            }
+            heldFocusedHomeLeases.delete(published);
         } catch {
-            // Retain custody so the next switch, retry, or logout releases this
-            // exact lease again. A failed release must not block the switch.
+            // The next switch, retry, or logout can release this exact handle again.
         }
     }
+}
+
+async function publishFocusedHttpsEndpoint(
+    runtimeOrigin: string,
+    target: HeldFocusedHomeLease['target'],
+    isCurrent: () => boolean,
+): Promise<boolean> {
+    const prepared = await prepareHomeClientCertificateEndpoint(runtimeOrigin, null);
+    if (!isCurrent()) {
+        await prepared?.endpoint.release();
+        throw new ServerScopedTransportUnavailableError();
+    }
+    if (!prepared) return false;
+    startActiveCertificateRecoveryLifecycle();
+    const leaseId = prepared.endpoint.leaseId;
+    const existing = [...heldFocusedHomeLeases].find(held =>
+        held.leaseId === leaseId && held.certificateEndpoint === getActiveServerCertificateEndpoint()
+        && held.target.serverId === target.serverId && held.target.generation === target.generation);
+    if (existing) {
+        await prepared.endpoint.release();
+        return true;
+    }
+    const held: HeldFocusedHomeLease = { target, leaseId, certificateEndpoint: prepared, release: prepared.endpoint.release };
+    heldFocusedHomeLeases.add(held);
+    if (!publishActiveServerRuntimeOrigin({ target, leaseId, runtimeOrigin, carrier: 'https', certificateEndpoint: prepared })) {
+        await releaseFocusedHomeLeases([held]);
+        throw new ServerScopedTransportUnavailableError();
+    }
+    return true;
 }
 
 function createReadinessLeaseHandoff() {
@@ -476,7 +543,7 @@ function createReadinessLeaseHandoff() {
  * credential) keeps the established canonical HTTPS/SSH behavior unchanged, and
  * any carrier from a prior Home/generation is released during the switch.
  */
-async function ensureIrohHomeTunnelForActiveSwitch(
+async function ensureHomeTransportForActiveSwitch(
     snapshot: Readonly<ReturnType<typeof getActiveServerSnapshot>>,
     credentials: AuthCredentials | null,
     publicationTarget: ReturnType<typeof captureActiveServerRuntimeTarget>,
@@ -487,20 +554,31 @@ async function ensureIrohHomeTunnelForActiveSwitch(
     const token = credentials?.token?.trim() ?? '';
     const profile = getServerProfileById(snapshot.serverId);
     const descriptor = profile ? resolveHomeCarrierDescriptor(profile) : null;
-    const heldBrowserCarriers = [...activeBrowserHomeCarriers.values()];
+    const heldLeases = [...heldFocusedHomeLeases];
     const applied = getAppliedActiveServerSnapshot();
     const replacingAppliedBrowserCarrier = token && descriptor && credentials
         && applied.serverId === snapshot.serverId && applied.generation === snapshot.generation
         && isAppliedActiveServerCredentialAdmitted(snapshot.serverId, credentials);
     const publishedBrowserCarrier = replacingAppliedBrowserCarrier ? getActiveServerHomeCarrier() : null;
-    const incumbent = heldBrowserCarriers.find(held => held.carrier === publishedBrowserCarrier);
+    const incumbent = heldLeases.find(held => held.carrier && held.carrier === publishedBrowserCarrier);
+    const incumbentCertificate = token ? getActiveServerCertificateEndpoint() : null;
+    const incumbentHttps = heldLeases.find(held => held.certificateEndpoint && held.certificateEndpoint === incumbentCertificate);
+    const priorLeases = heldLeases.filter(held => held !== incumbent && held !== incumbentHttps);
     // A same-Home retry can prepare the replacement without withdrawing the
     // incumbent. A new Home or a different Account retires its custody first.
-    if (!incumbent) await releaseBrowserHomeCarriers(heldBrowserCarriers);
+    await releaseFocusedHomeLeases(priorLeases);
     if (!isPublicationTargetCurrent(publicationTarget)) {
         throw new ServerScopedTransportUnavailableError();
     }
     if (!token || !credentials || !profile || !descriptor) {
+        if (token && credentials && profile) {
+            const runtimeOrigin = snapshot.runtimeOrigin ?? snapshot.serverUrl;
+            const applied = await publishFocusedHttpsEndpoint(runtimeOrigin, publicationTarget,
+                () => isPublicationTargetCurrent(publicationTarget));
+            if (!applied || getActiveServerCertificateEndpoint() !== incumbentCertificate) {
+                if (incumbentHttps) await releaseFocusedHomeLeases([incumbentHttps]);
+            }
+        }
         if (!token) await getIrohHomeTunnelRuntime().releaseActiveHomeTunnels();
         await getIrohHomeTunnelRuntime().releaseLeasesForStaleTargets();
         return;
@@ -525,11 +603,11 @@ async function ensureIrohHomeTunnelForActiveSwitch(
         && (!incumbent || isAppliedActiveServerCredentialAdmitted(snapshot.serverId, credentials));
     let acquired = verifiedHttpsOrigin ? { kind: 'https' as const, runtimeOrigin: verifiedHttpsOrigin } : await acquire();
     let browser = acquired.kind === 'browser_iroh' ? {
-        carrier: acquired.carrier, release: acquired.release, target: publicationTarget,
+        carrier: acquired.carrier, leaseId: acquired.carrier.leaseId, release: acquired.release, target: publicationTarget,
     } : undefined;
-    if (browser) activeBrowserHomeCarriers.set(browser.carrier.leaseId, browser);
+    if (browser) heldFocusedHomeLeases.add(browser);
     if (!isCurrent()) {
-        if (browser) await releaseBrowserHomeCarriers([browser]);
+        if (browser) await releaseFocusedHomeLeases([browser]);
         throw new ServerScopedTransportUnavailableError();
     }
 
@@ -539,7 +617,7 @@ async function ensureIrohHomeTunnelForActiveSwitch(
         // Retry joins the in-flight selection. Apply the new policy through the same proof owner before publishing.
         const [standard] = await Promise.all([
             acquire('standard_only'),
-            browser ? releaseBrowserHomeCarriers([browser]) : undefined,
+            browser ? releaseFocusedHomeLeases([browser]) : undefined,
         ]);
         acquired = standard;
         browser = undefined;
@@ -553,7 +631,7 @@ async function ensureIrohHomeTunnelForActiveSwitch(
         if (withdrawsAdmission) {
             // Retire the exact address that lost its proof or is no longer allowed by device policy.
             const withdrew = releaseActiveServerRuntimeOrigin({
-                target: publicationTarget, leaseId: incumbent?.carrier.leaseId ?? httpsLeaseId,
+                target: publicationTarget, leaseId: incumbent?.leaseId ?? incumbentHttps?.leaseId ?? httpsLeaseId,
             });
             const applied = getAppliedActiveServerSnapshot();
             if (withdrew && applied.serverId === snapshot.serverId && applied.generation === snapshot.generation) {
@@ -564,28 +642,31 @@ async function ensureIrohHomeTunnelForActiveSwitch(
         }
         if (incumbent) {
             const keepsIncumbent = !withdrawsAdmission && getActiveServerHomeCarrier() === incumbent.carrier;
-            await releaseBrowserHomeCarriers(keepsIncumbent
-                ? heldBrowserCarriers.filter(held => held !== incumbent)
-                : heldBrowserCarriers);
+            if (!keepsIncumbent) await releaseFocusedHomeLeases([incumbent]);
         }
+        if (incumbentHttps && withdrawsAdmission) await releaseFocusedHomeLeases([incumbentHttps]);
         if (acquired.kind === 'unavailable' || acquired.fallbackAllowed) throw new ServerScopedTransportUnavailableError();
         throw acquired.error;
     }
 
     if (acquired.kind !== 'native_iroh') {
         const published = acquired.kind === 'https'
-            ? publishActiveServerRuntimeOrigin({
+            ? await publishFocusedHttpsEndpoint(acquired.runtimeOrigin, publicationTarget, isCurrent)
+                || publishActiveServerRuntimeOrigin({
                 target: publicationTarget, leaseId: httpsLeaseId, runtimeOrigin: acquired.runtimeOrigin, carrier: 'https',
             })
             : publishActiveServerRuntimeOrigin({
                 target: publicationTarget, leaseId: acquired.carrier.leaseId, homeCarrier: acquired.carrier, carrier: 'iroh',
             });
         if (!published) {
-            if (browser) await releaseBrowserHomeCarriers([browser]);
+            if (browser) await releaseFocusedHomeLeases([browser]);
             throw new ServerScopedTransportUnavailableError();
         }
     }
-    if (incumbent) await releaseBrowserHomeCarriers(heldBrowserCarriers);
+    if (incumbent) await releaseFocusedHomeLeases([incumbent]);
+    if (incumbentHttps && getActiveServerCertificateEndpoint() !== incumbentCertificate) {
+        await releaseFocusedHomeLeases([incumbentHttps]);
+    }
 }
 
 /**
@@ -593,7 +674,12 @@ async function ensureIrohHomeTunnelForActiveSwitch(
  * foreground reprobes, and the visible Retry action all reacquire the verified
  * runtime origin here before asking the existing Sync lifecycle to reconnect.
  */
-export async function retryActiveServerConnection(): Promise<void> {
+export function retryActiveServerConnection(): Promise<void> {
+    return retryActiveHomeConnection();
+}
+
+async function retryActiveHomeConnection(failedCertificate?: PreparedHomeCertificateEndpoint): Promise<void> {
+    if (failedCertificate && getActiveServerCertificateEndpoint() !== failedCertificate) return;
     if (activeRecovery && capturePublicationTargetForSnapshot(activeRecovery.snapshot)) {
         // Asking again ends the read the earlier Retry still waits on; its attempt starts over.
         switchAdmission?.supersede();
@@ -606,9 +692,15 @@ export async function retryActiveServerConnection(): Promise<void> {
         // preparation below waits on this Home's readiness verdict.
         coldRestore?.discovery.abort();
         abortServerFetches();
-        fireAndForget(invalidateAllServerReachabilitySupervisors(), {
-            tag: 'connectionManager.retryActiveServerConnection.reachability',
-        });
+        if (failedCertificate) {
+            const credentials = readHomeCredentialObservation(snapshot.serverId);
+            await withdrawServerReachabilityTransport(snapshot.serverUrl, credentials?.token ?? null, failedCertificate);
+            if (getActiveServerCertificateEndpoint() !== failedCertificate) return;
+        } else {
+            fireAndForget(invalidateAllServerReachabilitySupervisors(), {
+                tag: 'connectionManager.retryActiveServerConnection.reachability',
+            });
+        }
         if (
             !isAppliedActiveServerRuntimeAvailable()
             ||
@@ -626,9 +718,9 @@ export async function retryActiveServerConnection(): Promise<void> {
         if (!publicationTarget) return;
         const currentCredentials = credentials ? readObservedHomeCredential(snapshot.serverId, credentials) : null;
         if (credentials && !currentCredentials) return;
-        await ensureIrohHomeTunnelForActiveSwitch(snapshot, currentCredentials, publicationTarget);
+        await ensureHomeTransportForActiveSwitch(snapshot, currentCredentials, publicationTarget);
         if (!isPublicationTargetCurrent(publicationTarget)) return;
-        sync.retryNow();
+        if (!failedCertificate) sync.retryNow();
     })();
     const recovery = { snapshot, promise };
     activeRecovery = recovery;
@@ -671,7 +763,7 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
         let syncTarget: NonNullable<ReturnType<typeof capturePreparedSyncTarget>>;
         const handoff = createReadinessLeaseHandoff();
         try {
-            await ensureIrohHomeTunnelForActiveSwitch(snapshot, credentials, publicationTarget, admission?.onCarrier, handoff.capture);
+            await ensureHomeTransportForActiveSwitch(snapshot, credentials, publicationTarget, admission?.onCarrier, handoff.capture);
             if (!isActiveSwitchTargetCurrent(snapshot, targetGeneration) || admission?.retired()) continue;
             const prepared = capturePreparedSyncTarget(snapshot);
             if (!prepared) continue;
@@ -751,7 +843,7 @@ export async function disconnectActiveServerConnection(): Promise<void> {
     requestedGeneration = Math.max(requestedGeneration, snapshot.generation);
     publishAppliedActiveServerRuntimeAvailability(false);
     abortServerFetches();
-    await ensureIrohHomeTunnelForActiveSwitch(snapshot, null, publicationTarget);
+    await ensureHomeTransportForActiveSwitch(snapshot, null, publicationTarget);
     await syncSwitchServer(null);
     lastAppliedGeneration = Math.max(lastAppliedGeneration, snapshot.generation);
     appliedCredentialScopeKey = null;
@@ -904,7 +996,7 @@ async function restoreTransportToActiveServer(
     let syncTarget: NonNullable<ReturnType<typeof capturePreparedSyncTarget>>;
     const handoff = createReadinessLeaseHandoff();
     try {
-        await ensureIrohHomeTunnelForActiveSwitch(snapshot, admission.readCredentials(), publicationTarget, admission.onCarrier, handoff.capture);
+        await ensureHomeTransportForActiveSwitch(snapshot, admission.readCredentials(), publicationTarget, admission.onCarrier, handoff.capture);
         const initialTarget = capturePreparedSyncTarget(snapshot);
         if (!initialTarget || admission.retired()) throw new ServerScopedTransportUnavailableError();
         const profile = getServerProfileById(snapshot.serverId);
@@ -934,6 +1026,7 @@ async function restoreTransportToActiveServer(
                     runtimeOrigin: initialTarget.runtimeOrigin ?? initialTarget.serverUrl,
                     carrier: initialTarget.carrier ?? 'https',
                     ...(initialTarget.homeCarrier ? { homeCarrier: initialTarget.homeCarrier } : {}),
+                    ...(initialTarget.certificateEndpoint ? { certificateEndpoint: initialTarget.certificateEndpoint } : {}),
                     release: async () => {},
                 },
             }).finally(() => {
@@ -961,7 +1054,7 @@ async function restoreTransportToActiveServer(
                 // HTTPS origin. Carrier leases and changed routing require fresh admission.
                 const sameDescriptor = descriptor && sameStrictJsonValue({ ...descriptor, revision: observed.revision }, selected, { omitUndefinedObjectMembers: true });
                 const verifiedHttpsOrigin = sameDescriptor ? initialTarget.runtimeOrigin : undefined;
-                await ensureIrohHomeTunnelForActiveSwitch(snapshot, admission.readCredentials(), publicationTarget,
+                await ensureHomeTransportForActiveSwitch(snapshot, admission.readCredentials(), publicationTarget,
                     admission.onCarrier, handoff.capture, verifiedHttpsOrigin);
             }
         }

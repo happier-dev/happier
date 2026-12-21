@@ -13,6 +13,7 @@ android {
     minSdk happierIrohNativeAndroidApiLevel
     versionCode 1
     versionName version
+    consumerProguardFiles "consumer-rules.pro"
     ndk {
       abiFilters 'arm64-v8a', 'x86_64'
     }
@@ -34,6 +35,12 @@ tasks.register("buildHappierIrohRustAndroid", Exec) {
   workingDir projectDir.parentFile
   environment "HAPPIER_ANDROID_NATIVE_API_LEVEL", (System.getenv("HAPPIER_ANDROID_NATIVE_API_LEVEL") ?: happierIrohNativeAndroidApiLevel.toString())
   commandLine "bash", "scripts/build-rust-android.sh"
+}
+
+def rustlsVerifierClasses = files(layout.buildDirectory.file("generated/rustls-platform-verifier/classes.jar"))
+rustlsVerifierClasses.builtBy(tasks.named("buildHappierIrohRustAndroid"))
+dependencies {
+  implementation rustlsVerifierClasses
 }
 
 preBuild.dependsOn(tasks.named("buildHappierIrohRustAndroid"))

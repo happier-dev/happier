@@ -17,6 +17,7 @@ import type { TeamInvitationAccountAdmissionV1 } from '@happier-dev/protocol/aut
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 
 type AuthRequest = (
@@ -309,6 +310,7 @@ export type AuthGetTokenAtEndpointParams = Readonly<{
     addressAnchorUrl?: string;
     /** Semantic browser/native carrier for this exact Home request. */
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     signal?: AbortSignal;
     /** Captured flow lifetime; checked before each authentication request and result. */
     isCurrent?: () => boolean;
@@ -391,6 +393,7 @@ export async function authGetTokenAtEndpoint(
         endpointUrl: params.endpointUrl,
         ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
         ...(params.homeCarrier ? { homeCarrier: params.homeCarrier } : {}),
+        ...(params.certificateEndpoint ? { certificateEndpoint: params.certificateEndpoint } : {}),
         serverId: targetServerId,
         credentials: null,
         signal: params.signal,
@@ -413,6 +416,7 @@ export async function authGetTokenAtEndpoint(
         endpointUrl: params.endpointUrl,
         ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
         ...(params.homeCarrier ? { homeCarrier: params.homeCarrier } : {}),
+        ...(params.certificateEndpoint ? { certificateEndpoint: params.certificateEndpoint } : {}),
         serverId: targetServerId,
         signal: params.signal,
         force: true,

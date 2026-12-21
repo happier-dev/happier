@@ -361,7 +361,7 @@ import { parseToken } from '@/utils/auth/parseToken';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { retireNativeRuntimeFetchConnections } from '@/utils/system/runtimeFetch';
 import { hydrateSessionMetadataForHome } from './engine/sessions/sessionRealtimeMetadataHydration';
-import { getActiveServerHomeCarrier, getActiveServerSnapshot } from './domains/server/serverRuntime';
+import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier, getActiveServerSnapshot } from './domains/server/serverRuntime';
 import {
     areServerProfileIdentifiersEquivalent,
     getServerProfileById,
@@ -17170,6 +17170,7 @@ export type SyncEmbedSessionOptions = Readonly<{
 export type SyncCreateOptions = SyncEmbedSessionOptions | Readonly<{ scope: Readonly<{ kind: 'account' }> }>;
 
 export type SyncServerTarget = Readonly<{
+    certificateEndpoint?: import('@/sync/runtime/homeClientCertificates/runtime').PreparedHomeCertificateEndpoint;
     onHomeAdmission?: import('@/sync/runtime/connectivity/homeAdmissionReadiness').HomeAdmissionReadObservation;
     readPreparedCredentials?: () => AuthCredentials;
     serverId: string;
@@ -17195,6 +17196,7 @@ function assertSyncServerTargetCurrent(target: SyncServerTarget | undefined): vo
 function buildSyncSocketConfig(credentials: AuthCredentials, target?: SyncServerTarget) {
     const snapshot = target ?? getActiveServerSnapshot();
     const homeCarrier = target?.homeCarrier ?? getActiveServerHomeCarrier();
+    const certificateEndpoint = target ? target.certificateEndpoint : getActiveServerCertificateEndpoint();
     return {
         endpoint: snapshot.serverUrl,
         token: credentials.token,
@@ -17203,6 +17205,7 @@ function buildSyncSocketConfig(credentials: AuthCredentials, target?: SyncServer
         generation: snapshot.generation,
         ...(snapshot.runtimeOrigin ? { runtimeOrigin: snapshot.runtimeOrigin } : {}),
         ...(snapshot.carrier ? { carrier: snapshot.carrier } : {}),
+        ...(certificateEndpoint ? { certificateEndpoint } : {}),
         ...(homeCarrier !== undefined ? { homeCarrier } : {}),
     };
 }

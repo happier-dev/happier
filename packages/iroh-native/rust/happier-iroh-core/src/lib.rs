@@ -17,6 +17,8 @@
 
 mod endpoint;
 mod errors;
+#[cfg(all(feature = "home-https-forwarder", not(target_arch = "wasm32")))]
+pub mod home_https_forwarder;
 #[cfg(not(target_arch = "wasm32"))]
 mod home_tunnel;
 mod limits;

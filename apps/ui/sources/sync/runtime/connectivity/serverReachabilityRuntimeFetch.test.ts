@@ -9,6 +9,7 @@ import {
     withAccountStoredContentCompatibilityRequestDeclaration,
 } from '@/sync/http/accountStoredContentCompatibility';
 import { adoptHomeProfile, resetServerProfilesRuntimeForTests } from '@/sync/domains/server/serverProfiles';
+import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClientCertificates/types';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
 import { runtimeFetchWithServerReachability } from './serverReachabilityRuntimeFetch';
@@ -19,10 +20,20 @@ import {
     subscribeServerReachabilityState,
 } from './serverReachabilitySupervisorPool';
 
+const certificateNative = vi.hoisted(() => ({
+    prepareBinding: vi.fn(async (_origin: string, _attempt: string | null): Promise<HomeCertificateBindingResolution> =>
+        ({ status: 'unbound' })),
+    async startEndpoint() { return { handle: 'scoped-https', port: 49161, capability: 'local-only' }; },
+    stopEndpoint: vi.fn(async (_handle: string) => {}),
+    async isEndpointListening() { return true; },
+}));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({ homeClientCertificateNative: certificateNative }));
+
 afterEach(async () => {
     resetServerProfilesRuntimeForTests();
     delete process.env.EXPO_PUBLIC_HAPPIER_SERVER_REACHABILITY_WAIT_TIMEOUT_MS;
     resetRuntimeFetch();
+    certificateNative.prepareBinding.mockReset();
     await resetServerReachabilitySupervisors();
     vi.clearAllMocks();
 });
@@ -53,6 +64,39 @@ describe('runtimeFetchWithServerReachability', () => {
         expect(requested.length).toBeGreaterThan(0);
         expect(requested.filter((url) => url.startsWith(advertised))).toEqual([]);
         expect(requested).toContain(`${kept}/v2/session-organization?projectionVersion=2`);
+    });
+
+    it('holds a scoped HTTPS identity through readiness and response consumption', async () => {
+        const canonical = 'https://canonical-home.example.test';
+        const kept = 'https://kept-home.example.test:53443';
+        const identity = 'srv_explicit_https';
+        await adoptHomeProfile({
+            descriptor: { serverUrl: canonical, canonicalServerUrl: canonical, homeServerIdentityId: identity },
+            source: 'url',
+            addressSelection: { serverIdentityId: identity, enteredUrl: kept, canonicalServerUrl: canonical, useCanonical: false },
+        });
+        certificateNative.prepareBinding.mockResolvedValueOnce({ status: 'ready', bindingId: 'approved' });
+        const observed: string[] = [];
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            observed.push(url.href);
+            expect(new Headers(init?.headers).get('x-happier-home-client-certificate-admission')).toBe('local-only');
+            return Response.json({ ok: true });
+        });
+
+        const result = await runtimeFetchWithServerReachability({
+            serverUrl: canonical, token: null, url: `${canonical}/v2/retention-policy`, init: { method: 'GET' },
+        }, async response => {
+            expect(certificateNative.stopEndpoint).not.toHaveBeenCalled();
+            return await response.json();
+        });
+        expect(result).toEqual({ ok: true });
+        expect(observed).toEqual([
+            'http://127.0.0.1:49161/health',
+            'http://127.0.0.1:49161/v2/retention-policy',
+        ]);
+        expect(certificateNative.prepareBinding).toHaveBeenCalledWith(kept, null);
+        expect(certificateNative.stopEndpoint).toHaveBeenCalledWith('scoped-https');
     });
 
     it('consumes a successful response without a caller signal', async () => {

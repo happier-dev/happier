@@ -5,6 +5,7 @@ import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { parseToken, parseTokenPayload } from '@/utils/auth/parseToken';
 import { decodeBase64 } from '@/encryption/base64';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import {
@@ -54,6 +55,7 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
     request?: (path: string, init: RequestInit) => Promise<Response>;
     runtimeOrigin?: string;
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     serverIdentityId?: string;
 }>): Promise<AuthCredentials | null> {
     const stored = await readRefreshVault(input);
@@ -71,6 +73,7 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
             ...(input.serverIdentityId ? { serverIdentityId: input.serverIdentityId } : {}),
             ...(input.runtimeOrigin ? { runtimeOrigin: input.runtimeOrigin } : {}),
             ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
+            ...(input.certificateEndpoint ? { certificateEndpoint: input.certificateEndpoint } : {}),
             secret: decodeBase64(stored.secret, 'base64url'),
             ...(stored.recoveryLocator ? { locator: decodeBase64(stored.recoveryLocator, 'base64url') } : {}),
             expectedAccountId: parseToken(stored.token),
@@ -114,6 +117,7 @@ export async function refreshStoredCredentialsForServer(input: Readonly<{
             credentials: null,
             ...(input.runtimeOrigin ? { runtimeOrigin: input.runtimeOrigin } : {}),
             ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
+            ...(input.certificateEndpoint ? { certificateEndpoint: input.certificateEndpoint } : {}),
         })(path, init, { includeAuth: false, retry: 'none', timeoutMs: SERVER_PEER_LIVENESS_WINDOW_MS }, readResponse);
     if (!result) return await readRefreshVault(input);
     const next = { ...stored, token: result.token, refreshCredential: result.refreshCredential };

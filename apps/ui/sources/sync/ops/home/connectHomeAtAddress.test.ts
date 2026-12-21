@@ -140,6 +140,108 @@ describe('connectHomeAtAddress', () => {
         };
     }
 
+    it('keeps the reached protected route when the advertised origin answers for another Home', async () => {
+        vi.resetModules();
+        vi.doMock('@/sync/runtime/homeClientCertificates/native', () => ({
+            homeClientCertificateNative: {
+                async prepareBinding(origin: string) {
+                    return origin === enteredUrl ? { status: 'ready', bindingId: 'original' } : { status: 'unbound' };
+                },
+                async startEndpoint() { return { handle: 'entered', port: 49151, capability: 'local-only' }; },
+                async stopEndpoint() {},
+                async isEndpointListening() { return true; },
+            },
+        }));
+        const advertisedRequests: Headers[] = [];
+        boundary.fetch.mockImplementation(async (url: RequestInfo | URL, init?: RequestInit) => {
+            const target = new URL(String(url));
+            if (target.origin === canonicalUrl) advertisedRequests.push(new Headers(init?.headers));
+            if (target.pathname === '/health') return response(200, { status: 'ok' });
+            if (target.pathname === '/v1/features' && target.origin === canonicalUrl) {
+                return response(200, createRootLayoutFeaturesResponse({ capabilities: {
+                    server: { canonicalServerUrl: canonicalUrl },
+                    serverIdentity: { serverIdentityId: 'srv_unrelated_home' },
+                } }));
+            }
+            if (target.pathname === '/v1/features' && target.hostname === '127.0.0.1') return response(200, featurePayload());
+            throw new Error(`Unexpected request: ${target}`);
+        });
+        try {
+            const { operation } = await owner();
+            const result = await operation.connectHomeAtAddress(input());
+            expect(result).toMatchObject({
+                kind: 'connected',
+                profile: { addressSelection: { enteredUrl, canonicalServerUrl: canonicalUrl, useCanonical: false } },
+            });
+            expect(advertisedRequests.length).toBeGreaterThan(0);
+            expect(advertisedRequests.every(headers => !headers.has('x-happier-home-client-certificate-admission'))).toBe(true);
+        } finally {
+            vi.doUnmock('@/sync/runtime/homeClientCertificates/native');
+        }
+    });
+
+    it.each([
+        { acceptReuse: true, expectedEvents: ['ordinary proof', 'consent', 'stage', 'protected proof', 'commit'] },
+        { acceptReuse: false, expectedEvents: ['ordinary proof', 'consent'] },
+    ])('changes to an independently verified origin only with explicit certificate consent ($acceptReuse)', async ({ acceptReuse, expectedEvents }) => {
+        vi.resetModules();
+        const events: string[] = [];
+        let stagedAttempt: string | null = null;
+        vi.doMock('@/sync/runtime/homeClientCertificates/native', () => ({
+            homeClientCertificateNative: {
+                async prepareBinding(origin: string, attempt: string | null) {
+                    if (origin === enteredUrl) return { status: 'ready', bindingId: 'original' };
+                    if (attempt && attempt === stagedAttempt) return { status: 'ready', bindingId: 'staged' };
+                    return { status: 'unbound' };
+                },
+                async stageReuse(source: string, bindingId: string, target: string, attempt: string) {
+                    expect([source, bindingId, target]).toEqual([enteredUrl, 'original', canonicalUrl]);
+                    stagedAttempt = attempt;
+                    events.push('stage');
+                    return { status: 'selected' };
+                },
+                async commitTrial(origin: string, attempt: string) {
+                    expect([origin, attempt]).toEqual([canonicalUrl, stagedAttempt]);
+                    events.push('commit');
+                    return { status: 'committed', previousBindingId: null };
+                },
+                async cancel() {},
+                async startEndpoint(origin: string) {
+                    const entered = origin === enteredUrl;
+                    return { handle: origin, port: entered ? 49151 : 49152, capability: 'local-only' };
+                },
+                async stopEndpoint() {},
+                async isEndpointListening() { return true; },
+            },
+        }));
+        boundary.fetch.mockImplementation(async (url: RequestInfo | URL, init?: RequestInit) => {
+            const target = new URL(String(url));
+            if (target.origin === canonicalUrl) {
+                expect(new Headers(init?.headers).has('x-happier-home-client-certificate-admission')).toBe(false);
+                if (target.pathname === '/v1/features') events.push('ordinary proof');
+            }
+            if (target.port === '49152' && target.pathname === '/v1/features') events.push('protected proof');
+            if (target.pathname === '/health') return response(200, { status: 'ok' });
+            if (target.pathname === '/v1/features') return response(200, featurePayload());
+            throw new Error(`Unexpected request: ${target}`);
+        });
+        try {
+            const { operation } = await owner();
+            const result = await operation.connectHomeAtAddress({
+                ...input(),
+                confirmCertificateReuse: async (choice) => {
+                    expect(choice).toEqual({ sourceOrigin: enteredUrl, targetOrigin: canonicalUrl });
+                    events.push('consent');
+                    return acceptReuse;
+                },
+            });
+            expect(result).toMatchObject({ kind: 'connected', profile: { addressSelection: { useCanonical: acceptReuse } } });
+            expect(events).toEqual(expectedEvents);
+        } finally {
+            vi.doUnmock('@/sync/runtime/homeClientCertificates/native');
+        }
+    });
+
     it('rejects an invalid address without probing or saving', async () => {
         const { operation, before, profileFacts } = await owner();
         expect(await operation.connectHomeAtAddress(input({ serverUrl: 'ftp://home.example.test' })))
@@ -662,6 +764,27 @@ describe('connectHomeAtAddress', () => {
         await vi.advanceTimersByTimeAsync(800);
         expect((await connection).kind).toBe('connected');
         expect(profileFacts().length).toBe(before.length + 1);
+    });
+
+    it('settles an unanswered features probe within the existing peer liveness window', async () => {
+        const { operation, before, profileFacts } = await owner();
+        const { SERVER_PEER_LIVENESS_WINDOW_MS } = await import('@/sync/runtime/connectivity/serverReachabilityTuning');
+        const immediateFetch = boundary.fetch.getMockImplementation()!;
+        vi.useFakeTimers();
+        let requestSignal: AbortSignal | undefined;
+        boundary.fetch.mockImplementation(async (url: RequestInfo | URL, init?: RequestInit) => {
+            if (String(url).endsWith('/v1/features')) {
+                requestSignal = init?.signal ?? undefined;
+                return await new Promise<Response>(() => {});
+            }
+            return immediateFetch(url);
+        });
+
+        const connection = operation.connectHomeAtAddress(input());
+        await vi.advanceTimersByTimeAsync(SERVER_PEER_LIVENESS_WINDOW_MS);
+        expect(requestSignal?.aborted).toBe(true);
+        await expect(connection).resolves.toMatchObject({ kind: 'unreachable' });
+        expect(profileFacts()).toEqual(before);
     });
 
     it('does not redirect a signed-out saved Home without explicit address-change consent', async () => {

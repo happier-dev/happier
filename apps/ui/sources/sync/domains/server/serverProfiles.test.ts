@@ -2338,6 +2338,36 @@ describe('serverProfiles', () => {
         expect(profiles.getServerProfileById(home.id)?.serverUrl).toBe('https://home.example.test');
     });
 
+    it('publishes the live certificate endpoint only for the selected HTTPS origin', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const origin = 'https://home.example.test:8443';
+        const home = await profiles.upsertServerProfile({ serverUrl: origin, source: 'manual' });
+        await profiles.setActiveServerId(home.id, { scope: 'device' });
+        const target = profiles.captureActiveServerRuntimeTarget();
+        const { createHomeCertificateEndpointSupervisor } = await import('@/sync/runtime/homeClientCertificates/endpoint');
+        const supervisor = createHomeCertificateEndpointSupervisor({
+            async startEndpoint() { return { handle: 'native-home', port: 4321, capability: 'private-admission' }; },
+            async isEndpointListening() { return true; },
+            async stopEndpoint() {},
+        });
+        const endpoint = await supervisor.acquire({ origin, bindingId: 'native-identity' });
+        const certificateEndpoint = { origin, bindingId: 'native-identity', endpoint };
+        const publication = { target, leaseId: endpoint.leaseId, runtimeOrigin: origin, carrier: 'https' as const, certificateEndpoint };
+
+        try {
+            expect(profiles.publishActiveServerRuntimeOrigin({ ...publication, runtimeOrigin: 'https://home.example.test:9443' })).toBe(false);
+            expect(profiles.publishActiveServerRuntimeOrigin(publication)).toBe(true);
+            expect(profiles.getActiveServerCertificateEndpoint()).toBe(certificateEndpoint);
+            expect(JSON.stringify(profiles.getActiveServerSnapshot())).not.toContain('native-identity');
+            expect(profiles.releaseActiveServerRuntimeOrigin({ target, leaseId: 'old-native-home' })).toBe(false);
+            expect(profiles.getActiveServerCertificateEndpoint()).toBe(certificateEndpoint);
+            expect(profiles.releaseActiveServerRuntimeOrigin(publication)).toBe(true);
+            expect(profiles.getActiveServerCertificateEndpoint()).toBeNull();
+        } finally {
+            await endpoint.release();
+        }
+    });
+
     it('clears a transient runtime origin when focus moves to another Home', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         const first = await profiles.upsertServerProfile({ serverUrl: 'https://first.example.test', source: 'manual' });

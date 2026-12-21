@@ -1,6 +1,8 @@
 import * as React from 'react';
 
 import { useLocalRuntimeActionExecution } from '@/components/approvals/useLocalRuntimeActionExecution';
+import { useHomeClientCertificate, type HomeClientCertificateControl } from '@/hooks/home/useHomeClientCertificate';
+import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import {
     connectHomeAtAddress,
@@ -11,9 +13,23 @@ import {
 type HomeAddressConnection = Omit<ConnectHomeAtAddressInput, 'displayName'> & Readonly<{ confirmed?: true }>;
 
 /** Address entry in both the Home journey and its prefilled route uses the same Action admission. */
-export function useHomeAddressConnection() {
-    const { execute, ready, requiresAction, runSignedOutDraft } = useLocalRuntimeActionExecution();
-    const connect = React.useCallback(async ({ confirmed, ...input }: HomeAddressConnection): Promise<ConnectHomeAtAddressResult> => {
+export function useHomeAddressConnection(options?: Readonly<{ manualCertificateAddress: string }>): Readonly<{
+    certificate: HomeClientCertificateControl;
+    connect: (request: HomeAddressConnection) => Promise<ConnectHomeAtAddressResult>;
+    ready: boolean;
+}> {
+    const { execute, ready: actionReady, requiresAction, runSignedOutDraft } = useLocalRuntimeActionExecution();
+    const certificate = useHomeClientCertificate({
+        address: options?.manualCertificateAddress ?? '',
+        mode: 'connect',
+        enabled: options !== undefined,
+    });
+    const { origin, readCertificateAttempt } = certificate;
+    const connect = React.useCallback(async ({ confirmed, ...request }: HomeAddressConnection): Promise<ConnectHomeAtAddressResult> => {
+        const selected = origin && origin === resolveHomeClientCertificateOrigin(request.serverUrl)
+            ? readCertificateAttempt() : null;
+        const input = selected && request.certificateAttempt === undefined
+            ? { ...request, certificateAttempt: selected } : request;
         if (!requiresAction) return runSignedOutDraft(() => connectHomeAtAddress(input));
 
         const delivery: { result?: ConnectHomeAtAddressResult } = {};
@@ -22,8 +38,11 @@ export function useHomeAddressConnection() {
             signal: input.signal,
             executorOptions: { homeAddressDelivery: {
                 source: input.source,
+                ...(input.certificateAttempt ? { certificateAttempt: input.certificateAttempt } : {}),
                 confirmInsecureHttp: input.confirmInsecureHttp,
                 confirmCanonicalUrl: input.confirmCanonicalUrl,
+                confirmCertificateReuse: input.confirmCertificateReuse,
+                chooseCertificateForCanonicalAddress: input.chooseCertificateForCanonicalAddress,
                 onResult: (result) => { delivery.result = result; },
             } },
         });
@@ -31,6 +50,6 @@ export function useHomeAddressConnection() {
         if (receipt.ok || receipt.errorCode !== 'home_identity_mismatch') requireActionSuccess(receipt);
         if (!delivery.result) throw new Error('Missing Home address outcome');
         return delivery.result;
-    }, [execute, requiresAction, runSignedOutDraft]);
-    return { connect, ready };
+    }, [execute, origin, readCertificateAttempt, requiresAction, runSignedOutDraft]);
+    return { certificate, connect, ready: actionReady && certificate.phase === 'idle' };
 }

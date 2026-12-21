@@ -15,6 +15,18 @@ vi.mock('@/components/systemTasks/systemTasksRuntime', async (importOriginal) =>
     const actual = await importOriginal<typeof import('@/components/systemTasks/systemTasksRuntime')>();
     return { ...actual, getSystemTasksRunner: () => (desktopRunner.runner ?? actual.getSystemTasksRunner()) as never };
 });
+const nativeBindings = vi.hoisted(() => ({ active: false, bindings: new Map<string, string>() }));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    get homeClientCertificateNative() {
+        return nativeBindings.active ? {
+            async removeBinding(origin: string) {
+                const previousBindingId = nativeBindings.bindings.get(origin) ?? null;
+                nativeBindings.bindings.delete(origin);
+                return { status: 'removed', previousBindingId };
+            },
+        } : null;
+    },
+}));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({
@@ -38,6 +50,8 @@ afterEach(() => {
     } catch {
         // Test cleanup is best-effort when a case deliberately breaks storage.
     }
+    nativeBindings.active = false;
+    nativeBindings.bindings.clear();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
     vi.resetModules();
@@ -156,6 +170,70 @@ describe('removeServerProfileUiAction', () => {
         expect(new Headers(deleteCalls[0]?.[1]?.headers).get('Authorization')).toBe('Bearer removed-token');
 
         localStorageHandle.restore();
+    });
+
+    it('releases the HTTPS origin association only when its last saved Home is forgotten', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const localStorage = installLocalStorageMock();
+        nativeBindings.active = true;
+        const origin = 'https://shared.example.test:8443';
+        const control = 'https://shared.example.test:9443';
+        nativeBindings.bindings.set(origin, 'shared');
+        nativeBindings.bindings.set(control, 'independent');
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const first = await profiles.upsertServerProfile({ serverUrl: `${origin}/one`, name: 'One' });
+        // A raw upsert coalesces addresses on the same origin. Adopt the second
+        // Home with its own canonical address and the shared gateway it kept.
+        const canonicalServerUrl = 'https://second-home.example.test';
+        const serverIdentityId = 'srv_shared_gateway_second_home';
+        const second = await profiles.adoptHomeProfile({
+            descriptor: { serverUrl: canonicalServerUrl, canonicalServerUrl, homeServerIdentityId: serverIdentityId },
+            addressSelection: { enteredUrl: `${origin}/two`, canonicalServerUrl, serverIdentityId, useCanonical: false },
+            source: 'manual',
+        });
+        await profiles.upsertServerProfile({ serverUrl: control, name: 'Other port' });
+        const { removeServerProfileUiAction } = await import('./removeServerProfileUiAction');
+
+        try {
+            await removeServerProfileUiAction({ profileId: first.id, serverUrl: first.serverUrl });
+            expect(nativeBindings.bindings).toEqual(new Map([[origin, 'shared'], [control, 'independent']]));
+            await removeServerProfileUiAction({ profileId: second.id, serverUrl: second.serverUrl });
+            expect(nativeBindings.bindings).toEqual(new Map([[control, 'independent']]));
+        } finally {
+            localStorage.restore();
+        }
+    });
+
+    it('releases the entered and canonical origins after their last saved reference', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const localStorage = installLocalStorageMock();
+        nativeBindings.active = true;
+        const enteredOrigin = 'https://gateway.example.test:8443';
+        const canonicalOrigin = 'https://gateway.example.test:9443';
+        const otherOrigin = 'https://gateway.example.test:10443';
+        nativeBindings.bindings.set(enteredOrigin, 'entered');
+        nativeBindings.bindings.set(canonicalOrigin, 'canonical');
+        nativeBindings.bindings.set(otherOrigin, 'unrelated');
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const enteredHome = await profiles.upsertServerProfile({ serverUrl: `${enteredOrigin}/first`, name: 'First' });
+        const enteredUrl = `${enteredOrigin}/second`;
+        const canonicalServerUrl = `${canonicalOrigin}/second`;
+        const serverIdentityId = 'srv_retained_certificate_entry';
+        const canonicalHome = await profiles.adoptHomeProfile({
+            descriptor: { serverUrl: canonicalServerUrl, canonicalServerUrl, homeServerIdentityId: serverIdentityId },
+            addressSelection: { enteredUrl, canonicalServerUrl, serverIdentityId, useCanonical: true },
+            source: 'manual',
+        });
+        const { removeServerProfileUiAction } = await import('./removeServerProfileUiAction');
+
+        try {
+            await removeServerProfileUiAction({ profileId: enteredHome.id, serverUrl: enteredHome.serverUrl });
+            expect(nativeBindings.bindings.get(enteredOrigin)).toBe('entered');
+            await removeServerProfileUiAction({ profileId: canonicalHome.id, serverUrl: canonicalHome.serverUrl });
+            expect(nativeBindings.bindings).toEqual(new Map([[otherOrigin, 'unrelated']]));
+        } finally {
+            localStorage.restore();
+        }
     });
 
     it('is idempotent when the same target removal is repeated', async () => {

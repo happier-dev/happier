@@ -5,10 +5,11 @@ import { HomeConnectionDescriptorV1Schema, StoredHomeConnectionDescriptorV1Schem
 import { normalizeServerIdentityIdCapability, areServerProfileIdentifiersEquivalent as areProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { DEFAULT_HAPPIER_CLOUD_SERVER_URL, isHappierCloudServerUrl, resolveBuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import { isStackContext } from './serverContext';
-import { canonicalizeServerUrl, createServerUrlComparableKey } from './url/serverUrlCanonical';
+import { canonicalizeServerUrl, createServerUrlComparableKey, resolveHomeClientCertificateOrigin } from './url/serverUrlCanonical';
 import { readWebServerUrlOverrideFromLocation } from './url/webServerUrlOverride';
 import { sanitizeServerUrlForShareableLink } from './url/shareableServerUrl';
 import { readConfiguredServerUrlEnv, readConfiguredServerUrlEnvRaw } from './readConfiguredServerUrlEnv';
@@ -164,6 +165,7 @@ type ActiveRuntimeOriginLease = Readonly<{
     leaseId: string;
     runtimeOrigin: string | null;
     homeCarrier: HomeCarrier | null;
+    certificateEndpoint: PreparedHomeCertificateEndpoint | null;
     carrier: 'https' | 'iroh';
 }>;
 let activeRuntimeOriginLease: ActiveRuntimeOriginLease | null = null;
@@ -1764,10 +1766,12 @@ export function publishActiveServerRuntimeOrigin(params: Readonly<{
     leaseId: string;
     runtimeOrigin?: string;
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     carrier: 'https' | 'iroh';
 }>): boolean {
     const runtimeOrigin = String(params.runtimeOrigin ?? '').trim();
     const homeCarrier = params.homeCarrier ?? null;
+    const certificateEndpoint = params.certificateEndpoint ?? null;
     const leaseId = params.leaseId.trim();
     const current = captureActiveServerRuntimeTarget();
     // A semantic carrier is Iroh-only: HTTPS is addressable by definition, and a
@@ -1776,6 +1780,9 @@ export function publishActiveServerRuntimeOrigin(params: Readonly<{
     if (
         !publishesExactlyOneTransport
         || (homeCarrier !== null && params.carrier !== 'iroh')
+        || (certificateEndpoint !== null && (params.carrier !== 'https'
+            || certificateEndpoint.origin !== resolveHomeClientCertificateOrigin(runtimeOrigin)
+            || certificateEndpoint.endpoint.leaseId !== leaseId))
         || !leaseId
         || current.serverId !== params.target.serverId
         || current.generation !== params.target.generation
@@ -1787,6 +1794,7 @@ export function publishActiveServerRuntimeOrigin(params: Readonly<{
         leaseId,
         runtimeOrigin: runtimeOrigin || null,
         homeCarrier,
+        certificateEndpoint,
         carrier: params.carrier,
     };
     activeServerSnapshotCache = null;
@@ -1823,13 +1831,21 @@ export function releaseActiveServerRuntimeOrigin(params: Readonly<{
  * It is read alongside the snapshot rather than embedded in it: the snapshot is
  * a compared, cached, logged value, and a carrier is a live handle.
  */
-export function getActiveServerHomeCarrier(): HomeCarrier | null {
+function readCurrentRuntimeOriginLease(): ActiveRuntimeOriginLease | null {
     const lease = activeRuntimeOriginLease;
-    if (!lease || lease.homeCarrier === null) return null;
+    if (!lease) return null;
     const current = captureActiveServerRuntimeTarget();
     return current.serverId === lease.target.serverId && current.generation === lease.target.generation
-        ? lease.homeCarrier
+        ? lease
         : null;
+}
+
+export function getActiveServerHomeCarrier(): HomeCarrier | null {
+    return readCurrentRuntimeOriginLease()?.homeCarrier ?? null;
+}
+
+export function getActiveServerCertificateEndpoint(): PreparedHomeCertificateEndpoint | null {
+    return readCurrentRuntimeOriginLease()?.certificateEndpoint ?? null;
 }
 
 /**
@@ -1841,16 +1857,23 @@ export function getActiveServerHomeCarrier(): HomeCarrier | null {
 export function readActiveHomeTransport(target: Readonly<{
     serverIdentityId: string | null | undefined;
     canonicalServerUrl: string;
-}>): Readonly<{ runtimeOrigin?: string; carrier?: 'https' | 'iroh'; homeCarrier: HomeCarrier | null }> | null {
+}>): Readonly<{
+    runtimeOrigin?: string;
+    carrier?: 'https' | 'iroh';
+    homeCarrier: HomeCarrier | null;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
+}> | null {
     const serverIdentityId = target.serverIdentityId?.trim();
     const active = getActiveServerSnapshot();
     if (!serverIdentityId || active.serverId !== serverIdentityId
         || comparableUrlKey(active.serverUrl) !== comparableUrlKey(target.canonicalServerUrl)) return null;
     const homeCarrier = getActiveServerHomeCarrier();
+    const certificateEndpoint = getActiveServerCertificateEndpoint();
     if (!homeCarrier && !active.runtimeOrigin) return null;
     return {
         ...(active.runtimeOrigin ? { runtimeOrigin: active.runtimeOrigin } : {}),
         ...(active.carrier ? { carrier: active.carrier } : {}),
+        ...(certificateEndpoint ? { certificateEndpoint } : {}),
         homeCarrier,
     };
 }

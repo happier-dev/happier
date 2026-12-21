@@ -7,6 +7,7 @@ import {
 } from '@/sync/runtime/homeCarrierPolicy';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { getSavedHomeConnectionSnapshot } from '@/sync/domains/server/serverProfiles';
+import { prepareHomeClientCertificateEndpoint, type PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { readActiveHomeTransport } from '@/sync/domains/server/serverRuntime';
 
 export { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
@@ -28,10 +29,11 @@ export type ResolvedServerScopedTransport = Readonly<{
      */
     runtimeOrigin: string;
     carrier: 'https' | 'iroh';
-    /** Lifecycle identity, present only for an acquired Iroh carrier. */
+    /** Identity of the acquired carrier lease. */
     leaseId?: string;
     /** Present only for a semantic carrier that owns its own bytes (browser Iroh). */
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     release: () => Promise<void>;
 }>;
 
@@ -96,10 +98,8 @@ export async function resolveServerScopedTransport(params: Readonly<{
         // it rather than re-proving the Home. Only a leaseless origin is reused: callers
         // such as the scoped socket pool retain their transport, and the owner releases
         // its Iroh carrier on retry, switch or sign-out, so an Iroh read acquires its own.
-        return { canonicalServerUrl, runtimeOrigin: focused.runtimeOrigin, carrier: 'https', release: async () => {} };
-    }
-
-    if (descriptor) {
+        runtimeOrigin = focused.runtimeOrigin;
+    } else if (descriptor) {
         const acquired = await acquireEligibleHomeCarrier({
             descriptor,
             verification: { kind: 'authenticated', token: params.credentials.token },
@@ -128,12 +128,23 @@ export async function resolveServerScopedTransport(params: Readonly<{
         runtimeOrigin = saved?.runtimeOrigin ?? canonicalServerUrl;
     }
 
+    const certificateEndpoint = carrier === 'https'
+        ? await prepareHomeClientCertificateEndpoint(runtimeOrigin, null) : null;
+    if (certificateEndpoint) {
+        leaseId = certificateEndpoint.endpoint.leaseId;
+        releaseCarrier = certificateEndpoint.endpoint.release;
+    }
+    if (params.isCurrent?.() === false) {
+        await releaseCarrier();
+        throw new ServerScopedTransportUnavailableError();
+    }
     return {
         canonicalServerUrl,
         runtimeOrigin,
         carrier,
         ...(leaseId ? { leaseId } : {}),
         ...(homeCarrier ? { homeCarrier } : {}),
+        ...(certificateEndpoint ? { certificateEndpoint } : {}),
         release: releaseCarrier,
     };
 }

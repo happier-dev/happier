@@ -20,6 +20,7 @@ export {
     areServerProfileIdentifiersEquivalent,
     captureActiveServerRuntimeTarget,
     getActiveServerHomeCarrier,
+    getActiveServerCertificateEndpoint,
     readActiveHomeTransport,
     publishActiveServerRuntimeOrigin,
     releaseActiveServerRuntimeOrigin,

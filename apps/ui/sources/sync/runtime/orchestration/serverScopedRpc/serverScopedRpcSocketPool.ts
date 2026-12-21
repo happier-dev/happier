@@ -10,12 +10,14 @@ import {
 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { drainRetainedHomeCarrierReleases } from '@/sync/runtime/homeCarrierPolicy';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { replaceSessionConsumption } from '@/sync/runtime/attachManagedSessionConsumptionSocket';
 import {
+    resolveSocketIoDial,
     resolveSocketIoTransportOptionsForCarrier,
 } from '@/sync/runtime/socketIoTransports';
 import {
@@ -47,9 +49,9 @@ type SocketLike = Readonly<{
 }>;
 
 type ReachabilityDeps = Readonly<{
-    acquireReachability?: (params: Readonly<{ serverUrl: string; runtimeOrigin: string; token: string; homeCarrier?: HomeCarrier | null; signal?: AbortSignal }>) => Promise<Readonly<{ release: () => Promise<void> }>>;
+    acquireReachability?: (params: Readonly<{ serverUrl: string; runtimeOrigin: string; token: string; homeCarrier?: HomeCarrier | null; certificateEndpoint?: PreparedHomeCertificateEndpoint; signal?: AbortSignal }>) => Promise<Readonly<{ release: () => Promise<void> }>>;
     startReachability: (params: Readonly<{ serverUrl: string; token: string }>) => Promise<void>;
-    waitForReachable: (params: Readonly<{ serverUrl: string; token: string; timeoutMs?: number; signal?: AbortSignal; homeIdentityId?: string; homeCarrier?: HomeCarrier | null }>) => Promise<void>;
+    waitForReachable: (params: Readonly<{ serverUrl: string; token: string; timeoutMs?: number; signal?: AbortSignal; homeIdentityId?: string; homeCarrier?: HomeCarrier | null; certificateEndpoint?: PreparedHomeCertificateEndpoint }>) => Promise<void>;
     subscribeNetworkAllowed: (listener: (allowed: boolean) => void) => () => void;
 }>;
 
@@ -60,6 +62,7 @@ type Deps = Readonly<{
         sessionId?: string;
         carrier: 'https' | 'iroh';
         homeCarrier?: HomeCarrier | null;
+        certificateEndpoint?: PreparedHomeCertificateEndpoint;
     }>) => SocketLike;
     reachability: ReachabilityDeps;
     now: () => number;
@@ -83,6 +86,7 @@ type PoolEntry = {
     token: string;
     carrier: 'https' | 'iroh';
     homeCarrier: HomeCarrier | null;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     socket: SocketLike;
     transport: ReturnType<typeof createSocketTransportAdapter>;
     sessionId: string | null;
@@ -144,15 +148,16 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             const socket = overrides.createSocket(params);
             return { socket, transport: createSocketTransportAdapter(socket) };
         }
+        const { transports, engineOptions } = resolveSocketIoTransportOptionsForCarrier(params.carrier);
         return createHappierSocket({
-            endpoint: params.serverUrl,
+            ...resolveSocketIoDial(params.serverUrl, params.certificateEndpoint, engineOptions),
+            transports,
             token: params.token,
             clientType: 'user-scoped',
             clientPurpose: params.sessionId === undefined ? 'scoped-rpc' : 'concurrent-server-cache',
             authExtras: buildAccountStoredContentCompatibilitySocketAuthV1(
                 CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
             ),
-            ...resolveSocketIoTransportOptionsForCarrier(params.carrier),
             ...(params.homeCarrier ? { websocketFactory: params.homeCarrier.createWebSocket } : {}),
         });
     };
@@ -163,6 +168,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
                 runtimeOrigin: params.runtimeOrigin,
                 token: params.token,
                 homeCarrier: params.homeCarrier ?? null,
+                ...(params.certificateEndpoint ? { certificateEndpoint: params.certificateEndpoint } : {}),
                 signal: params.signal,
             }),
             startReachability: async (params) => {
@@ -176,6 +182,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
                     signal: params.signal,
                     ...(params.homeIdentityId ? { homeIdentityId: params.homeIdentityId } : {}),
                     homeCarrier: params.homeCarrier ?? null,
+                    ...(params.certificateEndpoint ? { certificateEndpoint: params.certificateEndpoint } : {}),
                 });
             },
             subscribeNetworkAllowed: subscribeServerReachabilityNetworkAllowed,
@@ -207,8 +214,9 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
         token: string,
         carrier: 'https' | 'iroh',
         homeCarrier: HomeCarrier | null,
+        certificateEndpoint: PreparedHomeCertificateEndpoint | undefined,
         sessionId: string | null,
-    ) => `${buildKey(reachabilityServerUrl, token)}::${homeIdentityId ?? ''}::${serverUrl}::${carrier}::${homeCarrier?.endpointId ?? ''}::${JSON.stringify(sessionId)}`;
+    ) => `${buildKey(reachabilityServerUrl, token)}::${homeIdentityId ?? ''}::${serverUrl}::${carrier}::${homeCarrier?.endpointId ?? certificateEndpoint?.endpoint.leaseId ?? ''}::${JSON.stringify(sessionId)}`;
 
     const isEntryReady = (entry: PoolEntry): boolean => entry.socket.connected
         && (entry.sessionId === null || entry.sessionConsumption?.admitted === true);
@@ -320,12 +328,14 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
         token: string,
         carrier: 'https' | 'iroh',
         homeCarrier: HomeCarrier | null,
+        certificateEndpoint: PreparedHomeCertificateEndpoint | undefined,
         carrierRelease: (() => Promise<void>) | null,
         backgroundTask = false,
         sessionId: string | null = null,
     ): PoolEntry => {
-        const key = buildEntryKey(serverUrl, reachabilityServerUrl, homeIdentityId, token, carrier, homeCarrier, sessionId);
+        const key = buildEntryKey(serverUrl, reachabilityServerUrl, homeIdentityId, token, carrier, homeCarrier, certificateEndpoint, sessionId);
         const { socket, transport } = createSocket({ serverUrl, token, carrier, homeCarrier,
+            ...(certificateEndpoint ? { certificateEndpoint } : {}),
             ...(sessionId === null ? {} : { sessionId }) });
         const entry: PoolEntry = {
             key,
@@ -335,6 +345,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             token,
             carrier,
             homeCarrier,
+            ...(certificateEndpoint ? { certificateEndpoint } : {}),
             socket,
             transport,
             sessionId,
@@ -405,6 +416,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
                             runtimeOrigin: entry.serverUrl,
                             token: entry.token,
                             homeCarrier: entry.homeCarrier,
+                        ...(entry.certificateEndpoint ? { certificateEndpoint: entry.certificateEndpoint } : {}),
                             signal: controller.signal,
                         });
                         if (controller.signal.aborted) {
@@ -423,6 +435,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
                         signal: controller.signal,
                         ...(entry.homeIdentityId ? { homeIdentityId: entry.homeIdentityId } : {}),
                         homeCarrier: entry.homeCarrier,
+                        ...(entry.certificateEndpoint ? { certificateEndpoint: entry.certificateEndpoint } : {}),
                     });
                 }
                 if (controller.signal.aborted) throw controller.signal.reason;
@@ -524,6 +537,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
         const token = String(params.token ?? '');
         const carrier = params.carrier === 'iroh' ? 'iroh' : 'https';
         const homeCarrier = params.homeCarrier ?? null;
+        const certificateEndpoint = carrier === 'https' ? params.certificateEndpoint : undefined;
         const sessionId = params.sessionId ?? null;
         const releaseCarrier = params.releaseCarrier ?? null;
         const timeoutMs = typeof params.timeoutMs === 'number' && params.timeoutMs > 0 ? params.timeoutMs : DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS;
@@ -535,7 +549,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             throw new Error('Missing token');
         }
 
-        const key = buildEntryKey(serverUrl, reachabilityServerUrl, params.homeIdentityId ?? null, token, carrier, homeCarrier, sessionId);
+        const key = buildEntryKey(serverUrl, reachabilityServerUrl, params.homeIdentityId ?? null, token, carrier, homeCarrier, certificateEndpoint, sessionId);
         let entry = backgroundTask ? undefined : entriesByKey.get(key);
         while (entry?.teardownRequested) {
             // A retiring socket cannot be revived: join (or retry) its canonical teardown,
@@ -561,6 +575,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
                 token,
                 carrier,
                 homeCarrier,
+                certificateEndpoint,
                 takenCarrierRelease,
                 backgroundTask,
                 sessionId,

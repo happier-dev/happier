@@ -1,6 +1,7 @@
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { HomeDeviceApprovalProjectionProvider } from '../sections/homeDeviceApprovalProjection';
+import { HomeClientCertificateSavedSelectionProvider } from '@/hooks/home/useHomeClientCertificate';
 import { Platform } from 'react-native';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
@@ -76,7 +77,9 @@ export function HomesCollectionProvider(props: Readonly<{ children: React.ReactN
     ]);
     const value = React.useMemo(() => ({ controller, collection }), [collection, controller]);
     return <HomesCollectionContext.Provider value={value}>
-        <HomeDeviceApprovalProjectionProvider homes={controller.servers}>{props.children}</HomeDeviceApprovalProjectionProvider>
+        <HomeDeviceApprovalProjectionProvider homes={controller.servers}>
+            <HomeClientCertificateSavedSelectionProvider>{props.children}</HomeClientCertificateSavedSelectionProvider>
+        </HomeDeviceApprovalProjectionProvider>
     </HomesCollectionContext.Provider>;
 }
 

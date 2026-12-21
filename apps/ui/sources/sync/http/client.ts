@@ -1,3 +1,4 @@
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { HOME_ORIGIN_PRIVATE_HEADERS, writeHomeRequestOrigin } from './requestOrigin';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -41,7 +42,7 @@ import {
     resolveActiveServerRuntimeOrigin,
     resolveSavedHomeRuntimeOrigin,
 } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
-import { getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime';
 import { ServerScopedTransportUnavailableError, type HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { normalizeRequestBodyHeaders } from './requestBodyHeaders';
 import { bindAccountEncryptionObservation, bindCurrentAccountEncryptionObservation, captureAccountEncryptionObservationForHome, matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from './accountEncryptionObservationBinding';
@@ -146,6 +147,7 @@ type EndpointRequestContext = Readonly<{
      * response.
      */
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     serverId: string;
     generation?: number;
     /** Active requests retain switch currentness/abort semantics; explicit requests do not. */
@@ -845,6 +847,7 @@ async function requestAtEndpoint<T>(
                         serverId: context.serverId,
                         credentials: { token: usedToken },
                         runtimeOrigin: context.runtimeOrigin,
+                        ...(context.certificateEndpoint ? { certificateEndpoint: context.certificateEndpoint } : {}),
                         ...(homeCarrier ? { homeCarrier } : {}),
                     });
                 } catch (error) {
@@ -879,6 +882,7 @@ async function requestAtEndpoint<T>(
                             acceptAuthFailed: true,
                             runtimeOrigin: context.runtimeOrigin,
                             homeCarrier,
+                            certificateEndpoint: context.certificateEndpoint,
                         });
                     } catch (error) {
                         const aborted =
@@ -901,11 +905,12 @@ async function requestAtEndpoint<T>(
                 }
 
                 const probeReportScope = isSupervisedOrigin
-                    ? peekServerReachabilityScope(context.endpointUrl, tokenForReachability)
+                    ? peekServerReachabilityScope(context.endpointUrl, tokenForReachability, context.certificateEndpoint)
                     : null;
                 const request = { ...init, headers, signal: requestController.signal };
                 try {
-                    const fetchAtIssue = createHomeTransportFetch(homeCarrier, markIssued, useCurrentBearer || undefined);
+                    const fetchAtIssue = createHomeTransportFetch(homeCarrier, markIssued, useCurrentBearer || undefined,
+                        !isCrossOrigin && context.certificateEndpoint ? { certificateEndpoint: context.certificateEndpoint } : undefined);
                     response = await fetchWithCredentialRedirectRefusal(requestUrl, request, fetchAtIssue, HOME_ORIGIN_PRIVATE_HEADERS);
                 } catch (error) {
                     if (issued && probeReportScope && !requestController.signal.aborted
@@ -915,7 +920,7 @@ async function requestAtEndpoint<T>(
                         const errorMessage = sanitizeEndpointErrorMessage(error) ?? 'Network request failed';
                         reportServerReachabilityProbeResult(context.endpointUrl, {
                             status: 'server_unreachable', errorMessage,
-                        }, probeReportScope, tokenForReachability);
+                        }, probeReportScope, tokenForReachability, context.certificateEndpoint);
                     }
                     throw error;
                 }
@@ -923,7 +928,7 @@ async function requestAtEndpoint<T>(
                     const probe = classifyEndpointResponse(response, Boolean(usedToken));
                     if (probe && (probe.status !== 'auth_failed' || !followsCredentialBinding
                         || readCurrentCredentials?.()?.token === usedToken)) {
-                        reportServerReachabilityProbeResult(context.endpointUrl, probe, probeReportScope, tokenForReachability);
+                        reportServerReachabilityProbeResult(context.endpointUrl, probe, probeReportScope, tokenForReachability, context.certificateEndpoint);
                     }
                 }
             } catch (error) {
@@ -971,6 +976,7 @@ async function requestAtEndpoint<T>(
                         credentials: { token: usedToken },
                         force: true,
                         runtimeOrigin: context.runtimeOrigin,
+                        ...(context.certificateEndpoint ? { certificateEndpoint: context.certificateEndpoint } : {}),
                         ...(homeCarrier ? { homeCarrier } : {}),
                     });
                 } catch {
@@ -1199,6 +1205,7 @@ export function createServerFetchAtEndpoint(
         endpointUrl: string;
         runtimeOrigin?: string;
         homeCarrier?: HomeCarrier;
+        certificateEndpoint?: PreparedHomeCertificateEndpoint;
         credentials?: AuthCredentials | null;
         readCurrentCredentials?: () => AuthCredentials | null;
         inheritedCredentialToken?: string;
@@ -1238,6 +1245,7 @@ export function createServerFetchAtEndpoint(
         ...(params.onRejectedStoredCredentials ? { onRejectedStoredCredentials: params.onRejectedStoredCredentials } : {}),
         useStoredCredentials: params.credentials === undefined,
         ...(params.homeCarrier ? { homeCarrier: params.homeCarrier } : {}),
+        ...(params.certificateEndpoint ? { certificateEndpoint: params.certificateEndpoint } : {}),
         ...(params.credentials !== undefined ? { credentials: params.credentials } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
     };
@@ -1312,7 +1320,8 @@ export function createServerFetchForActiveServer(
         } finally { cancellation?.dispose(); }
     }
     const runtimeOrigin = resolveActiveServerRuntimeOrigin(snapshot);
-    const homeCarrierEndpointId = getActiveServerHomeCarrier()?.endpointId ?? null;
+    const homeCarrierEndpointId = getActiveServerHomeCarrier()?.endpointId
+        ?? getActiveServerCertificateEndpoint()?.endpoint.leaseId ?? null;
     bindHttpConditionalTransportScope(request, {
         serverId: captured.serverId,
         endpointUrl: snapshot.serverUrl,
@@ -1384,10 +1393,12 @@ export async function serverFetch<T>(
     // Read from the same publication the snapshot was built from, so a carrier
     // and an origin can never describe different transport generations.
     const homeCarrier = getActiveServerHomeCarrier();
+    const certificateEndpoint = getActiveServerCertificateEndpoint();
     const context: EndpointRequestContext = {
         endpointUrl: snapshot.serverUrl,
         runtimeOrigin: resolveActiveServerRuntimeOrigin(snapshot),
         ...(homeCarrier ? { homeCarrier } : {}),
+        ...(certificateEndpoint ? { certificateEndpoint } : {}),
         serverId: snapshot.serverId,
         generation: snapshot.generation,
         active: true,

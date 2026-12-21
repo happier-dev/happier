@@ -161,6 +161,8 @@ export const HomeConnectOutputSchema = lazyZodSchema(() => z.discriminatedUnion(
   z.strictObject({ kind: z.literal('connected'), serverId: id, serverUrl: id, name: z.string() }),
   ...homeConnectRefusals(),
 ]));
+export const HomeClientCertificateChangeInputSchema = lazyZodSchema(() => z.strictObject({ address: id }));
+export const HomeClientCertificateChangeOutputSchema = lazyZodSchema(() => z.strictObject({ status: z.literal('done') }));
 const HomeClientScopeSchema = z.enum(['device', 'tab']);
 export const HomeSwitchOnClientInputSchema = lazyZodSchema(() => z.strictObject({
   targetHomeId: id, scope: z.optional(HomeClientScopeSchema),
@@ -473,6 +475,26 @@ function createMachineConnectionActionSpecs() {
       { path: 'displayName', title: 'Home name', widget: 'text' },
       { path: 'acceptInsecureHttp', title: 'Accept insecure HTTP', widget: 'boolean' },
       { path: 'acceptCanonicalUrl', title: 'Use the advertised canonical address', widget: 'boolean' }] },
+  },
+  {
+    id: 'homes.clientCertificate.replace', approval: { result: 'required' }, title: 'Replace Home client certificate',
+    description: 'Verify the identity selected on this device and associate it with the saved Home’s HTTPS origin.',
+    safety: 'danger', sideEffectClass: 'write', executionPlacement: 'client', placements: [],
+    surfaces: { ui: true, agent: false, mcp: false, cli: false, voice: false, rpc: false, api: false },
+    inputSchema: HomeClientCertificateChangeInputSchema, outputSchema: HomeClientCertificateChangeOutputSchema,
+    inputHints: { description: 'Replace the certificate association for the saved Home address.', fields: [
+      { path: 'address', title: 'Home address', widget: 'text', required: true },
+    ] },
+  },
+  {
+    id: 'homes.clientCertificate.remove', approval: { result: 'required' }, title: 'Remove Home client certificate',
+    description: 'Remove this device’s certificate association for the saved Home’s HTTPS origin.',
+    safety: 'danger', sideEffectClass: 'write', executionPlacement: 'client', placements: [],
+    surfaces: { ui: true, agent: false, mcp: false, cli: false, voice: false, rpc: false, api: false },
+    inputSchema: HomeClientCertificateChangeInputSchema, outputSchema: HomeClientCertificateChangeOutputSchema,
+    inputHints: { description: 'Remove the certificate association for the saved Home address.', fields: [
+      { path: 'address', title: 'Home address', widget: 'text', required: true },
+    ] },
   },
   {
     ...namedHomeClientAction,

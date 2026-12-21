@@ -21,6 +21,21 @@ afterEach(async () => {
 });
 
 describe('shared Socket.IO transport', () => {
+  it('preserves a classified gateway rejection after scoped polling preparation', async () => {
+    const endpoint = await start({
+      allowRequest: (_request, callback) => callback('gateway refused polling', false),
+    });
+    const classified = Object.assign(new Error('Certificate refused'), { code: 'client_certificate_rejected' });
+    const { transport } = createHappierSocket({
+      endpoint, token: 'test', clientType: 'user-scoped', transports: ['polling'],
+      resolveSocketTransport: async () => ({ pollingFetch: fetch }),
+      mapTransportError: error => error instanceof Error && 'type' in error && error.type === 'TransportError'
+        ? classified : error,
+    });
+    disposers.push(() => transport.destroy());
+    await expect(transport.connect()).rejects.toBe(classified);
+  });
+
   it('cancels a connection whose token is still resolving before it dials', async () => {
     const endpoint = await start();
     let notifyEntered!: () => void;

@@ -3,6 +3,7 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
 import { createServerFetchAtEndpoint, StaleServerGenerationError, type ServerFetchOptions, type ServerResponseRequest } from '@/sync/http/client';
 import type { AcquiredHomeCarrier } from '@/sync/runtime/homeCarrierPolicy';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -40,6 +41,7 @@ type PreparedReadTransport = Readonly<{
     runtimeOrigin?: string;
     carrier?: 'https' | 'iroh';
     homeCarrier?: HomeCarrier | null;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     generation: number;
     request: ServerResponseRequest;
     scope?: object;
@@ -67,13 +69,13 @@ export function createCapturedServerReadTransport(params: Readonly<{
         const bindingKey = createCanonicalJsonSigningInput([
             'prepared', serverId,
             canonicalEndpoint, prepared.runtimeOrigin ?? null,
-            prepared.carrier ?? null, prepared.homeCarrier?.endpointId ?? null,
+            prepared.carrier ?? null, prepared.homeCarrier?.endpointId ?? prepared.certificateEndpoint?.endpoint.leaseId ?? null,
             prepared.generation, credScopeKey,
         ]);
         const sharedBindingKey = !params.prepareRequest
             ? createCanonicalJsonSigningInput([
                 'home-read-v1', serverId, canonicalEndpoint,
-                prepared.homeCarrier?.endpointId ?? null, credScopeKey,
+                prepared.homeCarrier?.endpointId ?? prepared.certificateEndpoint?.endpoint.leaseId ?? null, credScopeKey,
             ])
             : null;
         const transport: CapturedServerReadTransport = {
@@ -94,7 +96,7 @@ export function createCapturedServerReadTransport(params: Readonly<{
             endpointUrl: canonicalEndpoint,
             generation: prepared.generation,
             runtimeOrigin: prepared.runtimeOrigin ?? canonicalEndpoint,
-            homeCarrierEndpointId: prepared.homeCarrier?.endpointId ?? null,
+            homeCarrierEndpointId: prepared.homeCarrier?.endpointId ?? prepared.certificateEndpoint?.endpoint.leaseId ?? null,
         });
     }
     const profile = {
@@ -150,6 +152,7 @@ export function createCapturedServerReadTransport(params: Readonly<{
                     ...(params.onAuthenticationRefusal ? { onAuthenticationRefusal: params.onAuthenticationRefusal } : {}),
                     superviseReachability: params.superviseReachability,
                     ...(scoped.homeCarrier ? { homeCarrier: scoped.homeCarrier } : {}),
+                    ...(scoped.certificateEndpoint ? { certificateEndpoint: scoped.certificateEndpoint } : {}),
                 })(path, requestInit, { recoveryRead: 'unbounded', ...options }, consumeResponse);
             } finally {
                 await scoped.release();

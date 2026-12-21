@@ -1,0 +1,90 @@
+import type { RefAttributes } from 'react';
+import type { ViewProps } from 'react-native';
+
+import type { HomeCertificateEndpointAdapter } from './endpoint';
+
+export type HomeClientCertificateDisplay = Readonly<{
+    label: string;
+    issuer: string | null;
+    expiresAt: number | null;
+    status: 'available' | 'expired' | 'unavailable';
+    managed: boolean;
+    locked: boolean;
+}>;
+
+const homeClientCertificateFailureCodes = [
+    'client_certificate_required',
+    'client_certificate_rejected',
+    'client_certificate_expired',
+    'client_certificate_unavailable',
+    'client_certificate_unsupported',
+    'client_certificate_import_invalid',
+    'client_certificate_import_authentication',
+    'client_certificate_import_no_identity',
+    'client_certificate_proxy_required',
+    'server_certificate_untrusted',
+    'http_bad_request',
+] as const;
+export type HomeClientCertificateFailureCode = (typeof homeClientCertificateFailureCodes)[number];
+
+export type HomeClientCertificateFailure = Readonly<{ code: HomeClientCertificateFailureCode }>;
+
+export class HomeClientCertificateTransportError extends Error implements HomeClientCertificateFailure {
+    readonly retryable = false;
+
+    constructor(readonly code: HomeClientCertificateFailureCode) {
+        super(code);
+        this.name = 'HomeClientCertificateTransportError';
+    }
+}
+
+export function readHomeClientCertificateFailureCode(code: string | undefined): HomeClientCertificateFailure | undefined {
+    const knownCode = homeClientCertificateFailureCodes.find(candidate => candidate === code);
+    return knownCode ? { code: knownCode } : undefined;
+}
+
+export function readHomeClientCertificateFailure(
+    error: unknown,
+): HomeClientCertificateFailure | undefined {
+    return error instanceof HomeClientCertificateTransportError ? { code: error.code } : undefined;
+}
+export type NativeCertificateFailure = HomeClientCertificateFailure & Readonly<{ status: 'failed' }>;
+
+export type NativeCertificateChoice =
+    | NativeCertificateFailure
+    | Readonly<{ status: 'cancelled' | 'password_required' }>
+    | Readonly<{ status: 'selected'; binding: HomeClientCertificateDisplay }>;
+
+export type NativeCertificateCommit =
+    | NativeCertificateFailure
+    | Readonly<{ status: 'committed'; binding: HomeClientCertificateDisplay; previousBindingId: string | null; cleanupFailed?: boolean }>;
+
+export type NativeCertificateRemove = NativeCertificateFailure | Readonly<{ status: 'removed'; previousBindingId: string | null; cleanupFailed?: boolean }>;
+
+export type HomeCertificatePasswordInput = Readonly<{
+    submitImportPassword(origin: string, attempt: string): Promise<NativeCertificateChoice>;
+}>;
+
+export type HomeCertificatePasswordProps = ViewProps & RefAttributes<HomeCertificatePasswordInput> & Readonly<{
+    accessibilityLabel: string;
+}>;
+
+export type HomeCertificateBindingResolution =
+    | NativeCertificateFailure
+    | Readonly<{ status: 'unbound' }>
+    | Readonly<{ status: 'ready'; bindingId: string }>;
+
+export type HomeClientCertificateNative = Partial<Omit<HomeCertificateEndpointAdapter, 'startEndpoint'>> & Readonly<{
+    startEndpoint?(origin: string, bindingId: string): Promise<
+        Awaited<ReturnType<HomeCertificateEndpointAdapter['startEndpoint']>> | NativeCertificateFailure
+    >;
+    prepareBinding(origin: string, attempt: string | null): Promise<HomeCertificateBindingResolution>;
+    readBinding(origin: string): Promise<HomeClientCertificateDisplay | NativeCertificateFailure | null>;
+    choose(origin: string, attempt: string): Promise<NativeCertificateChoice>;
+    stageReuse?(sourceOrigin: string, sourceBindingId: string, targetOrigin: string, attempt: string): Promise<NativeCertificateChoice>;
+    cancel(origin: string, attempt: string): Promise<void>;
+    commitTrial(origin: string, attempt: string): Promise<NativeCertificateCommit>;
+    removeBinding(origin: string): Promise<NativeCertificateRemove>;
+    addListener(event: 'bindingChanged', listener: (event: Readonly<{ origin: string }>) => void): { remove(): void };
+    addListener(event: 'endpointClosed', listener: (event: Readonly<{ leaseId: string }>) => void): { remove(): void };
+}>;

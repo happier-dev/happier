@@ -1,3 +1,4 @@
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { ManagedConnectionState, ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
 import { Platform } from 'react-native';
@@ -88,6 +89,7 @@ export function createEndpointReadinessProbe(params: Readonly<{
     endpoint: string;
     token: string | null | (() => string | null) | (() => Promise<string | null>);
     signal?: AbortSignal;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     purpose?: EndpointReadinessProbePurpose;
     onAdmitted?: () => void;
     /** Transfers ownership of the verified online reachability lease instead of releasing it immediately. */
@@ -147,7 +149,7 @@ export function createEndpointReadinessProbe(params: Readonly<{
                 // verdict and releases only its own demand, including on abort.
                 // An endpoint probe names its exact address: it is the transport.
                 const leasePromise = acquireServerReachabilitySupervisor({ serverUrl: endpoint, token, runtimeOrigin: endpoint,
-                    signal: params.signal });
+                    certificateEndpoint: params.certificateEndpoint, signal: params.signal });
                 release = () => {
                     void leasePromise.then((lease) => lease.release()).catch(() => {});
                 };
@@ -185,7 +187,7 @@ export function createEndpointReadinessProbe(params: Readonly<{
                 const detach = subscribeServerReachabilityState(endpoint, (state) => {
                     const result = readEndpointReadinessResultFromState(state);
                     if (result) finish(result);
-                }, token);
+                }, token, params.certificateEndpoint);
                 unsubscribe = detach;
                 if (settled) unsubscribe();
                 void leasePromise.catch((error: unknown) => {

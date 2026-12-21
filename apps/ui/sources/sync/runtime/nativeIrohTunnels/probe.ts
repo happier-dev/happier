@@ -3,6 +3,9 @@ import type { LoopbackTunnelProbeResult } from '@/sync/runtime/nativeLoopbackTun
 import { createEndpointReadinessProbe } from '@/sync/runtime/connectivity/createEndpointReadinessProbe';
 import type { ServerReachabilityLease } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
+import { HomeClientCertificateTransportError, readHomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 import type { IrohHomeTunnelRequest } from './types';
 
 export type IrohHomeTunnelProbeFailureReason =
@@ -31,7 +34,11 @@ export type IrohHomeTunnelProbeFailureReason =
 export async function probeIrohHomeTunnelOrigin(
     url: string,
     request: Pick<IrohHomeTunnelRequest, 'homeServerIdentityId' | 'canonicalServerUrl' | 'remoteHostId' | 'verification'>,
-    options?: Readonly<{ onReadyLease?: (lease: ServerReachabilityLease) => void }>,
+    options?: Readonly<{
+        onReadyLease?: (lease: ServerReachabilityLease) => void;
+        certificateEndpoint?: PreparedHomeCertificateEndpoint;
+        signal?: AbortSignal;
+    }>,
 ): Promise<LoopbackTunnelProbeResult<IrohHomeTunnelProbeFailureReason>> {
     const homeServerIdentityId = request.homeServerIdentityId.trim();
     const token = request.verification.kind === 'authenticated'
@@ -47,7 +54,13 @@ export async function probeIrohHomeTunnelOrigin(
         runtimeOrigin: url,
         serverId: request.remoteHostId,
         force: true,
+        ...(options?.signal ? { signal: options.signal } : {}),
+        ...(options?.certificateEndpoint ? { certificateEndpoint: options.certificateEndpoint } : {}),
     });
+    throwIfAborted(options?.signal);
+    if (features.status === 'error' && features.certificateFailure) {
+        throw new HomeClientCertificateTransportError(features.certificateFailure.code);
+    }
     // Only a Home that did not answer is an outage; an answer that is not a Happier Home is refused.
     if (features.status === 'error' && features.reason !== 'identity_conflict') {
         return { ok: false, reason: 'features-unavailable' };
@@ -63,8 +76,14 @@ export async function probeIrohHomeTunnelOrigin(
         endpoint: url,
         token,
         purpose: 'home_carrier_admission',
+        ...(options?.signal ? { signal: options.signal } : {}),
         ...(options?.onReadyLease ? { onReadyLease: options.onReadyLease } : {}),
+        ...(options?.certificateEndpoint ? { certificateEndpoint: options.certificateEndpoint } : {}),
     })();
+    if (readiness.status === 'server_unreachable') {
+        const failure = readHomeClientCertificateFailureCode(readiness.failure?.code);
+        if (failure) throw new HomeClientCertificateTransportError(failure.code);
+    }
     if (readiness.status === 'auth_failed') {
         return { ok: false, reason: 'auth-failed' };
     }

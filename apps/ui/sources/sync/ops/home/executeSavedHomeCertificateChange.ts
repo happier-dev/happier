@@ -1,0 +1,44 @@
+import { HomeClientCertificateChangeOutputSchema } from '@happier-dev/protocol/actions';
+
+import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import type { UiHomeCertificateDelivery } from '@/sync/ops/actions/machineConnectionActionDeps';
+import { readHomeClientCertificateFailureCode, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
+
+import { removeSavedHomeCertificate, replaceSavedHomeCertificate } from './replaceSavedHomeCertificate';
+
+const unavailable: HomeClientCertificateFailure = { code: 'client_certificate_unavailable' };
+
+export async function executeSavedHomeCertificateChange(
+    change: UiHomeCertificateDelivery,
+    signal?: AbortSignal,
+): Promise<HomeClientCertificateFailure | null> {
+    const active = getActiveServerSnapshot();
+    const account = await resolveServerCredentialAccountScope(active.serverId);
+    throwIfAborted(signal);
+    const current = getActiveServerSnapshot();
+    if (active.serverId !== current.serverId || active.serverUrl !== current.serverUrl || active.generation !== current.generation) {
+        return unavailable;
+    }
+    if (account.kind === 'signed_out') {
+        return change.operation === 'replace'
+            ? replaceSavedHomeCertificate(change.address, change.attempt, signal)
+            : removeSavedHomeCertificate(change.address);
+    }
+    if (account.kind !== 'bound') return unavailable;
+
+    const actionId = change.operation === 'replace' ? 'homes.clientCertificate.replace' : 'homes.clientCertificate.remove';
+    const actionSignal = signal ?? new AbortController().signal;
+    const execute = createFrontDoorActionExecute(undefined, {
+        homeCertificateDelivery: change,
+        hostActionApprovalLifetime: { actionId, signal: actionSignal, surface: 'ui' },
+    });
+    const receipt = await execute(actionId, { address: change.address }, {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        serverId: account.scope.serverId, expectedAccountId: account.scope.accountId, signal: actionSignal,
+    });
+    if (!receipt.ok) return readHomeClientCertificateFailureCode(receipt.errorCode) ?? unavailable;
+    return HomeClientCertificateChangeOutputSchema.safeParse(receipt.result).success ? null : unavailable;
+}

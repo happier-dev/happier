@@ -23,6 +23,7 @@ import { readRegisteredStorageState } from '@/sync/domains/state/storageStateRea
 import type { AppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import type { HomeAdmissionSnapshot } from '@/sync/store/domains/realtime';
 import type { AcquiredHomeCarrier } from '@/sync/runtime/homeCarrierPolicy';
+import { readHomeClientCertificateFailure, type HomeClientCertificateFailureCode } from '@/sync/runtime/homeClientCertificates/types';
 
 import { isAuthenticationResponseStatus } from './authErrors';
 import { readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from './transientConnectivityErrors';
@@ -36,7 +37,7 @@ export type HomeAdmissionVerdict =
     | Readonly<{ kind: 'fail_closed'; code: string; fallbackAllowed: boolean; retryable: false }>
     | Readonly<{ kind: 'offline'; code: typeof SERVER_UNREACHABLE_ERROR_CODE; retryable: true }>
     | Readonly<{ kind: 'auth_failed'; code: HomeCarrierAuthenticationRefusal['code'] | 'unauthorized' | 'forbidden' | 'credential_scope_retired' | 'account_mode_downgrade_unverified'; status?: 401 | 403; retryable: false }>
-    | Readonly<{ kind: 'refused'; code: 'credential_request_redirect_refused' | 'account-encryption-currentness-unavailable'
+    | Readonly<{ kind: 'refused'; code: HomeClientCertificateFailureCode | 'credential_request_redirect_refused' | 'account-encryption-currentness-unavailable'
         | AccountEncryptionMaterialUnavailableError['code'] | AccountEncryptionCurrentnessErrorResponse['recipientEnvelopeReadiness']['reason']; status?: number; retryable: false }>
     | Readonly<{ kind: 'update_required'; status: number; requirement: AnyClientUpgradeRequiredV1 | OperationUpdateRequiredV1; retryable: false }>
     /** The attempt ended without an answer any other verdict names. */
@@ -99,6 +100,8 @@ export async function readHomeAdmissionExplicitRefusal(response: Response): Prom
 }
 
 export function readHomeAdmissionRequestRejection(error: unknown): HomeAdmissionFailure | null {
+    const certificateFailure = readHomeClientCertificateFailure(error);
+    if (certificateFailure) return { kind: 'refused', code: certificateFailure.code, retryable: false };
     // This device holds the Account's active keys and the Home reports it Plain: it stays closed and signs in again.
     if (isAccountModeDowngradeUnverifiedError(error)) {
         return { kind: 'auth_failed', code: 'account_mode_downgrade_unverified', retryable: false };

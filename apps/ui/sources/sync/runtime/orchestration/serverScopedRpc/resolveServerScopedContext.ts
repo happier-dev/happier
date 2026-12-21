@@ -104,6 +104,7 @@ export async function resolveServerScopedContext(params: Readonly<{
         runtimeOrigin: transport.runtimeOrigin,
         carrier: transport.carrier,
         ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+        ...(transport.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
         release: transport.release,
         token: credentials.token,
         credentials,

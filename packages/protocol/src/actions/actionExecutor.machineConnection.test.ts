@@ -184,6 +184,17 @@ describe('machine and Home connection Action parity', () => {
     expect(listActionSpecsForCatalogSurface({ surface: 'agent' }).map((action) => action.id)).toContain(id);
   });
 
+  it('keeps certificate replacement and removal on the present client outside portable Action inputs', () => {
+    for (const id of ['homes.clientCertificate.replace', 'homes.clientCertificate.remove']) {
+      const spec = getActionSpec(ActionIdSchema.parse(id));
+      expect(spec.executionPlacement).toBe('client');
+      expect(spec.surfaces).toMatchObject({ ui: true, agent: false, mcp: false, cli: false, rpc: false });
+      const input = { address: 'https://home.example.test:8443/path' };
+      expect(spec.inputSchema.parse(input)).toEqual(input);
+      expect(spec.inputSchema.safeParse({ ...input, certificateAttempt: 'private-trial' }).success).toBe(false);
+    }
+  });
+
   it('opens a machine terminal through the existing request contract and preserves daemon refusal', async () => {
     const id = ActionIdSchema.parse('machines.terminal.open');
     const request = { serverId: 'home', machineId: 'machine', terminalKey: 'shell', cwd: '/project', cols: 100, rows: 30 };

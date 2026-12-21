@@ -2760,6 +2760,9 @@ export type ActionExecutorDeps = Readonly<{
       target?: import('../../daemon/contributionRegistryProjection.js').MachineRecipeReadTargetV1 }> | ActionExecuteFailure
   >;
   homeConnect?: (input: z.infer<typeof HomeConnectInputSchema>, context: ActionExecutorContext) => Promise<z.infer<typeof HomeConnectOutputSchema> | ActionExecuteFailure>;
+  homeClientCertificateChange?: (operation: 'replace' | 'remove',
+    input: z.infer<typeof import('../specs/machineConnection.js').HomeClientCertificateChangeInputSchema>, context: ActionExecutorContext) =>
+    Promise<z.infer<typeof import('../specs/machineConnection.js').HomeClientCertificateChangeOutputSchema> | ActionExecuteFailure>;
   homeClientSelection?: (request: HomeClientSelectionRequest, context: ActionExecutorContext) =>
     Promise<z.infer<typeof HomeConnectAndFocusOutputSchema> | ActionExecuteFailure>;
   personalHomeCreate?: (input: z.infer<typeof PersonalHomeCreateInputSchema>, context: ActionExecutorContext) => Promise<z.infer<typeof PersonalHomeCreateOutputSchema> | ActionExecuteFailure>;

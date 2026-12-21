@@ -20,6 +20,8 @@ import { areServerProfileIdentifiersEquivalent, getActiveServerId, getActiveServ
 import { retryActiveServerConnection } from '@/sync/runtime/orchestration/connectionManager';
 import { resolveSetupSurfacePolicy } from '@/sync/domains/server/setup/setupSurfacePolicy';
 import { connectHomeAtAddress, type ConnectHomeAtAddressInput, type ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
+import { removeSavedHomeCertificate, replaceSavedHomeCertificate } from '@/sync/ops/home/replaceSavedHomeCertificate';
+import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
 import { machineTerminalEnsure, machineTerminalList, machineTerminalStreamReadBytes, machineTerminalStreamSendInput, machineTerminalClose, machineTerminalRestart, trackPendingMachineTerminalCreation } from '@/sync/ops/machineTerminal';
 import { MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineTerminal';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
@@ -62,9 +64,16 @@ export type UiHomePairingDelivery = Pick<Parameters<typeof startPairingForHome>[
 }>;
 
 /** Local prompts and presentation details for one mounted Home connection. */
-export type UiHomeAddressDelivery = Pick<ConnectHomeAtAddressInput, 'source' | 'confirmInsecureHttp' | 'confirmCanonicalUrl'> & Readonly<{
+export type UiHomeAddressDelivery = Pick<ConnectHomeAtAddressInput,
+    'source' | 'certificateAttempt' | 'confirmInsecureHttp' | 'confirmCanonicalUrl' | 'confirmCertificateReuse'
+    | 'chooseCertificateForCanonicalAddress'> & Readonly<{
     onResult: (result: ConnectHomeAtAddressResult) => void;
 }>;
+
+/** Local intent held by the client that presented the certificate control. */
+export type UiHomeCertificateDelivery = Readonly<{
+    address: string;
+}> & ({ operation: 'replace'; attempt: HomeCertificateAttempt } | { operation: 'remove' });
 
 // Address the issuing client's existing live lifecycle without retaining its link or QR secret here.
 const livePairingCancels = new Map<string, Readonly<{
@@ -73,13 +82,17 @@ const livePairingCancels = new Map<string, Readonly<{
 
 export function createMachineConnectionActionDeps(options: Readonly<{ runner?: SystemTaskRunner; account?: LazyActionAccountContext;
     homePairingDelivery?: UiHomePairingDelivery; homeAddressDelivery?: UiHomeAddressDelivery;
+    homeCertificateDelivery?: UiHomeCertificateDelivery;
     personalHomeSshDraftSecrets?: PersonalHomeSshDraftSecrets;
-    afterClientActionResponse?: (effect: () => Promise<void>) => void }> = {}): Pick<ActionExecutorDeps, 'homeConnect' | 'homeReconnect' | 'homeClientSelection' | 'personalHomeCreate' | 'localDaemonServiceAction' | 'machineAddCommand' | 'machinePairingCreate' | 'machinePairingCancel' | 'machineTerminalAction' | 'machineAddSshTaskAction' | 'machineAddLocalStart' | 'machineAddLocalCancel' | 'machinePageAction' | 'machineManagedInstallationRespond'> {
+    afterClientActionResponse?: (effect: () => Promise<void>) => void }> = {}): Pick<ActionExecutorDeps, 'homeConnect' | 'homeReconnect' | 'homeClientSelection' | 'homeClientCertificateChange' | 'personalHomeCreate' | 'localDaemonServiceAction' | 'machineAddCommand' | 'machinePairingCreate' | 'machinePairingCancel' | 'machineTerminalAction' | 'machineAddSshTaskAction' | 'machineAddLocalStart' | 'machineAddLocalCancel' | 'machinePageAction' | 'machineManagedInstallationRespond'> {
     const homeConnect: NonNullable<ActionExecutorDeps['homeConnect']> = async (input, context) => {
         const delivery = options.homeAddressDelivery;
         const outcome = await connectHomeAtAddress({ serverUrl: input.address, displayName: input.displayName, source: delivery?.source,
+            ...(delivery?.certificateAttempt ? { certificateAttempt: delivery.certificateAttempt } : {}),
             signal: context.signal, confirmInsecureHttp: delivery?.confirmInsecureHttp ?? (async () => input.acceptInsecureHttp),
             confirmCanonicalUrl: delivery?.confirmCanonicalUrl ?? (async (change) => change ? false : input.acceptCanonicalUrl),
+            confirmCertificateReuse: delivery?.confirmCertificateReuse,
+            chooseCertificateForCanonicalAddress: delivery?.chooseCertificateForCanonicalAddress,
         });
         delivery?.onResult(outcome);
         if (outcome.kind === 'connected') return { kind: 'connected', serverId: outcome.profile.id,
@@ -92,6 +105,17 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
     };
     return {
         homeConnect,
+        async homeClientCertificateChange(operation, input, context) {
+            const delivery = options.homeCertificateDelivery;
+            if (!delivery || delivery.operation !== operation || delivery.address !== input.address) {
+                return { ok: false, errorCode: 'client_not_available', error: 'client_not_available' };
+            }
+            if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+            const failure = delivery.operation === 'replace'
+                ? await replaceSavedHomeCertificate(input.address, delivery.attempt, context.signal)
+                : await removeSavedHomeCertificate(input.address);
+            return failure ? { ok: false, errorCode: failure.code, error: failure.code } : { status: 'done' };
+        },
         homeClientSelection: async (request, context) => {
             const afterResponse = options.afterClientActionResponse;
             const failure = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });

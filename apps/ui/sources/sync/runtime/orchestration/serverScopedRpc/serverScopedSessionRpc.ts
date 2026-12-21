@@ -81,6 +81,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
       serverUrl: params.context.targetServerUrl,
       ...(params.context.runtimeOrigin ? { runtimeOrigin: params.context.runtimeOrigin } : {}),
       ...(params.context.homeCarrier ? { homeCarrier: params.context.homeCarrier } : {}),
+      ...(params.context.certificateEndpoint ? { certificateEndpoint: params.context.certificateEndpoint } : {}),
       token: params.context.token,
       ...(params.context.credentials ? { credentials: params.context.credentials } : {}),
       sessionId: params.sessionId,

@@ -943,6 +943,7 @@ function deferActionPort<T>(create: () => T): () => T {
   homePairingDelivery?: import('./machineConnectionActionDeps').UiHomePairingDelivery;
   /** Home connection prompts and remediation stay with the mounted view. */
   homeAddressDelivery?: import('./machineConnectionActionDeps').UiHomeAddressDelivery;
+  homeCertificateDelivery?: import('./machineConnectionActionDeps').UiHomeCertificateDelivery;
   personalHomeSshDraftSecrets?: import('@/components/personalHome/bootstrap/personalHomeCreateAction').PersonalHomeSshDraftSecrets;
   /** Original mounted Account administration intent retained by the incumbent approval waiter. */
   pluginAccountAdministrationIsCurrent?: () => boolean;
@@ -4497,6 +4498,7 @@ function deferActionPort<T>(create: () => T): () => T {
     } } satisfies Pick<ActionExecutorDeps, 'machineActivityList'> : {}),
     ...createMachineConnectionActionDeps({ ...(accountContext ? { account: accountContext } : {}), runner: opts?.homeRuntimeRunner,
       homePairingDelivery: opts?.homePairingDelivery, homeAddressDelivery: opts?.homeAddressDelivery,
+      homeCertificateDelivery: opts?.homeCertificateDelivery,
       personalHomeSshDraftSecrets: opts?.personalHomeSshDraftSecrets, afterClientActionResponse: opts?.afterClientActionResponse }),
     serversList: async ({ limit }) => await listServersForVoiceTool({ limit }),
     readAccountAcpCatalog,

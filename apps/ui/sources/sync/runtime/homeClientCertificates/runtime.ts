@@ -1,0 +1,196 @@
+import { randomUUID } from '@/platform/randomUUID';
+import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
+import { throwIfAborted } from '@/utils/runtime/abortSignals';
+
+import { assertHomeCertificateDispatchActive, createHomeCertificateEndpointSupervisor, type HomeCertificateEndpoint } from './endpoint';
+import { homeClientCertificateNative } from './native';
+import { createHomeCertificateAttempt, readHomeCertificateAttempt, type HomeCertificateAttempt } from './selection';
+import { HomeClientCertificateTransportError, type HomeClientCertificateFailure } from './types';
+import type { NativeLoopbackTunnelRuntimeActivity } from '@/sync/runtime/nativeLoopbackTunnels/runtime';
+
+export type PreparedHomeCertificateEndpoint = Readonly<{
+    origin: string;
+    bindingId: string;
+    endpoint: HomeCertificateEndpoint;
+}>;
+
+const native = homeClientCertificateNative;
+const startEndpoint = native?.startEndpoint?.bind(native);
+const supervisor = startEndpoint && native?.stopEndpoint && native.isEndpointListening
+    ? createHomeCertificateEndpointSupervisor({
+        async startEndpoint(origin, bindingId) {
+            const opened = await startEndpoint(origin, bindingId);
+            if ('status' in opened) throw new HomeClientCertificateTransportError(opened.code);
+            return opened;
+        },
+        stopEndpoint: native.stopEndpoint.bind(native),
+        isEndpointListening: native.isEndpointListening.bind(native),
+        retireUpstreamConnections: native.retireUpstreamConnections?.bind(native),
+    }) : null;
+
+export const supportsHomeClientCertificateTransport = supervisor !== null;
+export const supportsHomeClientCertificateReuse = supervisor !== null && typeof native?.stageReuse === 'function';
+
+type EndpointChange = 'recover' | 'removed';
+const recoveryListeners = new Set<(leaseId: string, change: EndpointChange) => void>();
+let nativeClosureSubscription: Readonly<{ remove(): void }> | undefined;
+
+async function recoverClosedCertificateEndpoint(leaseId: string): Promise<void> {
+    if (await supervisor?.retireClosed(leaseId)) {
+        for (const listener of recoveryListeners) listener(leaseId, 'recover');
+    }
+}
+
+export function subscribeHomeClientCertificateEndpointRecovery(
+    listener: (leaseId: string, change: EndpointChange) => void,
+): () => void {
+    recoveryListeners.add(listener);
+    if (!nativeClosureSubscription && supervisor) {
+        nativeClosureSubscription = native?.addListener?.('endpointClosed', ({ leaseId }) => {
+            void recoverClosedCertificateEndpoint(leaseId)
+                .catch(() => console.warn('[homeClientCertificate] Could not retire a closed certificate endpoint'));
+        });
+    }
+    return () => {
+        recoveryListeners.delete(listener);
+        if (recoveryListeners.size === 0) {
+            nativeClosureSubscription?.remove();
+            nativeClosureSubscription = undefined;
+        }
+    };
+}
+
+export const homeClientCertificateEndpointActivity: NativeLoopbackTunnelRuntimeActivity = {
+    markSuspended: () => { supervisor?.markSuspended(); },
+    async markForeground() {
+        if (!supervisor) return;
+        const failedHandles = await supervisor.markForeground();
+        for (const handle of failedHandles) {
+            for (const listener of recoveryListeners) listener(handle, 'recover');
+        }
+    },
+};
+
+async function retireChangedBinding(origin: string, bindingId: string | null, change: EndpointChange): Promise<void> {
+    if (!supervisor || !bindingId) return;
+    const leaseId = await supervisor.retire({ origin, bindingId });
+    if (leaseId) {
+        for (const listener of recoveryListeners) listener(leaseId, change);
+    }
+}
+
+function awaitCertificatePreparation<T>(
+    work: Promise<T>,
+    signal?: AbortSignal,
+    releaseAbandoned?: (value: T) => Promise<void>,
+): Promise<T> {
+    if (!signal) return work;
+    return new Promise<T>((resolve, reject) => {
+        function abort() {
+            signal?.removeEventListener('abort', abort);
+            try { throwIfAborted(signal); }
+            catch (error) { reject(error); }
+        }
+        signal.addEventListener('abort', abort, { once: true });
+        if (signal.aborted) abort();
+        void work.then(value => {
+            signal.removeEventListener('abort', abort);
+            if (!signal.aborted) resolve(value);
+            else if (releaseAbandoned) return releaseAbandoned(value);
+        }, error => {
+            signal.removeEventListener('abort', abort);
+            reject(error);
+        }).catch(() => console.warn('[homeClientCertificate] Could not release an abandoned certificate endpoint'));
+    });
+}
+
+export async function prepareHomeClientCertificateEndpoint(
+    address: string,
+    attempt: HomeCertificateAttempt | null | undefined,
+    signal?: AbortSignal,
+): Promise<PreparedHomeCertificateEndpoint | null> {
+    const origin = resolveHomeClientCertificateOrigin(address);
+    const attemptId = origin ? readHomeCertificateAttempt(attempt, origin) : null;
+    if (attempt && !attemptId) throw new HomeClientCertificateTransportError('client_certificate_unavailable');
+    if (!origin || !native) {
+        if (attemptId) throw new HomeClientCertificateTransportError('client_certificate_unsupported');
+        return null;
+    }
+    throwIfAborted(signal);
+    const binding = await awaitCertificatePreparation(native.prepareBinding(origin, attemptId), signal);
+    throwIfAborted(signal);
+    if (binding.status === 'unbound') return null;
+    if (binding.status === 'failed') throw new HomeClientCertificateTransportError(binding.code);
+    if (!supervisor) throw new HomeClientCertificateTransportError('client_certificate_unsupported');
+    assertHomeCertificateDispatchActive();
+    const endpoint = await awaitCertificatePreparation(
+        supervisor.acquire({ origin, bindingId: binding.bindingId }), signal, abandoned => abandoned.release(),
+    );
+    try {
+        throwIfAborted(signal);
+        assertHomeCertificateDispatchActive();
+    } catch (error) {
+        await endpoint.release();
+        throw error;
+    }
+    return { origin, bindingId: binding.bindingId, endpoint };
+}
+
+export async function stageHomeClientCertificateReuse(
+    source: PreparedHomeCertificateEndpoint,
+    destination: string,
+    signal?: AbortSignal,
+): Promise<Readonly<{ attempt: HomeCertificateAttempt; cancel(): Promise<void> }>> {
+    const origin = resolveHomeClientCertificateOrigin(destination);
+    if (!origin || origin === source.origin || !native?.stageReuse || !supervisor) {
+        throw new HomeClientCertificateTransportError('client_certificate_unavailable');
+    }
+    throwIfAborted(signal);
+    const attemptId = randomUUID();
+    const cancel = () => native.cancel(origin, attemptId);
+    const choice = await awaitCertificatePreparation(
+        native.stageReuse(source.origin, source.bindingId, origin, attemptId),
+        signal,
+        async abandoned => { if (abandoned.status === 'selected') await cancel(); },
+    );
+    if (choice.status !== 'selected') {
+        throw new HomeClientCertificateTransportError(choice.status === 'failed' ? choice.code : 'client_certificate_unavailable');
+    }
+    return { attempt: createHomeCertificateAttempt(origin, attemptId), cancel };
+}
+
+export async function cancelHomeClientCertificateAttempt(address: string, attempt: HomeCertificateAttempt): Promise<void> {
+    const origin = resolveHomeClientCertificateOrigin(address);
+    const attemptId = origin ? readHomeCertificateAttempt(attempt, origin) : null;
+    if (origin && attemptId && native) await native.cancel(origin, attemptId);
+}
+
+/** Called only after readiness verified this exact candidate against the intended Home. */
+export async function commitVerifiedHomeClientCertificate(
+    address: string,
+    attempt: HomeCertificateAttempt,
+): Promise<HomeClientCertificateFailure | null> {
+    const origin = resolveHomeClientCertificateOrigin(address);
+    const attemptId = origin ? readHomeCertificateAttempt(attempt, origin) : null;
+    if (!origin || !attemptId || !native) return { code: 'client_certificate_unavailable' };
+    const result = await native.commitTrial(origin, attemptId);
+    if (result.status === 'failed') return { code: result.code };
+    await retireChangedBinding(origin, result.previousBindingId, 'recover');
+    return result.cleanupFailed ? { code: 'client_certificate_unavailable' } : null;
+}
+
+export async function removeHomeClientCertificate(address: string): Promise<HomeClientCertificateFailure | null> {
+    const origin = resolveHomeClientCertificateOrigin(address);
+    if (!origin || !native) return { code: 'client_certificate_unavailable' };
+    const result = await native.removeBinding(origin);
+    if (result.status === 'failed') return { code: result.code };
+    await retireChangedBinding(origin, result.previousBindingId, 'removed');
+    return result.cleanupFailed ? { code: 'client_certificate_unavailable' } : null;
+}
+
+/** Profile removal calls this after its final reference to the exact origin is gone. */
+export async function forgetUnusedHomeClientCertificate(origin: string): Promise<void> {
+    if (!native) return;
+    const failure = await removeHomeClientCertificate(origin);
+    if (failure) throw new HomeClientCertificateTransportError(failure.code);
+}

@@ -11,6 +11,7 @@ export type SocketLike = Readonly<{
 export type SocketTransportAdapterOptions = Readonly<{
   connectTimeoutMs?: number;
   prepareConnect?: (signal: AbortSignal) => Promise<void>;
+  mapTransportError?: (error: unknown) => unknown;
 }>;
 function connectionError(message: string, code: string): Error { return Object.assign(new Error(message), { code }); }
 
@@ -24,13 +25,20 @@ export function createSocketTransportAdapter(socket: SocketLike, options: Socket
   let connecting: Promise<void> | null = null;
   const onConnect = () => connected.forEach((listener) => listener());
   const onDisconnect = (...args: unknown[]) => {
-    const event = { intentional, reason: typeof args[0] === 'string' ? args[0] : undefined };
+    const cause = args[1];
+    const mapped = options.mapTransportError?.(cause);
+    const event = {
+      intentional,
+      reason: typeof args[0] === 'string' ? args[0] : undefined,
+      ...(mapped instanceof Error && mapped !== cause ? { error: mapped } : {}),
+    };
     intentional = false;
     disconnected.forEach((listener) => listener(event));
   };
   const onError = (error: unknown) => {
-    attemptErrors.forEach((listener) => listener(error));
-    if (socket.connected === true) errors.forEach((listener) => listener(error));
+    const mapped = options.mapTransportError?.(error) ?? error;
+    attemptErrors.forEach((listener) => listener(mapped));
+    if (socket.connected === true) errors.forEach((listener) => listener(mapped));
   };
   socket.on('connect', onConnect);
   socket.on('disconnect', onDisconnect);

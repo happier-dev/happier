@@ -24,6 +24,7 @@ export type CreateHappierSocketParams = HappierSocketRole & Readonly<{
     websocketFactory?: HappierWebSocketFactory;
   }> | undefined>;
   connectTimeoutMs?: number;
+  mapTransportError?: (error: unknown) => unknown;
 }>;
 export function createHappierSocket(params: CreateHappierSocketParams): Readonly<{ socket: HappierSocket; transport: ManagedConnectionTransport }> {
   const auth: Record<string, unknown> = { ...params.authExtras, token: params.token, clientType: params.clientType };
@@ -77,6 +78,10 @@ export function createHappierSocket(params: CreateHappierSocketParams): Readonly
     }
     if (currentToken !== undefined) socket.auth = { ...auth, token: currentToken };
   } : undefined;
-  const transport = createSocketTransportAdapter(socket, { connectTimeoutMs: params.connectTimeoutMs, prepareConnect });
+  const transport = createSocketTransportAdapter(socket, {
+    connectTimeoutMs: params.connectTimeoutMs,
+    prepareConnect,
+    mapTransportError: params.mapTransportError,
+  });
   return { socket, transport };
 }

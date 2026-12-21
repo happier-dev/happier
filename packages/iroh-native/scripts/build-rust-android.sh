@@ -21,12 +21,29 @@ build_target() {
   export "CC_${target//-/_}=${TOOLCHAIN}/${clang_prefix}${API_LEVEL}-clang"
   export "AR_${target//-/_}=${TOOLCHAIN}/llvm-ar"
   export "CARGO_TARGET_${cargo_target}_LINKER=${TOOLCHAIN}/${clang_prefix}${API_LEVEL}-clang"
-  CARGO_TARGET_DIR="${CARGO_TARGET_DIR}" cargo build --locked --manifest-path "${CRATE_DIR}/Cargo.toml" --release --target "${target}"
+  CARGO_TARGET_DIR="${CARGO_TARGET_DIR}" cargo build --locked --features home-https-forwarder --manifest-path "${CRATE_DIR}/Cargo.toml" --release --target "${target}"
   mkdir -p "${OUT_DIR}/${abi}"
   cp "${CARGO_TARGET_DIR}/${target}/release/libhappier_iroh_native.so" "${OUT_DIR}/${abi}/libhappier_iroh_native.so"
 }
 build_target "aarch64-linux-android" "arm64-v8a" "aarch64-linux-android"
 build_target "x86_64-linux-android" "x86_64" "x86_64-linux-android"
+# The verifier's Android TrustManager is packaged with the locked Rust crate.
+VERIFIER_AAR="$(
+  cargo metadata --locked --format-version 1 --filter-platform aarch64-linux-android \
+    --manifest-path "${CRATE_DIR}/Cargo.toml" --features home-https-forwarder |
+    node -e '
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const manifest = JSON.parse(fs.readFileSync(0, "utf8"));
+      const verifier = manifest.packages.find(pkg => pkg.name === "rustls-platform-verifier-android");
+      const artifact = "rustls-platform-verifier";
+      process.stdout.write(path.join(path.dirname(verifier.manifest_path), "maven", "rustls",
+        artifact, verifier.version, `${artifact}-${verifier.version}.aar`));
+    '
+)"
+VERIFIER_CLASSES="${ROOT_DIR}/android/build/generated/rustls-platform-verifier"
+mkdir -p "${VERIFIER_CLASSES}"
+unzip -p "${VERIFIER_AAR}" classes.jar > "${VERIFIER_CLASSES}/classes.jar"
 node "${ROOT_DIR}/scripts/generate-native-release-evidence.mjs" \
   --package-root "${ROOT_DIR}" \
   --output-dir "${ROOT_DIR}/release-evidence"

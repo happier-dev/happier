@@ -549,6 +549,7 @@ async function machineRpcWithServerTransport<R, A>(
                         serverUrl: context.targetServerUrl,
                         ...(context.runtimeOrigin ? { runtimeOrigin: context.runtimeOrigin } : {}),
                         ...(context.homeCarrier ? { homeCarrier: context.homeCarrier } : {}),
+                        ...(context.certificateEndpoint ? { certificateEndpoint: context.certificateEndpoint } : {}),
                         token: context.token,
                         machineId: context.machineId,
                         accountId: context.targetAccountId,
@@ -652,7 +653,7 @@ async function machineRpcWithServerTransport<R, A>(
                 signal: params.signal,
                 binding: {
                     key: JSON.stringify([context.targetServerId, context.targetServerUrl, context.runtimeOrigin ?? null,
-                        context.carrier ?? null, context.homeCarrier?.endpointId ?? null,
+                        context.carrier ?? null, context.homeCarrier?.endpointId ?? context.certificateEndpoint?.endpoint.leaseId ?? null,
                         resolveAuthCredentialsScopeKey(credentials ?? { token: context.token }),
                         context.readTransport?.key ?? null, machineTransport.mode,
                         machineTransport.installationId ?? null, machineTransport.installationPublicKey ?? null, ...bindingKey]),

@@ -76,7 +76,7 @@ export function DirectHomePathPane(props: Readonly<{
     const [linkError, setLinkError] = React.useState<string | null>(null);
     const [address, setAddress] = React.useState(props.initialAddress ?? '');
     const [addressState, setAddressState] = React.useState<AddressState>({ kind: 'idle' });
-    const { connect: connectAddress, ready } = useHomeAddressConnection();
+    const { connect: connectAddress, ready } = useHomeAddressConnection({ manualCertificateAddress: address });
     const attemptRef = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => attemptRef.current?.abort(), []);
 

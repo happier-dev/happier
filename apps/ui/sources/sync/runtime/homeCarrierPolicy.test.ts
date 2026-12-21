@@ -19,6 +19,7 @@ vi.mock('react-native', async () => {
 import {
     acquireEligibleHomeCarrier,
     drainRetainedHomeCarrierReleases,
+    withApprovedHomeCertificateDispatch,
 } from './homeCarrierPolicy';
 import { createIrohHomeTunnelSupervisor } from './nativeIrohTunnels/supervisor';
 import type { IrohHomeTunnelAcquireInput } from './nativeIrohTunnels/types';
@@ -92,6 +93,39 @@ describe('acquireEligibleHomeCarrier', () => {
         Reflect.deleteProperty(globalThis, TAURI_INTERNALS_KEY);
         Reflect.deleteProperty(globalThis, 'navigator');
         Reflect.deleteProperty(globalThis, 'SharedWorker');
+    });
+
+    it('issues a certificate operation only at the M14 gateway after public Home verification', async () => {
+        const applicationUrl = 'https://public.example.test:8443/happier';
+        const requests = serveHome();
+        const operationInput = {
+            target: { status: 'ready' as const, applicationUrl },
+            canonicalAuthUrl: baseInput.descriptor.canonicalServerUrl,
+            expectedHome: {
+                serverIdentityId: baseInput.descriptor.homeServerIdentityId,
+                verification: baseInput.verification,
+            },
+            credentials: { token: 'home-token' },
+        };
+        await withApprovedHomeCertificateDispatch(operationInput, async request => {
+            await expect(request('/../v1/auth/mtls', { method: 'POST' }, async response => response.text()))
+                .rejects.toThrow();
+            await expect(request('/v1/auth/mtls', { method: 'POST' }, async response => response.json())).resolves.toEqual({});
+        });
+
+        expect(requests).toEqual([
+            { url: applicationUrl + '/v1/features', authorization: null },
+            { url: applicationUrl + '/v1/auth/ping', authorization: 'Bearer home-token' },
+            { url: applicationUrl + '/v1/auth/mtls', authorization: 'Bearer home-token' },
+        ]);
+        expect(acquireBrowserSpy).not.toHaveBeenCalled();
+        expect(acquireNativeSpy).not.toHaveBeenCalled();
+
+        const wrongHome = serveHome({ identity: 'wrong-home' });
+        await expect(withApprovedHomeCertificateDispatch(operationInput, async request => {
+            await request('/v1/auth/mtls', { method: 'POST' }, async response => response.json());
+        })).rejects.toMatchObject({ message: expect.stringContaining('identity-mismatch') });
+        expect(wrongHome).toEqual([{ url: applicationUrl + '/v1/features', authorization: null }]);
     });
 
     it('prefers verified declared HTTPS in browsers without acquiring the relay carrier', async () => {

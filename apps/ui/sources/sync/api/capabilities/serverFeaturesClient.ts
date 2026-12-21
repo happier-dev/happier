@@ -1,3 +1,5 @@
+import { readHomeClientCertificateFailure, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { FeaturesResponseSchema, type FeaturesResponse as ServerFeatures } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { z } from 'zod/mini';
@@ -13,7 +15,7 @@ import {
     ServerFetchAbortedForServerSwitchError,
     StaleServerGenerationError,
 } from '@/sync/http/client';
-import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
     areServerProfileIdentifiersEquivalent,
     getServerProfileById,
@@ -58,7 +60,7 @@ export type ServerFeaturesSnapshot =
     | Readonly<{ status: 'ready'; features: ServerFeatures; serverIdentityId?: string | null }>
     | Readonly<{ status: 'unsupported'; reason: 'endpoint_missing' }>
     | Readonly<{ status: 'unsupported'; reason: 'invalid_payload'; cause: HomeResponseIncompatibleCause }>
-    | Readonly<{ status: 'error'; reason: 'network' | 'home_unreachable' | 'timeout' | 'response_status' | 'identity_conflict'; httpStatus?: number }>;
+    | Readonly<{ status: 'error'; reason: 'network' | 'home_unreachable' | 'timeout' | 'response_status' | 'identity_conflict'; httpStatus?: number; certificateFailure?: HomeClientCertificateFailure }>;
 
 export type VerifiedHomeServerFeaturesObservation = Readonly<{
     snapshot: Extract<ServerFeaturesSnapshot, { status: 'ready' }>;
@@ -405,10 +407,13 @@ function getEndpointCacheKey(
     runtimeOrigin: string,
     homeCarrier?: HomeCarrier,
     expectedServerIdentityId?: string,
+    certificateLeaseId?: string,
     redirect?: 'error',
 ): string {
     const target = `endpoint:${endpointUrl}\u0000identity:${expectedServerIdentityId ?? 'unknown'}\u0000runtime:${runtimeOrigin}\u0000carrier:${homeCarrier?.endpointId ?? 'url'}`;
-    return redirect === 'error' ? `${target}\u0000redirect:error` : target;
+    const certificateScope = certificateLeaseId ? `\u0000certificate:${certificateLeaseId}` : '';
+    const redirectScope = redirect === 'error' ? '\u0000redirect:error' : '';
+    return target + certificateScope + redirectScope;
 }
 
 function normalizeExplicitEndpointUrl(raw: unknown): string {
@@ -613,7 +618,7 @@ async function getServerFeaturesSnapshotWithRetry(
                 );
                 // One binding for the whole signed read: the sign-in, its Home and that Home's selected
                 // transport. A prepared transport is used as given; nothing below reads the live carrier.
-                let signedTransport: Pick<ResolvedServerScopedTransport, 'canonicalServerUrl' | 'runtimeOrigin' | 'homeCarrier'> | null = null;
+                let signedTransport: Pick<ResolvedServerScopedTransport, 'canonicalServerUrl' | 'runtimeOrigin' | 'homeCarrier' | 'certificateEndpoint'> | null = null;
                 if (!isExplicitServerRequest && projection === 'authenticated') {
                     if (params?.scopedTransport) {
                         signedTransport = params.scopedTransport;
@@ -646,10 +651,12 @@ async function getServerFeaturesSnapshotWithRetry(
                             return publishSnapshot({ status: 'error', reason: 'network' });
                         }
                         const homeCarrier = getActiveServerHomeCarrier();
+                        const certificateEndpoint = getActiveServerCertificateEndpoint();
                         signedTransport = {
                             canonicalServerUrl: current.serverUrl,
                             runtimeOrigin: current.runtimeOrigin ?? current.serverUrl,
                             ...(homeCarrier ? { homeCarrier } : {}),
+                            ...(certificateEndpoint ? { certificateEndpoint } : {}),
                         };
                     }
                 }
@@ -659,6 +666,7 @@ async function getServerFeaturesSnapshotWithRetry(
                     // An ingress-less Home has no URL a platform fetch can reach; discovery uses the same
                     // carrier the requests do, while the canonical URL stays the cache and profile key.
                     ...(signedTransport.homeCarrier ? { homeCarrier: signedTransport.homeCarrier } : {}),
+                    ...(signedTransport.certificateEndpoint ? { certificateEndpoint: signedTransport.certificateEndpoint } : {}),
                     serverId: activeSnapshot.serverId,
                     credentials,
                 });
@@ -682,6 +690,7 @@ async function getServerFeaturesSnapshotWithRetry(
                                 endpointUrl: transport.canonicalServerUrl,
                                 runtimeOrigin: transport.runtimeOrigin,
                                 ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+                                ...(transport.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
                                 serverId: explicitServerId,
                                 ...(projection === 'public'
                                     ? { credentials: null }
@@ -1073,8 +1082,9 @@ async function observeServerFeaturesFresh(params: Readonly<{
             features: parsed,
             serverIdentityId: parsed.capabilities.serverIdentity.serverIdentityId,
         };
-    } catch {
-        return { status: 'error', reason: 'network' };
+    } catch (error) {
+        const certificateFailure = readHomeClientCertificateFailure(error);
+        return { status: 'error', reason: 'network', ...(certificateFailure ? { certificateFailure } : {}) };
     }
 }
 
@@ -1227,6 +1237,7 @@ export type ProbeServerFeaturesAtUrlOptions = Readonly<{
     runtimeOrigin?: string | null;
     /** Semantic browser Iroh carrier, where a loopback runtime origin cannot exist. */
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     /** An exact certificate operation refuses redirects during its identity observation. */
     redirect?: 'error';
     /** Cancels this waiter without aborting other consumers' shared request or changing focus. */
@@ -1282,6 +1293,7 @@ export async function probeServerFeaturesAtUrl(
         runtimeOrigin,
         input.homeCarrier,
         String(input.serverId ?? '').trim() || undefined,
+        input.certificateEndpoint?.endpoint.leaseId,
         input.redirect,
     );
     const force = input.force ?? false;
@@ -1309,6 +1321,7 @@ export async function probeServerFeaturesAtUrl(
             endpointUrl,
             runtimeOrigin,
             ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
+            ...(input.certificateEndpoint ? { certificateEndpoint: input.certificateEndpoint } : {}),
             serverId: input.serverId,
             // A feature probe is intentionally unauthenticated. Passing null
             // also prevents a scoped credential lookup if a future caller
@@ -1329,7 +1342,10 @@ export async function probeServerFeaturesAtUrl(
             );
         } catch (error) {
             throwIfAborted(signal);
-            const value: ServerFeaturesSnapshot = { status: 'error', reason: 'network' };
+            const certificateFailure = readHomeClientCertificateFailure(error);
+            const value: ServerFeaturesSnapshot = {
+                status: 'error', reason: 'network', ...(certificateFailure ? { certificateFailure } : {}),
+            };
             return publishSnapshot(value);
         }
 

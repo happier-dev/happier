@@ -333,6 +333,7 @@ function createServerRequest(
         endpointUrl: entry.serverUrl,
         ...(entry.irohLease ? { runtimeOrigin: entry.irohLease.runtimeOrigin } : {}),
         ...(entry.irohLease?.homeCarrier ? { homeCarrier: entry.irohLease.homeCarrier } : {}),
+        ...(entry.irohLease?.certificateEndpoint ? { certificateEndpoint: entry.irohLease.certificateEndpoint } : {}),
         credentials: entry.credentials,
         superviseReachability: true,
         accountEncryptionObservation: entry.accountEncryptionObservation?.binding,
@@ -1551,6 +1552,7 @@ async function connectManagedServer(
                         ? { runtimeOrigin: entry.irohLease.runtimeOrigin, carrier: entry.irohLease.carrier }
                         : {}),
                     ...(entry.irohLease?.homeCarrier ? { homeCarrier: entry.irohLease.homeCarrier } : {}),
+                    ...(entry.irohLease?.certificateEndpoint ? { certificateEndpoint: entry.irohLease.certificateEndpoint } : {}),
                 });
                 entry.socket = socket;
                 entry.socketTransport = transport;
@@ -1572,10 +1574,12 @@ async function connectManagedServer(
                     credentials, serverId: entry.id,
                     endpointUrl: entry.serverUrl,
                     runtimeOrigin: entry.irohLease?.runtimeOrigin ?? entry.serverUrl,
-                    homeCarrierEndpointId: entry.irohLease?.homeCarrier?.endpointId ?? null,
+                    homeCarrierEndpointId: entry.irohLease?.homeCarrier?.endpointId
+                        ?? entry.irohLease?.certificateEndpoint?.endpoint.leaseId ?? null,
                     request: createServerFetchAtEndpoint({ endpointUrl: entry.serverUrl, serverId: entry.id, credentials,
                         ...(entry.irohLease ? { runtimeOrigin: entry.irohLease.runtimeOrigin } : {}),
                         ...(entry.irohLease?.homeCarrier ? { homeCarrier: entry.irohLease.homeCarrier } : {}),
+                        ...(entry.irohLease?.certificateEndpoint ? { certificateEndpoint: entry.irohLease.certificateEndpoint } : {}),
                     }),
                     isCurrent: () => isManagedServerActive(entry) && entry.socket === socket && entry.credentials === credentials,
                 }) : null;
@@ -1823,6 +1827,7 @@ async function connectManagedServer(
                         accountEncryptionObservation: entry.accountEncryptionObservation?.binding,
                         ...(carrier ? { runtimeOrigin: carrier.runtimeOrigin } : {}),
                         ...(carrier?.homeCarrier ? { homeCarrier: carrier.homeCarrier } : {}),
+                        ...(carrier?.certificateEndpoint ? { certificateEndpoint: carrier.certificateEndpoint } : {}),
                     });
                     fireAndForget((async () => {
                         const encryption = await getOrCreateEncryption(entry);
@@ -1908,6 +1913,7 @@ async function acquireManagedServerReachability(entry: ManagedConcurrentServer):
         // An ingress-less secondary Home has no URL a platform fetch can probe,
         // so readiness is proven over the same carrier its requests will use.
         homeCarrier: entry.irohLease?.homeCarrier ?? null,
+        ...(entry.irohLease.certificateEndpoint ? { certificateEndpoint: entry.irohLease.certificateEndpoint } : {}),
     });
 
     if (

@@ -1,6 +1,7 @@
 import { type V2SessionByIdResponse, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import {
   createNotAuthenticatedError,
@@ -106,6 +107,7 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
   serverUrl: string;
   runtimeOrigin?: string;
   homeCarrier?: HomeCarrier;
+  certificateEndpoint?: PreparedHomeCertificateEndpoint;
   token: string;
   credentials?: AuthCredentials;
   decryptEncryptionKey?: ScopedSessionEnvelopeOpener;
@@ -121,6 +123,7 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
       token: params.token,
       ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
       ...(params.homeCarrier ? { homeCarrier: params.homeCarrier } : {}),
+      ...(params.certificateEndpoint ? { certificateEndpoint: params.certificateEndpoint } : {}),
     });
     const response = await readSessionByIdHttp({ sessionId: params.sessionId, serverId: params.serverId,
       token: params.token, request: (path, init) => request(path, init, params.explicitRetry ? { retry: 'none' } : undefined),
@@ -159,6 +162,7 @@ export async function resolveScopedSessionCryptoContext(params: Readonly<Session
   serverUrl: string;
   runtimeOrigin?: string;
   homeCarrier?: HomeCarrier;
+  certificateEndpoint?: PreparedHomeCertificateEndpoint;
   token: string;
   /** The exact scope's stored credentials; the bearer `token` identifies the in-flight operation. */
   credentials?: AuthCredentials;
@@ -179,6 +183,7 @@ export async function resolveScopedSessionCryptoContext(params: Readonly<Session
       serverUrl: params.serverUrl,
       ...(params.runtimeOrigin ? { runtimeOrigin: params.runtimeOrigin } : {}),
       ...(params.homeCarrier ? { homeCarrier: params.homeCarrier } : {}),
+      ...(params.certificateEndpoint ? { certificateEndpoint: params.certificateEndpoint } : {}),
       token,
       ...(params.credentials ? { credentials: params.credentials } : {}),
       sessionId,
@@ -248,6 +253,7 @@ async function resolveScopedSessionContentReader(
     serverUrl: context.targetServerUrl,
     ...(context.runtimeOrigin ? { runtimeOrigin: context.runtimeOrigin } : {}),
     ...(context.homeCarrier ? { homeCarrier: context.homeCarrier } : {}),
+    ...(context.certificateEndpoint ? { certificateEndpoint: context.certificateEndpoint } : {}),
     token: context.token,
     ...(context.credentials ? { credentials: context.credentials } : {}),
     sessionId,

@@ -6,7 +6,8 @@ import {
     buildAccountStoredContentCompatibilitySocketAuthV1,
 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 
-import { resolveSocketIoTransportOptionsForCarrier } from '@/sync/runtime/socketIoTransports';
+import { resolveSocketIoDial, resolveSocketIoTransportOptionsForCarrier } from '@/sync/runtime/socketIoTransports';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { resolveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
@@ -19,12 +20,16 @@ export function createConcurrentServerSocketTransport(params: Readonly<{
     carrier?: 'https' | 'iroh';
     runtimeOrigin?: string;
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
 }>): Readonly<{
     socket: ConcurrentServerSocket;
     transport: ManagedConnectionTransport;
 }> {
+    const { transports, engineOptions } = resolveSocketIoTransportOptionsForCarrier(params.carrier);
+    const certificateEndpoint = params.carrier === 'iroh' ? undefined : params.certificateEndpoint;
     return createHappierSocket({
-        endpoint: resolveServerRuntimeOrigin(params),
+        ...resolveSocketIoDial(resolveServerRuntimeOrigin(params), certificateEndpoint, engineOptions),
+        transports,
         connectTimeoutMs: SERVER_PEER_LIVENESS_WINDOW_MS,
         token: params.token,
         clientType: 'user-scoped',
@@ -33,7 +38,6 @@ export function createConcurrentServerSocketTransport(params: Readonly<{
             ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
             ...buildAccountChangeRowsSocketAuthV1(['account']),
         },
-        ...resolveSocketIoTransportOptionsForCarrier(params.carrier),
         ...(params.homeCarrier ? { websocketFactory: params.homeCarrier.createWebSocket } : {}),
     });
 }
