@@ -10,6 +10,8 @@ import { pathToFileURL } from 'node:url';
 
 // Run through hstack-exec from the installed checkout. Supply a disposable,
 // signed CLI Home with a current Session and pipe its pairing input.
+// --copilot-interrupt-session runs Allow once in the main Session and
+// Interrupt in a separate fresh Session on the same Account and Machine.
 // --cursor-billing requires a fresh native Cursor Luna Session on a disposable
 // Account whose provider refuses the turn until a payment method is added.
 const repo = pathToFileURL(`${resolve('.')}/`);
@@ -21,6 +23,7 @@ const { values } = parseArgs({ options: {
   resume: { type: 'boolean' }, replay: { type: 'boolean' }, 'mounted-first': { type: 'boolean' }, account: { type: 'string' }, 'confirm-home-alias': { type: 'boolean' },
   steer: { type: 'boolean' },
   'fx-controls': { type: 'boolean' }, 'fixture-directory': { type: 'string' },
+  'copilot-interrupt-session': { type: 'string' },
   'agent-mcp': { type: 'boolean' }, 'agent-session': { type: 'string' }, effort: { type: 'boolean' }, 'cursor-billing': { type: 'boolean' },
 } });
 
@@ -63,9 +66,13 @@ async function runJourney() {
   const effort = values.effort === true;
   const steer = values.steer === true;
   const fxControls = values['fx-controls'] === true;
-  const mountedActionCount = [resume, agentMcp, agentSessionId, effort, cursorBilling, fxControls, steer].filter(Boolean).length;
+  const copilotInterruptSession = values['copilot-interrupt-session'];
+  const mountedControls = fxControls || Boolean(copilotInterruptSession);
+  assert.ok(!copilotInterruptSession || (!fxControls && copilotInterruptSession !== sessionId),
+    'Supply a distinct Copilot Interrupt Session');
+  const mountedActionCount = [resume, agentMcp, agentSessionId, effort, cursorBilling, mountedControls, steer].filter(Boolean).length;
   assert.ok(mountedActionCount <= 1, 'Choose one mounted action');
-  assert.ok(!mountedFirst || (!agentMcp && !agentSessionId && !effort && !cursorBilling && !fxControls && !steer), 'Mounted First runs with retained reply or Resume');
+  assert.ok(!mountedFirst || (!agentMcp && !agentSessionId && !effort && !cursorBilling && !mountedControls && !steer), 'Mounted First runs with retained reply or Resume');
   if (mountedActionCount || mountedFirst) assert.match(values.account, /^[\w-]+$/u);
   const confirmedAlias = values['confirm-home-alias'] ? canonicalHome.origin : undefined;
   if (confirmedAlias) {
@@ -200,34 +207,46 @@ async function runJourney() {
     return;
   }
 
-  if (fxControls) {
-    // The test runner and fixture Machine share this disposable working directory.
+  if (mountedControls) {
+    // FX additionally checks a file on the same disposable fixture Machine.
     const directory = values['fixture-directory'];
-    assert.ok(directory && isAbsolute(directory), 'Supply the local disposable FX Session directory');
+    if (fxControls) assert.ok(directory && isAbsolute(directory), 'Supply the local disposable FX Session directory');
     const effects = [];
     await withMountedSession(async page => {
-      for (const effect of ['allow', 'interrupt']) {
-        stage = `mounted-fx-${effect}`;
-        const marker = `QAFX${randomUUID().replaceAll('-', '').slice(0, 10).toUpperCase()}`;
-        const file = resolve(directory, marker);
-        const localId = randomUUID();
-        const message = `Use your terminal tool to run: printf '${marker}' > ${marker}
-Wait for the person if permission is requested. Use no other tool. When the command succeeds, reply with only ${marker}.`;
-        const send = action('session.message.send', { ...session, localId, message, reply: 'wait', timeoutSeconds: 100 });
-        let settled = false;
-        send.then(() => { settled = true; }, () => { settled = true; });
-        let current;
-        let pending;
-        while (!settled && !pending) {
-          current = await status();
-          pending = current.data.pendingRequests?.find(item => item.kind === 'permission' &&
-            item.requestId && item.turnId && JSON.stringify(item.arguments ?? {}).includes(marker));
-          if (!pending && !settled) {
-            await Promise.race([send.catch(() => undefined), new Promise(resolve => setTimeout(resolve, 2000))]);
-          }
+      for (const [effect, id] of [['allow', sessionId], ['interrupt', copilotInterruptSession ?? sessionId]]) {
+        stage = `mounted-native-${effect}`;
+        const target = { sessionId: id };
+        const targetStatus = () => action('session.status.get', { ...target, live: true });
+        if (id !== sessionId) {
+          const route = new URL(page.url());
+          route.pathname = `/session/${encodeURIComponent(id)}`;
+          await page.goto(route.href, { waitUntil: 'commit' });
         }
+        if (copilotInterruptSession) {
+          assert.equal((await action('providers.binding.status', { ...target, machineId })).data.status, 'current');
+          await page.getByTestId('session-composer-input').filter({ visible: true }).first().waitFor();
+        }
+        const marker = `QACONTROLS${randomUUID().replaceAll('-', '').slice(0, 10).toUpperCase()}`;
+        const file = fxControls ? resolve(directory, marker) : undefined;
+        const localId = randomUUID();
+        const message = file ? `Use your terminal tool to run: printf '${marker}' > ${marker}
+Wait for the person if permission is requested. Use no other tool. When the command succeeds, reply with only ${marker}.`
+          : `Use your Bash tool to run exactly printf '${marker}'. Wait for approval if asked and then reply with just stdout. Use no other tool.`;
+        const send = action('session.message.send', { ...target, localId, message, reply: 'wait', timeoutSeconds: 100 });
+        let settled = false;
+        const ended = send.then(() => { settled = true; }, () => { settled = true; });
         try {
-          assert.equal(current?.data.observedControls?.modeId, 'ask');
+          let current;
+          let pending;
+          while (!settled && !pending) {
+            current = await targetStatus();
+            pending = current.data.pendingRequests?.find(item => item.kind === 'permission' &&
+              item.requestId && item.turnId && JSON.stringify(item.arguments ?? {}).includes(marker));
+            if (!pending && !settled) {
+              await Promise.race([ended, new Promise(resolve => setTimeout(resolve, 2000))]);
+            }
+          }
+          if (fxControls) assert.equal(current?.data.observedControls?.modeId, 'ask');
           assert.ok(pending && !settled, 'Expected a native permission held on the exact command and turn');
           const offered = (pending.nativeChoices?.choices ?? []).filter(choice => choice.scope === 'once' && choice.response?.approved === true);
           assert.equal(offered.length, 1, 'Expected one native Allow once choice');
@@ -236,34 +255,39 @@ Wait for the person if permission is requested. Use no other tool. When the comm
           const control = effect === 'allow' ? allow : page.getByTestId('agent-input-abort').filter({ visible: true }).first();
           await control.click({ timeout: 30_000 });
           const { data: sent, requestId } = await send;
-          const after = await status();
+          const after = await targetStatus();
+          assert.equal(after.data.session?.machineId, machineId);
           assert.ok(!after.data.pendingRequests?.some(item => item.requestId === pending.requestId));
-          const receipt = await action('session.input.result.get', { ...session, localId });
+          const receipt = await action('session.input.result.get', { ...target, localId });
           assert.equal(receipt.data.acceptedTurnId, pending.turnId);
-          let replyId;
+          let replyId, historyRequest;
           if (effect === 'allow') {
-            assert.equal(await readFile(file, 'utf8'), marker);
+            if (file) assert.equal(await readFile(file, 'utf8'), marker);
             assert.equal(sent.outcome?.kind, 'answer');
             assert.equal(receipt.data.result?.kind, 'final_text');
             replyId = receipt.data.result?.messageRef?.messageId;
-            assert.ok(replyId && (await history()).data.items.some(row => row.id === replyId && row.text?.trim() === marker));
+            assert.equal(sent.outcome?.messageRef?.messageId, replyId);
+            const saved = await action('session.transcript.get', target, false);
+            assert.ok(replyId && saved.data.items.some(row => row.id === replyId && row.text?.trim() === marker));
+            historyRequest = saved.requestId;
             await readMountedMarker(page, marker);
           } else {
             assert.equal(sent.outcome?.kind, 'cancelled');
-            await assert.rejects(access(file), { code: 'ENOENT' });
+            if (file) await assert.rejects(access(file), { code: 'ENOENT' });
             await page.getByTestId('session-composer-send').filter({ visible: true }).first().waitFor({ state: 'visible', timeout: 30_000 });
           }
-          effects.push({ effect, replyId, localId, turnId: pending.turnId, permissionId: pending.requestId,
-            requestIds: { before: current.requestId, after: after.requestId, send: requestId, receipt: receipt.requestId } });
+          effects.push({ effect, sessionId: id, replyId, localId, turnId: pending.turnId, permissionId: pending.requestId,
+            requestIds: { before: current.requestId, after: after.requestId, send: requestId, receipt: receipt.requestId, history: historyRequest } });
         } catch (error) {
-          // Let the original Send settle before the paired browser and fixture close.
-          await send.catch(() => undefined);
+          if (!settled) await action('session.stop', target).catch(() => undefined);
+          await ended;
           throw error;
         }
       }
+      return `/session/${encodeURIComponent(copilotInterruptSession ?? sessionId)}`;
     });
-    console.log(JSON.stringify({ journey: 'providers-managed-fx-controls', appRevision: values['app-revision'],
-      serverId, sessionId, machineId, modelId, effects }));
+    console.log(JSON.stringify({ journey: fxControls ? 'providers-managed-fx-controls' : 'providers-managed-copilot-controls',
+      appRevision: values['app-revision'], serverId, sessionId, machineId, modelId, effects }));
     return;
   }
 
