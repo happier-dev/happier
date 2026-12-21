@@ -10671,6 +10671,7 @@ const enSession = {
       codex_experimental_api_unavailable: "This Agent version does not support the required sign-in API. Update the Agent on the machine.",
       plugin_services_managed_provider_authority_unavailable: 'Access to the shared provider is unavailable. Check the Gateway and its machine connection, then retry the session.',
       provider_endpoint_unavailable: 'The provider endpoint is unavailable. Check the Gateway and its machine connection, then retry the session.',
+      session_holder_unavailable: 'This Happier installation is missing its Session holder. Reinstall Happier on this machine, then retry the session.',
       plugin_mcp_preparation_unavailable: 'Plugin MCP preparation is unavailable. Check the target machine, then retry the session.',
       mcp_tool_catalog_unavailable: "An MCP tool catalog could not be read before Agent startup. Check the selected MCP servers, then retry the session.",
       mcp_catalog_unavailable: "Your MCP servers changed while this session was starting. Retry starting the session.",

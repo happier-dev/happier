@@ -64,6 +64,7 @@ export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   codex_cloud_github_origin_required: 'The Agent cannot use the selected checkout for Cloud startup.',
   plugin_services_managed_provider_authority_unavailable: 'Access to the shared provider is unavailable. Check the Gateway and its machine connection, then retry the session.',
   provider_endpoint_unavailable: 'The provider endpoint is unavailable. Check the Gateway and its machine connection, then retry the session.',
+  session_holder_unavailable: 'This Happier installation is missing its Session holder. Reinstall Happier on this machine, then retry the session.',
 } as const;
 export type AgentStartupFailureCode = keyof typeof AGENT_STARTUP_FAILURE_PREVIEWS;
 

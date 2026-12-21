@@ -8174,6 +8174,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               codex_experimental_api_unavailable: "此版本的代理程式不支援所需的登入 API。請更新機器上的代理程式。",
               plugin_services_managed_provider_authority_unavailable: "無法存取共用提供者。請檢查 Gateway 及其與機器的連線，然後重試工作階段。",
               provider_endpoint_unavailable: "提供者端點無法使用。請檢查 Gateway 及其與機器的連線，然後重試工作階段。",
+              session_holder_unavailable: "此 Happier 安裝缺少 Session holder。請在這台機器上重新安裝 Happier，然後重試工作階段。",
               plugin_mcp_preparation_unavailable: "外掛程式 MCP 準備無法使用。請檢查目標機器，然後重試工作階段。",
               mcp_tool_catalog_unavailable: "代理程式啟動前無法讀取 MCP 工具目錄。請檢查所選的 MCP 伺服器，然後重新啟動工作階段。",
               mcp_catalog_unavailable: "工作階段啟動期間 MCP 伺服器發生了變化。請重新啟動工作階段。",

@@ -292,6 +292,15 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
         code: `${code}_PRIVATE`,
       } }).code).toBe('agent_session_error');
     });
+  it('carries a missing Session holder at client start as its own startup cause, not a Provider error', () => {
+    const error = new PluginError({ code: 'session_holder_unavailable', retryable: false,
+      message: 'The Session holder is missing from this Happier build; rebuild the native artifacts or reinstall Happier' });
+    expect(readSessionPreparationFailureDiagnostic(error)).toMatchObject({ originalCode: 'session_holder_unavailable' });
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, startupPhase: 'client_start', occurredAt: 100 });
+    expect(issue).toMatchObject({ code: 'session_holder_unavailable', source: 'agent_session_error',
+      sanitizedPreview: readSessionStartupFailurePreview('session_holder_unavailable') });
+    expect(issue.sanitizedPreview).toMatch(/Session holder/u);
+  });
   it.each(['plugin_services_managed_provider_authority_unavailable', 'provider_endpoint_unavailable'])(
     'preserves the safe shared Provider startup cause %s through public issue publication', code => {
     const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error:

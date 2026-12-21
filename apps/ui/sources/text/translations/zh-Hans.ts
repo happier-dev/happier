@@ -9526,6 +9526,7 @@ export const zhHans: TranslationStructure = {
         codex_experimental_api_unavailable: "此版本的智能体不支持所需的登录 API。请更新机器上的智能体。",
         plugin_services_managed_provider_authority_unavailable: "无法访问共享提供商。请检查 Gateway 及其与机器的连接，然后重试会话。",
         provider_endpoint_unavailable: "提供商端点不可用。请检查 Gateway 及其与机器的连接，然后重试会话。",
+        session_holder_unavailable: "此 Happier 安装缺少 Session holder。请在这台机器上重新安装 Happier，然后重试会话。",
         plugin_mcp_preparation_unavailable: "插件 MCP 准备不可用。请检查目标机器，然后重试会话。",
         mcp_tool_catalog_unavailable: "代理启动前无法读取 MCP 工具目录。请检查所选的 MCP 服务器，然后重新启动会话。",
         mcp_catalog_unavailable: "会话启动期间 MCP 服务器发生了变化。请重新启动会话。",

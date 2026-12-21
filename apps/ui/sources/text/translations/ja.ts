@@ -10148,6 +10148,7 @@ localTailscale: {
         codex_experimental_api_unavailable: "このバージョンのエージェントは必要なサインイン API に対応していません。マシン上のエージェントを更新してください。",
         plugin_services_managed_provider_authority_unavailable: "共有プロバイダーにアクセスできません。Gateway とそのマシンへの接続を確認してから、セッションを再試行してください。",
         provider_endpoint_unavailable: "プロバイダーのエンドポイントを利用できません。Gateway とそのマシンへの接続を確認してから、セッションを再試行してください。",
+        session_holder_unavailable: "この Happier のインストールには Session holder がありません。このマシンに Happier を再インストールしてから、セッションを再試行してください。",
         plugin_mcp_preparation_unavailable: "プラグインの MCP 準備を利用できません。対象のマシンを確認してから、セッションを再試行してください。",
         mcp_tool_catalog_unavailable: "エージェントの起動前に MCP ツールカタログを読み取れませんでした。選択した MCP サーバーを確認してから、セッションの起動を再試行してください。",
         mcp_catalog_unavailable: "セッションの開始中に MCP サーバーが変更されました。もう一度セッションを開始してください。",
