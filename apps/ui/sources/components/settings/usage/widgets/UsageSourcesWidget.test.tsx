@@ -1066,6 +1066,33 @@ describe('Usage Sources body', () => {
     expect(screen.findByTestId('sources.machine.mac.source.antigravity-default')).toBeTruthy();
   });
 
+  it('distinguishes unsupported accounting without a root from a folder the Machine could not find', async () => {
+    const unsupported = (localId: string): UsageSourceV1 => ({
+      ...found, sourceId: `${localId}-default`, agent: { pluginId: `happier.agent.${localId}`, localId },
+      root: { kind: 'default', path: null }, status: 'unsupported', coverage: 'unsupported',
+    });
+    const missing: UsageSourceV1 = {
+      ...found, sourceId: 'pi-missing', root: { kind: 'default', path: null },
+      status: 'unavailable', coverage: 'unsupported', errorCode: 'source_unavailable',
+      agent: { pluginId: 'happier.agent.pi', localId: 'pi' },
+    };
+    const boundary = machineBoundary(found, [found, unsupported('gemini'), unsupported('antigravity'), missing]);
+    const screen = await mount(boundary.executor);
+    await vi.waitFor(() => expect(screen.findByTestId('sources.machine.mac.missing')).toBeTruthy());
+    expect(screen.findByTestId('sources.machine.mac.notReadable')).toBeTruthy();
+
+    await screen.pressByTestIdAsync('sources.machine.mac.notReadable.toggle');
+    for (const agent of ['gemini', 'antigravity']) {
+      const row = `sources.machine.mac.source.${agent}-default`;
+      expect(screen.findByTestId(row)).toBeTruthy();
+      expect(screen.findByTestId(`${row}.counted`)?.props.disabled).toBe(true);
+    }
+    await screen.pressByTestIdAsync('sources.machine.mac.missing.toggle');
+    expect(screen.findByTestId('sources.machine.mac.missing.pi-missing.folder')).toBeTruthy();
+    expect(screen.findByTestId('sources.machine.mac.missing.gemini-default')).toBeFalsy();
+    expect(screen.findByTestId('sources.machine.mac.missing.antigravity-default')).toBeFalsy();
+  });
+
   it('groups Agents whose folder was not found into one quiet line with a folder choice on demand', async () => {
     const missing = (localId: string): UsageSourceV1 => ({ ...found, sourceId: `${localId}-default`, agent: { pluginId: `happier.agent.${localId}`, localId },
       root: { kind: 'default', path: null }, status: 'unavailable', coverage: 'unsupported', errorCode: 'source_unavailable' });

@@ -83,7 +83,7 @@ export function isUsageSourceMissing(source: Pick<UsageSourceV1, 'root' | 'conse
   if (source.errorCode && source.errorCode !== 'source_unavailable' && source.errorCode !== 'agent_unavailable'
       && source.errorCode !== 'unavailable' && source.errorCode !== 'unsupported') return false;
   return source.root.path === null && source.consent === 'disabled' && source.pendingCount === 0 && source.asOfMs === null
-    && (source.status === 'unavailable' || source.status === 'unsupported' || source.status === 'error');
+    && (source.status === 'unavailable' || source.status === 'error');
 }
 
 /** Discovery presentation only; capture custody and per-root consent/history are never removed. */
