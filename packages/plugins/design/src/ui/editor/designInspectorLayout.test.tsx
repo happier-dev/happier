@@ -288,23 +288,37 @@ describe('SVG Stroke and Fill', () => {
 });
 
 describe('Brand lock', () => {
+  it('moves the lock choice by keyboard and keeps the arrow away from the canvas', () => {
+    const onLock = vi.fn();
+    const onCanvasArrow = vi.fn();
+    render(<div onKeyDown={onCanvasArrow}><DesignBrandLockSection lock={null} onLock={onLock} /></div>);
+    const choices = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+    const unlocked = choices.find(button => button.textContent === 'Unlocked')!;
+    const styleLocked = choices.find(button => button.textContent === 'Style locked')!;
+    unlocked.focus();
+    act(() => unlocked.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })));
+    expect(onLock).toHaveBeenLastCalledWith('content');
+    expect(document.activeElement).toBe(styleLocked);
+    expect(onCanvasArrow).not.toHaveBeenCalled();
+  });
+
   it('writes data-design-lock through one choice, and unlocks only where the host confirms it', () => {
     const onLock = vi.fn();
     const view = render(<DesignBrandLockSection lock={null} onLock={onLock} />);
-    view.press(view.radio('Brand lock', 'Style locked'));
+    view.press(view.radio('Keep unchanged', 'Style locked'));
     expect(onLock).toHaveBeenLastCalledWith('content');
-    view.press(view.radio('Brand lock', 'Full lock'));
+    view.press(view.radio('Keep unchanged', 'Full lock'));
     expect(onLock).toHaveBeenLastCalledWith('full');
     const locked = render(
       <DesignBrandLockSection lock="full" onLock={onLock} />,
     );
     expect(
-      locked.radio('Brand lock', 'Full lock').getAttribute('aria-checked'),
+      locked.radio('Keep unchanged', 'Full lock').getAttribute('aria-checked'),
     ).toBe('true');
-    expect(locked.radio('Brand lock', 'Unlocked').disabled).toBe(true);
+    expect(locked.radio('Keep unchanged', 'Unlocked').disabled).toBe(true);
     const unlockable = render(
       <DesignBrandLockSection lock="full" onLock={onLock} onUnlock={vi.fn()} />,
     );
-    expect(unlockable.radio('Brand lock', 'Unlocked').disabled).toBe(false);
+    expect(unlockable.radio('Keep unchanged', 'Unlocked').disabled).toBe(false);
   });
 });

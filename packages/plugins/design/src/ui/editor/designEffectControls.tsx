@@ -4,34 +4,50 @@ import { DesignLiveRange } from './designEditorParts.js';
 import { Field } from './designField.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
 
-/** A two-to-four option choice, all visible. */
+/** A two-to-four option choice, all visible: one Tab stop, the arrow keys move the choice. */
 export function Segmented<T extends string>({
   name,
   value,
   options,
   onPick,
   disabled,
+  describedBy,
 }: {
   name: string;
   value: T | undefined;
-  options: ReadonlyArray<readonly [T, string]>;
+  options: ReadonlyArray<readonly [value: T, text: string, icon?: DesignIconName]>;
   onPick: (value: T) => void;
   disabled?: boolean;
+  /** The id of the line that says what the chosen option does. */
+  describedBy?: string;
 }) {
+  const chosen = options.findIndex(([option]) => option === value);
   return (
-    <div className="dce-seg" role="radiogroup" aria-label={name}>
-      {options.map(([option, text]) => (
+    <div className="dce-seg" role="radiogroup" aria-label={name} aria-describedby={describedBy}
+      onKeyDown={(event) => {
+        const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
+        if (!step || disabled) return;
+        event.preventDefault();
+        // The canvas moves the selected layer on the same keys.
+        event.stopPropagation();
+        const next = (Math.max(chosen, 0) + step + options.length) % options.length;
+        event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=radio]')[next]?.focus();
+        onPick(options[next]![0]);
+      }}>
+      {options.map(([option, text, icon], index) => (
         <button
           key={option}
           type="button"
           role="radio"
           aria-checked={value === option}
+          tabIndex={index === Math.max(chosen, 0) ? 0 : -1}
           className={value === option ? 'on' : ''}
           disabled={disabled}
           onClick={() => {
             if (value !== option) onPick(option);
           }}
         >
+          {icon ? <DesignIcon name={icon} size={14} /> : null}
           {text}
         </button>
       ))}
