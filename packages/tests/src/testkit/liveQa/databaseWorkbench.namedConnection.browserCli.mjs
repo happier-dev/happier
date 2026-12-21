@@ -11,6 +11,7 @@
  */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { expect } from '@playwright/test';
 import {
     DATABASE_PLUGIN_ID_V1,
@@ -21,6 +22,7 @@ import {
     databaseActionLocalIdV1,
 } from '@happier-dev/database-protocol';
 import { DatabaseDescriptorV1Schema, DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
+import { ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { PluginAccountAvailabilityMaterializationsReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
@@ -28,6 +30,8 @@ import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openPr
 import { buildPluginAppPageRoutePath } from '../../../../../apps/ui/sources/components/plugins/pages/pluginAppPageRoutePath.ts';
 import { decodeWorkbenchSubPath } from '../../../../plugins/database-workbench/src/ui/surface/subPath.ts';
 import { WORKBENCH_PAGE_VIEW_ID } from '../../../../plugins/database-workbench/src/ui/surface/views.ts';
+import { createPqEnrolledTestAccount } from '../auth.ts';
+import { setUsername } from '../socialFriends.ts';
 import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
 import { startDatabaseWorkbenchPostgres } from '../process/databaseWorkbenchPostgres.ts';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
@@ -67,7 +71,7 @@ async function observeCatalogue(search, option) {
     };
 }
 
-async function verifySavedViewOnBoard(page, open) {
+async function placeSavedViewOnBoard(page, open) {
     const title = 'DBW native PostgreSQL saved View';
     const marker = 'dbw_selected';
     const visible = locator => locator.filter({ visible: true }).last();
@@ -125,12 +129,109 @@ async function verifySavedViewOnBoard(page, open) {
     await button(/^Add to /u).press('Enter');
     await visible(page.getByRole('status').filter({ hasText: 'Analytics view added' })).waitFor();
 
+    return { boardPath, title, marker };
+}
+
+async function verifyOwnerViewOnBoard(page, open, { boardPath, marker }) {
     assert((await open(boardPath))?.ok());
-    const native = text(marker);
-    const openView = visible(button('Open saved view').or(page.getByRole('link', { name: 'Open saved view', exact: true })));
+    const native = page.getByText(marker, { exact: true }).filter({ visible: true }).last();
+    const openView = page.getByRole('button', { name: 'Open saved view', exact: true })
+        .or(page.getByRole('link', { name: 'Open saved view', exact: true })).filter({ visible: true }).last();
     await native.or(openView).first().waitFor();
     if (await openView.isVisible()) await openView.click();
     await native.waitFor();
+}
+
+async function verifyRecipientViewOnBoard(fixture, ownerPage, ownerOpen, { boardPath, title }) {
+    const { home, homeId, accountId } = fixture;
+    const boardId = boardPath.split('/').at(-1);
+    const action = (id, input, change = false) => fixture.reviewed(id,
+        fixture.action(id, input, { onMachine: false, change }).then(actionResult),
+        args => Object.entries(input).every(([key, value]) => isDeepStrictEqual(args?.[key], value)));
+    const { items } = await action('artifact.list', { kind: 'analytics-view.v1', search: title, limit: 10 });
+    const exact = items.filter(row => row.header?.title === title);
+    assert.equal(exact.length, 1);
+    const viewId = exact[0].id ?? exact[0].artifactId;
+    assert.match(viewId, /^[0-9a-f-]{36}$/u);
+    assert(JSON.stringify(await action('artifact.get', { artifactId: boardId })).includes(viewId));
+
+    const { auth: recipient } = await createPqEnrolledTestAccount(home, homeId);
+    const request = (path, token, body) => fetch(new URL(path, home), { headers: {
+        authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}),
+    }, ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) });
+    const matchesRoster = (request, artifactId) => {
+        const url = new URL(request.url());
+        return request.method() === 'GET' && url.origin === home && url.pathname === `/v1/artifacts/${artifactId}/access/grants`;
+    };
+    let failed = false;
+    try {
+        const profile = await request('/v1/account/profile', recipient.token);
+        assert.equal(profile.status, 200);
+        const { id } = await profile.json();
+        assert(id && id !== accountId);
+        const suffix = randomUUID().replaceAll('-', '').slice(0, 12);
+        await setUsername(home, fixture.auth.token, 'perfowner_' + suffix);
+        await setUsername(home, recipient.token, 'perfpeer_' + suffix);
+        for (const [signer, uid] of [[fixture.auth, id], [recipient, accountId]]) {
+            const added = await request('/v1/friends/add', signer.token, { uid });
+            assert.equal(added.status, 200);
+        }
+        const principal = { kind: 'account', accountId: id };
+        for (const artifactId of [viewId, boardId]) {
+            await action('artifact.access.grants.set', { artifactId, principal, accessLevel: 'view' }, true);
+        }
+        const signedRead = await request('/v1/artifacts/read', recipient.token, { artifactIds: [boardId, viewId] });
+        assert.equal(signedRead.status, 200);
+        const projection = ArtifactReadBatchResponseV1Schema.parse(await signedRead.json());
+        for (const artifactId of [boardId, viewId]) {
+            const selected = projection.items.find(row => row.artifactId === artifactId);
+            assert(selected?.ok);
+            assert.equal(selected.artifact.access, 'view');
+        }
+        await fixture.browserStep(async (page, open) => {
+            const roster = [];
+            page.on('request', request => {
+                if ([boardId, viewId].some(artifactId => matchesRoster(request, artifactId))) roster.push(request);
+            });
+            assert((await open(boardPath))?.ok());
+            await expect(page.getByTestId('board-header').getByText(`${title} Board`, { exact: true })).toBeVisible();
+            const [selected] = await Promise.all([
+                page.waitForResponse(async response => {
+                    const url = new URL(response.url());
+                    if (url.origin !== home || url.pathname !== '/v1/artifacts/read' || !response.ok()
+                        || response.request().method() !== 'POST' || !response.request().postDataJSON()?.artifactIds?.includes(viewId)) return false;
+                    const result = ArtifactReadBatchResponseV1Schema.parse(await response.json());
+                    return result.items.some(item => item.artifactId === viewId && item.ok);
+                }),
+                open(`/artifacts/${viewId}`),
+            ]);
+            assert.equal(selected.status(), 200);
+            await expect(page.getByText(title, { exact: true }).filter({ visible: true }).last()).toBeVisible();
+            assert.equal(roster.length, 0);
+        }, { bootstrapAccount: { mode: 'dataKey', auth: recipient } });
+
+        assert((await ownerOpen(`/artifacts/${viewId}`))?.ok());
+        const seen = [];
+        ownerPage.on('request', request => { if (matchesRoster(request, viewId)) seen.push(request); });
+        const [roster] = await Promise.all([
+            ownerPage.waitForResponse(response => matchesRoster(response.request(), viewId)),
+            ownerPage.getByTestId('artifact:share').filter({ visible: true }).last().click(),
+        ]);
+        assert.equal(roster.status(), 200);
+        assert.equal(seen.length, 1);
+    } catch (error) {
+        failed = true;
+        throw error;
+    } finally {
+        try {
+            const erased = await request('/v1/auth/account/delete', recipient.token, { confirmation: 'DELETE' });
+            assert.equal(erased.status, 200);
+            assert.equal((await request('/v1/account/profile', recipient.token)).status, 401);
+        } catch (error) {
+            if (!failed) throw error;
+            console.error('The disposable Board recipient did not retire');
+        }
+    }
 }
 
 function observeWorkbenchInventory(page, home) {
@@ -153,7 +254,7 @@ function observeWorkbenchInventory(page, home) {
 
 const config = databaseWorkbenchConfiguration({ journey: { type: 'string', default: 'named-connection' } });
 const { journey } = config.values;
-assert.ok(['named-connection', 'open-database-catalogue', 'native-console-saved-view'].includes(journey), 'Unknown Palette journey');
+assert.ok(['named-connection', 'open-database-catalogue', 'native-console-saved-view', 'shared-board-view-roster'].includes(journey), 'Unknown Palette journey');
 if (config.values['check-config']) {
     console.log(JSON.stringify({ journey, configuration: 'ok' }));
 } else {
@@ -239,8 +340,10 @@ if (config.values['check-config']) {
                     return selected?.kind === 'connection' && selected.connectionId === target.connectionId
                         && selected.ownerAccountId === accountId;
                 });
-                if (journey === 'native-console-saved-view') {
-                    await verifySavedViewOnBoard(page, open);
+                if (journey === 'native-console-saved-view' || journey === 'shared-board-view-roster') {
+                    const placement = await placeSavedViewOnBoard(page, open);
+                    if (journey === 'shared-board-view-roster') await verifyRecipientViewOnBoard(fixture, page, open, placement);
+                    else await verifyOwnerViewOnBoard(page, open, placement);
                 } else {
                     await page.getByRole('button', { name: 'sentinel', exact: true }).filter({ visible: true }).last().click();
                     await expect(page.getByTestId('database-data').getByText('dbw_selected', { exact: true }).first()).toBeVisible();
