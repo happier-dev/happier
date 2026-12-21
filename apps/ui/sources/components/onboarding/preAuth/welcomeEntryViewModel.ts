@@ -143,6 +143,10 @@ function describeAction(
             const newAccount = action.labelRole === 'new_account';
             const login = action.labelRole === 'login';
             const returning = model.heading === 'returning';
+            if (request.execution.kind === 'mtls' && request.execution.action === 'provision' && request.execution.mode === 'keyed') {
+                return { ...frame, testID: `welcome-${presentation.slug}`, title: presentation.title,
+                    subtitle: presentation.description, iconName: presentation.iconName };
+            }
             const fallbackId = index === 0 ? 'welcome-provider-primary' : 'welcome-login-provider';
             const testID = newAccount ? 'restore-new-account' : serviceMethod
                 ? kind === 'key_entry' || kind === 'generated_key' ? 'welcome-account-service-key' : `welcome-account-service-provider-${request.method.id}`
@@ -184,6 +188,10 @@ function describeWay(row: WelcomeEntryModel['actions'][number], index: number): 
     const way = (display: Omit<Way['display'], 'testID'>, submit: string, note: string, slug = presentation.slug): Way => ({
         id: row.id, index, submit, note, display: { testID: `welcome-way-${slug}`, ...(tag ? { tag } : {}), ...display },
     });
+    if (execution.kind === 'mtls' && execution.action === 'provision' && execution.mode === 'keyed') {
+        return way({ title: presentation.title, subtitle: presentation.description, iconName: presentation.iconName },
+            t('addFlows.signInNewAccountSubmit'), t('addFlows.signInNewAccountNote'));
+    }
     if (action.labelRole === 'new_account' || execution.kind === 'generated_key') {
         return way({ title: t('addFlows.signInNewAccountTitle'), iconName: 'plus',
             subtitle: execution.kind === 'generated_key' ? t('addFlows.signInNewAccountSubtitle') : presentation.description },

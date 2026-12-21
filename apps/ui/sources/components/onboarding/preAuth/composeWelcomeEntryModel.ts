@@ -245,6 +245,13 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         : undefined;
     const primaryProvision = oneTapProvision ?? homeProvision[0];
     const remainingProvision = homeProvision.filter((row) => row !== primaryProvision);
+    const certificateEnrollment = remainingProvision.find((row) =>
+        row.execution.kind === 'mtls' && row.execution.mode === 'keyed');
+    const alternateProvision = remainingProvision.filter((row) => {
+        if (row === certificateEnrollment) return true;
+        const provider = oauthProviderOf(row);
+        return provider !== null && !homeDirect.some((direct) => oauthProviderOf(direct) === provider);
+    });
     const newHereService = primaryProvision
         ? undefined
         : serviceMethods.find((row) => row.action.id === 'provision');
@@ -279,8 +286,7 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
     if (isRestore) {
         const directWays = homeDirect.filter((row) => row.execution.kind !== 'key_entry');
         const provider = oauthProviderOf;
-        const ways = [...directWays, ...remainingProvision.filter((row) =>
-            provider(row) !== null && !directWays.some((direct) => provider(direct) === provider(row)))];
+        const ways = [...directWays, ...alternateProvision];
         const github = ways.find((row) => provider(row) === 'github');
         if (github) actions.push(methodAction(github));
         const emailLogin = directWays.find((row) => row.execution.kind === 'email_password');
@@ -293,8 +299,7 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         if (input.allowedNavigation.openTerminalLink) actions.push({ kind: 'open_terminal_link' });
         if (primaryProvision) actions.push({ kind: 'authenticate', request: primaryProvision, labelRole: 'new_account' });
     } else if (waysList) {
-        const ways = [...homeDirect, ...remainingProvision.filter((row) => oauthProviderOf(row) !== null
-            && !homeDirect.some((direct) => oauthProviderOf(direct) === oauthProviderOf(row)))];
+        const ways = [...homeDirect, ...alternateProvision];
         const record = firstTime ? null : input.lastSignInMethodId ?? null;
         const recorded = record ? ways.find((row) => isRecordedMethod(row, record)) : undefined;
         const emailProvision = homeProvision.find((row) => row.execution.kind === 'email_password' && row !== primaryProvision);
@@ -311,6 +316,7 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         if (input.allowedNavigation.scanOrPasteHome) actions.push(pairingLogin);
     } else if (oneTapProvision && homeLogin) {
         actions.push(methodAction(oneTapProvision, 'new_here'), homeLogin);
+        if (certificateEnrollment) actions.push(methodAction(certificateEnrollment));
     } else if (firstTime) {
         // Service-backed and sign-in-only Homes need to show their actual ways in.
         actions.push(...newHere, ...createPersonalHome);

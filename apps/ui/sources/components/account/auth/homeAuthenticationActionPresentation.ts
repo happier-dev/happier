@@ -54,7 +54,13 @@ export function describeHomeAuthenticationAction(input: Readonly<{
         return { slug: 'key-entry', title: t('welcome.continueWithKey'), description: t('welcome.keyEntryDescription'), iconName: 'key' };
     }
     if (execution.kind === 'mtls') {
-        return { slug: 'mtls', title: t('welcome.signInWithCertificate'), description: t('welcome.certificateDescription'), iconName: 'shield-check' };
+        const enrollment = execution.action === 'provision' && execution.mode === 'keyed';
+        return {
+            slug: enrollment ? 'mtls-provision' : 'mtls',
+            title: enrollment ? t('addFlows.signInNewAccountSubmit') : t('welcome.signInWithCertificate'),
+            description: t('welcome.certificateDescription'),
+            iconName: 'shield-check',
+        };
     }
     if (execution.kind === 'email_password') {
         return {

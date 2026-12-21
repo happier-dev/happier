@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ProjectedAuthenticationCatalog } from '@happier-dev/cli-common/authentication/authMethodCatalog';
 
 import type { VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import { projectAuthEntryMethodCapabilities } from '@/auth/capabilities/authMethodCapabilities';
 import { buildServerFeaturesResponse } from '@/hooks/server/serverFeaturesTestUtils';
 
 import { composeWelcomeEntryModel, type WelcomeAuthenticationMethod } from './composeWelcomeEntryModel';
@@ -38,6 +39,37 @@ describe('composeWelcomeEntryModel', () => {
         expect(model.actions.find(({ action }) => 'labelRole' in action && action.labelRole === 'login')?.action)
             .toMatchObject({ kind: 'authenticate', request: { method: { id: 'email' } } });
         if (userHistory === 'first_time') expect(model.actions).toHaveLength(2);
+    });
+
+    it.each(['home', 'restore', 'ways'] as const)('offers certificate enrollment beside Device-key setup (%s)', (kind) => {
+        const catalog = projectAuthEntryMethodCapabilities({
+            v: 1,
+            state: 'ready',
+            scope: { kind: 'home' },
+            actions: [
+                { kind: 'authenticate', methodId: 'key_challenge', action: 'login', mode: 'keyed', origin: 'home' },
+                { kind: 'authenticate', methodId: 'key_challenge', action: 'provision', mode: 'keyed', origin: 'home' },
+                { kind: 'authenticate', methodId: 'mtls', action: 'provision', mode: 'keyed', origin: 'home' },
+                { kind: 'authenticate', methodId: 'mtls', action: 'provision', mode: 'keyless', origin: 'home' },
+            ],
+            autoRedirect: null,
+        });
+        const model = composeWelcomeEntryModel({
+            ...ownHome,
+            context: { kind },
+            homePairingAvailable: false,
+            homeMethods: catalog.authenticationActions.map((action) => ({
+                ...action,
+                authority: { purpose: 'home', target },
+                intendedHome: target,
+            })),
+        });
+
+        const requests = model.actions.flatMap(({ action }) => action.kind === 'authenticate' ? [action.request] : []);
+        expect(requests.some(({ execution }) => execution.kind === 'generated_key')).toBe(true);
+        expect(requests.filter(({ method, action }) => method.id === 'mtls' && action.id === 'provision')).toEqual([
+            expect.objectContaining({ execution: { kind: 'mtls', action: 'provision', mode: 'keyed' } }),
+        ]);
     });
 
     it('lists one Home\'s ways in as one list: the last-used way first when returning, a new account first when new', () => {
