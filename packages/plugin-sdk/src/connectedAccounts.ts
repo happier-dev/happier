@@ -269,7 +269,7 @@ export type ConnectedAccountPortableRuntime = Readonly<{
     }>;
 }> & Partial<Pick<ConnectedAccountEstablishedRuntime<ConnectedAccountPortableReadContext>, 'materialize' | 'testConnection' | 'prepareScopeChange'>> & Readonly<{
     quota?(context: ConnectedAccountPortableReadContext, options?: Readonly<{ signal?: AbortSignal }>):
-      ReturnType<NonNullable<PluginConnectedAccountRuntime['quota']>>;
+      ReturnType<NonNullable<ConnectedAccountRuntime['quota']>>;
     recoveryCredits?: Pick<NonNullable<ConnectedAccountEstablishedRuntime<ConnectedAccountPortableReadContext>['recoveryCredits']>, 'read'>;
 }>;
 
