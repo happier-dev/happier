@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -16,7 +16,8 @@ const { values } = parseArgs({ options: {
     app: { type: 'string' }, home: { type: 'string' }, 'app-revision': { type: 'string' },
     'background-cdp-url': { type: 'string' }, 'partial-observation': { type: 'boolean' },
     'selected-stop-resume': { type: 'boolean' }, 'workflow-stop-resume': { type: 'boolean' },
-    'passive-ask': { type: 'boolean' },
+    'passive-ask': { type: 'boolean' }, 'scoped-about-command': { type: 'boolean' },
+    'cover-and-warming': { type: 'boolean' }, 'read-failed-retry': { type: 'boolean' },
 } });
 const app = new URL(values.app);
 const home = new URL(values.home);
@@ -28,7 +29,8 @@ const [
     { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, readFakeClaudeSessionMcpToolOutcome, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS },
     { buildAuthBootstrapStorageSnapshot }, { installAuthBootstrapStorageSnapshot },
     { observeBrowserMachineRpcCalls }, { formatRecoveryKey }, { RPC_METHODS },
-    { waitFor }, { MachineProcessesListResultV1Schema },
+    { waitFor }, { MachineProcessesListResultV1Schema }, { CurrentUiContextSnapshotV1Schema },
+    { readAccountIdFromToken },
 ] = await Promise.all([
     fromRepo('packages/tests/src/testkit/auth.ts'), fromRepo('packages/tests/src/testkit/daemon/daemon.ts'),
     fromRepo('packages/tests/src/testkit/uiE2e/cliJson.ts'), fromRepo('packages/tests/src/testkit/fakeClaude.ts'),
@@ -37,6 +39,8 @@ const [
     fromRepo('packages/tests/src/testkit/uiE2e/browserMachineRpcObservation.ts'),
     fromRepo('packages/protocol/src/auth/recoveryKey.ts'), fromRepo('packages/protocol/src/rpc/methods.ts'),
     fromRepo('packages/tests/src/testkit/timing.ts'), fromRepo('packages/protocol/src/machines/processes/machineProcessesV1.ts'),
+    fromRepo('packages/protocol/src/plugins/ui/currentUiContext.ts'),
+    fromRepo('apps/cli/src/cloud/decodeJwtPayload.ts'),
 ]);
 const features = await fetch(new URL('/v1/features', home));
 assert.equal(features.status, 200);
@@ -84,6 +88,128 @@ async function checkPassiveAsk({ page, machineId, calls }) {
         || method === RPC_METHODS.DAEMON_PROCESSES_WATCH || method === RPC_METHODS.DAEMON_VITALS_WATCH);
     assert.deepEqual(demands, [], 'Passive Ask started no scoped, broad, or Vitals watch');
     console.info('Passive Ask used no Resources or Vitals Home socket demand');
+}
+
+async function checkScopedAboutCommand({ page, cli, message, calls }) {
+    const more = page.getByTestId('session-info-about-more');
+    const aboutResources = page.getByTestId('session-info-resources');
+    const transcript = page.getByTestId('markdown-enriched-run').getByText(message, { exact: true });
+    const scopedCalls = () => calls.filter(method => method === RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1).length;
+    const memory = /\d+(?:[.,]\d+)?\s+[KMGT]iB/u;
+
+    await expect(aboutResources).toContainText(memory, { timeout: 90_000 });
+    assert(scopedCalls() > 0, 'Expanded About opened a scoped watch');
+    await more.click();
+    await expect(aboutResources).toHaveCount(0);
+    await expect(transcript).toBeVisible();
+    const collapsedAt = scopedCalls();
+    // Use the same observation window as the hidden Resources demand control.
+    await sleep(26_000);
+    assert.equal(scopedCalls(), collapsedAt);
+    await more.click();
+    await expect(aboutResources).toContainText(memory);
+    await expect.poll(scopedCalls).toBeGreaterThan(collapsedAt);
+    await expect(transcript).toBeVisible();
+
+    const invoke = (actionId, input) => cli(actionId, ['actions', 'invoke', actionId,
+        '--input-json', JSON.stringify(input), '--yes', '--server-id', home.origin]);
+    const read = await invoke('ui.current_context.read', {});
+    assert(read.ok, `Current UI context read failed with ${read.error?.code}`);
+    const commands = CurrentUiContextSnapshotV1Schema.parse(read.data).commands
+        .filter(command => command.title === 'Resources');
+    assert.equal(commands.length, 1, 'The expanded About leaf exposed one scoped Resources command');
+    const opened = await invoke('ui.current_context.command.invoke', { commandId: commands[0].id });
+    assert(opened.ok, `Mounted Resources command failed with ${opened.error?.code}`);
+    await expect(page.getByTestId('session-resources')).toBeVisible();
+    await expect(transcript).toBeVisible();
+    console.info('Signed About collapse retired its watch and the scoped command preserved the transcript');
+}
+
+function sessionResourcesUrl(sessionId) {
+    const url = new URL(`/session/${sessionId}`, app);
+    url.search = new URLSearchParams({ serverId, right: 'resources', happier_hmr: '0' });
+    return url;
+}
+
+function firstProcessRow(page) {
+    return page.getByTestId('session-resources')
+        .getByTestId(/^machine-processes-row-p:[A-Za-z0-9_-]+(?::cell)?$/u).first();
+}
+
+async function checkCoverAndWarming({ page, cli, sessionId, machineId, warmingSelection, calls, viewport }) {
+    const url = sessionResourcesUrl(sessionId);
+    url.searchParams.set('details', 'file');
+    url.searchParams.set('path', 'AGENTS.md');
+    await page.setViewportSize({ ...viewport, width: 1760 });
+    const document = await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 180_000 });
+    assert.ok(document?.ok());
+    const details = page.getByTestId('multi-pane-details-docked').or(page.getByTestId('multi-pane-details-overlay'));
+    const resources = page.getByTestId('session-resources');
+    const row = firstProcessRow(page);
+    await expect(details).toBeVisible({ timeout: 90_000 });
+    await expect(row).toBeVisible({ timeout: 90_000 });
+    const rowId = await row.getAttribute('data-testid');
+    const scopedCalls = () => calls.filter(method => method === RPC_METHODS.DAEMON_PROCESSES_WATCH_SCOPED_V1).length;
+    assert(scopedCalls() > 0, 'Uncovered Resources used a scoped watch');
+    await page.setViewportSize({ ...viewport, width: 900 });
+    await expect(details).toBeVisible();
+    await expect(resources).toBeHidden();
+    const coveredAt = scopedCalls();
+    await sleep(26_000);
+    assert.equal(scopedCalls(), coveredAt);
+    await page.setViewportSize({ ...viewport, width: 1760 });
+    await expect(resources.getByTestId(rowId)).toBeVisible();
+    await expect.poll(scopedCalls).toBeGreaterThan(coveredAt);
+
+    const target = { machineId, serverId, sessionId };
+    const owner = await cli('warming-owned-members', ['session', 'actions', 'execute', sessionId,
+        'machines.processes.list', '--input-json', JSON.stringify({ ...target, scope: 'happier', view: 'tree' })]);
+    assert(owner.ok, `Finite owner failed with ${owner.error?.code}`);
+    const tree = MachineProcessesListResultV1Schema.parse(owner.data.result);
+    const members = tree.owners?.find(owner => owner.owner.kind === 'session' && owner.owner.sessionId === sessionId)?.members ?? [];
+    assert(members.length > 0, 'Warming fixture needs live proof of the selected members');
+    await writeFile(warmingSelection, ['-', ...members.map(member => member.pid)].join(' '));
+    const cpu = resources.getByTestId('session-resources-cpu');
+    const memory = resources.getByTestId('session-resources-memory');
+    await expect(cpu.getByText('Measuring…', { exact: true })).toBeVisible({ timeout: 90_000 });
+    await expect(memory).toContainText(/\d+(?:[.,]\d+)?\s+[KMGT]iB/u);
+    await writeFile(warmingSelection, '');
+    await expect(cpu.getByText(/^\d[\d.,]*\s*%$/u)).toBeVisible({ timeout: 90_000 });
+    console.info('Details cover retired scoped demand and CPU warming recovered with Memory still present');
+}
+
+async function checkReadFailedRetry({ browser, page, cli, sessionId, machineId, readFailure, authSnapshot, viewport }) {
+    const document = await page.goto(sessionResourcesUrl(sessionId).href, { waitUntil: 'domcontentloaded', timeout: 180_000 });
+    assert.ok(document?.ok());
+    const owner = await cli('unavailable-finite-owner', ['session', 'actions', 'execute', sessionId,
+        'machines.processes.list', '--input-json', JSON.stringify({ machineId, serverId, sessionId, view: 'session-summary' })]);
+    assert(owner.ok, `Finite owner failed with ${owner.error?.code}`);
+    const receipt = MachineProcessesListResultV1Schema.parse(owner.data.result);
+    assert.equal(receipt.kind, 'session-summary');
+    assert.equal(receipt.result.state, 'unavailable');
+    assert.equal(receipt.result.reason, 'read_failed');
+    const card = page.getByTestId('session-resources').getByTestId('machine-processes-error');
+    await expect(card).toBeVisible({ timeout: 90_000 });
+    await card.getByText('Technical details', { exact: false }).first().click();
+    const code = card.getByTestId('machine-processes-error-details-code');
+    await expect(code).toHaveText('read_failed');
+    const retry = card.getByTestId('machine-processes-retry');
+    await expect(retry).toBeVisible();
+
+    const passive = await browser.newContext({ viewport });
+    try {
+        const settings = await passive.newPage();
+        await installAuthBootstrapStorageSnapshot(settings, authSnapshot);
+        await checkPassiveAsk({ page: settings, machineId, calls: observeBrowserMachineRpcCalls(settings) });
+        await expect(code).toHaveText('read_failed');
+    } finally {
+        await passive.close();
+    }
+
+    await unlink(readFailure);
+    await retry.click();
+    await expect(firstProcessRow(page)).toBeVisible({ timeout: 90_000 });
+    console.info('Passive Ask used no demand during a live read_failed state and Retry restored the process');
 }
 
 async function settleWorkflowStop({ action, approve, input, cli, machineId, testDir, assertPending }) {
@@ -190,8 +316,21 @@ const workflowStop = values['workflow-stop-resume'];
 assert(!(workflowStop && values['selected-stop-resume']), 'Choose a single selected Stop carrier');
 const selectedStop = values['selected-stop-resume'] || workflowStop;
 const passiveAsk = values['passive-ask'];
-assert(!(selectedStop && (partial || values['background-cdp-url'])), 'Choose one Resources replay mode');
-assert(!(passiveAsk && (selectedStop || partial || values['background-cdp-url'])), 'Choose one Resources replay mode');
+const scopedAbout = values['scoped-about-command'];
+const coverAndWarming = values['cover-and-warming'];
+const readFailedRetry = values['read-failed-retry'];
+assert([scopedAbout, selectedStop, partial, passiveAsk, coverAndWarming, readFailedRetry, values['background-cdp-url']]
+    .filter(Boolean).length <= 1, 'Choose one Resources replay mode');
+const warmingSelection = coverAndWarming ? join(testDir, 'warming-procfs') : null;
+const readFailure = readFailedRetry ? join(testDir, 'fail-procfs') : null;
+if (coverAndWarming || readFailedRetry) assert.equal(process.platform, 'linux', 'The replay controls Linux procfs');
+const nativeReadingFixture = coverAndWarming || readFailedRetry ? {
+    NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import', new URL('./fixtures/session-resources-procfs.mjs', import.meta.url).href]
+        .filter(Boolean).join(' '),
+    ...(warmingSelection ? { HAPPIER_TEST_RESOURCES_PROCFS_SELECTION: warmingSelection } : {}),
+    ...(readFailure ? { HAPPIER_TEST_RESOURCES_PROCFS_READ_FAILURE: readFailure } : {}),
+} : null;
+if (warmingSelection) await writeFile(warmingSelection, '');
 if (partial) {
     assert.equal(process.platform, 'linux', 'The partial observation fixture controls Linux procfs');
     assert(!values['background-cdp-url'], 'Use a fresh Chromium context for the partial observation');
@@ -207,6 +346,9 @@ let failure;
 const cleanupFailures = [];
 try {
     auth = await createTestAuth(home.origin);
+    const accountId = readAccountIdFromToken(auth.token);
+    assert.match(accountId, /^[0-9a-f-]{36}$/u);
+    console.info('Disposable Account provisioned', { accountId, serverId });
     ({ auth } = await createPqEnrolledTestAccount(home.origin, serverId, auth));
     const login = await cli('pair', ['auth', 'recovery-key', 'login', '--secrets-json-stdin'],
         JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(auth.accountSigningSeed) } }));
@@ -214,7 +356,7 @@ try {
     const { machineId } = login.data;
     const partialFixture = partial ? await preparePartialResourcesFixture(testDir, shim.executablePath) : null;
     daemon = await startTestDaemon({ testDir, happyHomeDir: cliHomeDir, requireMachineControlReady: true, env: {
-        ...process.env, ...partialFixture?.env, CI: '1', HOME: cliHomeDir, HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_SERVER_URL: home.origin,
+        ...process.env, ...partialFixture?.env, ...nativeReadingFixture, CI: '1', HOME: cliHomeDir, HAPPIER_HOME_DIR: cliHomeDir, HAPPIER_SERVER_URL: home.origin,
         HAPPIER_WEBAPP_URL: app.origin, HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
         HAPPIER_MACHINE_RPC_WORKING_DIRECTORY: testDir, HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
         HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1', HAPPIER_CLAUDE_PATH: shim.executablePath,
@@ -235,6 +377,7 @@ try {
     await expect.poll(async () => (await readFakeClaudeLogEvents(shim.logPath).catch(() => []))
         .some(event => event.type === 'runtime_continuity_provider_effect_entered' && event.userTextPreview?.startsWith(message)),
     { timeout: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS }).toBe(true);
+    if (readFailure) await writeFile(readFailure, '');
     console.info('Signed CLI fixture ready');
 
     const backgroundCdpUrl = values['background-cdp-url'];
@@ -246,7 +389,7 @@ try {
     } else {
         browser = await chromium.launch();
     }
-    for (const phone of backgroundCdpUrl || partial || selectedStop || passiveAsk ? [false] : [false, true]) {
+    for (const phone of backgroundCdpUrl || partial || selectedStop || passiveAsk || scopedAbout || nativeReadingFixture ? [false] : [false, true]) {
         const viewport = phone ? { width: 390, height: 844 } : { width: 1440, height: 900 };
         const context = backgroundCdpUrl ? browser.contexts()[0] : await browser.newContext({ viewport, hasTouch: phone, isMobile: phone });
         const page = backgroundCdpUrl ? context.pages()[0] : await context.newPage();
@@ -255,9 +398,16 @@ try {
             await page.setViewportSize(viewport);
         }
         // The signed App learns its exact descriptor from Home.
-        await installAuthBootstrapStorageSnapshot(page, buildAuthBootstrapStorageSnapshot({ serverUrl: home.origin,
-            serverIdentityId: serverId, mode: 'dataKey', auth, storageScope: '' }));
+        const authSnapshot = buildAuthBootstrapStorageSnapshot({ serverUrl: home.origin,
+            serverIdentityId: serverId, mode: 'dataKey', auth, storageScope: '' });
+        await installAuthBootstrapStorageSnapshot(page, authSnapshot);
         const calls = observeBrowserMachineRpcCalls(page);
+        if (warmingSelection || readFailure) {
+            if (warmingSelection) await checkCoverAndWarming({ page, cli, sessionId, machineId, warmingSelection, calls, viewport });
+            else await checkReadFailedRetry({ browser, page, cli, sessionId, machineId, readFailure, authSnapshot, viewport });
+            await context.close();
+            continue;
+        }
         if (passiveAsk) await checkPassiveAsk({ page, machineId, calls });
         const about = new URL(phone ? `/session/${sessionId}/info` : `/session/${sessionId}`, app);
         about.searchParams.set('serverId', serverId);
@@ -266,9 +416,10 @@ try {
         const document = await page.goto(about.href, { waitUntil: 'domcontentloaded', timeout: 180_000 });
         assert.ok(document?.ok(), 'The retained App served the Session route');
         await page.getByTestId('session-info-about-more').click({ timeout: 180_000 });
-        await page.getByTestId('session-info-resources').click();
+        if (scopedAbout) await checkScopedAboutCommand({ page, cli, message, calls });
+        else await page.getByTestId('session-info-resources').click();
         const resources = page.getByTestId('session-resources');
-        const row = resources.getByTestId(/^machine-processes-row-p:[A-Za-z0-9_-]+(?::cell)?$/u).first();
+        const row = firstProcessRow(page);
         if (selectedStop) {
             await checkSelectedStopResume({ page, cli, sessionId, machineId, serverId, shim, testDir, workflowStop });
             await context.close();
