@@ -265,7 +265,7 @@ export function useContainedPageGutterPx(): number | null {
     return React.useContext(ContainedPageGutterContext);
 }
 
-export function PageColumnProvider(props: Readonly<{ value: PageColumn; children: React.ReactNode }>) {
+export function PageColumnProvider(props: Readonly<{ value: PageColumn | null; children: React.ReactNode }>) {
     return <PageColumnContext.Provider value={props.value}>{props.children}</PageColumnContext.Provider>;
 }
 

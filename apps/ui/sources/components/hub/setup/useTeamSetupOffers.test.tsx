@@ -5,8 +5,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createHomeHubArtifactPortV1 } from '@happier-dev/protocol/home';
-import { renderHook, standardCleanup, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createDeferred, renderHook, renderScreen, standardCleanup, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -26,6 +26,9 @@ const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/act
 const { useTeamSetupPlan } = await import('@/components/teams/setup/useTeamSetupPlan');
 const { useTeamSetupOffers } = await import('./useTeamSetupOffers');
 const { presentReadyHome } = await import('../homeArrival');
+const { HubSetupSection } = await import('../HubSetupSection');
+const { HomeHubSectionList, resolveHomeHubFirstRunLeadId } = await import('../HomeHubSectionList');
+const { ListPresentationProvider, PageColumnProvider } = await import('@/components/ui/lists/listPresentation');
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let restoreActions: (() => void) | undefined;
 let withdrawHome: (() => void) | undefined;
@@ -40,28 +43,65 @@ afterEach(async () => {
     await homes.reset();
 });
 
-it('starts reading Team setup offers after Home arrives', async () => {
+it('starts reading Team setup offers after Home arrives and keeps the read through Machines lead changes', async () => {
     const serverUrl = 'https://team-setup-arrival.test';
     const serverId = await homes.addHome({ name: 'Studio', serverUrl, accountId: 'member', teamsEnabled: true, active: true });
     await homes.selectHomes([serverId]);
-    homes.answer(serverId, '/v1/teams/list', { body: { items: [
-        teamSummaryFixture({ id: 'team-a', name: 'Studio Team', viewerJoinedAt: 100, hasSetup: true, capabilities: teamCapabilitiesFixture({}) }),
-    ], nextCursor: null } });
+    const teamListPath = '/v1/teams/list';
+    const reply = createDeferred<void>();
+    const signals: Array<AbortSignal | null | undefined> = [];
+    homes.answer(serverId, teamListPath, { select: (_input, request) => {
+        signals.push(request.signal);
+        return {
+            respondAfter: reply.promise,
+            body: { items: [
+                teamSummaryFixture({ id: 'team-a', name: 'Studio Team', viewerJoinedAt: 100, hasSetup: true, capabilities: teamCapabilitiesFixture({}) }),
+            ], nextCursor: null },
+        };
+    } });
     connection = await restoreServerAccountForTest({ serverUrl, accountId: 'member', request: homes.request });
     installHomeGovernanceBoundaries(homes);
+    restoreActions = await installRealActionExecutorModuleLoader();
     const scope = { serverId, accountId: 'member' };
     storage.setState({ isDataReady: true, profileScope: scope, settingsScope: scope });
-    const wrapper = ({ children }: React.PropsWithChildren) =>
-        <InjectedAuthProvider credentials={connection!.credentials}>{children}</InjectedAuthProvider>;
-    const hook = await renderHook(useTeamSetupOffers, { wrapper });
-
-    expect(hook.getCurrent().offers).toEqual([]);
-    expect(homes.requests.filter(request => request.path === '/v1/teams/list')).toEqual([]);
+    const sections = [
+        { kind: 'builtin', id: 'setup', hidden: false, hideable: true },
+        { kind: 'widget', id: 'machines', hidden: false, hideable: true, size: 'small', instance: {
+            v: 1, id: 'machines', definition: { kind: 'builtin', id: 'machine_fleet' }, bindings: {},
+        } },
+        { kind: 'builtin', id: 'automations', hidden: false, hideable: true },
+    ] as const;
+    const render = (leadCardId: string | null) => (
+        <InjectedAuthProvider credentials={connection!.credentials}>
+            <ListPresentationProvider value="page">
+                <PageColumnProvider value="dashboard">
+                    <HomeHubSectionList sections={sections} leadCardId={leadCardId} renderSection={section =>
+                        section.id === 'setup' ? <HubSetupSection /> : null}
+                    />
+                </PageColumnProvider>
+            </ListPresentationProvider>
+        </InjectedAuthProvider>
+    );
+    const screen = await renderScreen(render(null));
+    const teamTileId = `hub-setup.team:${serverId}:team-a`;
+    expect(screen.findByTestId(teamTileId)).toBeNull();
+    expect(homes.requestsFor(teamListPath)).toEqual([]);
     await act(async () => { withdrawHome = presentReadyHome(); });
-    await vi.waitFor(() => expect(hook.getCurrent().offers.map(offer => offer.address.teamId)).toEqual(['team-a']));
-    expect(homes.requests.filter(request => request.path === '/v1/teams/list')).toHaveLength(1);
-
-    await hook.unmount();
+    await waitForHomeGovernance(() => expect(signals).toHaveLength(1));
+    expect(signals[0]?.aborted).toBe(false);
+    try {
+        await screen.update(render(resolveHomeHubFirstRunLeadId(sections)));
+        expect.soft(signals[0]?.aborted).toBe(false);
+        await screen.update(render(null));
+        expect.soft(signals[0]?.aborted).toBe(false);
+    } finally {
+        reply.resolve();
+    }
+    await waitForHomeGovernance(() => expect(screen.findByTestId(teamTileId)).toBeTruthy());
+    expect(homes.requestsFor(teamListPath)).toEqual([
+        expect.objectContaining({ serverId, method: 'POST', input: expect.objectContaining({ scope: 'member', archived: 'active' }) }),
+    ]);
+    await screen.unmount();
 });
 
 it('offers the latest eligible join per Home and retires it after an Action dismissal or completed setup', async () => {

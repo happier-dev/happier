@@ -10,7 +10,7 @@ import {
 
 import { CardGrid, CardGridCell } from '@/components/ui/cardGrid/CardGrid';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { PageColumnProvider } from '@/components/ui/lists/listPresentation';
+import { PageColumnProvider, useDeclaredPageColumn } from '@/components/ui/lists/listPresentation';
 import type { WidgetCandidate } from '@/components/widgets/widgetCatalog';
 
 import { isHomeHubCardSection, readHomeHubCardSizeV1, type HomeHubSection } from './layout/homeHubLayout';
@@ -268,13 +268,19 @@ export function HomeHubSectionList(props: Readonly<{
     renderSection: RenderSection;
 }>) {
     const leadCardId = props.leadCardId ?? null;
+    const inheritedColumn = useDeclaredPageColumn();
     const { sections, readingIds } = React.useMemo(() => firstRunOrder(props.sections, leadCardId), [leadCardId, props.sections]);
     return (
         <>
             {buildSlots(sections).map((slot) => {
                 if (slot.kind === 'cards') return <CardRow key={slot.key} slot={slot} leadCardId={leadCardId} renderSection={props.renderSection} />;
                 const block = props.renderSection(slot.entry.section, slot.entry.index, { ownsRow: false, inRowOfThree: false, leads: false });
-                return readingIds.has(slot.entry.section.id)
+                const isReading = readingIds.has(slot.entry.section.id);
+                if (slot.entry.section.id === HOME_HUB_SETUP_SECTION_ID) {
+                    // Moving setup changes its column, while the keyed provider keeps its panels and readers mounted.
+                    return <PageColumnProvider key={slot.key} value={isReading ? 'reading' : inheritedColumn}>{block}</PageColumnProvider>;
+                }
+                return isReading
                     ? <HomeHubReadingColumn key={slot.key}>{block}</HomeHubReadingColumn>
                     : <React.Fragment key={slot.key}>{block}</React.Fragment>;
             })}
