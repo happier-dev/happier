@@ -1414,6 +1414,10 @@ function runtimeGeneratedSelection(repo, git, base, tree, paths, conservative) {
 }
 
 function runtimeGenerationScope(selected, standalone, paths) {
+  // The bundled Action router and approval metadata run together on a
+  // Protocol edit. Neither runs the SDK declaration compiler.
+  if (!standalone.length && selected.metadata && !selected.translations && !selected.api && !selected.toolchain
+    && paths.every(path => TEST_OR_DOC.test(path) || path.startsWith('packages/protocol/src/'))) return 'scoped';
   if (Object.values(selected).some(Boolean)) return 'full';
   if (!standalone.length) return 'none';
   if (standalone.length === 1 && standalone[0].entry === websiteSliceEntry
@@ -1567,6 +1571,11 @@ export function rollingApiInputsChanged(repo, tree, paths) {
 
 export const isRollingDeferredProductOutput = path => isActionDtoOutput(path) && !isRuntimeGeneratedOutput(path);
 
+function needsInlineDto(git, tree, paths, rollingOwnsOutputs) {
+  return !(rollingOwnsOutputs && canDeferSdkDeclarations(paths)
+    && git(['ls-tree', '--name-only', tree, '--', CATALOG_METADATA_ENTRY]).length);
+}
+
 export async function publicationRenderScope({ repo, base, tree, paths }) {
   const git = gitAt(repo);
   const { selected, sharedRoots, generatorChanged, changedPaths: sources } = selectBundledManifestChecks(paths);
@@ -1582,12 +1591,11 @@ export async function publicationRenderScope({ repo, base, tree, paths }) {
   }
   if (selected.size || generatorChanged || paths.some(isPluginProductOutput)) return 'full';
   const { dto, protocolExports } = registeredGeneratedOutputChecks(git, tree, paths, base);
-  if (dto) return 'full';
+  if (dto && (!protocolExports || needsInlineDto(git, tree, paths, true))) return 'full';
   const scope = runtimeInputScope({ repo, base, tree, paths, git });
   if (protocolExports) {
-    // Keep the Protocol exports writer for type edits. A single shared runtime-
-    // equivalent edit can borrow capacity when it selects no inline writer.
-    return scope === 'none' && sources.length === 1 && await sameSharedSourceRuntime(git, base, tree, sources[0])
+    // Keep Protocol exports and scoped inline writers on the borrowed seat.
+    return scope !== 'full' && sources.length === 1 && await sameSharedSourceRuntime(git, base, tree, sources[0])
       ? 'scoped' : 'full';
   }
   // A shared edit can reach a plugin through an import. Use scoped admission
@@ -1782,8 +1790,7 @@ export async function renderRegisteredProductOutputs(options, previous) {
   const git = gitAt(repo);
   const selected = registeredGeneratedOutputChecks(git, tree, paths, options.base);
   const { protocolExports } = selected;
-  const dto = selected.dto && !(options.rollingOwnsOutputs && canDeferSdkDeclarations(paths)
-    && git(['ls-tree', '--name-only', tree, '--', CATALOG_METADATA_ENTRY]).length);
+  const dto = selected.dto && needsInlineDto(git, tree, paths, options.rollingOwnsOutputs);
   if (options.scopedOnly && dto) return { requiresFullPreparation: true };
   // Compare the actual post-routing trees. Changes outside the mounted capture
   // cannot affect Protocol exports unless they change resolution or membership.

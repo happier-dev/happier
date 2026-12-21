@@ -63,38 +63,44 @@ function preparationHolders(dir) {
   });
 }
 
+async function waitForPreparation(dir, available, onWait) {
+  const observer = createFileChangeObserver([dir], {
+    isRelevant: (_directory, name) => name == null || preparationOwner.test(String(name)),
+  });
+  try {
+    const readSnapshot = () => preparationHolders(dir).sort().join('\n');
+    for (;;) {
+      const holders = preparationHolders(dir);
+      if (available(holders)) return;
+      onWait?.();
+      await observer.wait({ snapshot: holders.sort().join('\n'), readSnapshot,
+        maxWaitMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS });
+    }
+  } finally {
+    observer.close();
+  }
+}
+
 export async function acquireCommitPreparation({ repo, dir = commitGateLockPath(repo) + '.prepare', onWait, render, queueFirst }) {
   mkdirSync(dir, { recursive: true });
   let release;
   // Only the FIFO head of each class watches for a seat. Legacy markers
   // count as renders during cutover. Queued packets have no capture on disk.
   await withJsonOwnerFileLock(async () => {
-    const observer = createFileChangeObserver([dir], {
-      isRelevant: (_directory, name) => name == null || preparationOwner.test(String(name)),
-    });
-    try {
-      const readSnapshot = () => preparationHolders(dir).sort().join('\n');
-      for (;;) {
-        const holders = preparationHolders(dir);
-        const inClass = holders.filter(name => isQuickPreparation(name) === (render === false));
-        // Old render holders may still fill their former seats during a
-        // reload. Count them against renders, leaving both quick seats usable.
-        if (render === undefined ? holders.length < MAX_COMMIT_PREPARATIONS
-          : inClass.length < PREPARATIONS_PER_CLASS) break;
-        onWait?.();
-        await observer.wait({ snapshot: holders.sort().join('\n'), readSnapshot,
-          maxWaitMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS });
-      }
-      release = markPreparation(dir, render);
-    } finally {
-      observer.close();
-    }
+    await waitForPreparation(dir, holders => {
+      const inClass = holders.filter(name => isQuickPreparation(name) === (render === false));
+      // Old render holders may still fill their former seats during a
+      // reload. Count them against renders, leaving both quick seats usable.
+      return render === undefined ? holders.length < MAX_COMMIT_PREPARATIONS
+        : inClass.length < PREPARATIONS_PER_CLASS;
+    }, onWait);
+    release = markPreparation(dir, render);
   }, { lockPath: join(dir, render === false ? 'quick-admission.lock' : 'admission.lock'), queueFirst, timeoutMs: Infinity, staleAfterMs: 240_000, onWait });
   return release;
 }
 
-function markPreparation(dir, render) {
-  const marker = join(dir, 'active-' + process.pid + '-' + randomUUID() + (render === false ? '-0' : ''));
+function markPreparation(dir, render, suffix = render === false ? '-0' : '') {
+  const marker = join(dir, 'active-' + process.pid + '-' + randomUUID() + suffix);
   writeFileSync(marker, readProcessInstanceFingerprintSync(process.pid) ?? '', { flag: 'wx' });
   return () => {
     try {
@@ -110,8 +116,8 @@ function markPreparation(dir, render) {
 // An admitted peer may finish, but a succession of faster full renders can
 // invalidate the same slow writer indefinitely. Reserve the next opening
 // without waiting for a peer that may itself be replaying.
-export function reserveRenderReplay(repo) {
-  return markPreparation(commitGateLockPath(repo) + '.prepare', true);
+export function reserveRenderReplay(repo, { bundled = false } = {}) {
+  return markPreparation(commitGateLockPath(repo) + '.prepare', true, bundled ? '-1' : '');
 }
 
 export async function withCommitPreparation(options, run, publication) {
@@ -155,6 +161,9 @@ export async function withCommitPreparation(options, run, publication) {
     if (preparationHolders(dir).filter(name => !isQuickPreparation(name)).length >= PREPARATIONS_PER_CLASS) {
       // Only one borrower joins quick admission. Another cannot occupy the
       // last quick seat or block its head waiter.
+      // Avoid invalidating a multi-plugin replay. Wait before borrowing so
+      // unrelated scoped work and both quick seats remain available.
+      if (options.pluginEdit) await waitForPreparation(dir, holders => !holders.some(name => name.endsWith('-1')), reportWait);
       const result = await withJsonOwnerFileLock(() => runPreparation(
         { dir, render: false, onWait: reportWait }, () => run(true),
       ), { lockPath: join(dir, 'scoped-admission.lock'), timeoutMs: Infinity, staleAfterMs: 240_000, onWait: reportWait });

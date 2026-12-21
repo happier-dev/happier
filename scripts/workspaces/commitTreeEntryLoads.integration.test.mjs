@@ -818,7 +818,10 @@ test('an SDK edit still renders Protocol exports without running the unrelated A
 });
 
 test('type-only Protocol and plugin UI packets render Protocol exports in scoped preparation', async t => {
-  const protocol = 'packages/protocol/src/actions/approval.ts';
+  const protocol = 'packages/protocol/src/usage/coach.ts';
+  const routes = ['actionSpecFamilies', 'actionSpecFamiliesAsync', 'actionRpcRegistrations']
+    .map(name => 'packages/protocol/src/actions/' + name + '.generated.ts');
+  const approval = 'packages/protocol/src/tools/autoApprovedNames.generated.ts';
   const ui = 'packages/plugin-ui/src/ShareSheet.tsx';
   const output = 'packages/protocol/src/plugins/ui/hostProvidedProtocolModules.generated.ts';
   const props = 'export type Props = { note: string };\n';
@@ -839,17 +842,30 @@ test('type-only Protocol and plugin UI packets render Protocol exports in scoped
     'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
     'packages/protocol/scripts/hostProvidedModules.mjs': "export const HOST_PROVIDED_MODULES_FILE = 'src/plugins/ui/hostProvidedProtocolModules.generated.ts';",
     'packages/protocol/scripts/generate-exports.mjs': `import { writeFileSync } from 'node:fs'; writeFileSync('${output}', 'projected');`,
+    'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk"}',
+    'packages/plugin-sdk/scripts/generateActionTypeMap.mjs': 'throw Error("unexpected rolling writer")',
+    'packages/plugin-sdk/scripts/projectCatalogMetadata.mjs': `
+      export function projectCatalogMetadata({repoRoot}) {
+        return {outputs:new Map([[repoRoot + '/${approval}', 'approved']])};
+      }`,
+    'packages/protocol/scripts/generateActionSpecFamilies.mjs': `
+      import { fileURLToPath } from 'node:url';
+      export function renderCatalogOutputs() {
+        return new Map(${JSON.stringify(routes)}.map(path => [fileURLToPath(new URL('../../../' + path, import.meta.url)), 'route']));
+      }`,
+    ...Object.fromEntries(routes.map(path => [path, 'old'])),
+    [approval]: 'old',
     [protocol]: props,
     [ui]: props + component,
     [output]: 'old',
   });
   const { publishDependencyRefreshMarker } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
-  const { renderBundledProductOutputs } = await import('./commitTreeEntryLoads.mjs');
+  const { renderBundledProductOutputs, renderRuntimeGeneratedOutputs } = await import('./commitTreeEntryLoads.mjs');
   await publishDependencyRefreshMarker({ installDir: repo, identity: 'initial' });
   const change = (path, content) => {
     write(path, content);
     git('add', path);
-    return { repo, base, tree: git('write-tree'), paths: [path], env: process.env };
+    return { repo, base, tree: git('write-tree'), paths: [path], env: process.env, rollingOwnsOutputs: true };
   };
   for (const [path, runtime] of [[protocol, ''], [ui, component]]) {
     const typeEdit = change(path, props.replace('string', 'string | number') + runtime);
@@ -857,6 +873,11 @@ test('type-only Protocol and plugin UI packets render Protocol exports in scoped
     const testEdit = change(path.replace(/\.tsx?$/, '.test.ts'), 'export {};\n');
     const packet = { ...testEdit, paths: [path, ...testEdit.paths] };
     assert.equal(await publicationRenderScope(packet), 'scoped', path);
+    if (path === protocol) {
+      const inline = await renderRuntimeGeneratedOutputs({ ...packet, scopedOnly: true });
+      assert.deepEqual(inline.files, [...routes.map(key => [key, 'route']), [approval, 'approved']]);
+      assert.equal((await renderRegisteredProductOutputs({ ...packet, rollingOwnsOutputs: false, scopedOnly: true })).requiresFullPreparation, true);
+    }
     assert.deepEqual((await renderRegisteredProductOutputs({ ...packet, scopedOnly: true })).entries.map(([key]) => key), [output]);
     assert.deepEqual((await renderBundledProductOutputs({ ...typeEdit, scopedOnly: true })).files, []);
     const rendered = await renderRegisteredProductOutputs({ ...typeEdit, scopedOnly: true });

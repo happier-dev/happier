@@ -5,7 +5,7 @@ import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { acquireCommitPreparation, commitGateLockPath, withCommitPreparation, projectionInspectionConcurrency } from './commitWriterLock.mjs';
+import { acquireCommitPreparation, commitGateLockPath, withCommitPreparation, projectionInspectionConcurrency, reserveRenderReplay } from './commitWriterLock.mjs';
 
 test('preparation cleanup failure preserves the publication result and original refusal', async t => {
   const repo = mkdtempSync(join(tmpdir(), 'happier-commit-release-'));
@@ -140,6 +140,27 @@ test('two blocked renders leave two preparation seats for packets without a rend
     release.resolve();
     await Promise.all([...renders, ...pending].map(slot => slot.run));
   }
+});
+
+test('a bundled replay drains scoped borrowers without occupying either quick seat', async t => {
+  const repo = mkdtempSync(join(tmpdir(), 'happier-commit-replay-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', repo]);
+  const release = await acquireCommitPreparation({ repo, render: true });
+  const finish = reserveRenderReplay(repo, { bundled: true });
+  const first = Promise.withResolvers();
+  const scoped = withCommitPreparation({ repo, render: true, scoped: true, pluginEdit: true, onWait: () => first.resolve('queued') },
+    async borrowed => { first.resolve('entered'); return borrowed; });
+  try {
+    assert.equal(await first.promise, 'queued');
+    assert.equal(await withCommitPreparation({ repo, render: true, scoped: true }, async borrowed => borrowed), true);
+    await withCommitPreparation({ repo, render: false }, () => withCommitPreparation({ repo, render: false },
+      () => assert.equal(readdirSync(commitGateLockPath(repo) + '.prepare').filter(name => name.endsWith('-0')).length, 2)));
+  } finally {
+    finish();
+    release();
+  }
+  assert.equal(await scoped, true);
 });
 
 test('one scoped render can progress behind two full renders without blocking a non-render packet', async t => {

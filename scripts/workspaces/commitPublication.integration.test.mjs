@@ -301,6 +301,7 @@ for (const outcome of ['passes', 'renderer removes a row', 'authored syntax fail
       const blocked = await finalizeFrozenCommit({ repo, candidate, ref, publication });
       assert.equal(publication.releasePreparation, undefined, 'a confirmed conflict must not occupy a render seat');
       assert.equal(blocked.gate?.reason?.code, 'origin_fast_forward_failed');
+      assert.match(blocked.gate.reason.message, /shared\.txt/);
       assert.equal(git('rev-parse', ref), base);
       assert.equal(git('rev-parse', 'refs/remotes/origin/v0.3'), base);
       assert.throws(() => git('cat-file', '-e', upstream));
@@ -2288,6 +2289,10 @@ for (const outcome of ['disjoint', 'matching addition', 'matching addition only'
       assert.equal(readFileSync(join(repo, 'worker.txt'), 'utf8'), 'new upstream file\n');
     } else {
       assert.equal(result.gate?.reason?.code, 'origin_fast_forward_failed', JSON.stringify(result));
+      if (outcome === 'conflicting') {
+        assert.match(result.gate.reason.message, /draft\.txt/);
+        assert.doesNotMatch(result.gate.reason.message, /worker\.txt/);
+      }
       assert.equal(git('rev-parse', 'HEAD'), base);
       assert.equal(git('write-tree'), index);
       assert.equal(readFileSync(join(repo, 'draft.txt'), 'utf8'), local);

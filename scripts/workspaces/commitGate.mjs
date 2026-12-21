@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { commitLane } from '../board/postBoardEntry.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
 import { BUNDLED_MANIFEST_ASSET, INDEXED_DECLARATION_READER, changedBundledManifestFindings,
-  commitPluginManifests } from './commitPluginManifests.mjs';
+  commitPluginManifests, selectBundledManifestChecks } from './commitPluginManifests.mjs';
 import { COMMIT_SOURCE_PATH, authoredExportFindings, commitChangedPaths, commitLocalImportClosure,
   canReuseCommitImportCheck, commitProducerClosure, createRevisionViewReader, gitIn,
   recordedCommitImportInputsUnchanged } from './commitProducerClosure.mjs';
@@ -228,10 +228,11 @@ function isCheckedOut(git, ref) {
     && git(['rev-parse', '--is-bare-repository']).trim() === 'false';
 }
 
-function blockedFastForward(ref, remote) {
+function blockedFastForward(ref, remote, conflicts = []) {
+  const detail = conflicts.length ? ' Conflicting paths: ' + JSON.stringify(conflicts) + '.' : '';
   return { gate: { verdict: 'incomplete', check: 'origin publication', reason: {
     code: 'origin_fast_forward_failed',
-    message: `Could not fast-forward ${ref} to ${remote}. Preserve local changes and reconcile the checkout before replaying.`,
+    message: `Could not fast-forward ${ref} to ${remote}.${detail} Preserve local changes and reconcile the checkout before replaying.`,
   } } };
 }
 
@@ -270,9 +271,9 @@ function dirtyFastForward(git, { repo, head, remote, scratch, changedPaths, obje
   // An upstream addition may already be on disk. Include it on both
   // sides of the private merge so the checkout patch never writes it.
   for (const path of present) {
-    if (!occupied(path)?.isFile()) return false;
+    if (!occupied(path)?.isFile()) return [path];
     const blob = run(['hash-object', '--no-filters', '--', path]).trim();
-    if (blob !== run(['rev-parse', remote + ':' + path]).trim()) return false;
+    if (blob !== run(['rev-parse', remote + ':' + path]).trim()) return [path];
   }
   if (present.length) run(['update-index', '-z', '--index-info'], { input: run(['ls-tree', '-z', remote, '--', ...present]) });
   const upstreamBase = present.length ? run(['write-tree']).trim() : head;
@@ -283,21 +284,24 @@ function dirtyFastForward(git, { repo, head, remote, scratch, changedPaths, obje
     const delta = patch(upstreamBase, remote);
     if (delta.length) run([...apply, '--cached', '--3way'], { input: delta });
   } catch (error) {
-    if (error.status === 1 && run(['ls-files', '-u'])) return false;
+    if (error.status === 1) {
+      const conflicts = run(['diff', '--cached', '--name-only', '--diff-filter=U', '-z']).split('\0').filter(Boolean);
+      if (conflicts.length) return conflicts;
+    }
     throw error;
   }
   const merged = run(['write-tree']).trim();
   for (const path of dirty) {
     const landed = hunks(head, remote, path);
     const draft = hunks(head, before, path);
-    if (!landed || !draft || nonTextChange.test(landed) || nonTextChange.test(draft)) return false;
+    if (!landed || !draft || nonTextChange.test(landed) || nonTextChange.test(draft)) return [path];
     const edits = textHunks(draft);
     const update = textHunks(hunks(before, merged, path));
     if (update.some(hunk => !hunk.newCount) || !checkoutHunksMatch(textHunks(landed), edits, update)
-      || duplicatesNewInsertion(edits, update, () => run(['cat-file', 'blob', head + ':' + path], { encoding: 'latin1' }))) return false;
-    if (run(['hash-object', '--no-filters', '--', path]).trim() !== run(['rev-parse', before + ':' + path]).trim()) return false;
+      || duplicatesNewInsertion(edits, update, () => run(['cat-file', 'blob', head + ':' + path], { encoding: 'latin1' }))) return [path];
+    if (run(['hash-object', '--no-filters', '--', path]).trim() !== run(['rev-parse', before + ':' + path]).trim()) return [path];
     const filtered = run(['cat-file', '--filters', '--path=' + path, merged + ':' + path], { encoding: 'buffer' });
-    if (run(['hash-object', '--stdin'], { input: filtered }).trim() !== run(['rev-parse', merged + ':' + path]).trim()) return false;
+    if (run(['hash-object', '--stdin'], { input: filtered }).trim() !== run(['rev-parse', merged + ':' + path]).trim()) return [path];
   }
   return () => {
     run(['read-tree', before]);
@@ -333,8 +337,9 @@ function knownCheckoutConflict(git, { repo, ref, changedPaths, render }) {
     try {
       read(['read-tree', '--dry-run', '-m', '-u', head, remote]);
     } catch {
-      if (dirtyFastForward(read, { repo, head, remote, changedPaths, scratch, objectEnv }) === false
-        && git(['rev-parse', '--verify', ref]).trim() === head) return blockedFastForward(ref, remote);
+      const preview = dirtyFastForward(read, { repo, head, remote, changedPaths, scratch, objectEnv });
+      if (Array.isArray(preview) && git(['rev-parse', '--verify', ref]).trim() === head)
+        return blockedFastForward(ref, remote, preview);
     }
   } catch {
     // Unknown state follows normal publication and its authoritative recovery.
@@ -377,7 +382,7 @@ function publishToOrigin(git, { repo, head, commit, ref, checkedOut, scratch }) 
           // A lock, unfinished merge or any other Git failure is not permission to write.
           if (error.status !== 1 || !/^error: (?:Your local changes to the following files|The following untracked working tree files) would be overwritten by merge:/u.test(error.stderr)) throw error;
           const install = dirtyFastForward(git, { repo, head, remote, scratch });
-          if (!install) return blockedFastForward(ref, remote);
+          if (typeof install !== 'function') return blockedFastForward(ref, remote, install);
           git(['diff', '--cached', '--quiet', head, '--']);
           if (git(['rev-parse', 'HEAD']).trim() !== head) return blockedFastForward(ref, remote);
           writeSync(2, `origin catch-up: if interrupted, reconcile checkout and index for ${head}..${remote}\n`);
@@ -612,7 +617,8 @@ async function publishFrozenCommit({
     if (usesRollingWriter && !rollingGeneratedOutputs) {
       if (!runtime) {
         if (scope === 'full' && !intervening && (previousRuntime || publication?.previousBundle)) {
-          releaseReplay ??= reserveRenderReplay(repo);
+          const bundle = previousBundle ?? publication?.previousBundle;
+          releaseReplay ??= reserveRenderReplay(repo, { bundled: Boolean(bundle && (!bundle.selected || bundle.selected.size > 1)) });
         }
         const started = performance.now();
         let refusedInputs;
@@ -987,7 +993,8 @@ async function publishFrozenCommit({
   try {
     if (!usesRollingWriter) return await run();
     const scoped = scope === 'scoped';
-    return await withCommitPreparation({ repo, render, scoped, queueFirst, beforeQueue, onWait: () => {
+    const pluginEdit = scoped && selectBundledManifestChecks(changedPaths).selected.size > 0;
+    return await withCommitPreparation({ repo, render, scoped, pluginEdit, queueFirst, beforeQueue, onWait: () => {
       reportCommitPublicationSegment('preparation-queued', { candidate, render, scoped });
     } }, run, publication);
   } catch (error) {

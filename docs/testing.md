@@ -1138,8 +1138,10 @@ one publication lock after preparation. If the parent moves, it
 replays against the new parent and reuses checks only while their inputs still
 match. When a full render has to repeat, the gate reserves the next full
 opening until publication settles or preparation waits for disk or dependency
-refresh. Already running renders, quick publications and scoped borrowers
-can continue. A conflict returns `stale_base`. Refresh the patch and resubmit it.
+refresh. Already running renders and quick publications can continue.
+During a multi-plugin retry, new scoped plugin edits wait for its reservation
+to clear before borrowing a quick seat. Other scoped work can continue. A conflict returns
+`stale_base`. Refresh the patch and resubmit it.
 Merge packets require their original first parent. On v0.3 the gate pushes
 fast-forward only before updating the local ref by compare-and-swap. It can
 fetch and fast-forward to a competing publication if local work permits it.
