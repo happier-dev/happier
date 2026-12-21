@@ -14,7 +14,7 @@ import { WidgetGroupSubjectStateContext, WidgetGroupSubjectStateScope, useWidget
 import { WidgetGroupMenuButton } from '@/components/widgets/group/WidgetGroupMenuButton';
 import { WidgetGroupBar } from '@/components/widgets/group/WidgetGroupBar';
 import { readWidgetGroupTitle } from '@/components/widgets/group/widgetGroupTitle';
-import { buildWidgetGroupMembershipActions, describeWidgetGroup, describeWidgetGroupAmong, resolveWidgetGroupChildSizeLimit, WIDGET_GROUP_ICON, type WidgetGroupOperations } from '@/components/widgets/group/widgetGroupMenu';
+import { buildWidgetGroupMembershipActions, describeWidgetGroup, resolveWidgetGroupChildSizeLimit, resolveWidgetGroupNamesAmong, WIDGET_GROUP_ICON, type WidgetGroupOperations } from '@/components/widgets/group/widgetGroupMenu';
 import { useWidgetCarriedIdentity } from '@/components/widgets/surface/widgetCarriedIdentity';
 import { useWidgetGroupHeaderReading, widgetGroupFollowSource, type WidgetGroupHeaderReading } from '@/components/widgets/group/widgetGroupInputs';
 import { useWidgetGroupCardSource, type WidgetGroupInputReadings } from '@/components/widgets/group/widgetGroupFollowedInputs';
@@ -613,12 +613,14 @@ function WidgetAreaPlacements(props: PlacementsProps): React.ReactElement {
                 count={count}
                 groupOperations={operations}
                 childTitle={childTitle}
+                groupNames={groupNames}
                 {...(parent ? { parent } : {})}
             />
         );
     };
     // Ungroup fans its widgets out to their own cards; Group with merges cards into one (lab widget-groups motion).
     const arrivals = useWidgetGroupMembershipArrivals(props.items);
+    const groupNames = React.useMemo(() => resolveWidgetGroupNamesAmong(items, childTitle), [items, childTitle]);
     const built = items.map((item, index) => item.kind === 'widget' ? renderWidget(item.instance.id, columns[index]!.index, columns[index]!.siblings.length, columns[index]!) : (
         <WidgetAreaGroup
             key={item.id}
@@ -631,6 +633,7 @@ function WidgetAreaPlacements(props: PlacementsProps): React.ReactElement {
             descriptors={item.children.map(child => byId.get(child.instance.id)?.descriptor ?? null)}
             operations={operations}
             childTitle={childTitle}
+            groupNames={groupNames}
             renderChild={(instanceId, placement, labels, header) => {
                 const at = item.children.findIndex(child => child.instance.id === instanceId);
                 return renderWidget(instanceId, at, item.children.length, columns[index]!, { group: item, index: at, wide: placement.wide || phone, labels, header });
@@ -704,12 +707,13 @@ function WidgetAreaGroup(props: PlacementsProps & Readonly<{
     descriptors: readonly (WidgetCandidate | null)[];
     operations: WidgetGroupOperations;
     childTitle: (instanceId: string) => string;
+    groupNames: ReadonlyMap<string, string>;
     renderChild: (instanceId: string, placement: WidgetGroupChildPlacement, labels: WidgetGroupInputReadings, header: WidgetGroupHeaderReading) => React.ReactNode;
 }>) {
     const { group, write } = props;
     const phone = useDeviceType() === 'phone';
     const testID = `${props.testID}.group.${group.id}`;
-    const name = describeWidgetGroupAmong(props.items, group, props.childTitle);
+    const name = props.groupNames.get(group.id) ?? describeWidgetGroup(group, props.childTitle);
     const menu = useWidgetGroupMenu({
         group, childTitle: props.childTitle, candidates: props.descriptors, scope: props.canEdit ? props.surface : null, context: props.context,
         operations: props.operations, showWidth: true, geometry: { phone, columns: props.columns }, testID,
@@ -801,6 +805,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     movementSiblings: readonly WidgetLayoutItemV1[];
     groupOperations: WidgetGroupOperations;
     childTitle: (instanceId: string) => string;
+    groupNames: ReadonlyMap<string, string>;
     /** Inside a group: drawn plain, no frame entry, moves within the group, follows the group's value. */
     parent?: WidgetAreaGroupChild;
 }>) {
@@ -935,7 +940,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
         // Inside a group, the line on the hairline reorders within it (lab wgdnd B).
         pointerDestination: (bounds, pointer) => ({ ...resolveEntityFlatRowPosition(instance.id, bounds, pointer), ...(parent ? { groupId: parent.group.id } : {}) }),
         target: widgetLayoutCardDropTarget({ surface, items: props.layoutItems, itemId: instance.id, title,
-            groupLabel: parent ? describeWidgetGroupAmong(props.layoutItems, parent.group, props.childTitle) : props.surfaceName, groupId: parent?.group.id,
+            groupLabel: parent ? (props.groupNames.get(parent.group.id) ?? describeWidgetGroup(parent.group, props.childTitle)) : props.surfaceName, groupId: parent?.group.id,
             describeGroup: group => describeWidgetGroup(group, props.childTitle),
             sourceItem: props.movementSourceItem, area: props.area, canEdit: props.canEdit }),
     } : null);

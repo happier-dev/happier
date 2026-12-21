@@ -21,13 +21,14 @@ import { WidgetFrameTitleSkeleton } from '@/components/widgets/frame/widgetFrame
 import { useAppShellPluginUiProjection, type AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { normalizeWidgetSizeForSurfaceV1, resolveWidgetSizeChoicesV1 } from '@happier-dev/protocol/widgets';
 import { WidgetSizeControl } from '@/components/widgets/frame/WidgetSizeControl';
-import { t } from '@/text';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { t, usePreferredLanguage } from '@/text';
 
 import { findHomeHubBuiltinSection } from '../homeHubSections';
 import { homeChildTitle, homeHubSectionTitle } from '../homeHubSectionTitles';
 import type { HomeHubSection } from './homeHubLayout';
 import { useHomeHubLayout, type HomeHubLayout } from './useHomeHubLayout';
-import { WIDGET_GROUP_ICON, describeWidgetGroupAmong, widgetGroupCopyPosition } from '@/components/widgets/group/widgetGroupMenu';
+import { WIDGET_GROUP_ICON, resolveWidgetGroupCopyPositions, resolveWidgetGroupNamesAmong, type WidgetGroupCopyPosition } from '@/components/widgets/group/widgetGroupMenu';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { useHomeHubLayoutWritePending, useHomeHubSectionVisibilityPending } from './useHomeHubArtifactLayout';
@@ -53,27 +54,88 @@ export const HomeLayoutEditor = React.memo(function HomeLayoutEditor(props: Read
     const layout = useHomeHubLayout();
     const isWriting = useHomeHubLayoutWritePending();
     const scope = useActiveServerAccountScope();
+    const language = usePreferredLanguage();
     const { pluginUiProjection, phase } = useAppShellPluginUiProjection(selectTitleFacts);
     const projectionPending = phase === 'establishing';
-    const rows: readonly EditorRow[] = React.useMemo(() => layout.sections.map(section => ({
-        id: section.id, section,
-        title: section.kind === 'widget'
-            ? resolveWidgetInstanceTitle(section.instance, section.widget, { pluginUiProjection, projectionPending })
-            : homeHubSectionTitle(section),
-    })), [layout.sections, pluginUiProjection, projectionPending]);
+    const previousRowsRef = React.useRef<Map<string, EditorRow>>(new Map());
+    const rows: readonly EditorRow[] = React.useMemo(() => {
+        void language;
+        const previousById = previousRowsRef.current;
+        const nextById = new Map<string, EditorRow>();
+        const nextRows = layout.sections.map(section => {
+            const title = section.kind === 'widget'
+                ? resolveWidgetInstanceTitle(section.instance, section.widget, { pluginUiProjection, projectionPending })
+                : homeHubSectionTitle(section);
+            const prev = previousById.get(section.id);
+            const unchanged = prev !== undefined
+                && prev.title === title
+                && prev.section.kind === section.kind
+                && prev.section.hidden === section.hidden
+                && prev.section.hideable === section.hideable
+                && (section.kind === 'group'
+                    ? prev.section.kind === 'group' && prev.section.children.length === section.children.length
+                    : section.kind === 'widget'
+                        ? prev.section.kind === 'widget' && prev.section.size === section.size && prev.section.widget === section.widget
+                        : true);
+            const entry: EditorRow = unchanged ? prev : { id: section.id, section, title };
+            nextById.set(section.id, entry);
+            return entry;
+        });
+        previousRowsRef.current = nextById;
+        return nextRows;
+    }, [layout.sections, pluginUiProjection, projectionPending, language]);
+    // Resolve every group's copy position and disambiguated name once per layout (O(G)).
+    const previousCopiesRef = React.useRef<Map<string, WidgetGroupCopyPosition | null>>(new Map());
+    const groupCopies = React.useMemo(() => {
+        const groupRows = rows.flatMap(entry => entry.section.kind === 'group' ? [{ id: entry.id, title: entry.title ?? '' }] : []);
+        const raw = resolveWidgetGroupCopyPositions(groupRows, entry => entry.title);
+        const previousById = previousCopiesRef.current;
+        const retained = new Map<string, WidgetGroupCopyPosition | null>();
+        for (const [id, next] of raw) {
+            const prev = previousById.get(id);
+            if (prev === next || (prev && next && prev.index === next.index && prev.total === next.total)) {
+                retained.set(id, prev);
+            } else {
+                retained.set(id, next);
+            }
+        }
+        previousCopiesRef.current = retained;
+        return retained;
+    }, [rows]);
     // A group's name among the groups that share it, the label its rows, chooser and dock all use.
+    const previousPlacedRef = React.useRef<readonly Readonly<{ id: string; title: string }>[]>([]);
     const placed = React.useMemo(() => {
+        void language;
         const childTitle = homeChildTitle(layout.sections);
-        return rows.map(({ section, title }) => ({
+        const groupNames = resolveWidgetGroupNamesAmong(layout.items, childTitle);
+        const next = rows.map(({ section, title }) => ({
             id: section.id,
-            title: section.kind === 'group' ? describeWidgetGroupAmong(layout.items, section.group, childTitle) : title ?? t('common.loading'),
+            title: section.kind === 'group' ? (groupNames.get(section.group.id) ?? title ?? t('common.loading')) : title ?? t('common.loading'),
         }));
-    }, [layout.sections, layout.items, rows]);
-    const projectMove: NonNullable<EntityFlatReorderBinding['projectMove']> = (sectionId, position) => {
+        const prev = previousPlacedRef.current;
+        if (prev.length === next.length && prev.every((entry, index) => entry.id === next[index]!.id && entry.title === next[index]!.title)) {
+            return prev;
+        }
+        previousPlacedRef.current = next;
+        return next;
+    }, [layout.sections, layout.items, rows, language]);
+    const onSetHidden = useEventCallback<HomeHubLayout['setHidden']>((id, hidden) => layout.setHidden(id, hidden));
+    const onSetSize = useEventCallback<HomeHubLayout['setSize']>((id, size) => layout.setSize(id, size));
+    const projectMove = useEventCallback<NonNullable<EntityFlatReorderBinding['projectMove']>>((sectionId, position) => {
         try { return layout.projectMove(sectionId, position); }
         catch { return null; }
-    };
-    const binding: EntityFlatReorderBinding = {
+    });
+    const executeMove = useEventCallback<EntityFlatReorderBinding['execute']>(async (effect) => {
+        if (!scope) return { status: 'refused', reason: { code: 'reorder_scope_unavailable', message: t('entityDragDrop.reasons.gone') } };
+        const input = effect.input;
+        const intent = HomeHubLayoutIntentSchema.safeParse(input && typeof input === 'object' && 'intent' in input ? input.intent : undefined);
+        if (effect.actionId !== 'home.hub.layout.update' || !intent.success || intent.data.kind !== 'move_to') {
+            return { status: 'refused', reason: { code: 'reorder_invalid_intent', message: t('entityDragDrop.reasons.gone') } };
+        }
+        const move = intent.data;
+        return settleEntityReorderWrite(() => layout.moveTo(move.sectionId, move.position));
+    });
+    const binding = React.useMemo<EntityFlatReorderBinding>(() => ({
         scope, kind: 'home-section', items: placed,
         getItem: (id) => scope && placed.some(item => item.id === id) ? { kind: 'home-section', scope, sectionId: id } : null,
         getSourceId: (item) => item.kind === 'home-section' ? item.sectionId : null,
@@ -86,17 +148,8 @@ export const HomeLayoutEditor = React.memo(function HomeLayoutEditor(props: Read
             if (next.every((id, index) => id === ids[index])) return entityReorderRefused('same-position');
             return { status: 'allowed', effect: { actionId: 'home.hub.layout.update', input: { intent: { kind: 'move_to', sectionId, position } }, preview: entityReorderPreview(position, placed) } };
         },
-        execute: async (effect) => {
-            if (!scope) return { status: 'refused', reason: { code: 'reorder_scope_unavailable', message: t('entityDragDrop.reasons.gone') } };
-            const input = effect.input;
-            const intent = HomeHubLayoutIntentSchema.safeParse(input && typeof input === 'object' && 'intent' in input ? input.intent : undefined);
-            if (effect.actionId !== 'home.hub.layout.update' || !intent.success || intent.data.kind !== 'move_to') {
-                return { status: 'refused', reason: { code: 'reorder_invalid_intent', message: t('entityDragDrop.reasons.gone') } };
-            }
-            const move = intent.data;
-            return settleEntityReorderWrite(() => layout.moveTo(move.sectionId, move.position));
-        },
-    };
+        execute: executeMove,
+    }), [executeMove, placed, projectMove, scope]);
 
     // These in-place events keep failures in the mounted queue-owned error/retry controls below.
     const reset = (
@@ -150,8 +203,9 @@ export const HomeLayoutEditor = React.memo(function HomeLayoutEditor(props: Read
                     <EditorRowView
                         key={row.id}
                         row={row}
-                        copy={groupCopyOf(rows, row)}
-                        layout={layout}
+                        copy={groupCopies.get(row.id) ?? null}
+                        setHidden={onSetHidden}
+                        setSize={onSetSize}
                         projectionPending={projectionPending}
                         showDivider={index < rows.length - 1 || layout.hiddenSetupStepCount > 0}
                     />
@@ -177,20 +231,7 @@ function rowIcon(row: EditorRow): IconName {
     return findHomeHubBuiltinSection(row.section.id)?.icon ?? 'squares-four';
 }
 
-/**
- * Groups placed from one saved group read the same, so a row says which copy it is among those that share
- * its title (in the order Home shows them); a group with a title of its own needs no such mark.
- */
-function groupCopyOf(rows: readonly EditorRow[], row: EditorRow): ReturnType<typeof widgetGroupCopyPosition> {
-    if (row.section.kind !== 'group') return null;
-    return widgetGroupCopyPosition(
-        rows.flatMap(other => other.section.kind === 'group' ? [other.section] : []),
-        row.section,
-        homeHubSectionTitle,
-    );
-}
-
-function rowSubtitle(row: EditorRow, copy: ReturnType<typeof groupCopyOf>, projectionPending: boolean): string {
+function rowSubtitle(row: EditorRow, copy: WidgetGroupCopyPosition | null, projectionPending: boolean): string {
     if (row.section.kind === 'group') {
         const count = row.section.children.length;
         return copy ? t('widgetFrame.groupCopyOf', { count, ...copy }) : t('widgetFrame.groupCount', { count });
@@ -200,15 +241,16 @@ function rowSubtitle(row: EditorRow, copy: ReturnType<typeof groupCopyOf>, proje
     return findHomeHubBuiltinSection(row.section.id)?.description() ?? t('homeIndex.builtIn');
 }
 
-function EditorRowView(props: Readonly<{
+const EditorRowView = React.memo(function EditorRowView(props: Readonly<{
     row: EditorRow;
-    copy: ReturnType<typeof groupCopyOf>;
-    layout: HomeHubLayout;
+    copy: WidgetGroupCopyPosition | null;
+    setHidden: HomeHubLayout['setHidden'];
+    setSize: HomeHubLayout['setSize'];
     projectionPending: boolean;
     showDivider: boolean;
 }>) {
     const { theme } = useUnistyles();
-    const { row, layout } = props;
+    const { row, setHidden, setSize } = props;
     const title = row.title ?? t('common.loading');
     const alwaysShown = !row.section.hideable;
     // A pressed switch shows its new value at once and its row waits (the reorder owner's treatment) until the
@@ -219,13 +261,13 @@ function EditorRowView(props: Readonly<{
     const shown = !(requestedHidden ?? row.section.hidden);
     const setShown = (next: boolean) => {
         if (pending) return;
-        void layout.setHidden(row.id, !next).catch(() => {});
+        void setHidden(row.id, !next).catch(() => {});
     };
     const sizeChoices = row.section.kind === 'widget' ? resolveWidgetSizeChoicesV1('home', row.section.widget?.sizeDeclaration) : null;
     const size = row.section.kind === 'widget' && row.section.widget && sizeChoices?.defaultSize ? (
         <WidgetSizeControl surface="home" sizes={sizeChoices.sizes}
             size={normalizeWidgetSizeForSurfaceV1('home', row.section.size, row.section.widget?.sizeDeclaration)!}
-            onSet={next => { void layout.setSize(row.id, next).catch(() => {}); }}
+            onSet={next => { void setSize(row.id, next).catch(() => {}); }}
             testID={`home-layout.${row.id}.size`} />
     ) : null;
     const content = (renderHandle: (testID?: string) => React.ReactNode) => (
@@ -262,7 +304,7 @@ function EditorRowView(props: Readonly<{
         </>
     );
     return <EntityFlatReorderRow id={row.id} pending={pending}>{({ renderHandle }) => content(renderHandle)}</EntityFlatReorderRow>;
-}
+});
 
 const styles = StyleSheet.create((theme) => ({
     popoverHeader: {

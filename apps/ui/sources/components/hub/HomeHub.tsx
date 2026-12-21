@@ -35,7 +35,7 @@ import { WidgetGroupFrame } from '@/components/widgets/group/WidgetGroupFrame';
 import { readWidgetGroupTitle } from '@/components/widgets/group/widgetGroupTitle';
 import { WidgetGroupMenuButton } from '@/components/widgets/group/WidgetGroupMenuButton';
 import { WidgetGroupBar } from '@/components/widgets/group/WidgetGroupBar';
-import { buildWidgetGroupMembershipActions, describeWidgetGroup, describeWidgetGroupAmong, resolveWidgetGroupChildSizeLimit, WIDGET_GROUP_ICON, type WidgetGroupOperations } from '@/components/widgets/group/widgetGroupMenu';
+import { buildWidgetGroupMembershipActions, describeWidgetGroup, resolveWidgetGroupChildSizeLimit, resolveWidgetGroupNamesAmong, WIDGET_GROUP_ICON, type WidgetGroupOperations } from '@/components/widgets/group/widgetGroupMenu';
 import { useWidgetCarriedIdentity } from '@/components/widgets/surface/widgetCarriedIdentity';
 import { useWidgetGroupHeaderReading, type WidgetGroupHeaderReading } from '@/components/widgets/group/widgetGroupInputs';
 import { useWidgetGroupCardSource, type WidgetGroupInputReadings } from '@/components/widgets/group/widgetGroupFollowedInputs';
@@ -79,7 +79,7 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { SessionSurfaceEntityDragHandle, SessionSurfaceEntityFeedback, SessionSurfaceEntityTargetFeedback, useSessionSurfaceCarriedStyle, useSessionSurfaceEntityDrag, useSessionSurfaceGeometryRefresh, type SessionSurfaceEntityBinding } from '@/components/sessions/board/SessionSurfaceEntityDrag';
 import { useWidgetMovementAdmission } from '@/components/widgets/surface/useWidgetMovementAdmission';
 import { widgetEntitySourceRef, widgetMovementRefused } from '@/sync/ops/actions/widgetEntityMovement';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { useUnistyles } from 'react-native-unistyles';
 import { useAtmosphere } from '@/components/atmosphere/useAtmosphere';
 import { atmosphereStageStore, useAtmospherePictureShown, useAtmosphereSending, useAtmosphereSendDissolving } from '@/components/atmosphere/atmosphereStage';
@@ -144,6 +144,9 @@ type SlotProps = Readonly<{
     /** Move handles show only while Home is being customized; in view mode a widget's ⋯ is its frame's to show (WidgetFrame). */
     showGrips: boolean;
     groupOperations: WidgetGroupOperations;
+    /** Resolved once per visible layout for O(1) child title and group ordinal lookups. */
+    childTitle: (instanceId: string) => string;
+    groupNames: ReadonlyMap<string, string>;
     /** The carried widget's current placement on its own surface, for a group's width admission. */
     movementSourceItem: WidgetLayoutItemV1 | undefined;
 }>;
@@ -203,21 +206,30 @@ function HubBuiltinSlot(props: SlotProps & Readonly<{
     );
 }
 
-function describeContainer(items: readonly WidgetLayoutItemV1[], groupId: string | undefined, childTitle: (instanceId: string) => string): string {
-    const group = groupId ? items.find((item): item is WidgetLayoutGroupV1 => item.kind === 'group' && item.id === groupId) : undefined;
-    return group ? describeWidgetGroupAmong(items, group, childTitle) : t('common.home');
+function describeContainer(
+    items: readonly WidgetLayoutItemV1[],
+    groupId: string | undefined,
+    childTitle: (instanceId: string) => string,
+    groupNames: ReadonlyMap<string, string>,
+): string {
+    if (!groupId) return t('common.home');
+    const resolved = groupNames.get(groupId);
+    if (resolved !== undefined) return resolved;
+    const group = items.find((item): item is WidgetLayoutGroupV1 => item.kind === 'group' && item.id === groupId);
+    return group ? describeWidgetGroup(group, childTitle) : t('common.home');
 }
 
 /** A Home card's drop target: the line above or below it, in its group when it is grouped. */
 function homeCardTarget(input: Readonly<{ surface: WidgetSurfaceRefV1; items: readonly WidgetLayoutItemV1[]; itemId: string; title: string;
     topLevelIds: readonly string[];
-    groupId: string | undefined; sourceItem: WidgetLayoutItemV1 | undefined; childTitle: (instanceId: string) => string }>): Pick<SessionSurfaceEntityBinding, 'target' | 'pointerDestination' | 'getWidgetAreaTarget'> {
+    groupId: string | undefined; sourceItem: WidgetLayoutItemV1 | undefined; childTitle: (instanceId: string) => string;
+    groupNames: ReadonlyMap<string, string> }>): Pick<SessionSurfaceEntityBinding, 'target' | 'pointerDestination' | 'getWidgetAreaTarget'> {
     return {
         target: widgetLayoutCardDropTarget({ surface: input.surface, items: input.items, itemId: input.itemId, title: input.title,
             topLevelIds: input.topLevelIds,
             // The chooser heads a card's places with the container they are in: its group, or Home.
             groupId: input.groupId, sourceItem: input.sourceItem,
-            groupLabel: describeContainer(input.items, input.groupId, input.childTitle),
+            groupLabel: describeContainer(input.items, input.groupId, input.childTitle, input.groupNames),
             describeGroup: group => describeWidgetGroup(group, input.childTitle) }),
         pointerDestination: (bounds, pointer) => resolveWidgetCardPointerDestination(input.itemId, input.groupId, bounds, pointer),
         getWidgetAreaTarget: () => ({ surface: input.surface, groupId: input.groupId ?? null, itemId: input.itemId,
@@ -233,11 +245,10 @@ function homeCardTarget(input: Readonly<{ surface: WidgetSurfaceRefV1; items: re
  */
 function HubGroupSlot(props: SlotProps & Readonly<{ section: HubGroupSection }>) {
     const phone = !useIsTablet();
-    const { section, layout } = props;
+    const { section, layout, childTitle, groupNames } = props;
     const group = section.group;
     const testID = `home-hub.section.${section.id}`;
-    const childTitle = React.useMemo(() => homeChildTitle(layout.sections), [layout]);
-    const name = describeWidgetGroupAmong(layout.items, group, childTitle);
+    const name = groupNames.get(group.id) ?? describeWidgetGroup(group, childTitle);
     const candidates = React.useMemo(() => section.children.map(child => child.widget ?? null), [section.children]);
     const cells = React.useMemo(() => resolveWidgetGroupCells('home', section.children.map(child => ({ id: child.id, size: child.size }))),
         [section.children]);
@@ -337,7 +348,7 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
     const context = React.useMemo(() => widgetGroupSurfaceContext(HOME_CONTEXT, groupContext, groupLabels), [groupContext, groupLabels]);
     const edit = useWidgetInputsEditor({ instance, candidate: widget, scope, context, audience: 'personal', setInputs: saveInputs, testID });
     const followed = useWidgetGroupCardSource(instance, widget, HOME_CONTEXT, scope?.owner, groupContext, groupLabels, props.parent?.header);
-    const childTitle = React.useMemo(() => homeChildTitle(props.layout.sections), [props.layout]);
+    const childTitle = props.childTitle;
     // Group destinations walk the whole layout and fit each group: the menu asks for them only when it opens.
     const groupActions = () => buildWidgetGroupMembershipActions({ instanceId: instance.id, size: props.section.size, items: props.layout.items,
         topLevelIds: props.topLevelIds, childTitle, operations: props.groupOperations });
@@ -404,7 +415,7 @@ function HubWidgetSlot(props: SlotProps & Readonly<{
                     ...homeCardTarget({ surface: props.homeSurface, items: props.layout.items, itemId: props.section.id,
                         topLevelIds: props.topLevelIds,
                         title: resolveWidgetInstanceTitle(props.section.instance, props.section.widget),
-                        groupId: props.parent?.group.id, sourceItem: props.movementSourceItem, childTitle }),
+                        groupId: props.parent?.group.id, sourceItem: props.movementSourceItem, childTitle, groupNames: props.groupNames }),
                     title: resolveWidgetInstanceTitle(props.section.instance, props.section.widget),
                     getItem: () => props.layout.items.some(item => item.kind === 'widget' ? item.instance.id === props.section.id
                         : item.children.some(child => child.instance.id === props.section.id))
@@ -722,6 +733,15 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     } : null);
     useSessionSurfaceGeometryRefresh(homeDrop.refresh);
     const homeListRef = React.useCallback((node: ScrollView | null) => { listRef.current = node; homeDrop.ref(node); }, [homeDrop.ref]);
+    const language = usePreferredLanguage();
+    const childTitle = React.useMemo(() => {
+        void language;
+        return homeChildTitle(layout.sections);
+    }, [layout.sections, language]);
+    const groupNames = React.useMemo(() => {
+        void language;
+        return resolveWidgetGroupNamesAmong(layout.items, childTitle);
+    }, [layout.items, childTitle, language]);
 
     // Hooks stay above every early return below, so a gate that gives way to the full Home keeps one hook order.
     const listSections = React.useMemo(
@@ -768,7 +788,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const atmosphereSuggestions = firstRun ? 'none' as const : wallpaper || planetSource ? 'pills' as const : 'links' as const;
     const composerSuggestions = heroActive || firstRun ? atmosphereSuggestions : 'tiles' as const;
     const slotProps = { layout, topLevelIds, onCustomize: openCustomize, placeholder: greeting.subtitle, composerSuggestions, onMachineSetupOpenChange: setMachineSetupOpen, tracker: widgetViewport, widgetDrag,
-        customizing: customizeOpen, showGrips: customizeOpen, groupOperations, movementSourceItem: movement.sourceItem, homeSurface: surface };
+        customizing: customizeOpen, showGrips: customizeOpen, groupOperations, childTitle, groupNames, movementSourceItem: movement.sourceItem, homeSurface: surface };
     // Desktop Brief me sits on the greeting's line (lab B0): the hero's headline, or the page header's
     // actions; phone gives it the page's width under the Bots' faces (lab B0p).
     const briefEntry = phone ? null : <VoiceBriefButton open={briefOpen} />;

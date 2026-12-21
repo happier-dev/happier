@@ -47,6 +47,8 @@ export function describeWidgetGroup(
   );
 }
 
+export type WidgetGroupCopyPosition = Readonly<{ index: number; total: number }>;
+
 /**
  * Which copy a group is among the groups that share its name (in the order given), or null when its name is its
  * own. One rule for Customize's rows and for every place a group is named beside others.
@@ -55,12 +57,75 @@ export function widgetGroupCopyPosition<Group extends Readonly<{ id: string }>>(
   groups: readonly Group[],
   group: Group,
   nameOf: (group: Group) => string,
-): Readonly<{ index: number; total: number }> | null {
+): WidgetGroupCopyPosition | null {
   const name = nameOf(group);
   const same = groups.filter((other) => nameOf(other) === name);
   return same.length > 1
     ? { index: same.findIndex((other) => other.id === group.id) + 1, total: same.length }
     : null;
+}
+
+/**
+ * Resolve every group's copy position once across all groups in order (O(G) instead of O(G^2)).
+ * Groups that share a base name get `{ index, total }` (1-based); unique names get `null`.
+ */
+export function resolveWidgetGroupCopyPositions<Group extends Readonly<{ id: string }>>(
+  groups: readonly Group[],
+  nameOf: (group: Group) => string,
+): ReadonlyMap<string, WidgetGroupCopyPosition | null> {
+  const names = new Map<string, string>();
+  const counts = new Map<string, number>();
+  for (const group of groups) {
+    const name = nameOf(group);
+    names.set(group.id, name);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  const seen = new Map<string, number>();
+  const positions = new Map<string, WidgetGroupCopyPosition | null>();
+  for (const group of groups) {
+    const name = names.get(group.id)!;
+    const total = counts.get(name) ?? 0;
+    if (total > 1) {
+      const index = (seen.get(name) ?? 0) + 1;
+      seen.set(name, index);
+      positions.set(group.id, { index, total });
+    } else {
+      positions.set(group.id, null);
+    }
+  }
+  return positions;
+}
+
+/**
+ * Resolve every group's disambiguated display name once per layout (O(G) instead of G(G+2)).
+ * Groups that read alike say which copy they are in layout order (including hidden groups).
+ */
+export function resolveWidgetGroupNamesAmong(
+  items: readonly WidgetLayoutItemV1[],
+  childTitle: (instanceId: string) => string,
+): ReadonlyMap<string, string> {
+  const groups = items.filter((item): item is WidgetLayoutGroupV1 => item.kind === 'group');
+  const baseNames = new Map<string, string>();
+  const counts = new Map<string, number>();
+  for (const group of groups) {
+    const name = describeWidgetGroup(group, childTitle);
+    baseNames.set(group.id, name);
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  const seen = new Map<string, number>();
+  const resolved = new Map<string, string>();
+  for (const group of groups) {
+    const name = baseNames.get(group.id)!;
+    const total = counts.get(name) ?? 0;
+    if (total > 1) {
+      const index = (seen.get(name) ?? 0) + 1;
+      seen.set(name, index);
+      resolved.set(group.id, t('widgetFrame.groupNameCopyOf', { name, index, total }));
+    } else {
+      resolved.set(group.id, name);
+    }
+  }
+  return resolved;
 }
 
 /**

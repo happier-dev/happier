@@ -19,16 +19,17 @@ export function homeHubSectionTitle(section: HomeHubSection<WidgetCandidate>): s
     return builtinTitles.get(section.id)?.() ?? section.id;
 }
 
-/** What a widget or group is called on Home, for group names and menus. */
+/** What a widget or group is called on Home, indexed once per layout for O(1) lookups. */
 export function homeChildTitle(sections: readonly HomeHubSection<WidgetCandidate>[]) {
-    return (instanceId: string): string => {
-        for (const section of sections) {
-            if (section.kind === 'widget' && section.id === instanceId) return homeHubSectionTitle(section);
-            if (section.kind === 'group') {
-                const child = section.children.find(entry => entry.id === instanceId);
-                if (child) return homeHubSectionTitle(child);
+    const titlesById = new Map<string, string>();
+    for (const section of sections) {
+        if (section.kind === 'widget') {
+            titlesById.set(section.id, homeHubSectionTitle(section));
+        } else if (section.kind === 'group') {
+            for (const child of section.children) {
+                titlesById.set(child.id, homeHubSectionTitle(child));
             }
         }
-        return resolveWidgetInstanceTitle(null, null);
-    };
+    }
+    return (instanceId: string): string => titlesById.get(instanceId) ?? resolveWidgetInstanceTitle(null, null);
 }
