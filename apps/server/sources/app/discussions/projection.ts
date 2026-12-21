@@ -1,6 +1,6 @@
 import { DISCUSSION_RECENT_AUTHOR_AVATAR_STACK_V1, DiscussionRoundOutcomeV1StoredSchema, DocEditProposalDispositionV1Schema, type DiscussionCapabilitiesV1, type DiscussionMessageV1, type DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
 import { DiscussionMessageContentV1Schema, DiscussionProducerV1StoredSchema, DiscussionTitleV1Schema } from '@happier-dev/protocol/discussions/content';
-import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/participants';
+import { StoredDiscussionMessageAddressingSchema } from './discussionMessageAddressingStorage';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { type SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 
@@ -115,12 +115,16 @@ export function admitDiscussionStoredMessage(row: DiscussionMessageRow, storageM
     if (disposition && !disposition.success) return discussionFailure('discussion_invalid_content');
     const reply = row.replyTargetV1 == null ? null : DiscussionReplyTargetV1Schema.safeParse(row.replyTargetV1);
     if (reply && !reply.success) return discussionFailure('discussion_invalid_content');
-    const addressing = row.addressingV1 == null ? null : DiscussionMessageAddressingV1Schema.safeParse(row.addressingV1);
+    const addressing = row.addressingV1 == null ? null : StoredDiscussionMessageAddressingSchema.safeParse(row.addressingV1);
     if (addressing && (!addressing.success || addressing.data.throughSeq !== row.seq)) return discussionFailure('discussion_invalid_content');
+
     const producer = row.producerV1 == null ? null : admitDiscussionStoredProducer(row.producerV1);
     if (producer && !producer.success) return discussionFailure('discussion_invalid_content');
     const value: AdmittedDiscussionMessageRow = { ...row, content: content.value, producerV1: producer?.data ?? null,
-        replyTargetV1: reply?.data ?? null, addressingV1: addressing?.data ?? null,
+        replyTargetV1: reply?.data ?? null, addressingV1: addressing ? {
+            throughSeq: addressing.data.throughSeq, participantSessionIds: addressing.data.participantSessionIds,
+            ...(addressing.data.watcherSessionIds ? { watcherSessionIds: addressing.data.watcherSessionIds } : {}),
+        } : null,
         docEditProposalDispositionV1: disposition?.data };
     admissions?.set(row.id, value);
     return discussionSuccess(value);

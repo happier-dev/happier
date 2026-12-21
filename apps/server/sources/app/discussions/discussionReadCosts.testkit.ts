@@ -24,7 +24,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DiscussionTitleV1Schema, DiscussionProducerV1StoredSchema } from '@happier-dev/protocol/discussions/content';
 import { DiscussionReplyTargetV1Schema, type DiscussionAnchorV1, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
-import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/participants';
+import { StoredDiscussionMessageAddressingSchema } from './discussionMessageAddressingStorage';
 import { DocEditProposalDispositionV1Schema } from '@happier-dev/protocol/discussions/models';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -550,7 +550,7 @@ export function discussionReadCostContracts() {
         // Counts bracket the public read, after fixture writes and before response assertions.
         const schemas = { producer: DiscussionProducerV1StoredSchema,
             envelope: createStoredReadSchema(StrictSessionStoredMessageContentEnvelopeSchema),
-            reply: DiscussionReplyTargetV1Schema, addressing: DiscussionMessageAddressingV1Schema,
+            reply: DiscussionReplyTargetV1Schema, addressing: StoredDiscussionMessageAddressingSchema,
             disposition: DocEditProposalDispositionV1Schema };
         const observations = Object.entries(schemas).map(([field, schema]) => ({ field,
             parse: vi.spyOn(schema, 'parse'), safeParse: vi.spyOn(schema, 'safeParse') }));

@@ -35,6 +35,7 @@ import {
   DiscussionMessageIdSchema,
   DiscussionWorkflowProducerV1Schema,
   isDiscussionArtifactEditProposalContentV1,
+  isDiscussionCanvasNodeCommentV1,
   type DiscussionMessageContentV1,
 } from './content.js';
 import {
@@ -201,6 +202,8 @@ export const DiscussionMessageWriteV1Schema = lazyZodSchema(() => z.strictObject
   content: StrictSessionStoredMessageContentEnvelopeSchema,
   /** Write-only classification derived by the sealing host; never a decision. */
   docEditProposal: z.optional(z.literal(true)),
+  /** A sealed Canvas comment uses informational delivery unless it explicitly addresses a Session. */
+  canvasComment: z.optional(z.literal(true)),
   mentionedAccountIds: MentionedAccountIdsSchema,
   mentionedSessionIds: z.optional(MentionedSessionIdsSchema),
   replyTarget: z.optional(DiscussionReplyTargetV1Schema),
@@ -482,6 +485,7 @@ export function buildDiscussionMutationRequestBodyV1(
 ): DiscussionCreateRequestV1 | DiscussionPostRequestV1 | DiscussionRenameRequestV1 {
   if (input.kind === 'create') {
     const authoredContent = DiscussionMessageContentV1Schema.parse(input.firstMessage.authoredContent);
+    const sealed = input.firstMessage.content.t === 'encrypted';
     return DiscussionCreateRequestV1Schema.parse({
       creationLocalId: input.creationLocalId,
       ...(input.creationEqualityEvidenceV1
@@ -502,6 +506,7 @@ export function buildDiscussionMutationRequestBodyV1(
         content: input.firstMessage.content,
         ...buildDiscussionAttachmentBindingsV1(authoredContent, input.firstMessage.content.t),
         ...(isDiscussionArtifactEditProposalContentV1(authoredContent) ? { docEditProposal: true } : {}),
+        ...(sealed && isDiscussionCanvasNodeCommentV1(authoredContent) ? { canvasComment: true } : {}),
         mentionedAccountIds: [...input.firstMessage.mentionedAccountIds],
         ...(input.firstMessage.mentionedSessionIds === undefined ? {} : { mentionedSessionIds: [...input.firstMessage.mentionedSessionIds] }),
         ...(input.firstMessage.replyTarget === undefined ? {} : { replyTarget: input.firstMessage.replyTarget }),
@@ -518,6 +523,7 @@ export function buildDiscussionMutationRequestBodyV1(
       content: input.content,
       ...buildDiscussionAttachmentBindingsV1(authoredContent, input.content.t),
       ...(isDiscussionArtifactEditProposalContentV1(authoredContent) ? { docEditProposal: true } : {}),
+      ...(input.content.t === 'encrypted' && isDiscussionCanvasNodeCommentV1(authoredContent) ? { canvasComment: true } : {}),
       mentionedAccountIds: [...input.mentionedAccountIds],
       ...(input.mentionedSessionIds === undefined ? {} : { mentionedSessionIds: [...input.mentionedSessionIds] }),
       ...(input.replyTarget === undefined ? {} : { replyTarget: input.replyTarget }),

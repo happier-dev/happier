@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { DiscussionMessageContentV1Schema, DiscussionProducerV1Schema, DiscussionProducerV1StoredSchema, DiscussionTitleV1Schema, isDiscussionArtifactEditProposalContentV1, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1, type DiscussionProducerV1 } from '@happier-dev/protocol/discussions/content';
+import { DiscussionMessageContentV1Schema, DiscussionProducerV1Schema, DiscussionProducerV1StoredSchema, DiscussionTitleV1Schema, isDiscussionArtifactEditProposalContentV1, isDiscussionCanvasNodeCommentV1, readDiscussionMentionedParticipantIdsV1, readDiscussionAttachmentReferencesV1, type DiscussionProducerV1 } from '@happier-dev/protocol/discussions/content';
 import type { BinaryBlobReferenceV1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { DiscussionCreateRequestV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionDetailsResponseV1, type DiscussionPostRequestV1, type DiscussionPostResponseV1 } from '@happier-dev/protocol/discussions/api';
 import { serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
@@ -29,6 +29,7 @@ import { withdrawDiscussionInputRepliesInTx } from '@/app/session/messages/sessi
 import { DISCUSSION_MESSAGE_SELECT, projectDiscussionAccountActorsInTx, projectDiscussionMessageV1, validateDiscussionStoredContent, admitDiscussionStoredMessage, type AdmittedDiscussionMessageRow, type DiscussionMessageRow } from './projection';
 import { findAdmittedExternalTaskDiscussionIdsInTx, projectDiscussionForViewerInTx, readDiscussionRowInTx } from './queries';
 import { DISCUSSION_SELECT } from './discussionRow';
+import type { StoredDiscussionMessageAddressing } from './discussionMessageAddressingStorage';
 import { projectDiscussionMessageDeliveriesInTx } from './deliveryProjection';
 import { initializeDiscussionReadBaselinesInTx } from './readState';
 import { DiscussionCreationRejectedError, reconcileDiscussionCreationIdentityRace } from './createIdentityReconciliation';
@@ -54,6 +55,7 @@ type Intent = Readonly<{
     localId: string; content: StrictSessionStoredMessageContentEnvelope; mentionedAccountIds: readonly string[];
     mentionedSessionIds: readonly string[];
     docEditProposal: boolean;
+    canvasComment?: boolean;
     plainAttachmentReferences: readonly BinaryBlobReferenceV1[] | null;
     replyTarget?: DiscussionReplyTargetV1; evidence: SessionMutationEqualityEvidenceV1;
 }>;
@@ -69,16 +71,19 @@ function messageIntent(mode: StorageMode, request: DiscussionPostRequestV1): Int
         ...(request.replyTarget ? { replyTarget: request.replyTarget } : {}) };
     if (request.content.t === 'encrypted') {
         return request.requestEqualityEvidenceV1?.kind === 'e2eeTag'
-            ? { ...base, docEditProposal: request.docEditProposal === true, plainAttachmentReferences: null,
+            ? { ...base, docEditProposal: request.docEditProposal === true, canvasComment: request.canvasComment === true, plainAttachmentReferences: null,
                 evidence: request.requestEqualityEvidenceV1 } : { error: 'discussion_invalid_content' };
     }
     const content = DiscussionMessageContentV1Schema.safeParse(request.content.v);
     if (!content.success) return { error: 'discussion_invalid_content' };
     const docEditProposal = isDiscussionArtifactEditProposalContentV1(content.data);
-    if (request.docEditProposal && !docEditProposal) return { error: 'discussion_invalid_content' };
+    const canvasComment = isDiscussionCanvasNodeCommentV1(content.data);
+    if ((request.docEditProposal && !docEditProposal) || (request.canvasComment && !canvasComment)) {
+        return { error: 'discussion_invalid_content' };
+    }
     const mentions = readDiscussionMentionedParticipantIdsV1(content.data);
     if (!isDeepStrictEqual(mentions.mentionedSessionIds, sessionIds)) return { error: 'discussion_invalid_mention' };
-    return { ...base, docEditProposal, plainAttachmentReferences: readDiscussionAttachmentReferencesV1(content.data),
+    return { ...base, docEditProposal, canvasComment, plainAttachmentReferences: readDiscussionAttachmentReferencesV1(content.data),
         mentionedAccountIds: [...new Set([...ids, ...mentions.mentionedAccountIds])], evidence: { kind: 'plainDigest', digest: computeSessionMutationEqualityPlainDigestV1(
         serializeDiscussionMutationEqualityIntentV1({ kind: 'post', content: content.data, mentionedAccountIds: ids, mentionedSessionIds: sessionIds,
             attachments: request.attachments, ...(request.replyTarget ? { replyTarget: request.replyTarget } : {}) }),
@@ -137,6 +142,7 @@ async function insertMessageInTx(tx: Tx, input: Readonly<{
     discussionId: string; actorAccountId: string | null; seq: number; intent: Intent; producer?: DiscussionProducerV1; at: Date;
     addressedSessionIds?: readonly string[];
     watcherSessionIds?: readonly string[];
+    informationalSessionIds?: readonly string[];
     publicReview?: Readonly<{
         publicReviewGuestHash: string | null; publicReviewReplyGuestHash: string | null;
         publicReviewEmail?: PublicShareReviewCommentInputV1['email'];
@@ -151,7 +157,9 @@ async function insertMessageInTx(tx: Tx, input: Readonly<{
         ...(input.producer ? { producerV1: input.producer } : {}),
         ...(input.intent.replyTarget ? { replyTargetV1: input.intent.replyTarget } : {}),
         addressingV1: { throughSeq: input.seq, participantSessionIds: [...input.addressedSessionIds ?? []],
-            ...(input.watcherSessionIds?.length ? { watcherSessionIds: [...input.watcherSessionIds] } : {}) },
+            ...(input.watcherSessionIds?.length ? { watcherSessionIds: [...input.watcherSessionIds] } : {}),
+            ...(input.informationalSessionIds?.length ? { informationalSessionIds: [...input.informationalSessionIds] } : {}),
+        } satisfies StoredDiscussionMessageAddressing,
         ...(mentionedAccountIds.length ? { mentions: { create: mentionedAccountIds.map(accountId => ({ accountId })) } } : {}),
     }, select: DISCUSSION_MESSAGE_SCALAR_SELECT });
     return {
@@ -499,7 +507,8 @@ export async function createDiscussionInTx(
         participantAccountIds: [...readers].filter(accountId => accountId !== ownerAccountId),
     });
     const addressed = await admitAddressedParticipantsInTx(tx, { ...input, authentication: creatorAuthentication,
-        discussionId: row.id, mentionedSessionIds: intent.mentionedSessionIds, producer, sourceAdapter: createdSourceAdapter });
+        discussionId: row.id, mentionedSessionIds: intent.mentionedSessionIds, producer,
+        canvasComment: intent.canvasComment, sourceAdapter: createdSourceAdapter });
     if (!addressed.ok) throw new DiscussionCreationRejectedError(addressed.error);
     const first = await insertMessageInTx(tx, { discussionId: row.id, actorAccountId: input.actorAccountId, seq: 1,
         intent, producer, at: now, ...addressed.value });
@@ -604,8 +613,9 @@ async function admitProducerInTx(tx: Tx, input: ExactDiscussion & Readonly<{
 async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & Readonly<{
     mentionedSessionIds: readonly string[]; producer?: DiscussionProducerV1; informationalReturn?: boolean;
     parentProducerV1?: unknown;
+    canvasComment?: boolean;
     sourceAdapter?: ResourceContextStorageAdapter;
-}>): Promise<DiscussionResult<{ addressedSessionIds: string[]; watcherSessionIds: string[] }>> {
+}>): Promise<DiscussionResult<{ addressedSessionIds: string[]; watcherSessionIds: string[]; informationalSessionIds: string[] }>> {
     const mentions = new Set(input.mentionedSessionIds);
     const ids = new Set(mentions);
     const humanPost = !input.producer && !input.informationalReturn;
@@ -621,7 +631,7 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
             ...(humanPost ? [{ answerPolicy: 'every_message', sessionId: { not: null } }] : [])] },
         select: { sessionId: true, answerPolicy: true, session: { select: { archivedAt: true } } } });
     if ([...ids].some(id => !participants.some(participant => participant.sessionId === id))) return discussionFailure('discussion_invalid_mention');
-    const eligible: Array<Readonly<{ sessionId: string; watcher: boolean }>> = [];
+    const eligible: Array<Readonly<{ sessionId: string; watcher: boolean; informational: boolean }>> = [];
     for (const participant of participants) {
         if (!participant.sessionId || !discussionParticipantCanAnswerV1(participant.answerPolicy)) continue;
         if (participant.answerPolicy === 'watches_and_speaks_up') {
@@ -636,9 +646,12 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
             if (ids.has(participant.sessionId)) return discussionFailure('discussion_subject_ineligible');
             continue;
         }
+        const informational = humanPost && input.canvasComment === true && !mentions.has(participant.sessionId)
+            && (ids.has(participant.sessionId) || participant.answerPolicy === 'every_message');
         eligible.push({
             sessionId: participant.sessionId,
-            watcher: participant.answerPolicy === 'watches_and_speaks_up' && !ids.has(participant.sessionId),
+            watcher: informational || (participant.answerPolicy === 'watches_and_speaks_up' && !ids.has(participant.sessionId)),
+            informational,
         });
     }
     // Invitation admitted the binding through actual Session control and G.
@@ -653,7 +666,8 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
     });
     if (!disclosure.ok) return discussionFailure('discussion_access_forbidden');
     const watchers = eligible.filter(participant => participant.watcher).map(participant => participant.sessionId);
-    return discussionSuccess({ addressedSessionIds: addressed.sort(), watcherSessionIds: watchers.sort() });
+    const informationalSessionIds = eligible.filter(participant => participant.informational).map(participant => participant.sessionId).sort();
+    return discussionSuccess({ addressedSessionIds: addressed.sort(), watcherSessionIds: watchers.sort(), informationalSessionIds });
 }
 
 /** The one append writer owns sequence, retry equality, targets, authorship and fanout.
@@ -794,6 +808,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     const addressed = await admitAddressedParticipantsInTx(tx, { ...input, authentication, producer, parentProducerV1,
         mentionedSessionIds: intent.mentionedSessionIds,
         informationalReturn: returnProgress !== null || input.workflowReturn !== undefined,
+        canvasComment: intent.canvasComment,
         sourceAdapter: postSourceAdapter });
     if (!addressed.ok) return addressed;
     // New addressed questions disclose the source again; ordinary chat and

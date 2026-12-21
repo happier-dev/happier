@@ -1041,6 +1041,16 @@ a rekey or draft migration. Plain rows convert; encrypted legacy rows without re
 envelopes remain unavailable through the existing `keyReadiness: false` state. Old
 Session-addressed drafts remain stored and are not read at the new Discussion address.
 
+In 0.3 development, a person's Canvas Comment carries its existing reply ancestry into
+Follow. A Session reached through the parent or its Every message policy can receive the
+note as context under its Follow settings. An explicit Session mention carries an answer
+obligation. The Home records which recipients received the contextual addressing in its
+private stored snapshot. The public message still exposes the same watcher and participant
+lists. Ordinary watches still honor the participant's current watch preference. Older
+stored snapshots without the contextual classification retain their original watch handling.
+The schema-tolerant Home reader and writer move together in development. An earlier 0.3
+build with a strict snapshot reader cannot read a newly written contextual address.
+
 ### Discussion client data and controls
 
 In unreleased 0.3 source, Get a second opinion and Discuss open the shared

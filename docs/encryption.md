@@ -6278,6 +6278,11 @@ encryption material. Inner title/message schemas remain under
 logic. Resource grants and recipient envelopes consume the same policy owner as
 Artifacts, with Discussion-specific persistence.
 
+The sealing host marks Canvas comments with write-only routing metadata alongside
+the encrypted envelope. Discussion can deliver the comment to an admitted
+answering agent as information while retaining its reply parent. An explicit
+Session mention still requests an answer.
+
 Discussion access is decided before recipient-envelope projection. Revocation
 retains the opaque `(Discussion, recipient Account)` tuple but makes it inert: it
 is not projected and never grants access. If that Account later regains access,
