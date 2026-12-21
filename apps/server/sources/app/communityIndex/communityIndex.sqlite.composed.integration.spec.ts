@@ -10,7 +10,7 @@ import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1, CommunityIndexListingReadV1Schema,
     CommunityIndexListingV1Schema, CommunityIndexPublisherPreviewV1Schema, freezeRegistryWorkflowV1,
-    RegistryItemPayloadV1Schema } from '@happier-dev/protocol/registries';
+    RegistryItemPayloadV1Schema, RegistryItemV1Schema } from '@happier-dev/protocol/registries';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import tweetnacl from 'tweetnacl';
 
@@ -108,7 +108,7 @@ describe('Community Index through the server API', () => {
         }, { authentication: 'real' });
     });
 
-    it('rejects local schedule controls on publish and projects legacy rows as inert recipes', async () => {
+    it('refuses fixed author bindings on publish and serves legacy Workflow versions as portable recipes', async () => {
         harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
         const creator = await db.account.create({ data: { publicKey: 'portable-schedule-creator' } });
         const native = await auth.createToken(creator.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
@@ -116,11 +116,16 @@ describe('Community Index through the server API', () => {
             galleryKeys: [], tags: [], cover: null, category: null, license: 'CC0-1.0', publisherByline: 'Release author' };
         const portable = {
             kind: 'workflow', format: 'store-workflow.v1', version: '1',
-            definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'notes',
-                document: { text: 'Write release notes', references: [], attachments: [] } }] },
+            definition: { version: 1, inputs: [], defaults: {}, blocks: [{
+                kind: 'action', id: 'notes', actionId: 'projects.compute.exec',
+                input: { title: { kind: 'literal', value: 'Write release notes' } },
+            }] },
             automations: [{ name: 'Write notes', triggers: [{ kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1800000000000 } }] }],
         };
-        const legacy = { ...portable, automations: [{ ...portable.automations[0], triggers: [{
+        const authorDefinition = { ...portable.definition, blocks: portable.definition.blocks.map(block => ({
+            ...block, input: { ...block.input, cwd: { kind: 'literal', value: '/publisher/private' } },
+        })) };
+        const legacy = { ...portable, definition: authorDefinition, automations: [{ ...portable.automations[0], triggers: [{
             ...portable.automations[0]!.triggers[0], defaultApprovalProfileId: 'publisher-private-profile',
         }] }] };
         const slug = 'legacy-portable-schedule';
@@ -135,14 +140,18 @@ describe('Community Index through the server API', () => {
             const write = await app.inject({ method: 'POST', url: '/v1/community-index/listings', headers: bearer(native),
                 payload: { ...metadata, slug: 'new-portable-schedule', version: portable.version, payload: legacy } });
             expect.soft(write.statusCode).toBe(400);
+            const fixed = await app.inject({ method: 'POST', url: '/v1/community-index/listings', headers: bearer(native),
+                payload: { ...metadata, slug: 'fixed-workflow-input', version: portable.version,
+                    payload: { ...portable, definition: authorDefinition } } });
+            expect.soft(fixed.statusCode).toBe(400);
 
             const url = `/v1/community-index/listings/${slug}/versions/${version.version}`;
             const cold = await app.inject(url);
             expect(cold.statusCode).toBe(200);
-            expect.soft(cold.json().payload.automations).toEqual(portable.automations);
+            expect.soft(RegistryItemV1Schema.parse(cold.json()).payload).toEqual(portable);
             const read = await readCommunityIndexVersion(slug, version.version, undefined);
             if (read.status !== 'ready') throw new Error('Expected the stored Workflow version');
-            const oldTag = makeHttpEntityTag(JSON.stringify([read.value.summary, version.id, version.createdAt]));
+            const oldTag = makeHttpEntityTag(JSON.stringify([read.value.summary, version.id, version.createdAt, 'portable-schedules']));
             const previouslyCached = await app.inject({ url, headers: { 'if-none-match': oldTag } });
             expect.soft(previouslyCached.statusCode).toBe(200);
             expect((await app.inject({ url, headers: { 'if-none-match': cold.headers.etag! } })).statusCode).toBe(304);

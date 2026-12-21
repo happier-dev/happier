@@ -1946,6 +1946,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
     encryption: Encryption | null;
     artifactDataKeys: ArtifactDataKeyCache;
     getArtifact: (artifactId: string) => DecryptedArtifact | undefined;
+    submitUpdate?: (update: ArtifactUpdateRequest) => Promise<ArtifactUpdateResponse>;
     updateArtifact: (artifact: DecryptedArtifact, acknowledgement: Extract<ArtifactUpdateResponse, { success: true }>) => void;
 }): Promise<void> {
     const { credentials, artifactId, header, encryption, artifactDataKeys, getArtifact, updateArtifact } = params;
@@ -2087,9 +2088,10 @@ export async function updateArtifactWithHeaderViaApi(params: {
     if (kind !== undefined) updateRequest.kind = kind;
     if (params.memoryDecisionSource) updateRequest.memoryDecisionSource = params.memoryDecisionSource;
     throwIfAborted(params.signal);
-    const response = await updateArtifactApi(credentials, artifactId, updateRequest, { request: params.request, readTransport: params.readTransport,
-        signal: params.signal, serverId: params.serverId, authorityCeiling: params.authorityCeiling,
-        approvalProfileRulesUnchanged: params.approvalProfileRulesUnchanged });
+    const response = params.submitUpdate ? await params.submitUpdate(updateRequest)
+        : await updateArtifactApi(credentials, artifactId, updateRequest, { request: params.request, readTransport: params.readTransport,
+            signal: params.signal, serverId: params.serverId, authorityCeiling: params.authorityCeiling,
+            approvalProfileRulesUnchanged: params.approvalProfileRulesUnchanged });
 
     if (!response.success) {
         // Handle version mismatch

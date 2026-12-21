@@ -591,8 +591,8 @@ export type DeploymentsActionInputById = {
             repository?: ActionDtoShape_49531d7a13e3a6bb;
             targetLinkId?: undefined;
             providerIdentity?: undefined | ActionDtoShape_8e124a1cc130c17c;
-            productionBranch?: string | undefined;
             expectedTargetLinkRevision?: undefined;
+            productionBranch?: string | undefined;
             sourceMethod?: 'gitIntegration' | 'upload' | undefined;
             repositoryAccess?: ActionDtoShape_0d59ccd7c04f15b4;
             preparedNative?: ActionDtoShape_9f0e02f233fd824b;
@@ -679,8 +679,8 @@ export type DeploymentsActionInputById = {
         expectedRevision: number;
         targetLinkId: string;
         environmentId: string;
-        expectedTargetLinkRevision: number;
         requestKey: string;
+        expectedTargetLinkRevision: number;
         detachKeepRunning?: boolean | undefined;
         teardownDeploymentId?: string | undefined;
     };
@@ -928,8 +928,8 @@ export type DeploymentsActionInputById = {
         expectedRevision: number;
         targetLinkId: string;
         environmentId: string;
-        expectedTargetLinkRevision: number;
         requestKey: string;
+        expectedTargetLinkRevision: number;
         volumes?: ActionDtoShape_136d615f83ce78c7;
     } | {
         reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
@@ -937,8 +937,8 @@ export type DeploymentsActionInputById = {
         expectedRevision: number;
         targetLinkId: string;
         environmentId: string;
-        expectedTargetLinkRevision: number;
         requestKey: string;
+        expectedTargetLinkRevision: number;
         dataCreation: ActionDtoShape_fba563d7bcad809b;
         machines?: string[] | undefined;
         volumes?: ActionDtoShape_136d615f83ce78c7;
@@ -949,8 +949,8 @@ export type DeploymentsActionInputById = {
         expectedRevision: number;
         targetLinkId: string;
         environmentId: string;
-        expectedTargetLinkRevision: number;
         requestKey: string;
+        expectedTargetLinkRevision: number;
         machines?: string[] | undefined;
         volumes?: ActionDtoShape_136d615f83ce78c7;
         removeEnvironment?: true | undefined;
@@ -970,8 +970,8 @@ export type DeploymentsActionInputById = {
         expectedRevision: number;
         targetLinkId: string;
         environmentId: string;
-        expectedTargetLinkRevision: number;
         requestKey: string;
+        expectedTargetLinkRevision: number;
         detachKeepRunning: true;
         reason: 'decommission' | 'manual' | 'move' | 'previewClosed';
         teardownDeploymentId?: string | undefined;

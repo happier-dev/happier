@@ -383,7 +383,8 @@ import type {
 } from '../../workflows/actionsV1.js';
 import type { WorkflowAcceptedAuthorizationV1, WorkflowApprovedOperationV1, WorkflowRunStartedByV1 } from '../../workflows/workflowDefinitionV1.js';
 import type { WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
-import type { WorkflowActionIdV1 } from '../actionIds.js';
+import type { WorkflowActionIdV1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1 } from '../actionIds.js';
+import type { ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
 
 export type {
   ActionExecuteFailure,
@@ -1609,6 +1610,9 @@ type WorkflowActionExecuteArgsV1 = {
   } & (TActionId extends 'workflow.definition.capture' ? {
     /** Host-private composition of authorized source reads after family admission; never serialized. */
     captureDefinition?: (context: ActionExecutorContext) => Promise<unknown>;
+  } : TActionId extends typeof WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1 ? {
+    /** Expected revision from the already-admitted generic Artifact delete. */
+    admittedArtifactDeleteRevision?: ArtifactRevisionV1;
   } : {})>
 }[WorkflowActionIdV1];
 

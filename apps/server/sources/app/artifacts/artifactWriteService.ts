@@ -2231,6 +2231,9 @@ export async function deleteArtifact(params: {
                     ...(params.artifactWhereGuard ? { AND: [params.artifactWhereGuard] } : {}),
                 }, data: { deletedAt } });
                 if (retired.count !== 1) throw new ArtifactDeleteVersionConflictError();
+                await tx.publicSessionShare.deleteMany({ where: {
+                    workflowSourceArtifactId: artifactId, createdByUserId: actorUserId,
+                } });
                 if (decodeArtifactKindV1(artifact.kind).kindHint === APPROVAL_PROFILE_ARTIFACT_KIND_V1) {
                     await withdrawBoundApiTokenGrantsInTx(tx, { accountId: actorUserId, profileId: artifactId, cause: 'deleted', now: deletedAt });
                 }

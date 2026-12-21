@@ -410,6 +410,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     const definitions = createWorkflowDefinitionActions({
         artifactStore: {
             ...workflowArtifactStore,
+            readPublicLinkResource: (id, signal) => account.readArtifactPublicLinkResource(id, signal, { prepareRecipientKeys: false }),
             readListScope: () => ({ accountId: account.accountId, homeId: account.serverIdentityId ?? account.serverId }),
         },
         readWorkflowTriggerSummaries: (definitionIds) => triggers.readWorkflowSummaries(definitionIds),
@@ -944,6 +945,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const context = normalizeAccountCallerContext(rawArgs.context);
         if (!context) return unavailable;
         const args = context === rawArgs.context ? rawArgs : { ...rawArgs, context };
+        if ('admittedArtifactDeleteRevision' in args && args.admittedArtifactDeleteRevision) return executeAccount(args);
         const restrictedResource = args.context.externalActionTarget && args.context.externalActionTarget.kind !== 'machine';
         const savedOccurrence = args.actionId === 'workflow.trigger.run_now';
         const startingRun = args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;

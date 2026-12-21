@@ -51,6 +51,7 @@ import type { SharedArtifactFolderActionIdV1 } from '@happier-dev/protocol/promp
 import { completeSharedFolderMutationV1, prepareChangedSharedFolderArtifactKeysV1, completeArtifactAccessMutationPreparationV1, runArtifactRecipientKeyPreparationV1, sealArtifactRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import type { ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import type { ArtifactCallerAccessV1, ArtifactAccessGrantSetInputV1, ArtifactAccessGrantRemoveInputV1, ArtifactPublicLinkActionIdV1, ArtifactPublicLinkIssuedV1, ArtifactSavedByV1, ArtifactWorkspaceSourceV1, ArtifactRevisionProvenanceV1, ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactListSelectionOptionsV1 } from '@happier-dev/protocol';
+import { readWorkflowPublicShareCopyMutationFromArtifactUpdateV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { ARTIFACT_APPROVAL_PROFILE_RULES_UNCHANGED_QUERY_V1, ArtifactJsonUpdateHttpInputV1Schema, bindReviewWorkflowLinkArtifactMutationV1,
   readReviewWorkflowLinkArtifactResultV1, type ArtifactJsonUpdateHttpInputV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { ScheduledMediaWorkerRecipientSchema } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
@@ -70,7 +71,7 @@ import { isArtifactReadHeaderVersionAvailableV1 } from '@happier-dev/protocol/ar
 import { artifactHtmlBundleFromBodyV1, isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { listArtifactHeadersV1, requireArtifactKindCoverageV1, requireArtifactSharedFolderListScopeV1, type ArtifactListPageOptionsV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
-import { deriveArtifactStoredKindV1, tryDeriveArtifactStoredKindV1, ArtifactKindCoverageV1Schema, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1,
+import { deriveArtifactStoredKindV1, tryDeriveArtifactStoredKindV1, isWorkflowPublicationHeaderV1, ArtifactKindCoverageV1Schema, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1,
   writeArtifactKindBatchesV1, type ArtifactKindCoverageV1, type ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -657,7 +658,7 @@ export function createAccountArtifactStore(params: Readonly<{
     } catch { return false; }
   };
   const writeKind = async (header: Readonly<Record<string, unknown>>) =>
-    ((resolveArtifactDataKeyPurposeV1(header.kind) === 'account-notice') || await supportsQueryHints())
+    ((resolveArtifactDataKeyPurposeV1(header.kind) === 'account-notice') || isWorkflowPublicationHeaderV1(header) || await supportsQueryHints())
     ? tryDeriveArtifactStoredKindV1(header) : undefined;
   // Account-mode conversion retains Artifact ids. A miss at the mode-private
   // digest therefore consults the incumbent private list, not a second index.
@@ -1105,7 +1106,7 @@ export function createAccountArtifactStore(params: Readonly<{
       : await openCodec(contentCredentials, stored.dataEncryptionKey, stored.encryptionMode, resolveArtifactDataKeyPurposeV1(stored.kindHint));
     const header = decode(codec, stored.header);
     if (!header || typeof header !== 'object' || Array.isArray(header)) throw new ArtifactEncryptionMaterialUnavailableError();
-    return { artifactId: stored.id, access: stored.access, header: header as Readonly<Record<string, unknown>>,
+    return { artifactId: stored.id, ownerAccountId: stored.ownerAccountId, access: stored.access, header: header as Readonly<Record<string, unknown>>,
       body: decodeBody(codec, stored.body), encryptionMode: codec.mode, dataKey: codec.dataKey,
       revision: { headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion } };
   };
@@ -1922,6 +1923,23 @@ export function createAccountArtifactStore(params: Readonly<{
           shareableServerUrl: resolveServerHttpBaseUrl(),
           resolveOwnerSealRecipient: signal => readOwnerSealRecipient(signal, authorizationHeaders),
           read: (id, signal) => readKeyholdingContent(id, { signal, authorizationHeaders }),
+          writeWorkflowPublicCopy: async ({ expectedRevision, idScope, ...copy }) => {
+            if (!expectedRevision) {
+              await create({ ...copy, idScope, authorizationHeaders });
+              return;
+            }
+            const result = await update({ ...copy, expectedRevision, authorizationHeaders });
+            if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+          },
+          commitWorkflowPublicCopy: async ({ expectedRevision, idScope: _idScope, ...copy }, publish) => {
+            if (!expectedRevision) throw new Error('Workflow copy update requires an existing revision');
+            const prepared = await prepareJsonUpdate({ ...copy, expectedRevision, authorizationHeaders });
+            if (!prepared.ok) throw Object.assign(new Error(prepared.error), { code: prepared.errorCode });
+            await prepared.assertCurrent();
+            const acknowledged = await publish(readWorkflowPublicShareCopyMutationFromArtifactUpdateV1(prepared.mutation));
+            await prepared.afterCommit();
+            return acknowledged.result;
+          },
           request: request => requestPublicLink(request, authorizationHeaders),
         })(args);
         if (args.actionId === 'artifact.public_link.revoke' && args.input && typeof args.input === 'object' && 'shareId' in args.input && typeof args.input.shareId === 'string') {

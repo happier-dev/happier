@@ -31,7 +31,9 @@ export function resolveStoredContentPublicShareOrigin(shareId: string, env: Node
     return resolveStoredContentPublicShareDelivery(shareId, env)?.origin ?? null;
 }
 
-/** Isolated Artifact public links retain the private preview's per-Artifact hostname. */
-export function resolveStoredContentPublicShareSubjectOrigin(subject: Readonly<{ id: string; artifactId: string | null }>, env: NodeJS.ProcessEnv = process.env): string | null {
-    return resolveStoredContentPublicShareOrigin(subject.artifactId ?? subject.id, env);
+/** Existing viewers keep their isolation scope when an owner converts a link to a frozen copy. */
+export function resolveStoredContentPublicShareSubjectOrigin(subject: Readonly<{
+    id: string; artifactId: string | null; viewerOriginArtifactId?: string | null;
+}>, env: NodeJS.ProcessEnv = process.env): string | null {
+    return resolveStoredContentPublicShareOrigin(subject.viewerOriginArtifactId ?? subject.artifactId ?? subject.id, env);
 }

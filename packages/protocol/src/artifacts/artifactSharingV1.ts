@@ -4,7 +4,7 @@ import type { ArtifactBodyV1 } from './artifactBinaryV1.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, PROMPT_DOC_ARTIFACT_KIND_V2, PROMPT_BUNDLE_ARTIFACT_KIND_V2,
   WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, THEME_PROFILE_ARTIFACT_KIND_V1, APPROVAL_PROFILE_ARTIFACT_KIND_V1, getArtifactContentDeliveryPolicyV1,
   DESIGN_WORK_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_PREVIEW_ARTIFACT_KIND_V1, ASSET_PACK_ARTIFACT_KIND_V1,
-  isDesignArtifactKindV1, type ArtifactContentDeliveryPolicyV1 } from './artifactKindV1.js';
+  isDesignArtifactKindV1, WORKFLOW_PUBLICATION_INDEXED_KIND_V1, type ArtifactContentDeliveryPolicyV1 } from './artifactKindV1.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, ProjectSetupContentV1Schema, ProjectSharedSetupV1Schema } from '../projects/projectSetupV1.js';
 import { isArtifactHtmlHeaderV1 } from './artifactHtmlV1.js';
 import { APPROVAL_ARTIFACT_KINDS_V1, SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '../approvals/approvalArtifactKindV1.js';
@@ -313,6 +313,8 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
     publicLinkAllowed: false, useKind: 'open', requiresTextBody: false },
   { ...privatePolicy, kind: REVIEW_ARTIFACT_KIND_V1, adapter: reviewArtifactSharingAdapterV1,
     addressedReadAllowed: true, ownerDeleteAllowed: true, peopleSharingAllowed: true, useKind: 'review', requiresTextBody: true },
+  { ...documentPolicy, kind: WORKFLOW_PUBLICATION_INDEXED_KIND_V1, useKind: 'open', requiresTextBody: true,
+    browserListed: false, peopleSharingAllowed: false },
   { ...documentPolicy, kind: DESIGN_WORK_ARTIFACT_KIND_V1, publicLinkAllowed: false, signedInLinkAllowed: true,
     useKind: 'open', requiresTextBody: false },
   { ...documentPolicy, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, publicLinkAllowed: false, signedInLinkAllowed: true,

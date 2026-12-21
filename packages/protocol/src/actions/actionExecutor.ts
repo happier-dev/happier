@@ -1,6 +1,6 @@
 import { WorkflowDefinitionGetResultV1Schema, WorkflowActionOutputSchemasV1 } from '../workflows/actionsV1.js';
 import { adoptStoreWorkflow, checkStoreCopyUpdate, readStoreCopyWorkflowVersion, applyStoreCopyWorkflowUpdate, type WorkflowStorePorts } from './executor/workflowStoreActions.js';
-import { WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
+import { WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SERVERS_LIST_ACTION_ID_V1 } from './actionIds.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
@@ -279,7 +279,7 @@ import { PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 }
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from './specs/projectStartersActionIdsV1.js';
 import { isProjectSetupSetChildInputV1 } from '../projects/projectSetupSetV1.js';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
-import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, isWorkflowPublicationHeaderV1 } from '../artifacts/artifactKindV1.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
 import { resolveActionOriginationPreferenceFailureV1 } from './executor/actionOriginationPreferences.js';
 import { UsageSourceActionIdSchema, USAGE_SOURCE_ACTION_INPUT_SCHEMAS } from '../usage/usageSources.js';
@@ -471,7 +471,7 @@ import { isPluginDevLoopActionIdV1, isRuntimeActionIdV1, isSessionAccessActionId
 import { WorkflowActionInputSchemasV1 } from '../workflows/actionsV1.js';
 import { executeWorkflowDiscussionRoundProjectV1 } from './executor/workflowDiscussionRound.js';
 import { ArtifactAccessActionIdV1Schema, ArtifactAccessActionInputSchemasV1, ArtifactAccessActionOutputSchemasV1 } from '../artifacts/artifactAccessV1.js';
-import { ArtifactActionIdV1Schema, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '../artifacts/artifactActionsV1.js';
+import { ArtifactActionIdV1Schema, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactDeleteInputV1Schema } from '../artifacts/artifactActionsV1.js';
 import { SocialScheduledPostActionIdV1Schema, SocialScheduledPostActionOutputSchemasV1 } from '../growth/socialScheduledPostActionsV1.js';
 import { SOCIAL_SCHEDULED_POST_ACTION_V1 } from '../growth/actionIdsSocialPostsV1.js';
 import { BotTemplateActionIdV1Schema, BotTemplateActionOutputSchemasV1,
@@ -6470,6 +6470,21 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             if (!dismiss && !markRead) return internalKindRefusal;
           }
           ctx.signal?.throwIfAborted();
+          if (ownerDelete && current.header.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 && !isWorkflowPublicationHeaderV1(current.header)) {
+            if (!deps.workflowAction) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+            const { artifactId, expectedRevision } = ArtifactDeleteInputV1Schema.parse(artifactInput);
+            const deleted = await deps.workflowAction({
+              actionId: WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1,
+              input: { definitionId: artifactId }, context: ctx, signal: ctx.signal,
+              admittedArtifactDeleteRevision: expectedRevision,
+            });
+            const failure = readActionFailureEnvelope(deleted);
+            if (failure) return failure;
+            const result = WorkflowActionOutputSchemasV1[WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1].safeParse(deleted);
+            if (!result.success || result.data.definitionId !== artifactId)
+              return invalidActionOutputFailure(result.success ? undefined : result.error);
+            return { ok: true, result: { artifactId, deleted: result.data.deleted } };
+          }
         }
         const result = await deps.artifactAction({ actionId: artifactActionId,
           input: artifactInput, context: ctx,

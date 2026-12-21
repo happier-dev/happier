@@ -193,6 +193,7 @@ export function createCliWorkflowFamily(
         prepareRecipients: false,
         includeSharedAudience: false,
       }),
+      readPublicLinkResource: (id, signal) => roleArtifactStore!.readKeyholdingContent(id, { signal }),
       readListScope: () => actorAccountId ? { accountId: actorAccountId, homeId: actionHomeId } : null,
     },
       readWorkflowTriggerEvents: (input) => {

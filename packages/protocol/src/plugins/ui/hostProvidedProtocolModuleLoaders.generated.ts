@@ -329,6 +329,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/actions/executor/workflowDiscussionRound': () => require('@happier-dev/protocol/actions/executor/workflowDiscussionRound'),
     '@happier-dev/protocol/actions/executor/workflowInvocationRecoveryProgress': () => require('@happier-dev/protocol/actions/executor/workflowInvocationRecoveryProgress'),
     '@happier-dev/protocol/actions/executor/workflowMaterializationHost': () => require('@happier-dev/protocol/actions/executor/workflowMaterializationHost'),
+    '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy': () => require('@happier-dev/protocol/actions/executor/workflowPublicLinkCopy'),
     '@happier-dev/protocol/actions/executor/workflowRoundContext': () => require('@happier-dev/protocol/actions/executor/workflowRoundContext'),
     '@happier-dev/protocol/actions/executor/workflowRunActions': () => require('@happier-dev/protocol/actions/executor/workflowRunActions'),
     '@happier-dev/protocol/actions/executor/workflowRunApproval': () => require('@happier-dev/protocol/actions/executor/workflowRunApproval'),

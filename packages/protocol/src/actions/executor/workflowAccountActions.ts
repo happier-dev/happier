@@ -10,7 +10,8 @@ import { readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1,
 import { getActionSpec } from '../actionSpecs.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
 import { AutomationSessionLifecycleRegistrationErrorCodeSchema } from '../../automations/automationTriggerDefinition.js';
-import { WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1 } from '../actionIds.js';
+import { WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1 } from '../actionIds.js';
+import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
 import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { resolveWorkflowActionContext } from './callerContext.js';
 import { readActionFailureCauseV1, projectActionFailureCauseV1 } from '../actionExecutionResult.js';
@@ -184,7 +185,8 @@ type DefinitionActions = Readonly<{
     caller?: WorkflowActionExecuteArgs['context']) => Promise<WorkflowActionResult>;
   edit: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.edit']['parse']>, context?: WorkflowIngressContextV1,
     caller?: WorkflowActionExecuteArgs['context']) => Promise<WorkflowActionResult>;
-  delete: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.delete']['parse']>,
+  delete: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.delete']['parse']> &
+    Readonly<{ expectedRevision?: WorkflowArtifactRevisionV1 }>,
     caller?: WorkflowActionExecuteArgs['context']) => Promise<WorkflowActionResult>;
   importDocument: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.import']['parse']>, context?: WorkflowIngressContextV1) => Promise<WorkflowActionResult>;
   exportDocument: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.export']['parse']>, context?: WorkflowIngressContextV1, signal?: AbortSignal) => Promise<WorkflowActionResult>;
@@ -255,7 +257,8 @@ export function createWorkflowActionExecutor(deps: Readonly<{
       rawArgs = { ...rawArgs, context: resolved.context };
       // A failed observation reaches the shared failure classifier. It grants
       // no availability, but is distinct from a settled disabled decision.
-      const featureEnabled = rawArgs.context.workflowTriggerMutationAdmission?.actionId === rawArgs.actionId
+      const featureEnabled = (rawArgs.actionId === WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1 && rawArgs.admittedArtifactDeleteRevision !== undefined)
+        || rawArgs.context.workflowTriggerMutationAdmission?.actionId === rawArgs.actionId
         || await deps.isWorkflowFeatureEnabled();
       if (!featureEnabled) {
         throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
@@ -345,8 +348,9 @@ export function createWorkflowActionExecutor(deps: Readonly<{
       if (actionId === 'workflow.definition.edit') {
         return await deps.definitions.edit(parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input), context, rawArgs.context);
       }
-      if (actionId === 'workflow.definition.delete') {
-        return await deps.definitions.delete(parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input), rawArgs.context);
+      if (actionId === WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1) {
+        const input = parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input);
+        return await deps.definitions.delete({ ...input, expectedRevision: rawArgs.admittedArtifactDeleteRevision }, rawArgs.context);
       }
       if (actionId === WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1) {
         return deps.triggers ? await deps.triggers.listSubjects(parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input))

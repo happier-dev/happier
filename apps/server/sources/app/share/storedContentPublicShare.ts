@@ -12,7 +12,8 @@ import { resolveStoredContentPublicShareSubjectOrigin } from "./storedContentPub
 import { createLocalServicePublicRateLimitChecker } from "@/app/local/services/public/rateLimits";
 import { readLocalServicesFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { artifactVisibleWhere } from "@/app/artifacts/artifactClassification";
-import { openArtifactStoredContentPair } from "@/app/artifacts/artifactStoredContent";
+import { updateArtifactTx } from "@/app/artifacts/artifactWriteService";
+import { openArtifactStoredContentBytes, openArtifactStoredContentPair } from "@/app/artifacts/artifactStoredContent";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { beforeAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
 import { acquireArtifactPublicationLocksInTx } from "@/app/artifacts/artifactAccessService";
@@ -23,11 +24,11 @@ import { isSessionMetadataPrivacyUpgradeRequiredError, projectSessionMetadataFor
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import {
     DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1,
-    type PublicShareCommentSettingsV1, type PublicShareReviewKeyMaterialV1,
+    type PublicShareCommentSettingsV1, type PublicShareReviewKeyMaterialV1, type WorkflowPublicShareCopyMutationV1,
 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { decodeArtifactKindV1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, decodeArtifactKindV1, isDesignArtifactKindV1, isWorkflowPublicationHeaderV1, isWorkflowPublicShareKindAllowedV1,
+    WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, WORKFLOW_PUBLICATION_INDEXED_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import * as privacyKit from "privacy-kit";
 import { enforceSessionPublicLinkExternalSharingPolicyInTx, type SessionExternalSharingPolicyError } from "@/app/session/access/sessionAccessExternalSharingPolicy";
@@ -35,7 +36,7 @@ import { isPublicSessionShareActive } from "@/app/share/publicSessionSharePublic
 import { removeUnsafeSessionFollowEdgesForAccessChangeInTx } from "@/app/session/follow/sessionFollowEdgeService";
 import { removeUnsafeSessionManagerEdgesForAccessChangeInTx } from "@/app/session/follow/sessionManagerService";
 import { readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
-import { bindEncryptedArtifactReviewInTx, prepareEncryptedArtifactReviewInTx, readOwnedArtifactReviewShareForUpdateInTx, readArtifactPublicReviewSettings } from './publicArtifactReview';
+import { bindEncryptedArtifactReviewInTx, prepareEncryptedArtifactReviewInTx, readOwnedArtifactReviewShareForUpdateInTx, readArtifactPublicReviewSettings, moveOwnedArtifactReviewDiscussionsInTx } from './publicArtifactReview';
 import { readHomeConfigEnvOrigin } from "@/app/home/settings/homeConfigOverlay";
 function equalBytes(left: Uint8Array | null, right: Uint8Array | null): boolean {
     if (left === null || right === null)
@@ -281,6 +282,8 @@ async function persistStoredContentPublicShare(tx: Tx, input: Readonly<{
     configEnv?: NodeJS.ProcessEnv;
     reviewSettings?: Required<PublicShareCommentSettingsV1>;
     cloudDesignSourceHasContentKey?: boolean;
+    preserveWorkflowBearer?: true;
+    workflowSourceArtifactId?: string;
 }>) {
     const { existing } = input;
     const id = existing?.id ?? randomUUID();
@@ -290,17 +293,20 @@ async function persistStoredContentPublicShare(tx: Tx, input: Readonly<{
         return { type: "error" as const, error: "lookupId required" as const };
     if ((!existing || rotates) && input.keyDerivation !== "fragment_v1")
         return { type: "error" as const, error: "lookupId required" as const };
+    const artifactId = input.subject.kind === 'artifact' ? input.subject.id : null;
+    const movingArtifact = artifactId !== null && existing !== null && existing.artifactId !== artifactId;
+    const viewerOriginArtifactId = existing?.viewerOriginArtifactId ?? (input.preserveWorkflowBearer ? existing?.artifactId ?? null : null);
     const configEnv = input.configEnv ?? await readHomeConfigEnvInTx(tx);
     if (input.keyDerivation === "fragment_v1") {
         const missingPrerequisites: ("viewer_origin" | "public_rate_limiter")[] = [];
-        if (!resolveStoredContentPublicShareSubjectOrigin({ id, artifactId: input.subject.kind === 'artifact' ? input.subject.id : null }, configEnv))
+        if (!resolveStoredContentPublicShareSubjectOrigin({ id, artifactId, viewerOriginArtifactId }, configEnv))
             missingPrerequisites.push("viewer_origin");
         if (!storedContentPublicRateLimiter(configEnv))
             missingPrerequisites.push("public_rate_limiter");
         if (missingPrerequisites.length > 0)
             return { type: "error" as const, error: "public_share_isolation_unavailable" as const, missingPrerequisites };
     }
-    if (input.mode === "e2ee" && ((!existing || rotates) && !input.encryptedDataKey)) {
+    if (input.mode === "e2ee" && (!existing || rotates || movingArtifact) && !input.encryptedDataKey) {
         return { type: "error" as const, error: "encryptedDataKey required" as const };
     }
     let encryptedDataKey = input.mode === "plain" ? null : existing?.encryptedDataKey ?? null;
@@ -314,18 +320,22 @@ async function persistStoredContentPublicShare(tx: Tx, input: Readonly<{
         return { type: "error" as const, error: "encryptedDataKey required" as const };
     if (input.mode === "e2ee" && existing && input.keyDerivation !== "fragment_v1" && !equalBytes(encryptedDataKey, existing.encryptedDataKey))
         return { type: "error" as const, error: "lookupId required" as const };
-    const expiresAt = input.expiresAt === undefined ? null : new Date(input.expiresAt);
-    const maxUses = input.maxUses ?? null;
-    const isConsentRequired = input.isConsentRequired ?? false;
-    const networkOff = input.networkOff ?? false;
+    const preserved = input.preserveWorkflowBearer ? existing : null;
+    const expiresAt = preserved ? preserved.expiresAt : input.expiresAt === undefined ? null : new Date(input.expiresAt);
+    const maxUses = preserved ? preserved.maxUses : input.maxUses ?? null;
+    const isConsentRequired = preserved ? preserved.isConsentRequired : input.isConsentRequired ?? false;
+    const networkOff = preserved ? preserved.networkOff : input.networkOff ?? false;
     const reviewChanged = input.reviewSettings !== undefined && existing !== null
         && (input.reviewSettings.commentMode !== existing.commentMode || input.reviewSettings.commentVisibility !== existing.commentVisibility);
-    const changed = !existing || rotates || reviewChanged || !equalBytes(encryptedDataKey, existing.encryptedDataKey)
+    const changed = !existing || rotates || movingArtifact || reviewChanged
+        || (input.workflowSourceArtifactId !== undefined && existing.workflowSourceArtifactId !== input.workflowSourceArtifactId) || !equalBytes(encryptedDataKey, existing.encryptedDataKey)
         || !equalDates(expiresAt, existing.expiresAt) || maxUses !== existing.maxUses || isConsentRequired !== existing.isConsentRequired || networkOff !== (existing.networkOff ?? false);
     if (!changed && existing)
         return { type: "ok" as const, publicShare: existing, changed: false };
     const data = { encryptedDataKey, expiresAt, maxUses, isConsentRequired, networkOff, keyDerivation: input.keyDerivation,
         ...input.reviewSettings,
+        ...(movingArtifact ? { artifactId, viewerOriginArtifactId } : {}),
+        ...(input.workflowSourceArtifactId === undefined ? {} : { workflowSourceArtifactId: input.workflowSourceArtifactId }),
         ...(rotates ? { tokenHash: hash!, useCount: 0 } : {}) };
     if (existing && rotates && input.subject.kind === 'artifact') {
         await tx.publicShareGuestGrant.deleteMany({ where: { publicShareId: id } });
@@ -360,11 +370,31 @@ export function checkStoredContentPublicShareRateLimit(shareId: string, clientKe
 }
 type ArtifactPublicShareWrite = Omit<SessionPublicShareWrite, "sessionId"> & {
     artifactId: string; reviewKeys?: PublicShareReviewKeyMaterialV1; useReviewDefaults?: true;
+    workflowCopyMutation?: WorkflowPublicShareCopyMutationV1;
+    workflowSourceArtifactId?: string;
+    previousWorkflowLink?: Readonly<{ artifactId: string; shareId: string; preserveBearer?: true }>;
 } & PublicShareCommentSettingsV1;
 
+class WorkflowCopyWriteRefused extends Error {}
+
 export async function writeArtifactPublicShare(input: ArtifactPublicShareWrite) {
+    try {
+        return await writeArtifactPublicShareTransaction(input);
+    } catch (error) {
+        if (error instanceof WorkflowCopyWriteRefused) return { type: 'workflow-copy-error' as const, error: error.message };
+        throw error;
+    }
+}
+
+function writeArtifactPublicShareTransaction(input: ArtifactPublicShareWrite) {
     return inTx(async (tx) => {
-        await acquireArtifactPublicationLocksInTx(tx, input.artifactId, [input.userId]);
+        const previous = input.previousWorkflowLink;
+        const workflowSourceArtifactId = previous?.artifactId ?? input.workflowSourceArtifactId;
+        if ((previous && input.workflowSourceArtifactId !== undefined) || workflowSourceArtifactId === input.artifactId)
+            return { type: 'forbidden' as const };
+        await acquireArtifactPublicationLocksInTx(tx, input.artifactId, [input.userId], {
+            relatedArtifactId: workflowSourceArtifactId, admittingKindWrite: input.workflowCopyMutation !== undefined,
+        });
         const artifact = await tx.artifact.findFirst({
             where: { id: input.artifactId, accountId: input.userId, ...artifactVisibleWhere },
             select: {
@@ -388,21 +418,66 @@ export async function writeArtifactPublicShare(input: ArtifactPublicShareWrite) 
             return { type: "error" as const, error: "account_content_encryption_mismatch" as const };
         }
         const indexedKind = decodeArtifactKindV1(artifact.kind).kindHint;
-        let shareKind: unknown = indexedKind;
-        if (mode.mode === "plain") {
-            const header = decodePlainArtifactStoredContent(privacyKit.encodeBase64(opened.header));
-            shareKind = header && typeof header === "object" && !Array.isArray(header) && "kind" in header
-                ? header.kind : undefined;
-        }
+        const mutation = input.workflowCopyMutation;
+        const workflowPublication = indexedKind === WORKFLOW_PUBLICATION_INDEXED_KIND_V1;
+        const header = mode.mode === "plain" ? decodePlainArtifactStoredContent(opened.header) : undefined;
+        const shareKind = mode.mode === "e2ee" || indexedKind === WORKFLOW_PUBLICATION_INDEXED_KIND_V1 ? indexedKind
+            : header && typeof header === "object" && !Array.isArray(header) && "kind" in header ? header.kind : undefined;
         // A Design preview is frozen by the stored marker at write admission.
         // Plaintext headers alone cannot establish that the writer will freeze this row.
         if (((isDesignArtifactKindV1(indexedKind) || isDesignArtifactKindV1(shareKind)) && shareKind !== indexedKind)
+            || !isWorkflowPublicShareKindAllowedV1(indexedKind, header)
             || !getArtifactKindPolicyV1(shareKind).publicLinkAllowed) {
             return { type: "error" as const, error: "artifact_kind_not_shareable" as const };
         }
-        const existing = await tx.publicSessionShare.findUnique({ where: { artifactId: artifact.id } });
-        if (existing?.cloudDesignSourceHasContentKey != null) return { type: "forbidden" as const };
-        return writeAdmittedArtifactPublicShareInTx(tx, input, { mode: mode.mode, shareKind, existing });
+        if (workflowPublication !== (workflowSourceArtifactId !== undefined) || (mutation && !workflowPublication))
+            return { type: 'forbidden' as const };
+        let existing = await tx.publicSessionShare.findUnique({ where: { artifactId: artifact.id } });
+        if (existing?.cloudDesignSourceHasContentKey != null
+            || (existing?.workflowSourceArtifactId != null && existing.workflowSourceArtifactId !== workflowSourceArtifactId))
+            return { type: 'forbidden' as const };
+        if (workflowSourceArtifactId !== undefined) {
+            const source = await tx.artifact.findFirst({
+                where: { id: workflowSourceArtifactId, accountId: input.userId, ...artifactVisibleWhere },
+                select: { id: true, accountId: true, dataEncryptionKey: true, kind: true, header: true },
+            });
+            if (!source) return { type: 'forbidden' as const };
+            const sourceKind = decodeArtifactKindV1(source.kind).kindHint;
+            // The keyholding host recognizes unclassified E2EE Workflows. Home can open unclassified plain headers.
+            if (sourceKind == null && mode.mode === 'plain') {
+                const openedSource = openArtifactStoredContentBytes({ ...source, artifactId: source.id, mode: mode.mode, field: 'header', content: source.header });
+                const sourceHeader = openedSource ? decodePlainArtifactStoredContent(openedSource) : undefined;
+                if (!sourceHeader || typeof sourceHeader !== 'object' || Array.isArray(sourceHeader)
+                    || !('kind' in sourceHeader) || sourceHeader.kind !== WORKFLOW_DEFINITION_ARTIFACT_KIND_V1
+                    || isWorkflowPublicationHeaderV1(sourceHeader)) return { type: 'forbidden' as const };
+            } else if (sourceKind != null && sourceKind !== WORKFLOW_DEFINITION_ARTIFACT_KIND_V1) {
+                return { type: 'forbidden' as const };
+            }
+        }
+        if (previous) {
+            if (existing) return { type: 'forbidden' as const };
+            existing = await readOwnedArtifactReviewShareForUpdateInTx(tx, { ...previous, accountId: input.userId });
+            if (!existing || (previous.preserveBearer && (!input.lookupId || publicShareMaterialRotates(existing,
+                createHash('sha256').update(input.lookupId).digest(), 'fragment_v1')))) return { type: 'forbidden' as const };
+        }
+        const share = await writeAdmittedArtifactPublicShareInTx(tx, input, {
+            mode: mode.mode, shareKind: workflowPublication ? WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 : shareKind, existing,
+            workflowSourceArtifactId, preserveWorkflowBearer: previous?.preserveBearer,
+        });
+        if (!mutation || share.type !== 'ok') return share;
+        const updated = await updateArtifactTx(tx, {
+            actorUserId: input.userId, artifactId: artifact.id, authentication: input.authentication,
+            kind: artifact.kind ?? undefined,
+            header: { bytes: privacyKit.decodeBase64(mutation.header), expectedVersion: mutation.expectedHeaderVersion },
+            body: { bytes: privacyKit.decodeBase64(mutation.body), expectedVersion: mutation.expectedBodyVersion },
+            provenance: mutation.provenance == null ? undefined : privacyKit.decodeBase64(mutation.provenance),
+            provenanceDataEncryptionKey: mutation.provenanceDataEncryptionKey == null ? undefined : privacyKit.decodeBase64(mutation.provenanceDataEncryptionKey),
+            expectedOwnerContentPublicKeyFingerprint: mutation.expectedOwnerContentPublicKeyFingerprint,
+        });
+        // If the copy is stale or refused, roll back the bearer and review changes too.
+        if (!updated.ok) throw new WorkflowCopyWriteRefused(updated.error === 'version-mismatch' ? 'version_mismatch' : updated.error);
+        if (!updated.header || !updated.body) throw new Error('Workflow copy update did not acknowledge both versions');
+        return { ...share, workflowCopyRevision: { headerVersion: updated.header.version, bodyVersion: updated.body.version } };
     }, { isolationLevel: "ReadCommitted" });
 }
 
@@ -418,13 +493,16 @@ export async function writeNewCloudDesignPublicShareInTx(tx: Tx, input: Artifact
 
 async function writeAdmittedArtifactPublicShareInTx(tx: Tx, input: ArtifactPublicShareWrite, admitted: Readonly<{
     mode: 'plain' | 'e2ee'; shareKind: unknown; existing: ShareRow | null; cloudDesignSourceHasContentKey?: boolean;
+    preserveWorkflowBearer?: true;
+    workflowSourceArtifactId?: string;
 }>) {
-    const { mode, shareKind, existing, cloudDesignSourceHasContentKey } = admitted;
+    const { mode, shareKind, existing, cloudDesignSourceHasContentKey, preserveWorkflowBearer, workflowSourceArtifactId } = admitted;
     const rotates = !!input.lookupId && publicShareMaterialRotates(existing, createHash('sha256').update(input.lookupId).digest(), 'fragment_v1');
-    const commentMode = input.commentMode ?? (existing ? readArtifactPublicReviewSettings(existing).commentMode
-        : mode === 'plain' || input.reviewKeys || input.useReviewDefaults ? defaultArtifactPublicShareCommentModeV1(shareKind) : 'off');
+    const existingSettings = existing ? readArtifactPublicReviewSettings(existing) : null;
+    const commentMode = (preserveWorkflowBearer ? existingSettings?.commentMode : input.commentMode) ?? existingSettings?.commentMode
+        ?? (mode === 'plain' || input.reviewKeys || input.useReviewDefaults ? defaultArtifactPublicShareCommentModeV1(shareKind) : 'off');
     // Keep supplied review keys while comments are Off so the owner can enable them later.
-    const needsReview = mode === 'e2ee' && (commentMode !== 'off' || input.reviewKeys !== undefined)
+    const needsReview = !preserveWorkflowBearer && mode === 'e2ee' && (commentMode !== 'off' || input.reviewKeys !== undefined)
         && (rotates || !existing?.reviewDiscussionId || !existing.sealedDiscussionKey);
     const review = needsReview && input.reviewKeys
         ? await prepareEncryptedArtifactReviewInTx(tx, { accountId: input.userId, authentication: input.authentication, keys: input.reviewKeys })
@@ -432,11 +510,11 @@ async function writeAdmittedArtifactPublicShareInTx(tx: Tx, input: ArtifactPubli
     if (needsReview && !review) return { type: 'error' as const,
         error: input.reviewKeys ? 'public_share_invalid_review_key' as const : 'public_share_review_key_required' as const };
     const result = await persistStoredContentPublicShare(tx, { ...input, subject: { kind: "artifact", id: input.artifactId }, mode,
-        existing, material: input.lookupId, keyDerivation: "fragment_v1", cloudDesignSourceHasContentKey,
+        existing, material: input.lookupId, keyDerivation: "fragment_v1", cloudDesignSourceHasContentKey, preserveWorkflowBearer, workflowSourceArtifactId,
         reviewSettings: {
             commentMode,
-            commentVisibility: input.commentVisibility ?? (existing ? readArtifactPublicReviewSettings(existing).commentVisibility
-                : DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1),
+            commentVisibility: (preserveWorkflowBearer ? existingSettings?.commentVisibility : input.commentVisibility)
+                ?? existingSettings?.commentVisibility ?? DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1,
         } });
     if (result.type !== 'ok' || !result.changed) return result;
     let publicShare = result.publicShare;
@@ -452,6 +530,12 @@ async function writeAdmittedArtifactPublicShareInTx(tx: Tx, input: ArtifactPubli
     // A Cloud create already published the Artifact invalidation in this transaction.
     if (cloudDesignSourceHasContentKey === undefined) {
         await markAccountChanged(tx, { accountId: input.userId, kind: "artifact", entityId: input.artifactId });
+        if (existing?.artifactId && existing.artifactId !== input.artifactId) {
+            await moveOwnedArtifactReviewDiscussionsInTx(tx, {
+                accountId: input.userId, fromArtifactId: existing.artifactId, toArtifactId: input.artifactId,
+            });
+            await markAccountChanged(tx, { accountId: input.userId, kind: 'artifact', entityId: existing.artifactId });
+        }
     }
     return { ...result, publicShare, discussionDataEncryptionKey: review?.dataEncryptionKey ?? null };
 }

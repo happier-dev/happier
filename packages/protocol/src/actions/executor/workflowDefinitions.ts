@@ -30,6 +30,7 @@ import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, type ArtifactListSelectionOptionsV1 } 
 import type { ArtifactKindCoverageV1 } from '../../artifacts/artifactKindV1.js';
 import { artifactSavedByFromActionContextV1, type ArtifactBodyV1, type ArtifactRevisionProvenanceV1, type ArtifactSavedByV1 } from '../../artifacts/artifactBinaryV1.js';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '../../artifacts/artifactSharingV1.js';
+import { isWorkflowPublicationHeaderV1 } from '../../artifacts/artifactKindV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorTimeV1 } from '../../pagination/keysetCursorV1.js';
@@ -51,6 +52,8 @@ import { materializeWorkflowDefinitionAuthorityV1, type MaterializeWorkflowAccep
 import { isWorkflowTriggerAgentCallerV1 } from './workflowTriggerActions.js';
 import { collectWorkflowTriggerEventReferencesV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
 import { prepareEditableWorkflowDefinitionV1 } from '../../workflows/workflowDefinitionRunWhenV1.js';
+import type { ArtifactPublicLinkKeyholdingResourceV1 } from './artifactPublicLinkActions.js';
+import { workflowPublicLinkCopyIdentityV1, workflowPublicLinkCopyUnavailable } from './workflowPublicLinkCopy.js';
 
 export type WorkflowDefinitionArtifactHeaderRow = Readonly<{
   artifactId: string; header: Readonly<Record<string, unknown>>; headerVersion: number; updatedAt: number;
@@ -72,6 +75,7 @@ export type WorkflowDefinitionArtifactOperations = Readonly<{
   /** Scope of the Artifact transport, used only for exact-selection continuations. */
   readListScope?: () => Readonly<{ accountId: string; homeId: string }> | null;
   read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>) => Promise<WorkflowDefinitionArtifactReadResult | null>;
+  readPublicLinkResource?: (artifactId: string, signal?: AbortSignal) => Promise<ArtifactPublicLinkKeyholdingResourceV1 | null>;
   readMany?: (artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>) => Promise<readonly PromiseSettledResult<WorkflowDefinitionArtifactReadResult | null>[]>;
   list: (options: ArtifactListSelectionOptionsV1) => Promise<Readonly<{
     items: readonly WorkflowDefinitionArtifactHeaderRow[]; nextCursor?: string;
@@ -215,7 +219,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
   const readPluginWorkflows: WorkflowPluginSourceReaderV1 = params.readPluginWorkflows ?? (() => []);
   const parseReadArtifact = (definitionId: string, artifact: NonNullable<Awaited<ReturnType<Store['read']>>>) => {
     const parsedHeader = WorkflowDefinitionArtifactHeaderV1ReadSchema.safeParse(artifact.header);
-    if (!parsedHeader.success) throw contentUnavailable('invalid_header');
+    if (!parsedHeader.success || isWorkflowPublicationHeaderV1(parsedHeader.data)) throw contentUnavailable('invalid_header');
     if (!headerMatchesArtifact({
       artifactId: artifact.artifactId,
       headerVersion: artifact.revision.headerVersion,
@@ -403,6 +407,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           throw error;
         }
         const demandedIds = page.items.filter(artifact => artifact.header.kind === 'workflow-definition.v1'
+          && !isWorkflowPublicationHeaderV1(artifact.header)
           && WorkflowDefinitionIdV1Schema.safeParse(artifact.artifactId).success)
           .slice(0, limit === undefined ? undefined : limit - definitions.length)
           // Noncanonical Artifact identities cannot be Automation references;
@@ -428,6 +433,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           }
         }
         const listedRows = page.items.filter(artifact => artifact.header.kind === 'workflow-definition.v1'
+          && !isWorkflowPublicationHeaderV1(artifact.header)
           && WorkflowDefinitionIdV1Schema.safeParse(artifact.artifactId).success)
           .slice(0, limit === undefined ? undefined : limit - definitions.length)
           .map(artifact => {
@@ -635,21 +641,34 @@ export function createWorkflowDefinitionActions(params: Readonly<{
         metadata: { ...existing.metadata, title: name } }, definition, existing, caller);
       return { definition: saved.definition, revision: saved.revision, metadata: saved.metadata, changedBlockIds: [...edited.changedBlockIds] };
     },
-    delete: async ({ definitionId }: Readonly<{ definitionId: string }>, caller?: DefinitionCaller) => {
-      const artifact = await params.artifactStore.read(definitionId);
+    delete: async ({ definitionId, expectedRevision }: Readonly<{ definitionId: string; expectedRevision?: WorkflowArtifactRevisionV1 }>,
+      caller?: DefinitionCaller) => {
+      const options = { signal: caller?.signal, onTransportIssued: caller?.onTransportIssued };
+      const readResource = params.artifactStore.readPublicLinkResource;
+      const resource = await readResource?.(definitionId, caller?.signal);
+      const artifact = readResource ? resource : await params.artifactStore.read(definitionId, options);
       const parsedHeader = artifact ? WorkflowDefinitionArtifactHeaderV1ReadSchema.safeParse(artifact.header) : null;
-      if (!artifact || !parsedHeader?.success) {
+      if (!artifact || !parsedHeader?.success || isWorkflowPublicationHeaderV1(parsedHeader.data)) {
         throw Object.assign(new Error('workflow_definition_not_found'), { code: 'content_unavailable' });
       }
       // Shared read/edit/admin access never grants Artifact ownership.
       if (artifact.access !== 'owner') {
         throw Object.assign(new Error('workflow_definition_delete_forbidden'), { code: 'artifact_access_forbidden' });
       }
+      if (expectedRevision) {
+        if (!artifact.revision) workflowPublicLinkCopyUnavailable();
+        assertRevisionMatches(artifact.revision, expectedRevision);
+      }
+      const copyIdentity = resource ? workflowPublicLinkCopyIdentityV1(resource) : undefined;
+      const copy = copyIdentity ? await params.artifactStore.read(copyIdentity.artifactId, options) : null;
+      if (copy && (copy.access !== 'owner' || copy.ownerAccountId !== artifact.ownerAccountId
+          || !isWorkflowPublicationHeaderV1(copy.header))) workflowPublicLinkCopyUnavailable();
       await params.removeWorkflowTriggers?.(definitionId, caller);
-      const result = await params.artifactStore.delete(definitionId, {
-        ...(caller?.signal ? { signal: caller.signal } : {}),
-        ...(caller?.onTransportIssued ? { onTransportIssued: caller.onTransportIssued } : {}),
-      });
+      if (copy) {
+        const removed = await params.artifactStore.delete(copy.artifactId, options);
+        if (!removed.ok && removed.errorCode !== 'not_found') throw Object.assign(new Error(removed.error), { code: removed.errorCode });
+      }
+      const result = await params.artifactStore.delete(definitionId, { ...options, expectedRevision });
       if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
       return { deleted: true as const, definitionId };
     },

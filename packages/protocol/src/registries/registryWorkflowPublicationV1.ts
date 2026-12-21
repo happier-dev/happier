@@ -7,6 +7,7 @@ import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { scanInlineReferenceTokensV1 } from '../runtime/input/inlineReferenceTokenV1.js';
 import { readWorkflowStepInputIndexV1 } from '../workflows/workflowComposerDocumentV1.js';
 import { WorkflowDefinitionRefV1StringSchema, parseWorkflowDefinitionRefV1 } from '../workflows/workflowDefinitionRefV1.js';
+import { projectWorkflowActionLocalInputsV1 } from '../workflows/workflowEnvironmentNamesV1.js';
 import { WorkflowDefinitionV1Schema, walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1,
   type WorkflowDefinitionV1, type WorkflowStepSelectionV1 } from '../workflows/workflowV1.js';
 import { RegistryCopyMemberKeyV1Schema } from './registryCopyLineageV1.js';
@@ -96,6 +97,7 @@ function projectPortableDefinition(
       else delete block.links;
     }
     if (block.kind === 'action') {
+      block.input = projectWorkflowActionLocalInputsV1(block.actionId, block.input, true) ?? block.input;
       for (const binding of Object.values(block.input)) {
         if (binding.kind === 'text') binding.document = portableDocument(binding.document);
       }
@@ -147,6 +149,18 @@ export const RegistryWorkflowPublicationV1Schema = lazyZodSchema(() => z.strictO
   }
 })));
 export type RegistryWorkflowPublicationV1 = z.infer<typeof RegistryWorkflowPublicationV1Schema>;
+
+/** Older Store versions keep their immutable rows but serve the current portable definition. */
+export function projectStoredRegistryWorkflowPublicationV1(publication: RegistryWorkflowPublicationV1): RegistryWorkflowPublicationV1 {
+  return {
+    ...publication,
+    definition: projectPortableWorkflowDefinitionV1(publication.definition),
+    ...(publication.members ? { members: publication.members.map(member => ({
+      ...member, definition: projectPortableWorkflowDefinitionV1(member.definition),
+    })) } : {}),
+    automations: StoreWorkflowAutomationsV1ReadSchema.parse(publication.automations),
+  };
+}
 
 /** The key is bundle-local. Source refs are used only during the client freeze. */
 export const RegistryWorkflowFreezeInputV1Schema = lazyZodSchema(() => z.strictObject({

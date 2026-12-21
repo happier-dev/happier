@@ -8,7 +8,7 @@ import { isAddressedArtifactReadAllowedV1 } from '@happier-dev/protocol/artifact
 import { createArtifactPublicLinkActionsV1, createArtifactPublicLinkOwnerReviewActionsV1, createArtifactSignedInLinkJoinActionV1, updateArtifactPublicReviewSettingsV1,
     type ArtifactPublicLinkIssuedV1, type ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { admittedAccountActionRequester, type AdmittedAccountActionRequester } from '@/sync/domains/scope/serverAccountScope';
-import type { CloudDesignPreviewDestinationV1, CloudDesignPreviewPublicationV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
+import { readWorkflowPublicShareCopyMutationFromArtifactUpdateV1, type CloudDesignPreviewDestinationV1, type CloudDesignPreviewPublicationV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { artifactActionListSelectionV1, listArtifactHeadersV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { assembleArtifactHtmlBundleV1, isArtifactHtmlBundleEntrypointV1, prepareArtifactWorkspaceFileV1 } from '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1';
 import { workspaceListDirectory, type WorkspaceListDirectoryResponse } from '@/sync/ops/workspaceFileSystem/directoryBrowsing';
@@ -103,6 +103,7 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
     }
     if (actionId === 'artifact.public_link.update') {
         const input = ArtifactActionInputSchemasV1[actionId].parse(params.input);
+        if ('convertLegacyWorkflow' in input) throw cloudDesignPreviewFailure('invalid_parameters');
         if ('refreshContent' in input) {
             const source = await readFrozenDesignForCloud(account, input.artifactId, signal);
             const { publicShare, bodyVersion } = await updateFrozenDesignOnCloud({ client, artifactId: input.artifactId,
@@ -302,9 +303,28 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
         account.assertCurrent();
         return resolved;
     };
-    let pendingIssuedArtifactId: string | null = null;
     const publicLinks = createArtifactPublicLinkActionsV1({
         read: account.readArtifactPublicLinkResource, randomBytes: getRandomBytes,
+        writeWorkflowPublicCopy: async ({ expectedRevision, idScope, ...copy }) => {
+            if (!expectedRevision) {
+                await account.createArtifactDocument({ ...copy, idScope });
+                return;
+            }
+            const result = await account.updateArtifactDocument({ ...copy, expectedRevision });
+            if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
+        },
+        commitWorkflowPublicCopy: async ({ expectedRevision, idScope: _idScope, ...copy }, publish) => {
+            if (!expectedRevision) throw new Error('Workflow copy update requires an existing revision');
+            let acknowledgement: Awaited<ReturnType<typeof publish>> | undefined;
+            const updated = await account.updateArtifactDocument({ ...copy, expectedRevision, submitUpdate: async mutation => {
+                account.assertCurrent();
+                acknowledgement = await publish(readWorkflowPublicShareCopyMutationFromArtifactUpdateV1(mutation));
+                return { success: true, ...acknowledgement.revision };
+            } });
+            if (!updated.ok) throw Object.assign(new Error(updated.error), { code: updated.errorCode });
+            if (!acknowledgement) throw new Error('Workflow copy update was not sent');
+            return acknowledgement.result;
+        },
         shareableServerUrl: resolvePreferredShareableServerUrl({ preferredShareableServerUrl: account.shareableServerUrl,
             canonicalServerUrl: account.endpointUrl, activeServerUrl: account.endpointUrl }),
         resolveOwnerSealRecipient: signal => readAccountResourceSealRecipient({ request: account.request,
@@ -316,10 +336,8 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
             return encryption?.contentDataKey ?? null;
         },
         resolveReviewLinkMaterial,
-        onPublicLinkIssued: async link => {
-            if (pendingIssuedArtifactId) reviewLinkMaterial.remember(pendingIssuedArtifactId, link);
-            await options?.onPublicLinkIssued?.(link);
-        },
+        rememberIssuedPublicLink: reviewLinkMaterial.remember,
+        onPublicLinkIssued: async link => { await options?.onPublicLinkIssued?.(link); },
         request: createArtifactPublicLinkRequest(account),
         openReviewDiscussion: (discussionId, signal) => openDiscussionContentInAccountContext(account, discussionId, signal),
         openOwnerEmails: async (emails, signal) => {
@@ -596,18 +614,11 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 case 'artifact.public_link.update':
                 case 'artifact.public_link.revoke':
                 case 'artifact.public_link.audit': {
-                    const artifactId = actionId === 'artifact.public_link.create' && input && typeof input === 'object' && 'artifactId' in input && typeof input.artifactId === 'string'
-                        ? input.artifactId : null;
-                    pendingIssuedArtifactId = artifactId;
-                    try {
-                        const result = await publicLinks({ actionId, input, signal });
-                        if (actionId === 'artifact.public_link.revoke' && input && typeof input === 'object' && 'shareId' in input && typeof input.shareId === 'string') {
-                            reviewLinkMaterial.forget(input.shareId);
-                        }
-                        return result;
-                    } finally {
-                        if (pendingIssuedArtifactId === artifactId) pendingIssuedArtifactId = null;
+                    const result = await publicLinks({ actionId, input, signal });
+                    if (actionId === 'artifact.public_link.revoke' && input && typeof input === 'object' && 'shareId' in input && typeof input.shareId === 'string') {
+                        reviewLinkMaterial.forget(input.shareId);
                     }
+                    return result;
                 }
                 case 'artifact.public_link.join': {
                     const join = ArtifactActionInputSchemasV1[actionId].parse(input);

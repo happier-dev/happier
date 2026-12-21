@@ -6047,9 +6047,14 @@ model PublicSessionShare {
     sealedDiscussionKey Bytes?
     /// Set only for a Directory-hosted Design publication. A false source key fact hides guest email.
     cloudDesignSourceHasContentKey Boolean?
+    /// Original isolation scope when the same Workflow link moves to a frozen copy.
+    viewerOriginArtifactId String?
+    /// A frozen Workflow publication is withdrawn when its live source is retired.
+    workflowSourceArtifactId String?
     accessLogs        PublicShareAccessLog[]
     guestGrants       PublicShareGuestGrant[]
 
+    @@index([workflowSourceArtifactId])
 }
 
 /// Browser continuation outlives the independently retained access audit.

@@ -330,6 +330,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/actions/executor/workflowDiscussionRound': () => import('../../actions/executor/workflowDiscussionRound.js'),
     '@happier-dev/protocol/actions/executor/workflowInvocationRecoveryProgress': () => import('../../actions/executor/workflowInvocationRecoveryProgress.js'),
     '@happier-dev/protocol/actions/executor/workflowMaterializationHost': () => import('../../actions/executor/workflowMaterializationHost.js'),
+    '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy': () => import('../../actions/executor/workflowPublicLinkCopy.js'),
     '@happier-dev/protocol/actions/executor/workflowRoundContext': () => import('../../actions/executor/workflowRoundContext.js'),
     '@happier-dev/protocol/actions/executor/workflowRunActions': () => import('../../actions/executor/workflowRunActions.js'),
     '@happier-dev/protocol/actions/executor/workflowRunApproval': () => import('../../actions/executor/workflowRunApproval.js'),

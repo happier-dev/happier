@@ -25,6 +25,8 @@ import { useProjectDashboardDocument } from '@/components/widgets/area/useProjec
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { deriveAccountPrivateArtifactCreateIdentityV1 } from '@happier-dev/protocol/artifacts/idScope';
+import { isWorkflowPublicationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactSignedInLinkCreateRequestV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -113,6 +115,7 @@ const host = vi.hoisted(() => ({
     grantReadGate: null as Promise<void> | null,
     document: { header: {} as Record<string, unknown>, body: '' },
     publicShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
+    olderWorkflowShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
     publicRequests: [] as Array<Readonly<{ method: string; body?: unknown }>>,
     // The Home keeps a document's signed-in link apart from its guest link: own routes, own row.
     signedInShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
@@ -134,6 +137,7 @@ const host = vi.hoisted(() => ({
     documentUpdateError: null as string | null,
     rewidenAfterNetworkUpdate: false,
     approvalUpdateIds: [] as string[],
+    workflowPublications: new Map<string, import('@/sync/domains/artifacts/artifactTypes').Artifact>(),
     artifactRequests: [] as Array<Readonly<{ home: string; method: string; path: string; accountId: string | null }>>,
     approvalArtifacts: new Map<string, import('@/sync/domains/artifacts/artifactTypes').Artifact>(),
     documentVersion: 1,
@@ -166,8 +170,12 @@ async function connectCloudAccount(target = { endpoint: CLOUD_ENDPOINT, serverId
 }
 const WORKFLOW_DOCUMENT = {
     header: { kind: 'workflow-definition.v1', definitionId: 'wf-1', revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Workflow' } },
-    body: 'definition',
+    body: JSON.stringify({ kind: 'workflow-definition.v1', definition: { version: 1, inputs: [], defaults: {},
+        blocks: [{ kind: 'step', id: 'step-1', document: { text: 'Saved prompt', attachments: [], references: [] },
+            input: [], result: { kind: 'text' } }] } }),
 };
+const WORKFLOW_PUBLICATION_ID = deriveAccountPrivateArtifactCreateIdentityV1('owner',
+    JSON.stringify(['workflow-publication.v1', 'wf-1']), null).artifactId;
 const PROFILE_DOCUMENT = {
     header: { kind: 'launch-profile.v1', profileId: 'deploy', name: 'Deploy' },
     body: JSON.stringify({ kind: 'launch-profile.v1', profile: { v: 2, id: 'deploy', name: 'Deploy', createdAt: 1, updatedAt: 1 }, secretBindings: {} }),
@@ -203,6 +211,12 @@ function storedArtifact(artifactId: string, document = host.document) {
         headerVersion: host.documentVersion, bodyVersion: host.documentVersion, seq: 1, createdAt: 1, updatedAt: 1,
         ownerAccountId: host.ownerAccountId, access: host.access, encryptionMode: 'plain' as const,
         publicAudience: host.publicShare ? 'retained' as const : 'none' as const };
+}
+function seedWorkflowPublication(share: NonNullable<typeof host.publicShare>) {
+    host.publicShare = { ...share, subject: { kind: 'artifact', id: WORKFLOW_PUBLICATION_ID } };
+    const header = { ...WORKFLOW_DOCUMENT.header, definitionId: WORKFLOW_PUBLICATION_ID, publication: true };
+    host.workflowPublications.set(WORKFLOW_PUBLICATION_ID, { ...storedArtifact(WORKFLOW_PUBLICATION_ID, { ...WORKFLOW_DOCUMENT, header }),
+        ...projectArtifactStoredKind(deriveArtifactStoredKindV1(header)), access: 'owner' });
 }
 async function serveHome(): Promise<void> {
     const teamPage = TeamsPageV1Schema.parse({
@@ -278,8 +292,8 @@ async function serveHome(): Promise<void> {
             }
             if (request.path === '/v1/artifacts/read' && request.method === 'POST') {
                 return createArtifactReadBatchHttpResponse(request.body, artifactId => {
-                    const approval = host.approvalArtifacts.get(artifactId);
-                    if (approval) return { artifactId, ok: true, artifact: approval, recipientCensus: null };
+                    const stored = host.approvalArtifacts.get(artifactId) ?? host.workflowPublications.get(artifactId);
+                    if (stored) return { artifactId, ok: true, artifact: stored, recipientCensus: null };
                     if (host.access !== null && host.document.header.kind === 'approval-profile.v1' && artifactId === 'profile-artifact') {
                         return { artifactId, ok: true, artifact: storedArtifact(artifactId), recipientCensus: null };
                     }
@@ -301,12 +315,13 @@ async function serveHome(): Promise<void> {
             if (request.path === '/v1/artifacts' && request.method === 'POST') {
                 const input = request.body as import('@/sync/domains/artifacts/artifactTypes').ArtifactCreateRequest;
                 const header = decodePlainArtifactStoredContent(input.header);
-                if (!header || typeof header !== 'object' || !('kind' in header) || header.kind !== 'approval_request.v1') {
+                const workflowPublication = header !== null && typeof header === 'object' && isWorkflowPublicationHeaderV1(header as Record<string, unknown>);
+                if (!workflowPublication && (!header || typeof header !== 'object' || !('kind' in header) || header.kind !== 'approval_request.v1')) {
                     return Response.json({ error: 'unsupported_artifact_kind' }, { status: 400 });
                 }
                 const artifact = { ...input, ...projectArtifactStoredKind(input.kind), ownerAccountId: 'owner', access: 'owner' as const, encryptionMode: 'plain' as const,
                     headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
-                host.approvalArtifacts.set(input.id, artifact);
+                (workflowPublication ? host.workflowPublications : host.approvalArtifacts).set(input.id, artifact);
                 return Response.json(artifact);
             }
             if (request.path === '/v1/artifacts' && request.method === 'GET') {
@@ -342,12 +357,24 @@ async function serveHome(): Promise<void> {
                         subject: { kind: 'artifact', id: signedInput.artifactId }, lookupId: signedInput.lookupId,
                         keyDerivation: 'fragment_v1',
                     } : request.body);
+                    // Like the Home, a Workflow copy mutation commits with its share and reports the copy's new revision.
+                    const mutation = input.workflowCopyMutation;
+                    const copy = mutation ? host.workflowPublications.get(input.subject.id) : undefined;
+                    if (mutation && (copy?.headerVersion !== mutation.expectedHeaderVersion || copy?.bodyVersion !== mutation.expectedBodyVersion)) {
+                        return Response.json({ error: 'version_mismatch' }, { status: 409 });
+                    }
+                    const workflowCopyRevision = copy && mutation
+                        ? { headerVersion: copy.headerVersion + 1, bodyVersion: (copy.bodyVersion ?? 0) + 1 } : undefined;
+                    if (copy && mutation && workflowCopyRevision) {
+                        host.workflowPublications.set(input.subject.id, { ...copy, header: mutation.header, body: mutation.body, ...workflowCopyRevision });
+                    }
                     const created = { id: 'share-1', subject: input.subject, expiresAt: input.expiresAt ?? null,
                         maxUses: input.maxUses ?? null, useCount: 0, isConsentRequired: input.isConsentRequired ?? false,
                         networkOff: input.networkOff ?? false, createdAt: 1, updatedAt: 1, keyDerivation: input.keyDerivation,
                         ...(signed ? { audience: 'signed_in' as const } : {}) };
                     if (signed) host.signedInShare = created; else host.publicShare = created;
-                    return Response.json({ publicShare: created, viewerOrigin: 'https://document-share-sheet.test' });
+                    return Response.json({ publicShare: created, viewerOrigin: 'https://document-share-sheet.test',
+                        ...(workflowCopyRevision ? { workflowCopyRevision } : {}) });
                 }
                 if (request.method === 'PATCH') {
                     if (host.publicUpdateError) return Response.json({ error: host.publicUpdateError }, { status: 409 });
@@ -358,13 +385,16 @@ async function serveHome(): Promise<void> {
                 if (request.method === 'DELETE') {
                     const refusal = signed ? host.signedInDeleteError : host.publicDeleteError;
                     if (refusal) return Response.json({ error: refusal }, { status: 403 });
-                    if (signed) host.signedInShare = null; else host.publicShare = null;
+                    if (signed) host.signedInShare = null;
+                    else if (host.olderWorkflowShare && request.path === `/v1/public-shares/${host.olderWorkflowShare.id}`) host.olderWorkflowShare = null;
+                    else host.publicShare = null;
                     return Response.json({ success: true });
                 }
                 const refusal = signed ? host.signedInListError : host.publicListError;
                 if (refusal) return Response.json({ error: refusal }, { status: 403 });
-                const share = signed ? host.signedInShare : host.publicShare;
-                return Response.json({ publicShares: share ? [share] : [] });
+                const shares = signed ? [host.signedInShare] : [host.publicShare, host.olderWorkflowShare];
+                const subjectId = request.url.searchParams.get(signed ? 'artifactId' : 'subjectId');
+                return Response.json({ publicShares: shares.filter(share => share?.subject.id === subjectId) });
             }
             if (request.path.endsWith(`/blobs/${binaryBlobId()}`)) return host.blobUnavailable
                 ? Response.json({ error: 'content_unavailable' }, { status: 404 }) : Response.json({
@@ -373,11 +403,12 @@ async function serveHome(): Promise<void> {
             const route = /^\/v1\/artifacts\/([^/]+)(\/access\/grants|\/content\/binary)?$/.exec(request.path);
             if (!route) return undefined;
             const artifactId = decodeURIComponent(route[1]!);
-            if (host.approvalArtifacts.has(artifactId) && request.method === 'GET') {
-                return Response.json(host.approvalArtifacts.get(artifactId));
+            const stored = host.approvalArtifacts.get(artifactId) ?? host.workflowPublications.get(artifactId);
+            if (stored && route[2] === '/access/grants') {
+                return Response.json({ artifactId, ownerAccountId: stored.ownerAccountId, access: stored.access, grants: [] });
             }
-            if (host.approvalArtifacts.has(artifactId) && request.method === 'POST') {
-                const stored = host.approvalArtifacts.get(artifactId)!;
+            if (stored && request.method === 'GET') return Response.json(stored);
+            if (stored && request.method === 'POST') {
                 const update = request.body as import('@/sync/domains/artifacts/artifactTypes').ArtifactUpdateRequest;
                 if (update.expectedHeaderVersion !== undefined && update.expectedHeaderVersion !== stored.headerVersion
                     || update.expectedBodyVersion !== undefined && update.expectedBodyVersion !== stored.bodyVersion) {
@@ -389,8 +420,11 @@ async function serveHome(): Promise<void> {
                     ...(update.provenanceDataEncryptionKey === undefined ? {} : { provenanceDataEncryptionKey: update.provenanceDataEncryptionKey }),
                     headerVersion: stored.headerVersion + (update.header === undefined ? 0 : 1),
                     bodyVersion: (stored.bodyVersion ?? 0) + (update.body === undefined ? 0 : 1) };
-                host.approvalArtifacts.set(artifactId, next);
-                host.approvalUpdateIds.push(artifactId);
+                if (host.workflowPublications.has(artifactId)) host.workflowPublications.set(artifactId, next);
+                else {
+                    host.approvalArtifacts.set(artifactId, next);
+                    host.approvalUpdateIds.push(artifactId);
+                }
                 return Response.json({ success: true, headerVersion: next.headerVersion, bodyVersion: next.bodyVersion,
                     ...(update.header === undefined ? {} : { header: update.header }),
                     ...(update.body === undefined ? {} : { body: update.body }) });
@@ -914,6 +948,7 @@ describe('DocumentShareSheet', () => {
         host.rejectedReviewAccountId = null;
         host.document = WORKFLOW_DOCUMENT;
         host.publicShare = null;
+        host.olderWorkflowShare = null;
         host.publicRequests = [];
         host.signedInShare = null;
         host.signedInRequests = [];
@@ -940,6 +975,7 @@ describe('DocumentShareSheet', () => {
         host.approvalUpdateIds = [];
         host.artifactRequests = [];
         host.approvalArtifacts.clear();
+        host.workflowPublications.clear();
         host.documentVersion = 1;
         host.binaryHtml = false;
         host.blobUnavailable = false;
@@ -2171,9 +2207,9 @@ describe('DocumentShareSheet', () => {
     });
 
     it('shows an existing public link as on before the owner opens its controls', async () => {
-        host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+        seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
-            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' });
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();
         expect(screen.findByTestId('document-share-public-link')?.props.accessibilityLabel).toContain('On');
@@ -2431,11 +2467,17 @@ describe('DocumentShareSheet', () => {
         expect(host.publicRequests.map(request => request.method)).toEqual(['GET']);
     });
 
-    it('creates the link with the comment settings chosen before it existed, and says which environment values it shows', async () => {
+    it('names the environment values and the steps with fixed values before issuing the Workflow link', async () => {
         host.document = { ...WORKFLOW_DOCUMENT, body: JSON.stringify({ kind: 'workflow-definition.v1', definition: {
-            version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'ship', name: 'Ship', input: [], result: { kind: 'text' },
+            version: 1, inputs: [], defaults: {}, blocks: [
+                { kind: 'step', id: 'ship', name: 'Ship', input: [], result: { kind: 'text' },
                 document: { text: 'Ship it', references: [], attachments: [] },
-                execution: { environmentVariables: { DEPLOY_TOKEN: 'private-value' } } }],
+                execution: { environmentVariables: { DEPLOY_TOKEN: 'private-value' } } },
+                { kind: 'action', id: 'preview', name: 'Preview tools', actionId: 'sessions.spawn.mcp_servers.preview',
+                    input: { directory: { kind: 'literal', value: '/publisher/private' } } },
+                { kind: 'action', id: 'recipient', name: 'Run on recipient machine', actionId: 'machines.maintenance.set',
+                    input: { machineId: { kind: 'input', name: 'recipientMachine' } } },
+            ],
         } }) };
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();
@@ -2446,6 +2488,10 @@ describe('DocumentShareSheet', () => {
         expect(screen.findByTestId('document-share-public-link-environment')).not.toBeNull();
         expect(screen.getTextContent()).toContain('DEPLOY_TOKEN');
         expect(screen.getTextContent()).not.toContain('private-value');
+        expect(screen.findByTestId('document-share-public-link-fixed-values')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('Preview tools');
+        expect(screen.getTextContent()).not.toContain('/publisher/private');
+        expect(screen.getTextContent()).not.toContain('Run on recipient machine');
 
         await screen.pressByTestIdAsync('session-public-link-options-guests-see:everyone');
         await screen.pressByTestIdAsync('session-public-link-options-comments:view_only');
@@ -2459,9 +2505,9 @@ describe('DocumentShareSheet', () => {
     });
 
     it('sets guest comments and what guests see on the existing link through the update Action', async () => {
-        host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+        seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
-            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'open', commentVisibility: 'own_and_replies' };
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'open', commentVisibility: 'own_and_replies' });
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();
         await screen.pressByTestIdAsync('document-share-public-link');
@@ -2471,8 +2517,8 @@ describe('DocumentShareSheet', () => {
         await screen.pressByTestIdAsync('document-share-public-link-comments:view_only');
         await settle();
         expect(host.publicRequests.filter(request => request.method === 'PATCH')).toEqual([
-            { method: 'PATCH', body: { artifactId: 'wf-1', commentVisibility: 'everyone' } },
-            { method: 'PATCH', body: { artifactId: 'wf-1', commentMode: 'view_only' } },
+            { method: 'PATCH', body: { artifactId: WORKFLOW_PUBLICATION_ID, commentVisibility: 'everyone' } },
+            { method: 'PATCH', body: { artifactId: WORKFLOW_PUBLICATION_ID, commentMode: 'view_only' } },
         ]);
         expect(host.publicShare).toMatchObject({ id: 'existing-share', commentMode: 'view_only', commentVisibility: 'everyone' });
         await screen.pressByTestIdAsync('document-share-public-link-comments:off');
@@ -2482,9 +2528,9 @@ describe('DocumentShareSheet', () => {
     });
 
     it('explains that a link made before guest comments needs a new link, and keeps comments off', async () => {
-        host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+        seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
-            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'off', commentVisibility: 'own_and_replies' };
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'off', commentVisibility: 'own_and_replies' });
         host.publicUpdateError = 'public_share_review_key_required';
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();
@@ -2499,9 +2545,9 @@ describe('DocumentShareSheet', () => {
     });
 
     it('presents a refused access-log read through its closed cause while retaining the public link', async () => {
-        host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+        seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
-            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' });
         host.publicAuditError = 'public_share_unavailable';
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();
@@ -2516,9 +2562,9 @@ describe('DocumentShareSheet', () => {
     });
 
     it('says a link turned off elsewhere is gone when its access log is asked for, shows it off, and offers no Retry', async () => {
-        host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+        seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
-            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' });
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();
         await screen.pressByTestIdAsync('document-share-public-link');
@@ -2535,9 +2581,9 @@ describe('DocumentShareSheet', () => {
     });
 
     it('turning off a link that is already gone leaves it off without an error', async () => {
-        host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+        seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
-            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' });
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();
         await screen.pressByTestIdAsync('document-share-public-link');
@@ -2604,6 +2650,46 @@ describe('DocumentShareSheet', () => {
         expect(host.publicShare?.expiresAt).toBeGreaterThan(Date.now() + 29 * 24 * 60 * 60 * 1000);
     });
 
+    it('keeps an older Workflow link visible and revocable after the owner loses its fragment', async () => {
+        host.publicShare = { id: 'share-1', subject: { kind: 'artifact', id: 'wf-1' }, expiresAt: null, maxUses: null,
+            useCount: 0, isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        await settle();
+        await screen.pressByTestIdAsync('document-share-public-link');
+        await settle();
+        expect(screen.findByTestId('document-share-public-link-older')).not.toBeNull();
+        expect(screen.findByTestId('document-share-public-link-gone')).toBeNull();
+        expect(screen.findByTestId('document-share-public-link-refresh-workflow')).toBeNull();
+        expect(screen.findByTestId('session-public-link-new')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('session.collaboration.pane.linkOn'));
+        await screen.pressByTestIdAsync('session-public-link-turn-off');
+        await answerNativeReview();
+        await waitForHomeGovernance(() => expect(host.publicShare).toBeNull());
+        expect(host.publicRequests.some(request => request.method === 'POST')).toBe(false);
+    });
+
+    it('revokes an older Workflow link when its frozen publication is also listed', async () => {
+        const older = { id: 'older-workflow-link', subject: { kind: 'artifact' as const, id: 'wf-1' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' as const };
+        seedWorkflowPublication({ ...older, id: 'frozen-workflow-link' });
+        host.olderWorkflowShare = older;
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        await settle();
+        await screen.pressByTestIdAsync('document-share-public-link');
+        await settle();
+        expect(screen.findByTestId('document-share-public-link-refresh-workflow')).not.toBeNull();
+        expect(screen.findByTestId('document-share-public-link-older')).not.toBeNull();
+        await screen.pressByTestIdAsync('document-share-public-link-revoke-older');
+        await answerNativeReview();
+        await waitForHomeGovernance(() => {
+            expect(host.olderWorkflowShare).toBeNull();
+            expect(screen.findByTestId('document-share-public-link-older')).toBeNull();
+        });
+        expect(host.publicShare?.id).toBe('frozen-workflow-link');
+        expect(screen.findByTestId('document-share-public-link-refresh-workflow')).not.toBeNull();
+    });
+
     it('creates a local fragment link, reads the owner audit and revokes through the canonical Actions', async () => {
         confirmAction.mockClear();
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
@@ -2635,12 +2721,21 @@ describe('DocumentShareSheet', () => {
         expect(url.pathname).toMatch(/^\/s\/[A-Za-z0-9_-]+$/);
         expect(url.hash).toMatch(/^#k=[A-Za-z0-9_-]{43}$/);
         const created = host.publicRequests.find((request) => request.method === 'POST')!;
-        expect(created.body).toMatchObject({ subject: { kind: 'artifact', id: 'wf-1' }, keyDerivation: 'fragment_v1' });
+        expect(created.body).toMatchObject({ subject: { kind: 'artifact', id: WORKFLOW_PUBLICATION_ID }, keyDerivation: 'fragment_v1' });
         expect(JSON.stringify(host.publicRequests)).not.toContain(url.hash.slice(3));
         expect(created.body).not.toHaveProperty('encryptedDataKey');
         await screen.pressByTestIdAsync('document-share-grant-account:ana');
         await screen.pressByTestIdAsync('document-share-public-link');
         await settle();
+        expect(await readIssuedUrl()).toBe(issuedUrl);
+        host.documentVersion = 2;
+        host.document = { header: { ...WORKFLOW_DOCUMENT.header, revision: { headerVersion: 2, bodyVersion: 2 } },
+            body: WORKFLOW_DOCUMENT.body.replace('Saved prompt', 'Revised prompt') };
+        expect(decodePlainArtifactStoredContent(host.workflowPublications.get(WORKFLOW_PUBLICATION_ID)!.body!))
+            .toMatchObject({ body: expect.stringContaining('Saved prompt') });
+        await screen.pressByTestIdAsync('document-share-public-link-refresh-workflow');
+        await vi.waitFor(() => expect(decodePlainArtifactStoredContent(host.workflowPublications.get(WORKFLOW_PUBLICATION_ID)!.body!))
+            .toMatchObject({ body: expect.stringContaining('Revised prompt') }));
         expect(await readIssuedUrl()).toBe(issuedUrl);
         await screen.pressByTestIdAsync('document-share-public-link-audit');
         await settle();
@@ -3044,9 +3139,9 @@ describe('DocumentShareSheet', () => {
             'artifact.public_link.revoke': { approvalRequiredSurfaces: ['ui'] },
         } } : { v: 1, actions: {}, approvalWaivedSurfaces: { 'artifact.public_link.revoke': ['ui'] } };
         await activateWidgetHome();
-        host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+        seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false,
-            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', networkOff: false };
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', networkOff: false });
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();
         await screen.pressByTestIdAsync('document-share-public-link');
@@ -3063,9 +3158,9 @@ describe('DocumentShareSheet', () => {
     });
 
     it('retains a refused revoke in the shared card and clears it when the next revoke succeeds', async () => {
-        host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+        seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false,
-            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', networkOff: false };
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', networkOff: false });
         host.publicDeleteError = 'public_share_forbidden';
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
         await settle();

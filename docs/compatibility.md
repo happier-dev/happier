@@ -129,6 +129,19 @@ generic startup failure. Updating that client and signing it in again restores S
 Existing Sessions stay readable and can be rejoined. Plain Accounts and Accounts
 that were never rotated keep their existing admission.
 
+## Portable Workflow Action inputs (unreleased 0.3)
+
+Workflow copies and Store publishing remove fixed Action bindings to local
+resources at the portable Workflow projection. The Workflow and registry
+payload shapes stay the same. The Community Index projects previously stored
+`store-workflow.v1` definitions on read, including bundle members, without
+rewriting immutable listing versions. The existing conditional read returns a
+new ETag for the projected response. Generic catalog Workflows keep their
+executable definitions. Public Workflow links use the same portable projection. A
+public copy is bound to its live Workflow at Home. Deleting the Workflow
+withdraws the link, including deletes by older clients using the Artifact HTTP
+endpoint. New Workflow and Artifact Actions also delete the derived copy.
+
 ## Environment-linked Workflow trigger readback (unreleased 0.3)
 
 The existing Workflow trigger Action result carries the Automation definition's
@@ -202,6 +215,26 @@ Session and are immediately stale. The hosted MCP server supplies the same
 defaults through its SDK. Clients using `2025-11-25` continue to receive their
 existing response shape. OpenCode 2.5.1 needs the current daemon to load the
 built-in Happier tools when it negotiates `2026-07-28`.
+
+## Public Workflow copies (unreleased 0.3)
+
+The keyholding Artifact Action projects the saved Workflow through the Store
+portable projection before publishing an Artifact with its own content key in
+an encrypted Account. The share points at that Artifact and uses the existing
+fragment and review formats. An explicit refresh writes a new revision of the
+same Artifact and preserves the share, guest grants and discussion. The
+`artifact.public_link.update` Action accepts `refreshContent: true` for that
+revision write and `convertLegacyWorkflow: true` to move an older link when
+the owner still holds its fragment. Home keeps the original isolation hostname
+in a nullable share column. It moves the existing share and its guest grants
+and discussion history in one transaction. When issuing a new link for an
+existing copy, Home commits the copy's exact revision and the new bearer
+together. Homes that predate the optional create request fields reject these
+requests with the existing copy and link intact.
+
+An unclassified encrypted source remains readable through its existing link
+until the owner converts, replaces or revokes it. Older writers do not stamp
+its kind, and Home cannot open an encrypted header to classify it.
 
 ## Cloud-hosted frozen Design previews (unreleased 0.3)
 

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { ArtifactKindCoverageV1Schema, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ArtifactKindCoverageV1Schema, decodeArtifactKindV1, deriveArtifactStoredKindV1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { createAccountArtifactStore, encodeAccountArtifactListCursor } from './accountArtifactStore';
@@ -167,6 +167,25 @@ describe('Account Artifact coarse kind transport', () => {
     await expect(artifacts.revisions.restore({ artifactId, bodyVersion: 1, expectedRevision: { headerVersion: 1, bodyVersion: 1 } }))
       .resolves.toMatchObject({ ok: true });
     expect(post).toHaveBeenCalledTimes(5);
+  });
+
+  it('classifies Workflow publication copies even when optional query hints are unavailable', async () => {
+    const header = { kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, publication: true, definitionId: artifactId,
+      revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Review workflow' } };
+    const body = JSON.stringify({ kind: WORKFLOW_DEFINITION_ARTIFACT_KIND_V1,
+      definition: { version: 1, inputs: [], defaults: {}, blocks: [
+        { kind: 'step', id: 'step-1', document: { text: 'Review the draft', references: [], attachments: [] },
+          input: [], result: { kind: 'text' } },
+      ] } });
+    get.mockResolvedValue({ status: 200, data: { ...row(artifactId, header, 1), body: encodePlainArtifactStoredContent({ body }) } });
+    post.mockImplementation(async (_url: string, input: { kind?: string }) => {
+      expect(decodeArtifactKindV1(input.kind)).toMatchObject({ classified: true, kindHint: 'workflow-publication.v1' });
+      return { status: 200, data: { id: artifactId, success: true, headerVersion: 2, bodyVersion: 2 } };
+    });
+    const artifacts = store(false);
+    await artifacts.create({ artifactId, header, body });
+    await expect(artifacts.update({ artifactId, header, body, expectedRevision: { headerVersion: 1, bodyVersion: 1 } }))
+      .resolves.toMatchObject({ ok: true });
   });
 
   it('omits unsupported optional hints on normal create, update, binary upload and restore without refusing content', async () => {

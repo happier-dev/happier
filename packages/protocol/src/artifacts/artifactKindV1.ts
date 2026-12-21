@@ -18,6 +18,21 @@ export type ArtifactTeamResourceKindV1 = z.infer<typeof ArtifactTeamResourceKind
 export const PROMPT_DOC_ARTIFACT_KIND_V2 = 'prompt_doc.v2';
 export const PROMPT_BUNDLE_ARTIFACT_KIND_V2 = 'prompt_bundle.v2';
 export const WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 = 'workflow-definition.v1';
+export const WORKFLOW_PUBLICATION_INDEXED_KIND_V1 = 'workflow-publication.v1';
+
+/** A served copy retains the Workflow viewer's header kind and has its own inventory kind. */
+export function isWorkflowPublicationHeaderV1(header: Readonly<Record<string, unknown>>): boolean {
+  return header.kind === WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 && header.publication === true;
+}
+
+export function isWorkflowPublicShareKindAllowedV1(indexedKind: unknown, openedHeader?: unknown): boolean {
+  const header = openedHeader && typeof openedHeader === 'object' && !Array.isArray(openedHeader) && 'kind' in openedHeader
+    ? openedHeader : null;
+  if (indexedKind === WORKFLOW_PUBLICATION_INDEXED_KIND_V1) {
+    return openedHeader === undefined || (header !== null && isWorkflowPublicationHeaderV1(header));
+  }
+  return indexedKind !== WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 && header?.kind !== WORKFLOW_DEFINITION_ARTIFACT_KIND_V1;
+}
 export const THEME_PROFILE_ARTIFACT_KIND_V1 = 'theme_profile.v1';
 export const ASSET_PACK_ARTIFACT_KIND_V1 = 'asset_pack.v1';
 export const APPROVAL_PROFILE_ARTIFACT_KIND_V1 = 'approval-profile.v1';
@@ -215,7 +230,9 @@ export function doesArtifactIndexedKindMatchV1(selection: string, indexedKind: s
 export function deriveArtifactKindV1(header: Readonly<Record<string, unknown>>): ArtifactKindV1 {
   return { kind: deriveArtifactCoarseKindV1(header),
     kindHint: readApprovalArtifactSubjectIndexedKindV1(header) ?? readDeploymentNoticeIndexedKindV1(header)
-      ?? (typeof header.kind === 'string' && header.kind.length > 0 ? header.kind : null) };
+      ?? (!isWorkflowPublicationHeaderV1(header)
+        ? (typeof header.kind === 'string' && header.kind.length > 0 ? header.kind : null)
+        : WORKFLOW_PUBLICATION_INDEXED_KIND_V1) };
 }
 
 export function deriveArtifactStoredKindV1(header: Readonly<Record<string, unknown>>): string {

@@ -282,6 +282,7 @@ export async function acquireArtifactPublicationLocksInTx(tx: Tx, artifactId: st
     intent?: AccountAdmissionIntent;
     additionalGrantPrincipal?: ArtifactAccessGrantSetStorageInputV1["principal"];
     admittingKindWrite?: boolean;
+    relatedArtifactId?: string;
     publicationGrants?: Readonly<{ ownerAccountId: string; principals: readonly ArtifactAccessGrantSetStorageInputV1['principal'][] }>;
 }> = {}): Promise<void> {
     // SQLite already admits one writer. PostgreSQL/MySQL use the same ordered
@@ -289,7 +290,9 @@ export async function acquireArtifactPublicationLocksInTx(tx: Tx, artifactId: st
     if (getDbProviderFromEnv(process.env, "postgres") === "sqlite") return;
     const readAudience = async () => {
         const stored = await readArtifactAudienceForPublicationInTx(tx, artifactId, options.admittingKindWrite);
-        const audience = [...stored.accountIds];
+        const related = options.relatedArtifactId && options.relatedArtifactId !== artifactId
+            ? await readArtifactAudienceForPublicationInTx(tx, options.relatedArtifactId) : undefined;
+        const audience = [...stored.accountIds, ...(related?.accountIds ?? [])];
         if (options.additionalGrantPrincipal) {
             const owner = stored.ownerAccountId ?? (await tx.artifact.findUnique({
                 where: { id: artifactId }, select: { accountId: true },
@@ -316,7 +319,7 @@ export async function acquireArtifactPublicationLocksInTx(tx: Tx, artifactId: st
         );
         return {
             accountIds,
-            ordinaryAudience: prospectivePrincipalsCovered ? stored.ordinaryAudience : undefined,
+            ordinaryAudience: prospectivePrincipalsCovered && !related ? stored.ordinaryAudience : undefined,
         };
     };
     const { accountIds, ordinaryAudience } = await readAudience();
@@ -327,7 +330,8 @@ export async function acquireArtifactPublicationLocksInTx(tx: Tx, artifactId: st
         // order against a quota writer holding Account and waiting for Artifact.
         intent: await resolveArtifactPublicationAdmissionIntent(tx, options.intent),
     });
-    await lockArtifactWriteRowsInTx(tx, [artifactId]);
+    await lockArtifactWriteRowsInTx(tx, options.relatedArtifactId && options.relatedArtifactId !== artifactId
+        ? [artifactId, options.relatedArtifactId] : [artifactId]);
     const captured = new Set(accountIds);
     const currentAudience = async () => ordinaryAudience && await matchesCoveredArtifactAudienceInTx(tx, artifactId, ordinaryAudience, accountIds)
         ? accountIds : (await readAudience()).accountIds;

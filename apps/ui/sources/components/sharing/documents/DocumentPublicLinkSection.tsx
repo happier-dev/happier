@@ -33,7 +33,6 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { defaultArtifactPublicShareCommentModeV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { PublicLinkCommentControls } from '@/components/sharing/PublicLinkCommentControls';
-import { describePublicLinkEnvironment } from '@/components/sharing/publicLinkEnvironment';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { ArtifactReadOnlyPreview } from '@/components/artifacts/ArtifactReadOnlyPreview';
@@ -116,6 +115,17 @@ export function DocumentPublicLinkSection(props: Readonly<{
             if (mounted.current) setPreviewPending(false);
         }
     };
+    const refreshWorkflow = async () => {
+        if (!link.refreshWorkflow || previewPending) return;
+        setPreviewPending(true);
+        try {
+            await link.refreshWorkflow();
+        } catch (error) {
+            if (mounted.current) Modal.alert(t('common.error'), link.presentFailure(error).message);
+        } finally {
+            if (mounted.current) setPreviewPending(false);
+        }
+    };
     const configurePreview = () => {
         Modal.show({ component: PublicLinkNetworkConfirmation,
             props: { label: photoNetworkLabel, available: true, initiallyOff: false, defaultOff: true,
@@ -149,7 +159,7 @@ export function DocumentPublicLinkSection(props: Readonly<{
         commentMode: link.publication?.commentMode ?? defaultArtifactPublicShareCommentModeV1(props.kind),
         commentVisibility: link.publication?.commentVisibility ?? DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1,
     };
-    const environment = describePublicLinkEnvironment(link.environmentNames);
+    const disclosure = link.workflowDisclosure;
     const commentsIssue = comments?.kind === 'failed' ? link.presentFailure(comments.failure, 'recipient') : null;
     // An encrypted link made before guest comments has no review key; only a new link can carry one.
     const needsNewLink = comments?.kind === 'failed'
@@ -186,8 +196,23 @@ export function DocumentPublicLinkSection(props: Readonly<{
             notice={<>
                 {link.publicationGone ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-gone`} size="line"
                     kind="unavailable" title={t('shareSheet.publicLink.gone')} /> : null}
-                {environment ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-environment`} size="line"
-                    kind="warning" title={environment} /> : null}
+                {link.legacyWorkflowLink ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-older`} size="line"
+                    kind="warning" title={t('shareSheet.publicLink.workflowOlderLink')}
+                    action={link.revokeOlderWorkflow ? {
+                        testID: `${idPrefix}document-share-public-link-revoke-older`,
+                        label: t('session.collaboration.pane.turnOff'),
+                        onPress: async () => {
+                            try {
+                                await link.revokeOlderWorkflow?.();
+                            } catch (error) {
+                                if (mounted.current) Modal.alert(t('common.error'), link.presentFailure(error).message);
+                            }
+                        },
+                    } : undefined} /> : null}
+                {disclosure?.environment && !link.legacyWorkflowIsPrimary ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-environment`} size="line"
+                    kind="warning" title={disclosure.environment} /> : null}
+                {disclosure?.fixedValues && !link.legacyWorkflowIsPrimary ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-fixed-values`} size="line"
+                    kind="warning" title={disclosure.fixedValues} /> : null}
                 {link.publication && (shownVersion !== undefined || frozen) ? <View testID={`${idPrefix}document-share-public-link-frozen`}>
                     <Text style={styles.fact}>{shownVersion === undefined ? t('shareSheet.publicLink.frozenWhen', { when: frozenWhen })
                         : t('shareSheet.publicLink.frozenAt', { version: shownVersion, when: frozenWhen })}</Text>
@@ -217,6 +242,9 @@ export function DocumentPublicLinkSection(props: Readonly<{
                 {props.updatePreview && link.publication && !link.readOnly ? <ToolbarButton
                     testID={`${idPrefix}document-share-public-link-update-preview`} label={t('common.update')}
                     disabled={previewPending} busy={previewPending} onPress={configurePreview} /> : null}
+                {link.refreshWorkflow && link.publication && !link.readOnly ? <ToolbarButton
+                    testID={`${idPrefix}document-share-public-link-refresh-workflow`} label={t('common.update')}
+                    disabled={previewPending} busy={previewPending} onPress={refreshWorkflow} /> : null}
                 {!link.cloudHosted ? <ToolbarButton testID={`${idPrefix}document-share-public-link-audit`}
                     label={t('shareSheet.publicLink.audit')} disabled={link.readOnly || audit.loading} busy={audit.loading}
                     onPress={() => { void readAudit(); }} /> : null}

@@ -3,13 +3,39 @@ import { z } from 'zod/mini';
 
 import { normalizePluginActionInputHintsV2, PluginActionInputHintsV2Schema } from '../plugins/actions/v2.js';
 import { ActionInputHintsSchema } from './actionInputHints.js';
-import { getActionSpec } from './actionSpecs.js';
+import { getActionSpec, listActionSpecs } from './actionSpecs.js';
 import { completeActionInputHints } from './schemaInputHints.js';
+import { projectPortableWorkflowDefinitionV1 } from '../registries/registryWorkflowPublicationV1.js';
+import type { WorkflowDefinitionV1 } from '../workflows/workflowV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { seedInputByFieldHints } from '../inputs/inputFieldRuntime.js';
 import { resolveEffectiveActionInputFields } from './actionInputHintsRuntime.js';
 
 describe('schema-derived Action input hints', () => {
+  it('lets recipients supply their own local values for catalogue Action inputs', () => {
+    const blocks: Extract<WorkflowDefinitionV1['blocks'][number], { kind: 'action' }>[] = [];
+    for (const spec of listActionSpecs()) {
+      expect(() => spec.inputHints, spec.id).not.toThrow();
+      const inputs = (spec.inputHints?.fields ?? []).filter(({ path, optionsSourceId, widget }) => {
+        const field = path.split('.').at(-1)!;
+        // Check the catalogue's identity and folder operands, including names with an owner/source prefix.
+        return widget === 'secret' || path === spec.sessionTarget?.field || optionsSourceId === 'sessions.ids'
+          || /(?:^|[a-z])(?:[Mm]achine|[Ss]ession|[Aa]ccount|[Cc]onnection|[Cc]redential|[Ff]older|[Tt]eam|[Pp]roject|[Ww]orkspace)Ids?$/u.test(field)
+          || /^(?:cwd|directory|directoryHint|folderPath|projectRoot|workspaceRoot|workspaceRootPath|rootPath)$/u.test(field);
+      });
+      if (inputs.length === 0) continue;
+      blocks.push({
+        kind: 'action', id: spec.id, actionId: spec.id,
+        input: Object.fromEntries(inputs.map(({ path }) => [path, { kind: 'literal', value: 'publisher-value' }])),
+      });
+    }
+    expect(blocks.length).toBeGreaterThan(0);
+    const copy = projectPortableWorkflowDefinitionV1({ version: 1, inputs: [], defaults: {}, blocks });
+    const exposed = copy.blocks.flatMap(block => block.kind === 'action'
+      ? Object.keys(block.input).map(path => `${block.actionId}:${path}`) : []);
+    expect(exposed).toEqual([]);
+  });
+
   it('offers the declared Session target as named suggestions without changing ids, selectors or optionality', () => {
     const spec = getActionSpec('session.open');
     const field = resolveEffectiveActionInputFields(spec, {}).find(field => field.path === spec.sessionTarget?.field);

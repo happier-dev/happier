@@ -378,6 +378,16 @@ export async function replyAsReviewOwnerInTx(tx: Tx, share: OwnedArtifactReviewS
     return row.ok ? discussionSuccess({ comment: projectReviewComment(row.value) }) : row;
 }
 
+/** Publication retargeting moves the history locator while leaving Discussion grants and content intact. */
+export async function moveOwnedArtifactReviewDiscussionsInTx(tx: Tx, input: Readonly<{
+    accountId: string; fromArtifactId: string; toArtifactId: string;
+}>) {
+    await tx.discussion.updateMany({
+        where: { ownerAccountId: input.accountId, publicReviewArtifactId: input.fromArtifactId },
+        data: { publicReviewArtifactId: input.toArtifactId },
+    });
+}
+
 /** Studio opens these IDs through the ordinary, owner-admitted Discussion reader. */
 export async function listOwnedArtifactReviewDiscussionsInTx(tx: Tx, input: Readonly<{
     artifactId: string; accountId: string; after?: string; limit: number;

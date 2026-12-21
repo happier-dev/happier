@@ -328,6 +328,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/actions/executor/workflowDiscussionRound',
     '@happier-dev/protocol/actions/executor/workflowInvocationRecoveryProgress',
     '@happier-dev/protocol/actions/executor/workflowMaterializationHost',
+    '@happier-dev/protocol/actions/executor/workflowPublicLinkCopy',
     '@happier-dev/protocol/actions/executor/workflowRoundContext',
     '@happier-dev/protocol/actions/executor/workflowRunActions',
     '@happier-dev/protocol/actions/executor/workflowRunApproval',

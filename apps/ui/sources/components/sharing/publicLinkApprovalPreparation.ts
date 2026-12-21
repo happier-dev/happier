@@ -11,7 +11,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
 import { PublicLinkNetworkConfirmation, describePublicLinkNetworkConsequence,
     hasSamePublicLinkNetworkConsequence, hasSamePublicLinkNetworkPolicy } from './PublicLinkNetworkConfirmation';
-import { describePublicLinkEnvironment, readPublicLinkEnvironmentNames } from './publicLinkEnvironment';
+import { readPublicLinkWorkflowDisclosure } from './publicLinkEnvironment';
 import { readArtifactPublicNetworkResource,
     type ArtifactPublicNetworkOpenedV1, type ArtifactPublicNetworkResourceV1 } from './documents/artifactPublicNetworkPreparation';
 
@@ -54,7 +54,8 @@ export async function preparePublicLinkApproval(input: Readonly<{
         if (!result.ok) throw new HappyError(result.error, false, { code: result.errorCode });
         opened = ArtifactActionOutputSchemasV1['artifact.get'].parse(result.result).artifact;
         if (opened) {
-            disclosure = describePublicLinkEnvironment(readPublicLinkEnvironmentNames(opened));
+            const workflowDisclosure = readPublicLinkWorkflowDisclosure(opened);
+            disclosure = [workflowDisclosure?.environment, workflowDisclosure?.fixedValues].filter(Boolean).join('\n') || null;
             resource = await readArtifactPublicNetworkResource({ opened, scope, account, signal: input.signal });
             check();
             available = true;

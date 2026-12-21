@@ -1452,6 +1452,7 @@ export type WorkflowsActionResultById = {
             nextRunAt: null | number;
             contentStatus: 'available';
             stepCount: number;
+            publication?: true | undefined;
             previewSteps?: string[] | undefined;
             previewAgents?: ActionDtoShape_ab672d1839ced919;
             previewReviewScopes?: ('changes' | 'repository')[] | undefined;
@@ -1473,6 +1474,7 @@ export type WorkflowsActionResultById = {
             revision: ActionDtoShape_87708dc2213d24ce;
             metadata: null | ActionDtoShape_115d4dda65483b56;
             contentUnavailableReason: 'history_not_readable' | 'invalid_body' | 'invalid_header' | 'missing_body' | 'not_found' | 'revision_mismatch';
+            publication?: true | undefined;
             previewSteps?: string[] | undefined;
             previewAgents?: ActionDtoShape_ab672d1839ced919;
             previewReviewScopes?: ('changes' | 'repository')[] | undefined;
