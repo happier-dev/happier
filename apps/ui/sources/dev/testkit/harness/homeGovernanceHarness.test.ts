@@ -195,6 +195,8 @@ it('addresses the same fixture Home by its published identity without selecting 
     expect(homes.artifacts(identity)).toBe(homes.artifacts(profileId));
     expect(homes.artifacts(identity)).not.toBe(homes.artifacts(neighbor));
     await homes.switchAccount(identity, 'replacement');
+    const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+    expect(getActiveServerAccountScope()).toBeNull();
     expect(homes.findByServerUrl(serverUrl)?.accountId).toBe('replacement');
     expect(homes.findByServerUrl('https://governance-neighbor.test')?.accountId).toBe('neighbor');
 });

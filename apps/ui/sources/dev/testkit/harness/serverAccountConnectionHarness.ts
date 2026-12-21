@@ -374,13 +374,23 @@ export async function restoreServerAccountForTest(params: Readonly<{
         webLocks?.restore();
         throw new Error('Test Home credentials could not be stored');
     }
-    const socketResponder = params.configureSocket
-        ? installDisconnectedServerSocketBoundary(params.configureSocket, { serverUrl: home.serverUrl, token: credentials.token }) : null;
+    let restoredCredentials = credentials;
+    let socketResponder: ReturnType<typeof installDisconnectedServerSocketBoundary> | null = null;
     try {
         await setActiveServer({ serverId: home.id });
+        if (params.activation !== 'switch') {
+            // Cold restore consumes the selected Home's prepared vault credential, as at app boot.
+            const { resolveBootCredentials } = await import('@/boot/resolveBootCredentials');
+            const prepared = await resolveBootCredentials('web');
+            if (!prepared) throw new Error('Test Home has no prepared boot credentials');
+            restoredCredentials = prepared;
+        }
+        if (params.configureSocket) {
+            socketResponder = installDisconnectedServerSocketBoundary(params.configureSocket, { serverUrl: home.serverUrl, token: restoredCredentials.token });
+        }
         if (params.activation === 'switch') await switchConnectionToActiveServer();
-        else if (params.retainFailedColdRestore) void restoreConnectionToActiveServer(credentials).catch(() => undefined);
-        else await restoreConnectionToActiveServer(credentials);
+        else if (params.retainFailedColdRestore) void restoreConnectionToActiveServer(restoredCredentials).catch(() => undefined);
+        else await restoreConnectionToActiveServer(restoredCredentials);
     } catch (error) {
         socketResponder?.dispose();
         if (currentRuntimeFetchBoundary === requestBoundary) {
@@ -409,7 +419,7 @@ export async function restoreServerAccountForTest(params: Readonly<{
     return {
         home: restoredHome,
         serverId: getActiveServerSnapshot().serverId,
-        credentials,
+        credentials: restoredCredentials,
         async dispose() {
             try {
                 if (currentRuntimeFetchBoundary === requestBoundary

@@ -11,6 +11,8 @@ import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testH
 import { updateEffectiveHomeViewState } from '@/sync/domains/server/selection/homeViewSelectionState';
 import {
     adoptHomeProfile,
+    areServerProfileIdentifiersEquivalent,
+    getActiveServerSnapshot,
     getServerProfileById,
     removeServerProfile,
     resolveServerProfileScopeIdForIdentifier,
@@ -723,11 +725,6 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 storage.getState().applySettingsLocal({ actionsSettingsV1: seededApprovalRequirement.policy });
                 seededApprovalRequirement = null;
             }
-            const { disconnectActiveServerConnection, restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
-            if (isAppliedHome) {
-                await loadSyncSingletonForTests();
-                await disconnectActiveServerConnection();
-            }
             const nextCredentials = options && 'token' in options ? options : { token: createAccountTokenForTests(accountId, options) };
             const write = await TokenStorage.setCredentialsForServerUrlWithRollback(
                 record.serverUrl,
@@ -738,7 +735,11 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
             credentialWrites.push(write);
             record.accountId = accountId;
             record.token = nextCredentials.token;
-            if (isAppliedHome) await restoreConnectionToActiveServer(nextCredentials);
+            if (isAppliedHome && areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, record.serverId)) {
+                await loadSyncSingletonForTests();
+                const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+                await switchConnectionToActiveServer();
+            }
         },
         async selectHomes(serverIds: readonly string[]): Promise<void> {
             const groupId = 'home-governance-test-group';
