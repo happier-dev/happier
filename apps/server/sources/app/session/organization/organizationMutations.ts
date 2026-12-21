@@ -15,6 +15,7 @@ import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere
 import { scheduleAccountActivityBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { applyViewerMarkReadBatchInTx } from "@/app/session/personal/readState";
 import { afterTx, inTx } from "@/storage/inTx";
+import { isPresentUserAuthTokenKind } from "@/app/api/utils/requirePresentUser";
 import { readPrismaUniqueConstraint } from "@/storage/prismaErrors";
 import {
     areSessionOrganizationDisplayEnvelopesAllowedForAccount,
@@ -1113,6 +1114,19 @@ export async function setSessionFolderAssignment(params: Readonly<{
         await setSessionFolderAssignmentsInTx(tx, { ...params, sessionIds: [params.sessionId] }),
         { isolationLevel: "ReadCommitted" });
     return result!;
+}
+
+/**
+ * Who may file a saved Workflow in their Folder tree. A Workflow is no Session, so a scoped
+ * credential's Session or Machine grant cannot admit it: the person's own Account or CLI
+ * credential, or a signed Action admission acting for its requester (ORCH-RUNTIME 12-20 #3).
+ * The batch route and the Plain Action executor both consume this one decision.
+ */
+export function isWorkflowFolderFilingAdmitted(request: Readonly<{
+    authTokenKind?: unknown;
+    externalActionExecutionAuthorized?: unknown;
+}>): boolean {
+    return request.externalActionExecutionAuthorized === true || isPresentUserAuthTokenKind(request.authTokenKind);
 }
 
 type SetWorkflowFolderAssignmentResult = Readonly<{ entityKind: 'workflow'; entityId: string; folderId: string | null; previousFolderId: string | null }>

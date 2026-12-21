@@ -25,7 +25,7 @@ import { createServerFeatureGatedRouteApp, isServerFeatureEnabledForHome } from 
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { recordAssembledResponse } from '@/app/api/utils/enableSchemaValidation';
 import { makeHttpEntityTag, sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
-import { requirePresentUser } from '@/app/api/utils/requirePresentUser';
+import { PRESENT_USER_REQUIRED_ERROR, requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1, SESSION_ORGANIZATION_BATCH_OP_ACTION_IDS_V1, SessionOrganizationBatchRequestV1Schema, SessionOrganizationBatchResponseV1Schema } from '@happier-dev/protocol/sessions/organization/batch';
 import {
     deleteSessionOrganizationFolder,
@@ -34,6 +34,7 @@ import {
     importLegacySessionOrganization,
     moveSessionFolderAssignments,
     applySessionOrganizationBatch,
+    isWorkflowFolderFilingAdmitted,
     setSessionAppearance,
     upsertSessionOrganizationLabel,
     upsertSessionOrganizationTag,
@@ -502,9 +503,8 @@ export function registerSessionOrganizationRoutes(app: Fastify) {
         if (op.kind === 'folder') {
             // Folders stay behind the Sessions feature gate that owns every other folder route.
             if (!await isServerFeatureEnabledForHome('sessions', { request })) return reply.code(404).send({ error: 'not_found' });
-            if (op.request.entityKind === 'workflow' && request.externalActionExecutionAuthorized !== true) {
-                await requirePresentUser(request, reply);
-                if (reply.sent) return reply;
+            if (op.request.entityKind === 'workflow' && !isWorkflowFolderFilingAdmitted(request)) {
+                return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
             }
         }
         // Each chunk's transaction decides access once, under the Account admission.

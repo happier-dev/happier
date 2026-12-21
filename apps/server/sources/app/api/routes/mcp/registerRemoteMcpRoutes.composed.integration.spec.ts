@@ -808,6 +808,8 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             const nestedId = nestedSection.folder.folderId;
             expect(await call("session.folder.set", { entityKind: "workflow", entityId: "other", folderId: sectionId }))
                 .toMatchObject({ errorCode: "present_user_required" });
+            // A PAT has no Workflow target in its grant: the Organization owner refuses it here as on the batch route.
+            expect(await db.organizationFolderAssignment.count({ where: { accountId: account.id, entityKind: "workflow" } })).toBe(0);
             expect(await call("session.folder.set", { sessionIds: [session.id], folderId: sectionId }))
                 .toEqual({ results: [{ sessionId: session.id, ok: true, folderId: sectionId, previousFolderId: null }] });
             expect(await call("session.folder.set", { sessionIds: [projectSession.id, activeSession.id], folderId: nestedId }))
