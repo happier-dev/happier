@@ -423,9 +423,10 @@ export function createAdmissionBroker({ root,
           if (Array.isArray(identity) && identity.length === 4
             && identity.slice(0, 3).every(part => typeof part === 'string')
             && Array.isArray(identity[3]) && identity[3].every(project => typeof project === 'string')) {
-            const normalizedKey = hasRawEphemeralPath(key) ? JSON.stringify(normalizeIdentityTuple(identity[0], identity[1], identity[2], identity[3])) : key;
-            const existing = identityPeaks.get(normalizedKey);
-            identityPeaks.set(normalizedKey, existing ? [...existing, ...peaks].slice(-IDENTITY_PEAK_WINDOW) : peaks.slice(-IDENTITY_PEAK_WINDOW));
+            const normalized = hasRawEphemeralPath(key) ? normalizeIdentityTuple(...identity) : identity;
+            const normalizedKey = normalized === identity ? key : JSON.stringify(normalized);
+            const existing = identityPeaks.get(normalizedKey)?.samples ?? [];
+            identityPeaks.set(normalizedKey, { identity: normalized, samples: [...existing, ...peaks].slice(-IDENTITY_PEAK_WINDOW) });
           }
         } catch (error) { recordFailure(error); }
       }
@@ -495,14 +496,14 @@ export function createAdmissionBroker({ root,
   }
   function recordedScopePeakKiB(item) {
     const history = recordedIdentityPeaks();
-    const peaks = history.get(focusedPeakKey(item)) ?? history.get(scopePeakKey(item));
+    const peaks = (history.get(focusedPeakKey(item)) ?? history.get(scopePeakKey(item)))?.samples;
     return peaks ? Math.max(...peaks) : null;
   }
   function recordedClassPeakKiB(resourceClass) {
     if (!HEAVYWEIGHT_COMMAND_RESOURCES[resourceClass]?.reservesMeasuredClassPeak) return undefined;
     let peak = 0;
-    for (const [key, peaks] of recordedIdentityPeaks()) {
-      if (JSON.parse(key)[0] === resourceClass) peak = Math.max(peak, ...peaks);
+    for (const { identity, samples } of recordedIdentityPeaks().values()) {
+      if (identity[0] === resourceClass) peak = Math.max(peak, ...samples);
     }
     return peak || undefined;
   }
@@ -512,7 +513,7 @@ export function createAdmissionBroker({ root,
     if (classPeak !== undefined) return classPeak;
 
     const key = identityKey(item);
-    const own = recordedIdentityPeaks().get(key);
+    const own = recordedIdentityPeaks().get(key)?.samples;
     if (own) return nearestRank(own, 0.95);
 
     const normalizedEntry = normalizeIdentityEntry(identityEntry(item));
@@ -528,10 +529,10 @@ export function createAdmissionBroker({ root,
     const sameClass = [];
     // Use one vote per related identity so a frequently run job cannot
     // dominate the estimate for a newly seen command.
-    for (const [recordedKey, peaks] of recordedIdentityPeaks()) {
-      const [recordedClass, , entry, recordedProjects] = JSON.parse(recordedKey);
+    for (const { identity, samples } of recordedIdentityPeaks().values()) {
+      const [recordedClass, , entry, recordedProjects] = identity;
       if (recordedClass !== resourceClass || entry === EXACT_CLI_HOST_NATIVE_VITEST_ENTRY) continue;
-      const typical = nearestRank(peaks, 0.5);
+      const typical = nearestRank(samples, 0.5);
       sameClass.push(typical);
       if (key === null) continue;
       if (entry === normalizedEntry) {
@@ -545,7 +546,7 @@ export function createAdmissionBroker({ root,
       ?? nearestRank(sameProjects, 0.5) ?? nearestRank(sameClass, 0.5);
   }
   function recordedIdentityCpuMilliCores(key) {
-    return key ? nearestRank(recordedIdentityPeaks().get(cpuHistoryKey(key)) ?? [], 0.95) : undefined;
+    return key ? nearestRank(recordedIdentityPeaks().get(cpuHistoryKey(key))?.samples ?? [], 0.95) : undefined;
   }
   function workerCeiling(item, cold) {
     // A smaller explicit limit retains modes such as single-threaded TypeScript.
@@ -573,7 +574,7 @@ export function createAdmissionBroker({ root,
     const floor = peak === undefined ? requestedColdFloorKiB(item) : roundPeak(peak);
     if (isCoherence(item)) {
       if (isScopedCoherence(item)) {
-        const peaks = recordedIdentityPeaks().get(identityKey(item));
+        const peaks = recordedIdentityPeaks().get(identityKey(item))?.samples;
         if (peaks?.length) return roundPeak(Math.max(...peaks) * 1.5);
       }
       const declaredFloor = isFullCoherence(item) ? item.requestedFloorKiB ?? item.floorKiB : 0;
@@ -639,7 +640,11 @@ export function createAdmissionBroker({ root,
     const cpuKey = slot.exitCode === 0 && slot.cpuMilliCores && cpuHistoryKey(slot.identityKey);
     if (!scopeKey && !memoryKey && !cpuKey) return;
     const peaks = recordedIdentityPeaks();
-    const append = (key, sample) => peaks.set(key, [...(peaks.get(key) ?? []), sample].slice(-IDENTITY_PEAK_WINDOW));
+    const append = (key, sample) => {
+      const row = peaks.get(key) ?? { identity: JSON.parse(key), samples: [] };
+      row.samples = [...row.samples, sample].slice(-IDENTITY_PEAK_WINDOW);
+      peaks.set(key, row);
+    };
     if (scopeKey) {
       const peak = Math.ceil(slot.cgroupMemoryPeakBytes / 1024);
       append(scopeKey, peak);
@@ -649,7 +654,8 @@ export function createAdmissionBroker({ root,
     if (memoryKey) append(memoryKey, slot.peakWorkingSetKiB);
     if (cpuKey) append(cpuKey, slot.cpuMilliCores);
     const target = join(root, IDENTITY_PEAKS_FILENAME);
-    writeFileSync(`${target}.tmp`, JSON.stringify(Object.fromEntries(peaks)), { mode: 0o600 });
+    const persisted = Object.fromEntries(Array.from(peaks, ([key, row]) => [key, row.samples]));
+    writeFileSync(`${target}.tmp`, JSON.stringify(persisted), { mode: 0o600 });
     renameSync(`${target}.tmp`, target);
     // A retained waiter can gain its first class, family or exact sample while queued.
     for (const item of waiting) {
@@ -2437,7 +2443,7 @@ export function createAdmissionBroker({ root,
             slot.compilerBudget = metadata.compilerBudget === true;
             slot.identityDuration = recordedIdentityDuration(key);
           }
-          const peaks = recordedIdentityPeaks().get(key);
+          const peaks = recordedIdentityPeaks().get(key)?.samples;
           const scopePeak = slot.recovered ? recordedScopePeakKiB(metadata) : undefined;
           const peak = slot.recovered
             ? scopePeak ?? recordedClassPeakKiB(metadata.resourceClass ?? metadata.className) ?? (peaks && nearestRank(peaks, 0.95))

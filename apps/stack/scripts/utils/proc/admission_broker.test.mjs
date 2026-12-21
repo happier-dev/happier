@@ -7844,6 +7844,31 @@ test('normalizes ephemeral /tmp and .project/tmp paths in broker identityKey so 
   assert.doesNotMatch(memoryKeys[0], /w78-ephemeral-|LANE-A-1210|LANE-B-1210/);
 });
 
+test('cold placement probes reuse decoded history and preserve family sizing', linux, async t => {
+  const gib = 1024 * 1024;
+  const { root } = await fixture(t);
+  const entry = 'node history-probe.mjs';
+  const family = JSON.stringify(['validation', 'apps/cli', entry, ['apps/cli']]);
+  const other = JSON.stringify(['package-dist', '.', 'node unrelated.mjs', ['.']]);
+  await writeFile(join(root, 'identity-kernel-peaks.json'), JSON.stringify({ [family]: [4 * gib], [other]: [8 * gib] }));
+  const parse = JSON.parse;
+  let historyDecodes = 0;
+  t.mock.method(JSON, 'parse', (value, ...args) => {
+    if (value === family || value === other) historyDecodes++;
+    return parse(value, ...args);
+  });
+  const probe = component => requestAdmissionSample(root, {
+    kind: 'sample',
+    identity: { resourceClass: 'validation', component, entry, projects: ['apps/cli/source'], floorKiB: gib },
+  });
+  assert.equal((await probe('apps/cli/one')).identityFloorKiB, 4 * gib);
+  const initialDecodes = historyDecodes;
+  assert.ok(initialDecodes > 0);
+  assert.equal((await probe('apps/cli/two')).identityFloorKiB, 4 * gib);
+  assert.equal((await probe('apps/cli/three')).identityFloorKiB, 4 * gib);
+  assert.equal(historyDecodes, initialDecodes, 'cold identities must not decode the history again');
+});
+
 test('collapses historical /tmp and .project/tmp keys when reading identity-kernel-peaks.json without evicting unrelated repo keys', linux, async t => {
   const gib = 1024 * 1024;
   const { root, broker } = await fixture(t, { cpuCores: 128, readCpuPressure: () => 0,
