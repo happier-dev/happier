@@ -39,13 +39,16 @@ export async function readReviewStartEngineInventoryV1(deps: ActionExecutorDeps,
     return launch.profileId ? [{ engineId: selection.engineId, profileId: launch.profileId,
       ...(launch.profileSourceCustody ? { profileSourceCustody: launch.profileSourceCustody } : {}) }] : [];
   });
+  const includeNarrationCapabilities = input.outputs?.includes('walkthrough') === true;
+  const engineIds = new Set(reviewers.flatMap(selection => selection.kind === 'engine' ? [selection.engineId] : []));
+  if (includeNarrationCapabilities && input.narrator) engineIds.add(input.narrator.engineId);
   try {
     const inventory = await deps.reviewEnginesList!({ sessionId: detached ? null : resolveSessionIdFromInput(input, context),
       // Selected rows retain the inventory owner's refusal instead of becoming unknown engines.
       ...(detached && targetMachineId ? { machineId: targetMachineId } : {}), includeDisabled: true,
-      engineIds: [...new Set(reviewers.flatMap(selection => selection.kind === 'engine' ? [selection.engineId] : []))],
+      engineIds: [...engineIds],
       ...(profileSelections.length > 0 ? { profileSelections } : {}), scope: reviewScopeForInput(input),
-      includeNarrationCapabilities: input.outputs?.includes('walkthrough') === true,
+      includeNarrationCapabilities,
     }, context);
     return { ok: true, inventory };
   } catch (error) {

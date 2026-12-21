@@ -1159,6 +1159,25 @@ describe('createActionExecutor (review.start)', () => {
       launchFailures: [{ engineId: 'claude', errorCode: 'engine_failed', error: 'Engine failed' }],
     } }]);
   });
+  it('starts the requested narrator outside the findings-only reviewer roster', async () => {
+    const executionRunStart = vi.fn<ActionExecutorDeps['executionRunStart']>(async () => ({
+      runId: 'review-1', callId: 'call-1', sidechainId: 'call-1',
+    }));
+    const executionRunAction = vi.fn<ActionExecutorDeps['executionRunAction']>(async () => ({
+      runId: 'narrator-1', comparisonId, mode: 'seeded_narrator', state: 'collecting',
+    }));
+    const executor = createActionExecutor({ executionRunStart, executionRunAction,
+      reviewEnginesList: async ({ engineIds }) => ({ items: narrationInventory.items.filter(item =>
+        !engineIds || engineIds.includes(item.value)) }),
+    } satisfies ActionExecutorDeps);
+    expect(await executor.execute('review.start', { sessionId: 's1', comparisonId,
+      reviewers: [{ kind: 'engine', engineId: 'coderabbit' }], instructions: 'Review.',
+      outputs: ['walkthrough'], narrator: { engineId: 'codex' },
+    }, { surface: 'ui' })).toMatchObject({ ok: true, result: { narration: { runId: 'narrator-1' } } });
+    expect(executionRunStart.mock.calls[0]?.[1]).toMatchObject({ runClass: 'bounded' });
+    expect(executionRunAction.mock.calls[0]?.[1]).toMatchObject({ runId: 'review-1', actionId: 'review.walkthrough',
+      input: { comparisonId, narrator: { engineId: 'codex' } } });
+  });
   it('preserves explicit narrator model selection without replacing the original reviewer model', async () => {
     const executionRunStart = vi.fn<ActionExecutorDeps['executionRunStart']>(async () => ({ runId: 'review-1', callId: 'call-1', sidechainId: 'call-1' }));
     const executionRunAction = vi.fn<ActionExecutorDeps['executionRunAction']>(async () => ({ ok: true, result: {
