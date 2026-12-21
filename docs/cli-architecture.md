@@ -9267,11 +9267,11 @@ groups containing them. A non-detached child sharing the reader's group can stil
 ended individually. Listener termination keeps its existing TOCTOU and port-release
 checks around this terminator, rather than another descendant/signal loop.
 
-The shared CLI process-tree owner gives Windows `taskkill` the containing
-teardown phase's budget and spends only the remainder on liveness checks. A
-hung tool is force-stopped at the same subprocess boundary. Cleanup that cannot
-prove containment retains `plugin_exec_termination_incomplete` rather than
-reporting success.
+The shared CLI process-tree owner gives Windows `taskkill` at least its ordinary
+process-tree budget. A longer termination phase still supplies its own budget.
+The target's grace for liveness checks starts after signal delivery. A hung tool
+is force-stopped at the same subprocess boundary. Cleanup that cannot prove
+containment reports `plugin_exec_termination_incomplete`.
 
 After a runner's confirmed exit, requested or unexpected,
 [`endOwnerRemainder`](../apps/cli/src/daemon/processes/endOwnerRemainder.ts) ends only

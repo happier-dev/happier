@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { windowsSystemToolCommand } from '@happier-dev/cli-common/process';
 import { readProcessCensus } from '@/processes/census/processCensus';
 import { descendantsOf, indexCensus, membersOfCgroup, membersOfJob, membersOfPgid, protectedSet } from '@/processes/tree/processTree';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
+import { PROCESS_TERMINATION_GRACE_MS } from '@/subprocess/supervision/terminationPolicy';
 import { createProcessTreeTerminator, type ProcessTreeTerminationInput, type ProcessTreeTerminationResult } from './terminateProcessTree';
 
 const { createProcessTreeOwner } = createRequire(import.meta.url)(resolveCliRuntimeAssetPath('scripts', 'process_tree.cjs')) as {
@@ -110,6 +111,39 @@ describe('owned shell Stop', () => {
         expect(requests.map(({ pid, tree, force }) => ({ pid, tree, force }))).toEqual([
             { pid: 4100, tree: true, force: false }, { pid: 4100, tree: true, force: true },
         ]);
+    });
+
+    it('confirms Windows child exit when taskkill needs longer than the target grace', async () => {
+        const childPid = 4100;
+        const rows = new Map([process.pid, childPid].map(pid => [pid, {
+            pid, ppid: pid === childPid ? process.pid : 1, state: 'running',
+            start: { startTimeMs: pid }, principal: { kind: 'sid', value: 'fixture-owner' },
+        }]));
+        const graceMs = PROCESS_TERMINATION_GRACE_MS;
+        const owner = createProcessTreeOwner({ platform: 'win32', indexCensus, descendantsOf, protectedSet, membersOfCgroup, membersOfJob, membersOfPgid,
+            readProcessCensus: async () => ({ status: 'ok', rows: [...rows.values()], capturedAtMs: Date.now() }),
+            taskkillWindowsProcessTree: async ({ pid, timeoutMs }: { pid: number; timeoutMs?: number }) => {
+                await new Promise<void>((resolve, reject) => {
+                    const completion = setTimeout(() => {
+                        clearTimeout(deadline);
+                        rows.delete(pid);
+                        resolve();
+                    }, graceMs * 2);
+                    const deadline = timeoutMs === undefined ? undefined : setTimeout(() => {
+                        clearTimeout(completion);
+                        reject(Object.assign(new Error('taskkill deadline'), { killed: true }));
+                    }, timeoutMs);
+                });
+            },
+        });
+        vi.useFakeTimers();
+        try {
+            const result = owner.terminateTargets({ targets: [{ pid: childPid }], firstSignal: 'SIGKILL', graceMs });
+            await vi.runAllTimersAsync();
+            expect(await result).toMatchObject({ status: 'complete', outcomes: [{ pid: childPid, outcome: 'ended' }] });
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('never grants Windows /T authority over a refused descendant', async () => {
