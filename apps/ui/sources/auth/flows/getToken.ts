@@ -10,6 +10,7 @@ import {
 } from '@/sync/api/capabilities/serverFeaturesClient';
 import * as serverHttp from '@/sync/http/client';
 import type { ServerFetch, ServerFetchOptions } from '@/sync/http/client';
+import { bufferResponse } from '@/sync/http/bufferResponse';
 import { canonicalizeKeyChallengeV2AudienceOrigin, KeyChallengeV2IssueResponseSchema, type KeyChallengeAuthRequest, type KeyChallengeProofSuite, type KeyChallengeV2IssueResponse } from '@happier-dev/protocol/auth/keyChallenge';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
@@ -400,7 +401,9 @@ export async function authGetTokenAtEndpoint(
     });
     const request: AuthRequest = async (path, init, options) => {
         assertCurrent();
-        const response = await endpointRequest(path, init, options);
+        const response = params.certificateEndpoint
+            ? await endpointRequest(path, init, options, bufferResponse)
+            : await endpointRequest(path, init, options);
         assertCurrent();
         return response;
     };

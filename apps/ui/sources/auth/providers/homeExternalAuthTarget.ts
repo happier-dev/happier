@@ -34,6 +34,7 @@ export function createHomeOAuthRequestContext(
             serverId,
             ...(transport?.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
             ...(transport?.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+            ...(transport?.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
             signal,
         }),
     };

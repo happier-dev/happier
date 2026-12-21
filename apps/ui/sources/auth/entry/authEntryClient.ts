@@ -6,6 +6,7 @@ import {
 } from '@happier-dev/protocol/auth/entry';
 
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createServerFetchAtEndpoint, serverFetch } from '@/sync/http/client';
 import { readBoundedJsonResponse, type HomeResponseIncompatibleCause } from '@/sync/api/capabilities/decodeBoundedJsonResponse';
@@ -35,6 +36,7 @@ type AuthEntryTransportInput = Readonly<{
     endpointUrl?: string;
     runtimeOrigin?: string | null;
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
     serverId?: string;
     /**
      * Ask as this exact already-authenticated Account.
@@ -67,15 +69,13 @@ async function decodeAuthEntryResponse(response: Response): Promise<AuthEntryFet
         : { kind: 'incompatible', cause: 'schema' };
 }
 
-async function readAuthEntry(send: (onIssued: () => void) => Promise<Response>): Promise<AuthEntryFetchResult> {
+async function readAuthEntry(send: (onIssued: () => void) => Promise<AuthEntryFetchResult>): Promise<AuthEntryFetchResult> {
     let issued = false;
-    let response: Response;
     try {
-        response = await send(() => { issued = true; });
+        return await send(() => { issued = true; });
     } catch {
         return issued ? { kind: 'unavailable', retryable: true } : { kind: 'unavailable' };
     }
-    return await decodeAuthEntryResponse(response);
 }
 
 export async function fetchAuthEntry(
@@ -107,7 +107,7 @@ export async function fetchAuthEntry(
                     throw new Error('Auth entry requires an explicit Home target');
                 },
             }, async (authority) => await readAuthEntry(
-                (onIssued) => authority.request('/v1/auth/entry', init, { onIssued }),
+                async (onIssued) => await decodeAuthEntryResponse(await authority.request('/v1/auth/entry', init, { onIssued })),
             ));
         } catch {
             // An exact Account request must never degrade to an anonymous
@@ -122,12 +122,15 @@ export async function fetchAuthEntry(
             endpointUrl: input.endpointUrl,
             ...(input.runtimeOrigin ? { runtimeOrigin: input.runtimeOrigin } : {}),
             ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
+            ...(input.certificateEndpoint ? { certificateEndpoint: input.certificateEndpoint } : {}),
             ...(input.serverId ? { serverId: input.serverId } : {}),
             credentials: null,
             ...(input.signal ? { signal: input.signal } : {}),
         })
         : serverFetch;
-    return await readAuthEntry((onIssued) => request('/v1/auth/entry', init, { includeAuth: false, retry: 'none', onIssued }));
+    return await readAuthEntry((onIssued) => request(
+        '/v1/auth/entry', init, { includeAuth: false, retry: 'none', onIssued }, decodeAuthEntryResponse,
+    ));
 }
 
 export async function fetchHomeAuthEntry(

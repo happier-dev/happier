@@ -281,6 +281,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
                 ...resolvedTarget,
                 ...(props.transport?.runtimeOrigin ? { runtimeOrigin: props.transport.runtimeOrigin } : {}),
                 ...(props.transport?.homeCarrier ? { homeCarrier: props.transport.homeCarrier } : {}),
+                ...(props.transport?.certificateEndpoint ? { certificateEndpoint: props.transport.certificateEndpoint } : {}),
                 signal: cancellation.signal,
                 requireKeyChallengeV2: props.keyChallengeV2Available === true,
                 ...(props.teamAdmission?.invitationToken
@@ -309,6 +310,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
                     ...resolvedTarget,
                     ...(props.transport?.runtimeOrigin ? { runtimeOrigin: props.transport.runtimeOrigin } : {}),
                     ...(props.transport?.homeCarrier ? { homeCarrier: props.transport.homeCarrier } : {}),
+                    ...(props.transport?.certificateEndpoint ? { certificateEndpoint: props.transport.certificateEndpoint } : {}),
                 }}
                 recoveryTarget={resolvedTarget.serverIdentityId}
                 action={execution.action}

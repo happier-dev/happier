@@ -60,16 +60,14 @@ export function useExactSavedHomeAuthenticationCatalog(
         const controller = new AbortController();
         const { signal } = controller;
         let close = async () => {};
-        void (async () => {
+        const loading = (async () => {
             const acquired = await acquireAccountServiceAuthTransport({
                 serverIdentityId: target.homeServerIdentityId,
                 canonicalServerUrl: target.canonicalServerUrl,
+                signal,
             });
-            if (signal.aborted) {
-                await acquired.close();
-                return;
-            }
             close = acquired.close;
+            if (signal.aborted) return;
             const requestTarget = {
                 endpointUrl: target.canonicalServerUrl,
                 serverId: target.homeServerIdentityId,
@@ -80,17 +78,23 @@ export function useExactSavedHomeAuthenticationCatalog(
             consumedRetryAttempt.current = target.attempt;
             // Public auth discovery belongs to the acquired Home. Its own credential write
             // refreshes the signed feature view without invalidating these sign-in methods.
-            const [featuresSnapshot, entry] = await Promise.all([
+            const [features, entry] = await Promise.allSettled([
                 probeServerFeaturesAtUrl({ ...requestTarget, force }),
                 fetchHomeAuthEntry(requestTarget),
             ]);
-            if (!signal.aborted) setObservation({ target, transport: acquired.transport, entry, featuresSnapshot });
+            if (features.status === 'rejected') throw features.reason;
+            if (entry.status === 'rejected') throw entry.reason;
+            if (!signal.aborted) setObservation({
+                target, transport: acquired.transport, entry: entry.value, featuresSnapshot: features.value,
+            });
         })().catch(() => {
             if (!signal.aborted) setObservation({ target, transport: null, entry: { kind: 'unavailable' }, featuresSnapshot: null });
         });
         return () => {
             controller.abort();
-            void close();
+            void loading.then(() => close()).catch(() => {
+                console.warn('[home-auth] Could not release the saved Home authentication transport');
+            });
         };
     }, [target]);
 

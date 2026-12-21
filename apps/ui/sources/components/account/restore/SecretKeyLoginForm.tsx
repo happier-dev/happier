@@ -36,7 +36,7 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { parseToken } from '@/utils/auth/parseToken';
 
 export type SecretKeyLoginTarget = Readonly<Pick<AuthGetTokenAtEndpointParams,
-    'endpointUrl' | 'serverId' | 'runtimeOrigin' | 'homeCarrier' | 'signal' | 'requireKeyChallengeV2' | 'expectedAccountId' | 'admission'
+    'endpointUrl' | 'serverId' | 'runtimeOrigin' | 'homeCarrier' | 'certificateEndpoint' | 'signal' | 'requireKeyChallengeV2' | 'expectedAccountId' | 'admission'
 > & { canonicalServerUrl: string; serverIdentityId: string }>;
 
 export type SecretKeyLoginFormProps = Readonly<{

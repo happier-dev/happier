@@ -50,6 +50,7 @@ import {
     type HomeAuthenticationAction,
 } from '@/auth/capabilities/authMethodCapabilities';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
+import { prepareHomeClientCertificateEndpoint, type PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { buildHomeConnectionDescriptorForProfile, getSavedHomeConnectionAddress, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import {
@@ -199,6 +200,7 @@ export type VerifiedAccountServiceAuthority = Pick<
 export type AccountDirectoryAuthTransport = Readonly<{
     runtimeOrigin?: string | null;
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
 }>;
 
 export function createVerifiedAccountServiceAuthority(
@@ -384,6 +386,7 @@ async function verifyAccountDirectoryEndpoint(input: Readonly<{
         ...(expectedServerIdentityId ? { serverId: expectedServerIdentityId } : {}),
         ...(input.runtimeOrigin ? { runtimeOrigin: input.runtimeOrigin } : {}),
         ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
+        ...(input.certificateEndpoint ? { certificateEndpoint: input.certificateEndpoint } : {}),
         ...(input.signal ? { signal: input.signal } : {}),
         force: true,
     });
@@ -430,23 +433,41 @@ async function verifyAccountDirectoryEndpoint(input: Readonly<{
  * consult or mutate the focused Home runtime; callers decide when/where a discovered Home is
  * adopted.
  */
-export async function acquireAccountServiceAuthTransport(target: Readonly<{ serverIdentityId: string; canonicalServerUrl: string }>, transport?: AccountDirectoryAuthTransport) {
-    if (transport?.runtimeOrigin || transport?.homeCarrier) return { transport, close: async () => {} };
+export async function acquireAccountServiceAuthTransport(
+    target: Readonly<{ serverIdentityId: string; canonicalServerUrl: string; signal?: AbortSignal }>,
+    transport?: AccountDirectoryAuthTransport,
+): Promise<Readonly<{ transport: AccountDirectoryAuthTransport; close: () => Promise<void> }>> {
+    target.signal?.throwIfAborted();
+    if (transport?.runtimeOrigin || transport?.homeCarrier || transport?.certificateEndpoint) {
+        return { transport, close: async () => {} };
+    }
     const profile = resolveServerProfileForPortableIdentity(target.serverIdentityId);
     const descriptor = profile.kind === 'resolved' ? buildHomeConnectionDescriptorForProfile(profile.profile) : null;
-    if (!descriptor || normalizeAccountDirectoryEndpoint(descriptor.canonicalServerUrl) !== normalizeAccountDirectoryEndpoint(target.canonicalServerUrl)) {
-        const runtimeOrigin = getSavedHomeConnectionAddress(target);
-        return { transport: runtimeOrigin !== target.canonicalServerUrl ? { runtimeOrigin } : {}, close: async () => {} };
-    }
-    const resolved = await resolveHomeEnrollmentTransport(descriptor);
-    if (!resolved.ok) throw new HappyError('Account Service transport unavailable', resolved.reason === 'iroh_transport_unavailable', {
+    const resolved = descriptor
+        && normalizeAccountDirectoryEndpoint(descriptor.canonicalServerUrl) === normalizeAccountDirectoryEndpoint(target.canonicalServerUrl)
+        ? await resolveHomeEnrollmentTransport(descriptor)
+        : null;
+    if (resolved?.ok === false) throw new HappyError('Account Service transport unavailable', resolved.reason === 'iroh_transport_unavailable', {
         kind: resolved.reason === 'iroh_transport_unavailable' ? 'network' : 'config',
         code: resolved.reason,
     });
-    return { transport: {
-        ...(resolved.transport.runtimeOrigin ? { runtimeOrigin: resolved.transport.runtimeOrigin } : {}),
-        ...(resolved.transport.homeCarrier ? { homeCarrier: resolved.transport.homeCarrier } : {}),
-    }, close: resolved.transport.close };
+    const route = resolved?.transport;
+    if (target.signal?.aborted) {
+        await route?.close();
+        target.signal.throwIfAborted();
+    }
+    const runtimeOrigin = route ? route.runtimeOrigin : getSavedHomeConnectionAddress(target);
+    const certificateEndpoint = runtimeOrigin && (!route || route.carrier === 'https')
+        ? await prepareHomeClientCertificateEndpoint(runtimeOrigin, null, target.signal)
+        : null;
+    return {
+        transport: {
+            ...(runtimeOrigin && (route || runtimeOrigin !== target.canonicalServerUrl) ? { runtimeOrigin } : {}),
+            ...(route?.homeCarrier ? { homeCarrier: route.homeCarrier } : {}),
+            ...(certificateEndpoint ? { certificateEndpoint } : {}),
+        },
+        close: certificateEndpoint?.endpoint.release ?? route?.close ?? (async () => {}),
+    };
 }
 
 async function commitAccountDirectoryCredentials(
@@ -530,6 +551,7 @@ export const accountDirectoryAuthClient = {
             serverId: serverIdentityId,
             ...(input.runtimeOrigin ? { runtimeOrigin: input.runtimeOrigin } : {}),
             ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
+            ...(input.certificateEndpoint ? { certificateEndpoint: input.certificateEndpoint } : {}),
             ...(input.signal ? { signal: input.signal } : {}),
         });
         if (authEntry.kind === 'incompatible' || authEntry.kind === 'unavailable') {
@@ -602,6 +624,7 @@ export const accountDirectoryAuthClient = {
             serverIdentityId: endpointServerIdentityId,
             ...(input.runtimeOrigin ? { runtimeOrigin: input.runtimeOrigin } : {}),
             ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
+            ...(input.certificateEndpoint ? { certificateEndpoint: input.certificateEndpoint } : {}),
         };
         const keyProof = {
             ...target,
@@ -690,6 +713,7 @@ export const accountDirectoryAuthClient = {
                 serverIdentityId,
                 ...(input.runtimeOrigin ? { runtimeOrigin: input.runtimeOrigin } : {}),
                 ...(input.homeCarrier ? { homeCarrier: input.homeCarrier } : {}),
+                ...(input.certificateEndpoint ? { certificateEndpoint: input.certificateEndpoint } : {}),
             },
             email: input.email,
             password: input.password,
@@ -768,7 +792,7 @@ export const accountDirectoryAuthClient = {
         let committed = false;
         let closeTransport = async () => {};
         try {
-            const acquired = await acquireAccountServiceAuthTransport(pending, input.transport);
+            const acquired = await acquireAccountServiceAuthTransport({ ...pending, signal: input.signal }, input.transport);
             closeTransport = acquired.close;
             const transport = acquired.transport;
             const verified = await accountDirectoryAuthClient.verifyEndpoint({
@@ -790,6 +814,7 @@ export const accountDirectoryAuthClient = {
                 endpointUrl: endpoint, serverId: pending.serverIdentityId, credentials: null, signal: input.signal,
                 ...(transport.runtimeOrigin ? { runtimeOrigin: transport.runtimeOrigin } : {}),
                 ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+                ...(transport.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
             });
             let response: Response;
             if (pending.mode === 'keyless') {
@@ -909,7 +934,7 @@ export const accountDirectoryAuthClient = {
             : null;
         let closeTransport = async () => {};
         try {
-        const acquired = await acquireAccountServiceAuthTransport({ serverIdentityId: endpointServerIdentityId, canonicalServerUrl }, input.transport);
+        const acquired = await acquireAccountServiceAuthTransport({ serverIdentityId: endpointServerIdentityId, canonicalServerUrl, signal: input.signal }, input.transport);
         closeTransport = acquired.close;
         input.signal?.throwIfAborted();
         const request = createServerFetchAtEndpoint({
@@ -918,6 +943,7 @@ export const accountDirectoryAuthClient = {
             credentials: null,
             ...(acquired.transport.runtimeOrigin ? { runtimeOrigin: acquired.transport.runtimeOrigin } : {}),
             ...(acquired.transport.homeCarrier ? { homeCarrier: acquired.transport.homeCarrier } : {}),
+            ...(acquired.transport.certificateEndpoint ? { certificateEndpoint: acquired.transport.certificateEndpoint } : {}),
             signal: input.signal,
         });
         const start = await provider.getExternalAuthUrl(

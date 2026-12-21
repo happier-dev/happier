@@ -267,6 +267,7 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
 
     if (request.execution.kind === 'generated_key') {
         const { progress } = options;
+        const certificateEndpoint = options.transport?.certificateEndpoint;
         let secret: Uint8Array | undefined;
         let credentials: Awaited<ReturnType<typeof authGetTokenAtEndpoint>> | undefined;
         let mode: 'plain' | 'e2ee' | undefined;
@@ -287,7 +288,7 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
                     });
                     if (!mayStart) return;
                     secret ??= await getRandomBytesAsync(32);
-                    const verifiedServerFeaturesSnapshot = resolveCurrentVerifiedServerFeaturesSnapshotForTarget({
+                    const verifiedServerFeaturesSnapshot = certificateEndpoint ? null : resolveCurrentVerifiedServerFeaturesSnapshotForTarget({
                         verified: options.verifiedServerFeatures,
                         endpointUrl: resolvedTarget.endpointUrl,
                         ...transportFields(options.transport),
@@ -297,6 +298,7 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
                     credentials ??= await authGetTokenAtEndpoint({
                         ...resolvedTarget,
                         ...transportFields(options.transport),
+                        ...(certificateEndpoint ? { certificateEndpoint } : {}),
                         signal: options.signal,
                         secret,
                         ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
@@ -311,6 +313,7 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
                         endpointUrl: resolvedTarget.endpointUrl,
                         serverId: resolvedTarget.serverId,
                         ...transportFields(options.transport),
+                        ...(certificateEndpoint ? { certificateEndpoint } : {}),
                         credentials: created,
                         signal: options.signal,
                     });

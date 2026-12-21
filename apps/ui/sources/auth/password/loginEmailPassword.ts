@@ -1,16 +1,19 @@
 import { readEmailPasswordSignInCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ResolvedHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
+import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { acceptPasswordTextV1, decodePasswordCredentialFieldV1, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { admitReportedAccountMode } from '@happier-dev/sync-client';
 import { authenticatePlainPassword, preloginEmailPassword, unlockEmailPassword } from '@/sync/api/auth/emailPassword';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
+import { bufferResponse } from '@/sync/http/bufferResponse';
 import { HappyError } from '@/utils/errors/errors';
 import type { ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 
 export type EmailPasswordLoginTarget = ResolvedHomeAuthenticationTarget & Readonly<{
     runtimeOrigin?: string;
     homeCarrier?: HomeCarrier;
+    certificateEndpoint?: PreparedHomeCertificateEndpoint;
 }>;
 
 export type EmailPasswordLoginInput = Readonly<{
@@ -47,7 +50,9 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
     const endpointRequest = createServerFetchAtEndpoint({ ...input.target, credentials: null, signal: input.signal });
     const request: ServerFetch = async (path, init, options) => {
         assertCurrent();
-        const response = await endpointRequest(path, init, options);
+        const response = input.target.certificateEndpoint
+            ? await endpointRequest(path, init, options, bufferResponse)
+            : await endpointRequest(path, init, options);
         assertCurrent();
         return response;
     };

@@ -1,5 +1,9 @@
+import type { AuthEntryProjectionV1 } from '@happier-dev/protocol/auth/entry';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
+import { fetchHomeAuthEntry } from '@/auth/entry/authEntryClient';
+import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { finishLaunchCurtain, holdLaunchCurtain } from '@/boot/launchCurtain';
@@ -26,6 +30,22 @@ const browserStorage = await vi.hoisted(async () => {
 const boundary = vi.hoisted(() => ({
   request: vi.fn<RuntimeFetch>(),
   beforeHybridLoad: undefined as (() => Promise<void>) | undefined,
+}));
+const certificateBoundary = vi.hoisted(() => ({ origin: '', listening: false, lease: 0 }));
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+  homeClientCertificateNative: {
+    async prepareBinding(origin: string) {
+      return origin === certificateBoundary.origin
+        ? { status: 'ready', bindingId: 'approved' }
+        : { status: 'unbound' };
+    },
+    async startEndpoint() {
+      certificateBoundary.listening = true;
+      return { handle: `ordinary-auth-cert-${++certificateBoundary.lease}`, port: 49152, capability: 'approved-local-route' };
+    },
+    async stopEndpoint() { certificateBoundary.listening = false; },
+    async isEndpointListening() { return certificateBoundary.listening; },
+  },
 }));
 vi.mock('@noble/post-quantum/hybrid.js', async (importOriginal) => {
   await boundary.beforeHybridLoad?.();
@@ -195,6 +215,94 @@ describe('generated-key provisioning on a Plain Home', () => {
     vi.stubGlobal('localStorage', browserStorage.backend);
     browserStorage.store.clear();
     boundary.request.mockReset();
+  });
+
+  it.each(['consume', 'cancel'] as const)('uses the admitted HTTPS certificate from ordinary discovery until sign-in body %s', async (finish) => {
+    certificateBoundary.origin = homeUrl;
+    installHome('plain');
+    const gateway = boundary.request.getMockImplementation()!;
+    const allowBody = createDeferred<void>();
+    const bodyStarted = createDeferred<void>();
+    const controller = new AbortController();
+    const { signal } = controller;
+    let cancelledAtNetwork = false;
+    const issued: string[] = [];
+    boundary.request.mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.origin !== 'http://127.0.0.1:49152'
+          || new Headers(init?.headers).get('x-happier-home-client-certificate-admission') !== 'approved-local-route') {
+        return new Response(null, { status: 400 });
+      }
+      issued.push(url.pathname);
+      if (url.pathname === '/v1/auth/entry') {
+        return json({
+          v: 1, scope: { kind: 'home' }, state: 'ready',
+          actions: [{
+            kind: 'authenticate', methodId: 'key_challenge', action: 'provision', mode: 'keyed', origin: 'home',
+            presentation: { displayName: 'Security key' },
+          }],
+          autoRedirect: null,
+        } satisfies AuthEntryProjectionV1);
+      }
+      const response = await gateway(input, init);
+      if (url.pathname !== '/v1/auth') return response;
+      const body = new Uint8Array(await response.arrayBuffer());
+      return new Response(new ReadableStream<Uint8Array>({
+        start(stream) {
+          const requestSignal = init?.signal;
+          const abort = () => {
+            cancelledAtNetwork = true;
+            stream.error(requestSignal?.reason);
+          };
+          requestSignal?.addEventListener('abort', abort, { once: true });
+          bodyStarted.resolve();
+          void allowBody.promise.then(() => {
+            requestSignal?.removeEventListener('abort', abort);
+            if (requestSignal?.aborted) return;
+            if (!certificateBoundary.listening) return stream.error(new Error('Certificate route was closed before the body finished'));
+            stream.enqueue(body);
+            stream.close();
+          });
+        },
+      }), { status: response.status, headers: response.headers });
+    });
+    const target = { endpointUrl: homeUrl, canonicalServerUrl: homeUrl, serverId: homeId, serverIdentityId: homeId };
+    const acquired = await acquireAccountServiceAuthTransport({ ...target, signal });
+    try {
+      const [features, entry] = await Promise.all([
+        probeServerFeaturesAtUrl({ ...target, ...acquired.transport, signal }),
+        fetchHomeAuthEntry({ ...target, ...acquired.transport, signal }),
+      ]);
+      expect({ features: features.status, entry: entry.kind }).toEqual({ features: 'ready', entry: 'ready' });
+      const loginWithCredentials = vi.fn(async (_credentials: AuthCredentials) => ({ kind: 'completed' as const }));
+      const completion = executeHomeAuthentication({
+        request, loginWithCredentials, returnTo: '/', transport: acquired.transport, keyChallengeV2Available: true, signal,
+      });
+      try {
+        await Promise.race([bodyStarted.promise, completion]);
+        expect(issued).toEqual(expect.arrayContaining(['/v1/features', '/v1/auth/entry', '/v1/auth/challenge', '/v1/auth']));
+        expect(certificateBoundary.listening).toBe(true);
+        expect(loginWithCredentials).not.toHaveBeenCalled();
+        if (finish === 'cancel') {
+          controller.abort();
+          expect(cancelledAtNetwork).toBe(true);
+        }
+      } finally {
+        allowBody.resolve();
+        await completion;
+      }
+      if (finish === 'cancel') {
+        expect(loginWithCredentials).not.toHaveBeenCalled();
+      } else {
+        expect(loginWithCredentials).toHaveBeenCalledWith(
+          expect.objectContaining({ token: 'plain-account-token' }), expect.anything(),
+        );
+      }
+    } finally {
+      certificateBoundary.origin = '';
+      await acquired.close();
+    }
+    expect(certificateBoundary.listening).toBe(false);
   });
 
   it('submits the prepared enrollment with the renewed bearer of the same original sign-in', async () => {
