@@ -6,19 +6,17 @@ import {
     resolveVisibleSessionListIndexSummary,
     type VisibleSessionListSummary,
 } from '@/sync/domains/session/listing/sessionListIndexPresentation';
-import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import type { SessionListStorageFilter } from '@/sync/domains/session/sessionStorageKind';
 import { useAccountInventoryDemand, useStorage } from '@/sync/domains/state/storage';
 import { EMPTY_STORAGE_SCOPE } from '@/sync/domains/state/storageSubscriptions';
+import { selectSessionListIndexByServerId } from '@/sync/store/hooks';
 import type { StorageState } from '@/sync/store/types';
 
 export type VisibleSessionListSummaryState = Readonly<{
     selection: ReturnType<typeof useSessionListSelectionState>;
     summary: VisibleSessionListSummary;
 }>;
-
-const EMPTY_INDEX_BY_SERVER_ID: Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>> = Object.freeze({});
 
 function areVisibleSessionListSummariesEqual(
     left: VisibleSessionListSummary,
@@ -49,11 +47,13 @@ export function useVisibleSessionListSummaryState(storageFilter: SessionListStor
         for (const serverId of selectedServerIds) {
             for (const key of resolveSessionListHomeSubscriptionKeys(serverId)) keys.add(key);
         }
-        return keys.size > 0 ? { sessionListIndexByServerId: [...keys] } : EMPTY_STORAGE_SCOPE;
+        return keys.size > 0
+            ? { sessionListIndexByServerId: [...keys], sessionArchiveOperations: true as const }
+            : EMPTY_STORAGE_SCOPE;
     }, [selectedServerIds, selection.activeServerId]);
 
     const selectSummary = React.useCallback((state: StorageState): VisibleSessionListSummary => {
-        const byServerId = state.sessionListIndexByServerId ?? EMPTY_INDEX_BY_SERVER_ID;
+        const byServerId = selectSessionListIndexByServerId(state, selectedServerIds);
         const activeServerId = String(selection.activeServerId ?? '').trim();
         const rawActiveIndex = activeServerId ? readSessionListIndexForServerId(byServerId, activeServerId) ?? null : null;
         const activeIndex = Array.isArray(rawActiveIndex) ? rawActiveIndex : null;
@@ -64,7 +64,7 @@ export function useVisibleSessionListSummaryState(storageFilter: SessionListStor
             byServerId,
             selectedServerIds: selection.allowedServerIds,
         }, storageFilter);
-    }, [selection.activeServerId, selection.allowedServerIds, selection.enabled, storageFilter]);
+    }, [selectedServerIds, selection.activeServerId, selection.allowedServerIds, selection.enabled, storageFilter]);
 
     const summary = useStorage(selectSummary, subscriptionScope, areVisibleSessionListSummariesEqual);
 

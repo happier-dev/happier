@@ -1709,6 +1709,100 @@ function normalizeSelectedSessionListServerIds(serverIds: ReadonlyArray<string> 
   return out;
 }
 
+function selectSelectedSessionListIndexSource(
+  indexByServerId: Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>>,
+  selectedServerIds: ReadonlyArray<string> | null,
+  resolveScopeId: ReturnType<typeof captureServerProfileScopeResolver>,
+): Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>> {
+  if (selectedServerIds === null) return indexByServerId;
+  if (selectedServerIds.length === 0) return EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID;
+  const selected: Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined> = {};
+  for (const serverId of selectedServerIds) {
+    const resolvedServerId = resolveSessionListHomeKey(indexByServerId, serverId, resolveScopeId);
+    if (!resolvedServerId) continue;
+    selected[resolvedServerId] = indexByServerId[resolvedServerId] ?? null;
+  }
+  return Object.keys(selected).length > 0 ? selected : EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID;
+}
+
+function mergeRetainedSessionArchiveRowsIntoIndex(params: Readonly<{
+  state: StorageState;
+  source: Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>>;
+  retained: readonly Readonly<{ serverId: string; sessionId: string }>[];
+  retainedRows: readonly (SessionListRenderableSession | null)[];
+  layoutV1: StorageState['settings']['sessionListLayoutV1'];
+  resolveScopeId: ReturnType<typeof captureServerProfileScopeResolver>;
+}>): Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>> {
+  const { state, source, retained, retainedRows, layoutV1, resolveScopeId } = params;
+  if (retained.length === 0) return source;
+  const retainedByServerId = new Map<string, SessionListRenderableSession[]>();
+  for (let index = 0; index < retained.length; index += 1) {
+    const operation = retained[index]!;
+    const retainedRow = retainedRows[index];
+    if (!retainedRow) continue;
+    const serverId = resolveSessionListHomeKey(source, operation.serverId, resolveScopeId)
+      ?? resolveScopeId(operation.serverId);
+    const previousIndex = source[serverId] ?? [];
+    if (previousIndex.some(item => item.type === 'session' && item.sessionId === operation.sessionId)) continue;
+    const rows = retainedByServerId.get(serverId) ?? [];
+    rows.push(retainedRow);
+    retainedByServerId.set(serverId, rows);
+  }
+  if (retainedByServerId.size === 0) return source;
+  const result = { ...source };
+  for (const [serverId, rows] of retainedByServerId) {
+    const previousIndex = source[serverId] ?? [];
+    const candidates: Record<string, SessionListRenderableSession> = {};
+    for (const item of previousIndex) {
+      if (item.type !== 'session') continue;
+      const row = readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, item.sessionId, resolveScopeId);
+      if (row) candidates[item.sessionId] = row;
+    }
+    for (const row of rows) candidates[row.id] = projectSessionArchiveRow(row, true)!;
+    const machineKey = resolveSessionListHomeKey(state.machineListByServerId, serverId, resolveScopeId) ?? serverId;
+    result[serverId] = buildSessionListIndexWithServerScope({
+      sessions: candidates,
+      machines: resolveSessionListMachineDisplaysForServer(state, machineKey),
+      layoutV1, previousIndex,
+      serverScope: { serverId, serverName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId) },
+    });
+  }
+  return result;
+}
+
+/**
+ * Project the selected Homes' session list index including any retained pending
+ * archive/restore rows that the list still displays. Shared by the list hook and
+ * scalar summary selectors so they never disagree.
+ */
+export function selectSessionListIndexByServerId(
+  state: StorageState,
+  serverIds?: ReadonlyArray<string>,
+): Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>> {
+  const resolveScopeId = captureServerProfileScopeResolver();
+  const selectedServerIds = Array.isArray(serverIds) ? normalizeSelectedSessionListServerIds(serverIds) : null;
+  const source = selectSelectedSessionListIndexSource(
+    state.sessionListIndexByServerId ?? EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID,
+    selectedServerIds,
+    resolveScopeId,
+  );
+  const retained = readSessionArchiveOperationsForServers(state, selectedServerIds, resolveScopeId).filter(operation => {
+    const key = resolveSessionListHomeKey(source, operation.serverId, resolveScopeId);
+    return !key || !source[key]?.some(item => item.type === 'session' && item.sessionId === operation.sessionId);
+  });
+  if (retained.length === 0) return source;
+  const retainedRows = retained.map(operation => readSessionListRowForServerId(
+    state.sessionListRowsByServerId, operation.serverId, operation.sessionId, resolveScopeId));
+  return mergeRetainedSessionArchiveRowsIntoIndex({
+    state,
+    source,
+    retained,
+    retainedRows,
+    layoutV1: state.settings.sessionListLayoutV1,
+    resolveScopeId,
+  });
+}
+
 export function useSessionListIndexByServerId(
   serverIds?: ReadonlyArray<string>,
 ): Readonly<Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined>> {
@@ -1719,19 +1813,11 @@ export function useSessionListIndexByServerId(
     [hasExplicitServerSelection, serverIds, serverIdsKey],
   );
 
-  const source = useStorage(useShallow((state) => {
-    const indexByServerId = state.sessionListIndexByServerId ?? EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID;
-    if (!hasExplicitServerSelection) return indexByServerId;
-    if (selectedServerIds.length === 0) return EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID;
-    const resolveScopeId = captureServerProfileScopeResolver();
-    const selected: Record<string, ReadonlyArray<SessionListIndexItem> | null | undefined> = {};
-    for (const serverId of selectedServerIds) {
-      const resolvedServerId = resolveSessionListHomeKey(indexByServerId, serverId, resolveScopeId);
-      if (!resolvedServerId) continue;
-      selected[resolvedServerId] = indexByServerId[resolvedServerId] ?? null;
-    }
-    return Object.keys(selected).length > 0 ? selected : EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID;
-  }));
+  const source = useStorage(useShallow((state) => selectSelectedSessionListIndexSource(
+    state.sessionListIndexByServerId ?? EMPTY_SESSION_LIST_INDEX_BY_SERVER_ID,
+    hasExplicitServerSelection ? selectedServerIds : null,
+    captureServerProfileScopeResolver(),
+  )));
   const retained = useStorage(useShallow(state => {
     const resolveScopeId = captureServerProfileScopeResolver();
     return readSessionArchiveOperationsForServers(
@@ -1755,42 +1841,15 @@ export function useSessionListIndexByServerId(
   }));
   const layoutV1 = useSetting('sessionListLayoutV1');
   return React.useMemo(() => {
-    if (retained.length === 0) return source;
-    const resolveScopeId = captureServerProfileScopeResolver();
-    const state = getStorage().getState();
-    const retainedByServerId = new Map<string, SessionListRenderableSession[]>();
-    for (let index = 0; index < retained.length; index += 1) {
-      const operation = retained[index];
-      const retainedRow = retainedRows[index];
-      if (!retainedRow) continue;
-      const serverId = resolveSessionListHomeKey(source, operation.serverId, resolveScopeId)
-        ?? resolveScopeId(operation.serverId);
-      const previousIndex = source[serverId] ?? [];
-      if (previousIndex.some(item => item.type === 'session' && item.sessionId === operation.sessionId)) continue;
-      const rows = retainedByServerId.get(serverId) ?? [];
-      rows.push(retainedRow);
-      retainedByServerId.set(serverId, rows);
-    }
-    if (retainedByServerId.size === 0) return source;
-    const result = { ...source };
-    for (const [serverId, rows] of retainedByServerId) {
-      const previousIndex = source[serverId] ?? [];
-      const candidates: Record<string, SessionListRenderableSession> = {};
-      for (const item of previousIndex) {
-        if (item.type !== 'session') continue;
-        const row = readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, item.sessionId, resolveScopeId);
-        if (row) candidates[item.sessionId] = row;
-      }
-      for (const row of rows) candidates[row.id] = projectSessionArchiveRow(row, true)!;
-      const machineKey = resolveSessionListHomeKey(state.machineListByServerId, serverId, resolveScopeId) ?? serverId;
-      result[serverId] = buildSessionListIndexWithServerScope({
-        sessions: candidates,
-        machines: resolveSessionListMachineDisplaysForServer(state, machineKey),
-        layoutV1, previousIndex,
-        serverScope: { serverId, serverName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId) },
-      });
-    }
-    return result;
+    void retainedMachines;
+    return mergeRetainedSessionArchiveRowsIntoIndex({
+      state: getStorage().getState(),
+      source,
+      retained,
+      retainedRows,
+      layoutV1,
+      resolveScopeId: captureServerProfileScopeResolver(),
+    });
     // Raw index changes own ordinary structural invalidation. Retained rows and
     // Home machine inputs add only the missing pending candidates above.
   }, [source, retained, retainedRows, retainedMachines, layoutV1]);
