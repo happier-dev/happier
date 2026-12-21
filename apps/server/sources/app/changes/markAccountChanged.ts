@@ -163,6 +163,19 @@ export async function flushAccountChangesInTx(tx: Tx): Promise<void> {
     state.phase = 'complete';
 }
 
+/**
+ * Take the terminal publication locks on the audience declared so far, before
+ * domain work. For a writer that must exclude NO KEY UPDATE holders before its
+ * authority reads but after its resource lock: holding them while waiting for
+ * that resource would cycle with writers that take them under it at terminal
+ * publication. Terminal publication still locks the complete final audience.
+ */
+export async function acquireDeclaredAccountChangePublicationLocksInTx(tx: Tx): Promise<void> {
+    const state = publicationPhase(tx);
+    if (state.phase !== 'domain') throw new Error('Account publication locks must be taken early during domain work');
+    await acquireAccountSessionOwnerMetadataPublicationFencesInTx(tx, [...state.accountIds]);
+}
+
 async function coalesceDiscussionChangeHintInTx(
     tx: Tx, accountId: string, entityId: string, hint: unknown,
 ): Promise<DiscussionChangeHintV1> {

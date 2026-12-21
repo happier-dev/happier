@@ -354,11 +354,14 @@ transaction after ordered Account admission. In development source, Team creatio
 archive/restore, direct member addition and credential-resource creation use exclusive
 admission of their complete Account audience before authority reads and run at
 ReadCommitted isolation. Credential withdrawal (resource deletion, external-key
-revocation, limit removal, and direct-material withdrawal) uses serializing admission
-(PostgreSQL `FOR NO KEY UPDATE`) of that audience instead, also at ReadCommitted. Ordinary
+revocation, limit removal, and direct-material withdrawal) admits that audience like an
+ordinary Team writer, also at ReadCommitted, and takes its publication locks (PostgreSQL
+`FOR NO KEY UPDATE`) right after the Team lock, before its authority reads. Ordinary
 Account writers hold `FOR KEY SHARE` on those rows, and an exclusive lock over a wide
 Team and Home-admin audience starved behind their continuous overlap until the
-transaction deadline. Serializing admission still conflicts with credential consumers,
+transaction deadline. Taking `FOR NO KEY UPDATE` before the Team lock instead formed a
+cycle with every Team writer that publishes under the Team lock, such as the
+direct-material upload. The publication locks still conflict with credential consumers,
 which admit at the same strength, and the resource row lock still blocks binding and
 material writers. Withdrawal includes a departed custodian in that audience and rereads
 resource identity after the Team lock. The existing
