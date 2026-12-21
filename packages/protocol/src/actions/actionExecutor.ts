@@ -275,7 +275,7 @@ import { ActionOperationActionIdV1Schema, ActionOperationActionInputSchemasV1 } 
 import { readActionFailureEnvelope, readFailureEnvelopeDetails } from './executor/actionFailureEnvelope.js';
 import { AccountNoticeArtifactBodyV1Schema, readAccountNoticeArtifactV1, readOwnedNoticeArtifactV1, ACCOUNT_NOTICE_ARTIFACT_KIND_V1, USAGE_NOTICE_ARTIFACT_KIND_V1 } from '../activity/usageNoticeArtifactV1.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, ProjectSharedSetupV1Schema } from '../projects/projectSetupV1.js';
-import { PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 } from './projectActionIdsV1.js';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1, PROJECT_SETUP_SET_ACTION_ID_V1, PROJECT_SETUP_SET_CHILD_ACTION_IDS_V1 } from './projectActionIdsV1.js';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from './specs/projectStartersActionIdsV1.js';
 import { isProjectSetupSetChildInputV1 } from '../projects/projectSetupSetV1.js';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
@@ -3715,8 +3715,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (prepared && 'ok' in prepared) return prepared;
       if (prepared) parsed = { success: true as const, data: { ...request.input, savedSecretId: prepared.savedSecretRef } };
     }
-    const requesterAppReview = !ctx.externalActionExecutionAuthorization && spec.approvalPolicy?.requesterAppReview
-      ? requiresRequesterAppReview(spec, parsed.data, ctx.actionCaller, ctx.surface) : false;
+    // The Script declaration identifies Worker proposals. A terminal host and
+    // the Workflow coordinator already own approval policy for their admitted
+    // calls. A replay carries its decision from the private approval owner.
+    const usesOriginalScriptApproval = actionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1
+      && (options?.approvalReplay === true || isPresentUserHostInvocation(ctx)
+        || (ctx.workflowSessionInput?.purpose === 'invocation'
+          && ctx.workflowSessionInput.runId === ctx.executionRunWorkflowRunId));
+    const requesterAppReview = !ctx.externalActionExecutionAuthorization && !usesOriginalScriptApproval
+      && requiresRequesterAppReview(spec, parsed.data, ctx.actionCaller, ctx.surface);
     if (spec.clientActionDomainInputSchema && typeof readRecord(parsed.data).clientId === 'string'
       && resolveActionExecutionPlacementForInput(spec, parsed.data, ctx.actionCaller, ctx.surface ?? 'ui') !== 'client') {
       return { ok: false, errorCode: 'client_routing_not_applicable', error: 'This input selects an owner other than a UI client' };

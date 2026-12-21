@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { ACTION_IDS } from './actionIds.js';
 import type { ActionId } from './actionIds.js';
@@ -11,11 +11,13 @@ import {
   type ActionsSettingsV1,
 } from './actionSettings.js';
 import { getActionSpec } from './actionSpecs.js';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from './projectActionIdsV1.js';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from './operations/actionIdsV1.js';
 import { requiresPresentUserExecutionAuthorityForActionInputV1 } from './decisionAuthority.js';
 import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
 import { prepareCanvasDiscussionMutationV1 } from '../artifacts/artifactCollaborationActionsV1.js';
 import { ApprovalProfileV1Schema } from './approvalProfiles.js';
+import { ApprovalRequestV2Schema } from '../approvals/approvalRequestV1.js';
 import { FILESYSTEM_ACTION_IDS } from './filesystemActionFamily.js';
 import { NOTIFICATION_CONFIGURATION_ACTION_IDS } from './notificationConfigurationActionIds.js';
 import { MCP_SERVER_ACTION_SPECS_V1 } from './specs/mcpServers.js';
@@ -782,6 +784,86 @@ describe('isApprovalRequiredByActionsSettings', () => {
       actions: { [actionId]: { approvalRequiredSurfaces: [surface] } } });
       expect(resolveActionApprovalRouting({ actionId, spec, settings: ask, context }).required, surface).toBe(surface !== 'ui');
     }
+  });
+
+  it('requires requester App review for a named script on another Worker without Session context', async () => {
+    const input = {
+      workspace: { serverId: 'home', machineId: 'source', workspaceId: 'checkout', rootPath: '/checkout' },
+      selection: { kind: 'named', name: 'test' },
+      choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'worker' } },
+    };
+    const executor = createActionExecutor({ clientActionExecute: async request => {
+      expect(request).toMatchObject({ actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, input });
+      return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' };
+    } });
+    const result = await executor.execute(PROJECT_SCRIPT_RUN_ACTION_ID_V1, input, {
+      serverId: 'home', surface: 'mcp', authority: 'account_automation',
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+  });
+
+  it.each(['cli', 'workflow'] as const)('uses the normal Ask policy for a Worker Script admitted through %s', async origin => {
+    const actionId = PROJECT_SCRIPT_RUN_ACTION_ID_V1;
+    const audience = origin === 'cli' ? 'cli' : 'agent';
+    const actionsSettings = normalizeActionsSettingsV1({
+      v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [audience] } },
+    });
+    // An unavailable Artifact port should report the existing approval error
+    // before consulting SOURCE or an App for a second decision.
+    const executor = createActionExecutor({
+      clientActionExecute: async () => ({ ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' }),
+    });
+    const result = await executor.execute(actionId, {
+      workspace: { serverId: 'home', machineId: 'source', workspaceId: 'checkout', rootPath: '/checkout' },
+      selection: { kind: 'named', name: 'test' },
+      choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'worker' } },
+    }, {
+      serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'requester', defaultSessionId: 'origin',
+      actionsSettings,
+      ...(origin === 'cli' ? { surface: 'cli', authority: 'present_user' } : {
+        surface: 'agent', authority: 'account_automation', executionRunWorkflowRunId: 'run',
+        workflowSessionInput: { purpose: 'invocation', runId: 'run', invocationRecordId: 'step' },
+        actionCaller: { kind: 'workflowRun', runId: 'run',
+          authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+      }),
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+  });
+
+  it('replays an approved Worker Script through the native effect once', async () => {
+    const actionId = PROJECT_SCRIPT_RUN_ACTION_ID_V1;
+    const input = {
+      workspace: { serverId: 'home', machineId: 'source', workspaceId: 'checkout', rootPath: '/checkout' },
+      selection: { kind: 'named', name: 'test' },
+      choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'worker' } },
+    };
+    const operation = { version: 1, actionId, operationId: 'script-run', revision: 1, state: 'accepted',
+      scope: { accountId: 'requester', machineId: 'worker' }, title: 'Run the test script', createdAt: 1, cancellation: 'supported' };
+    let stored = ApprovalRequestV2Schema.parse({
+      v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'mcp' }, requestedSurface: 'mcp',
+      actionId, actionArgs: input, summary: 'Run the test script', decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'mcp', caller: { kind: 'host' },
+        serverId: 'home', serverIdentityId: 'home', accountId: 'requester', machineId: 'worker',
+        target: { kind: 'machine', machineId: 'worker' }, actionId, requestId: 'script-request' },
+    });
+    const projectAction = vi.fn(async () => ({ operation }));
+    const executor = createActionExecutor({
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async ({ origin }) => origin.accountId === 'requester' && origin.machineId === 'worker',
+      projectAction,
+      clientActionExecute: async () => ({ ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' }),
+    });
+    const replay = () => executor.replayApprovedApprovalRequest({
+      artifactId: 'script-approval', callerAuthority: 'present_user',
+      currentAccount: { accountId: 'requester', serverId: 'home', serverIdentityId: 'home' },
+    });
+    await replay();
+    const errorCode = stored.execution && 'errorCode' in stored.execution ? stored.execution.errorCode : undefined;
+    expect(stored, JSON.stringify({ status: stored.status, errorCode }))
+      .toMatchObject({ status: 'executed', execution: { ok: true } });
+    await replay();
+    expect(projectAction).toHaveBeenCalledOnce();
   });
 
   it('admits ad-hoc project Run directly only for the present UI user while automated approval remains authoritative', () => {
