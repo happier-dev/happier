@@ -98,7 +98,7 @@ export async function finalizeMtlsAccountEnrollmentInTx(
     const admission = await resolveMtlsAccountEnrollmentInTx(tx, context);
     if (admission.kind === 'existing_plain') throw new MtlsEnrollmentIdentityUnavailable();
 
-    let locator: Uint8Array;
+    let locator: ReturnType<typeof privacyKit.decodeBase64>;
     let signature: Uint8Array;
     let contentKeyBinding: VerifiedAccountContentKeyBinding | null;
     try {

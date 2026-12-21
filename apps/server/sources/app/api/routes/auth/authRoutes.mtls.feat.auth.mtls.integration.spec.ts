@@ -2067,7 +2067,7 @@ describe("authRoutes (mTLS) (integration)", () => {
         const loser = attempts.find(({ response }) => response.statusCode === 409)!;
         expect(loser.response.json()).toEqual({ error: "restore-required" });
         const account = await db.account.findUniqueOrThrow({
-            where: { publicKey: privacyKit.encodeHex(winner.device.signingPublicKey) },
+            where: { publicKey: privacyKit.encodeHex(new Uint8Array(winner.device.signingPublicKey)) },
             include: { AccountIdentity: true },
         });
         expect(account.encryptionMode).toBe("e2ee");
