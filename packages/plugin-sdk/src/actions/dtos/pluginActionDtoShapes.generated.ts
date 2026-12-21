@@ -8210,42 +8210,6 @@ export type ActionDtoShape_21a47787267beca9 = [
         machineId: string;
     }
 ][0];
-export type ActionDtoShape_21af13e32e8346a5 = [
-    {
-        attentionRequired: boolean;
-        failureUnseen: boolean;
-        invocationAttentionRequired: boolean;
-        attentionSeenFailureAt: null | string;
-        sourceArtifactId: null | string;
-        ownerAccountId: string;
-        visibleTeamId: null | string;
-        id: string;
-        origin: ActionDtoShape_4a7b1c0ebd335644;
-        state: 'cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review';
-        revision: number;
-        machineId: null | string;
-        workflowCustodyState: 'pending' | 'settled' | null;
-        originDeliveryAckRevision: null | number;
-        availability: ActionDtoShape_07d19a8ca3b6409d;
-        createdAt: string;
-        updatedAt: string;
-        finishedAt: null | string;
-        sourceSavedBy?: ActionDtoShape_21583f7362cf6a1f;
-        startedBy?: 'agent' | 'trigger' | 'user' | null | undefined;
-        stepProgress?: ActionDtoShape_86186d8eddb444ca;
-        stepProgressCurrentness?: ActionDtoShape_340e3c6602ee768c;
-        startWaitReason?: 'machine_start_capacity' | null | undefined;
-        heldStep?: ActionDtoShape_1d7dcab79c8978c8;
-        hasCleanup?: boolean | undefined;
-        heldCount?: number | undefined;
-        usageSummary?: ActionDtoShape_1eb71fe3d50135eb;
-        where?: ActionDtoShape_57ebe4fb7b36f982;
-        automationScopeSessionId?: null | string | undefined;
-        skippedReason?: 'abstain' | 'no_work' | 'overlap_coalesced' | 'source_unavailable' | 'stale' | 'unchanged' | null | undefined;
-        skippedSummary?: null | string | undefined;
-        errorCode?: null | string | undefined;
-    }
-][0];
 export type ActionDtoShape_21af28e6981f0bc2 = [
     {
         [x: string]: unknown;
@@ -26684,12 +26648,6 @@ export type ActionDtoShape_701d0e7a93841c21 = [
         value: null | string;
         updatedAtMs: number;
         selectionSource?: 'explicit' | 'inherited' | undefined;
-    }
-][0];
-export type ActionDtoShape_70221f90df76a06a = [
-    {
-        run: ActionDtoShape_21af13e32e8346a5;
-        admission: 'created' | 'existing';
     }
 ][0];
 export type ActionDtoShape_702871782feaa822 = [
@@ -51564,6 +51522,12 @@ export type ActionDtoShape_d9169020fd9fb63c = [
 export type ActionDtoShape_d91f84b6bfec9dfa = [
     ActionDtoShape_d3401ba8dca9de75 | ActionDtoShape_e74c5ed8987b3cb6 | ActionDtoShape_758ae39500b57f37
 ][0];
+export type ActionDtoShape_d9217ee237749474 = [
+    {
+        run: ActionDtoShape_fbd73dea2704c15d;
+        admission: 'created' | 'existing';
+    }
+][0];
 export type ActionDtoShape_d923382d28a13ca2 = [
     undefined | ActionDtoShape_e9dca7f33191b735
 ][0];
@@ -54339,12 +54303,6 @@ export type ActionDtoShape_e5b00a480dc90ca2 = [
 export type ActionDtoShape_e5b9e3bc1f12aa87 = [
     undefined | ActionDtoShape_e0ddbfa14622ee96[]
 ][0];
-export type ActionDtoShape_e5c3fc1d6114e4d2 = [
-    {
-        run: ActionDtoShape_21af13e32e8346a5;
-        intent: 'cancel_requested' | 'cancelled' | 'pause_requested' | 'paused' | 'recovery_required' | 'resumed' | 'unavailable';
-    }
-][0];
 export type ActionDtoShape_e5c978ce92523384 = [
     {
         policy: 'drop' | 'pass_through';
@@ -56906,6 +56864,12 @@ export type ActionDtoShape_f0f739bddad28871 = [
 ][0];
 export type ActionDtoShape_f0f812058844c39e = [
     ActionDtoShape_726bb6dfa024294d | ActionDtoShape_dbf286d325fec1cc
+][0];
+export type ActionDtoShape_f0fd9c1d427e814b = [
+    {
+        run: ActionDtoShape_fbd73dea2704c15d;
+        intent: 'cancel_requested' | 'cancelled' | 'pause_requested' | 'paused' | 'recovery_required' | 'resumed' | 'unavailable';
+    }
 ][0];
 export type ActionDtoShape_f1027b6521853f68 = [
     {
@@ -59576,6 +59540,43 @@ export type ActionDtoShape_fbd6765155fd789d = [
         actionId: 'usage.coach.apply';
         detectorId: 'anomalous_looping_usage' | 'approval_friction' | 'cache_busting_prompt_changes' | 'cache_economics' | 'compaction_storms' | 'context_bloat' | 'duplicated_instructions' | 'effort_audit' | 'idle_recaching' | 'mcp_overhead' | 'model_misfit' | 'outside_usage' | 'repeated_file_reads' | 'subagent_fanout';
         evidenceKey: string;
+    }
+][0];
+export type ActionDtoShape_fbd73dea2704c15d = [
+    {
+        attentionRequired: boolean;
+        failureUnseen: boolean;
+        invocationAttentionRequired: boolean;
+        attentionSeenFailureAt: null | string;
+        sourceArtifactId: null | string;
+        ownerAccountId: string;
+        visibleTeamId: null | string;
+        id: string;
+        origin: ActionDtoShape_4a7b1c0ebd335644;
+        state: 'cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review';
+        revision: number;
+        machineId: null | string;
+        workflowCustodyState: 'pending' | 'settled' | null;
+        originDeliveryAckRevision: null | number;
+        availability: ActionDtoShape_07d19a8ca3b6409d;
+        createdAt: string;
+        updatedAt: string;
+        finishedAt: null | string;
+        sourceSavedBy?: ActionDtoShape_21583f7362cf6a1f;
+        startedBy?: 'agent' | 'trigger' | 'user' | null | undefined;
+        stepProgress?: ActionDtoShape_86186d8eddb444ca;
+        stepProgressCurrentness?: ActionDtoShape_340e3c6602ee768c;
+        startWaitReason?: 'machine_start_capacity' | null | undefined;
+        heldStep?: ActionDtoShape_1d7dcab79c8978c8;
+        hasCleanup?: boolean | undefined;
+        heldCount?: number | undefined;
+        usageSummary?: ActionDtoShape_1eb71fe3d50135eb;
+        where?: ActionDtoShape_57ebe4fb7b36f982;
+        automationScopeSessionId?: null | string | undefined;
+        skippedReason?: 'abstain' | 'no_work' | 'overlap_coalesced' | 'source_unavailable' | 'stale' | 'unchanged' | null | undefined;
+        skippedSummary?: null | string | undefined;
+        observedAgentTurns?: number | undefined;
+        errorCode?: null | string | undefined;
     }
 ][0];
 export type ActionDtoShape_fbe16b118364cfc4 = [

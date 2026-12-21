@@ -8432,6 +8432,7 @@ export type WorkflowAcceptedAuthorizationV1 = {
             restrictedSessionSpawnCodec?: true | undefined;
             restrictedReviewStartCodec?: true | undefined;
             sessionCredentialGrants?: true | undefined;
+            fullRequesterStart?: true | undefined;
             restrictedSpawnBeforeActionSelection?: ActionDtoShape_132847254384711a;
             usageCollectorParent?: ActionDtoShape_4929e9febafa8788;
             sessionActionOrigin?: ActionDtoShape_540431a774b6325e;
@@ -8511,6 +8512,7 @@ export type WorkflowAcceptedAuthorizationV1 = {
             restrictedSessionSpawnCodec?: true | undefined;
             restrictedReviewStartCodec?: true | undefined;
             sessionCredentialGrants?: true | undefined;
+            fullRequesterStart?: true | undefined;
             restrictedSpawnBeforeActionSelection?: ActionDtoShape_132847254384711a;
             usageCollectorParent?: ActionDtoShape_4929e9febafa8788;
             sessionActionOrigin?: ActionDtoShape_540431a774b6325e;
@@ -8655,6 +8657,7 @@ export type WorkflowAcceptedAuthorizationV1 = {
             restrictedSessionSpawnCodec?: true | undefined;
             restrictedReviewStartCodec?: true | undefined;
             sessionCredentialGrants?: true | undefined;
+            fullRequesterStart?: true | undefined;
             restrictedSpawnBeforeActionSelection?: ActionDtoShape_132847254384711a;
             usageCollectorParent?: ActionDtoShape_4929e9febafa8788;
             sessionActionOrigin?: ActionDtoShape_540431a774b6325e;
