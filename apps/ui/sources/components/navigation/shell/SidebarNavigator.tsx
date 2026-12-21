@@ -565,7 +565,8 @@ const SidebarNavigatorShellFrame = React.memo(function SidebarNavigatorShellFram
     const routeStack = React.useMemo(() => (
         <View style={[{ flex: 1, minWidth: 0, minHeight: 0 }, !routeStackPresented && { display: 'none' }]}>
             {/* Expo keeps this stack mounted to own route state while the workspace presents its body. */}
-            <PluginSurfaceFocusEligibilityProvider active={routeStackPresented} currentUiContextActive={routeStackPresented}>
+            <PluginSurfaceFocusEligibilityProvider active={routeStackPresented} currentUiContextActive={routeStackPresented}
+                preserveParentForPortalSibling={Platform.OS === 'web'}>
                 <Stack screenOptions={ROUTE_STACK_OPTIONS} screenLayout={renderAppStackScreen} />
             </PluginSurfaceFocusEligibilityProvider>
         </View>

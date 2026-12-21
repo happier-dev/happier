@@ -21,7 +21,9 @@ import {
   type NativeStackNavigationOptions,
 } from 'expo-router/build/react-navigation/native-stack/index';
 
+import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { useGlassNavigationTheme } from '@/components/ui/glass/GlassNavigationThemeProvider';
+import { PluginSurfaceFocusEligibilityPortalSibling } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import { splitWebRouteModalState } from './routeModalPresentation';
 import {
@@ -35,6 +37,7 @@ type StackNavigation = NavigationHelpers<ParamListBase, NativeStackNavigationEve
 type StackDescriptors = StackViewProps['descriptors'];
 
 const MemoizedNativeStackView = React.memo(NativeStackView);
+const selectWorkspaceOwnsRoute = (workspace: WorkspaceNavigationContextValue | null) => workspace?.ownsRoute === true;
 
 function arraysShallowEqual<T>(left: readonly T[], right: readonly T[]): boolean {
   if (left === right) return true;
@@ -82,6 +85,8 @@ export function WebRouteModalStackView(
   const { colors } = useGlassNavigationTheme();
   const navigationTheme = useTheme();
   const preventedRoutes = useRoutesWithRemovalPrevented();
+  // The workspace can push a hosted page without moving its parked Expo scene.
+  const workspaceOwnsRoute = useOptionalWorkspaceNavigation(selectWorkspaceOwnsRoute);
   const optionsOf = (route: Readonly<{ key: string }>) =>
     descriptors[route.key].options;
   const { activeRoutes, preloadedRoutes } = getStackRoutes(state);
@@ -152,19 +157,23 @@ export function WebRouteModalStackView(
         pop={pop}
         descriptors={pageDescriptors}
       />
-      {modalRoutes.map((route) => (
-        <WebRouteModalPresenter
-          key={route.key}
-          routeKey={route.key}
-          options={descriptors[route.key].options as WebRouteModalOptions}
-          renderScreen={descriptors[route.key].render}
-          onDismiss={dismiss}
-          dismissible={
-            preventedRoutes.has(route.key) ? false : undefined
-          }
-          background={colors.background}
-        />
-      ))}
+      {workspaceOwnsRoute || modalRoutes.length === 0 ? null : (
+        <PluginSurfaceFocusEligibilityPortalSibling>
+          {modalRoutes.map((route) => (
+            <WebRouteModalPresenter
+              key={route.key}
+              routeKey={route.key}
+              options={descriptors[route.key].options as WebRouteModalOptions}
+              renderScreen={descriptors[route.key].render}
+              onDismiss={dismiss}
+              dismissible={
+                preventedRoutes.has(route.key) ? false : undefined
+              }
+              background={colors.background}
+            />
+          ))}
+        </PluginSurfaceFocusEligibilityPortalSibling>
+      )}
     </div>
   );
 }

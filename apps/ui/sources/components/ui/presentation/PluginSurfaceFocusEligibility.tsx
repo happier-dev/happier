@@ -11,6 +11,8 @@ export type PluginSurfaceFocusEligibility = Readonly<{
 // every nested owner can contribute its own active fact, while consumers still
 // fail closed when no owner supplied any fact at all.
 const PluginSurfaceFocusEligibilityContext = React.createContext<PluginSurfaceFocusEligibility | null>(null);
+// A route-modal portal is a sibling of the parked page stack in the browser's presentation tree.
+const PortalSiblingParentContext = React.createContext<PluginSurfaceFocusEligibility | null | undefined>(undefined);
 
 /**
  * The same presentation fact as a stable subscription, for work that only starts or stops with it (a
@@ -151,6 +153,8 @@ export function useRetainedPluginSurfaceFocusNode(children: React.ReactNode): Re
  */
 export function PluginSurfaceFocusEligibilityProvider(props: Readonly<{
     active: boolean;
+    /** The app's route-modal outlet is portaled alongside this page container. */
+    preserveParentForPortalSibling?: boolean;
     /** Visible panes may keep presentation work active without owning keyboard focus. */
     presentationActive?: boolean;
     /**
@@ -163,7 +167,8 @@ export function PluginSurfaceFocusEligibilityProvider(props: Readonly<{
 }>): React.ReactElement {
     const presented = props.presentationActive ?? props.active;
     // While this surface withholds both input and presentation, no ancestor can change its facts.
-    const parent = props.active || presented ? React.use(PluginSurfaceFocusEligibilityContext) : null;
+    const parent = props.active || presented || props.preserveParentForPortalSibling
+        ? React.use(PluginSurfaceFocusEligibilityContext) : null;
     const effective = (parent?.effective ?? true) && props.active;
     const presentationEffective = (parent?.presentationEffective ?? true) && presented;
     // A presented page can remain the semantic owner while its own details
@@ -176,7 +181,20 @@ export function PluginSurfaceFocusEligibilityProvider(props: Readonly<{
     const value = React.useMemo(() => Object.freeze({ effective, currentUiContextEffective, presentationEffective }),
         [effective, currentUiContextEffective, presentationEffective]);
 
-    return useEligibilityProviders(value, value.presentationEffective, props.children);
+    const contents = useEligibilityProviders(value, value.presentationEffective, props.children);
+    if (!props.preserveParentForPortalSibling) return contents;
+    return <PortalSiblingParentContext.Provider value={parent}>{contents}</PortalSiblingParentContext.Provider>;
+}
+
+/** Compose a presented route-modal outlet with the shell outside its parked page stack. */
+export function PluginSurfaceFocusEligibilityPortalSibling(props: React.PropsWithChildren): React.ReactElement {
+    const parent = React.useContext(PortalSiblingParentContext);
+    if (parent === undefined) return <>{props.children}</>;
+    return <PluginSurfaceFocusEligibilityContext.Provider value={parent}>
+        <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+            {props.children}
+        </PluginSurfaceFocusEligibilityProvider>
+    </PluginSurfaceFocusEligibilityContext.Provider>;
 }
 
 /** A plugin surface may receive focus only when an existing owner supplied it. */
