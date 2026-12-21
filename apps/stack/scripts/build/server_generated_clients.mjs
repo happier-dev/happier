@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants, existsSync, lstatSync } from 'node:fs';
-import { cp, readFile, rename } from 'node:fs/promises';
+import { cp, mkdir, readFile, rename } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -51,7 +51,8 @@ export const SERVER_GENERATED_CLIENT_INPUTS = [
   SERVER_SCHEMA_SYNC.entry, ...SERVER_SCHEMA_SYNC.inputs, ...SERVER_SCHEMA_SYNC.outputs,
   'apps/server/scripts/generateClients.ts', 'apps/server/scripts/prismaCli.ts',
   'apps/server/scripts/prismaInstallLayout.mjs', 'apps/server/prisma.config.ts',
-  'apps/server/scripts/runCommand.ts', 'apps/server/package.json',
+  'apps/server/scripts/runCommand.ts', 'apps/server/package.json', 'apps/server/scripts/runTsx.mjs',
+  'apps/server/tsconfig.exec.json', 'apps/server/tsconfig.json', 'apps/stack/scripts/utils/proc/pm.mjs',
 ];
 
 export async function prepareRunLocalServerClients({ dir, env, signal }) {
@@ -78,20 +79,66 @@ export async function serverGeneratedClientPaths({ dir, installIdentity, root })
   return { key, cacheDir, cached: join(cacheDir, key), own: join(dir, 'apps/server/generated') };
 }
 
-/** The two phases share only command scratch. Save a private copy before RED can
- * write its clients, then transfer that copy to GREEN for its normal freshness check. */
-export async function prepareExactServerClients({ dir, installIdentity, root, retain }, generate) {
-  if (!installIdentity || (!retain && !existsSync(join(root, 'generated')))) return await generate();
-  const { own, cached } = await serverGeneratedClientPaths({ dir, installIdentity, root });
+function copyClients(from, to) {
+  return cp(from, to, { recursive: true, mode: constants.COPYFILE_FICLONE,
+    filter: path => {
+      if (lstatSync(path).isSymbolicLink()) throw new Error('Generated clients must be private files');
+      return true;
+    } });
+}
+
+// Keep only the last successful worker seed. Serialize copies and replacement,
+// never the generator or the test. A killed publisher leaves only fixed staging.
+async function copyWorkerClients({ cacheDir, cached, own }, publish, signal) {
+  const { withBaseLock } = await import('./source_revision_install.mjs');
+  const staging = cacheDir + '.building';
+  try {
+    return await withBaseLock(cacheDir, signal, async () => {
+      if (publish) {
+        removeOwnedDirectorySync(staging);
+        if (existsSync(cacheDir)) {
+          // A killed eviction must never leave a partially deleted key readable.
+          await rename(cacheDir, staging);
+          removeOwnedDirectorySync(staging);
+        }
+        await copyClients(own, staging);
+        await mkdir(cacheDir, { recursive: true });
+        await rename(staging, cached);
+      } else {
+        if (!existsSync(cached)) return false;
+        await copyClients(cached, own);
+      }
+      return true;
+    });
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (!publish) removeOwnedDirectorySync(own);
+    console.error(`[exact-tree] could not ${publish ? 'retain' : 'reuse'} worker Prisma clients (${error.code})`);
+    return false;
+  }
+}
+
+/** Seed a private checkout before its generator checks freshness. Unscoped
+ * RED/GREEN still transfer their private copy within one command's scratch. */
+export async function prepareExactServerClients({ dir, installIdentity, root, retain, workerRoot, signal }, generate) {
+  if (!installIdentity || (!workerRoot && !retain && !existsSync(join(root, 'generated')))) return await generate();
+  const paths = await serverGeneratedClientPaths({ dir, installIdentity, root: workerRoot ?? root });
+  const { own, cached } = paths;
   // A tree that supplies its own outputs must reach its generator unchanged.
   if (lstatSync(own, { throwIfNoEntry: false })) return await generate();
+  if (workerRoot) {
+    const seeded = await copyWorkerClients(paths, false, signal);
+    await generate();
+    if (!seeded && existsSync(own)) await copyWorkerClients(paths, true, signal);
+    return;
+  }
   if (!retain && existsSync(cached)) {
     try { await rename(cached, own); }
     catch (error) { console.error(`[exact-tree] could not reuse Prisma clients (${error.code}), preparing fresh outputs`); }
   }
   await generate();
   if (retain && existsSync(own)) {
-    try { await cp(own, cached, { recursive: true, mode: constants.COPYFILE_FICLONE }); }
+    try { await copyClients(own, cached); }
     catch (error) {
       // RED finishes before GREEN can start. Retire a failed copy before the next phase.
       console.error(`[exact-tree] could not retain Prisma clients (${error.code}), GREEN will generate its own`);

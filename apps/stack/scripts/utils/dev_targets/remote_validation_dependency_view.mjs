@@ -7,6 +7,7 @@ import { readWorkspacePackages, workspaceSourcePackageClosure } from '../../../.
 import { mountCapturedWorkspaceDependencies } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { releaseRevisionInstallPins, mountRevisionWorkspaceDependencies, REVISION_DEPENDENCIES_MISMATCH_CODE } from '../../build/source_revision_install.mjs';
 import { prepareExactServerClients, prepareRunLocalServerClients, usesServerSources } from '../../build/server_generated_clients.mjs';
+import { basisTreesRoot } from '../../build/source_revision_install_disk.mjs';
 import { withBasisDependencyInstall } from './basis_dependency_install.mjs';
 import {
   inspectDependencyInputs, inspectDependencyRefresh, isRoutedCommandScratch, publishDependencyRefreshMarker, temporaryDependencyViewMarker,
@@ -86,7 +87,7 @@ async function runsServerSource(componentRelativeDir, worktree, unitFiles) {
 
 /** Hold the worker publication and the replica's dependency mutation custody through the finite payload. */
 export async function withRemoteValidationDependencies({
-  repoDir, workerRepoDir, componentRelativeDir, checkPackages = false, serverSource = false, unitFiles, retainGeneratedClients = false, localTooling = false, retainedPins, prepared = false,
+  repoDir, workerRepoDir, componentRelativeDir, checkPackages = false, serverSource = false, unitFiles, retainGeneratedClients = false, reuseWorkerClients = false, localTooling = false, retainedPins, prepared = false,
   env = process.env, signal, log = message => console.error(message),
 }, runValidation) {
   const install = reason => {
@@ -145,7 +146,11 @@ export async function withRemoteValidationDependencies({
           // Exact runs borrow dependencies into a clean source tree whose
           // workspace packages have no built outputs yet.
           await prepareExactServerClients({
-            dir: repoDir, installIdentity, root: commandTemp, retain: retainGeneratedClients,
+            dir: repoDir, installIdentity, root: commandTemp, retain: retainGeneratedClients, signal,
+            // The provider launcher forces all dialects. Explicit Prisma overrides
+            // can name external engines whose contents the install cannot identify.
+            workerRoot: reuseWorkerClients && !Object.keys(packetEnv).some(key => key.startsWith('PRISMA_'))
+              ? join(basisTreesRoot(env), 'exact-server-clients') : undefined,
           }, () => prepareRunLocalServerClients({ dir: repoDir, env: packetEnv, signal }));
         }
       }

@@ -858,17 +858,23 @@ test('paired exact validation reuses private Prisma outputs only for matching ge
     const { generateServerClients } = await import('${new URL('../../testkit/core/server_generator_fixture.mjs', import.meta.url).href}');
     const { existsSync, readFileSync } = await import('node:fs');
     const read = path => existsSync(path) ? readFileSync(path) : null;
+    if (process.env.HAPPIER_BUILD_DB_PROVIDERS !== 'all') process.exit(25);
+    (await import('node:fs')).appendFileSync(process.env.HSTACK_TEST_GENERATOR_LOG + '.checks', 'x');
     if (readStaleServerGeneratedClients({ repoDir: process.cwd(), readSchema: read, readStamp: read }).length) {
       await generateServerClients(process.cwd());
     }
   `, { mode: 0o755 });
-  const run = async (name, expected) => {
-    const repoDir = join(root, name);
+  const run = async (name, expected, scoped = false) => {
+    const scratch = scoped ? await mkdtemp('/var/tmp/hstack-') : root;
+    if (scoped) t.after(() => rm(scratch, { recursive: true, force: true }));
+    const repoDir = join(scratch, name);
     await cp(basis, repoDir, { recursive: true, filter: path => !path.endsWith('/node_modules') });
     const proc = join(repoDir, 'apps/stack/scripts/utils/proc');
     await mkdir(proc, { recursive: true });
     await symlink(fileURLToPath(new URL('../proc/pm.mjs', import.meta.url)), join(proc, 'pm.mjs'));
-    await withRemoteValidationDependencies({ repoDir, componentRelativeDir: 'apps/cli', env, retainGeneratedClients: name === 'RED' }, async ({ borrowed }) => {
+    await withRemoteValidationDependencies({ repoDir, componentRelativeDir: 'apps/cli',
+      env: { ...env, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch },
+      retainGeneratedClients: !scoped && name === 'RED', reuseWorkerClients: scoped }, async ({ borrowed }) => {
       assert.equal(borrowed, true);
       assert.deepEqual(await readGeneratedClientFields(repoDir), { default: expected, sqlite: ['id'], mysql: ['id'] });
       await writeFile(join(repoDir, 'apps/server/generated/default-client/index.js'), 'mutated by test');
@@ -887,6 +893,20 @@ test('paired exact validation reuses private Prisma outputs only for matching ge
   await writeFile(join(basis, 'apps/server/scripts/generateClients.ts'), '\n// generator edit\n', { flag: 'a' });
   await run('GREEN', ['owner']);
   assert.equal(await generations(), 5, 'schema and generator edits each require generation');
+
+  await run('RED', ['owner'], true);
+  env.HAPPIER_BUILD_DB_PROVIDERS = 'sqlite';
+  await run('GREEN', ['owner'], true);
+  await run('BASELINE', ['owner'], true);
+  assert.equal(await generations(), 6, 'separate command scratch reuses a pristine seed before each test writes');
+  assert.equal(await readFile(env.HSTACK_TEST_GENERATOR_LOG + '.checks', 'utf8'), 'x'.repeat(9),
+    'every checkout still runs its own provider freshness check');
+  await writeFile(join(basis, 'apps/server/scripts/generateClients.ts'), '\n// new generator\n', { flag: 'a' });
+  await run('GREEN', ['owner'], true);
+  assert.equal(await generations(), 7, 'a different generator cannot reuse the worker seed');
+  env.PRISMA_GENERATE_NO_ENGINE = '1';
+  await run('GREEN', ['owner'], true);
+  assert.equal(await generations(), 8, 'an overridden Prisma toolchain must prepare its own outputs');
 });
 
 test('borrowed server validation refreshes Prisma from the basis schema before launching', {

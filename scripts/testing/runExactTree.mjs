@@ -279,7 +279,7 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
     const unitFiles = flags.includes('--regular-tests') && groups.length === 1 && !groups[0].integration
       ? tests : undefined;
     return await withRemoteValidationDependencies({ repoDir: source, componentRelativeDir: component, checkPackages: true,
-      serverSource, unitFiles, retainGeneratedClients: name === 'RED' && !scoped, signal }, async ({ borrowed, env, installIdentity }) => {
+      serverSource, unitFiles, retainGeneratedClients: name === 'RED' && !scoped, reuseWorkerClients: scoped, signal }, async ({ borrowed, env, installIdentity }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
       let uiAssetPreparation;

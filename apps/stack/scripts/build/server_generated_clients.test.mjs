@@ -27,13 +27,14 @@ test('a tree cannot reuse clients across schema sync changes or a replacement to
   assert.notEqual(await candidate('replacement'), await candidate(), 'same install path, new dependency publication');
 });
 
-test('a failed optional copy neither refuses RED nor seeds GREEN with partial files', {
+for (const scope of ['command', 'worker']) test(`a failed ${scope} copy neither refuses RED nor seeds GREEN with partial files`, {
   skip: process.platform !== 'linux' ? 'Linux exact worker scratch' : false,
 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-seed-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const run = (phase, generate) => prepareExactServerClients({
-    root, dir: join(root, phase), installDir: root, installIdentity: 'shared', retain: phase === 'RED',
+    root, dir: join(root, phase), installIdentity: 'shared', retain: phase === 'RED',
+    workerRoot: scope === 'worker' ? join(root, 'worker') : undefined,
   }, generate);
   const output = phase => join(root, phase, 'apps/server/generated');
   // A socket makes the real recursive filesystem copy fail after creating its destination.
