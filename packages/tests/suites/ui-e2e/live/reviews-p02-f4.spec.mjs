@@ -14,14 +14,21 @@ async function optOutOfEncryption(page, open) {
   await expect(mode).toHaveAttribute('aria-checked', 'false');
 }
 
-await replayReviewJourney('P02-F4', async encryptedOwner => {
-  const { open, homeId } = encryptedOwner;
-  const outsider = await encryptedOwner.createAccount('outsider');
-  for (const mode of ['e2ee', 'plain']) {
+const requestedMode = process.env.HAPPIER_REVIEW_JOURNEY_SHARING_MODE;
+assert.ok(requestedMode === undefined || requestedMode === 'e2ee' || requestedMode === 'plain',
+  'HAPPIER_REVIEW_JOURNEY_SHARING_MODE must be e2ee or plain when set');
+const modes = requestedMode === undefined ? ['e2ee', 'plain'] : [requestedMode];
+
+await replayReviewJourney('P02-F4', async initialOwner => {
+  const { open, homeId, createAccount, issuerAction, dispose, cwd, home } = initialOwner;
+  const outsider = await createAccount('outsider');
+  for (const mode of modes) {
     const preparation = mode === 'plain' ? optOutOfEncryption : undefined;
-    const owner = mode === 'e2ee' ? encryptedOwner : await encryptedOwner.createAccount('plain-owner', preparation);
-    const member = await encryptedOwner.createAccount(`member-${mode}`, preparation);
-    const teamId = await createReviewTeam({ ...owner, dispose: encryptedOwner.dispose, issuerAction: encryptedOwner.issuerAction }, member);
+    const owner = mode === 'plain' && requestedMode === undefined
+      ? await createAccount('plain-owner', preparation)
+      : initialOwner;
+    const member = await createAccount(`member-${mode}`, preparation);
+    const teamId = await createReviewTeam({ ...owner, dispose, issuerAction }, member);
     const group = await owner.action('teams.groups.create', { v: 1, teamId, groupId: randomUUID(),
       name: `Disposable ${mode} Review readers`, requestKey: randomUUID() });
     const groupId = group.groupId ?? group.id;
@@ -29,7 +36,7 @@ await replayReviewJourney('P02-F4', async encryptedOwner => {
     await owner.action('teams.groups.members.add', { v: 1, teamId, groupId,
       accountId: member.accountId, historyAccess: 'all_existing' });
 
-    const hunt = await saveReviewHunt({ action: owner.action, cwd: encryptedOwner.cwd });
+    const hunt = await saveReviewHunt({ action: owner.action, cwd });
     const { coldRun, review: { reviewId } } = await readHuntReview(owner.action, await hunt.start());
     assert.equal(coldRun.state, 'succeeded');
     const review = await owner.action('review.get', { reviewId, includeContentArtifact: true });
@@ -76,7 +83,7 @@ await replayReviewJourney('P02-F4', async encryptedOwner => {
       .or(visible(page, 'review-detail:failed'));
     await member.browser(`observe withdrawal on the mounted ${mode} Review`, async page => {
       const connected = page.waitForEvent('websocket', {
-        predicate: socket => new URL(socket.url()).host === new URL(encryptedOwner.home).host,
+        predicate: socket => new URL(socket.url()).host === new URL(home).host,
       });
       void connected.catch(() => {});
       await open(page, path);
@@ -106,4 +113,4 @@ await replayReviewJourney('P02-F4', async encryptedOwner => {
     });
     assert.equal((await owner.action('review.get', { reviewId })).review.reviewId, reviewId);
   }
-});
+}, { prepareAccount: requestedMode === 'plain' ? optOutOfEncryption : undefined });
