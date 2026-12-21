@@ -319,6 +319,9 @@ as_root apt-get install -y --no-install-recommends \
   bubblewrap \
   build-essential \
   golang-go \
+  libgstreamer1.0-dev \
+  libgstreamer-plugins-base1.0-dev \
+  libx11-dev \
   python3
 
 say "provisioning user systemd resource slices"

@@ -253,9 +253,10 @@ obtaining screen content.
 The Rust `gstreamer` binding is pinned to `=0.24.3` under the Linux target only
 and is optional, enabled by the native crate's `capture` feature. It is not a
 dependency of macOS/Windows builds or native builds without capture. The Linux
-Tauri app enables capture, so building it requires the GStreamer development
-package and Xlib development metadata (for example, `libgstreamer1.0-dev` and
-`libx11-dev` on Debian/Ubuntu). Both native bindings are Linux/capture-only.
+Tauri app enables capture, so building it requires development metadata for
+GStreamer core, GStreamer base, and Xlib. On Debian/Ubuntu the packages are
+`libgstreamer1.0-dev`, `libgstreamer-plugins-base1.0-dev`, and `libx11-dev`.
+Both native bindings are Linux/capture-only.
 GStreamer core is already a WebKitGTK runtime dependency;
 capture-specific X11/PipeWire, encoder, muxer and decoder plugin elements are
 detected at runtime rather than assumed present.

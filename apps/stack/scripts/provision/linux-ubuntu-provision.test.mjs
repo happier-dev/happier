@@ -278,7 +278,7 @@ test('linux provision consumes its companion Bun pin and installs browser tools 
 
 
   const nodePath = join(binDir, 'node');
-  await writeFile(nodePath, ['#!/usr/bin/env bash', 'if [[ "${1:-}" == "--version" ]]; then echo v24.0.0; elif [[ "${1:-}" == "-p" ]]; then echo ' + JSON.stringify(nodePath) + '; else exec "$@"; fi'].join('\n') + '\n', 'utf-8');
+  await writeFile(nodePath, ['#!/usr/bin/env bash', 'if [[ "${1:-}" == "--version" ]]; then echo v26.0.0; elif [[ "${1:-}" == "-p" ]]; then echo ' + JSON.stringify(nodePath) + '; else exec "$@"; fi'].join('\n') + '\n', 'utf-8');
   await chmod(nodePath, 0o755);
 
   const npmPath = join(binDir, 'npm');
@@ -449,6 +449,10 @@ test('linux provision consumes its companion Bun pin and installs browser tools 
   assert.match(aptOut, /(?:^|\s)gh(?:\s|$)/, 'expected the GitHub CLI to be installed');
   assert.match(aptOut, /(?:^|\s)golang-go(?:\s|$)/, 'expected the daemon support build toolchain to be installed');
   assert.match(aptOut, /apt-get install[^\n]*[\s\S]*bubblewrap/, 'expected the agent sandbox runtime to be installed');
+  const aptArguments = aptOut.split(/\s+/u);
+  for (const developmentPackage of ['libgstreamer1.0-dev', 'libgstreamer-plugins-base1.0-dev', 'libx11-dev']) {
+    assert.ok(aptArguments.includes(developmentPackage), `expected the capture build dependency ${developmentPackage}`);
+  }
   const mutagenOut = await readIfExists(mutagenLog);
   assert.match(
     mutagenOut,
