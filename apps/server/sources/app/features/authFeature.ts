@@ -1,3 +1,5 @@
+import { normalizeAuthMethodId } from "@happier-dev/protocol/auth/providers";
+
 import type { FeaturesPayloadDelta, FeaturesResponse } from "./types";
 import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
 import { resolveDeploymentAuthProviderFeatures } from "@/app/auth/providers/deploymentProviderFeatures";
@@ -14,15 +16,27 @@ import { resolveConfiguredCanonicalServerUrl } from "@/app/serverUrls/effectiveS
 import { readCachedServerIdentityIdForHotPath } from "@/app/serverIdentity/serverIdentity";
 import { EMAIL_PASSWORD_AUTH_METHOD_ID } from "@/app/auth/methods/modules/emailPasswordAuthMethodModule";
 
-/**
- * Auto-redirect starts an external sign-in (a provider or mTLS). Key Challenge
- * and native email/password are in-app forms, so neither is a candidate; the
- * UI's redirect projection excludes email/password the same way. This keeps
- * the existing auto-redirect behaviour now that the published method list
- * carries `email_password` (it is on by default).
- */
-function isAutoRedirectCandidate(methodId: string): boolean {
-    return methodId !== "key_challenge" && methodId !== EMAIL_PASSWORD_AUTH_METHOD_ID;
+/** Select an eligible executable action from the actions actually offered for this entry. */
+export function selectAuthAutomaticStart<T extends Readonly<{
+    methodId: string;
+    action: string;
+    mode: string;
+}>>(env: NodeJS.ProcessEnv, offered: readonly T[]): T | null {
+    const { uiAutoRedirectEnabled, uiAutoRedirectProviderId } = readAuthFeatureEnv(env);
+    if (!uiAutoRedirectEnabled || offered.some((action) =>
+        action.methodId === "key_challenge" && action.action === "provision")) return null;
+
+    const eligible = offered.filter(({ methodId, action }) => methodId
+        && methodId !== "key_challenge" && methodId !== EMAIL_PASSWORD_AUTH_METHOD_ID
+        && (action === "login" || action === "provision"));
+    const isKeyedProvision = ({ action, mode }: T) => action === "provision" && (mode === "keyed" || mode === "either");
+    const isKeylessLogin = ({ action, mode }: T) => action === "login" && (mode === "keyless" || mode === "either");
+    const signup = new Set(eligible.filter(isKeyedProvision).map(({ methodId }) => methodId));
+    const candidates = signup.size ? signup : new Set(eligible.map(({ methodId }) => methodId));
+    const preferred = normalizeAuthMethodId(uiAutoRedirectProviderId)
+        || (candidates.size === 1 ? candidates.values().next().value : null);
+    const matching = eligible.filter(({ methodId }) => methodId === preferred);
+    return matching.find(isKeyedProvision) ?? matching.find(isKeylessLogin) ?? matching[0] ?? null;
 }
 
 function uniqueStrings(values: readonly string[]): string[] {
@@ -59,7 +73,7 @@ export function deriveLegacySignupMethodsFromAuthMethods(
         ...authMethods
             .filter((method) => {
                 const id = method.id.trim().toLowerCase();
-                return id !== 'key_challenge' && method.actions.some(
+                return id !== 'key_challenge' && id !== 'mtls' && method.actions.some(
                     (action) => action.id === 'provision' && action.enabled && (action.mode === 'keyed' || action.mode === 'either'),
                 );
             })
@@ -86,8 +100,6 @@ export function resolveAuthFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDelta
         keyChallengeLoginEnabled
         && resolveConfiguredCanonicalServerUrl(env) !== undefined
         && readCachedServerIdentityIdForHotPath(env) !== null;
-    const keyChallengeProvisionEnabled =
-        keyChallengeMethod?.actions?.some((a: any) => a?.id === "provision" && a?.enabled === true) === true;
 
     const mtlsMethod =
         effectiveMethodDecisions.find((m) => String(m?.id ?? "").trim().toLowerCase() === "mtls") ?? null;
@@ -200,7 +212,6 @@ export function resolveAuthFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDelta
 
     const autoRedirectEnabled = featureEnv.uiAutoRedirectEnabled;
     const recoveryKeyReminderEnabled = featureEnv.uiRecoveryKeyReminderEnabled;
-    const explicitAutoRedirectProviderId = featureEnv.uiAutoRedirectProviderId;
     const enabledExternalSignupProviders = signupMethods
         .filter((m) => m.enabled && m.id !== "anonymous")
         .map((m) => String(m.id).trim().toLowerCase())
@@ -217,35 +228,12 @@ export function resolveAuthFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDelta
         : [];
     const providerResetEnabled = providerResetFlag && providerResetProviders.length > 0;
 
-    let autoRedirectProviderId: string | null = null;
-    if (autoRedirectEnabled && !keyChallengeProvisionEnabled) {
-        const authMethodCandidates = authMethods
-            .filter((m) => {
-                const id = String(m.id ?? "").trim().toLowerCase();
-                if (!id || !isAutoRedirectCandidate(id)) return false;
-                return Array.isArray(m.actions) && m.actions.some((a) => a?.enabled === true && (a?.id === "login" || a?.id === "provision"));
-            })
-            .map((m) => String(m.id).trim().toLowerCase());
-
-        const candidate =
-            explicitAutoRedirectProviderId ||
-            (enabledExternalSignupProviders.length === 1
-                ? enabledExternalSignupProviders[0]
-                : enabledExternalSignupProviders.length === 0 && authMethodCandidates.length === 1
-                  ? authMethodCandidates[0]!
-                  : "");
-
-        if (candidate) {
-            const method = authMethods.find((m) => String(m?.id ?? "").trim().toLowerCase() === candidate) ?? null;
-            const hasEnabledAuthAction =
-                method?.actions?.some((a: any) => a?.enabled === true && (a?.id === "login" || a?.id === "provision")) === true;
-            if (!hasEnabledAuthAction) {
-                autoRedirectProviderId = null;
-            } else {
-                autoRedirectProviderId = candidate;
-            }
-        }
-    }
+    const autoRedirectProviderId = selectAuthAutomaticStart(env, authMethods.flatMap((method) => {
+        const methodId = normalizeAuthMethodId(method.id);
+        return method.actions
+            .filter(({ enabled, id, mode }) => enabled && (methodId !== "mtls" || (id === "login" && mode === "keyless")))
+            .map(({ id, mode }) => ({ methodId, action: id, mode }));
+    }))?.methodId ?? null;
 
     return {
         features: {

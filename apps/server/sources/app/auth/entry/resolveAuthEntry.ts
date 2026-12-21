@@ -12,7 +12,7 @@ import {
     type EffectiveHomeAuthMethodsResult,
 } from '@/app/auth/methods/effectiveHomeAuthMethods';
 import { listProviderDescriptorsInTx } from '@/app/auth/providers/identityProviderCatalog';
-import { resolveAuthFeature } from '@/app/features/authFeature';
+import { selectAuthAutomaticStart } from '@/app/features/authFeature';
 import { resolveFeaturesFromEnv } from '@/app/features/registry';
 import {
     resolveTeamInvitationAuthEntryContextInTx,
@@ -67,6 +67,7 @@ type ResolveAuthEntryContext = Readonly<{
     env: NodeJS.ProcessEnv;
     emailDeliveryReady?: boolean;
     principal?: AuthEntryPrincipal | null;
+    homeGovernancePolicy?: HomeGovernancePolicyRecord;
     /**
      * The requesting address as the route attributes it. The public-signup
      * provisioning restriction is decided per address, so a caller that cannot
@@ -314,24 +315,10 @@ function projectHomeAuthEntryProjection(
     request: HomeActionRequestContext,
     allowAutoRedirect: boolean,
 ): AuthEntryProjectionV1 {
-    const env = request.env;
     const actions = projectHomeAuthenticationActions(homeMethods, request);
-    const compatibilityAutoRedirect = allowAutoRedirect
-        ? resolveAuthFeature(env).capabilities?.auth?.ui?.autoRedirect
-        : undefined;
-    const autoRedirectMethodId = compatibilityAutoRedirect?.enabled === true
-        ? normalizeAuthMethodId(String(compatibilityAutoRedirect.providerId ?? ''))
-        : '';
-    const autoRedirectAction = autoRedirectMethodId
-        ? actions.find((action) => action.methodId === autoRedirectMethodId
-            && action.action === 'provision'
-            && (action.mode === 'keyed' || action.mode === 'either'))
-            ?? actions.find((action) => action.methodId === autoRedirectMethodId
-                && action.action === 'login'
-                && (action.mode === 'keyless' || action.mode === 'either'))
-            ?? actions.find((action) => action.methodId === autoRedirectMethodId
-                && (action.action === 'login' || action.action === 'provision'))
-        : undefined;
+    const autoRedirectAction = allowAutoRedirect && request.principal === null
+        ? selectAuthAutomaticStart(request.env, actions)
+        : null;
     const projection = {
         v: 1,
         state: 'ready',
@@ -852,6 +839,7 @@ export async function resolveAuthEntry(
     let homeMethods = await resolveEffectiveHomeAuthMethods({
         env: context.env,
         emailDeliveryReady,
+        ...(context.homeGovernancePolicy ? { homeGovernancePolicy: context.homeGovernancePolicy } : {}),
     });
     if (homeMethods.status !== 'ready') {
         return projectUnavailableHomeAuthEntry('authentication_policy_unavailable');

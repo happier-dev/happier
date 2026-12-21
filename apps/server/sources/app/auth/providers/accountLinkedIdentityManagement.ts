@@ -241,7 +241,7 @@ export async function buildLinkedIdentityManagementProjectionInTx(
                 : teamPresentations.has(instance.owner.teamId)
                     ? { kind: "team" as const, team: teamPresentations.get(instance.owner.teamId)! }
                     : null;
-        const publicationReason = managementUnreadable ? "management_unavailable" as const : null;
+        const publicationReason = managementUnreadable || identity.provider === "mtls" ? "management_unavailable" as const : null;
         return {
             v: 1,
             providerId: identity.provider,

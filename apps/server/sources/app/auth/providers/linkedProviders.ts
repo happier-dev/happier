@@ -20,6 +20,9 @@ function projectLinkedProvider(
     presentation: Awaited<ReturnType<typeof describeLinkedIdsInTx>>,
 ): LinkedProvider {
     const providerId = identity.provider.toString().trim().toLowerCase();
+    if (providerId === "mtls") {
+        return { id: providerId, login: null, displayName: null, avatarUrl: null, profileUrl: null, showOnProfile: false };
+    }
     const providerLogin = identity.providerLogin ?? null;
     const provider = presentation.get(providerId);
     const extracted = provider?.extractLinkedProvider

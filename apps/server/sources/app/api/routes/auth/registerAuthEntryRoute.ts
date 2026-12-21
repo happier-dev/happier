@@ -11,7 +11,7 @@ import {
 import { projectUnavailableHomeAuthEntry, resolveAuthEntry } from '@/app/auth/entry/resolveAuthEntry';
 import { isAuthEmailDeliveryReady } from '@/app/auth/email/resolveAuthEmailDelivery';
 import { captureFastifyExceptionForSentry } from '@/app/monitoring/sentry';
-import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
+import { readRequestHomeEnv, readRequestHomeGovernancePolicy } from '@/app/home/settings/requestHomeEnv';
 
 /**
  * Public, stateless authentication presentation. The response is never
@@ -81,6 +81,9 @@ export function registerAuthEntryRoute(app: Fastify, params: Readonly<{
                 principal,
                 emailDeliveryReady: await params.isEmailDeliveryReady(),
                 requestIp: request.ip,
+                ...(request.body.scope.kind === "home"
+                    ? { homeGovernancePolicy: await readRequestHomeGovernancePolicy(request) }
+                    : {}),
             }).catch((error: unknown) => {
                 if (request.body.scope.kind !== 'home') throw error;
                 app.log.error({ err: error }, 'Failed to resolve the Home authentication policy for auth entry');
