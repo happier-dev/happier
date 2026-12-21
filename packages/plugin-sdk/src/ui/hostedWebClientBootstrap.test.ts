@@ -92,12 +92,14 @@ function bootstrapMessage(overrides: Readonly<Record<string, unknown>> = {}) {
 
 function readyAcknowledgementMessage(input: Readonly<{
     accountData?: boolean;
+    intrinsicHeight?: boolean;
 }> = {}) {
     return { identity: { instanceId: 'mount-1', mountNonce: 'nonce-1' }, version: 1, sequence: 2, requestSequence: 1, kind: 'ack', payload: {
             accepted: true,
-            ...(input.accountData === undefined
-                ? {}
-                : { capabilities: { accountData: input.accountData } }),
+            capabilities: {
+                ...(input.accountData === undefined ? {} : { accountData: input.accountData }),
+                ...(input.intrinsicHeight === undefined ? {} : { intrinsicHeight: input.intrinsicHeight }),
+            },
         } };
 }
 
@@ -338,6 +340,77 @@ describe('hosted-web UI client bootstrap', () => {
         expect(harness.posted).toHaveLength(1);
     });
 
+    it.each(['before', 'after'] as const)('reports an installed guest’s height when the ready ack arrives %s bootstrap', (ackOrder) => {
+        const { realm, parent, posted, dispatch } = createRealm();
+        let height = 453;
+        let resize: (() => void) | undefined;
+        const root = { getBoundingClientRect: () => ({ height }) };
+        Object.defineProperty(realm, 'document', { value: {
+            documentElement: root,
+            body: { get scrollHeight() { return height; } },
+        } });
+        Object.defineProperty(realm, 'ResizeObserver', { value: class {
+            constructor(callback: () => void) { resize = callback; }
+            observe() {}
+            disconnect() {}
+        } });
+
+        expect(installHostedWebPluginUiHostApiClientBootstrap(realm)).toBe(true);
+        const acknowledgeReady = () => dispatch({
+            data: readyAcknowledgementMessage({ intrinsicHeight: true }),
+            origin: 'https://host.test',
+            source: parent,
+        });
+        if (ackOrder === 'before') acknowledgeReady();
+        dispatch({ data: bootstrapMessage(), origin: 'https://host.test', source: parent });
+        if (ackOrder === 'after') acknowledgeReady();
+
+        const reports = () => posted.flatMap(({ message }) => {
+            const decoded = PluginHostedWebBridgeEnvelopeV1Schema.safeParse(message);
+            return decoded.success && decoded.data.kind === 'heightChanged'
+                ? [decoded.data.payload.height] : [];
+        });
+        expect(reports()).toEqual([453]);
+
+        height = 474;
+        resize?.();
+        resize?.();
+        height = 410;
+        resize?.();
+        expect(reports()).toEqual([453, 474, 410]);
+    });
+
+
+    it.each([
+        { entry: 'installed SDK', callerPresentation: false },
+        { entry: 'generated document', callerPresentation: true },
+    ])('does no intrinsic height work in a full-page $entry without a consuming mount', async ({ callerPresentation }) => {
+        const { realm, dispatch, parent, posted } = createRealm();
+        let height = 453;
+        let resize: (() => void) | undefined;
+        const measure = vi.fn(() => ({ height }));
+        Object.defineProperty(realm, 'document', { value: {
+            documentElement: { getBoundingClientRect: measure },
+            body: { get scrollHeight() { return height; } },
+        } });
+        Object.defineProperty(realm, 'ResizeObserver', { value: class {
+            constructor(callback: () => void) { resize = callback; }
+            observe() {}
+            disconnect() {}
+        } });
+
+        expect(installHostedWebPluginUiHostApiClientBootstrap(realm, { callerPresentation })).toBe(true);
+        dispatch({ data: bootstrapMessage(), origin: 'https://host.test', source: parent });
+        dispatch({ data: readyAcknowledgementMessage(), origin: 'https://host.test', source: parent });
+        await awaitHostedWebPluginUiHostApiClientBootstrap(realm);
+
+        height = 474;
+        resize?.();
+        expect(posted.filter(({ message }) =>
+            PluginHostedWebBridgeEnvelopeV1Schema.parse(message).kind === 'heightChanged')).toEqual([]);
+        expect(measure).not.toHaveBeenCalled();
+    });
+
     it('caller presentation applies context themes, reports resizing and retires native observers and links', async () => {
         const harness = createRealm();
         const baseSurface = createSurfaceContextFixture();
@@ -370,7 +443,11 @@ describe('hosted-web UI client bootstrap', () => {
         Object.defineProperty(harness.realm, 'ReactNativeWebView', { value: { postMessage(raw: string) {
             const envelope = JSON.parse(raw); sent.push(envelope);
             queueMicrotask(() => {
-                if (envelope.kind === 'ready') { push('bootstrap', bootstrapMessage().payload); return; }
+                if (envelope.kind === 'ready') {
+                    push('bootstrap', bootstrapMessage().payload);
+                    harness.dispatch({ data: readyAcknowledgementMessage({ intrinsicHeight: true }) });
+                    return;
+                }
                 if (envelope.kind !== 'hostApi') return;
                 const wire = envelope.payload;
                 if (wire.kind === 'negotiate') harness.dispatch({ data: { version: 1, identity,

@@ -1136,6 +1136,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                         accountData: accountDataBridge !== undefined,
                         ...(accountDataBridge?.artifactBinaryAvailable ? { artifactBinary: true } : {}),
                         ...(receipt && params.canonicalHostApi ? { actionFileUploads: true } : {}),
+                        ...(params.onHeightChanged ? { intrinsicHeight: true } : {}),
                     },
                 },
             });

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionCurrentProjectionRecordV1Schema} from '@happier-dev/protocol/sessions/listing/response';
@@ -12,15 +12,19 @@ import { DaemonPluginUiArtifactBytesReadResponseSchema, DaemonPluginUiTargetedCo
 import { decodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { StoredApprovalRequestSchema} from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, normalizePluginUiInlineSurfaceBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, deriveGeneratedHostedWebAssetPolicyV1, normalizePluginUiInlineSurfaceBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { projectPluginHostedWebArtifactEntryV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { SessionSurfaceItemV1Schema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board';
 import { widgetCandidateDefinitionV1 } from '@happier-dev/protocol/widgets';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 
+import * as hostedWebSdk from '../../../../../../packages/plugin-sdk/src/ui/hostedWebClientBootstrapCore';
 import { manifest as publicAuthoringManifest } from '../../../../../../packages/plugin-sdk/examples/public-authoring/index.ts';
 import { readCanonicalPluginManifest } from '../../../../../cli/src/plugins/manifest/normalize.ts';
 
+import { createTestMessageChannel } from '@/dev/testkit/mocks/messageChannel';
+import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createPlainMachineRowFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -28,7 +32,8 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
-import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -44,6 +49,7 @@ import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projectio
 import type { SessionBoardItemProjection, SessionBoardMountHost } from '@/sync/domains/session/board';
 import { selectWidgetCandidates } from '@/components/widgets/widgetCatalog';
 import { PluginInlineSurfaceHost } from '@/components/plugins/surfaces';
+import { loadPluginUiHostSupport } from '@/components/plugins/hostApi/loadPluginUiHostSupport';
 import { PluginReactNativeSurface } from '@/components/plugins/reactNative/PluginReactNativeSurface';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -97,22 +103,33 @@ const state = vi.hoisted(() => ({
     approvalWriteBody: null as unknown,
     requiredApprovalPolicy: null as ReturnType<typeof normalizeActionsSettingsV1> | null,
     artifactReads: 0,
+    hostedArtifact: false,
+    projectionRequests: [] as string[],
     updateHeader: null as ((header: { caption: string; fact: string } | null) => void) | null,
 }));
 
 // The daemon RPC is the external boundary; the scoped runtime and target binder remain real.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
     const { createPluginArtifactTransferBoundary } = await import('@/dev/testkit/harness/pluginArtifactTransferBoundary');
-    const artifacts = createPluginArtifactTransferBoundary(() => {
+    const readArtifact = () => {
         state.artifactReads += 1;
+        if (state.hostedArtifact) return DaemonPluginUiArtifactBytesReadResponseSchema.parse({
+            ok: true, artifactFamily: 'hostedWeb', cacheIdentity: { artifactDigest: hostedArtifactGraph.digest },
+            artifact: { artifactKind: 'hostedWebAsset', digest: hostedArtifactGraph.digest, byteSize: hostedBytes.byteLength },
+            files: hostedArtifactGraph.files.map(file => ({ ...file, bytesBase64: encodeBase64(hostedBytes) })),
+        });
         return DaemonPluginUiArtifactBytesReadResponseSchema.parse({
             ok: true, artifactFamily: 'reactNative', cacheIdentity: { artifactDigest: nativeArtifactGraph.digest },
             artifact: { artifactKind: 'reactNativeBundle', digest: nativeArtifactGraph.digest, format: 'plainJs', byteSize: nativeBytes.byteLength },
             files: nativeArtifactGraph.files.map((file) => ({ ...file, bytesBase64: encodeBase64(nativeBytes) })),
         });
-    });
+    };
+    const nativeArtifacts = createPluginArtifactTransferBoundary(readArtifact);
+    const hostedArtifacts = createPluginArtifactTransferBoundary(readArtifact, { homeId: state.serverIdentityId, accountId: 'viewer' });
     return {
     machineRpcWithServerScope: async (request: { method: string; machineId: string; payload?: { pluginId?: string } }) => {
+        if (state.hostedArtifact) state.projectionRequests.push(`${request.machineId}:${request.method}`);
+        const artifacts = state.hostedArtifact ? hostedArtifacts : nativeArtifacts;
         if (artifacts.handles(request.method)) return artifacts.request({ ...request, payload: request.payload });
         if (request.method === RPC_METHODS.DAEMON_PLUGIN_UI_TARGETED_CONTRIBUTIONS_READ) {
             const pluginId = request.payload?.pluginId ?? '';
@@ -201,7 +218,7 @@ vi.mock('react-native', async () => {
     return createReactNativeWebMock({
         // Adding the native observer preserves the existing Node test adapter;
         // the real plugin runtime still admits this surface for explicit web.
-        Platform: { OS: 'node' },
+        Platform: { get OS() { return state.hostedArtifact ? 'web' : 'node'; } },
         NativeModules: { InstalledWidgetAuthorObserver: { mounted: (context: RenderContext) => observeAuthorExecution(context),
             presented: (context: RenderContext, localState: unknown, updateHeader: typeof state.updateHeader) => {
                 state.presentations.push(context); state.localStates.push(localState); state.updateHeader = updateHeader;
@@ -245,6 +262,15 @@ const renderHeaderSurface = defineUiSurface(WidgetAuthor);
 exports.renderSurface = (context) => context.launchInput?.view === 'header-test'
     ? renderHeaderSurface(context) : React.createElement(WidgetAuthor, context);
 `);
+const hostedBytes = new TextEncoder().encode('<main>Installed height witness</main>');
+const hostedEntry = 'hosted-web/board-height/index.html';
+const hostedArtifactGraph = {
+    artifactId: 'board-height', tier: 'hostedWeb', entry: hostedEntry,
+    files: [{ relativePath: hostedEntry, digest: computePluginUiArtifactSha256DigestV1(hostedBytes), byteSize: hostedBytes.byteLength }],
+    digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: hostedEntry, bytes: hostedBytes }]),
+    builtWith: { staging: 'staticDirectory' }, hostUiApiRange: '^1.0.0',
+} as const;
+
 const nativeEntry = 'react-native/widget-native/entry.cjs.bundle';
 const nativeArtifactGraph = {
     artifactId: 'widget-native', tier: 'reactNative', entry: nativeEntry,
@@ -353,12 +379,13 @@ function projection(options: Readonly<{
     machineId?: string;
     installed?: boolean;
     includePlacement?: boolean;
+    hosted?: boolean;
     availability?: 'available' | 'disabled';
 }> = {}) {
     const binding = normalizePluginUiInlineSurfaceBindingV1({
         pluginId: SURFACE.pluginId,
         surfaceId: SURFACE.localId,
-        rendererId: 'review-native',
+        rendererId: options.hosted ? 'review-hosted' : 'review-native',
         role: 'widget',
         target: { kind: 'session' },
     });
@@ -372,7 +399,9 @@ function projection(options: Readonly<{
         ...executionOrigin(SURFACE.pluginId, options.generation ?? 3, options.machineId),
         binding,
         target: binding.target,
-        renderer: { kind: 'reactNative', contributionId: 'review-native' },
+        renderer: options.hosted
+            ? { kind: 'hostedWeb', contributionId: 'review-hosted', source: { kind: 'artifact', artifact: 'board-height' }, requiredHostMethods: [] }
+            : { kind: 'reactNative', contributionId: 'review-native' },
         display: { title: 'Review status' },
         sizeDeclaration: { sizes: ['medium', 'large'], defaultSize: 'medium' },
         inputs: { fields: [{ path: 'session', title: 'Session', widget: 'json', required: true }, { path: 'view', title: 'View', widget: 'text' }] },
@@ -385,7 +414,16 @@ function projection(options: Readonly<{
             ? { state: 'disabled', reason: 'plugin_disabled', diagnostics: [] }
             : { state: 'available', reason: 'available', diagnostics: [] },
     };
-    const bundle = nativeRenderer(SURFACE.pluginId, 'review-native', `${SURFACE.pluginId}#${options.generation ?? 3}`, '0.1.0');
+    const occurrenceId = `${SURFACE.pluginId}#${options.generation ?? 3}`;
+    const bundle = options.hosted ? { ...projectPluginHostedWebArtifactEntryV1({
+        pluginId: SURFACE.pluginId, pluginVersion: '0.1.0', contributionId: 'review-hosted',
+        source: { kind: 'artifact', artifact: 'board-height' }, artifact: hostedArtifactGraph,
+        artifactSelectionOwner: 'daemonProjection', requiredHostMethods: [],
+        hostedWebPolicy: deriveGeneratedHostedWebAssetPolicyV1(hostedArtifactGraph),
+        runtime: { state: 'available', diagnostics: [], decision: { state: 'render', reason: 'available', diagnostics: [] },
+            artifactReadIdentity: { artifactDigest: hostedArtifactGraph.digest } },
+    }), occurrenceId, ...executionOrigin(SURFACE.pluginId, options.generation ?? 3, options.machineId) }
+        : nativeRenderer(SURFACE.pluginId, 'review-native', occurrenceId, '0.1.0');
     return normalizeFixtureProjection({
         v: 2,
         generation: options.generation ?? 3,
@@ -398,6 +436,8 @@ function projection(options: Readonly<{
                 enabled: true,
                 occurrenceId: `${SURFACE.pluginId}#${options.generation ?? 3}`,
                 source: { kind: 'local', locator: '/plugins/acme.review' },
+                ...(options.hosted ? { declaresContributionPoints: false,
+                    sourceCustody: { kind: 'development', registeredRootId: `${SURFACE.pluginId}-test-root` } } : {}),
             },
         },
         actionsById: {},
@@ -521,8 +561,11 @@ function actionsOf(screen: Awaited<ReturnType<typeof renderScreen>>, testID = 'w
         ?.actions ?? [];
 }
 
+const hostedHeightHome = 'https://installed-session-widget.test';
+const hostedHeightCase = 'applies the installed iframe’s initial height and later changes to the Board viewport';
+
 describe('SessionWidgetHost installed surface placements', () => {
-    beforeEach(async () => {
+    beforeEach(async ({ task, onTestFinished }) => {
         standardCleanup();
         retirePresentationNotice();
         state.mounts = [];
@@ -540,6 +583,13 @@ describe('SessionWidgetHost installed surface placements', () => {
         state.approvalWriteBody = null;
         state.requiredApprovalPolicy = null;
         state.artifactReads = 0;
+        state.projectionRequests = [];
+        state.hostedArtifact = task.name === hostedHeightCase;
+        if (state.hostedArtifact) {
+            // Establish the web platform before restoring the real browser Home.
+            const browser = await installBrowserRuntimeForTests({ url: hostedHeightHome });
+            onTestFinished(() => browser.restore());
+        }
         state.updateHeader = null;
         state.session = createSessionFixture({ id: 'session-1' });
         state.httpSessions = { [state.session.id]: state.session };
@@ -553,7 +603,7 @@ describe('SessionWidgetHost installed surface placements', () => {
         // This composed fixture hosts a trusted native plugin bundle. Advertise
         // its actual Home capability and catalog dependencies through HTTP;
         // the real surface host must still enforce the fail-closed decision.
-        for (const feature of ['sessions.board', 'plugins', 'plugins.ui', 'plugins.ui.reactNativeBundles', 'machines.transfer'] as const) {
+        for (const feature of ['sessions.board', 'plugins', 'plugins.ui', 'plugins.ui.hostedWeb', 'plugins.ui.reactNativeBundles', 'machines.transfer'] as const) {
             if (!tryWriteServerEnabledBitInPlace(features, feature, true)) throw new Error(`Expected the canonical ${feature} feature`);
         }
         const request = createSessionReadBatchFetchBoundary(async (input, init) => {
@@ -599,8 +649,9 @@ describe('SessionWidgetHost installed surface placements', () => {
             // owner admits even daemon-selected development widget bytes.
             return createEmptyAccountBootstrapHttpResponse(path, init) ?? http.request(input, init);
         });
-        accountConnection = await restoreServerAccountForTest({ serverUrl: 'http://installed-session-widget.test', accountId: 'viewer',
+        accountConnection = await restoreServerAccountForTest({ serverUrl: state.hostedArtifact ? hostedHeightHome : 'http://installed-session-widget.test', accountId: 'viewer',
             serverIdentityId: state.serverIdentityId,
+            ...(state.hostedArtifact ? { configureSocket: configureConnectedServerSocketBoundary } : {}),
             request: async (input, init) => {
                 const path = new URL(String(input)).pathname;
                 const exactSessionId = /^\/v2\/sessions\/([^/]+)$/.exec(path)?.[1];
@@ -929,6 +980,97 @@ describe('SessionWidgetHost installed surface placements', () => {
         expect(JSON.stringify(item)).toBe(before);
         expect(state.activeMountKeys.size).toBe(1);
     });
+
+    it(hostedHeightCase, async () => {
+        expect(captureActiveServerAccountScopeLifetime()?.scope.serverId).toBe(state.serverId);
+        const { PluginSurfaceHost } = await import('@/components/plugins/surfaces/PluginSurfaceHost');
+        await loadPluginUiHostSupport();
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const account = await captureLazyActionAccountContext(state.serverId);
+        try { expect(await account.resolveAccountMode()).toBe('plain'); }
+        finally { account.dispose(); }
+        const machine = createMachineFixture({ activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState });
+        await act(async () => publishMachineInventoryForTest({ serverId: state.serverId, accountId: 'viewer' }, [machine]));
+        let stage = 'starting Board';
+        onTestFailed(() => { console.error(`Installed height witness stopped while ${stage}`); });
+        const topWindow = window;
+
+        const iframe = { postMessage: vi.fn<(message: { method?: string; params?: { html?: string } }) => void>() };
+        Object.defineProperty(iframe, 'document', { get() { throw new DOMException('Cross origin', 'SecurityError'); } });
+        const screen = await renderScreen(<InstalledWidgetHostFixture sessionId="session-1" session={state.session ?? undefined}
+            item={item} host="details" density="full" canEdit heightBounds={{ min: 96, max: 520 }}
+            pluginRuntime={runtime({ pluginUiProjection: projection({ hosted: true }) })}
+            resolveSourceAvailability={createSessionBoardSourceAvailabilityResolver()} testID="widget" />,
+        { createNodeMock: element => element.type === 'iframe' ? { contentWindow: iframe } : null });
+        stage = 'waiting for the mounted iframe';
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            const status = screen.findAll(node => typeof node.props.diagnosticCode === 'string' || typeof node.props.reasonCode === 'string')
+                .map(node => node.props.diagnosticCode ?? node.props.reasonCode);
+            expect(screen.root.findAllByType('iframe'), JSON.stringify({ text: screen.getTextContent(), status,
+                mountedHosts: screen.root.findAllByType(PluginSurfaceHost).length,
+                rpc: state.projectionRequests,
+                inline: inlineProps(screen)?.placement?.renderer, artifactReads: state.artifactReads })).toHaveLength(1);
+        }, { timeout: 15000 });
+        stage = 'delivering the sandbox document';
+
+        const receiveFromFrame = (data: unknown, ports: readonly unknown[] = []) => {
+            const event = new window.Event('message');
+            Object.defineProperties(event, { origin: { value: 'null' }, source: { value: iframe }, data: { value: data }, ports: { value: ports } });
+            topWindow.dispatchEvent(event);
+        };
+        await act(async () => receiveFromFrame({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-proxy-ready' }));
+        const document = iframe.postMessage.mock.calls.findLast(([message]) =>
+            message.method === 'ui/notifications/sandbox-resource-ready')?.[0].params?.html;
+        expect(document).toContain('Installed height witness');
+        const config = document?.match(/Object\.freeze\((\{.*?\})\),writable:false/)?.[1];
+        expect(config).toBeDefined();
+        if (!config) throw new Error('Expected the installed guest bootstrap configuration');
+
+        const channel = createTestMessageChannel();
+        onTestFinished(() => { channel.port1.close(); channel.port2.close(); });
+        // Only the browser layout and its message transport are simulated. The
+        // installed SDK, nonce-bound bridge and Board apply the frame events.
+        let contentHeight = 453;
+        let resized: (() => void) | undefined;
+        const realm: Parameters<typeof hostedWebSdk.installHostedWebPluginUiHostApiClientBootstrap>[0] = {
+            MessageChannel: class { readonly port1 = channel.port1; readonly port2 = channel.port2; },
+            parent: { postMessage(message, _origin, ports) { receiveFromFrame(message, ports); } },
+            addEventListener() {},
+            removeEventListener() {},
+        };
+        Object.defineProperties(realm, {
+            __HAPPIER_UI_FRAME_BOOTSTRAP_V1__: { value: JSON.parse(config) },
+            document: { value: { documentElement: { getBoundingClientRect: () => ({ height: contentHeight }) },
+                body: { get scrollHeight() { return contentHeight; } } } },
+            ResizeObserver: { value: class {
+                constructor(callback: () => void) { resized = callback; }
+                observe() {}
+                disconnect() {}
+            } },
+        });
+        stage = 'bootstrapping the installed SDK';
+        await act(async () => { expect(hostedWebSdk.installHostedWebPluginUiHostApiClientBootstrap(realm)).toBe(true); });
+        await act(async () => receiveFromFrame({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-document-loaded' }));
+        await vi.waitFor(() => expect(channel.port2PostMessage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'bootstrap' })));
+        stage = 'applying the iframe’s initial height';
+        const expectViewportHeight = async (height: number) => {
+            await flushHookEffects({ cycles: 1, frames: 2 });
+            expect(screen.findByType(WidgetFrame).props.viewportHeight).toBe(height);
+        };
+        await expectViewportHeight(453);
+        stage = 'applying subsequent height changes';
+        await act(async () => { contentHeight = 474; resized?.(); resized?.(); });
+        await expectViewportHeight(474);
+        await act(async () => { contentHeight = 410; resized?.(); });
+        await expectViewportHeight(410);
+        const distinctReports = channel.port1PostMessage.mock.calls
+            .map(([message]) => message)
+            .filter(message => message && typeof message === 'object' && Reflect.get(message, 'kind') === 'heightChanged');
+        expect(distinctReports).toEqual([453, 474, 410].map(height =>
+            expect.objectContaining({ payload: { height } })));
+        expect(screen.root.findAllByType('iframe')).toHaveLength(1);
+    }, 120_000);
 
     it('uses current installed-frame height for Auto, ignores it while fixed, and restores it with Fit content', async () => {
         const onSetHeight = vi.fn();

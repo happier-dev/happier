@@ -426,7 +426,7 @@ function asBootstrap(
     }));
 }
 
-function readReadyCapability(payload: unknown, capability: 'accountData' | 'artifactBinary' | 'actionFileUploads'): boolean {
+function readReadyCapability(payload: unknown, capability: 'accountData' | 'artifactBinary' | 'actionFileUploads' | 'intrinsicHeight'): boolean {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
     const capabilities = Reflect.get(payload, 'capabilities');
     return capabilities !== null
@@ -498,6 +498,7 @@ function createHostedWebBootstrapController(
     let accountDataCapability = false;
     let artifactBinaryCapability = false;
     let actionFileUploads = false;
+    let intrinsicHeightCapability = false;
     let createAccountDataTransport: (() => HostedWebAccountDataTransport) | null = null;
     let documentPort: HostedWebMessagePort | null = null;
     const listeners = new Set<(message: unknown) => void>();
@@ -519,12 +520,14 @@ function createHostedWebBootstrapController(
     const removeListener = () => realm.removeEventListener('message', handleMessage);
     let removeExternalLinkCarrier: () => void = () => {};
     const presentationLifetime = new AbortController();
-    let presentationObserver: InstanceType<NonNullable<HostedWebPluginUiClientRealm['ResizeObserver']>> | null = null;
+    let heightObserver: InstanceType<NonNullable<HostedWebPluginUiClientRealm['ResizeObserver']>> | null = null;
+    let reportIntrinsicHeight: (() => void) | undefined;
     let themeStylesheet: HostedWebThemeStyleElement | null = null;
-    const removeCallerPresentation = () => {
+    const removePresentation = () => {
         presentationLifetime.abort();
-        presentationObserver?.disconnect();
-        presentationObserver = null;
+        heightObserver?.disconnect();
+        heightObserver = null;
+        reportIntrinsicHeight = undefined;
         themeStylesheet?.remove();
         if (themeStylesheet) realm.document?.documentElement?.classList?.toggle('dark', false);
         themeStylesheet = null;
@@ -566,6 +569,27 @@ function createHostedWebBootstrapController(
             return;
         }
         parent?.postMessage(envelope, config.hostOrigin === 'null' ? '*' : config.hostOrigin);
+    };
+    const installIntrinsicHeightReporting = (): void => {
+        if (!intrinsicHeightCapability || state !== 'bootstrapped' || reportIntrinsicHeight) return;
+        const root = realm.document?.documentElement;
+        if (!root) return;
+        let lastHeight: number | undefined;
+        reportIntrinsicHeight = () => {
+            if (state !== 'bootstrapped') return;
+            // scrollHeight on the root is viewport-floored and would
+            // prevent a previously tall auto-height frame shrinking.
+            const height = Math.ceil(Math.max(root.getBoundingClientRect().height, realm.document?.body?.scrollHeight ?? 0));
+            if (!Number.isFinite(height) || height <= 0 || height === lastHeight) return;
+            lastHeight = height;
+            sequence += 1;
+            sendEnvelope({ version: 1, identity: config.identity, sequence, kind: 'heightChanged', payload: { height } });
+        };
+        if (realm.ResizeObserver) {
+            heightObserver = new realm.ResizeObserver(reportIntrinsicHeight);
+            heightObserver.observe(root);
+        }
+        reportIntrinsicHeight();
     };
     const deliver = (wire: PluginUiHostApiWireEnvelopeV1, requestSequence?: number): void => {
         const expected = identity;
@@ -611,7 +635,7 @@ function createHostedWebBootstrapController(
         contextSubscriptions.clear();
         removeListener();
         removeExternalLinkCarrier();
-        removeCallerPresentation();
+        removePresentation();
         documentPort?.close();
         documentPort = null;
         const error = new PluginUiHostApiClientError(code, message);
@@ -633,7 +657,7 @@ function createHostedWebBootstrapController(
         contextSubscriptions.clear();
         removeListener();
         removeExternalLinkCarrier();
-        removeCallerPresentation();
+        removePresentation();
         documentPort?.close();
         documentPort = null;
         const error = new PluginUiHostApiClientError(
@@ -859,20 +883,9 @@ function createHostedWebBootstrapController(
         }
         installAccountDataTransport();
         resolveReadiness(acceptedBootstrap);
-        if (options.callerPresentation) {
-            const root = realm.document?.documentElement;
-            if (root) {
-                let lastHeight: number | undefined;
-                const reportHeight = () => {
-                    if (state !== 'bootstrapped') return;
-                    // scrollHeight on the root is viewport-floored and would
-                    // prevent a previously tall auto-height frame shrinking.
-                    const height = Math.ceil(Math.max(root.getBoundingClientRect().height, realm.document?.body?.scrollHeight ?? 0));
-                    if (!Number.isFinite(height) || height <= 0 || height === lastHeight) return;
-                    lastHeight = height;
-                    sequence += 1;
-                    sendEnvelope({ version: 1, identity: config.identity, sequence, kind: 'heightChanged', payload: { height } });
-                };
+        const root = realm.document?.documentElement;
+        if (root) {
+            if (options.callerPresentation) {
                 const applyPresentationContext = (value: unknown) => {
                     if (state !== 'bootstrapped') return;
                     const theme = readCallerPresentationTheme(value);
@@ -881,7 +894,7 @@ function createHostedWebBootstrapController(
                     // Unstyled HTML inherits the theme's text colour, so it reads on either paper;
                     // the guest's own styles still win.
                     root.style.setProperty('color', theme.colors.text);
-                    reportHeight();
+                    reportIntrinsicHeight?.();
                 };
                 const failPresentation = () => {
                     if (state !== 'bootstrapped') return;
@@ -889,10 +902,6 @@ function createHostedWebBootstrapController(
                     sendEnvelope({ version: 1, identity: config.identity, sequence, kind: 'error', payload: { code: 'caller_presentation_failed' } });
                     fail('caller_presentation_failed', 'The caller HTML presentation could not be established.');
                 };
-                if (realm.ResizeObserver) {
-                    presentationObserver = new realm.ResizeObserver(reportHeight);
-                    presentationObserver.observe(root);
-                }
                 const contextRequestId = 'caller-presentation:context';
                 const watchRequestId = 'caller-presentation:watchContext';
                 const watchSubscriptionId = 'caller-presentation:watchContext';
@@ -912,7 +921,6 @@ function createHostedWebBootstrapController(
                     applyContextStylesheet(payload.initialContext);
                     applyPresentationContext(payload.initialContext);
                 }
-                reportHeight();
                 try {
                     if (payload.initialContext === undefined) {
                         transport.send({
@@ -936,6 +944,7 @@ function createHostedWebBootstrapController(
                 }
             }
         }
+        installIntrinsicHeightReporting();
     };
     const handleHostData = (data: unknown): void => {
         const hostMessage = parseHostMessage(data);
@@ -960,7 +969,10 @@ function createHostedWebBootstrapController(
                 && readReadyCapability(response.payload, 'artifactBinary');
             actionFileUploads = response.kind === 'ack' && documentPort !== null
                 && readReadyCapability(response.payload, 'actionFileUploads');
+            intrinsicHeightCapability = response.kind === 'ack'
+                && readReadyCapability(response.payload, 'intrinsicHeight');
             installAccountDataTransport();
+            installIntrinsicHeightReporting();
             return;
         }
         if (state !== 'bootstrapped') return;

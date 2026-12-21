@@ -614,6 +614,7 @@ export function PluginHostedWebPane(props: Readonly<{
     const isPreparing = React.useCallback(() => artifactCandidatePreparingRef.current === true, []);
     const isCurrentRef = React.useRef(props.isCurrent);
     isCurrentRef.current = props.isCurrent;
+    const followsIntrinsicHeight = props.onIntrinsicHeightChange !== undefined;
     const onIntrinsicHeightChangeRef = React.useRef(props.onIntrinsicHeightChange);
     onIntrinsicHeightChangeRef.current = props.onIntrinsicHeightChange;
     const artifactCurrentnessRef = React.useRef<PluginHostedWebArtifactCurrentness | null>(null);
@@ -995,6 +996,7 @@ export function PluginHostedWebPane(props: Readonly<{
         occurrenceId,
         handleRequestInstalled,
         accountDataBridgeAllowed,
+        followsIntrinsicHeight,
         surfaceIdentity: bridgeSurfaceIdentityKey,
     }), [
         bridgeNonce,
@@ -1008,6 +1010,7 @@ export function PluginHostedWebPane(props: Readonly<{
         occurrenceId,
         handleRequestInstalled,
         accountDataBridgeAllowed,
+        followsIntrinsicHeight,
         bridgeSurfaceIdentityKey,
     ]);
     const heightReporter = React.useMemo(() => createHostedFrameIntrinsicHeightReporter({
@@ -1069,9 +1072,7 @@ export function PluginHostedWebPane(props: Readonly<{
                 if (state.state === 'ready') lifecycle.markReady();
             },
             onGuestError: () => lifecycle.fail('guest_error'),
-            onHeightChanged: (height) => {
-                if (onIntrinsicHeightChangeRef.current) heightReporter.report(height);
-            },
+            ...(followsIntrinsicHeight ? { onHeightChanged: heightReporter.report } : {}),
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the canonical
         // surface is read through a ref on purpose; the push effect below is its
@@ -1087,6 +1088,7 @@ export function PluginHostedWebPane(props: Readonly<{
         mountedRenderDeclared,
         isPreparing,
         createAccountDataBridge,
+        followsIntrinsicHeight,
         heightReporter,
         isSurfaceCurrent,
         props.accountLifetime,

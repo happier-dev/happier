@@ -111,6 +111,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
     const widgetViewportHeight = useWidgetPresentation()?.geometry?.height;
     const presentationActive = useLayoutPresentationActive();
     const focusEligible = usePluginSurfaceFocusEligibility();
+    const followsIntrinsicHeight = props.onIntrinsicHeightChange !== undefined;
     const activityRef = React.useRef({ active: presentationActive });
     activityRef.current = { active: presentationActive };
     const launchInputKey = React.useMemo(() => stableJsonStringify(props.input), [props.input]);
@@ -132,6 +133,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
         source: props.source,
         requestedCapabilities: props.requestedCapabilities,
         input: launchInput,
+        followsIntrinsicHeight,
     }), [
         props.runtime.serverIdentityId,
         props.runtime.accountId,
@@ -143,6 +145,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
         props.source,
         props.requestedCapabilities,
         launchInput,
+        followsIntrinsicHeight,
     ]);
     const logicalInstanceId = React.useMemo(
         () => createUiSurfaceMountIdentity()?.instanceId ?? null,
@@ -287,9 +290,9 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
             },
             onGuestError: () => lifecycle.fail('guest_error'),
             onOpenExternal: openCallerExternalLink,
-            ...(props.onIntrinsicHeightChange ? { onHeightChanged: heightReporter.report } : {}),
+            ...(followsIntrinsicHeight ? { onHeightChanged: heightReporter.report } : {}),
         });
-    }, [authorizeRequest, frameIdentity, heightReporter, lifecycle.fail, lifecycle.markReady, mount.isCurrent, prepared, launchInput, props.recordRevision,
+    }, [authorizeRequest, frameIdentity, followsIntrinsicHeight, heightReporter, lifecycle.fail, lifecycle.markReady, mount.isCurrent, prepared, launchInput, props.recordRevision,
         props.sessionId, requestController?.handleRequest]);
     React.useEffect(() => {
         bridgeRef.current = bridge;
