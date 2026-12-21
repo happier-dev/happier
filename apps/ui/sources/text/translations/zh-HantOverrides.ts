@@ -15848,6 +15848,8 @@ settingsSession: {
             serviceRestartObserved: ({ service }: { service: string }) => `${service} 已重新啟動。`,
             databaseMoveLocalBackup: "其他機器無法讀取本機備份儲存庫。請選擇來源機器上的目的地，或設定兩台機器都能存取的備份儲存庫。",
             databaseBackupsProviderManaged: "Happier 不會備份這個資料庫。請查看你的資料庫供應商提供哪些選項。",
+            backupExcludedSchemas: ({ schemas }: { schemas: string }) => `此備份排除的供應商託管結構描述 · ${schemas}`,
+            backupExcludedSchemaObjects: ({ name, count }: { name: string; count: number }) => `${name}（排除 ${count} 個專案物件）`,
             databaseMoveBackupDestinationUnavailable: "無法讀取來源端的備份目的地。請檢查備份設定後重試。",
             databaseConnectReviewLeadSaveAddress: ({ app }: { app: string }) => `這會儲存供 ${app} 使用的資料庫私有位址。`,
             settingChangeUnconfirmed: "Happier 無法確認是否已儲存。請重新載入設定並檢查此設定，再次儲存。",

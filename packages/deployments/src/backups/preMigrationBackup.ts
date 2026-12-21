@@ -1,9 +1,9 @@
-import type { DeploymentBackupManifestV1, DeploymentPreMigrationBackupV1, DeploymentBackupRestoreCaptureV1, DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentBackupManifest, DeploymentPreMigrationBackupV1, DeploymentBackupRestoreCapture, DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { isResticSnapshotOwnedV1, readResticSourceIdsV1 } from './manifestV1.js';
 import { deploymentBackupDumpFilenameV1 } from '../actions/backups.js';
 import type { DeploymentRestoreDestinationV1 } from './restoreLifecycle.js';
 
-export type DeploymentRestoreResolvedCaptureV1 = Readonly<Pick<DeploymentBackupRestoreCaptureV1,
+export type DeploymentRestoreResolvedCaptureV1 = Readonly<Pick<DeploymentBackupRestoreCapture,
     'source' | 'sourceFormat' | 'configuration' | 'repository'> & { destination: DeploymentRestoreDestinationV1 }>;
 export type DeploymentRestoreCaptureResolutionV1 =
     | Readonly<{ kind: 'resolved'; capture: DeploymentRestoreResolvedCaptureV1 }>
@@ -12,8 +12,8 @@ export type DeploymentRestoreCaptureResolutionV1 =
 /** Home admits Manage on both Environments. This mapping selects native identities;
  * it supplies neither credential authority nor permission to mutate the source. */
 export type DeploymentRestoreCopyMappingV1 = Readonly<{
-    source: DeploymentBackupRestoreCaptureV1['target'] & Readonly<{ environmentId: string }>;
-    destination: DeploymentBackupRestoreCaptureV1['target'] & Readonly<{ environmentId: string }>;
+    source: DeploymentBackupRestoreCapture['target'] & Readonly<{ environmentId: string }>;
+    destination: DeploymentBackupRestoreCapture['target'] & Readonly<{ environmentId: string }>;
 }>;
 
 function sameTarget(left: DeploymentRestoreCopyMappingV1['source'],
@@ -33,8 +33,8 @@ export function resolveDeploymentRestoreCaptureV1(input: Readonly<{
     environmentId: string; restoreBackupId: string;
     destination: DeploymentRestoreDestinationV1;
     copy?: DeploymentRestoreCopyMappingV1;
-}> & (Readonly<{ receipt: DeploymentReceiptDetailV1 }> | Readonly<{ capture: DeploymentBackupRestoreCaptureV1 }>
-    | Readonly<{ manifest: DeploymentBackupManifestV1; configuration: DeploymentPreMigrationBackupV1['configuration'];
+}> & (Readonly<{ receipt: DeploymentReceiptDetailV1 }> | Readonly<{ capture: DeploymentBackupRestoreCapture }>
+    | Readonly<{ manifest: DeploymentBackupManifest; configuration: DeploymentPreMigrationBackupV1['configuration'];
         repository: DeploymentPreMigrationBackupV1['repository'] }>)): DeploymentRestoreCaptureResolutionV1 {
     const { environmentId, destination, copy } = input;
     const sourceEnvironmentId = copy?.source.environmentId ?? environmentId;
@@ -47,7 +47,7 @@ export function resolveDeploymentRestoreCaptureV1(input: Readonly<{
     // A copy must retain the original producer's target rather than invent it.
     if (copy && 'manifest' in input) return { kind: 'refused', code: 'backup_required' };
     if ('receipt' in input && !input.receipt.content.ownServer) return { kind: 'refused', code: 'unsupported_action' };
-    const backup: DeploymentBackupRestoreCaptureV1 | undefined = 'receipt' in input ? input.receipt.content.ownServer?.preMigrationBackup
+    const backup: DeploymentBackupRestoreCapture | undefined = 'receipt' in input ? input.receipt.content.ownServer?.preMigrationBackup
         : 'capture' in input ? input.capture : destination.adapter !== 'postgres-v1' && destination.adapter !== 'managed-postgres-v1' ? undefined : { source: input.manifest, configuration: input.configuration,
             repository: input.repository, sourceFormat: 'postgresCustom', target: {
                 service: destination.service, adapter: 'postgres-v1', database: destination.database } };

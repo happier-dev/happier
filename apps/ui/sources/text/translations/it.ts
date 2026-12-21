@@ -21754,6 +21754,8 @@ settingsSession: {
         backupRun: "Esegui backup ora",
         backupNeedsDeployment: "Distribuisci questo ambiente prima di eseguire il backup dei suoi dati.",
         backupCompleted: ({ count }: { count: number }) => (count === 1 ? 'Backup completato · 1 snapshot salvato' : `Backup completato · ${count} snapshot salvati`),
+        backupExcludedSchemas: ({ schemas }: { schemas: string }) => `Schemi gestiti dal fornitore esclusi da questo backup · ${schemas}`,
+        backupExcludedSchemaObjects: ({ name, count }: { name: string; count: number }) => `${name} (${count} ${count === 1 ? 'oggetto del progetto escluso' : 'oggetti del progetto esclusi'})`,
         backupRunTitle: "Backup manuale",
         backupRunDescription: "Copia i dati ora, fuori dalla pianificazione.",
         backupListTitle: "Backup salvati",

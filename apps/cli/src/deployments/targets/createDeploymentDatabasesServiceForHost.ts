@@ -31,6 +31,7 @@ import { decideDatabaseAccessV1, resolveDatabaseRequesterKindV1, summarizeDataba
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { DeploymentPostgresBackupScopeV1Schema, type DeploymentPostgresBackupScopeV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentEnvironmentArtifactV1, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { resolvePluginContributionHostAccessRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
@@ -109,16 +110,20 @@ function managedDatabaseOrigin(
     };
 }
 
-export type ReadManagedDataEndpointForHost = (request: Readonly<{
+export type WithManagedDataEndpointForHost = <T>(request: Readonly<{
     environment: import('@happier-dev/deployments/contracts/v1').DeploymentEnvironmentDetailV1;
     targetLinkId: string;
     database: string;
+    includeBackupScope?: boolean;
     context: NonNullable<PluginInvocationServicesSeed['approvalContext']>;
     signal: AbortSignal;
-}>) => Promise<import('@happier-dev/plugin-sdk').DeploymentDatabaseEndpointV1 | undefined>;
+}>, use: (
+    endpoint: import('@happier-dev/plugin-sdk').DeploymentDatabaseEndpointV1 | undefined,
+    readBackupScope: (() => Promise<DeploymentPostgresBackupScopeV1>) | undefined,
+) => Promise<T>) => Promise<T | undefined>;
 
 /** Captures actual invocation custody; operands select a Link, never a caller or credential. */
-export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabasesHostInput): Required<DeploymentDatabasesServiceV1> & Readonly<{ readManagedDataEndpoint: ReadManagedDataEndpointForHost }> {
+export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabasesHostInput): Required<DeploymentDatabasesServiceV1> & Readonly<{ withManagedDataEndpoint: WithManagedDataEndpointForHost }> {
     const context = input.seed.approvalContext;
     const binding = context?.externalActionExecutionAuthorization?.binding;
     const read = binding?.deploymentReadAdmission;
@@ -486,25 +491,31 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
         return { targets, completeness };
     };
 
-    const readManagedDataEndpoint: ReadManagedDataEndpointForHost = async ({ environment, targetLinkId, database }) => {
+    const withManagedDataEndpoint: WithManagedDataEndpointForHost = async ({ environment, targetLinkId, database, includeBackupScope }, use) => {
         const link = environment.targetLinks.find(row => row.targetLink.id === targetLinkId)?.targetLink;
         if (!link || link.role !== 'data') return refuse('target_mismatch');
         if (link.source?.kind !== 'plugin') return undefined;
         const registration = await resolveRuntimeRegistration(link.source.contribution);
-        const endpoint = registration.registration.value.readRoleEndpoint;
-        if (!endpoint) return undefined;
+        const runtime = registration.registration.value;
+        if (!runtime.readRoleEndpoint && !(includeBackupScope && runtime.readBackupScope)) return undefined;
         const admission = environmentAdmission(await readAdmissionHost(), environment);
         const selected = selectLink(admission, targetLinkId);
         const bound = await bind(admission, selected, undefined, registration);
         try {
-            return await endpoint.call(bound.runtime, {
+            const request = {
                 preparation: bound.preparation, target: { ...selected.target, database },
-            }, bound.invocation);
+            };
+            const endpoint = await bound.runtime.readRoleEndpoint?.(request, bound.invocation);
+            const readScope = includeBackupScope ? bound.runtime.readBackupScope : undefined;
+            // The provider may open credentials when resolving its retained endpoint or scope.
+            return await use(endpoint, readScope ? async () => (
+                DeploymentPostgresBackupScopeV1Schema.parse(await readScope(request, bound.invocation))
+            ) : undefined);
         } finally { bound.dispose(); }
     };
 
-    return Object.freeze<Required<DeploymentDatabasesServiceV1> & Readonly<{ readManagedDataEndpoint: ReadManagedDataEndpointForHost }>>({
-        readManagedDataEndpoint,
+    return Object.freeze<Required<DeploymentDatabasesServiceV1> & Readonly<{ withManagedDataEndpoint: WithManagedDataEndpointForHost }>>({
+        withManagedDataEndpoint,
         async captureConnectionEndpoint(target) {
             const admitted = await admitTarget({ operation: 'describe', target }, 'read');
             if (!admitted.selected) return refuse('target_mismatch');

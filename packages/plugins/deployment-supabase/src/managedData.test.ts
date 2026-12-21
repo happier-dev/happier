@@ -365,6 +365,51 @@ describe('activated Supabase managed data target', () => {
     } finally { await runner.dispose(); await h.kit.dispose(); }
   });
 
+  it('excludes declared platform namespaces even when a project owns them and reports the project objects omitted', async () => {
+    const h = await host(request => {
+      expect(new URL(request.url).pathname).toBe('/v1/projects/parent-ref/database/query/read-only');
+      const { query } = JSON.parse(new TextDecoder().decode(request.body));
+      if (query === 'SELECT current_database() AS database') return [{ database: 'postgres' }];
+      return [
+        { kind: 'schema', name: 'auth', schema: 'auth', owner: 'supabase_admin' },
+        { kind: 'schema', name: 'extensions', schema: 'extensions', owner: 'postgres' },
+        { kind: 'schema', name: 'other_managed', schema: 'other_managed', owner: 'supabase_auth_admin' },
+        { kind: 'schema', name: 'project_added', schema: 'project_added', owner: 'project_owner' },
+        { kind: 'schema', name: 'public', schema: 'public', owner: 'pg_database_owner' },
+        { kind: 'object', schema: 'extensions', owner: 'postgres', count: '2' },
+        { kind: 'object', schema: 'extensions', owner: 'supabase_admin', count: '4' },
+        { kind: 'object', schema: 'other_managed', owner: 'project_owner', count: '1' },
+        { kind: 'extension', name: 'mixed_tool', schema: 'extensions', owner: 'postgres' },
+        { kind: 'extension', name: 'pg_stat_statements', schema: 'extensions', owner: 'postgres' },
+        { kind: 'extension', name: 'pgcrypto', schema: 'extensions', owner: 'postgres' },
+        { kind: 'extension', name: 'uuid-ossp', schema: 'extensions', owner: 'postgres' },
+        { kind: 'extension', name: 'project_tool', schema: 'public', owner: 'project_owner' },
+        { kind: 'extension', name: 'platform_tool', schema: 'public', owner: 'supabase_admin' },
+        { kind: 'extension', name: 'platform_other', schema: 'other_managed', owner: 'supabase_auth_admin' },
+      ];
+    }, undefined, 200);
+    const runtime = h.kit.registration('deploymentTargets', 'database');
+    const probe = definePlugin({ id: 'test.supabase-backup-scope', version: '0.0.0', actions: { probe: {
+      title: 'Probe', execution: accountExecution, scopes: ['global'], surfaces: ['cli'], dangerLevel: 'safe', readOnly: true,
+      async run(_input: JsonValue, context: PluginAccountActionContext) {
+        if (!runtime?.readBackupScope) return null;
+        return runtime.readBackupScope({ preparation: linked, target: {
+          kind: 'managed_deployment', environment: { serverId: 'home', projectSourceId: 'source', environmentId: 'environment' },
+          targetLinkId: 'data-link', contribution: { pluginId: credentialRef.service.pluginId, contributionId: 'database' },
+          platformProjectId: 'parent-ref', branchId: 'parent-ref', database: 'postgres',
+        } }, context);
+      },
+    } } });
+    const runner = await createPluginTestkit({ manifest: probe.manifest, module: probe, services: { http: h.http } });
+    try {
+      expect(await runner.invokeAction('probe', {})).toEqual({
+        includedSchemas: ['project_added', 'public'], includedExtensions: ['project_tool'],
+        excludedSchemas: [{ name: 'auth', projectObjectCount: 0 }, { name: 'extensions', projectObjectCount: 3 },
+          { name: 'other_managed', projectObjectCount: 1 }],
+      });
+    } finally { await runner.dispose(); await h.kit.dispose(); }
+  });
+
   it('creates projects with current region_selection and password custody', async () => {
     const h = await host(request => request.method === 'POST' ? { ...project, status: 'COMING_UP' }
       : request.url.includes('available-regions') ? availableRegions

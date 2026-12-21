@@ -4,7 +4,7 @@ import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/con
 import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentEnvironmentCopyRestoreV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCopyV1';
-import { DeploymentBackupRunResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { DeploymentBackupRunReceiptSchema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { isDeploymentDataMoveOnSourceMachineV1 } from '@happier-dev/protocol/workflows/builtins/deploymentDataMoveV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { z } from '@happier-dev/protocol/zodRuntimePolicy';
@@ -98,7 +98,7 @@ export function DeploymentCopyRestoreContinuation(props: Readonly<{
     if (!lifetime.isCurrent()) return;
     const result = retained.kind === 'found' && retained.operation.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1
       ? readActionOperationTerminalResultV1(retained.operation) : null;
-    const backup = DeploymentBackupRunResultV1Schema.safeParse(result?.ok ? result.result : undefined);
+    const backup = DeploymentBackupRunReceiptSchema.safeParse(result?.ok ? result.result : undefined);
     const capture = backup.success && backup.data.operationId === backupOperationId ? backup.data.restoreCaptures?.find(item =>
       item.configuration.ownership.environmentId === from.environmentId && item.target.service === pick.service && item.target.adapter === 'postgres-v1'
       && item.source.snapshot.snapshotId === pick.source.snapshotId) : undefined;

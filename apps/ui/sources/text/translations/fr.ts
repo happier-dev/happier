@@ -21626,6 +21626,8 @@ settingsSession: {
         backupRun: "Sauvegarder maintenant",
         backupNeedsDeployment: "Déployez cet environnement avant de sauvegarder ses données.",
         backupCompleted: ({ count }: { count: number }) => (count === 1 ? 'Sauvegarde terminée · 1 instantané enregistré' : `Sauvegarde terminée · ${count} instantanés enregistrés`),
+        backupExcludedSchemas: ({ schemas }: { schemas: string }) => `Schémas gérés par le fournisseur exclus de cette sauvegarde · ${schemas}`,
+        backupExcludedSchemaObjects: ({ name, count }: { name: string; count: number }) => `${name} (${count} ${count === 1 ? 'objet du projet exclu' : 'objets du projet exclus'})`,
         backupRunTitle: "Sauvegarde manuelle",
         backupRunDescription: "Copie les données maintenant, hors planification.",
         backupListTitle: "Sauvegardes enregistrées",

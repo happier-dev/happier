@@ -1841,6 +1841,14 @@ preparation retains the recorded repository's S3 region and addressing options.
 This follows restic's [exit-code contract](https://restic.readthedocs.io/en/stable/075_scripting.html#exit-codes)
 and pinned [S3 absence classifier](https://github.com/restic/restic/blob/v0.19.1/internal/backend/s3/s3.go).
 
+For a linked Supabase database, the admitted provider adapter reads the selected
+database's schema and object ownership. It combines Supabase CLI dump exclusions
+with the observed provider owners, and counts project-owned objects in excluded
+schemas. The managed PostgreSQL host selects the project schemas and extensions
+in one native archive and records its scope on the retained manifest. Verification
+checks that archive. Restore uses its retained bytes and applies the same capture
+path to the current database for the safety backup.
+
 No incomplete path may substitute recreate for a reviewed startFirst. Connection
 overrides use P42's protected runtime carrier, not host environment variables.
 

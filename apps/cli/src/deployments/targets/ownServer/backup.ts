@@ -49,7 +49,8 @@ export async function executeOwnServerBackupOperationForHost(
             return { kind: 'verified', operationId, backupOperationId: request.input.backupOperationId,
                 environmentId: common.environmentId, configRevision: result.manifest.configRevision,
                 repositoryId: result.manifest.repositoryId, snapshotId: result.manifest.snapshot.snapshotId,
-                level: result.level, verified: true };
+                level: result.level, verified: true,
+                ...(result.manifest.schemaVersion === 2 ? { schemaVersion: 2 as const, postgresScope: result.manifest.postgresScope } : {}) };
         }
         case 'deployments.backups.prune': {
             const result = await pruneDeploymentBackupsV1({ ...common, verification: request.verification,

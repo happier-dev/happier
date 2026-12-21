@@ -1259,6 +1259,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/deployments/deploymentInvalidV1': () => require('@happier-dev/protocol/deployments/deploymentInvalidV1'),
     '@happier-dev/protocol/deployments/deploymentMoveToRepositoryV1': () => require('@happier-dev/protocol/deployments/deploymentMoveToRepositoryV1'),
     '@happier-dev/protocol/deployments/deploymentPendingAdmissionV1': () => require('@happier-dev/protocol/deployments/deploymentPendingAdmissionV1'),
+    '@happier-dev/protocol/deployments/deploymentPostgresBackupScopeV1': () => require('@happier-dev/protocol/deployments/deploymentPostgresBackupScopeV1'),
     '@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1': () => require('@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1'),
     '@happier-dev/protocol/deployments/deploymentPreparationV1': () => require('@happier-dev/protocol/deployments/deploymentPreparationV1'),
     '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1': () => require('@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1'),

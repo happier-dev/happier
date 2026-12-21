@@ -353,6 +353,10 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
         }
         return restoreOutputSchema.parse({ ...result, evidence: { ...result.evidence, native: {
           ...result.evidence.native, prepared: { ...result.evidence.native.prepared,
+            source: { ...result.evidence.native.prepared.source, schemaVersion: 2, postgresScope: {
+              includedSchemas: ['public'], includedExtensions: [],
+              excludedSchemas: [{ name: 'auth', projectObjectCount: 0 }, { name: 'extensions', projectObjectCount: 3 }],
+            } },
             destination: { adapter: 'managed-postgres-v1', environmentId, revision: 1, targetLinkId,
               service: targetLinkId, database: 'shop', hasMeaningfulData: true } },
         } } });
@@ -362,6 +366,7 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     expect(screen.findByTestId('project-deployments.restore.confirm')).not.toBeNull();
     expect(screen.getTextContent()).toMatch(/safety backup.*before replacing/i);
     expect(screen.getTextContent()).toMatch(/pause.*writ/i);
+    expect(screen.getTextContent()).toMatch(/auth, extensions[^0-9]*3 project objects/i);
     await screen.pressByTestIdAsync('project-deployments.restore.confirm');
     expect(screen.findByTestId('project-deployments.restore.result.recoveryRequired')).not.toBeNull();
     const text = screen.getTextContent();
@@ -567,6 +572,30 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       expect(card?.props.kind).toBe('warning');
       expect(card?.props.reason).toContain('amcheck');
       expect(card?.props.reason).toContain('administrator');
+    } finally { view.dispose(); }
+  });
+
+  it('shows omitted project objects from the restored scoped PostgreSQL receipt', async () => {
+    const view = await renderRestore(input => {
+      const preparation = prepared(String(input.environmentId), true);
+      if (input.mode === 'prepare') return { ok: true, result: preparation };
+      return { ok: true, result: { kind: 'restored', verified: true, nextAction: 'none',
+        evidence: { source: { ...preparation.evidence.native.prepared.source, schemaVersion: 2,
+          postgresScope: { includedSchemas: ['public'], includedExtensions: [],
+            excludedSchemas: [{ name: 'auth', projectObjectCount: 0 }, { name: 'extensions', projectObjectCount: 3 }] },
+        } } } };
+    });
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      await view.until(`project-deployments.restore.choice.${snapshotId}`);
+      await view.screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+      await view.until('project-deployments.restore');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.fact.safety');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.confirm');
+      await view.until('project-deployments.restore.result.restored');
+      expect(view.screen.getTextContent()).toMatch(/auth, extensions[^0-9]*3 project objects/i);
     } finally { view.dispose(); }
   });
 

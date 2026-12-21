@@ -23,7 +23,7 @@ import type {
     DeploymentBackupConfigurationV1,
     DeploymentEnvironmentDetailV1,
 } from '@happier-dev/deployments/contracts/v1';
-import { readDeploymentBackupManagedTargetLinkIdV1, type DeploymentBackupActionResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { readDeploymentBackupManagedTargetLinkIdV1, type DeploymentBackupActionResultV1, type DeploymentPostgresBackupScopeV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { requireOpenedDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import {
     DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1,
@@ -44,7 +44,7 @@ import { createManagedDataRoleSecretReaderForHost, readManagedDataRoleBinding } 
 import { readManagedBackupRepositoryAdmissionForHost } from '../secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import { bindManagedDatabaseLogin, databaseTlsVerification, matchesManagedDatabaseEndpoint, parseManagedConnectionUrl, readManagedDatabaseEndpoint,
     type DatabaseTls } from '@happier-dev/databases/connection';
-import type { ReadManagedDataEndpointForHost } from './createDeploymentDatabasesServiceForHost';
+import type { WithManagedDataEndpointForHost } from './createDeploymentDatabasesServiceForHost';
 import type { DeploymentTargetRoleAdmissionHost } from './admitDeploymentTargetRoleForHost';
 import { executeOwnServerBackupOperationForHost } from './ownServer/backup';
 import {
@@ -64,6 +64,7 @@ import type {
 export type ManagedPostgresConnectionForHost = Readonly<{
     connectionString: string;
     tls?: DatabaseTls;
+    postgresScope?: DeploymentPostgresBackupScopeV1;
 }>;
 
 export type ManagedPostgresBackupRepositorySession = Readonly<{
@@ -94,6 +95,7 @@ export type ManagedPostgresBackupPortForHost = Readonly<{
         targetLinkId: string;
         database?: string;
         access: 'read' | 'write';
+        includeBackupScope?: boolean;
         context: ActionExecutorContext;
         signal: AbortSignal;
     }>): Promise<ManagedPostgresConnectionForHost>;
@@ -112,6 +114,23 @@ export type ManagedPostgresBackupPortForHost = Readonly<{
 
 function refuse(code: string): never {
     throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
+}
+
+/** Use literal names in pg_dump's psql patterns. argv is passed straight to the native producer. */
+function logicalArchiveArgs(scope: DeploymentPostgresBackupScopeV1 | undefined): readonly string[] {
+    const argv = ['-Fc', '--no-owner', '--no-acl'];
+    if (!scope) return argv;
+    const pattern = (name: string) => `"${name.replaceAll('"', '""')}"`;
+    return [...argv, ...scope.includedSchemas.map(name => `--schema=${pattern(name)}`),
+        ...scope.includedExtensions.map(name => `--extension=${pattern(name)}`)];
+}
+
+async function captureManagedPostgresArchive(session: ManagedPostgresBackupRepositorySession,
+    connection: ManagedPostgresConnectionForHost, pg: Awaited<ReturnType<typeof prepareManagedPostgresLibpqEnv>>,
+    resticRequest: ResticRequestV1): Promise<DeploymentBackupNativeResultV1> {
+    const result = await session.executePgDumpToRestic({ connection, argv: logicalArchiveArgs(connection.postgresScope),
+        env: pg.env, secretValues: pg.secretValues, pgPassLine: pg.pgPassLine, resticRequest });
+    return result.kind === 'completed' && connection.postgresScope ? { ...result, postgresScope: connection.postgresScope } : result;
 }
 
 /** Separate libpq connection parameters from the password sent through attached stdin. */
@@ -299,7 +318,8 @@ export async function executeManagedPostgresBackupForHost(input: Readonly<{
         : isRun ? 'backup' : 'read';
 
     const connection = isRun
-        ? await port.resolveConnection({ environment, targetLinkId: actionInput.targetLinkId, access: 'read', context, signal })
+        ? await port.resolveConnection({ environment, targetLinkId: actionInput.targetLinkId, access: 'read',
+            includeBackupScope: true, context, signal })
         : undefined;
     const pg = connection ? await prepareManagedPostgresLibpqEnv(connection) : undefined;
     try {
@@ -310,14 +330,7 @@ export async function executeManagedPostgresBackupForHost(input: Readonly<{
             const executeBackup = async (resticRequest: ResticRequestV1, source?: DeploymentBackupConfigurationV1['sources'][number]) => {
                 if (!source) return session.executeRestic(resticRequest);
                 if (!connection || !pg || source.kind !== 'dump' || source.service !== actionInput.targetLinkId) refuse('unsupported_action');
-                return session.executePgDumpToRestic({
-                    connection,
-                    argv: ['-Fc', '--no-owner', '--no-acl'],
-                    env: pg.env,
-                    secretValues: pg.secretValues,
-                    pgPassLine: pg.pgPassLine,
-                    resticRequest,
-                });
+                return captureManagedPostgresArchive(session, connection, pg, resticRequest);
             };
             const operands = pg
                 ? {
@@ -386,6 +399,7 @@ export async function executeManagedPostgresRestoreForHost(input: Readonly<{
         targetLinkId: actionInput.targetLinkId,
         ...(explicitDatabase ? { database: explicitDatabase } : {}),
         access: actionInput.mode === 'confirm' ? 'write' : 'read',
+        includeBackupScope: actionInput.mode === 'confirm',
         context,
         signal,
     });
@@ -484,14 +498,7 @@ export async function executeManagedPostgresRestoreForHost(input: Readonly<{
                 async execute(resticRequest, source) {
                     if (!source) return session.executeRestic(resticRequest);
                     if (source.kind !== 'dump' || source.service !== actionInput.targetLinkId) refuse('unsupported_action');
-                    return session.executePgDumpToRestic({
-                        connection,
-                        argv: ['-Fc', '--no-owner', '--no-acl'],
-                        env: pg.env,
-                        secretValues: pg.secretValues,
-                        pgPassLine: pg.pgPassLine,
-                        resticRequest,
-                    });
+                    return captureManagedPostgresArchive(session, connection, pg, resticRequest);
                 },
             },
             execute: async (req: DeploymentRestoreNativeRequestV1): Promise<DeploymentRestoreNativeResultV1> => {
@@ -528,12 +535,12 @@ export async function executeManagedPostgresRestoreForHost(input: Readonly<{
 export function createManagedPostgresBackupPortForHost(host: Pick<DeploymentTargetRoleAdmissionHost,
     'credentials' | 'serverId' | 'serverHttpBaseUrl' | 'machineId' | 'installationId'> & Readonly<{
         acquirePluginRuntimeRegistryLease?(): Promise<Readonly<{
-            registry: DeploymentBackupDestinationRegistryForHost & Readonly<{ readManagedDataEndpoint?: ReadManagedDataEndpointForHost }>;
+            registry: DeploymentBackupDestinationRegistryForHost & Readonly<{ withManagedDataEndpoint?: WithManagedDataEndpointForHost }>;
             release(): Promise<void> | void;
         }>>;
     }>): ManagedPostgresBackupPortForHost {
     return {
-        async resolveConnection({ environment, targetLinkId, database: explicitDatabase, access, context, signal }) {
+        async resolveConnection({ environment, targetLinkId, database: explicitDatabase, access, includeBackupScope = false, context, signal }) {
             const openedBindings = requireOpenedDeploymentEnvironmentForHost(environment).content.bindings;
             const hasWrite = readManagedDataRoleBinding(openedBindings, targetLinkId, 'write') !== undefined;
             const hasReadOnly = readManagedDataRoleBinding(openedBindings, targetLinkId, 'readOnlyPassword') !== undefined;
@@ -578,18 +585,29 @@ export function createManagedPostgresBackupPortForHost(host: Pick<DeploymentTarg
             }
             const lease = await host.acquirePluginRuntimeRegistryLease?.();
             try {
-                if (lease?.registry.readManagedDataEndpoint) {
+                if (lease?.registry.withManagedDataEndpoint) {
                     const selectedDatabase = database ?? parseDatabaseConnectionUrl(value).database;
-                    const endpoint = await lease.registry.readManagedDataEndpoint({
-                        environment, targetLinkId, database: selectedDatabase, context, signal,
+                    const connection = await lease.registry.withManagedDataEndpoint<ManagedPostgresConnectionForHost | undefined>({
+                        environment, targetLinkId, database: selectedDatabase, includeBackupScope, context, signal,
+                    }, async (endpoint, readBackupScope) => {
+                        const target = { engine: 'postgresql', database: selectedDatabase } as const;
+                        const selected = endpoint && readManagedDatabaseEndpoint(endpoint, target);
+                        const login = parseManagedConnectionUrl(value, 'write_connection_setup_required');
+                        if (selected && matchesManagedDatabaseEndpoint(login, selected.address)) {
+                            const connection = bindManagedDatabaseLogin(selected, login, 'write_connection_setup_required');
+                            return readBackupScope ? { ...connection, postgresScope: await readBackupScope() } : connection;
+                        }
+                        if (!readBackupScope) return undefined;
+                        // Project scope also applies to the provider's retained direct address. That login
+                        // keeps verified TLS, independent of the current endpoint's declared trust.
+                        const alternate = await endpoint?.readSupersededConnectionString?.();
+                        const alternateAddress = alternate && readManagedDatabaseEndpoint({ connectionString: alternate }, target).address;
+                        if (!alternateAddress || !matchesManagedDatabaseEndpoint(login, alternateAddress)) {
+                            throw new PluginError({ code: 'target_mismatch' });
+                        }
+                        return { connectionString: value, tls: { trust: 'verified' }, postgresScope: await readBackupScope() };
                     });
-                    // A provider declaration (D44) covers only its own endpoint. A retained login on another host
-                    // keeps its stored address with verified TLS.
-                    const selected = endpoint && readManagedDatabaseEndpoint(endpoint, { engine: 'postgresql', database: selectedDatabase });
-                    const login = parseManagedConnectionUrl(value, 'write_connection_setup_required');
-                    if (selected && matchesManagedDatabaseEndpoint(login, selected.address)) {
-                        return bindManagedDatabaseLogin(selected, login, 'write_connection_setup_required');
-                    }
+                    if (connection) return connection;
                 }
                 return { connectionString: value, tls: { trust: 'verified' } };
             } finally {

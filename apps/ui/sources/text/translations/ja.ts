@@ -21665,6 +21665,8 @@ settingsSession: {
         backupRun: "今すぐバックアップ",
         backupNeedsDeployment: "データをバックアップする前に、この環境をデプロイしてください。",
         backupCompleted: ({ count }: { count: number }) => `バックアップ完了 · ${count} 個のスナップショットを保存しました`,
+        backupExcludedSchemas: ({ schemas }: { schemas: string }) => `このバックアップから除外したプロバイダー管理スキーマ · ${schemas}`,
+        backupExcludedSchemaObjects: ({ name, count }: { name: string; count: number }) => `${name}（プロジェクトのオブジェクト ${count} 個を除外）`,
         backupRunTitle: "手動バックアップ",
         backupRunDescription: "スケジュールとは別に、今すぐデータをコピーします。",
         backupListTitle: "保存済みのバックアップ",

@@ -1,7 +1,8 @@
 import {
-    DeploymentBackupRunResultV1Schema, DeploymentBackupVerifyResultV1Schema, DeploymentBackupPruneResultV1Schema,
+    DeploymentBackupRunReceiptSchema, DeploymentBackupVerifyReceiptSchema, DeploymentBackupPruneResultV1Schema,
     DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1, DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentBackupHistoryV2 } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
 import type { DeploymentBackupRecordedHealthV1 } from '@happier-dev/protocol';
 import { readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments';
 import type { DeploymentBackupOperation } from '@/daemon/actionOperations/actionOperationStore';
@@ -16,14 +17,14 @@ export function projectDeploymentBackupHistory(operations: readonly DeploymentBa
         .sort((a, b) => b.snapshot.settledAt! - a.snapshot.settledAt!);
     const captures = completed.flatMap(({ snapshot }) => {
         if (snapshot.actionId !== DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 || snapshot.state !== 'succeeded') return [];
-        const result = DeploymentBackupRunResultV1Schema.safeParse(snapshot.result);
+        const result = DeploymentBackupRunReceiptSchema.safeParse(snapshot.result);
         return result.success && result.data.operationId === snapshot.operationId
             ? [{ snapshot, manifests: result.data.manifests, restoreCaptures: result.data.restoreCaptures }] : [];
     });
     const verifications = completed.flatMap(({ snapshot, input: authoredInput }) => {
         if (snapshot.actionId !== DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1 || !('backupOperationId' in authoredInput)
             || !('level' in authoredInput)) return [];
-        const result = DeploymentBackupVerifyResultV1Schema.safeParse(snapshot.result);
+        const result = DeploymentBackupVerifyReceiptSchema.safeParse(snapshot.result);
         const verified = snapshot.state === 'succeeded' && result.success
             && result.data.operationId === snapshot.operationId
             && result.data.backupOperationId === authoredInput.backupOperationId
@@ -43,17 +44,22 @@ export function projectDeploymentBackupHistory(operations: readonly DeploymentBa
             ...(snapshot.error ? { code: snapshot.error.errorCode } : {}), ...(step ? { step } : {}),
         } }];
     });
-    const entries: NonNullable<DeploymentBackupRecordedHealthV1['backups']['history']>['entries'] = [];
+    const entries: DeploymentBackupHistoryV2['entries'] = [];
+    let scoped = false;
     for (const { snapshot, input } of completed) {
         if (snapshot.state !== 'succeeded' && snapshot.state !== 'failed' && snapshot.state !== 'cancelled') continue;
         let action: 'backup' | 'verify' | 'prune';
         let snapshotIds: string[] = [];
+        let excludedPostgresSchemas: DeploymentBackupHistoryV2['entries'][number]['excludedPostgresSchemas'];
         switch (snapshot.actionId) {
             case DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1: {
                 action = 'backup';
                 const capture = captures.find(item => item.snapshot.operationId === snapshot.operationId);
                 if (snapshot.state === 'succeeded' && !capture) continue;
                 snapshotIds = capture?.manifests.map(manifest => manifest.snapshot.snapshotId) ?? [];
+                const scopedManifest = capture?.manifests.find(manifest => manifest.schemaVersion === 2);
+                excludedPostgresSchemas = scopedManifest?.postgresScope.excludedSchemas;
+                scoped ||= scopedManifest !== undefined;
                 break;
             }
             case DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1: {
@@ -82,15 +88,20 @@ export function projectDeploymentBackupHistory(operations: readonly DeploymentBa
         entries.push({ operationId: snapshot.operationId, action, state: snapshot.state,
             configRevision: input.configRevision, startedAt: snapshot.startedAt ?? snapshot.createdAt,
             completedAt: snapshot.settledAt!, snapshotIds,
+            ...(excludedPostgresSchemas?.length ? { excludedPostgresSchemas } : {}),
             ...(snapshot.error ? { code: snapshot.error.errorCode } : {}), ...(step ? { step } : {}) });
     }
     const latestBackup = captures[0];
     const backups: DeploymentBackupRecordedHealthV1['backups'] = {
-        history: { entries },
+        history: { entries: scoped ? entries.map(entry => {
+            const { excludedPostgresSchemas: _excluded, ...legacy } = entry;
+            return legacy;
+        }) : entries },
         ...(latestBackup ? { lastSuccessfulBackup: { operationId: latestBackup.snapshot.operationId,
             completedAt: latestBackup.snapshot.settledAt!, configRevision: latestBackup.manifests[0]!.configRevision,
             snapshotIds: latestBackup.manifests.map(manifest => manifest.snapshot.snapshotId) } } : {}),
         ...(verifications[0] ? { lastVerification: verifications[0].evidence } : {}),
     };
-    return { backups, captures, verifications };
+    return { backups, captures, verifications,
+        ...(scoped ? { scopedHistory: { schemaVersion: 2 as const, history: { entries } } } : {}) };
 }

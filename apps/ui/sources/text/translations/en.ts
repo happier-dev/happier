@@ -24491,6 +24491,8 @@ const enProjects = {
       backupRun: "Back up now",
       backupNeedsDeployment: "Deploy this Environment before backing up its data.",
       backupCompleted: ({ count }: { count: number }) => (count === 1 ? 'Backup complete · 1 snapshot saved' : `Backup complete · ${count} snapshots saved`),
+      backupExcludedSchemas: ({ schemas }: { schemas: string }) => `Provider-managed schemas excluded from this backup · ${schemas}`,
+      backupExcludedSchemaObjects: ({ name, count }: { name: string; count: number }) => `${name} (${count} ${count === 1 ? 'project object' : 'project objects'} excluded)`,
       backupRunTitle: "Manual backup",
       backupRunDescription: "Copies the data now, outside the schedule.",
       backupListTitle: "Saved backups",

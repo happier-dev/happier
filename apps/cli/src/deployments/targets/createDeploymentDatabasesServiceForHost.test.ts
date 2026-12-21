@@ -45,6 +45,7 @@ import { createConnectedAccountPluginHttpPurposeHost } from '@/plugins/runtime/f
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { createDeploymentDatabasesServiceForHost } from './createDeploymentDatabasesServiceForHost';
+import { createManagedPostgresBackupPortForHost } from './managedPostgresBackup';
 import { createDeploymentTargetRoleAdmissionFixture } from './deploymentTargetRoleAdmission.testkit';
 import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/deployment-neon/src/manifest';
 
@@ -898,37 +899,45 @@ describe('managed database attachment at the deployment owner', () => {
             for (const linkSource of [{ kind: 'host' as const, id: selected.targetLink.targetId }, undefined]) {
                 const environmentDetail = { ...stored.state.environment, targetLinks: stored.state.environment.targetLinks.map(row => (
                     row === selected ? { ...row, targetLink: { ...row.targetLink, source: linkSource } } : row)) };
-                await expect(service.readManagedDataEndpoint({ ...declarationRequest, environment: environmentDetail as never }))
+                await expect(service.withManagedDataEndpoint({ ...declarationRequest, environment: environmentDetail as never }, async () => {
+                    throw new Error('Unexpected provider declaration');
+                }))
                     .resolves.toBeUndefined();
             }
         } finally { await owners.dispose(); }
     });
-    it.skipIf(!nativePostgresqlAvailable || !existsSync('/usr/bin/openssl')).each(['settings', 'binding'] as const)(
-        'uses Supabase bound roles and protects a reviewed login across a concurrent %s change', async (changed) => {
+    it.for(['settings', 'binding', 'backup archive'] as const)(
+        'uses Supabase bound roles and protects a reviewed login across a concurrent %s change', async (changed, { skip }) => {
+        if (changed !== 'backup archive' && (!nativePostgresqlAvailable || !existsSync('/usr/bin/openssl'))) skip();
         const root = await mkdtemp(join(tmpdir(), 'happier-supabase-direct-'));
         const cleanup: (() => Promise<void>)[] = [];
         try {
-            const certificateFile = join(root, 'fixture.crt');
-            const keyFile = join(root, 'fixture.key');
-            execFileSync('/usr/bin/openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-                '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost',
-                '-out', certificateFile, '-keyout', keyFile], { stdio: 'pipe' });
-            const [certificate, key] = await Promise.all([readFile(certificateFile, 'utf8'), readFile(keyFile, 'utf8')]);
-            supabaseFixtureTrust.certificate = certificate;
-            cleanup.push(async () => { supabaseFixtureTrust.certificate = ''; });
-            const postgres = await createNativePostgresqlFixture(root, undefined, { certificate, key });
-            cleanup.push(postgres.close);
-            await postgres.execute(`
-                REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-                CREATE TABLE items (id bigint PRIMARY KEY, label text NOT NULL);
-                INSERT INTO items VALUES (9007199254740993, 'fixture-row');
-                CREATE ROLE "workbench_reader.branch-main" LOGIN PASSWORD 'fixture-reader';
-                GRANT SELECT ON items TO "workbench_reader.branch-main";
-                CREATE ROLE "workbench_writer.branch-main" LOGIN CREATEROLE PASSWORD 'fixture-writer';
-                GRANT SELECT, UPDATE ON items TO "workbench_writer.branch-main";
-                GRANT USAGE ON SCHEMA public TO "workbench_writer.branch-main" WITH GRANT OPTION;
-                GRANT SELECT ON items TO "workbench_writer.branch-main" WITH GRANT OPTION;
-            `);
+            const setupNative = async () => {
+                const certificateFile = join(root, 'fixture.crt');
+                const keyFile = join(root, 'fixture.key');
+                execFileSync('/usr/bin/openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                    '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost',
+                    '-out', certificateFile, '-keyout', keyFile], { stdio: 'pipe' });
+                const [certificate, key] = await Promise.all([readFile(certificateFile, 'utf8'), readFile(keyFile, 'utf8')]);
+                supabaseFixtureTrust.certificate = certificate;
+                cleanup.push(async () => { supabaseFixtureTrust.certificate = ''; });
+                const postgres = await createNativePostgresqlFixture(root, undefined, { certificate, key });
+                cleanup.push(postgres.close);
+                await postgres.execute(`
+                    REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+                    CREATE TABLE items (id bigint PRIMARY KEY, label text NOT NULL);
+                    INSERT INTO items VALUES (9007199254740993, 'fixture-row');
+                    CREATE ROLE "workbench_reader.branch-main" LOGIN PASSWORD 'fixture-reader';
+                    GRANT SELECT ON items TO "workbench_reader.branch-main";
+                    CREATE ROLE "workbench_writer.branch-main" LOGIN CREATEROLE PASSWORD 'fixture-writer';
+                    GRANT SELECT, UPDATE ON items TO "workbench_writer.branch-main";
+                    GRANT USAGE ON SCHEMA public TO "workbench_writer.branch-main" WITH GRANT OPTION;
+                    GRANT SELECT ON items TO "workbench_writer.branch-main" WITH GRANT OPTION;
+                `);
+                return postgres;
+            };
+            const postgres = changed === 'backup archive' ? undefined : await setupNative();
+            const port = postgres?.port ?? 5432;
             const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
             stored.state.environment.environment.capabilities.editData = true;
             stored.state.environment.environment.dataEditorMode = 'managers';
@@ -963,11 +972,15 @@ describe('managed database attachment at the deployment owner', () => {
                         const path = new URL(request.url).pathname;
                         httpPaths.push(path);
                         const response = path === '/v1/projects/branch-main/config/database/pooler'
-                            ? [{ db_host: 'localhost', db_port: postgres.port, db_user: 'postgres.branch-main',
+                            ? [{ db_host: 'localhost', db_port: port, db_user: 'postgres.branch-main',
                                 db_name: 'postgres', pool_mode: 'session' }]
                             : path === '/v1/branches/branch-main'
                                 ? { ref: 'branch-main', db_host: 'legacy.branch.fixture.example', db_port: 5433 }
-                                : path === '/v1/projects/branch-main/database/query/read-only' ? [{ database: 'postgres' }] : undefined;
+                                : path === '/v1/projects/branch-main/database/query/read-only'
+                                    ? changed === 'backup archive' && !new TextDecoder().decode(request.body).includes('current_database()')
+                                        ? [{ kind: 'schema', name: 'public', schema: 'public', owner: 'pg_database_owner' }]
+                                        : [{ database: 'postgres' }]
+                                    : undefined;
                         if (!response) throw new Error('Unexpected provider request');
                         return { status: 200, body: new TextEncoder().encode(JSON.stringify(response)), headers: {}, finalUrl: request.url };
                     }, openWebSocket: unused } }) });
@@ -984,14 +997,15 @@ describe('managed database attachment at the deployment owner', () => {
             vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
             const grantedRoles: ('readOnlyPassword' | 'write')[] = [];
             let retainedReader = false;
+            let retainedReaderHost = 'legacy.branch.fixture.example';
             const grants = vi.spyOn(axios, 'request').mockImplementation(async ({ data }) => {
                 const { materialization } = EnvironmentSecretLaunchAdmissionInputV1Schema.parse(data);
                 if (materialization.kind !== 'dataRole' || !('targetLinkId' in materialization)) throw new Error('Expected one managed data role');
                 const role = materialization.role ?? 'readOnlyPassword';
                 grantedRoles.push(role);
-                const loginUrl = role === 'write' ? `postgresql://workbench_writer.branch-main:fixture-writer@localhost:${postgres.port}/postgres`
-                    : retainedReader ? 'postgresql://workbench_reader:fixture-reader@legacy.branch.fixture.example:5433/postgres'
-                        : `postgresql://workbench_reader.branch-main:fixture-reader@localhost:${postgres.port}/postgres`;
+                const loginUrl = role === 'write' ? `postgresql://workbench_writer.branch-main:fixture-writer@localhost:${port}/postgres`
+                    : retainedReader ? `postgresql://workbench_reader:fixture-reader@${retainedReaderHost}:5433/postgres`
+                        : `postgresql://workbench_reader.branch-main:fixture-reader@localhost:${port}/postgres`;
                 return { status: 200, data: { ok: true, grants: [await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer,
                     subject: { v: 1, kind: 'secret', environmentId: environment.environmentId, machineId: stored.host.machineId,
                         installationId: stored.host.installationId, resourceId: role, resourceRevision: 1 },
@@ -1021,6 +1035,31 @@ describe('managed database attachment at the deployment owner', () => {
                 createServices: owners.createServices, resolveInvocationHostPolicy: owners.resolveInvocationHostPolicy,
             });
             const service = createService();
+            const bind = (role: 'write' | 'readOnlyPassword') => stored.state.environment.content.bindings.push({
+                purpose: 'dataRole', targetLinkId: target.targetLinkId, role,
+                source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 },
+            });
+            if (changed === 'backup archive') {
+                bind('readOnlyPassword');
+                retainedReader = true;
+                const port = createManagedPostgresBackupPortForHost({ ...host,
+                    async acquirePluginRuntimeRegistryLease() {
+                        return { registry: { withManagedDataEndpoint: service.withManagedDataEndpoint,
+                            targetActionInvocations: [], contributes: { backupDestinations: [] },
+                            async activateContributionsOnDemand() { return []; } }, release() {} };
+                    },
+                });
+                const request = { environment: stored.state.environment, targetLinkId: target.targetLinkId,
+                    database: target.database, access: 'read' as const, includeBackupScope: true, context, signal: new AbortController().signal };
+                await expect(port.resolveConnection(request)).resolves.toMatchObject({
+                    connectionString: expect.stringContaining('@legacy.branch.fixture.example:5433/postgres'),
+                    tls: { trust: 'verified' }, postgresScope: { includedSchemas: ['public'] },
+                });
+                retainedReaderHost = 'adjacent.branch.fixture.example';
+                await expect(port.resolveConnection(request)).rejects.toMatchObject({ code: 'target_mismatch' });
+                return;
+            }
+            if (!postgres) throw new Error('Expected the native PostgreSQL fixture');
             const relation = { schema: 'public', name: 'items' };
             const structure = { operation: 'relation.structure', target, relation } satisfies DatabaseOperationInputV1;
             const rows = { operation: 'rows.read', target, relation, columns: ['id', 'label'], order: [], page: { rows: 10 } } satisfies DatabaseOperationInputV1;
@@ -1046,10 +1085,6 @@ describe('managed database attachment at the deployment owner', () => {
             for (const request of [structure, rows]) {
                 await expect(execute(request)).resolves.toMatchObject({ ok: false, code: 'database_operation_unavailable' });
             }
-            const bind = (role: 'write' | 'readOnlyPassword') => stored.state.environment.content.bindings.push({
-                purpose: 'dataRole', targetLinkId: target.targetLinkId, role,
-                source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 },
-            });
             bind('write');
             await expect(execute({ operation: 'statement.run', target, mode: 'read',
                 statement: { sql: 'SELECT current_database() AS database', parameters: [] } })).resolves.toMatchObject({ ok: true });

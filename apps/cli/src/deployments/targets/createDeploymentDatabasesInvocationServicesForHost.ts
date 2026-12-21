@@ -3,7 +3,7 @@ import type { DeploymentDatabasesServiceV1 } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { readContributedActionInvocationSurface } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
-import type { DeploymentDatabasesHostInput, ReadManagedDataEndpointForHost } from './createDeploymentDatabasesServiceForHost';
+import type { DeploymentDatabasesHostInput, WithManagedDataEndpointForHost } from './createDeploymentDatabasesServiceForHost';
 
 function deferDeploymentDatabasesService(input: DeploymentDatabasesHostInput): DeploymentDatabasesServiceV1 {
     let service: Required<DeploymentDatabasesServiceV1> | undefined;
@@ -26,11 +26,11 @@ function deferDeploymentDatabasesService(input: DeploymentDatabasesHostInput): D
 /** Action and Resource invocations share the same captured deployment attachment. */
 export function createDeploymentDatabasesInvocationServicesForHost(
     input: Omit<DeploymentDatabasesHostInput, 'seed'>,
-): CreatePluginInvocationServices & Readonly<{ readManagedDataEndpoint: ReadManagedDataEndpointForHost }> {
+): CreatePluginInvocationServices & Readonly<{ withManagedDataEndpoint: WithManagedDataEndpointForHost }> {
     const createServices: CreatePluginInvocationServices = (seed, ...args) => input.createServices({ ...seed,
         ...(seed.approvalContext ? { deploymentDatabases: deferDeploymentDatabasesService({ ...input, seed }) } : {}),
     }, ...args);
-    const readManagedDataEndpoint: ReadManagedDataEndpointForHost = async request => {
+    const withManagedDataEndpoint: WithManagedDataEndpointForHost = async (request, use) => {
         const { createDeploymentDatabasesServiceForHost } = await import('./createDeploymentDatabasesServiceForHost');
         const { context, signal } = request;
         const correlationId = context.operationAcceptance?.operationId ?? context.actionRequestId;
@@ -40,12 +40,12 @@ export function createDeploymentDatabasesInvocationServicesForHost(
             return await createDeploymentDatabasesServiceForHost({ ...input, seed: { approvalContext: context, signal,
                 correlationId, surface: readContributedActionInvocationSurface(context.surface) ?? 'cli',
                 isOccurrenceCurrent: () => !signal.aborted, retainCleanup: cleanup => retained.push(cleanup),
-            } }).readManagedDataEndpoint(request);
+            } }).withManagedDataEndpoint(request, use);
         } finally {
             for (const cleanup of retained.reverse()) {
                 await settleDeploymentCleanup('managed_database_endpoint_custody', () => cleanup.dispose(), 'deployment.backup.cleanup');
             }
         }
     };
-    return Object.assign(createServices, { readManagedDataEndpoint });
+    return Object.assign(createServices, { withManagedDataEndpoint });
 }

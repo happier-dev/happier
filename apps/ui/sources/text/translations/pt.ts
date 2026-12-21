@@ -21858,6 +21858,8 @@ settingsSession: {
         backupRun: "Fazer backup agora",
         backupNeedsDeployment: "Implante este ambiente antes de fazer backup dos dados.",
         backupCompleted: ({ count }: { count: number }) => (count === 1 ? 'Backup concluído · 1 snapshot salvo' : `Backup concluído · ${count} snapshots salvos`),
+        backupExcludedSchemas: ({ schemas }: { schemas: string }) => `Esquemas geridos pelo fornecedor excluídos deste backup · ${schemas}`,
+        backupExcludedSchemaObjects: ({ name, count }: { name: string; count: number }) => `${name} (${count} ${count === 1 ? 'objeto do projeto excluído' : 'objetos do projeto excluídos'})`,
         backupRunTitle: "Backup manual",
         backupRunDescription: "Copia os dados agora, fora do agendamento.",
         backupListTitle: "Backups guardados",

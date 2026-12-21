@@ -1,6 +1,7 @@
 import { isDeploymentBrokerGrantResourceIdV1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import type { DeploymentPostgresBackupScopeV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { DeploymentBackupRestoreResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { PrivateBrokerDeploymentEffectReviewV1Schema, type PrivateBrokerDeploymentEffectIntentV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
@@ -26,6 +27,12 @@ import { DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION, type PublishTargetRec
 import { deploymentRevisionLabelV1 as deploymentRevisionLabel } from '@happier-dev/deployments';
 import { deploymentReceiptTitleV1, deploymentSettledReceiptStateV1 as deploymentSettledReceiptState } from '@happier-dev/deployment-protocol/v1';
 export { deploymentRevisionLabel, deploymentSettledReceiptState };
+
+export function formatDeploymentBackupExcludedSchemas(schemas: DeploymentPostgresBackupScopeV1['excludedSchemas'] | undefined): string | undefined {
+  if (!schemas?.length) return undefined;
+  return t('projects.deployments.backupExcludedSchemas', { schemas: schemas.map(({ name, projectObjectCount }) => projectObjectCount > 0
+    ? t('projects.deployments.backupExcludedSchemaObjects', { name, count: projectObjectCount }) : name).join(', ') });
+}
 
 /** Read failures carry Home transport and authority codes from their owners. */
 export function deploymentReadIssue(code: string | null | undefined): 'homeUnreachable' | 'withdrawn' | 'readFailed' {

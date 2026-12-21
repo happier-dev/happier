@@ -1260,6 +1260,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/deployments/deploymentInvalidV1': () => import('../../deployments/deploymentInvalidV1.js'),
     '@happier-dev/protocol/deployments/deploymentMoveToRepositoryV1': () => import('../../deployments/deploymentMoveToRepositoryV1.js'),
     '@happier-dev/protocol/deployments/deploymentPendingAdmissionV1': () => import('../../deployments/deploymentPendingAdmissionV1.js'),
+    '@happier-dev/protocol/deployments/deploymentPostgresBackupScopeV1': () => import('../../deployments/deploymentPostgresBackupScopeV1.js'),
     '@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1': () => import('../../deployments/deploymentPreparationAdmissionV1.js'),
     '@happier-dev/protocol/deployments/deploymentPreparationV1': () => import('../../deployments/deploymentPreparationV1.js'),
     '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1': () => import('../../deployments/deploymentPreviewProvenanceV1.js'),

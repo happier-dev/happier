@@ -1,16 +1,16 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { DeploymentBackupManifestV1Schema, DeploymentBackupSnapshotV1Schema, DeploymentBackupNativeFailureV1Schema, readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentBackupManifestV1Schema, DeploymentBackupSnapshotV1Schema, DeploymentBackupNativeFailureV1Schema, readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupManifest } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupNativeResultV1, DeploymentBackupRunInputV1 } from '../actions/backups.js';
 import { isResticSnapshotBoundToManifestV1, readResticNativeJsonV1, readResticNativeRecordV1,
-    readResticRepositoryConfigV1, readResticSnapshotsV1, type BackupManifestV1 } from './manifestV1.js';
+    readResticRepositoryConfigV1, readResticSnapshotsV1 } from './manifestV1.js';
 import { buildResticRequestV1, RESTIC_VOLUME_SOURCE_PATH_V1, type ResticCommandV1 } from './resticExecutor.js';
 
 export type DeploymentBackupReadInputV1 = Pick<DeploymentBackupRunInputV1, 'environmentId' | 'access' | 'signal' | 'execute'>;
 export type DeploymentBackupVerificationV1 = Readonly<{
-    kind: 'verified'; level: 'manifestReadBack' | 'repositoryCheck'; manifest: BackupManifestV1;
+    kind: 'verified'; level: 'manifestReadBack' | 'repositoryCheck'; manifest: DeploymentBackupManifest;
 }>;
 export type DeploymentBackupVerifyInputV1 = DeploymentBackupReadInputV1 & Readonly<{
-    configRevision: number; manifest: BackupManifestV1; level: DeploymentBackupVerificationV1['level'];
+    configRevision: number; manifest: DeploymentBackupManifest; level: DeploymentBackupVerificationV1['level'];
 }>;
 
 export function backupOperationFailureV1(code: string, step: string, evidence?: DeploymentBackupMaintenanceFailureEvidenceV1): never {
@@ -49,7 +49,7 @@ export async function executeBackupOperationStepV1(input: DeploymentBackupReadIn
 }
 
 /** Shared by a just-created backup and exact receipt verification. Repository/snapshot binding precedes this read. */
-export async function readBackDeploymentBackupManifestV1(input: DeploymentBackupReadInputV1 & Readonly<{ manifest: BackupManifestV1 }>): Promise<void> {
+export async function readBackDeploymentBackupManifestV1(input: DeploymentBackupReadInputV1 & Readonly<{ manifest: DeploymentBackupManifest }>): Promise<void> {
     const { manifest } = input;
     if (manifest.kind === 'volume') return readBackDeploymentVolumeManifestV1(input);
     const path = manifest.snapshot.paths[0];
@@ -111,7 +111,7 @@ export async function verifyDeploymentBackupV1(input: DeploymentBackupVerifyInpu
  * dump streams an authenticated tar of that subtree and fails on unreadable
  * content. Consume it through the native raw-byte path, never bounded text or a
  * host staging directory. Restic remains the file/metadata decoder. */
-async function readBackDeploymentVolumeManifestV1(input: DeploymentBackupReadInputV1 & Readonly<{ manifest: BackupManifestV1 }>): Promise<void> {
+async function readBackDeploymentVolumeManifestV1(input: DeploymentBackupReadInputV1 & Readonly<{ manifest: DeploymentBackupManifest }>): Promise<void> {
     const { manifest } = input;
     if (manifest.snapshot.paths.length !== 1 || manifest.snapshot.paths[0] !== RESTIC_VOLUME_SOURCE_PATH_V1) {
         return backupOperationFailureV1('backup_integrity_failed', 'manifest');

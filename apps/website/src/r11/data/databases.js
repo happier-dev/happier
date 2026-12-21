@@ -149,7 +149,7 @@ const topology = {
       label: 'Backups',
       icon: 'clock',
       title: 'Nightly backups & Restore Drills',
-      say: 'Stream encrypted restic backups to R2, SFTP, or another Machine, verify manifests, and run scheduled Restore Drills in an isolated Environment.',
+      say: 'Stream encrypted restic backups to R2, SFTP, or another Machine, verify manifests, and run scheduled Restore Drills in an isolated Environment. Manual Supabase backups cover project schemas and list the managed schemas they exclude.',
       focus: ['db', 'backup', 'drill'],
       flows: [
         { link: 'ldb', dir: 1, kind: 'job', at: 0.3, label: 'restic' },

@@ -2480,6 +2480,7 @@ describe('Environment → Data → Database page (P9)', () => {
             configRevision: 1,
             snapshotIds: ['f'.repeat(64)],
           },
+          schemaVersion: 2,
           lastVerification: {
             operationId: 'verify-2', completedAt: Date.parse('2026-11-05T03:10:00Z'), configRevision: 1,
             backupOperationId: 'nightly-2', snapshotId: 'f'.repeat(64), level: 'manifestReadBack', result: 'verified',
@@ -2505,6 +2506,7 @@ describe('Environment → Data → Database page (P9)', () => {
                 completedAt: 2,
                 configRevision: 1,
                 snapshotIds: ['f'.repeat(64)],
+                excludedPostgresSchemas: [{ name: 'auth', projectObjectCount: 0 }, { name: 'extensions', projectObjectCount: 3 }],
               },
             ],
           },
@@ -2518,6 +2520,7 @@ describe('Environment → Data → Database page (P9)', () => {
       ).not.toBeNull();
       expect(view.screen.findByTestId(`${page}.status`)).not.toBeNull();
       expect(view.screen.getTextContent()).toContain('postgres:5432');
+      expect(view.screen.getTextContent()).toMatch(/auth, extensions[^0-9]*3 project objects/i);
       // A readback that checked this very backup is said under Last backup in the facts row.
       const { t } = await import('@/text');
       const strip = view.screen.findAllByProps({ testID: `${page}.facts.strip` })[0];

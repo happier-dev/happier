@@ -21,7 +21,7 @@ import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protoc
 import { MachineReachabilityConfigureResultV1Schema, MachineReachabilityConfigureFailureDetailsV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { DeploymentBackupRunResultV1Schema, type DeploymentBackupSourceV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { DeploymentBackupRunReceiptSchema, type DeploymentBackupSourceV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { DeploymentFailureRecoveryNextActionV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { MachineSetupRetryV1 } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import type { DeploymentRecoveryAddress } from '@/components/projects/deployments/deploymentRecoveryNavigation';
@@ -212,7 +212,7 @@ function backupSourceLabel(source: DeploymentBackupSourceV1 | undefined, sourceI
 /** A completed backup run says what it saved (each source and its size) and opens the Environment's Backups. */
 function projectDeploymentBackupRun(snapshot: ActionOperationSnapshot): Omit<ActionOperationDetailProjection, 'canCancel'> {
     const detail = projectPlugin(snapshot);
-    const parsed = snapshot.state === 'succeeded' ? DeploymentBackupRunResultV1Schema.safeParse(unwrapResult(snapshot)) : null;
+    const parsed = snapshot.state === 'succeeded' ? DeploymentBackupRunReceiptSchema.safeParse(unwrapResult(snapshot)) : null;
     if (!parsed?.success) return detail;
     const sources = new Map(parsed.data.restoreCaptures?.flatMap(capture =>
         capture.configuration.sources.map(source => [source.sourceId, source] as const)) ?? []);

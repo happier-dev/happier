@@ -1258,6 +1258,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/deployments/deploymentInvalidV1',
     '@happier-dev/protocol/deployments/deploymentMoveToRepositoryV1',
     '@happier-dev/protocol/deployments/deploymentPendingAdmissionV1',
+    '@happier-dev/protocol/deployments/deploymentPostgresBackupScopeV1',
     '@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1',
     '@happier-dev/protocol/deployments/deploymentPreparationV1',
     '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1',

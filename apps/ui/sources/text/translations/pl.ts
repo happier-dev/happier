@@ -21580,6 +21580,8 @@ settingsSession: {
         backupRun: "Utwórz kopię teraz",
         backupNeedsDeployment: "Wdróż to środowisko, zanim utworzysz kopię jego danych.",
         backupCompleted: ({ count }: { count: number }) => `Kopia ukończona · zapisane snapshoty: ${count}`,
+        backupExcludedSchemas: ({ schemas }: { schemas: string }) => `Schematy zarządzane przez dostawcę pominięte w tej kopii · ${schemas}`,
+        backupExcludedSchemaObjects: ({ name, count }: { name: string; count: number }) => `${name} (pominięte obiekty projektu — ${count})`,
         backupRunTitle: "Kopia ręczna",
         backupRunDescription: "Kopiuje dane teraz, poza harmonogramem.",
         backupListTitle: "Zapisane kopie",

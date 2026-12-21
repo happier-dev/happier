@@ -21859,6 +21859,8 @@ settingsSession: {
             backupRun: "Jetzt sichern",
             backupNeedsDeployment: "Stelle diese Umgebung bereit, bevor du ihre Daten sicherst.",
             backupCompleted: ({ count }: { count: number }) => (count === 1 ? 'Backup abgeschlossen · 1 Snapshot gespeichert' : `Backup abgeschlossen · ${count} Snapshots gespeichert`),
+            backupExcludedSchemas: ({ schemas }: { schemas: string }) => `Vom Anbieter verwaltete Schemas ohne Sicherung · ${schemas}`,
+            backupExcludedSchemaObjects: ({ name, count }: { name: string; count: number }) => `${name} (${count} ${count === 1 ? 'ausgeschlossenes Projektobjekt' : 'ausgeschlossene Projektobjekte'})`,
             backupRunTitle: "Manuelles Backup",
             backupRunDescription: "Kopiert die Daten jetzt, außerhalb des Zeitplans.",
             backupListTitle: "Gespeicherte Backups",

@@ -1,7 +1,8 @@
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { DeploymentRestoreIntegrityUnavailableV1 } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import type { DeploymentMysqlBackupMetadataV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { postgresqlBoundedLoginAuthoritySql } from '@happier-dev/deployment-protocol';
-import { DEPLOYMENT_RESTORE_AMCHECK_CREATE_DENIED_V1, readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupNativeFailureV1, type DeploymentRestoreStepV1, type DeploymentBackupManifestV1, type DeploymentRestoreUploadSourceV1, type DeploymentRestoreUploadFormatV1 } from '@happier-dev/deployments/contracts/v1';
+import { DEPLOYMENT_RESTORE_AMCHECK_CREATE_DENIED_V1, readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupNativeFailureV1, type DeploymentRestoreStepV1, type DeploymentBackupManifest, type DeploymentRestoreUploadSourceV1, type DeploymentRestoreUploadFormatV1 } from '@happier-dev/deployments/contracts/v1';
 export { deploymentRestoreStepProgressV1, readDeploymentRestoreStepProgressV1 } from '@happier-dev/deployments/contracts/v1';
 
 import { runDeploymentBackupV1, type DeploymentBackupNativeResultV1, type DeploymentBackupRunInputV1,
@@ -62,7 +63,7 @@ export type DeploymentRestoreNativeRequestV1 =
     | Readonly<{ kind: 'volumeArchive'; mode: 'extract'; source: DeploymentRestoreUploadSourceV1; destination: DeploymentRestoreVolumeDestinationV1 }>
     | Readonly<{ kind: 'switchVolume'; destination: DeploymentRestoreVolumeDestinationV1; physicalName: string }>
     | Readonly<{ kind: 'sqliteStage'; destination: DeploymentRestoreSqliteDestinationV1;
-        source: DeploymentBackupManifestV1 | DeploymentRestoreUploadSourceV1; operationId: string }>
+        source: DeploymentBackupManifest | DeploymentRestoreUploadSourceV1; operationId: string }>
     | Readonly<{ kind: 'sqlite'; operation: 'admitStage' | 'snapshotRecovery' | 'activate' | 'recover';
         destination: DeploymentRestoreSqliteDestinationV1; operationId: string }>
     | Readonly<{ kind: 'mysqlFresh'; operation: 'restore'; destination: DeploymentRestoreMysqlDestinationV1; operationId: string;
@@ -79,7 +80,7 @@ export type DeploymentRestoreNativeResultV1 = Readonly<{ kind: 'outcome_unknown'
     | DeploymentRestoreIntegrityUnavailableV1;
 type NativeExecute = (request: DeploymentRestoreNativeRequestV1) => Promise<DeploymentRestoreNativeResultV1>;
 type RestoreCapture = Readonly<{
-    source: DeploymentBackupManifestV1 | DeploymentRestoreUploadSourceV1; destination: DeploymentRestoreDestinationV1;
+    source: DeploymentBackupManifest | DeploymentRestoreUploadSourceV1; destination: DeploymentRestoreDestinationV1;
     /** Captured by the source/tool preflight; a dump manifest alone does not prove format. */
     sourceFormat: 'volume' | 'mysqlSql' | 'mongoArchive' | DeploymentRestoreUploadFormatV1;
     access?: ResticAccessV1; signal: AbortSignal; execute: NativeExecute;
@@ -106,7 +107,7 @@ type RestoreFailureCode = 'backup_required' | 'backup_failed' | 'backup_integrit
     | 'restore_snapshot_incomplete' | 'stale_input' | 'cancelled' | 'outcome_unknown' | 'unsupported_action' | 'service_admission_unavailable';
 type RestoreNotActivatedNextAction = 'none' | 'checkServiceHealth' | 'retryFreshDatabaseRestore';
 export type DeploymentRestoreResultV1 = Readonly<{
-    source: DeploymentBackupManifestV1 | DeploymentRestoreUploadSourceV1; destination: DeploymentRestoreDestinationV1;
+    source: DeploymentBackupManifest | DeploymentRestoreUploadSourceV1; destination: DeploymentRestoreDestinationV1;
     safetyBackup?: DeploymentBackupRunResultV1; code?: RestoreFailureCode; nativeFailure?: DeploymentBackupNativeFailureV1;
     failureCause?: ActionFailureCauseV1;
     recoveryFailureCause?: ActionFailureCauseV1;
@@ -245,12 +246,15 @@ function sameMysqlMetadata(left: DeploymentMysqlBackupMetadataV1 | undefined, ri
 function sameSource(left: RestoreCapture['source'], right: RestoreCapture['source']) {
     if (left.kind === 'upload' || right.kind === 'upload') return left.kind === 'upload' && right.kind === 'upload'
         && left.transferId === right.transferId && left.sizeBytes === right.sizeBytes && left.sha256 === right.sha256;
+    if (left.schemaVersion === 2 || right.schemaVersion === 2) {
+        if (left.schemaVersion !== 2 || right.schemaVersion !== 2
+            || !sameStrictJsonValue(left.postgresScope, right.postgresScope)) return false;
+    } else if (!sameMysqlMetadata(left.mysql, right.mysql)) return false;
     return left.environmentId === right.environmentId && left.sourceId === right.sourceId && left.kind === right.kind
         && left.configRevision === right.configRevision && left.repositoryId === right.repositoryId
         && left.snapshot.snapshotId === right.snapshot.snapshotId && left.snapshot.treeId === right.snapshot.treeId
         && left.snapshot.hostname === right.snapshot.hostname && left.snapshot.time === right.snapshot.time
         && sameMembers(left.snapshot.tags, right.snapshot.tags)
-        && sameMysqlMetadata(left.mysql, right.mysql)
         && left.producerChecksumSha256 === right.producerChecksumSha256 && left.totalBytesProcessed === right.totalBytesProcessed
         && left.totalFilesProcessed === right.totalFilesProcessed && left.snapshot.paths.length === right.snapshot.paths.length
         && left.snapshot.paths.every((path, index) => path === right.snapshot.paths[index]);
@@ -317,7 +321,7 @@ export async function prepareDeploymentRestoreV1(input: DeploymentRestorePrepare
         const { destination } = input;
         if (destination.adapter === 'mysql-v1') {
             if (input.sourceFormat !== 'mysqlSql' || input.source.kind !== 'dump'
-                || input.source.mysql?.family !== destination.family) refuse('unsupported_action');
+                || input.source.schemaVersion !== 1 || input.source.mysql?.family !== destination.family) refuse('unsupported_action');
         } else if (destination.adapter === 'managed-postgres-v1') {
             if (input.sourceFormat !== 'postgresCustom' || input.source.kind !== 'dump'
                 || !input.source.producerChecksumSha256) refuse('unsupported_action');
@@ -399,7 +403,7 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
     };
     if (destination.adapter === 'mysql-v1') {
         const { source, access } = input;
-        if (!access || source.kind !== 'dump' || !source.mysql || !source.producerChecksumSha256) return refuse('backup_required');
+        if (!access || source.kind !== 'dump' || source.schemaVersion !== 1 || !source.mysql || !source.producerChecksumSha256) return refuse('backup_required');
         const metadata = source.mysql;
         const producer = buildResticRequestV1({ access, environmentId: source.environmentId,
             command: { kind: 'dump', snapshotId: source.snapshot.snapshotId, path: source.snapshot.paths[0]! } });

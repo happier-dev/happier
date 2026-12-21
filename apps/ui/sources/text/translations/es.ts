@@ -21751,6 +21751,8 @@ settingsSession: {
         backupRun: "Hacer copia ahora",
         backupNeedsDeployment: "Despliega este entorno antes de hacer una copia de sus datos.",
         backupCompleted: ({ count }: { count: number }) => (count === 1 ? 'Copia completada · 1 instantánea guardada' : `Copia completada · ${count} instantáneas guardadas`),
+        backupExcludedSchemas: ({ schemas }: { schemas: string }) => `Esquemas gestionados por el proveedor excluidos de esta copia · ${schemas}`,
+        backupExcludedSchemaObjects: ({ name, count }: { name: string; count: number }) => `${name} (${count} ${count === 1 ? 'objeto del proyecto excluido' : 'objetos del proyecto excluidos'})`,
         backupRunTitle: "Copia manual",
         backupRunDescription: "Copia los datos ahora, fuera de la programación.",
         backupListTitle: "Copias guardadas",

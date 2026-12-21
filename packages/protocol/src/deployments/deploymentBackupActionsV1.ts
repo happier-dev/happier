@@ -6,10 +6,12 @@ import { DeploymentBackupDestinationBindingIdentityV1Schema, environmentSecretBi
 import { BackupDestinationContributionV1Schema } from '../plugins/contributions/backupDestinations.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import type { DeploymentBackupActionIdV1 } from './deploymentActionIdsV1.js';
-import { DeploymentBackupHistoryResultV1Schema } from './deploymentBackupHistoryV1.js';
+import { DeploymentBackupHistoryResultSchema } from './deploymentBackupHistoryV1.js';
 import { DeploymentFailureRecoveryV1Schema } from './deploymentFailureRecoveryV1.js';
 import { DeploymentBackupRetentionV1Schema } from './deploymentBackupRetentionV1.js';
+import { DeploymentPostgresBackupScopeV1Schema } from './deploymentPostgresBackupScopeV1.js';
 export { DeploymentBackupRetentionV1Schema, type DeploymentBackupRetentionV1 } from './deploymentBackupRetentionV1.js';
+export { DeploymentPostgresBackupScopeV1Schema, type DeploymentPostgresBackupScopeV1 } from './deploymentPostgresBackupScopeV1.js';
 export * from './deploymentBackupHistoryV1.js';
 
 /** Shared backup evidence and policy: deployment-protocol consumes this same closed wire owner. */
@@ -101,6 +103,18 @@ z.refine(manifest => manifest.mysql === undefined || manifest.kind === 'dump',
   { message: 'MySQL producer evidence is only valid for a logical dump.' })));
 export type DeploymentBackupManifestV1 = z.infer<typeof DeploymentBackupManifestV1Schema>;
 
+/** Scope is retained only by version 2 PostgreSQL dump manifests. */
+export const DeploymentScopedPostgresBackupManifestV2Schema = lazyZodSchema(() => {
+  const { mysql: _mysql, ...base } = DeploymentBackupManifestV1Schema.shape;
+  return z.strictObject({ ...base, schemaVersion: z.literal(2), kind: z.literal('dump'),
+    producerChecksumSha256: nativeDigest, postgresScope: DeploymentPostgresBackupScopeV1Schema });
+});
+export const DeploymentBackupManifestSchema = lazyZodSchema(() => z.discriminatedUnion('schemaVersion', [
+  DeploymentBackupManifestV1Schema, DeploymentScopedPostgresBackupManifestV2Schema,
+]));
+export type DeploymentBackupManifest = z.infer<typeof DeploymentBackupManifestSchema>;
+
+
 /** Nonsecret configured destination; credentials remain with the native host. */
 export const DeploymentBackupConfigurationV1Schema = lazyZodSchema(() => z.strictObject({
   configRevision: revision, destinationRef: BackupDestinationContributionV1Schema.shape.actions.shape.open,
@@ -162,15 +176,22 @@ export const DeploymentMongoBackupV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 export type DeploymentMongoBackupV1 = z.infer<typeof DeploymentMongoBackupV1Schema>;
 /** A volume retains the same repository/configuration custody as a logical dump. */
-export const DeploymentBackupRestoreCaptureV1Schema = lazyZodSchema(() => z.union([
-  DeploymentPreMigrationBackupV1Schema, DeploymentSqliteBackupV1Schema, DeploymentMysqlBackupV1Schema,
-  DeploymentMongoBackupV1Schema,
+const nonPostgresBackupRestoreCaptures = () => [
+  DeploymentSqliteBackupV1Schema, DeploymentMysqlBackupV1Schema, DeploymentMongoBackupV1Schema,
   z.strictObject({ source: DeploymentBackupManifestV1Schema, sourceFormat: z.literal('volume'),
     target: z.strictObject({ service: text, adapter: z.literal('volume-v1'), volume: text }),
     configuration: DeploymentBackupConfigurationV1Schema,
     repository: DeploymentPreMigrationBackupV1Schema.shape.repository }),
+] as const;
+export const DeploymentBackupRestoreCaptureV1Schema = lazyZodSchema(() => z.union([
+  DeploymentPreMigrationBackupV1Schema, ...nonPostgresBackupRestoreCaptures(),
 ]));
 export type DeploymentBackupRestoreCaptureV1 = z.infer<typeof DeploymentBackupRestoreCaptureV1Schema>;
+export const DeploymentBackupRestoreCaptureSchema = lazyZodSchema(() => z.union([
+  z.strictObject({ ...DeploymentPreMigrationBackupV1Schema.shape, source: DeploymentBackupManifestSchema }),
+  ...nonPostgresBackupRestoreCaptures(),
+]));
+export type DeploymentBackupRestoreCapture = z.infer<typeof DeploymentBackupRestoreCaptureSchema>;
 
 /** Exact configured capture target; the installed host resolves configuration and credentials. */
 export const DeploymentBackupTargetV1Schema = lazyZodSchema(() => z.strictObject({
@@ -231,10 +252,21 @@ export const DeploymentBackupRunResultV1Schema = lazyZodSchema(() => z.strictObj
   kind: z.literal('verified'), operationId: id, manifests: z.array(DeploymentBackupManifestV1Schema).check(z.minLength(1)),
   restoreCaptures: z.optional(z.array(DeploymentBackupRestoreCaptureV1Schema)),
 }));
+/** Existing unscoped receipts retain the V1 shape. */
+export const DeploymentBackupRunReceiptSchema = lazyZodSchema(() => z.strictObject({
+  ...DeploymentBackupRunResultV1Schema.shape,
+  manifests: z.array(DeploymentBackupManifestSchema).check(z.minLength(1)),
+  restoreCaptures: z.optional(z.array(DeploymentBackupRestoreCaptureSchema)),
+}));
 export const DeploymentBackupVerifyResultV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('verified'), operationId: id, backupOperationId: id, environmentId: id, configRevision: revision,
   repositoryId: nativeDigest, snapshotId: nativeDigest, level: z.enum(['manifestReadBack', 'repositoryCheck']), verified: z.literal(true),
 }));
+export const DeploymentBackupVerifyReceiptSchema = lazyZodSchema(() => z.union([
+  DeploymentBackupVerifyResultV1Schema,
+  z.strictObject({ ...DeploymentBackupVerifyResultV1Schema.shape,
+    schemaVersion: z.literal(2), postgresScope: DeploymentPostgresBackupScopeV1Schema }),
+]));
 export const DeploymentBackupPruneResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('pruned'), environmentId: id, configRevision: revision,
     forgottenSnapshotIds: z.array(nativeDigest) }),
@@ -255,11 +287,11 @@ export const DeploymentBackupActionInputSchemasV1 = lazyDefinition(() => ({
   'deployments.backups.prune': DeploymentBackupPruneInputV1Schema,
 }));
 export const DeploymentBackupActionResultSchemasV1 = lazyDefinition(() => ({
-  'deployments.backups.history': DeploymentBackupHistoryResultV1Schema,
+  'deployments.backups.history': DeploymentBackupHistoryResultSchema,
   'deployments.backups.test': DeploymentBackupTestResultV1Schema,
   'deployments.backups.inventory': DeploymentBackupInventoryResultV1Schema,
-  'deployments.backups.run': DeploymentBackupRunResultV1Schema,
-  'deployments.backups.verify': DeploymentBackupVerifyResultV1Schema,
+  'deployments.backups.run': DeploymentBackupRunReceiptSchema,
+  'deployments.backups.verify': DeploymentBackupVerifyReceiptSchema,
   'deployments.backups.prune': DeploymentBackupPruneResultV1Schema,
 }));
 export type DeploymentBackupActionInputV1<TId extends DeploymentBackupActionIdV1 = DeploymentBackupActionIdV1> =

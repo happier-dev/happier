@@ -7,7 +7,7 @@ import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments
 import { DeploymentBackupConfigurationV1Schema, type DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupVerifyInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
-import type { DeploymentBackupHistoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
+import type { DeploymentBackupHistoryResult } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
@@ -70,7 +70,7 @@ import type { StoragePathCapacityV1 } from '@happier-dev/protocol/storage/storag
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
 import { MachineSetupRecipeInputs } from '@/components/settings/machines/managed/MachineSetupRecipeInputs';
 import { readMachineSetupRecipeInputState } from '@/components/settings/machines/managed/machineSetupRecipeInputsModel';
-import { deploymentActionRefusalRemedy, deploymentBackupCredentialLabel as credentialLabel, readDeploymentRefusalRecovery } from './deploymentPresentation';
+import { deploymentActionRefusalRemedy, deploymentBackupCredentialLabel as credentialLabel, formatDeploymentBackupExcludedSchemas, readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { deploymentBackupKeepFields as KEEP_FIELDS, deploymentBackupKeepLabels as KEEP_LABEL,
   deploymentBackupRetentionDraftFrom as draftFrom, retentionFromDraft,
@@ -83,7 +83,7 @@ export { retentionFromDraft } from './deploymentBackupRetention';
 const noop = () => {};
 /** The press position Back up now records, so its progress is told apart from a check or a prune. */
 const BACKUP_RUN_AT = 'backupRun';
-type BackupHistoryEntry = NonNullable<DeploymentBackupHistoryResultV1['history']>['entries'][number];
+type BackupHistoryEntry = NonNullable<DeploymentBackupHistoryResult['history']>['entries'][number];
 type ActionsFactoryForOperations = ReturnType<typeof createDeploymentActions>;
 
 /**
@@ -222,6 +222,8 @@ function BackupRow(props: Readonly<{ entry: BackupHistoryEntry; operations: Depl
   ] : null;
   const verify = operations.verify;
   const { theme } = useUnistyles();
+  const excludedSchemas = formatDeploymentBackupExcludedSchemas(
+    'excludedPostgresSchemas' in entry ? entry.excludedPostgresSchemas : undefined);
   return (
     <Item
       testID={props.testID}
@@ -233,7 +235,9 @@ function BackupRow(props: Readonly<{ entry: BackupHistoryEntry; operations: Depl
       subtitle={entry.state === 'failed' ? t('projects.deployments.databaseHistoryFailed', { action: backup })
         : entry.state === 'cancelled' ? t('projects.deployments.databaseHistoryCancelled', { action: backup })
         : [t('projects.deployments.databaseHistorySnapshots', { count: entry.snapshotIds.length }),
-          ...(props.verified ? [t('projects.deployments.databaseBackupVerified')] : [])].join(' · ')}
+          ...(props.verified ? [t('projects.deployments.databaseBackupVerified')] : []),
+          ...(excludedSchemas ? [excludedSchemas] : [])].join(' · ')}
+      subtitleLines={excludedSchemas ? 0 : undefined}
       detail={formatElapsedDuration(entry.completedAt - entry.startedAt)}
       mode="info"
       rightElement={checks && verify ? (

@@ -3136,6 +3136,16 @@ changes. The inspected `../0.2` frontier at
 `b141382c277a73d0e81e33c7469eb4f0b30802d6` has no deployment protocol directory
 or working-tree additions there. No predecessor adapter is introduced.
 
+## Scoped managed PostgreSQL Backup receipts
+
+A Supabase project-scoped logical backup emits a `schemaVersion: 2` manifest with
+its provider-declared exclusions. Matching 0.3 Capture, Verify, History and
+Restore readers consume that manifest and the scoped Verify and History
+results. Whole-database archives and existing pre-migration receipts retain
+their V1 shape and remain readable after the update. Earlier 0.3 development
+readers reject V2 evidence. Keep the matched App and daemon for History and
+Restore after capturing a scoped archive.
+
 ## Usage catalog delivery (unreleased 0.3)
 
 Scalar and batch analytics queries accept optional `includePriceCatalog` per query.

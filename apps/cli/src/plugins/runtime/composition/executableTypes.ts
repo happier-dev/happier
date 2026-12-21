@@ -87,7 +87,7 @@ export type PluginContributionRuntimeLifecycle = Readonly<{
 
 export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     /** Host-private direct endpoint of the already-admitted managed data target. */
-    readManagedDataEndpoint?: import('@/deployments/targets/createDeploymentDatabasesServiceForHost').ReadManagedDataEndpointForHost;
+    withManagedDataEndpoint?: import('@/deployments/targets/createDeploymentDatabasesServiceForHost').WithManagedDataEndpointForHost;
     /** Same local production collector; reading never acquires a receiver or assignments. */
     readTelemetryCollectorEndpoint?: () => string | null;
     readTelemetryCollectorStartupFailure?: ReturnType<typeof import('@/deployments/telemetry/collectorHost').createDeploymentTelemetryHost>['readStartupFailure'];

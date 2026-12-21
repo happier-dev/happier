@@ -737,6 +737,12 @@ retrying. This gives the new controller access to the saved repository
 credential. Managed PostgreSQL backups run on demand and restore to the same
 linked database.
 
+For a Supabase link, the backup captures project schemas and their project
+extensions. The backup history and Restore review list excluded Supabase-managed
+schemas and show how many project objects were left out in each. Verification
+and Restore cover the archived schemas. Move any project objects you want to
+include into a project schema before taking a new backup.
+
 ### Restore MySQL or MariaDB
 
 A supported MySQL or MariaDB service on your own Machine can take a logical

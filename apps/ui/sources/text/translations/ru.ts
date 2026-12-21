@@ -21710,6 +21710,8 @@ settingsSession: {
         backupRun: "Создать копию сейчас",
         backupNeedsDeployment: "Разверните это окружение, прежде чем создавать копию его данных.",
         backupCompleted: ({ count }: { count: number }) => `Копирование завершено · сохранено снимков: ${count}`,
+        backupExcludedSchemas: ({ schemas }: { schemas: string }) => `Схемы под управлением поставщика, исключённые из этой копии · ${schemas}`,
+        backupExcludedSchemaObjects: ({ name, count }: { name: string; count: number }) => `${name} (исключено объектов проекта — ${count})`,
         backupRunTitle: "Ручная копия",
         backupRunDescription: "Копирует данные сейчас, вне расписания.",
         backupListTitle: "Сохранённые копии",

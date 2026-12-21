@@ -21371,6 +21371,8 @@ settingsSession: {
         backupRun: "立即备份",
         backupNeedsDeployment: "请先部署此环境，再备份其数据。",
         backupCompleted: ({ count }: { count: number }) => `备份完成 · 已保存 ${count} 个快照`,
+        backupExcludedSchemas: ({ schemas }: { schemas: string }) => `此备份排除的供应商托管架构 · ${schemas}`,
+        backupExcludedSchemaObjects: ({ name, count }: { name: string; count: number }) => `${name}（排除 ${count} 个项目对象）`,
         backupRunTitle: "手动备份",
         backupRunDescription: "立即复制数据，不受计划限制。",
         backupListTitle: "已保存的备份",

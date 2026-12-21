@@ -33,6 +33,7 @@ import { createDeploymentRestoreActionForHost } from '../actions/restore';
 import { createOwnServerDeploymentExecutor } from './ownServer/ownServerDeploymentExecutor';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { DeploymentBackupRunResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
 import type { DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ResticRequestV1 } from '@happier-dev/deployments';
@@ -128,7 +129,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
         })).rejects.toMatchObject({ code: 'database_connection_unavailable' });
     });
 
-    it('backs up and restores an admitted managed PostgreSQL link with the password supplied only on stdin', async () => {
+    it.each(['entire database', 'project scope'] as const)('backs up, verifies, and restores %s using stdin for the password', async scope => {
         await withTempDir('managed-pg-backup-', async root => {
             const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));
             vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
@@ -138,6 +139,14 @@ describe('managed PostgreSQL portable backup & restore', () => {
             const machineId = 'machine-controller';
             const targetLinkId = 'managed-neon-pg';
             const environment = createManagedEnvironment({ serverId, machineId, targetLinkId, engine: 'postgres' });
+            const postgresScope = scope === 'project scope' ? {
+                includedSchemas: ['Public.Project', 'public'],
+                includedExtensions: ['project_tool'],
+                excludedSchemas: [{ name: 'extensions', projectObjectCount: 3 }],
+            } : undefined;
+            const archiveScope = postgresScope ? { postgresScope } : {};
+            const dumpArgs = ['-Fc', '--no-owner', '--no-acl', ...(postgresScope
+                ? ['--schema="Public.Project"', '--schema="public"', '--extension="project_tool"'] : [])];
 
             const dumpPayload = Buffer.from('PGDMP-managed-postgres-archive-bytes-v1');
             const dumpChecksum = createHash('sha256').update(dumpPayload).digest('hex');
@@ -164,12 +173,13 @@ describe('managed PostgreSQL portable backup & restore', () => {
                     acquire: async () => { throw new Error('Managed PostgreSQL backup must not acquire own-server Compose runtime'); },
                 },
                 managedPostgresBackup: {
-                    async resolveConnection({ targetLinkId: linkId, access }) {
+                    async resolveConnection({ targetLinkId: linkId, access, includeBackupScope }) {
                         expect(linkId).toBe(targetLinkId);
                         expect(access === 'read' || access === 'write').toBe(true);
                         return {
                             connectionString: SECRET_URL,
                             tls: { trust: 'verified' as const },
+                            ...(includeBackupScope ? archiveScope : {}),
                         };
                     },
                     async withRepository({ configuration }, effect) {
@@ -281,12 +291,17 @@ describe('managed PostgreSQL portable backup & restore', () => {
                     sourceId: `dump:${targetLinkId}`,
                     kind: 'dump',
                     producerChecksumSha256: dumpChecksum,
+                    schemaVersion: postgresScope ? 2 : 1,
+                    ...archiveScope,
                 })],
                 restoreCaptures: [expect.objectContaining({
                     sourceFormat: 'postgresCustom',
                     target: { service: targetLinkId, adapter: 'postgres-v1', database: 'neondb' },
+                    source: expect.objectContaining({ schemaVersion: postgresScope ? 2 : 1,
+                        producerChecksumSha256: dumpChecksum, ...archiveScope }),
                 })],
             });
+            expect(DeploymentBackupRunResultV1Schema.safeParse(backupResult).success).toBe(!postgresScope);
             // Zero secret leakage in receipt
             expect(JSON.stringify(backupResult)).not.toContain(SECRET_PASS);
             expect(JSON.stringify(backupResult)).not.toContain(SECRET_URL);
@@ -294,7 +309,7 @@ describe('managed PostgreSQL portable backup & restore', () => {
             // Assert pg_dump argv has NO credentials and env carries libpq vars
             expect(pgCalls).toHaveLength(1);
             expect(pgCalls[0]!.tool).toBe('pg_dump');
-            expect(pgCalls[0]!.argv).toEqual(['-Fc', '--no-owner', '--no-acl']);
+            expect(pgCalls[0]!.argv).toEqual(dumpArgs);
             expect(pgCalls[0]!.argv.join(' ')).not.toContain(SECRET_PASS);
             expect(pgCalls[0]!.argv.join(' ')).not.toContain('neon_user');
             expect(pgCalls[0]!.argv.join(' ')).not.toContain('ep-cool-123.neon.tech');
@@ -321,6 +336,17 @@ describe('managed PostgreSQL portable backup & restore', () => {
                 } as ActionOperationSnapshotV1,
                 input: backupInput,
             });
+
+            const verified = await backupAction('deployments.backups.verify', {
+                ...backupInput, backupOperationId: 'op-backup-1', snapshotId: SNAPSHOT_ID, level: 'manifestReadBack',
+            }, { operationAcceptance: { actionId: 'deployments.backups.verify', operationId: 'op-verify-1', accept() {} } });
+            expect(verified).toMatchObject({ kind: 'verified', verified: true, snapshotId: SNAPSHOT_ID,
+                ...(postgresScope ? { schemaVersion: 2 } : {}), ...archiveScope });
+            const history = await backupAction('deployments.backups.history', backupInput, {});
+            expect(history).toMatchObject({ ...(postgresScope ? { schemaVersion: 2 } : {}),
+                history: { entries: [{ operationId: 'op-backup-1',
+                ...(postgresScope ? { excludedPostgresSchemas: postgresScope.excludedSchemas } : {}),
+            }] } });
 
             // 2. Prepare restore on managed PostgreSQL link
             const prepareInput = {
@@ -373,9 +399,12 @@ describe('managed PostgreSQL portable backup & restore', () => {
             expect(confirmed).toMatchObject({
                 kind: 'recoveryRequired', verified: false, nextAction: 'inspectManagedDatabase',
                 evidence: { code: 'restore_snapshot_incomplete',
-                    safetyBackup: { manifests: [{ snapshot: { snapshotId: safetySnapshotId } }] } },
+                    source: expect.objectContaining({ producerChecksumSha256: dumpChecksum, ...archiveScope }),
+                    safetyBackup: { manifests: [{ schemaVersion: postgresScope ? 2 : 1,
+                        snapshot: { snapshotId: safetySnapshotId }, ...archiveScope }] } },
             });
             expect(confirmed).not.toMatchObject({ steps: expect.arrayContaining([{ id: 'health', status: 'completed' }]) });
+            expect(pgCalls.filter(call => call.tool === 'pg_dump').map(call => call.argv)).toEqual([dumpArgs, dumpArgs, dumpArgs]);
             expect(storedDumps.get(safetySnapshotId)).toEqual(latePayload);
             expect(databasePayload).toEqual(dumpPayload);
             expect(JSON.stringify(confirmed)).not.toContain(SECRET_PASS);
@@ -693,10 +722,11 @@ describe('managed PostgreSQL portable backup & restore', () => {
                 return {
                     registry: { contributes: { backupDestinations: [] }, targetActionInvocations: {} as never,
                         activateContributionsOnDemand: async () => {},
-                        async readManagedDataEndpoint(request: { context: typeof endpointRequest.context; targetLinkId: string }) {
+                        async withManagedDataEndpoint(request, use) {
                             expect(request.context).toBe(endpointRequest.context);
                             expect(request.targetLinkId).toBe(targetLinkId);
-                            return declared() as never;
+                            const endpoint = declared();
+                            return endpoint ? use(endpoint as never, undefined) : undefined;
                         } },
                     release() {},
                 };

@@ -11,6 +11,7 @@ import { DeploymentTargetCredentialPrincipalV1Schema } from '@happier-dev/protoc
 import type { PluginJsonSchema } from './identity.js';
 import type { PluginJsonSchemaValidator, ProtocolComposableSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import type { DeploymentTargetContributionV1 as CanonicalDeploymentTargetContributionV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
+import type { DeploymentPostgresBackupScopeV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DeploymentDataParentBranchRefV1ProtocolSchema as canonicalParentBranch,
     type DeploymentDataParentBranchRefV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
 import {
@@ -190,6 +191,11 @@ export interface DeploymentTargetDatabaseRuntimeV1 {
         preparation: DeploymentTargetPreparationBaseV1;
         target: DatabaseManagedDeploymentTargetV1;
     }>, context: PluginAccountActionContext): Promise<DeploymentDatabaseEndpointV1>;
+    /** Optional ownership inventory for a logical Backup of this exact database. */
+    readBackupScope?(input: Readonly<{
+        preparation: DeploymentTargetPreparationBaseV1;
+        target: DatabaseManagedDeploymentTargetV1;
+    }>, context: PluginAccountActionContext): Promise<ReadonlyAuthorDeclaration<DeploymentPostgresBackupScopeV1>>;
     /** Allow the provider's restricted read transport while no read-only role is bound. */
     readonly readFallbackWithoutDataRole?: true;
     listTargets(input: Readonly<{
