@@ -291,4 +291,119 @@ describe('createNativeRuntimeProjectionForHost own-collector sampler preservatio
             await rm(root, { recursive: true, force: true });
         }
     });
+
+    it.each(['record', 'array'] as const)(
+        'preserves aliased service environment bindings without appending a same-name project variable override in %s form (P42-C23)',
+        async form => {
+            const root = await mkdtemp(join(tmpdir(), 'happier-candidate-projection-c23-'));
+            const redaction = createProviderRedactionLease({ values: [] });
+            try {
+                const projectionFile = join(root, 'projection.json');
+                const includeFile = join(root, 'include.json');
+                const interpolationFile = join(root, 'interpolation.env');
+                const emptyEnvironmentFile = join(root, 'empty.env');
+                let selectedNames: readonly string[] = [];
+
+                const model = {
+                    services: {
+                        web: {
+                            image: 'example/app:1',
+                            command: 'use ${K}',
+                            environment: form === 'record'
+                                ? { K: '${web_K:?required}', PG: '${PG:?required}' }
+                                : ['K=${web_K:?required}', 'PG=${PG:?required}'],
+                        },
+                        worker: {
+                            image: 'example/app:1',
+                            environment: form === 'record'
+                                ? { K: '${worker_K:?required}', PG: '${PG:?required}' }
+                                : ['K=${worker_K:?required}', 'PG=${PG:?required}'],
+                        },
+                    },
+                };
+
+                const io: ProjectNativeToolchainIo = {
+                    resolveTool: async () => ({ executablePath: '/docker', version: '29.9.0' }),
+                    async run(request) {
+                        if (request.args.includes('--variables')) {
+                            return {
+                                exitCode: 0,
+                                stdout: JSON.stringify({ K: {}, web_K: {}, worker_K: {}, PG: {} }),
+                            };
+                        }
+                        if (request.args.includes('config')) {
+                            return {
+                                exitCode: 0,
+                                stdout: JSON.stringify({
+                                    services: {
+                                        web: { image: 'example/app:1', environment: { K: '', PG: '' } },
+                                        worker: { image: 'example/app:1', environment: { K: '', PG: '' } },
+                                    },
+                                }),
+                            };
+                        }
+                        throw new Error(`Unexpected command: ${request.args.join(' ')}`);
+                    },
+                };
+
+                const projection = createNativeRuntimeProjectionForHost({
+                    kind: 'configuration',
+                    source: {
+                        environmentId: 'env',
+                        environmentInstanceId: 'instance',
+                        deploymentId: 'deploy',
+                        machineId: 'machine',
+                        installationId: 'installation',
+                        rootPath: root,
+                        manifestFingerprint: 'manifest',
+                        async assertCurrent() {},
+                        async commit() {},
+                        async abort() {},
+                    },
+                    composeArguments: ['compose', '--project-name', 'test'],
+                    io,
+                    assertCurrent: async () => {},
+                    model,
+                    services: ['web', 'worker'],
+                    bindRuntimeEnvironment: true,
+                });
+
+                await projection.prepare({
+                    host: { command: '/docker', args: [], prefix: [], cwd: root, env: { PATH: '/usr/bin' } },
+                    environmentNames: ['K', 'web_K', 'worker_K', 'PG'],
+                    telemetryEnvironmentNames: [],
+                    redaction,
+                    assertCurrent: async () => {},
+                    retainBytes() {},
+                    emptyEnvironmentFile: async () => emptyEnvironmentFile,
+                    emptyValueAlias: async () => 'EMPTY_ALIAS',
+                    files: async names => {
+                        selectedNames = [...names];
+                        return { projectionFile, includeFile, interpolationFile, emptyEnvironmentFile };
+                    },
+                    admitNormalization: async request => ({
+                        command: '/docker',
+                        args: request.args,
+                        cwd: root,
+                        env: request.env,
+                        stdin: request.stdin,
+                        async release() {},
+                    }),
+                });
+
+                const written = JSON.parse(await readFile(projectionFile, 'utf8')) as {
+                    services: { web: { environment: string[] }; worker: { environment: string[] } };
+                };
+
+                expect(selectedNames).toEqual(['K', 'web_K', 'worker_K', 'PG']);
+                expect(written.services.web.environment).toContain('K=${web_K:?required}');
+                expect(written.services.web.environment).not.toContain('K=${K}');
+                expect(written.services.worker.environment).toContain('K=${worker_K:?required}');
+                expect(written.services.worker.environment).not.toContain('K=${K}');
+            } finally {
+                redaction.close();
+                await rm(root, { recursive: true, force: true });
+            }
+        },
+    );
 });
