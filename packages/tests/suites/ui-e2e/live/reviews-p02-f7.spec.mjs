@@ -18,30 +18,26 @@ await replayReviewJourney('P02-F7', async owner => {
     await page.setViewportSize({ width: 1440, height: 1000 });
     await open(page, '/reviews', { activeHome: true });
   }
-  async function chooseRowAction(page, label) {
-    const row = reviewRow(page, reviewId);
-    await row.hover();
-    await row.getByRole('button', { name: /more actions/i }).click();
-    await page.getByText(label, { exact: true }).filter({ visible: true }).last().click();
-  }
   async function changeMembership(page, operation) {
-    const response = page.waitForResponse(response => {
-      const url = new URL(response.url());
-      const request = response.request();
-      return url.origin === home && url.pathname === '/v2/session-organization/resource-space-memberships'
-        && request.method() === 'POST' && request.postDataJSON().resourceId === reviewId
-        && request.postDataJSON().operation === operation;
-    });
-    try {
-      await chooseRowAction(page, operation === 'add' ? `Add to ${name}` : 'Remove from space');
-      const committed = await response;
-      assert.equal(committed.status(), 200);
-      assert.equal((await committed.json()).changed, true);
-      return committed.request().postDataJSON().spaceId;
-    } catch (error) {
-      void response.catch(() => {});
-      throw error;
-    }
+    await reviewRow(page, reviewId).click({ button: 'right' });
+    const label = operation === 'add' ? `Add to ${name}` : 'Remove from this space';
+    const item = page.getByText(label, { exact: true }).filter({ visible: true }).last();
+    await expect(item).toBeVisible();
+    const [committed] = await Promise.all([
+      page.waitForResponse(response => {
+        const url = new URL(response.url());
+        const request = response.request();
+        if (url.origin !== home || url.pathname !== '/v2/session-organization/resource-space-memberships'
+          || request.method() !== 'POST') return false;
+        const membership = request.postDataJSON();
+        return membership?.resourceKind === 'artifact' && membership.resourceId === reviewId
+          && membership.operation === operation;
+      }),
+      item.click(),
+    ]);
+    assert.equal(committed.status(), 200);
+    assert.equal((await committed.json()).changed, true);
+    return committed.request().postDataJSON().spaceId;
   }
   async function addFromAll(page) {
     await openReviews(page);
