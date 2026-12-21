@@ -10,6 +10,7 @@ import { chromium, type Response } from '@playwright/test';
 import {
     ACCOUNT_ERASURE_CONFIRMATION_V1,
     ACCOUNT_ERASURE_HTTP_PATH_V1,
+    AccountErasureResponseV1Schema,
 } from '@happier-dev/protocol/auth/accountErasure';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
@@ -17,6 +18,7 @@ import {
     DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 as configureAction,
     DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 as historyAction,
     DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1 as inventoryAction,
+    DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 as restoreAction,
     DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 as runAction,
     DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1 as pruneAction,
     DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1 as verifyAction,
@@ -32,6 +34,7 @@ import {
     DeploymentBackupVerifyResultV1Schema, DeploymentBackupPruneInputV1Schema,
     DeploymentBackupPruneResultV1Schema, type DeploymentBackupPolicyV1,
 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { DeploymentBackupRestorePrepareInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { DeploymentBackupHistoryResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
 import { createTestAccountRecoveryAuth, createTestAuth, type TestSigningAuth } from '../auth';
 import { startTestDaemon } from '../daemon/daemon';
@@ -43,6 +46,7 @@ function configuration() {
     const { values } = parseArgs({ options: {
         'bed-url': { type: 'string' }, 'home-url': { type: 'string' }, 'home-id': { type: 'string' },
         'app-sha': { type: 'string' }, 'check-config': { type: 'boolean' }, 'check-signed-secret': { type: 'boolean' },
+        'restore-check': { type: 'boolean' },
     } });
     const origin = (value: string | undefined) => {
         const url = new URL(value ?? '');
@@ -55,7 +59,7 @@ function configuration() {
     assert.match(homeId, /^srv_[A-Za-z0-9_-]+$/);
     assert.match(appSha, /^[a-f0-9]{40}$/i);
     return { app: origin(values['bed-url']), home: origin(values['home-url']), homeId, appSha,
-        checkOnly: values['check-config'] === true, checkSignedSecret: values['check-signed-secret'] === true };
+        restoreCheck: values['restore-check'] === true, checkOnly: values['check-config'] === true, checkSignedSecret: values['check-signed-secret'] === true };
 }
 
 async function replay(config: ReturnType<typeof configuration>) {
@@ -368,6 +372,101 @@ async function replay(config: ReturnType<typeof configuration>) {
         assert.equal(verification.backupOperationId, run.operationId);
         assert.equal(verification.snapshotId, manifest.snapshot.snapshotId);
         assert.notEqual(verification.operationId, run.operationId);
+        if (config.restoreCheck) {
+            const backToBackups = new URL(page.url());
+            step = 'read the exact verified snapshot from signed inventory';
+            const verifiedInventory = DeploymentBackupInventoryResultV1Schema.parse(await invoke(inventoryAction, recorded.backupTarget, target));
+            const verified = verifiedInventory.snapshots.find(item => item.snapshot.snapshotId === manifest.snapshot.snapshotId);
+            assert(verified?.verification.kind === 'verified');
+            assert.equal(verified.verification.backupOperationId, run.operationId);
+            assert.equal(verifiedInventory.configRevision, inventory.configRevision);
+            note({ result: 'signed-verified-snapshot', snapshotId: manifest.snapshot.snapshotId, runOperationId: run.operationId });
+
+            const restoreSection = 'project-deployments.environment.settings.backups.operations.restore';
+            const restore = 'project-deployments.restore';
+            const check = visible(`${restore}.check`);
+            const refused = visible(`${restore}.refused`);
+            const confirm = visible(`${restore}.confirm`);
+            const modal = visible(`${restore}.modal`);
+            const closeSheet = modal.getByTestId('modal-card-close').filter({ visible: true });
+            const cancel = visible(`${restore}.cancel`).or(closeSheet).first();
+            const offlineRepository = join(testDir, 'repository-offline');
+            await rename(repository, offlineRepository);
+            try {
+                step = 'observe the signed Restore Check result with the exact repository unavailable';
+                const { configRevision: _configRevision, ...restoreTarget } = recorded.backupTarget;
+                const input = DeploymentBackupRestorePrepareInputV1Schema.parse({ ...restoreTarget, mode: 'prepare',
+                    source: { kind: 'repository', snapshotId: manifest.snapshot.snapshotId, backupOperationId: run.operationId },
+                });
+                const result = await cli(['actions', 'invoke', restoreAction, '--request-id', randomUUID(), ...target,
+                    '--input-json', JSON.stringify(input), '--yes', '--json']);
+                const data = record(result.data);
+                const output = record(record(data.execution).result ?? data.result ?? result.data);
+                const rawCode = result.error?.code ?? output.errorCode ?? output.error;
+                const code = typeof rawCode === 'string' && /^[a-z][a-z_0-9]{0,80}$/.test(rawCode) ? rawCode : undefined;
+                note({ result: 'signed-restore-check', ok: result.ok && output.ok !== false,
+                    kind: output.kind === 'prepared' || output.kind === 'approval_request_created' ? output.kind : undefined, code });
+                assert.equal(result.ok && output.ok !== false, false);
+                assert.equal(code, 'backup_failed');
+            } finally {
+                await rename(offlineRepository, repository);
+            }
+
+            step = 'reopen exact native Backups and find Restore after backup history changes';
+            await open(backToBackups.pathname + backToBackups.search);
+            await visible(`project-deployments.environment.settings.backups.history.${run.operationId}`).waitFor();
+            const openRestore = visible(restoreSection);
+            await openRestore.waitFor();
+            note({ result: 'native-restore-control', available: true });
+            step = 'open the mounted Backups Restore choice sheet';
+            await openRestore.click();
+            await visible(restore).waitFor();
+            note({ result: 'native-restore-sheet', available: true });
+            await cancel.waitFor();
+            note({ result: 'native-restore-opened', close: await closeSheet.isVisible(), wayOut: true });
+            step = 'find the exact snapshot or a settled native inventory result';
+            const choice = visible(`${restore}.choice.${manifest.snapshot.snapshotId}`);
+            const choicesFailed = visible(`${restore}.choices.failed`);
+            const choicesEmpty = visible(`${restore}.choices.empty`);
+            await choice.or(choicesFailed).or(choicesEmpty).first().waitFor();
+            note({ result: 'native-restore-choices', exact: await choice.isVisible(), failed: await choicesFailed.isVisible(),
+                empty: await choicesEmpty.isVisible(), cancel: await cancel.isVisible() });
+            assert(await cancel.isVisible(), 'Restore choices must keep a way out');
+            assert(await choice.isVisible(), 'Native choices must include the exact verified snapshot');
+            step = 'select the exact verified snapshot and reach Check';
+            await choice.click();
+            await check.waitFor();
+            note({ result: 'native-snapshot-selected', snapshotId: manifest.snapshot.snapshotId, runOperationId: run.operationId });
+
+            await rename(repository, offlineRepository);
+            try {
+                step = 'observe the completed native Restore Check on the same unavailable repository';
+                await check.click();
+                const settled = refused.or(confirm).or(visible('inbox.request.header')).or(visible('actions.confirmation-review.decision-approve')).first();
+                await settled.waitFor({ timeout: 180_000 });
+                note({ result: 'mounted-restore-check', refused: await refused.isVisible(), confirm: await confirm.isVisible(),
+                    cancel: await cancel.isVisible() });
+                assert(await cancel.isVisible(), 'Restore Check must keep a way out');
+                assert(await refused.isVisible(), 'Unavailable repository must show the exact Restore refusal');
+                assert.equal(await confirm.isVisible(), false);
+            } finally {
+                await rename(offlineRepository, repository);
+            }
+
+            step = 'retry the same Check after the repository reconnects and Cancel the prepared Restore';
+            await check.click();
+            await confirm.waitFor({ timeout: 180_000 });
+            await cancel.click();
+            await visible(restoreSection).waitFor();
+            await confirm.waitFor({ state: 'hidden' });
+            const history = DeploymentBackupHistoryResultV1Schema.parse(await invoke(historyAction, recorded.backupTarget, target));
+            assert.equal(history.lastSuccessfulBackup?.operationId, run.operationId);
+            assert.equal(history.lastVerification?.operationId, verification.operationId);
+            note({ result: 'restore-review-refusal-and-recovery', snapshotId: manifest.snapshot.snapshotId,
+                environmentId: row.id, confirmationCancelled: true });
+            return;
+        }
+
         step = 'read the exact completed Run and Verify operations from signed History';
         const history = DeploymentBackupHistoryResultV1Schema.parse(await invoke(historyAction, recorded.backupTarget, target));
         assert.equal(history.history.entries.find(item => item.operationId === run.operationId)?.action, 'backup');
@@ -506,8 +605,10 @@ async function replay(config: ReturnType<typeof configuration>) {
                 }
                 assert.equal(result.status, 200);
                 assert.equal((await fetch(new URL('/v1/account/profile', config.home), { headers, redirect: 'error' })).status, 401);
-                accountErased = true;
-                console.log('Disposable Account erased and former credential refused.');
+                const outcome = AccountErasureResponseV1Schema.parse(await result.json());
+                accountErased = outcome.status === 'deleted';
+                console.log(JSON.stringify({ transition: 'account-retirement', status: outcome.status, formerCredential: 401 }));
+                if (!accountErased) cleanupFailures.push('confirm terminal Account erasure');
             } catch {
                 cleanupFailures.push('erase or verify the disposable Account');
             }
