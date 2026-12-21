@@ -1099,7 +1099,6 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           networkMark={props.networkMark}
           narrow={narrow}
           design={plugins.design}
-          seo={plugins.seo}
           intents={{ ...composer, close: (result) => { showComposer(false); setPosted(result ?? null); props.onComposerClose?.(); } }}
           {...(props.composerContextHost ? { contextHost: props.composerContextHost } : {})}
           {...(props.initialComposeMedia ? { initialMedia: props.initialComposeMedia } : {})}

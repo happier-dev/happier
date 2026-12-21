@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Image } from 'react-native';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import {
   Badge,
@@ -135,7 +136,6 @@ export type SocialComposerProps = Readonly<{
   networkMark: SocialNetworkMark;
   narrow: boolean;
   design: SocialOptionalPlugin;
-  seo: SocialOptionalPlugin;
   intents: SocialComposerIntents;
   contextHost?: Pick<PluginUiHostApi, 'publishCurrentUiContext'>;
   /** Images handed over with the new post (Happier Design's Send to Social). */
@@ -286,7 +286,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const [keywordSelection, setKeywordSelection] = useState<{ campaign: string; ids: readonly string[] }>();
   const host = usePluginHostApi();
   const tag = campaign.trim();
-  const [keywordLists, reloadKeywordLists] = useSocialRead(host, tag && props.seo === 'available' ? readCampaignKeywordLists : null);
+  const [keywordLists, reloadKeywordLists] = useSocialRead(host, tag ? readCampaignKeywordLists : null);
   const [when, setWhen] = useState<'now' | 'schedule'>('now');
   const scheduleTime = useSocialScheduleTime(clock.now + 3_600_000);
   const [busy, setBusy] = useState(false);
@@ -376,14 +376,18 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     chosen.find((target) => targetKey(target.account) === previewId) ?? chosen[0];
   const known = props.campaigns.find((entry) => entry.tag === tag);
   const choices = keywordLists?.status === 'fulfilled' ? keywordLists.value : undefined;
+  const keywordListsUnavailable = keywordLists?.status === 'rejected' && isPluginError(keywordLists.reason)
+    && (keywordLists.reason.code === 'plugin_action_not_found' || keywordLists.reason.code === 'plugin_action_disabled'
+      || keywordLists.reason.diagnostics?.some(({ code }) => code === 'plugin_action_not_found' || code === 'plugin_action_disabled') === true);
   const selectedKeywordLists = keywordSelection?.campaign === tag ? keywordSelection.ids : known?.keywordListIds ?? [];
-  const attachedKeywordLists = choices ? selectedKeywordLists.filter(id => choices.some(list => list.id === id)) : selectedKeywordLists;
+  const attachedKeywordLists = keywordListsUnavailable ? [] : choices
+    ? selectedKeywordLists.filter(id => choices.some(list => list.id === id)) : selectedKeywordLists;
   const scheduledAt = when === 'schedule' ? scheduleTime.instant : null;
   const draft: SocialComposerDraft = {
     text: text.trim(),
     accounts: chosen.map((target) => targetAccount(target.account)),
     ...(tag === '' ? {} : { campaign: tag }),
-    ...(attachedKeywordLists.length > 0 && props.seo === 'available'
+    ...(attachedKeywordLists.length > 0
       ? { keywordListIds: attachedKeywordLists }
       : {}),
     scheduledAt,
@@ -710,18 +714,18 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           autoCorrect={false}
           testID="social.compose.campaign"
         />
-        {tag === '' ? null : props.seo === 'unavailable' ? (
+        {tag && keywordListsUnavailable ? (
           <Text
             variant="meta"
             tone="secondary"
             testID="social.compose.keywordsMissing"
             value={t(
               'plugins.social.compose.keywords.missing',
-              'Happier SEO isn\u2019t installed, so this draft uses no Keyword Lists.',
+              'Happier SEO Keyword Lists are unavailable, so this draft uses none.',
             )}
           />
         ) : null}
-        {tag && props.seo === 'available' && attachedKeywordLists.length > 0 ? (
+        {tag && attachedKeywordLists.length > 0 ? (
           <Row gap="xsmall" align="center" testID="social.compose.keywords">
             <Badge>
               {t('plugins.social.compose.keywords', '{count} Keyword Lists', {
@@ -751,7 +755,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             ))}
           </ItemGroup>
         ) : null}
-        {tag && keywordLists?.status === 'rejected' ? (
+        {tag && keywordLists?.status === 'rejected' && !keywordListsUnavailable ? (
           <Button variant="secondary" title={t('plugins.social.compose.retryKeywordLists', 'Retry loading Keyword Lists')}
             onPress={reloadKeywordLists} />
         ) : null}

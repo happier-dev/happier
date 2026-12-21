@@ -2042,6 +2042,42 @@ describe('Growth → Social → New post', () => {
     })).toBeDefined());
   });
 
+  it('reads and retries the Campaign Keyword Lists despite a discovery refusal', async () => {
+    const sent: unknown[] = [];
+    const readLists = vi.fn()
+      .mockRejectedValueOnce(new PluginError({ code: 'unavailable', retryable: true }))
+      .mockResolvedValue({ items: [{ id: 'release-list', name: 'Release notes' }, { id: 'copy-list', name: 'Canonical copy' }], nextCursor: null });
+    const page = await liveComposer(['x'], (_, input) => {
+      sent.push(input);
+      return { status: 'published' };
+    }, {}, {
+      'action.spec.get': () => { throw new PluginError({ code: 'unavailable' }); },
+      [SEO_ACTION_IDS.keywordsList]: readLists,
+    });
+
+    expect(readLists).not.toHaveBeenCalled();
+    await enterText('Campaign tag', 'lumen');
+    await page.press(await page.findByRole('button', { name: 'Retry loading Keyword Lists' }));
+    await page.press(await page.findByRole('checkbox', { name: 'Canonical copy' }));
+    expect(await page.queryByRole('checkbox', { name: 'Release notes' })).toBeDefined();
+    expect(byTestId('social.compose.keywordsMissing')).toBeNull();
+    await page.press(await buttonNamed(page, 'Post to 1 accounts'));
+    expect(sent).toEqual([expect.objectContaining({ campaign: 'lumen', keywordListIds: ['copy-list'] })]);
+  });
+
+  it('distinguishes disabled Campaign Keyword Lists from a failed read that can be retried', async () => {
+    const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
+      'action.spec.get': () => ({}),
+      [SEO_ACTION_IDS.keywordsList]: () => {
+        throw new PluginError({ code: 'denied', diagnostics: [{ code: 'plugin_action_disabled', severity: 'warning' }] });
+      },
+    });
+
+    await enterText('Campaign tag', 'lumen');
+    await vi.waitFor(() => expect(byTestId('social.compose.keywordsMissing')).not.toBeNull());
+    expect(await page.queryByRole('button', { name: 'Retry loading Keyword Lists' })).toBeUndefined();
+  });
+
   it('carries a known campaign tag with its Keyword Lists', async () => {
     await postsPage({ compose: true, plugins: ALL_PLUGINS });
     await enterText('Campaign tag', 'launch-1-43');
