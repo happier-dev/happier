@@ -180,7 +180,13 @@ export function useMachineDaemonReadTarget(input: MachineDaemonReadTargetInput):
     /** A person's Retry while this target admits no read. A running read is renewed at its own store. */
     retry: () => void;
 }> {
-    const identity = useMachineDaemonReadIdentities([input])[0]!;
+    const singleInput = React.useMemo<readonly MachineDaemonReadTargetInput[]>(() => [{
+        machineId: input.machineId,
+        serverId: input.serverId,
+        expectedAccountId: input.expectedAccountId,
+        enabled: input.enabled,
+    }], [input.enabled, input.expectedAccountId, input.machineId, input.serverId]);
+    const identity = useMachineDaemonReadIdentities(singleInput)[0]!;
     const { key, accountBinding: binding } = identity;
     const serverId = key.serverId;
     const presence = useMachinePresenceSummary(serverId, input.machineId);

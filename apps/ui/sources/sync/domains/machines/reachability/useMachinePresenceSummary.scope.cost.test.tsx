@@ -412,4 +412,92 @@ describe('useMachinePresenceSummary scoped storage subscription cost contracts',
             await screen.unmount();
         }
     });
+
+    it('shares one presence source, one storage subscription, and one delivery across 20 sibling useMachinePresenceSummary consumers of the same Machine', async () => {
+        const now = Date.now();
+        const machineA = createMachineFixture({
+            id: 'machine-a',
+            active: true,
+            activeAt: now,
+            updatedAt: now,
+            metadataVersion: 1,
+            presenceProtocolVersion: 1,
+            metadata: { ...createMachineFixture().metadata!, displayName: 'Shared Box', host: 'shared.local' },
+        });
+        await publishMachineInventoryForTest({ serverId: HOME_A, accountId: 'account-a' }, [machineA]);
+
+        let machineSubRegistrations = 0;
+        const CONSUMER_COUNT = 20;
+        const names = new Array<string | null>(CONSUMER_COUNT).fill(null);
+        const reachabilities = new Array<MachinePresenceSummary['reachability'] | null>(CONSUMER_COUNT).fill(null);
+        let equalFilteredCommits = 0;
+
+        const sameReachability = (left: MachinePresenceSummary, right: MachinePresenceSummary) =>
+            left.reachability === right.reachability && left.machineIsKnown === right.machineIsKnown;
+
+        function SiblingConsumer({ index }: Readonly<{ index: number }>) {
+            const summary = useMachinePresenceSummary(HOME_A, machineA.id);
+            names[index] = summary.name;
+            reachabilities[index] = summary.reachability;
+            return null;
+        }
+
+        function ReachabilityOnlyConsumer() {
+            useMachinePresenceSummary(HOME_A, machineA.id, undefined, sameReachability);
+            return null;
+        }
+
+        const delivery = observeStorageSubscriptionDeliveries((paths) => {
+            const matched = isMachinePresenceStoragePath(paths);
+            if (matched) machineSubRegistrations += 1;
+            return matched;
+        });
+        const screen = await renderScreen(
+            <>
+                {Array.from({ length: CONSUMER_COUNT }, (_, index) => (
+                    <SiblingConsumer key={index} index={index} />
+                ))}
+                <React.Profiler id="reachability-only" onRender={() => { equalFilteredCommits += 1; }}>
+                    <ReachabilityOnlyConsumer />
+                </React.Profiler>
+            </>,
+        );
+        try {
+            await waitForHomeGovernance(() => expect(reachabilities.every(value => value === 'reachable')).toBe(true));
+            expect(names.every(name => name === 'Shared Box')).toBe(true);
+            // 21 mounted consumers of (HOME_A, machine-a) share 1 storage subscription per scope phase instead of 21.
+            expect(machineSubRegistrations).toBeLessThanOrEqual(2);
+
+            // Target Machine rename delivers through the single shared subscription once (not 21x),
+            // updates all 20 full consumers, and keeps the areEqual-filtered consumer at 0 commits.
+            delivery.reset();
+            equalFilteredCommits = 0;
+            await act(async () => {
+                storage.getState().applyMachines([{
+                    ...machineA,
+                    seq: 2,
+                    updatedAt: now + 5_000,
+                    metadataVersion: 2,
+                    presenceProtocolVersion: 1,
+                    metadata: { ...machineA.metadata!, displayName: 'Shared Box Renamed' },
+                }], false, { sourceServerId: HOME_A, sourceAccountId: 'account-a' });
+            });
+            expect(delivery.count).toBe(1);
+            expect(names.every(name => name === 'Shared Box Renamed')).toBe(true);
+            expect(equalFilteredCommits).toBe(0);
+
+            // Target Machine offline transition wakes the areEqual-filtered consumer as well.
+            await act(async () => {
+                storage.getState().applyMachineActivityUpdates(
+                    [{ id: machineA.id, active: false, activeAt: now + 10_000 }],
+                    { sourceServerId: HOME_A, sourceAccountId: 'account-a' },
+                );
+            });
+            expect(reachabilities.every(value => value === 'unreachable')).toBe(true);
+            expect(equalFilteredCommits).toBeGreaterThan(0);
+        } finally {
+            delivery.restore();
+            await screen.unmount();
+        }
+    });
 });

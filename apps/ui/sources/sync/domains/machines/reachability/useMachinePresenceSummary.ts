@@ -57,6 +57,100 @@ export type MachinePresenceSummary = Readonly<{
     lastSeenAt?: number | null;
 }>;
 
+const EMPTY_MACHINE_PRESENCE_SUMMARY: MachinePresenceSummary = Object.freeze({
+    name: null,
+    sentenceName: null,
+    homeDir: null,
+    reachability: 'unknown',
+    lastSeenAt: null,
+    machineIsKnown: false,
+    nativeState: null,
+    nativeReady: null,
+    presenceOnline: null,
+});
+
+function projectMachinePresenceSummaryRow(
+    store: ReturnType<typeof getStorage>,
+    targetServerId: string | null,
+    scope: ReturnType<typeof useMachinePresenceScope>,
+    machine: Machine | null,
+    previous: MachinePresenceSummary | undefined,
+    nowMs: number,
+    resolveScopeId: ProfileScopeResolver,
+): MachinePresenceSummary {
+    const inventory = machine && targetServerId
+        ? machineInventoryPresentation(store).home(store.getState(), targetServerId, 'name') : null;
+    const name = machine ? getMachineDisplayName(machine, inventory ?? []).trim() || null : null;
+    const sentenceName = machine ? getMachineSentenceName(machine, name ?? undefined) : null;
+    const homeDir = machine?.metadata?.homeDir?.trim() || null;
+    const reachability = machine ? resolveMachineReachability(scope, machine, nowMs, resolveScopeId) : 'unknown';
+    const machineIsKnown = Boolean(machine);
+    const activeAt = machine ? readMachineActivity(machine).activeAt : null;
+    const nativeState = machine?.managedInputRuntime?.state ?? null;
+    const nativeReady = machine?.managedInputRuntime?.nativeReady ?? null;
+    const presenceOnline = machine ? isMachineOnline(machine, nowMs) : null;
+    const lastSeenAt = reachability === 'unreachable' && machine && presenceOnline === false
+        && typeof activeAt === 'number' && activeAt > 0
+        ? activeAt : null;
+    return previous && previous.name === name && previous.sentenceName === sentenceName && previous.homeDir === homeDir
+        && previous.reachability === reachability && previous.lastSeenAt === lastSeenAt && previous.machineIsKnown === machineIsKnown
+        && previous.nativeState === nativeState && previous.nativeReady === nativeReady && previous.presenceOnline === presenceOnline
+        ? previous : { name, sentenceName, homeDir, reachability, lastSeenAt, machineIsKnown, nativeState, nativeReady, presenceOnline };
+}
+
+function createMachinePresenceSummarySource(
+    store: ReturnType<typeof getStorage>,
+    targetServerId: string | null,
+    machineId: string,
+    scope: ReturnType<typeof useMachinePresenceScope>,
+) {
+    let inventory: readonly Machine[] | null | undefined;
+    let selected: readonly (Machine | null)[] = [null];
+    const ids = [machineId] as const;
+    const readMachines = (resolveScopeId: ProfileScopeResolver = captureServerProfileScopeResolver()) => {
+        const state = store.getState();
+        const activeServerId = getActiveServerSnapshot().serverId;
+        const serverId = targetServerId || activeServerId;
+        if (!serverId) return [state.machines[machineId] ?? null];
+        const machines = resolveServerScopedMachines({
+            serverId, activeServerId,
+            get activeMachines() { return Object.values(state.machines); },
+            machineListByServerId: state.machineListByServerId,
+            machineListStatusByServerId: state.machineListStatusByServerId,
+        }, resolveScopeId);
+        if (machines !== inventory) {
+            inventory = machines;
+            selected = selectMachineInventoryRowsById(machines, ids);
+        }
+        return selected;
+    };
+    const project = createOrderedPresenceProjection(
+        readMachines,
+        [] as readonly MachinePresenceSummary[],
+        (machine, previous, nowMs, resolveScopeId): MachinePresenceSummary =>
+            projectMachinePresenceSummaryRow(store, targetServerId, scope, machine, previous, nowMs, resolveScopeId),
+    );
+    const readSnapshot = (...args: Parameters<typeof project>): MachinePresenceSummary => project(...args)[0] ?? EMPTY_MACHINE_PRESENCE_SUMMARY;
+    return createMachinePresenceSnapshotSource(
+        readMachines,
+        readSnapshot,
+        [{ serverId: targetServerId, machineIds: ids }],
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        rawInventorySelection,
+    );
+}
+
+type SharedSummarySource = Readonly<{ source: ReturnType<typeof createMachinePresenceSummarySource> }> & { mounted: number };
+/**
+ * Single-Machine presence summary is a pure function of `(Home, Machine, Account scope)`.
+ * Table rows, cells, demand hooks and panels on the same Machine share one attachment and one
+ * derivation per tick; an entry lives only while at least one consumer is mounted.
+ */
+const sharedSummarySources = new Map<string, SharedSummarySource>();
+
 export function useMachinePresenceSummary(
     serverId: string | null | undefined,
     machineId: string | null | undefined,
@@ -64,10 +158,50 @@ export function useMachinePresenceSummary(
     /** A caller reading only some facts: an equal summary keeps its identity and wakes nothing. */
     areEqual?: (left: MachinePresenceSummary, right: MachinePresenceSummary) => boolean,
 ): MachinePresenceSummary {
-    const areSummariesEqual = React.useMemo(() => areEqual
-        ? (left: readonly MachinePresenceSummary[], right: readonly MachinePresenceSummary[]) => areEqual(left[0]!, right[0]!)
-        : undefined, [areEqual]);
-    return useMachinePresenceSummaries(serverId, [machineId ?? ''], suppliedLifetime, areSummariesEqual)[0]!;
+    const store = getStorage();
+    const trimmedMachineId = machineId?.trim() ?? '';
+    const hasMachine = trimmedMachineId.length > 0;
+    const targetServerId = serverId?.trim() || getActiveServerSnapshot().serverId;
+    const scope = useMachinePresenceScope(hasMachine ? targetServerId : null, hasMachine ? suppliedLifetime : null);
+    const key = hasMachine
+        ? `${targetServerId ?? ''}\u0000${trimmedMachineId}\u0000${scope ? serverAccountScopeKeySuffix(scope) : ''}`
+        : '';
+    const entry = React.useMemo(() => {
+        if (!hasMachine) return null;
+        const existing = sharedSummarySources.get(key);
+        if (existing) return existing;
+        const created: SharedSummarySource = {
+            source: createMachinePresenceSummarySource(store, targetServerId, trimmedMachineId, scope),
+            mounted: 0,
+        };
+        sharedSummarySources.set(key, created);
+        return created;
+        // `scope` and `targetServerId`/`trimmedMachineId` are identified by `key`; equal scopes share one derivation.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [hasMachine, key, store]);
+    React.useEffect(() => {
+        if (!entry) return;
+        entry.mounted += 1;
+        if (!sharedSummarySources.has(key)) sharedSummarySources.set(key, entry);
+        return () => {
+            entry.mounted -= 1;
+            if (entry.mounted === 0 && sharedSummarySources.get(key) === entry) sharedSummarySources.delete(key);
+        };
+    }, [entry, key]);
+    const held = React.useRef<{ key: string; value: MachinePresenceSummary } | null>(null);
+    const subscribe = entry ? entry.source.subscribe : subscribeToNoMembership;
+    const getSnapshot = React.useCallback(() => {
+        if (!entry) return EMPTY_MACHINE_PRESENCE_SUMMARY;
+        const next = entry.source.getSnapshot();
+        if (!areEqual) return next;
+        const previous = held.current;
+        if (previous && previous.key === key && (previous.value === next || areEqual(previous.value, next))) {
+            return previous.value;
+        }
+        held.current = { key, value: next };
+        return next;
+    }, [areEqual, entry, key]);
+    return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 /** All-machines daemon reads share the same pushed presence lifecycle. */
@@ -109,26 +243,8 @@ export function useMachinePresenceSummaries(
         };
     }, [store, targetServerId, ids, hasMachine]);
     const readSnapshot = React.useMemo(() => createOrderedPresenceProjection(
-        readMachines, cached.current, (machine, previous, nowMs, resolveScopeId): MachinePresenceSummary => {
-            const inventory = machine && targetServerId
-                ? machineInventoryPresentation(store).home(store.getState(), targetServerId, 'name') : null;
-            const name = machine ? getMachineDisplayName(machine, inventory ?? []).trim() || null : null;
-            const sentenceName = machine ? getMachineSentenceName(machine, name ?? undefined) : null;
-            const homeDir = machine?.metadata?.homeDir?.trim() || null;
-            const reachability = machine ? resolveMachineReachability(scope, machine, nowMs, resolveScopeId) : 'unknown';
-            const machineIsKnown = Boolean(machine);
-            const activeAt = machine ? readMachineActivity(machine).activeAt : null;
-            const nativeState = machine?.managedInputRuntime?.state ?? null;
-            const nativeReady = machine?.managedInputRuntime?.nativeReady ?? null;
-            const presenceOnline = machine ? isMachineOnline(machine, nowMs) : null;
-            const lastSeenAt = reachability === 'unreachable' && machine && presenceOnline === false
-                && typeof activeAt === 'number' && activeAt > 0
-                ? activeAt : null;
-            return previous && previous.name === name && previous.sentenceName === sentenceName && previous.homeDir === homeDir
-                && previous.reachability === reachability && previous.lastSeenAt === lastSeenAt && previous.machineIsKnown === machineIsKnown
-                && previous.nativeState === nativeState && previous.nativeReady === nativeReady && previous.presenceOnline === presenceOnline
-                ? previous : { name, sentenceName, homeDir, reachability, lastSeenAt, machineIsKnown, nativeState, nativeReady, presenceOnline };
-        },
+        readMachines, cached.current, (machine, previous, nowMs, resolveScopeId): MachinePresenceSummary =>
+            projectMachinePresenceSummaryRow(store, targetServerId, scope, machine, previous, nowMs, resolveScopeId),
     ), [readMachines, scope, store, targetServerId]);
     const publish = React.useCallback((...args: Parameters<typeof readSnapshot>) =>
         cached.current = readSnapshot(...args), [readSnapshot]);
