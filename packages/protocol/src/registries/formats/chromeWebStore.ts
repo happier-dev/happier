@@ -14,6 +14,9 @@ const SEARCH_RPC = 'zTyKYc';
 const TYPEAHEAD_RPC = 'QcU9bc';
 const DETAIL_RPC = 'xY2Ddd';
 const STORE_ID = /^[a-p]{32}$/u;
+const UPDATE_URL = 'https://clients2.google.com/service/update2/crx?prodversion=130.0&acceptformat=crx3';
+// Match Chromium's extension updater limit for the serialized URL.
+const MAX_UPDATE_URL_LENGTH = 2_000;
 
 type StoreResult = Readonly<{ extensionId: string; title: string; description?: string; iconUrl?: string; website?: string; category?: string; publisher?: string; version?: string; installs?: number; updatedAt?: number; permissions?: readonly string[]; manifest?: Readonly<Record<string, unknown>> }>;
 
@@ -142,8 +145,14 @@ async function readDiscoveryListings(ctx: RegistryFetchContextV1, source: Regist
   const items = new Map<string, StoreResult>();
   const groups: DiscoveryGroup[] = [];
   let featuredItem: string | undefined;
-  for (const route of routes) {
-    const response = await ctx.http.getText(`https://chromewebstore.google.com${route.path}`, { source });
+  const pages = routes.map(route => {
+    const page = ctx.http.getText(`https://chromewebstore.google.com${route.path}`, { source });
+    // Preserve the first failure in browse order while the other reads are in flight.
+    void page.catch(() => undefined);
+    return page;
+  });
+  for (const [index, route] of routes.entries()) {
+    const response = await pages[index]!;
     if (!response.ok) throw new RegistryFetchErrorV1(response.status);
     const parsed = parseChromeWebStoreSsrListingsV1(response.value);
     if (!parsed.length) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
@@ -173,6 +182,73 @@ function summary(source: RegistrySourceV1, item: StoreResult): RegistryItemSumma
 }
 
 function digest(item: StoreResult): string { return `sha256:${bytesToHex(sha256(new TextEncoder().encode(createCanonicalJsonSigningInput(normalizeStrictJsonValue(item)))))}`; }
+
+function* updateRequests(extensionIds: Iterable<string>) {
+  let url = UPDATE_URL;
+  let batch: string[] = [];
+  for (const extensionId of extensionIds) {
+    if (!STORE_ID.test(extensionId)) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+    const query = `&${new URLSearchParams({ x: `id=${extensionId}&uc` })}`;
+    if (url.length + query.length > MAX_UPDATE_URL_LENGTH) {
+      yield { url, batch };
+      url = UPDATE_URL;
+      batch = [];
+    }
+    url += query;
+    batch.push(extensionId);
+  }
+  if (batch.length > 0) yield { url, batch };
+}
+
+function updateAttributes(attributes: string): Map<string, string> {
+  const parsed = new Map<string, string>();
+  for (const [, name, doubleQuoted, singleQuoted] of attributes.matchAll(/\s+([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/gu)) {
+    if (parsed.has(name!)) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+    parsed.set(name!, doubleQuoted ?? singleQuoted!);
+  }
+  return parsed;
+}
+
+function readUpdateChecks(xml: string, batch: readonly string[]) {
+  const requested = new Set(batch);
+  const checks = new Map<string, { status: string | undefined; hash: string | undefined }>();
+  for (const app of xml.matchAll(/<app(\s[^>]*?)(?:\/>|>([\s\S]*?)<\/app\s*>)/gu)) {
+    const id = updateAttributes(app[1]!).get('appid');
+    if (!id || !requested.has(id)) continue;
+    const updates = [...(app[2] ?? '').matchAll(/<updatecheck(\s[^>]*)>/gu)];
+    if (checks.has(id) || updates.length !== 1) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+    const attributes = updateAttributes(updates[0]![1]!);
+    checks.set(id, { status: attributes.get('status'), hash: attributes.get('hash_sha256') });
+  }
+  return checks;
+}
+
+type UpdateTarget = Readonly<{ extensionId: string; itemId: string; ref: RegistryContentRefV1 }>;
+
+export async function readChromeWebStoreLatestV1(ctx: RegistryFetchContextV1,
+  items: readonly UpdateTarget[], source?: RegistrySourceV1): Promise<ReadonlyMap<string, RegistryContentRefV1 | 'removed'>> {
+  const grouped = new Map<string, UpdateTarget[]>();
+  for (const item of items) {
+    const targets = grouped.get(item.extensionId);
+    if (targets) targets.push(item);
+    else grouped.set(item.extensionId, [item]);
+  }
+  const result = new Map<string, RegistryContentRefV1 | 'removed'>();
+  for (const { url, batch } of updateRequests(grouped.keys())) {
+    const response = await ctx.http.getText(url, { source });
+    if (!response.ok) throw new RegistryFetchErrorV1(response.status);
+    const checks = readUpdateChecks(response.value, batch);
+    for (const extensionId of batch) {
+      const check = checks.get(extensionId);
+      let updated: RegistryContentRefV1 | undefined;
+      if (check?.status === 'ok' && check.hash && /^[a-f0-9]{64}$/iu.test(check.hash)) {
+        updated = { kind: 'content', digest: `sha256:${check.hash.toLowerCase()}` };
+      } else if (check?.status !== 'noupdate') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+      for (const { itemId, ref } of grouped.get(extensionId)!) result.set(itemId, updated ?? (ref.kind === 'content' ? ref : 'removed'));
+    }
+  }
+  return result;
+}
 
 export const chromeWebStoreRegistryAdapterV1: RegistryFormatAdapterV1 = {
   format: 'chrome-web-store', kinds: ['browserExtension'], browserFetchable: () => false, supportsQuery: true,
@@ -205,20 +281,8 @@ export const chromeWebStoreRegistryAdapterV1: RegistryFormatAdapterV1 = {
       payload: { kind: 'browserExtension' as const, extension, ref, ...(listing ? { listing } : {}) }, fetchedAt: Date.now() };
     return value;
   },
-  async latest(ctx, items: readonly RegistryRemoteProvenanceV1[], options): Promise<ReadonlyMap<string, RegistryContentRefV1 | 'removed'>> {
-    const result = new Map<string, RegistryContentRefV1 | 'removed'>();
-    for (const item of items) {
-      const url = new URL('https://clients2.google.com/service/update2/crx');
-      url.searchParams.set('prodversion', '130.0'); url.searchParams.set('acceptformat', 'crx3');
-      url.searchParams.set('x', `id=${item.itemId}&uc`);
-      const response = await ctx.http.getText(url.toString(), { source: options?.source });
-      if (!response.ok) throw new RegistryFetchErrorV1(response.status);
-      const match = /<updatecheck\b[^>]*\bstatus=["']ok["'][^>]*\bhash_sha256=["']([a-f0-9]{64})["']/iu.exec(response.value)
-        ?? /<updatecheck\b[^>]*\bhash_sha256=["']([a-f0-9]{64})["'][^>]*\bstatus=["']ok["']/iu.exec(response.value);
-      if (!match) { if (/status=["']noupdate["']/iu.test(response.value)) result.set(item.itemId, item.ref.kind === 'content' ? item.ref : 'removed'); else throw new RegistryFetchErrorV1({ state: 'invalid_source' }); }
-      else result.set(item.itemId, { kind: 'content', digest: `sha256:${match[1]!.toLowerCase()}` });
-    }
-    return result;
+  latest(ctx, items: readonly RegistryRemoteProvenanceV1[], options) {
+    return readChromeWebStoreLatestV1(ctx, items.map(item => ({ ...item, extensionId: item.itemId })), options?.source);
   },
 };
 

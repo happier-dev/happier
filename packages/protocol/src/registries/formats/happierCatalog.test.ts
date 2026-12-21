@@ -43,6 +43,33 @@ describe('curated picks through the registered catalog and target reader', () =>
       daemonFetch: async () => { throw new Error('Picks must not fetch a daemon'); } });
     return { host, http, catalog, reads, unavailable: (status: Exclude<RegistrySourceStatusV1, { state: 'ok' }> = { state: 'unreachable' }) => { failure = status; } };
   }
+  it('checks one upstream extension for two catalog aliases and retains each installed ref on no update', async () => {
+    const { catalog, http } = fixture();
+    const extensionId = 'c'.repeat(32);
+    catalog.browserExtensions = ['first', 'second'].map(itemId => ({
+      itemId, title: itemId, extension: { kind: 'webStore', extensionId },
+    }));
+    const installed = catalog.browserExtensions.map((entry, index) => ({
+      key: entry.itemId,
+      provenance: {
+        itemId: entry.itemId, sourceId: source.id, sourceUrl: source.url, format: source.format,
+        ref: { kind: 'content', digest: `sha256:${String(index + 1).repeat(64)}` } as const, importedAt: 0,
+      },
+    }));
+    const requests: string[][] = [];
+    const result = await checkRegistryUpstreamV1({ http: {
+      ...http,
+      async getText(url) {
+        requests.push(new URL(url).searchParams.getAll('x'));
+        return { ok: true, fetchedAt: 1, value: `<gupdate><app appid="${extensionId}" status="ok"><updatecheck status="noupdate"/></app></gupdate>` };
+      },
+    } }, { items: installed, sources });
+    expect(result).toEqual(new Map(installed.map(({ key, provenance }) => [
+      key, { state: 'current', latest: provenance.ref },
+    ])));
+    expect(requests).toEqual([[`id=${extensionId}&uc`]]);
+  });
+
   it('lists a hundred old pointers without any target work, then reads only the selected pinned target', async () => {
     const { host, catalog, reads } = fixture();
     catalog.picks = Array.from({ length: 100 }, (_, index) => ({ kind: 'skill', format: 'git',

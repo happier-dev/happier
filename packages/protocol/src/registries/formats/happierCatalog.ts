@@ -11,7 +11,7 @@ import { registryPluginItemV1, registryPluginSummaryV1, registryPluginSupportsKi
 import { bindRegistryMarketplaceCatalogV1 } from './registryMarketplaceCatalogBindingV1.js';
 import { HappierAppCatalogV1Schema, latestHappierAppCatalogRefsV1, listHappierAppCatalogV1, readHappierAppCatalogItemV1 } from './happierAppCatalog.js';
 import { readHappierBrowserExtensionCatalogItemV1, registryBrowserExtensionSummaryV1 } from './happierBrowserExtensionCatalog.js';
-import { chromeWebStoreRegistryAdapterV1 } from './chromeWebStore.js';
+import { readChromeWebStoreLatestV1 } from './chromeWebStore.js';
 import { RegistryStarterCatalogV1Schema } from '../registryStarterV1.js';
 import { listHappierStarterCatalogV1, readHappierStarterCatalogItemV1, parseStarterCatalogV1 } from './happierStarterCatalog.js';
 import type { RegistryBrowserExtensionCatalogEntryV1 } from '../registryBrowserExtensionV1.js';
@@ -241,13 +241,17 @@ export const happierCatalogRegistryAdapterV1: RegistryFormatAdapterV1 = {
         if (ref !== undefined) result.set(item.catalogId, ref);
       }
     }));
-    for (const item of items) {
-      if (item.format !== 'happier-catalog') continue;
+    const selected = items.flatMap(item => {
+      if (item.format !== 'happier-catalog') return [];
       const browser = catalog.browserExtensions?.find(entry => entry.itemId === item.itemId);
-      if (!browser) continue;
-      const target: RegistryRemoteProvenanceV1 = { sourceId: 'builtin:chrome-web-store', sourceUrl: 'https://chromewebstore.google.com', format: 'chrome-web-store', itemId: browser.extension.extensionId, ref: item.ref, importedAt: item.importedAt };
-      const latest = await chromeWebStoreRegistryAdapterV1.latest(ctx, [target], { source: { id: 'builtin:chrome-web-store', title: 'Chrome Web Store', format: 'chrome-web-store', kinds: ['browserExtension'], url: 'https://chromewebstore.google.com', enabled: true, addedAt: 0 } });
-      result.set(item.itemId, latest.get(browser.extension.extensionId) ?? 'removed');
+      return browser ? [{ extensionId: browser.extension.extensionId, itemId: item.itemId, ref: item.ref }] : [];
+    });
+    if (selected.length > 0) {
+      const descriptor = BUILT_IN_REGISTRY_SOURCES_V1.find(candidate => candidate.format === 'chrome-web-store');
+      if (!descriptor || 'packageContent' in descriptor) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+      const { origin: _origin, removable: _removable, ...chromeSource } = descriptor;
+      const latest = await readChromeWebStoreLatestV1(ctx, selected, chromeSource);
+      for (const [itemId, ref] of latest) result.set(itemId, ref);
     }
     return result;
   },
