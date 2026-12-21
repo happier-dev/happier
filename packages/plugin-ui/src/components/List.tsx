@@ -553,7 +553,7 @@ export type ListSectionProps = Readonly<{
   title: string;
   testID?: string;
   style?: HappierStyleProp;
-}> & Pick<HappierListSectionProps, 'count' | 'titleRole' | 'disclosure'>;
+}> & Pick<HappierListSectionProps, 'count' | 'titleRole'>;
 
 type ItemSecondaryAction = Readonly<{
   id: string;

@@ -256,6 +256,8 @@ type _AuthorListSectionPropKeysAreCurated = Assert<IsEqual<keyof ListSectionProp
   | 'title'
   | 'testID'
   | 'style'
+  | 'count'
+  | 'titleRole'
 >>;
 
 type _AuthorListSelectionRetainsOpaqueHiddenKeys = Assert<IsEqual<
