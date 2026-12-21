@@ -156,6 +156,7 @@ const PostPill = memo(function PostPill(
       onPress={() => props.onOpen(entry)}
       testID={`social.calendar.entry.${entry.key}`}
       style={{
+        maxWidth: '100%',
         gap: 2,
         paddingHorizontal: 6,
         paddingVertical: 4,
