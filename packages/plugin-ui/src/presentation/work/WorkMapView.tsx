@@ -227,7 +227,7 @@ const GLYPH_MIN_WIDTH = 18;
 const DEFAULT_PRESENTATION: HappierWorkMapNodePresentation = Object.freeze({});
 
 /** The node and connector styles one density draws with, from the Work theme. */
-function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDensity, g: WorkMapGeometry = GEOMETRY[density]): WorkMapStyles {
+function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDensity, g: WorkMapGeometry = GEOMETRY[density]) {
   const compact = density === 'compact';
   const hairline = StyleSheet.hairlineWidth;
   const connector: ViewStyle = { position: 'absolute', backgroundColor: theme.colors.border };
@@ -360,18 +360,7 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
   });
 }
 
-export type WorkMapStyles = Record<
-  | 'container' | 'item' | 'card' | 'headerRow' | 'headerRowDetailed' | 'laneCaption' | 'frame'
-  | 'mark' | 'glyph' | 'copy' | 'labelEditorRow' | 'rowWrap' | 'subtitle' | 'secondLine' | 'secondLineFact' | 'stackedStatus'
-  | 'cardControls' | 'cardWithControls' | 'controlledRow' | 'controlledRowPress'
-  | 'trailingStatus' | 'rowSelected' | 'rowPressed' | 'rowDecorated' | 'cardMuted'
-  | 'sequence' | 'sequenceItem' | 'rail' | 'railEnd' | 'railFirst' | 'railEndFirst'
-  | 'tick' | 'laneStack' | 'spine' | 'lanes' | 'lane' | 'leadStub' | 'bus' | 'laneStub'
-  | 'lanesJoined' | 'laneJoinRail' | 'laneJoinRailLine' | 'laneJoinRailLineLast' | 'joinBus' | 'join' | 'joinRail'
-  | 'joinStacked' | 'alternativeRule' | 'alternativeDash' | 'alternativeStacked'
-  | 'slot' | 'slotTrailing' | 'slotTrailingSpine',
-  ViewStyle
->;
+export type WorkMapStyles = ReturnType<typeof createWorkMapStyles>;
 
 export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: HappierWorkMapViewProps<TNode>): ReactElement {
   const { testIDPrefix } = props;

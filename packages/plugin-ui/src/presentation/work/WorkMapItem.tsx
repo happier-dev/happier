@@ -1,7 +1,6 @@
 import { memo, useCallback, useState, type ReactElement, type ReactNode } from 'react';
 import { StyleSheet, View, type ViewStyle } from 'react-native';
 import { HappierRowActionRevealSlot } from '../collection/RowActionRevealSlot.js';
-import type { HappierStyleProp } from '../portableTypes.js';
 import type { HappierGestureResponderEvent, HappierLayoutChangeEvent } from '../portableTypes.js';
 import type { HappierWorkMapNode } from './workMap.js';
 import { resolveHappierWorkStatusSurfaceStyle, softenHappierWorkColor, type HappierWorkStatusTone } from './workStatus.js';
@@ -15,15 +14,15 @@ import { useHappierMaterialColorResolver } from '../layout/Surface.js';
  * The open card keeps its own ground and tone and is ringed (lab `.wm-node.on`, `.wm-node.need.on`): a
  * paper gap, then a held step's amber, or the ink. A grey fill would bury a held step's amber.
  */
-function selectedCardRing(colors: HappierWorkColors, tone: HappierWorkStatusTone): ViewStyle {
+function selectedCardRing(colors: HappierWorkColors, tone: HappierWorkStatusTone) {
   // A held step's ring is its card ring strengthened (the hue at 70%), so selection reads as the same hue, not a darker one.
   const ring = tone === 'attention' ? softenHappierWorkColor(colors.attention.border, 0.7) ?? colors.attention.border : colors.text;
   return { boxShadow: `0 0 0 2px ${colors.surface}, 0 0 0 3.5px ${ring}` };
 }
 
 /** A held card is warmed amber; a failed one stays paper, its failure said by its status glyph alone (red on the glyph only). */
-function cardToneSurface(tone: HappierWorkStatusTone, colors: HappierWorkColors): ViewStyle | null {
-  return tone === 'danger' ? null : resolveHappierWorkStatusSurfaceStyle(tone, colors) as ViewStyle | null;
+function cardToneSurface(tone: HappierWorkStatusTone, colors: HappierWorkColors) {
+  return tone === 'danger' ? null : resolveHappierWorkStatusSurfaceStyle(tone, colors);
 }
 
 function detailRole(compact: boolean): HappierWorkTextRole {
@@ -244,7 +243,7 @@ function WorkMapItemControls(props: Readonly<{
       {...(props.onHover ? { onPointerEnter: () => setHovered(true), onPointerLeave: () => setHovered(false) } : {})}
     >
       {card ? props.children : <View style={styles.controlledRowPress}>{props.children}</View>}
-      <HappierRowActionRevealSlot revealed={hovered || !props.onHover} style={(card ? styles.cardControls : null) as HappierStyleProp}>
+      <HappierRowActionRevealSlot revealed={hovered || !props.onHover} style={card ? styles.cardControls : null}>
         {props.controls}
       </HappierRowActionRevealSlot>
     </View>
