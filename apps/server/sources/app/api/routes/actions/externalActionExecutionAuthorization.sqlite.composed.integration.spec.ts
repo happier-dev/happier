@@ -3701,10 +3701,13 @@ describe("external Action execution authorization", () => {
             const fixture = await createFixture({ qualifiedPat: false });
             const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
             const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
-            await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: guest.id, role: 'member' } });
+            const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+            const installationRecipient = await createXWingDraft11Recipient(randomBytes(32));
+            const guestMembership = await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: guest.id, role: 'member' } });
             await db.machine.update({ where: { id: fixture.machine.id }, data: {
                 active: true, operationProtocolCapabilitiesRevision: 1,
                 operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } },
+                installationXWingPublicKey: installationRecipient.publicKey,
             } });
             expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
                 actorAccountId: fixture.account.id, machineId: fixture.machine.id,
@@ -3743,6 +3746,9 @@ describe("external Action execution authorization", () => {
             try {
                 const owner = await post(fixture.account.id, actionId, input);
                 expect(owner.statusCode, 'custodian control').toBe(200);
+                expect(ExternalActionExecutionAuthorizationV1Schema.parse(owner.json()))
+                    .not.toHaveProperty('binding.fullRequesterStart');
+                expect(owner.json()).not.toHaveProperty('requesterInstallationPublication');
                 const session = await post(guest.id, 'session.spawn_new', {
                     directory: { kind: 'path', path: '/workspace' },
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
@@ -3782,6 +3788,14 @@ describe("external Action execution authorization", () => {
                     const proof = await auth.verifyExternalActionExecutionAuthorization(admitted.json().token);
                     expect(proof?.workflowRequesterConfirmation).toEqual(confirmation);
                     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json());
+                    expect(proof).toMatchObject({ fullRequesterStart: true });
+                    expect(authorization).toMatchObject({
+                        binding: { fullRequesterStart: true },
+                        requesterInstallationPublication: {
+                            installationXWingPublicKey: encodeProtocolBase64(installationRecipient.publicKey, 'base64url'),
+                        },
+                    });
+                    expect(authorization).not.toHaveProperty('binding.restrictedSessionSpawnCodec');
                     authorizationRequests.set(authorization.token, { target: authorization.binding.target,
                         requestId: authorization.binding.requestId, installationId: fixture.machine.installationId! });
                     const path = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId);
@@ -3791,20 +3805,22 @@ describe("external Action execution authorization", () => {
                             path, body, privateKey: fixture.keyPair.secretKey }) });
                     const current = await verify();
                     expect(current.statusCode).toBe(200);
-                    expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
-                        actorAccountId: guest.id, machineId: fixture.machine.id,
-                        principal: { kind: 'team', teamId: fixture.team.id }, restrictSelf: true,
-                    }))).toMatchObject({ kind: 'saved' });
-                    const stale = await verify();
-                    expect(stale.statusCode).toBe(409);
-                    const { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } =
-                        await import('@happier-dev/protocol/actions/externalActionHttpError');
-                    expect(projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse(stale.json())))
-                        .toMatchObject({ errorCode: 'approval_stale', effectAttempted: false });
-                    expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
-                        actorAccountId: guest.id, machineId: fixture.machine.id,
-                        principal: { kind: 'team', teamId: fixture.team.id }, restrictSelf: false,
-                    }))).toMatchObject({ kind: 'saved' });
+                    // Exercise exact admission against a retained per-member restriction while the write feature is off.
+                    const teamGrant = await db.machineGrant.findUniqueOrThrow({ where: {
+                        machineId_teamId: { machineId: fixture.machine.id, teamId: fixture.team.id },
+                    }, select: { id: true } });
+                    const restriction = { machineGrantId: teamGrant.id, teamMembershipId: guestMembership.id };
+                    await db.machineGrantMemberRestriction.create({ data: restriction });
+                    try {
+                        const stale = await verify();
+                        expect(stale.statusCode).toBe(409);
+                        const { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } =
+                            await import('@happier-dev/protocol/actions/externalActionHttpError');
+                        expect(projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse(stale.json())))
+                            .toMatchObject({ errorCode: 'approval_stale', effectAttempted: false });
+                    } finally {
+                        await db.machineGrantMemberRestriction.deleteMany({ where: restriction });
+                    }
                     const currentnessPath = '/v1/account/encryption/currentness';
                     const currentness = await app.inject({ method: 'GET', url: currentnessPath,
                         headers: machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId, method: 'GET',

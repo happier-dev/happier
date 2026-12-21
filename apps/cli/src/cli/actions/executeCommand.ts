@@ -2,6 +2,7 @@ import chalk from 'chalk';
 
 import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { CompiledActionCliCommand } from './compileSingleCommand';
 import { renderActionCliCommandHelp } from './singleCommandHelp';
 import { actionCliEnvelopeKind, loadActionCliPresentation } from './commandPresentation';
@@ -89,6 +90,8 @@ export function commandTransportValueFlags(command: CompiledActionCliCommand): r
   ];
 }
 
+export const WORKFLOW_START_CLI_YES_FLAG = '--yes';
+
 /**
  * Removes CLI-owned tokens while preserving argv order and every remaining byte.
  * `--` and everything after it survives, so a flag-looking literal message stays
@@ -106,6 +109,7 @@ export function stripTransportTokens(
     if (positionalOnly) { kept.push(token); continue; }
     if (token === '--') { positionalOnly = true; kept.push(token); continue; }
     const name = token.includes('=') ? token.slice(0, token.indexOf('=')) : token;
+    if (command.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && token === WORKFLOW_START_CLI_YES_FLAG) continue;
     if (name === ACTION_CLI_JSON_OUTPUT_FLAG || ACTION_CLI_HELP_FLAGS.includes(name as typeof ACTION_CLI_HELP_FLAGS[number])) continue;
     if (transportValueFlags.includes(name)) {
       if (!token.includes('=')) index += 1;

@@ -37,7 +37,7 @@ import {
     computeContentPublicKeyFingerprint,
     normalizeContentPublicKeyFingerprint,
     validateMachineInstallationProof,
-    readStoredMachineInstallationBinding,
+    projectMachineInstallationRecipient,
     verifyMachineInstallationBindingForRegistration,
     canDiscardStaleMachineRegistrationBinding,
 } from "@/app/machines/installationProof";
@@ -223,7 +223,7 @@ async function readAccessibleMachineProjectionsInTx(
         const row = {
             ...serializeAccessibleMachineRow(machine, {
                 ...opening,
-                ...(sessionStart ? { access: { ...opening.access, sessionStart } } : {}),
+                ...(sessionStart === 'scoped' ? { access: { ...opening.access, sessionStart } } : {}),
                 devcontainerChild: children?.get(machine.id) ?? null,
                 deploymentApp: apps?.get(machine.id) ?? null,
                 omitBodies: input.projection === 'actionBootstrap',
@@ -231,12 +231,7 @@ async function readAccessibleMachineProjectionsInTx(
             }),
             ...(accessClass ? { accessClass } : {}),
             ...(preparedBirth && opening.access.accessState === 'ready' && machine.installationId
-                && machine.installationPublicKey && machine.installationXWingPublicKey
-                ? {
-                    installationXWingPublicKey: Buffer.from(machine.installationXWingPublicKey).toString('base64url'),
-                    // Sealers verify this against the Account signing key from their own trusted scope.
-                    ...readStoredMachineInstallationBinding(machine.installationBinding),
-                } : {}),
+                && machine.installationPublicKey ? projectMachineInstallationRecipient(machine) : {}),
             ...(input.includeOwnInstallationKeySelfBinding
                 && machine.accountId === input.request.userId && opening.access.resourceMode === 'e2ee'
                 && machine.installationKeySelfBindingV1

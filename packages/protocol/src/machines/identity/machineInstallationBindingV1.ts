@@ -32,6 +32,7 @@ import {
     MachineInstallationBindingV1Schema,
     MachineInstallationIdentifierSchema,
     MachineInstallationPublicFactsV1Schema,
+    MachineInstallationXWingPublicKeySchema,
     type MachineInstallationBindingPayloadV1,
     type MachineInstallationBindingV1,
 } from './installationKeySchemas.js';
@@ -47,6 +48,11 @@ const selfBindingPurpose = 'machine-installation-key-binding';
 export const MachineInstallationKeySelfBindingV1Schema = lazyZodSchema(() => z.string().check(z.refine(
     value => readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG,
 )));
+
+export const MachineInstallationRecipientPublicationV1Schema = lazyZodSchema(() => z.strictObject({
+    installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
+    installationBinding: z.optional(MachineInstallationBindingV1Schema),
+}));
 
 /** Use the requester's admitted Home and Account and the exact installation receiving the seal. */
 export type MachineInstallationKeySelfBindingTargetV1 = Readonly<{

@@ -158,6 +158,9 @@ export function createCliActionExecutorHarness(
     requiresOriginalCliFiniteAdmission(id, ctx) ? 'receiver' as const : 'local' as const;
   const rawDeps: MutableActionExecutorDeps = {
     ...baseDepsForRuntime,
+    ...(params.onApprovalRequested?.presentPreparedWorkflowStart ? {
+      presentUserActionConfirmation: params.onApprovalRequested.presentPreparedWorkflowStart,
+    } : {}),
     projectAction: async args => {
       if (requiresOriginalCliFiniteAdmission(args.actionId, args.context)
         && isUnpreservableOriginalCliApproval(args.actionId, args.input, args.context,

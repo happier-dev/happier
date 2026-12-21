@@ -1,5 +1,5 @@
 import type { RpcLocalActionContext } from '@/api/rpc/types';
-import type { ActionExecutorContext } from '@happier-dev/protocol';
+import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
 import type { UsageLimitContinuationResult } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
 import type { RequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
@@ -219,6 +219,12 @@ export type CliActionExactHomeTarget =
   | Readonly<{ serverId: string; serverHttpBaseUrl: string }>;
 export type CliActionDepsParams = Readonly<{
   token: string;
+  /** The CLI presents this exact foreign Workflow Start; its signed owner retains the effect. */
+  requesterWorkflowStart?: Readonly<{
+    disclosure: ReturnType<typeof import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').projectRequesterSessionCredentialDisclosure>
+      & Readonly<{ effectiveAccessClass: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1 | undefined }>;
+    execute: (request: Readonly<{ input: unknown; context: ActionExecutorContext }>) => Promise<ActionExecuteResult>;
+  }>;
   /** The requester reviews the wake, and its signed controller owns the effect. */
   reviewManagedExecForRemoteDispatch?: true;
   /** Host-local read capability for the existing Workflow family. */

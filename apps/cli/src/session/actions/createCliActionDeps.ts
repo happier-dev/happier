@@ -10,7 +10,7 @@ import { readSessionActionConsentOnce } from './approvals/sessionActionConsentRe
 import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
 import { createActionExecuteFailureError, createActionRefusalDetailsV1, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
-import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readControllerDeploymentWorkflowCaller } from './controllerDeploymentDispatch';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -1613,7 +1613,13 @@ export function createCliActionDeps(params: CliActionDepsParams,
       });
       if (wake) return wake;
       const workflow = await prepareWorkflowRunStartApproval(request, readEffectiveDeps?.() ?? actionDeps);
-      if (workflow) return workflow;
+      if (workflow) {
+        if ('ok' in workflow || !request.context.requesterReviewRequired || !params.requesterWorkflowStart) return workflow;
+        return { ...workflow, executeAdmittedAction: params.requesterWorkflowStart.execute };
+      }
+      if (request.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && request.context.requesterReviewRequired && params.requesterWorkflowStart) {
+        return executionRunActionFailure('approval_context_unavailable');
+      }
       const prepared = request.actionId === 'projects.service.relocate'
         ? await (await import('@/daemon/local/services/actions/projectServiceMoveChildren')).prepareProjectServiceMoveChildren({ request: ProjectServiceRelocateInputV1Schema.parse(request.input),
             context: request.context, credentials: params.credentials, serverBaseUrl: todoHomeBaseUrl,
@@ -2614,7 +2620,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
     machineSetupApply: createMachineSetupApplyDispatcher({ readDeps: () => readEffectiveDeps?.() ?? actionDeps,
       ...(localMachineId ? { localMachineId } : {}),
       native: machineDeps.machineSetupApply!, compose: setupDeps.machineSetupApply! }),
-    buildApprovalPreview: approvalActionDeps.buildApprovalPreview,
+    buildApprovalPreview: args => params.requesterWorkflowStart && args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+      && args.context.requesterReviewRequired
+      ? { ...args.defaultPreview, requesterCredentialDisclosure: params.requesterWorkflowStart.disclosure }
+      : approvalActionDeps.buildApprovalPreview?.(args),
     settingsDeclarationAction: settingsDeps.settingsDeclarationAction,
     resetGlobalVoiceAgent: () => {},
   };

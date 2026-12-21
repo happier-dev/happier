@@ -4,6 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import chalk from 'chalk';
 
 import type { ActionExecuteResult, ActionId, ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ARTIFACT_PUBLIC_LINK_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecsAsync';
@@ -16,6 +17,7 @@ import {
   workspaceAddressFromRefV1,
 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { z } from 'zod/mini';
+import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
 
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readActiveMachineId, readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -62,6 +64,7 @@ import {
   SavedSecretsInputReadApproval,
 } from './adapters/savedSecretsInput';
 import {
+  WORKFLOW_START_CLI_YES_FLAG,
   commandTransportValueFlags,
   hasFlagBeforeTerminator,
   readTransportMachineId,
@@ -471,6 +474,9 @@ export async function runParsedActionCliCommand(params: Readonly<{
         json,
         envelopeKind: kind,
         credentialToken: credentials.token,
+        ...(command.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !isSessionMcp ? {
+          approve: argvBeforeOptionTerminator(actionCliCommandInputArgv(command, params.argv)).includes(WORKFLOW_START_CLI_YES_FLAG),
+        } : {}),
         getInput: () => input,
       }) } : {}),
       ...(terminal?.isInteractiveTerminal() ? {

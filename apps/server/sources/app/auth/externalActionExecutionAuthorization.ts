@@ -517,6 +517,8 @@ type ExternalActionExecutionMachineAdmissionInput = ExternalActionManagedAdmissi
         telemetryCollectorCodec?: true;
         /** The select route proved an exact person's Session start or a scoped Review, including its Agent Session requester. */
         directSessionStart?: true;
+        /** Disclosure of this exact present Account Workflow Start, verified at mint. */
+        workflowReviewerCustodianAccountId?: string;
         nativePurpose?: 'machine_npm_profile_acquisition';
         carrier?: 'select' | 'home_relay';
         driveCallerMachineId?: string | null;
@@ -902,12 +904,18 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         catch { return { kind: 'denied', code: 'unsupported_operation' }; }
     }
     // A replay consumes the signed start; only the mint decides it.
-    const scopedSessionStart = native
-        ? (native.restrictedSessionSpawnCodec === true || native.restrictedReviewStartCodec === true) && native.actionId === input.actionId
-            && native.accountId === input.actorAccountId && native.machineId === input.machineId
-        : input.directSessionStart === true && !sessionSpawnAdmission?.managedPresetAcquisition;
+    const signedPlacement = native && native.actionId === input.actionId && native.accountId === input.actorAccountId
+        && native.machineId === input.machineId
+        ? native.restrictedSessionSpawnCodec || native.restrictedReviewStartCodec ? 'scoped'
+            : native.fullRequesterStart ? 'full' : undefined
+        : undefined;
+    const requesterStart = native ? signedPlacement ? { kind: 'signed' as const, placement: signedPlacement,
+        custodianAccountId: native.custodianAccountId, installationId: native.installationId } : undefined
+        : input.directSessionStart && !sessionSpawnAdmission?.managedPresetAcquisition ? { kind: 'session' as const }
+            : input.workflowReviewerCustodianAccountId ? { kind: 'workflow_review' as const,
+                custodianAccountId: input.workflowReviewerCustodianAccountId } : undefined;
     const ordinary = await resolveMachineAdmissionInTx(reader, { actorAccountId: input.actorAccountId, machineId: input.machineId,
-        ...(scopedSessionStart ? { scopedSessionStart } : {}),
+        ...(requesterStart ? { requesterStart } : {}),
         driveCallerMachineId: input.driveCallerMachineId,
         callerAuthority: input.callerAuthority ?? input.authentication?.authenticationAuthority
             ?? (input.executionBinding ? readExternalActionBindingAuthority(input.executionBinding) : undefined),
@@ -2840,7 +2848,8 @@ async function verifyCommon(
         if (!await inReadSnapshot(tx => isWorkflowRequesterConfirmationCurrentInTx(tx, { ...binding, workflowRequesterConfirmation }))) {
             return refuseRequesterConfirmation('approval_stale');
         }
-    } else if (!binding.restrictedTarget && verifiesRootCustody && binding.accountId !== binding.custodianAccountId) {
+    } else if (!binding.restrictedTarget && !binding.fullRequesterStart && verifiesRootCustody
+        && binding.accountId !== binding.custodianAccountId) {
         const effectiveAccessClass = await inReadSnapshot(tx => resolveEffectiveMachineAccessClassInTx(tx,
             { machineId: binding.machineId, actorAccountId: binding.accountId }));
         const refusal = readRestrictedRequesterAccountRefusalV1({

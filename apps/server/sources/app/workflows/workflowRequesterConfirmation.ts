@@ -4,7 +4,7 @@ import { resolveEffectiveMachineAccessClassInTx } from '@/app/machines/machineAc
 import type { Tx } from '@/storage/inTx';
 
 export type WorkflowRequesterConfirmedRoot = Pick<ExternalActionExecutionAuthorizationBindingV1,
-  'accountId' | 'machineId' | 'installationId'> & Readonly<{
+  'accountId' | 'machineId' | 'installationId' | 'fullRequesterStart'> & Readonly<{
     workflowRequesterConfirmation: NonNullable<ExternalActionExecutionAuthorizationBindingV1['workflowRequesterConfirmation']>;
 }>;
 

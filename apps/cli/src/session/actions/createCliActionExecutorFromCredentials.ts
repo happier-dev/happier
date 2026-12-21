@@ -178,7 +178,9 @@ import { readExternalActionRequesterPolicy, resolveActionApprovalRouting } from 
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
-import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { MachineAccessGrantsListResultV1Schema, requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
+import { projectRequesterSessionCredentialDisclosure, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { callExactMachineRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
@@ -787,6 +789,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     }>,
     requesterProviderDescribe = false,
     verifierRequester?: ReturnType<typeof readWorkflowReviewVerifierRequester>,
+    requesterWorkflowStart?: Parameters<typeof CreateCliActionExecutor>[0]['requesterWorkflowStart'],
   ): CliActionExecutor => {
     const managedMachineAction = requesterManagedExec?.managedMachineAction ?? params.managedMachineAction;
     const onApprovalRequested = requesterManagedExec ? requesterManagedExec.onApprovalRequested : params.onApprovalRequested;
@@ -921,6 +924,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     return createCliActionExecutor({
       ...cryptoContext,
       ...(onApprovalRequested ? { onApprovalRequested } : {}),
+      ...(requesterWorkflowStart ? { requesterWorkflowStart } : {}),
       ...(credentials.encryptionUnavailable ? { approvalCustodyCredentials: params.credentials } : {}),
       ...(!requesterManagedExec && params.onPublicLinkIssued ? { onPublicLinkIssued: params.onPublicLinkIssued } : {}),
       ...(requesterManagedExec ? { reviewManagedExecForRemoteDispatch: true } : {}),
@@ -2236,21 +2240,21 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                 }
                 const requestId = context.actionRequestId ?? randomUUID();
                 const requesterTarget = target;
-                const invocation = accountId ? projectExternalActionRequesterInvocationV1({
+                const requesterContext = { ...originalContext, actionRequestId: requestId,
+                  sessionCreationDefaults: context.sessionCreationDefaults, actionCaller: { kind: 'host' as const },
+                  surface: 'cli' as const, authority: originalContext.authority ?? resolveInvocationAuthority({ credential: 'terminal', surface: 'cli' }),
+                  externalActionTarget: requesterTarget, ...(signal ? { signal } : {}) };
+                const projectRequesterInvocation = (requester: ActionExecutorContext) => accountId ? projectExternalActionRequesterInvocationV1({
                   actionId: parsedActionId.data,
-                  context: { ...originalContext, sessionCreationDefaults: context.sessionCreationDefaults,
-                    actionCaller: { kind: 'host' }, surface: 'cli',
-                    // Stored CLI credentials establish presence before sealing;
-                    // the canonical projector retains their exact host review.
-                    authority: originalContext.authority ?? resolveInvocationAuthority({ credential: 'terminal', surface: 'cli' }) },
+                  context: requester,
                   account: { accountId, serverId: approvalServerId,
                     ...(context.serverIdentityId ? { serverIdentityId: context.serverIdentityId } : {}) },
                   target: requesterTarget, authentication: { kind: pairedTerminal ? 'terminal' : 'account' },
                 }) : null;
-                if (!invocation) return actionFailure('admission_unavailable');
                 const requesterPresenter = params.onApprovalRequested;
                 const observesRequesterApproval = Boolean(requesterPresenter && accountId && context.serverIdentityId);
-                const run = (requestSignal?: AbortSignal) => dispatchOriginalAccountAction({ actionId: parsedActionId.data, input: admittedInput,
+                const run = (invocation: NonNullable<ReturnType<typeof projectRequesterInvocation>>, input: unknown,
+                  requestSignal?: AbortSignal) => dispatchOriginalAccountAction({ actionId: parsedActionId.data, input,
                   requestId, target: requesterTarget, credentials,
                   serverHttpBaseUrl: resolveActionServerApiUrl(), serverIdentityId: context.serverIdentityId,
                   invocation,
@@ -2304,6 +2308,50 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   ...(ordinary && localPublication && !localPublication.accountId ? { foreignTargetOnly: true as const } : {}),
                   ...(originalContext.authority ? { authority: originalContext.authority } : {}),
                   ...(requestSignal ? { signal: requestSignal } : {}) });
+                if (parsedActionId.data === WORKFLOW_RUN_START_ACTION_ID_V1 && originalCliCaller && !ownLocal
+                  && accountId && (ordinary || pairedTerminal) && requesterContext.authority === 'present_user'
+                  && !originalContext.presentUserApproval && !originalContext.presentUserConfirmation) {
+                  const access = await createAccountServerActionDeps({ credentials, token: credentials.token,
+                    serverId: approvalServerId, serverHttpBaseUrl: resolveActionServerApiUrl(),
+                  }).machineAccessAction!({ actionId: 'machines.access.grants.list',
+                    input: { serverId: approvalServerId, machineId: requesterTarget.machineId, includeAccessClass: true },
+                    context: requesterContext, ...(signal ? { signal } : {}) });
+                  const accessFailure = readActionFailureEnvelope(access);
+                  if (accessFailure) return accessFailure;
+                  const selected = MachineAccessGrantsListResultV1Schema.safeParse(access);
+                  if (!selected.success || 'kind' in selected.data || selected.data.machineId !== requesterTarget.machineId) {
+                    return actionFailure('target_unavailable');
+                  }
+                  const { access: machineAccess, custodian } = selected.data;
+                  if (custodian.accountId !== accountId) {
+                    if (machineAccess.accessState !== 'ready') {
+                      return actionFailure(machineAccess.accessState === 'key_pending' ? 'session_data_key_unavailable' : 'permission_denied');
+                    }
+                    const effectiveAccessClass = machineAccess.effectiveAccessClass;
+                    requireMachineRequesterCustodyAccessV1({ requesterAccountId: accountId,
+                      machine: { access: machineAccess, accessClass: effectiveAccessClass } });
+                    if (!params.actionsSettingsProvider) await ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl());
+                    const disclosure = { ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester',
+                      accountId, custodian, machineId: requesterTarget.machineId, effectiveAccessClass }), effectiveAccessClass };
+                    const { createCliActionExecutor } = await import('./createCliActionExecutor');
+                    const executor = createExecutor(createCliActionExecutor, credentials, signal, transcriptFollowLeaseRegistry,
+                      undefined, context.serverIdentityId, readInputTypeOptions(credentials), undefined, undefined, undefined, undefined,
+                      false, undefined, {
+                        disclosure,
+                        execute: async ({ input, context: reviewed }) => {
+                          const invocation = projectRequesterInvocation(reviewed);
+                          if (!invocation?.presentUserConfirmation) return actionFailure('approval_context_unavailable');
+                          return await consumeMachineApproval(await run(invocation, input, reviewed.signal ?? signal), requestId);
+                        },
+                      });
+                    return await executor.execute(WORKFLOW_RUN_START_ACTION_ID_V1, admittedInput, {
+                      ...requesterContext, requesterReviewRequired: true, runtimeAccountId: accountId,
+                    });
+                  }
+                }
+                const invocation = projectRequesterInvocation(requesterContext);
+                if (!invocation) return actionFailure('admission_unavailable');
+                const dispatch = (requestSignal?: AbortSignal) => run(invocation, admittedInput, requestSignal);
                 // Deferred proposals return immediately and are consumed below;
                 // only action.invoke (dynamic plugin custody/child ops), live-only custody, or explicit blocking flow
                 // can hold the initial HTTP invocation open for a live Ask.
@@ -2317,8 +2365,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                     token: credentials.token, serverHttpBaseUrl: resolveActionServerApiUrl(),
                     onApprovalRequested: params.onApprovalRequested,
                     execute: executeApprovalAction,
-                    context: signal ? { ...context, signal } : context, run })
-                  : await run(signal);
+                    context: signal ? { ...context, signal } : context, run: dispatch })
+                  : await dispatch(signal);
                 if (requester) return await consumeMachineApproval(requester, requestId);
               } catch (error) {
                 return projectRoutingDispatchException(actionId, error, signal);

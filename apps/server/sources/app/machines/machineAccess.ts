@@ -192,9 +192,8 @@ export function isPostQuantumAccount(account: Prisma.AccountGetPayload<{ select:
 }
 
 /**
- * Whether a person's Session starts on this Machine without their Account credentials.
- * The signed start and the Machine read share this answer, so a sender seals the format
- * Home will sign. `readRestrictedTargetForAccountCustody` keeps deciding every other Action.
+ * Foreign placement for the requester's direct Session Start or explicitly reviewed Workflow Start.
+ * Direct Sessions retain the installed scoped codec. A reviewed Workflow can use signed Full placement.
  */
 export function readSessionStartOnMachine(input: Readonly<{
     requesterAccountId: string;
@@ -202,8 +201,14 @@ export function readSessionStartOnMachine(input: Readonly<{
     effectiveAccessClass: MachineAccessClassV1 | null;
     installationAccessClass: MachineAccessClassV1 | null | undefined;
     postQuantumRequester: boolean;
-}>): 'scoped' | undefined {
+    reviewedWorkflow?: boolean;
+}>): 'full' | 'scoped' | undefined {
     if (input.requesterAccountId === input.custodianAccountId) return undefined;
+    // A post-quantum requester's Account content can't be opened on another person's installation:
+    // a reviewed Workflow falls through to 'scoped', and admission then returns the typed
+    // pq_account_foreign_machine refusal before any mint.
+    if (input.reviewedWorkflow && !input.postQuantumRequester
+        && input.effectiveAccessClass === 'full' && input.installationAccessClass === 'full') return 'full';
     return input.effectiveAccessClass === 'restricted' || input.installationAccessClass === 'restricted'
         || input.postQuantumRequester ? 'scoped' : undefined;
 }
@@ -618,6 +623,16 @@ export async function readMachineDataKeyForCallerInTx(tx: Tx, input: MachineActo
     const opening = openings.get(input.machineId);
     return opening?.access.accessState === 'ready' ? opening.callerDataEncryptionKey : null;
 }
+type RequesterStartSelection = Readonly<{
+    placement: 'full' | 'scoped' | undefined;
+    effectiveAccessClass: MachineAccessClassV1 | null;
+}>;
+type RequesterStartAdmission = MachineAdmission & Readonly<{ requesterStart?: RequesterStartSelection }>;
+
+type RequesterStartInput = Readonly<{ kind: 'session' }>
+    | Readonly<{ kind: 'workflow_review'; custodianAccountId: string }>
+    | Readonly<{ kind: 'signed'; custodianAccountId: string; installationId: string; placement: 'full' | 'scoped' }>;
+
 export interface MachineAdmissionInput extends MachineActor, Partial<MachineOperationRequesterContext> {
     /** Provided only by a verified ingress on a new Machine-driving admission. */
     driveCallerMachineId?: string | null;
@@ -630,8 +645,8 @@ export interface MachineAdmissionInput extends MachineActor, Partial<MachineOper
     operationRpcMethod?: string;
     actionId?: string;
     sessionSpawnAdmission?: ApiTokenSessionSpawnAdmissionV1;
-    /** The signing Home proved this spawn is one a person starts directly, so it carries no Account credentials. */
-    scopedSessionStart?: true;
+    /** Trusted ingress evidence. The effective class for fresh work is decided here. */
+    requesterStart?: RequesterStartInput;
     /** Forwarded only by verified signed Action ingress from its public source scope. */
     externalSessionCloud?: true;
 }
@@ -644,10 +659,10 @@ export type WorkflowMachineAdmission = Exclude<MachineAdmission, { kind: 'admitt
         installationId: string | null;
         availability: 'available' | 'replaced';
     });
-type WorkflowMachineAdmissionInput = MachineActor & Readonly<{ purpose: 'workflow' }>;
+type WorkflowMachineAdmissionInput = MachineActor & Pick<MachineAdmissionInput, 'requesterStart'> & Readonly<{ purpose: 'workflow' }>;
 export function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput & WorkflowMachineAdmissionInput): Promise<WorkflowMachineAdmission>;
-export function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput): Promise<MachineAdmission>;
-export async function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>): Promise<MachineAdmission | WorkflowMachineAdmission> {
+export function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput): Promise<RequesterStartAdmission>;
+export async function resolveMachineAdmissionInTx(tx: Tx, input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>): Promise<RequesterStartAdmission | WorkflowMachineAdmission> {
     const { admissions } = await resolveMachineAdmissionsCoreInTx(tx, { ...input, machineIds: [input.machineId] });
     return admissions.get(input.machineId)!;
 }
@@ -954,7 +969,7 @@ export type MachineAdmissionWithIrohEndpoint = Readonly<{
 /** Set-oriented default-use admission; point and batch readers share every policy decision. */
 export function resolveMachineAdmissionsInTx(tx: Tx, input: MachineAdmissionsInput & Readonly<{ purpose: 'workflow' }>): Promise<ReadonlyMap<string, WorkflowMachineAdmission>>;
 export function resolveMachineAdmissionsInTx(tx: Tx, input: MachineAdmissionsInput): Promise<ReadonlyMap<string, MachineAdmission>>;
-export async function resolveMachineAdmissionsInTx(tx: Tx, input: MachineAdmissionsInput & Readonly<{ purpose?: 'workflow' }>): Promise<ReadonlyMap<string, MachineAdmission | WorkflowMachineAdmission>> {
+export async function resolveMachineAdmissionsInTx(tx: Tx, input: MachineAdmissionsInput & Readonly<{ purpose?: 'workflow' }>): Promise<ReadonlyMap<string, RequesterStartAdmission | WorkflowMachineAdmission>> {
     const { admissions } = await resolveMachineAdmissionsCoreInTx(tx, input);
     return admissions;
 }
@@ -1085,7 +1100,7 @@ async function resolveMachineAdmissionsFromFactsByIdInTx(
     byId: ReadonlyMap<string, MachineFacts>,
     machineIds: readonly string[],
     input: MachineAdmissionsInput & Readonly<{ purpose?: 'workflow' }>,
-): Promise<Map<string, MachineAdmission | WorkflowMachineAdmission>> {
+): Promise<Map<string, RequesterStartAdmission | WorkflowMachineAdmission>> {
     const driveCallerMachineId = input.driveCallerMachineId;
     const driveReach = driveCallerMachineId === undefined ? undefined
         : await readEffectiveMachineDriveReachInTx(tx, driveCallerMachineId);
@@ -1096,7 +1111,7 @@ async function resolveMachineAdmissionsFromFactsByIdInTx(
         && roles.get(row.id)?.get(input.actorAccountId) && resourceMode(row) === 'e2ee').map(row => row.id);
     const material = foreignEncryptedIds.length > 0
         ? await readRecipientAccessMaterialInTx(tx, input.actorAccountId, foreignEncryptedIds) : undefined;
-    const admissions = new Map<string, MachineAdmission | WorkflowMachineAdmission>();
+    const admissions = new Map<string, RequesterStartAdmission | WorkflowMachineAdmission>();
     for (const machineId of machineIds) {
         const reachDenial = driveReach && driveCallerMachineId !== undefined
             ? projectMachineDriveReachDenial(driveReach, driveCallerMachineId, machineId, restrictedTargets) : null;
@@ -1110,7 +1125,7 @@ async function resolveMachineAdmissionsCoreInTx(
     tx: Tx,
     input: MachineAdmissionsInput & Readonly<{ purpose?: 'workflow' }>,
 ): Promise<Readonly<{
-    admissions: Map<string, MachineAdmission | WorkflowMachineAdmission>;
+    admissions: Map<string, RequesterStartAdmission | WorkflowMachineAdmission>;
     byId: Map<string, MachineFacts>;
 }>> {
     const machineIds = [...new Set(input.machineIds)];
@@ -1123,7 +1138,7 @@ async function resolveMachineAdmissionsCoreInTx(
 
 export function resolveMachineAdmissionsFromFactsInTx(tx: Tx, rows: readonly MachineAdmissionFacts[], input: MachineAdmissionsInput & Readonly<{ purpose: 'workflow' }>): Promise<ReadonlyMap<string, WorkflowMachineAdmission>>;
 export function resolveMachineAdmissionsFromFactsInTx(tx: Tx, rows: readonly MachineAdmissionFacts[], input: MachineAdmissionsInput): Promise<ReadonlyMap<string, MachineAdmission>>;
-export async function resolveMachineAdmissionsFromFactsInTx(tx: Tx, rows: readonly MachineAdmissionFacts[], input: MachineAdmissionsInput & Readonly<{ purpose?: 'workflow' }>): Promise<ReadonlyMap<string, MachineAdmission | WorkflowMachineAdmission>> {
+export async function resolveMachineAdmissionsFromFactsInTx(tx: Tx, rows: readonly MachineAdmissionFacts[], input: MachineAdmissionsInput & Readonly<{ purpose?: 'workflow' }>): Promise<ReadonlyMap<string, RequesterStartAdmission | WorkflowMachineAdmission>> {
     const machineIds = [...new Set(input.machineIds)];
     if (machineIds.length === 0) return new Map();
     const byId = new Map(rows.map(row => [row.id, { ...row, ...projectResourceGrantRows(row.grants) }] as const));
@@ -1132,7 +1147,7 @@ export async function resolveMachineAdmissionsFromFactsInTx(tx: Tx, rows: readon
 
 export function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineAdmissionFacts | null, input: WorkflowMachineAdmissionInput): Promise<WorkflowMachineAdmission>;
 export function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineAdmissionFacts | null, input: MachineAdmissionInput): Promise<MachineAdmission>;
-export async function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineAdmissionFacts | null, input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>): Promise<MachineAdmission | WorkflowMachineAdmission> {
+export async function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineAdmissionFacts | null, input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>): Promise<RequesterStartAdmission | WorkflowMachineAdmission> {
     if (input.driveCallerMachineId !== undefined) {
         const denied = await readMachineDriveRefusalInTx(tx, {
             callerMachineId: input.driveCallerMachineId, targetMachineId: input.machineId,
@@ -1144,15 +1159,15 @@ export async function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineA
 function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts | null,
     input: MachineAdmissionInput & Readonly<{ purpose?: never }>, role?: MachineAccessRoleV1 | null,
     material?: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>,
-    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>): Promise<MachineAdmission>;
+    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>): Promise<RequesterStartAdmission>;
 function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts | null,
     input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>, role?: MachineAccessRoleV1 | null,
     material?: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>,
-    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>): Promise<MachineAdmission | WorkflowMachineAdmission>;
+    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>): Promise<RequesterStartAdmission | WorkflowMachineAdmission>;
 async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts | null,
     input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>, role?: MachineAccessRoleV1 | null,
     material?: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>,
-    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>): Promise<MachineAdmission | WorkflowMachineAdmission> {
+    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>): Promise<RequesterStartAdmission | WorkflowMachineAdmission> {
     const access = row && await accessFromFactsInTx(tx, row, input.actorAccountId, material, role, storedContentMatchesByMachine);
     if (!row || !access) return { kind: 'denied', code: 'access_denied' };
     if (input.purpose === 'workflow' && access.owned) {
@@ -1236,12 +1251,35 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
                 || actionId === SESSION_HANDOFF_ACTION_ID_V1 || actionId === SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1
                 || actionId === WORKFLOW_RUN_START_ACTION_ID_V1))
         || custodyMethod !== undefined && isRequesterCustodyMachineRpcMethodV1(custodyMethod);
-    const scopedSessionStart = input.scopedSessionStart === true && isScopedSessionStartActionIdV1(input.actionId) && custodyMethod === undefined;
-    if (!access.owned && requesterCustody && !scopedSessionStart) {
-        const account = await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
-        const denied = readSessionMachineEncryptionRefusal({ actorAccountId: input.actorAccountId,
-            custodianAccountId: row.accountId, postQuantum: isPostQuantumAccount(account) });
-        if (denied) return { kind: 'denied', code: denied.errorCode };
+    const start = input.requesterStart;
+    let requesterStart: RequesterStartAdmission['requesterStart'];
+    const signedStart = start?.kind === 'signed' && start.custodianAccountId === row.accountId
+        && start.installationId === row.installationId ? start : undefined;
+    if (!access.owned && !signedStart && (requesterCustody || start?.kind === 'session')) {
+        const directSessionStart = start?.kind === 'session' && isScopedSessionStartActionIdV1(input.actionId)
+            && custodyMethod === undefined;
+        const reviewedWorkflow = start?.kind === 'workflow_review' && start.custodianAccountId === row.accountId
+            && input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
+        if (directSessionStart || reviewedWorkflow) {
+            const effectiveAccessClass = await resolveEffectiveMachineAccessClassInTx(tx, {
+                machineId: row.id, actorAccountId: input.actorAccountId,
+            });
+            const account = await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
+            requesterStart = { effectiveAccessClass, placement: readSessionStartOnMachine({
+                requesterAccountId: input.actorAccountId, custodianAccountId: row.accountId, effectiveAccessClass,
+                installationAccessClass: row.accessClass, postQuantumRequester: isPostQuantumAccount(account), reviewedWorkflow,
+            }) };
+            if (reviewedWorkflow && requesterStart.placement !== 'full') {
+                const denied = readSessionMachineEncryptionRefusal({ actorAccountId: input.actorAccountId,
+                    custodianAccountId: row.accountId, postQuantum: isPostQuantumAccount(account) });
+                if (denied) return { kind: 'denied', code: denied.errorCode };
+            }
+        } else {
+            const account = await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
+            const denied = readSessionMachineEncryptionRefusal({ actorAccountId: input.actorAccountId,
+                custodianAccountId: row.accountId, postQuantum: isPostQuantumAccount(account) });
+            if (denied) return { kind: 'denied', code: denied.errorCode };
+        }
     }
     if (method) {
         const rpcRole = resolveMachineRpcRequiredRole({ method, owned: access.owned, requiredRole, actionId: operationActionId });
@@ -1269,6 +1307,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
         : input.retainDisconnectedDiagnostic ? disconnectedDiagnostic : undefined;
     return { kind: 'admitted', actorAccountId: input.actorAccountId, custodianAccountId: row.accountId,
         machineId: row.id, installationId: row.installationId, role: access.role, encryptionMode: access.encryptionMode,
+        ...(requesterStart ? { requesterStart } : {}),
         ...(input.purpose === 'workflow' ? { availability: 'available' as const } : {}),
         ...(admittedDisconnection ? { disconnectedDiagnostic: admittedDisconnection } : {}) };
 }
@@ -1423,7 +1462,7 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
     }
     return { machineId: row.id, custodian, ...(classes ? { machineAccessClass: row.accessClass } : {}), access: { custodian, role: access.role, resourceMode: access.encryptionMode, accessState: access.accessState,
         ...(classes ? { effectiveAccessClass: classes.get(input.actorAccountId) } : {}),
-        ...(sessionStart ? { sessionStart } : {}),
+        ...(sessionStart === 'scoped' ? { sessionStart } : {}),
         ...(access.accessState !== 'ready' && access.reason ? { reason: access.reason } : {}) },
         canManage, grants, ownDirectGrant: row.accountGrants.some(grant => grant.accountId === input.actorAccountId),
         ...(currentRequesterDisplayIdentities ? { currentRequesterDisplayIdentities } : {}),

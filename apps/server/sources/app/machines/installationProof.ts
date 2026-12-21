@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import tweetnacl from "tweetnacl";
 import { ContentPublicKeyFingerprintSchema, computeContentPublicKeyFingerprint as computeProtocolContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, verifyMachineInstallationProof, type MachineInstallationProofPayloadV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
@@ -93,6 +93,18 @@ function decodeBase64UrlField(value: string, expectedLength: number): Uint8Array
 export function readStoredMachineInstallationBinding(value: unknown): Readonly<{ installationBinding?: MachineInstallationBindingV1 }> {
     const parsed = value === null || value === undefined ? null : MachineInstallationBindingV1Schema.safeParse(value);
     return parsed?.success ? { installationBinding: parsed.data } : {};
+}
+
+/** Project only the public recipient of the installation the caller already admitted. */
+export function projectMachineInstallationRecipient(row: Readonly<{
+    installationXWingPublicKey?: Uint8Array | null;
+    installationBinding?: unknown;
+}>) {
+    if (!row.installationXWingPublicKey) return undefined;
+    return {
+        installationXWingPublicKey: encodeBase64(row.installationXWingPublicKey, 'base64url'),
+        ...readStoredMachineInstallationBinding(row.installationBinding),
+    };
 }
 
 /**

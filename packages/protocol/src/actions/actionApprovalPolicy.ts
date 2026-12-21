@@ -1,4 +1,4 @@
-import { ACTION_IDS, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_IDS, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { matchesAdmittedReviewVerificationSuggestion } from '../reviews/reviewRoundBindingV1.js';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
@@ -610,7 +610,9 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     flow: resolveActionApprovalFlow(args.spec.approval), result: args.spec.approval.result, unattendedPresetPreparation,
   };
   const directReviewInvocation = isOwnUiInvocation(args.actionId, args.context)
-    || isSignedCliMachineGrantReviewInvocationV1(args.actionId, args.context);
+    || isSignedCliMachineGrantReviewInvocationV1(args.actionId, args.context)
+    || args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && args.context?.surface === 'cli'
+      && args.context.requesterReviewRequired === true && isPresentUserHostInvocation(args.context);
   const explicitPreference = directReviewInvocation && settings ? readExplicitActionApprovalPreferenceV1(
     policyActionId, settings, args.context, args.approvalScope) : undefined;
   // Account settings decide who may change profiles, never the profile being escaped.

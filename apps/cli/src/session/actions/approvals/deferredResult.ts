@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { describeWorkflowApprovalRequestText } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
+import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { buildActionExecuteResultFromRecordedApprovalExecution, type createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema,
   type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -13,6 +13,7 @@ import { withSharedMachineRpcTransport } from '@/session/transport/rpc/machineRp
 export type CliApprovalRequestedHandler = ((artifactId: string, signal: AbortSignal,
   decide: (decision: 'approve' | 'reject') => Promise<ActionExecuteResult>,
   readPreview?: () => Promise<unknown>) => void | ActionExecuteResult | Promise<void | ActionExecuteResult>) & Readonly<{
+    presentPreparedWorkflowStart?: NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>;
     presentPendingChild?: (approval: ActionApprovalRequestCreatedResult, requestId: string) => void;
   }>;
 

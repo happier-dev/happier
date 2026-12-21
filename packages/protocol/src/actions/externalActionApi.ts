@@ -20,7 +20,7 @@ import { ExternalActionRequestIdV1Schema, ExternalActionPreOpenFailureCodeSchema
 import { ExternalActionWorkflowSessionLeafV1Schema } from './workflowSessionChildV1.js';
 export { ExternalActionWorkflowSessionLeafV1Schema, projectExternalActionWorkflowSessionLeafContextV1, type ExternalActionWorkflowSessionLeafV1,
   type InstalledWorkflowSessionLeafAdmission } from './workflowSessionChildV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
 import { isRequesterOperationActionIdV1 } from './operations/actionIdsV1.js';
 import { ProjectSessionDefaultsAdmissionV1Schema, ProjectSessionDefaultsContextSelectionV1Schema, ProjectSessionDefaultsGetInputV1Schema, type ProjectSessionDefaultsAdmissionV1 } from '../projects/projectSessionDefaultsSelectionV1.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
@@ -113,7 +113,7 @@ import type { PromptArtifactRefV1 } from '../prompts/library/promptArtifactRefsV
 import { SessionActionRpcOriginV1Schema } from '../rpc/socket.js';
 import { SessionInputSourceSessionV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { MachineInstallationProofV1Schema, MachineInstallationPublicKeySchema, MachineInstallationXWingPublicKeySchema } from '../machines/identity/installationKeySchemas.js';
-import { MachineInstallationBindingV1Schema } from '../machines/identity/machineInstallationBindingV1.js';
+import { MachineInstallationBindingV1Schema, MachineInstallationRecipientPublicationV1Schema } from '../machines/identity/machineInstallationBindingV1.js';
 import { ManagedWakeTargetV1Schema } from '../machines/managed/managedIntentV1.js';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from './projectActionFamily.js';
 import { SessionRequesterInstallationSealedBootstrapV1Schema } from '../sessions/creation/sessionRequesterBootstrapSchemasV1.js';
@@ -1901,6 +1901,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     restrictedReviewStartCodec: z.optional(z.literal(true)),
     /** Home admitted Full on both sides of this sealed start: the person's picked credentials may go to it as Session grants. */
     sessionCredentialGrants: z.optional(z.literal(true)),
+    /** Home admitted this reviewed Workflow Start to the foreign Full installation. */
+    fullRequesterStart: z.optional(z.literal(true)),
     restrictedSpawnBeforeActionSelection: z.optional(RestrictedSpawnBeforeActionSelectionV1Schema),
     /** Home-issued lineage for the exact collector read of an admitted scoped Usage root. */
     usageCollectorParent: z.optional(z.strictObject({
@@ -1962,14 +1964,17 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   if (value.restrictedSpawnBeforeActionSelection !== undefined && !value.restrictedSessionSpawnCodec) {
     context.addIssue({ code: 'custom', path: ['restrictedSpawnBeforeActionSelection'], message: 'Before-Action selection requires a Restricted E2EE spawn' });
   }
-  if (value.restrictedSessionSpawnCodec && (!('authentication' in value) || value.authentication.kind !== 'account'
-    || value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || value.accountEncryptionMode !== 'e2ee'
+  if ((value.restrictedSessionSpawnCodec || value.fullRequesterStart) && (!('authentication' in value) || value.authentication.kind !== 'account'
+    || value.restrictedSessionSpawnCodec && (value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || value.accountEncryptionMode !== 'e2ee')
+    || value.fullRequesterStart && (value.restrictedTarget || value.restrictedSessionSpawnCodec
+      || value.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !value.workflowRequesterConfirmation)
     || value.accountId === value.custodianAccountId || value.target.kind !== 'machine'
     || value.target.machineId !== value.machineId || value.sessionActionOrigin || value.sessionActionSource
     || value.workflowActionOrigin || value.managedAdmission || value.managedContinuation
     || value.sessionPresetAcquisition || value.nativeCredentialSpawnChild || value.handoffAdmission
     || value.handoffContinuation || value.handoffPreflight)) {
-    context.addIssue({ code: 'custom', path: ['restrictedSessionSpawnCodec'], message: 'Restricted birth requires an exact foreign E2EE Account spawn' });
+    context.addIssue({ code: 'custom', path: [value.fullRequesterStart ? 'fullRequesterStart' : 'restrictedSessionSpawnCodec'],
+      message: 'Home placement requires an exact foreign Account spawn' });
   }
   if (value.restrictedReviewStartCodec && (!('authentication' in value) || value.authentication.kind !== 'account'
     || value.actionId !== 'review.start' || value.accountEncryptionMode !== 'e2ee'
@@ -2335,6 +2340,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
         installationBinding: z.ZodMiniOptional<typeof MachineInstallationBindingV1Schema>;
         custodianRecipient: z.ZodMiniOptional<typeof ResourceCurrentAccountRecipientV1Schema>;
     }, z.core.$strict>>;
+    requesterInstallationPublication: z.ZodMiniOptional<typeof MachineInstallationRecipientPublicationV1Schema>;
     telemetryReadInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
     deploymentReadCarrierInstallationPublicKey: z.ZodMiniOptional<typeof MachineInstallationPublicKeySchema>;
     managedFiniteWake: z.ZodMiniOptional<z.ZodMiniObject<{
@@ -2370,6 +2376,7 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
     installationBinding: z.optional(MachineInstallationBindingV1Schema),
     custodianRecipient: z.optional(ResourceCurrentAccountRecipientV1Schema),
   })),
+  requesterInstallationPublication: z.optional(MachineInstallationRecipientPublicationV1Schema),
   telemetryReadInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
   deploymentReadCarrierInstallationPublicKey: z.optional(MachineInstallationPublicKeySchema),
   /** Home-proved finite placement hint and private custody; neither retargets the root. */
@@ -2391,6 +2398,9 @@ export const ExternalActionExecutionAuthorizationV1Schema: z.ZodMiniObject<{
   }
   if (value.requesterOperationReadInstallationPublicKey && !value.binding.requesterOperationRead) {
     context.addIssue({ code: 'custom', path: ['requesterOperationReadInstallationPublicKey'], message: 'Expected the requester operation carrier' });
+  }
+  if (value.requesterInstallationPublication && !value.binding.fullRequesterStart) {
+    context.addIssue({ code: 'custom', path: ['requesterInstallationPublication'], message: 'Expected the admitted Full requester installation' });
   }
   if (value.telemetryReadInstallationPublicKey && (!value.binding.telemetryCollectorCodec || (!value.binding.deploymentTelemetryRead
     && (!value.binding.deploymentReadAdmission || !('savedHealthWatcher' in value.binding.deploymentReadAdmission))))) {

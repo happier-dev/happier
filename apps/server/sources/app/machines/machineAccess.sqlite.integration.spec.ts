@@ -38,7 +38,7 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectExternalActionMachineAdmissionRefusalCause, resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
-import { AGENT_MODELS_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { AGENT_MODELS_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_LIFECYCLE_ACTION_SPECS } from '@happier-dev/protocol/actions/actionSpecs';
 import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACTIVITY_CANCEL_ACTION_ID_V1, DATABASE_CELL_READ_ACTION_ID_V1,
     DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1,
@@ -188,6 +188,29 @@ describe('Machine current access (real SQLite)', () => {
             .toMatchObject({ kind: 'saved' });
         expect(await access.resolveMachineAdmission({ actorAccountId: requester.accountId, machineId: machine.id,
             actionId: 'session.spawn_new' })).toEqual({ kind: 'denied', code: 'pq_account_foreign_machine' });
+    });
+
+    it('places a reviewed foreign Workflow Start Full for a classical member and refuses a post-quantum member with the typed cause', async () => {
+        const { owner, machine } = await fixture();
+        const classical = await account('e2ee');
+        const postQuantum = await createRotatedE2eeAccount({ seed: 105 });
+        const team = await db.team.create({ data: { name: 'Reviewed Workflow placement Team' } });
+        await db.teamMembership.createMany({ data: [owner.id, classical.id, postQuantum.accountId].map(accountId => ({
+            teamId: team.id, accountId, role: 'member',
+        })) });
+        expect(await inTx(tx => access.setMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
+            principal: { kind: 'team', teamId: team.id }, level: 'view', accessClass: 'full' })))
+            .toMatchObject({ kind: 'saved' });
+        const admitReviewedWorkflow = (actorAccountId: string) => inTx(tx => access.resolveMachineAdmissionInTx(tx, {
+            actorAccountId, machineId: machine.id, actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+            requesterStart: { kind: 'workflow_review', custodianAccountId: owner.id },
+        }));
+        expect(await admitReviewedWorkflow(classical.id)).toMatchObject({ kind: 'admitted',
+            requesterStart: { placement: 'full', effectiveAccessClass: 'full' } });
+        // The post-quantum member's Account content can't open on the owner's installation:
+        // admission refuses before any placement, so no mint follows.
+        expect(await admitReviewedWorkflow(postQuantum.accountId))
+            .toEqual({ kind: 'denied', code: 'pq_account_foreign_machine' });
     });
 
     it('resolves Machine access and admission without reaching the SQLite writer', async () => {

@@ -658,7 +658,11 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
             throw new WorkflowRunServiceError('workflow_requester_confirmation_required');
         }
         const admission = await resolveMachineAdmissionFromFactsInTx(tx, machine,
-            { actorAccountId: params.accountId, machineId: params.machineId, purpose: 'workflow' });
+            { actorAccountId: params.accountId, machineId: params.machineId, purpose: 'workflow',
+                ...(requesterConfirmation?.fullRequesterStart === true ? { requesterStart: { kind: 'signed' as const, placement: 'full' as const,
+                        installationId: requesterConfirmation.installationId,
+                        custodianAccountId: requesterConfirmation.workflowRequesterConfirmation.requesterDisclosure.custodianAccountId } } : {}),
+            });
         if (admission.kind !== 'admitted' || admission.availability !== 'available') throw new WorkflowRunServiceError("target_unavailable");
         if (params.origin.originSessionId) {
             const session = await tx.session.findFirst({ where: { id: params.origin.originSessionId, accountId: params.accountId }, select: { id: true } });
