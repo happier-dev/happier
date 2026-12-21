@@ -1669,6 +1669,10 @@ and any other program is identified by its name alone, so `pnpm exec vitest run
 The broker keeps up to 20 successful job-scope `memory.peak` readings per resource
 class in `identity-kernel-peaks.json`, alongside its working-set and CPU
 history. It reserves the largest retained class peak, rounded up to KiB.
+Generic focused validation uses the largest successful kernel peak for the
+same component and command identity once available. Until then it keeps the
+class estimate. This separates package checks from multi-process end-to-end
+tests without lowering the estimate for an unmeasured command.
 Full commit type comparisons reuse kernel peaks only for the same project set,
 regardless of order. A smaller comparison cannot size a larger one.
 Until a matching kernel reading exists, the existing reservation applies.

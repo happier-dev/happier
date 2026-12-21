@@ -486,8 +486,16 @@ export function createAdmissionBroker({ root,
     const projects = isFullCoherence(item) ? normalizeIdentityProjects(item.projects) : [];
     return JSON.stringify(['memory.peak', resourceClass, scope, projects]);
   }
+  // The generic focused class carries both small package checks and whole
+  // server + daemon E2Es. Prefer the same component and command once measured.
+  function focusedPeakKey(item) {
+    if ((item.resourceClass ?? item.className) !== 'focused-validation') return;
+    const key = item.identityKey ?? identityKey(item);
+    return key && JSON.stringify(['memory.peak', 'focused-validation', key, []]);
+  }
   function recordedScopePeakKiB(item) {
-    const peaks = recordedIdentityPeaks().get(scopePeakKey(item));
+    const history = recordedIdentityPeaks();
+    const peaks = history.get(focusedPeakKey(item)) ?? history.get(scopePeakKey(item));
     return peaks ? Math.max(...peaks) : null;
   }
   function recordedClassPeakKiB(resourceClass) {
@@ -632,7 +640,12 @@ export function createAdmissionBroker({ root,
     if (!scopeKey && !memoryKey && !cpuKey) return;
     const peaks = recordedIdentityPeaks();
     const append = (key, sample) => peaks.set(key, [...(peaks.get(key) ?? []), sample].slice(-IDENTITY_PEAK_WINDOW));
-    if (scopeKey) append(scopeKey, Math.ceil(slot.cgroupMemoryPeakBytes / 1024));
+    if (scopeKey) {
+      const peak = Math.ceil(slot.cgroupMemoryPeakBytes / 1024);
+      append(scopeKey, peak);
+      const focusedKey = focusedPeakKey(slot);
+      if (focusedKey) append(focusedKey, peak);
+    }
     if (memoryKey) append(memoryKey, slot.peakWorkingSetKiB);
     if (cpuKey) append(cpuKey, slot.cpuMilliCores);
     const target = join(root, IDENTITY_PEAKS_FILENAME);

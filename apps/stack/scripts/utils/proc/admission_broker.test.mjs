@@ -1135,7 +1135,7 @@ printf '%s' "\${5#MemoryMax=}" > "${limitFile}"
   hostAvailable += 1;
   assert.equal(await runAdmittedTask(home, async () => {
     assert.equal(Number(await readFile(limitFile, 'utf8')), 24 * gib * 1024);
-    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 0, 'the running compiler no longer holds a pending launch reservation');
+    assert.equal((await requestAdmissionSample(root)).reservedMemoryKiB, 24 * gib, 'the granted compiler can still grow to its scope limit');
     return 0;
   }), 0);
   await writeFile(limitFile, String(10 * gib * 1024));
@@ -2207,6 +2207,36 @@ test('live emergency credits only resident pages after payload start', linux, as
   await first.release();
 });
 
+test('focused package checks use their own kernel peak after a slow E2E without shrinking cold offers', linux, async t => {
+  let peakKiB = 4583516;
+  const { root, broker, memoryReaders } = await fixture(t, {
+    readMemory: () => ({ availableMemoryKiB: 14_000_000, totalMemoryKiB: 22_547_208 }),
+    readSlotMemoryPeakBytes: () => peakKiB * 1024,
+  });
+  const identity = { className: 'validation', resourceClass: 'focused-validation', entry: 'vitest', projects: ['.'] };
+  async function complete(component) {
+    const slot = await (await acquire(root, 1048576, t, { ...identity, component })).admit();
+    await slot.report({ kind: 'slot-completed', status: 0 });
+    await slot.release();
+    while ((await requestAdmissionSample(root)).activeCount) await new Promise(resolve => setImmediate(resolve));
+  }
+  await complete('packages/tests');
+  peakKiB = 1069844;
+  await complete('packages/protocol');
+  await broker.close();
+  const successor = createAdmissionBroker({ root, ...memoryReaders, readCpuCapacity: () => 128, readCpuPressure: () => 0 });
+  await successor.start();
+  t.after(() => successor.close());
+  for (const [component, expected] of [['packages/protocol', 1069844], ['packages/tests', 4583516], ['apps/server', 4583516]]) {
+    const request = { ...identity, component, floorKiB: 1048576 };
+    const sample = await requestAdmissionSample(root, { kind: 'sample', identity: request });
+    assert.equal(sample.identityFloorKiB, expected, component);
+    const slot = await (await acquire(root, request.floorKiB, t, { ...request, noWait: true })).admit();
+    assert.equal(slot.reserved.floorKiB, expected);
+    await slot.release();
+  }
+});
+
 test('job-scope kernel peak sizes the next command in its class, across a broker restart', linux, async t => {
   const gib = 1024 * 1024;
   const { root, broker, memoryReaders } = await fixture(t, {
@@ -2372,26 +2402,28 @@ for (const cause of ['outside growth', 'full stall']) {
 for (const cause of ['outside growth', 'full stall']) {
   test('a no-wait READY refusal arms the memory watch after ' + cause, linux, async t => {
     const clock = captureRecoveryClock(t);
-    let hostAvailableMemoryKiB = emergencyKiB + 20;
+    // The running holder has no resident reading, so its full growth is outstanding.
+    const holderKiB = 16;
+    let hostAvailableMemoryKiB = emergencyKiB + holderKiB + 20;
     let memoryFullPressureAvg10 = 0;
     const { root } = await fixture(t, {
       readMemory: () => ({ availableMemoryKiB: 60, totalMemoryKiB: 80,
         hostAvailableMemoryKiB, hostTotalMemoryKiB: 100 * 1024 * 1024, memoryFullPressureAvg10 }),
     });
-    const holder = await (await acquire(root, 16, t, { pid: 23001 })).start();
+    const holder = await (await acquire(root, holderKiB, t, { pid: 23001 })).start();
     const watch = await request(root, { kind: 'watch', capacity: true });
     t.after(() => watch.socket.destroy());
     const { capacityWatchId } = await watch.next();
     const pending = await acquire(root, 10, t, { noWait: true, capacityWatchId, pid: 23002 });
     const { admitted } = await pending.admit(() => {
       if (cause === 'full stall') memoryFullPressureAvg10 = 11;
-      else hostAvailableMemoryKiB = emergencyKiB + 9;
+      else hostAvailableMemoryKiB = emergencyKiB + holderKiB + 9;
     }, 'refused');
     assert.equal(admitted.reason, 'HSTACK_MEMORY_BUSY');
     assert.equal(admitted.capacityWatchArmed, true);
     assert.equal(admitted.capacityReason, 'memory');
     assert.equal((await requestAdmissionSample(root)).activeCount, 1);
-    hostAvailableMemoryKiB = emergencyKiB + 21;
+    hostAvailableMemoryKiB = emergencyKiB + holderKiB + 21;
     memoryFullPressureAvg10 = 0;
     await clock.tick();
     assert.equal((await watch.next()).capacityReason, 'memory');
