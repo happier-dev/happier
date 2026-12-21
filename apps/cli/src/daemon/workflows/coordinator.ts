@@ -904,7 +904,7 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
         return new WorkflowLeafFailure('failed', code, true);
       }
       // A scheduled database refusal proves the provider was never invoked.
-      if (code === PAID_AUTOMATIC_WORK_REQUIRES_PERSON || code === 'referenced_step_did_not_run') {
+      if (code === PAID_AUTOMATIC_WORK_REQUIRES_PERSON || code === 'referenced_step_did_not_run' || code === 'workflow_input_too_large') {
         return new WorkflowLeafFailure('failed', code, true);
       }
       if (code === 'invalid_reference_scope' || code === 'missing_reference') {
@@ -3978,9 +3978,14 @@ async function executeStepBlock(
         invocationRecordId: admitted.recordId, contentRevision: admitted.contentRevision ?? '0' } } : {}),
     });
   } catch (error) {
-    // Keep an unresolved intent visible on resolution failure, as before.
     // No executor or workspace preparation has run at this point.
-    if (!rejoining) admitted = await persistIntent();
+    if (!rejoining) {
+      admitted = await persistIntent();
+      if (error instanceof WorkflowInputResolutionError && error.code === 'workflow_input_too_large') {
+        const failed = await context.deps.store.commitFact({ key: admitted.key, lifecycle: 'failed', reason: error.code });
+        throw persistedFailure(failed, context.automationCause)!;
+      }
+    }
     throw error;
   }
   const authoredInput: WorkflowAuthoredInputV1 = {

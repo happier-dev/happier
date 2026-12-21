@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { validateWorkflowDefinition, type WorkflowDefinitionV1, type WorkflowCondition } from '@happier-dev/protocol/workflows';
 import {  type WorkflowStepExecutor } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
-import { WorkflowInputResolutionError } from './input';
+import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
+import { materializeWorkflowStepInput, WorkflowInputResolutionError } from './input';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
 const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
@@ -20,6 +21,38 @@ const closingOutcome = (store: ReturnType<typeof createInMemoryWorkflowCoordinat
   [...store.records.values()].find((row) => row.blockId === 'rounds' && !row.frame)?.container?.closing;
 
 describe('workflow loop outcomes', () => {
+  it('keeps within-budget siblings when a wider item index exhausts the prompt budget', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const items = Array.from({ length: 11 }, () => null);
+    const generate = { ...step('generate'), input: [
+      { kind: 'input', name: 'request' },
+      { kind: 'item', field: 'index' },
+      { kind: 'item', field: 'count' },
+    ] satisfies Parameters<typeof materializeWorkflowStepInput>[0]['references'] };
+    const sample = await materializeWorkflowStepInput({ document: generate.document, references: generate.input,
+      runtime: { inputs: { request: '' }, item: { index: 0, position: 1, count: items.length, value: null },
+        async resolveResult() { throw new Error('This step has no result references'); },
+        async resolveWorkspace() { throw new Error('This step has no workspace references'); } },
+    });
+    const request = 'x'.repeat(MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES - Buffer.byteLength(sample.text));
+    const definition: WorkflowDefinitionV1 = { ...workflow([{ kind: 'loop', id: 'rounds', body: [generate], repetition: {
+      kind: 'items', items: { kind: 'literal', value: items }, execution: 'parallel', failurePolicy: 'collect_outcomes',
+    } }]), inputs: [{ name: 'request', valueType: 'string', required: true }] };
+    const launched: number[] = [];
+    const coordinator = createWorkflowCoordinator(deps(store, async params => {
+      await params.beforeInputAdmission();
+      expect(params.input.values).toEqual([request, params.item!.index, items.length]);
+      launched.push(params.item!.index);
+      return { kind: 'completed', result: 'saved a variant' };
+    }));
+
+    await expect(coordinator.run({ ...run(definition), inputs: { request } })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(launched.sort((a, b) => a - b)).toEqual(items.slice(1).map((_, index) => index));
+    expect(store.list().filter(row => row.blockId === 'generate' && row.lifecycle === 'failed')).toMatchObject([
+      { reason: 'workflow_input_too_large' },
+    ]);
+  });
+
   it('retains a child round bound after live context changes during reclaim', async () => {
     const first = createInMemoryWorkflowCoordinatorStore();
     const childRef = 'builtin:repair';

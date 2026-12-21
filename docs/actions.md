@@ -12317,6 +12317,11 @@ stopped. An invocation failure with unproven launch custody stays
 `outcome_uncertain`; replay never re-invokes it. Valid terminal values keep their
 declared per-engine failure outcomes.
 
+In 0.3 development, a step whose materialized input exceeds the Workflow
+budget settles before launch with `workflow_input_too_large`. In a loop using
+`collect_outcomes`, an oversized item gets its own failed outcome and items
+within budget can finish.
+
 Planning explicitly selects detached execution with `target:{kind:'detached'}`
 and no `sessionId`. The executor forwards the host-supplied machine workspace to
 the canonical execution-run V2 seam with `sessionId:null`; a contextual default
