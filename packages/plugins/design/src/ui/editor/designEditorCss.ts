@@ -200,7 +200,7 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-canvas{position:relative;flex:1;min-width:0;overflow:hidden;background-color:var(--dce-canvas);background-image:radial-gradient(circle,var(--dce-dot) 1px,transparent 1.3px);background-size:20px 20px;background-position:10px 10px;touch-action:none;outline:none}
 .dce-canvas[data-tool=hand]{cursor:grab}
 .dce-canvas.play{background-image:none}
-.dce-canvas-empty{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;z-index:4}
+.dce-canvas-empty{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);width:max-content;max-width:calc(100% - 32px);text-wrap:balance;display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;z-index:4}
 .dce-canvas-empty b{font-size:var(--dce-label-size);line-height:var(--dce-label-line);font-weight:var(--dce-semi)}
 .dce-canvas-empty span{color:var(--dce-text2);margin-bottom:8px}
 .dce-world{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
