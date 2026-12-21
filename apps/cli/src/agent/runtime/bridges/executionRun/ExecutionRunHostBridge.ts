@@ -2504,6 +2504,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     request: ExecutionRunListRequest,
     scopeSessionId: string | null,
     requester?: ExecutionRunState['requesterWorkAttributionV1'],
+    protectedObservationAccountId?: string | null,
   ): readonly ExecutionRunPublicState[] | null {
     if (scopeSessionId === null && !requester) return null;
     const requestedBackendId =
@@ -2517,6 +2518,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const selected: ExecutionRunState[] = [];
     for (const run of this.runs.values()) {
       if (!this.isRunInRequestScope(run, scopeSessionId, requester)) {
+        continue;
+      }
+      if (protectedObservationAccountId !== undefined
+        && !isExecutionRunInRequesterAccountScope(run, protectedObservationAccountId ?? undefined)) {
         continue;
       }
       if (requestedBackendTargetKey && buildBackendTargetKeyV2(readBackendTargetRefV2(run.backendTarget)) !== requestedBackendTargetKey) {

@@ -22,11 +22,13 @@ export const EXECUTION_RUN_START_ACTION_ID_V1 = 'execution.run.start' as const;
 export const EXECUTION_RUN_GET_ACTION_ID_V1 = 'execution.run.get' as const;
 export const EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 = 'execution.run.permission.respond' as const;
 export const EXECUTION_RUN_WAIT_ACTION_ID_V1 = 'execution.run.wait' as const;
+export const EXECUTION_RUN_LIST_ACTION_ID_V1 = 'execution.run.list' as const;
 export const COMPUTER_TARGETS_LIST_ACTION_ID_V1 = 'computer.targets.list' as const;
 export const SESSION_FOLDERS_REORDER_ACTION_ID_V1 = 'session.folders.reorder' as const;
 
 export function isExecutionRunObservationActionIdV1(actionId: string): boolean {
-  return actionId === EXECUTION_RUN_GET_ACTION_ID_V1 || actionId === EXECUTION_RUN_WAIT_ACTION_ID_V1;
+  return actionId === EXECUTION_RUN_GET_ACTION_ID_V1 || actionId === EXECUTION_RUN_WAIT_ACTION_ID_V1
+    || actionId === EXECUTION_RUN_LIST_ACTION_ID_V1;
 }
 export const EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 = 'execution.run.ensure_or_start' as const;
 export const REPORTS_BOARD_DIGEST_ACTION_ID_V1 = 'reports.board.digest' as const;

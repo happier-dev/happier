@@ -92,6 +92,8 @@ export interface ExecutionRunHostBridgeContract {
     request: ExecutionRunListRequest,
     scopeSessionId: string | null,
     requester?: RequesterWorkAttributionV1,
+    /** A protected attached observation lists only the Runs of this Account. Null has no requester proof. */
+    protectedObservationAccountId?: string | null,
   ): readonly ExecutionRunPublicState[] | null;
   getDepthByRunId(runId: string): number | null;
   getDepthByCallId(callId: string, scopeSessionId?: string | null): number | null;

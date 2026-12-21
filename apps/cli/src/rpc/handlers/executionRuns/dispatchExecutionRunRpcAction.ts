@@ -419,13 +419,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
     return readRunInvocation(context)?.projectLaunchContext ?? params.context.projectLaunchContext;
   }
 
-  function readObservedRun(
-    runId: string,
+  /** Decided once for Get, Wait and List: a protected Session shows a requester only their own Runs. */
+  function readProtectedObservationAccountId(
     sessionId: string | null,
-    opts: Parameters<NonNullable<ActionExecutorDeps['executionRunGet']>>[2],
-    refreshRetained = true,
-  ) {
-    const caller: RpcActionExecutorContext | undefined = opts?.runtimeAccountContext;
+    caller: RpcActionExecutorContext | undefined,
+  ): string | null | undefined {
     let protectedObservationAccountId: string | null | undefined;
     if (sessionId !== null && params.context.readProtectedRunSettings) {
       const receipt = caller?.rpcSessionAuthorization;
@@ -435,6 +433,16 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       protectedObservationAccountId = readAdmittedActionRequesterAccountId(callerIdentity)
         ?? (sessionOwner ? params.context.runtimeAccountId : undefined) ?? null;
     }
+    return protectedObservationAccountId;
+  }
+
+  function readObservedRun(
+    runId: string,
+    sessionId: string | null,
+    opts: Parameters<NonNullable<ActionExecutorDeps['executionRunGet']>>[2],
+    refreshRetained = true,
+  ) {
+    const protectedObservationAccountId = readProtectedObservationAccountId(sessionId, opts?.runtimeAccountContext);
     return params.manager.getForRequest(runId, sessionId, opts?.requesterWorkAttributionV1,
       { refreshRetained, protectedObservationAccountId });
   }
@@ -906,7 +914,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
       await params.manager.recoverRetainedRuns();
       const listRequest = ExecutionRunListRequestSchema.parse(request);
-      const runs = params.manager.listPublicForRequest(listRequest, sessionId, opts?.requesterWorkAttributionV1);
+      const runs = params.manager.listPublicForRequest(listRequest, sessionId, opts?.requesterWorkAttributionV1,
+        readProtectedObservationAccountId(sessionId, opts?.runtimeAccountContext));
       return runs ? { runs } : executionRunNotFound();
     },
     executionRunGet: async (sessionId, request, opts) => {
