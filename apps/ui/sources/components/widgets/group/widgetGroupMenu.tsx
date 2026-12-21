@@ -87,18 +87,6 @@ function formatWidgetGroupCopyName(entry: WidgetGroupCopyEntry): string {
 }
 
 /**
- * Which copy a group is among the groups that share its name (in the order given), or null when its name is its
- * own. One rule for Customize's rows and for every place a group is named beside others.
- */
-export function widgetGroupCopyPosition<Group extends Readonly<{ id: string }>>(
-  groups: readonly Group[],
-  group: Group,
-  nameOf: (group: Group) => string,
-): WidgetGroupCopyPosition | null {
-  return projectWidgetGroupCopyEntries(groups, nameOf).get(group.id)?.copy ?? null;
-}
-
-/**
  * Resolve every group's copy position once across all groups in order (O(G) instead of O(G^2)).
  * Groups that share a base name get `{ index, total }` (1-based); unique names get `null`.
  */
@@ -113,6 +101,14 @@ export function resolveWidgetGroupCopyPositions<Group extends Readonly<{ id: str
   return positions;
 }
 
+function projectWidgetLayoutGroupCopyEntries(
+  items: readonly WidgetLayoutItemV1[],
+  childTitle: (instanceId: string) => string,
+): ReadonlyMap<string, WidgetGroupCopyEntry> {
+  const groups = items.filter((item): item is WidgetLayoutGroupV1 => item.kind === 'group');
+  return projectWidgetGroupCopyEntries(groups, (group) => describeWidgetGroup(group, childTitle));
+}
+
 /**
  * Resolve every group's disambiguated display name once per layout (O(G) instead of G(G+2)).
  * Groups that read alike say which copy they are in layout order (including hidden groups).
@@ -121,9 +117,8 @@ export function resolveWidgetGroupNamesAmong(
   items: readonly WidgetLayoutItemV1[],
   childTitle: (instanceId: string) => string,
 ): ReadonlyMap<string, string> {
-  const groups = items.filter((item): item is WidgetLayoutGroupV1 => item.kind === 'group');
   const resolved = new Map<string, string>();
-  for (const [id, entry] of projectWidgetGroupCopyEntries(groups, (group) => describeWidgetGroup(group, childTitle))) {
+  for (const [id, entry] of projectWidgetLayoutGroupCopyEntries(items, childTitle)) {
     resolved.set(id, formatWidgetGroupCopyName(entry));
   }
   return resolved;
@@ -138,7 +133,8 @@ export function describeWidgetGroupAmong(
   group: WidgetLayoutGroupV1,
   childTitle: (instanceId: string) => string,
 ): string {
-  return resolveWidgetGroupNamesAmong(items, childTitle).get(group.id) ?? describeWidgetGroup(group, childTitle);
+  const entry = projectWidgetLayoutGroupCopyEntries(items, childTitle).get(group.id);
+  return entry ? formatWidgetGroupCopyName(entry) : describeWidgetGroup(group, childTitle);
 }
 
 /** The widths a group can take, each unavailable one naming the widget that prevents it. */

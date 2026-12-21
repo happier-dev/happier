@@ -156,7 +156,6 @@ describe('Widget group title and copy-ordinal O(G) cost contract', () => {
         storage.setState({ isDataReady: true, profileScope: scope, settingsScope: scope });
 
         const describeAmongSpy = vi.spyOn(widgetGroupMenu, 'describeWidgetGroupAmong');
-        const copyPosSpy = vi.spyOn(widgetGroupMenu, 'widgetGroupCopyPosition');
         const sectionTitleSpy = vi.spyOn(homeHubSectionTitles, 'homeHubSectionTitle');
 
         let layoutRef: ReturnType<typeof useHomeHubLayout> | null = null;
@@ -172,9 +171,8 @@ describe('Widget group title and copy-ordinal O(G) cost contract', () => {
         );
         await flushHookEffects({ cycles: 3 });
 
-        // Must resolve once per layout in the shared group owner, never O(G^2) per-row describeWidgetGroupAmong / widgetGroupCopyPosition.
+        // Resolve once per layout in the shared group owner.
         expect(describeAmongSpy.mock.calls.length).toBe(0);
-        expect(copyPosSpy.mock.calls.length).toBe(0);
         // Linear bound: at most O(G) section/child title resolutions across initial mount (before fix at G=20: >1,300 calls).
         expect(sectionTitleSpy.mock.calls.length).toBeLessThanOrEqual(groupCount * 8 + 30);
 

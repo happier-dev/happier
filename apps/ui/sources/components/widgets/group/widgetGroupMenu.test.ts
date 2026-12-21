@@ -33,7 +33,6 @@ const {
   describeWidgetGroupAmong,
   resolveWidgetGroupCopyPositions,
   resolveWidgetGroupNamesAmong,
-  widgetGroupCopyPosition,
 } = await import('./widgetGroupMenu');
 
 const instance = (id: string): WidgetInstanceV1 => ({
@@ -235,7 +234,7 @@ describe('buildWidgetGroupMembershipActions', () => {
 });
 
 describe('widget group copy-position and naming shared linear projection (FO-FR-10)', () => {
-  it('evaluates each group name once across scalar and batched helpers with identical ordinals and order', () => {
+  it('formats only the requested group copy label and preserves the batched order and names', async () => {
     const groups: WidgetLayoutGroupV1[] = [
       group('g1', 'full', [['small', 'c1']]),
       group('g2', 'full', [['small', 'c2']]),
@@ -251,20 +250,12 @@ describe('widget group copy-position and naming shared linear projection (FO-FR-
       c5: 'Checks',
     };
 
-    let scalarNameCalls = 0;
-    const scalarPos = widgetGroupCopyPosition(groups, groups[1]!, (entry) => {
-      scalarNameCalls += 1;
-      return entry.title ?? titles[entry.children[0]!.instance.id]!;
-    });
-    expect(scalarNameCalls).toBe(groups.length);
-
     let batchNameCalls = 0;
     const batchPositions = resolveWidgetGroupCopyPositions(groups, (entry) => {
       batchNameCalls += 1;
       return entry.title ?? titles[entry.children[0]!.instance.id]!;
     });
     expect(batchNameCalls).toBe(groups.length);
-    expect(scalarPos).toEqual({ index: 2, total: 2 });
     expect(batchPositions.get('g1')).toEqual({ index: 1, total: 2 });
     expect(batchPositions.get('g2')).toEqual({ index: 2, total: 2 });
     expect(batchPositions.get('g3')).toEqual({ index: 1, total: 2 });
@@ -272,10 +263,19 @@ describe('widget group copy-position and naming shared linear projection (FO-FR-
     expect(batchPositions.get('g5')).toEqual({ index: 2, total: 2 });
 
     let scalarChildLookups = 0;
-    const scalarAmong = describeWidgetGroupAmong(groups, groups[1]!, (id) => {
-      scalarChildLookups += 1;
-      return titles[id]!;
-    });
+    const text = await import('@/text');
+    const translate = vi.spyOn(text, 't');
+    let translatedCopyLabels: number;
+    let scalarAmong: string;
+    try {
+      scalarAmong = describeWidgetGroupAmong(groups, groups[1]!, (id) => {
+        scalarChildLookups += 1;
+        return titles[id]!;
+      });
+      translatedCopyLabels = translate.mock.calls.filter(([key]) => key === 'widgetFrame.groupNameCopyOf').length;
+    } finally {
+      translate.mockRestore();
+    }
     // Only the 3 untitled groups invoke childTitle, once each (never G+2).
     expect(scalarChildLookups).toBe(3);
 
@@ -289,5 +289,6 @@ describe('widget group copy-position and naming shared linear projection (FO-FR-
     expect(batchNames.get('g1')).not.toBe(batchNames.get('g2'));
     expect(batchNames.get('g3')).not.toBe(batchNames.get('g5'));
     expect(batchNames.get('g4')).toBe('Usage');
+    expect(translatedCopyLabels).toBe(1);
   });
 });
