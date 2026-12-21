@@ -435,16 +435,18 @@ describe('accountDirectoryAuthClient', () => {
         ]);
         expect(network.calls).toEqual([]);
 
-        const pendingFeatures = createDeferred<Response>();
-        network.routes.set('/v1/features', () => pendingFeatures.promise);
         const controller = new AbortController();
         const cancelled = accountDirectoryAuthClient.discoverAuthenticationMethods({
             endpointUrl: 'https://accounts-c.example.test',
             signal: controller.signal,
         });
         controller.abort();
-        await expect(cancelled).resolves.toMatchObject({ kind: 'endpoint_unavailable' });
-        pendingFeatures.resolve(json(accountServiceFeatures()));
+        await expect(cancelled).resolves.toMatchObject({
+            kind: 'endpoint_unavailable',
+            reason: 'probe_failed',
+            snapshot: { status: 'error', reason: 'network' },
+        });
+        expect(network.calls).toEqual([]);
     });
 
     it.each([

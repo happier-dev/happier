@@ -393,9 +393,14 @@ async function verifyAccountDirectoryEndpoint(input: Readonly<{
             force: true,
         }));
     } catch (error) {
-        const certificateFailure = readHomeClientCertificateFailure(error);
-        if (!certificateFailure) throw error;
-        snapshot = { status: 'error', reason: 'network', certificateFailure };
+        if (input.signal?.aborted) {
+            // An abort during transport preparation is the same cancelled observation as an abort in the probe.
+            snapshot = { status: 'error', reason: 'network' };
+        } else {
+            const certificateFailure = readHomeClientCertificateFailure(error);
+            if (!certificateFailure) throw error;
+            snapshot = { status: 'error', reason: 'network', certificateFailure };
+        }
     }
     if (snapshot.status !== 'ready') {
         return { kind: 'endpoint_unavailable', endpointUrl, reason: 'probe_failed', snapshot };
