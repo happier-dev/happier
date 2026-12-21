@@ -837,7 +837,7 @@ describe('Environment-owned Automation controller assignment', () => {
             expect(await list(f.owner.id)).toMatchObject({ attached: [{ automationId: saved.set.automationId, triggerId, workflowDefinitionId: workflowId }] });
             const visible = await list(member.id);
             expect(visible).toMatchObject({ attached: [{ automationId: saved.set.automationId, triggerId, workflowDefinitionId: null,
-                relation: 'direct', enabled: false, summary: { kind: 'schedule', schedule } }] });
+                relation: 'direct', enabled: false, environmentScheduleAttachment: true, summary: { kind: 'schedule', schedule } }] });
             expect(visible.attached?.[0]?.workflowAccess).toBeUndefined();
             expect((await list(outsider.id)).attached).toEqual([]);
         });

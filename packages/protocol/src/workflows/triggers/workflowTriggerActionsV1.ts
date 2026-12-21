@@ -103,6 +103,8 @@ export const WorkflowAttachedTriggerV1Schema = lazyZodSchema(() => z.strictObjec
     access: ArtifactCallerAccessV1Schema,
   })),
   relation: z.enum(['direct', 'context']),
+  /** The peer schedule is saved on the selected Environment itself. */
+  environmentScheduleAttachment: z.optional(z.literal(true)),
   enabled: z.boolean(),
   revision: AutomationTriggerRevisionSchema,
   summary: WorkflowTriggerSummaryInputV1Schema,

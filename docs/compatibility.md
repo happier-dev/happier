@@ -159,6 +159,14 @@ The Automation API and stored records keep their shapes. Load matching 0.3
 Action readers and executors because the earlier development result validator
 is strict.
 
+Selected Automation rows carry optional `environmentScheduleAttachment: true`
+for a peer schedule saved on that exact Environment. The App uses this fact
+with the Environment's existing manage capability to offer withdrawal. Earlier
+Home sources omit the fact and the App leaves the peer row read-only. Load
+matching 0.3 App and Home sources because older development clients validate
+the selected rows strictly. The persisted Automation shape and the V3
+withdrawal receipt stay the same.
+
 ## Session start on another person's Machine (unreleased 0.3)
 
 The Home decides whether a start carries the requester's sign-in and answers

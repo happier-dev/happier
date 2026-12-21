@@ -1258,6 +1258,76 @@ describe('Account Workflow Library and settings', () => {
             await screen.unmount();
         }
     });
+    it('offers withdrawal on the exact peer Environment schedule only to its manager', async () => {
+        const { SubjectTriggersSection } = await import('./SubjectTriggersSection');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
+        const environmentId = 'shared-environment';
+        const peerSchedule = {
+            automationId: 'peer-schedule', triggerId: 'selected', workflowDefinitionId: null,
+            relation: 'direct' as const, enabled: true, revision: 3, environmentScheduleAttachment: true as const,
+            summary: { kind: 'schedule' as const, schedule: trigger('selected').schedule },
+            setUpBy: { accountId: 'account-b', displayName: 'Schedule author' },
+        };
+        const otherSchedule = { ...peerSchedule, triggerId: 'related', environmentScheduleAttachment: undefined };
+        let selected = { ...peerSchedule } as typeof peerSchedule | null;
+        const path = '/v3/automations/peer-schedule/triggers';
+        home.answer(serverId, 'POST /v3/automations/query', { select: () => ({ body: AutomationDefinitionListResponseSchema.parse({
+            automations: [], nextCursor: null, skippedNotSharedCount: 0,
+            attached: [...(selected ? [selected] : []), otherSchedule,
+                { ...otherSchedule, triggerId: 'context', relation: 'context' }],
+        }) }) });
+        home.answer(serverId, `PATCH ${path}`, { select: () => {
+            selected = { ...peerSchedule, enabled: false, revision: 4 };
+            return { body: { withdrawn: true } };
+        } });
+        home.answer(serverId, `DELETE ${path}`, { select: () => {
+            selected = null;
+            return { body: { withdrawn: true } };
+        } });
+        const section = (canManageEnvironment: boolean) => <PluginSurfaceFocusEligibilityProvider active>
+            <ListPresentationProvider value="page">
+                <SubjectTriggersSection subject={{ kind: 'environment', serverId, environmentId }}
+                    subjectName="Shared environment" canManageEnvironment={canManageEnvironment} />
+            </ListPresentationProvider>
+        </PluginSurfaceFocusEligibilityProvider>;
+        const screen = await renderAccountScreen(section(false));
+        try {
+            const directMenu = 'subject-triggers:peer-schedule:selected-more';
+            const contextMenu = 'subject-triggers:peer-schedule:context-more';
+            await waitForHomeGovernance(() => expect(
+                screen.findByTestId('subject-triggers-read-only:peer-schedule:selected'),
+            ).not.toBeNull());
+            expect(screen.findByTestId(directMenu)).toBeNull();
+            await screen.update(section(true));
+            await waitForHomeGovernance(() => expect(screen.findByTestId(directMenu)).not.toBeNull());
+            expect(screen.findByTestId(contextMenu)).toBeNull();
+            expect(screen.findByTestId('subject-triggers:peer-schedule:related-more')).toBeNull();
+            await screen.pressByTestIdAsync(directMenu);
+            expect(screen.getTextContent()).toContain(t('workflows.triggers.popover.turnOff'));
+            expect(screen.getTextContent()).toContain(t('workflows.triggers.row.removeTrigger'));
+            expect(screen.getTextContent()).not.toContain(t('workflows.triggers.row.editTrigger'));
+            expect(screen.getTextContent()).not.toContain(t('workflows.triggers.row.openWorkflow'));
+            await screen.pressByTestIdAsync('pause-attached-schedule');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('workflows.triggers.row.off')));
+            await screen.pressByTestIdAsync(directMenu);
+            expect(screen.findByTestId('pause-attached-schedule')).toBeNull();
+            expect(screen.getTextContent()).not.toContain(t('workflows.triggers.popover.turnOn'));
+            await screen.pressByTestIdAsync('remove-attached-schedule');
+            await waitForHomeGovernance(() => expect(screen.findAllByType(WebAlertModal)).toHaveLength(1));
+            await screen.pressByTestIdAsync('web-modal-confirm');
+            await waitForHomeGovernance(() => expect(screen.findByTestId(
+                'subject-triggers-read-only:peer-schedule:selected',
+            )).toBeNull());
+            expect(screen.findByTestId('subject-triggers-read-only:peer-schedule:related')).not.toBeNull();
+            expect(home.requestsFor(path).map(({ method, input }) => ({ method, input }))).toEqual([
+                { method: 'PATCH', input: { triggerId: 'selected', expectedRevision: 3, enabled: false } },
+                { method: 'DELETE', input: { triggerId: 'selected', expectedRevision: 4 } },
+            ]);
+        } finally {
+            await screen.unmount();
+        }
+    });
     // DEPLOY-AUDIT-1123: a watcher that cannot observe was said nowhere on the Environment, so its starts looked stuck.
     it('says a watcher that cannot observe on its Environment Automations row, from the pushed source status', async () => {
         const { SubjectTriggersSection } = await import('./SubjectTriggersSection');

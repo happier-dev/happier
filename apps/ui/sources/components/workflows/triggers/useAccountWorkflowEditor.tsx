@@ -13,6 +13,7 @@ import {
     listWorkflowTriggerSets,
     removeWorkflowTrigger,
     reviewWorkflowTriggerSet,
+    withdrawWorkflowEnvironmentSchedule,
     writeAccountTriggerEnabled,
 } from '@/sync/domains/workflows/workflowTriggerActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -112,6 +113,31 @@ export function useAccountWorkflowEditor(props: Readonly<{
         return set;
     };
     const [pending, setPending] = React.useState<ReadonlySet<string>>(() => new Set());
+    const withdraw = useEventCallback(async (
+        row: Parameters<typeof withdrawWorkflowEnvironmentSchedule>[0],
+        operation: Parameters<typeof withdrawWorkflowEnvironmentSchedule>[1],
+    ) => {
+        const lifetime = captureLifetime();
+        if (!lifetime?.isCurrent() || pending.has(row.automationId)) return;
+        setPending((current) => new Set(current).add(row.automationId));
+        try {
+            if (operation === 'remove' && !await Modal.confirm(t('workflows.triggers.row.removeTrigger'), undefined, {
+                confirmText: t('common.remove'),
+                destructive: true,
+            })) return;
+            if (!lifetime.isCurrent()) return;
+            await withdrawWorkflowEnvironmentSchedule(row, operation, lifetime);
+            if (lifetime.isCurrent()) reconcileWrite();
+        } catch (error) {
+            if (lifetime.isCurrent()) {
+                if (error instanceof WorkflowActionError
+                    && (error.code === 'currentness_conflict' || error.code === 'workflow_outcome_unresolved')) reconcileWrite();
+                void Modal.alert(t('workflows.triggers.section.saveFailed'), formatWorkflowProblemMessage(error));
+            }
+        } finally {
+            setPending((current) => { const next = new Set(current); next.delete(row.automationId); return next; });
+        }
+    });
     const openRow = useEventCallback(async (row: Pick<AccountTriggerRow, 'automationId' | 'triggerId'> & Partial<Pick<AccountTriggerRow, 'legacy'>>,
         anchor: React.RefObject<View | null>, intent?: TriggerEditorIntent) => {
         const lifetime = captureLifetime();
@@ -227,8 +253,8 @@ export function useAccountWorkflowEditor(props: Readonly<{
         </React.Suspense>
     );
     return React.useMemo(() => ({
-        pending, open: openRow, add, remove, toggle, popover,
+        pending, open: openRow, add, remove, toggle, withdraw, popover,
         resolveWorkflowTitle: thenOptions.resolveWorkflowTitle,
         isWorkflowTitlePending: thenOptions.isWorkflowTitlePending,
-    }), [pending, openRow, add, remove, toggle, popover, thenOptions.resolveWorkflowTitle, thenOptions.isWorkflowTitlePending]);
+    }), [pending, openRow, add, remove, toggle, withdraw, popover, thenOptions.resolveWorkflowTitle, thenOptions.isWorkflowTitlePending]);
 }

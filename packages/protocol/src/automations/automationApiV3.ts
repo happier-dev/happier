@@ -693,6 +693,10 @@ export type AutomationTriggerDeleteRequest = z.infer<
   typeof AutomationTriggerDeleteRequestSchema
 >;
 
+/** An Environment manager withdrew an exact attachment without opening its definition. */
+export const AutomationTriggerWithdrawalResponseSchema = lazyZodSchema(() => z.strictObject({
+  withdrawn: z.literal(true),
+}));
 
 const AutomationDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
   ...automationDefinitionDispatchFields(),

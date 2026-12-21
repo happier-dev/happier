@@ -10,6 +10,8 @@ import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/auto
 
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
+import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { findAccountReviewHabit, findReviewHabitRow } from '@/components/reviews/habit/reviewHabit';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider, useListPresentation } from '@/components/ui/lists/listPresentation';
@@ -358,7 +360,9 @@ export const SubjectTriggersSectionContent = React.memo(
           <StarterRow key={starter} starter={starter} onOpen={openStarter} />
         ))
       : rows.map((row) => row.readOnly ? (
-          <ReadOnlyAutomationRow key={`${row.automationId}:${row.triggerId ?? 'manual'}`} row={row} onOpen={openReadOnly} />
+          <ReadOnlyAutomationRow key={`${row.automationId}:${row.triggerId ?? 'manual'}`} row={row} onOpen={openReadOnly}
+            {...(props.canManageEnvironment && row.attachment?.environmentScheduleAttachment === true
+              ? { onWithdraw: editor.withdraw, pending: editor.pending.has(row.automationId) } : {})} />
         ) : (
           <SubjectTriggerRowView
             key={`${row.automationId}:${row.triggerId ?? 'manual'}`}
@@ -486,24 +490,41 @@ function useAttachmentOutcome(row: AccountTriggerRow): (TriggerRowOutcome & { fa
   }, [lastRun]);
 }
 
-/** Someone else's trigger, or a broader one that also runs here: who set it up and when it runs, no switch. */
+/** A peer or contextual trigger keeps its recipe private and shows who set it up. */
 const ReadOnlyAutomationRow = React.memo(function ReadOnlyAutomationRow(props: Readonly<{
   row: AccountTriggerRow;
   onOpen: (row: AccountTriggerRow, anchor: React.RefObject<View | null>) => void;
+  onWithdraw?: ResourceAutomationsSectionRead['editor']['withdraw'];
+  pending?: boolean;
 }>) {
   const { theme } = useUnistyles();
   const anchorRef = React.useRef<View>(null);
-  const { onOpen, row } = props;
+  const { onOpen, onWithdraw, pending, row } = props;
   const handlePress = React.useCallback(() => onOpen(row, anchorRef), [onOpen, row]);
   const canOpen = row.yours || Boolean(row.attachment?.workflowDefinitionId);
   const author = row.yours ? null : t('workflows.triggers.section.setUpBy', {
     name: row.setUpBy?.displayName ?? resolveUnknownAccountActorName('sentence') });
+  const attachment = row.attachment;
+  const menu = React.useMemo(() => {
+    if (!onWithdraw || !attachment) return undefined;
+    const actions: ItemAction[] = [];
+    if (!row.off) actions.push({
+      id: 'pause-attached-schedule', title: t('workflows.triggers.popover.turnOff'), icon: 'pause',
+      disabled: pending === true, onPress: () => { void onWithdraw(attachment, 'pause'); },
+    });
+    actions.push({
+      id: 'remove-attached-schedule', title: t('workflows.triggers.row.removeTrigger'), icon: 'trash',
+      disabled: pending === true, destructive: true, onPress: () => { void onWithdraw(attachment, 'remove'); },
+    });
+    return <ItemRowActions title={row.subtitle} actions={actions} overflowOnly
+      overflowTriggerTestID={`subject-triggers:${attachment.automationId}:${attachment.triggerId}-more`} />;
+  }, [attachment, onWithdraw, pending, row.off, row.subtitle]);
   return (
     <View ref={anchorRef} collapsable={false}>
       <Item testID={`subject-triggers-read-only:${row.automationId}:${row.triggerId ?? 'manual'}`}
         title={row.subtitlePending ? WORKFLOW_NAME_PENDING_TITLE : row.subtitle} subtitle={joinHappierFacts(row.off ? t('workflows.triggers.row.off') : null, row.title, author)} dimmed={row.off}
         icon={<Icon name={row.glyph} color={theme.colors.text.secondary} />}
-        onPress={canOpen ? handlePress : undefined} />
+        onPress={canOpen ? handlePress : undefined} rightElementOutsidePressable rightElement={menu} />
     </View>
   );
 });

@@ -4306,6 +4306,10 @@ through the same trigger owner and publishes against the author Account. A
 successful manager request returns `{ withdrawn: true }`. Author requests
 continue to receive the Automation detail.
 
+In the Environment’s Automations list, the exact peer schedule has **Turn off**
+and **Remove trigger** in its menu for a manager. The list refreshes from Home
+after the withdrawal and keeps the author’s Workflow private.
+
 Re-enabling a trigger and changing its authored definition require the author's
 ordinary edit access. Pausing an Event that binds its private definition to the
 trigger revision requires that same author access. A manager can remove that

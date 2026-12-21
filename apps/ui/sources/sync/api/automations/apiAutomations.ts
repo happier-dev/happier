@@ -19,6 +19,9 @@ import {
     AutomationDefinitionCreateRequestSchema,
     AutomationDefinitionPatchRequestSchema,
     AutomationDefinitionReconcileRequestSchema,
+    AutomationTriggerDeleteRequestSchema,
+    AutomationTriggerPatchRequestSchema,
+    AutomationTriggerWithdrawalResponseSchema,
     AutomationV3RunDetailSchema,
     AutomationV3RunMutationResponseSchema,
     AutomationV3HostedEscrowSettingSchema,
@@ -110,6 +113,23 @@ async function readAutomationMutationReceipt<T>(response: Promise<Response>, par
         if (cause instanceof AutomationApiError && cause.status !== undefined && cause.status < 500) throw cause;
         throw Object.assign(new Error('workflow_outcome_unresolved', { cause }), { code: 'workflow_outcome_unresolved' });
     }
+}
+
+/** Withdraw exactly the addressed peer attachment through the existing V3 route. */
+export function withdrawEnvironmentAutomationSchedule(
+    credentials: AuthCredentials,
+    context: AutomationRequestContext,
+    input: Readonly<{ automationId: string; triggerId: string; expectedRevision: number; operation: 'pause' | 'remove' }>,
+) {
+    const { automationId, triggerId, expectedRevision, operation } = input;
+    const exact = { triggerId, expectedRevision };
+    const body = operation === 'pause' ? AutomationTriggerPatchRequestSchema.parse({ ...exact, enabled: false })
+        : AutomationTriggerDeleteRequestSchema.parse(exact);
+    return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations/${encodeURIComponent(automationId)}/triggers`, {
+        method: operation === 'pause' ? 'PATCH' : 'DELETE',
+        headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
+        body: JSON.stringify(body),
+    }), raw => AutomationTriggerWithdrawalResponseSchema.parse(raw));
 }
 
 // Coalesced in-flight callers receive the exact same parsed JSON object from readAutomationApiJson;

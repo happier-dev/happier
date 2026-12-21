@@ -9,7 +9,7 @@ import { AUTOMATION_PREFERRED_SLOT_PATH_V1, AutomationPreferredSlotRequestV1Sche
     AutomationSchedulePreviewRequestSchema, AutomationSchedulePreviewResultSchema } from '@happier-dev/protocol/automations/automationSchedule';
 import { previewAutomationSchedule, previewPreferredAutomationSlot } from '@/app/automations/automationSchedulePreview';
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema, AutomationTriggerWithdrawalResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
 import { AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, AutomationAssignmentUpdateRequestSchema, AutomationV3SettingsSchema, AutomationV3SettingsUpdateRequestSchema, AutomationV3WorkerClaimRequestSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerExecutionDispatchSettlementRequestSchema, AutomationV3WorkerFailRequestSchema, AutomationV3WorkerHeartbeatRequestSchema, AutomationV3WorkerHeartbeatResponseSchema, AutomationV3WorkerStartRequestSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerSucceedRequestSchema, AutomationV3ClearRunHistoryResponseSchema, AutomationDeleteResponseSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationTriggerCreateRequestSchema, AutomationTriggerDeleteRequestSchema, AutomationTriggerPatchRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationExecutionRunLifecycleReportRequestSchema, AutomationExecutionRunLifecycleSourcesResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
@@ -770,7 +770,7 @@ export function registerAutomationV3Routes(
             if ("withdrawn" in automation) {
                 const removalError = await hookRemoval.finish(automation.automationAccountId);
                 if (removalError) request.log.warn({ code: removalError }, "Managed repository hook removal failed");
-                return reply.send({ withdrawn: true });
+                return reply.send({ withdrawn: true } satisfies z.infer<typeof AutomationTriggerWithdrawalResponseSchema>);
             }
             const settled = await settleManagedWebhookSaves({
                 request, publicBaseUrl, accountId: request.userId, accountMode: accountCurrentness.mode, automation, mutations: [body],
@@ -820,7 +820,7 @@ export function registerAutomationV3Routes(
             if ("withdrawn" in automation) {
                 const removalError = await hookRemoval.finish(automation.automationAccountId);
                 if (removalError) request.log.warn({ code: removalError }, "Managed repository hook removal failed");
-                return reply.send({ withdrawn: true });
+                return reply.send({ withdrawn: true } satisfies z.infer<typeof AutomationTriggerWithdrawalResponseSchema>);
             }
             const managedGithubRepositoryHookRemovalError = await hookRemoval.finish();
             const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness);
