@@ -205,7 +205,7 @@ async function setup(options: Readonly<{
             return ProjectAccountRowV1Schema.parse({ key, revision: 1,
               content: { t: 'plain', v: { key, value: { ...ref, serverId: 'srv_service_creation' } } } });
           }) });
-        if (path === '/v1/machines' || path === '/v1/machines?includeRevoked=true') return json(machineRows);
+        if (new URL(path, 'https://service-placement-ui.test').pathname === '/v1/machines') return json(machineRows);
         if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
           id => machineRows.find(machine => machine.id === id) ?? null);
         if (path === '/v1/machines/pool-worker' || path.startsWith('/v1/actions/projects.worker.status')) {
