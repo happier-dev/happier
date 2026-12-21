@@ -441,6 +441,8 @@ it.each([
     metadataPendingAtStop: true, billed: ['32212254720'] },
   { name: 'a reclaimed Run reads the original Statement billing when BigQuery metadata resumes',
     mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, metadataUnavailable: true, billed: ['32212254720'] },
+  { name: 'a reclaimed Run reads the original bill behind an ordinary View with private metadata',
+    mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, metadataUnavailable: true, dataView: 'ordinary', billed: ['32212254720'] },
   { name: 'a reclaimed Run reads the original statement bill after the View is repinned',
     mode: { mode: 'bounded', perRunUsd: 0.18310546875 }, metadataUnavailable: true, dataView: true, billed: ['32212254720'] },
   { name: 'a reclaimed Run settles the original paid Action when Usage delivery resumes', mode: { mode: 'unlimited' },
@@ -770,9 +772,9 @@ it.each([
         const retainedLifecycle = 'firstResultsFail' in scenario ? 'failed' : 'completed';
         expect(runStorage.rows()).toContainEqual(expect.objectContaining({ index: expect.objectContaining({ lifecycle: retainedLifecycle }) }));
         expect(billed).toHaveLength(1);
-        if (dataView) {
+        if ('metadataUnavailable' in scenario) {
           const row = runStorage.rows().find(row => row.index.lifecycle === retainedLifecycle);
-          if (!row) throw new Error('Expected the retained Data View fact');
+          if (!row) throw new Error('Expected the retained paid Action fact');
           const progress = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain',
             binding: { v: 1, purpose: 'invocation_progress', accountId: ownerId, runId,
               recordId: row.index.id, sequence: row.index.sequence, parentRecordId: row.index.parentRecordId,
@@ -780,10 +782,20 @@ it.each([
             envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
           });
           expect(progress).toMatchObject({ kind: 'available', content: { execution: {
-            output: { paidWorkSourceUsage: [{ statementInput: { savedQuery: query.ref, range } }] },
+            output: { paidWorkSourceUsage: [{ id: 'bigquery:' + providerJob, cursor: expect.any(String),
+              statementInput: { savedQuery: query.ref, ...(dataView ? { range } : {}) } }] },
           } } });
-          if (progress.kind !== 'available') throw new Error('Expected the opened Data View fact');
+          if (progress.kind !== 'available') throw new Error('Expected the opened paid Action fact');
           expect(progress.content.result).not.toHaveProperty('sourceBillingOperand');
+          expect(progress.content.result).not.toHaveProperty('cost.billingPending');
+          expect(progress.content.result).not.toHaveProperty('result.cost.billingPending');
+          expect(progress.content.result).not.toHaveProperty('sourceCost.billingPending');
+          if (retainedLifecycle === 'completed') {
+            if (!dataView) expect(progress.content.result).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ value: '42' }] }] }] });
+            else if ('dataView' in scenario && scenario.dataView === 'ordinary') {
+              expect(progress.content.result).toMatchObject({ result: { results: [{ rows: [{ cells: expect.arrayContaining([{ type: 'integer', value: '42' }]) }] }] } });
+            } else expect(progress.content.result).toMatchObject({ periods: [{ value: 42 }] });
+          }
         }
         expect(deliveredObservationIds).toEqual('metadataUnavailable' in scenario
           ? [] : ['bigquery:' + providerJob, 'bigquery:' + providerJob]);
@@ -875,6 +887,69 @@ it.each([
       expect([...settledJobs.values()]).toEqual(Array<number>(expectedSettlements).fill(0.09765625));
     });
   } finally { vi.unstubAllGlobals(); }
+});
+
+it('settles an available Board bill while another source still needs provider metadata', async () => {
+  const { createWorkflowPaidWorkSettlement } = await import('./paidWorkAction');
+  const { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+  const { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } = await import('@happier-dev/database-protocol/v1');
+  const { plugin } = await import('../../../../../packages/plugins/database-workbench/src/manifest');
+  const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability/v1');
+  const { databaseActionLocalIdV1 } = await import('@happier-dev/plugin-sdk/actions');
+  const { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } =
+    await import('@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps');
+  const manifest = PluginPortableReleaseManifestV1Schema.parse(plugin.manifest);
+  const declared = manifest.contributes.actions.find(action => action.id === databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1));
+  if (!declared) throw new Error('Statement Action absent from the installed manifest');
+  const list = () => [projectDaemonContributedActionDefinition(manifest, declared)];
+  const runId = 'board-run';
+  const machineId = 'board-machine';
+  const accountId = 'board-requester';
+  const statementInput = { operation: 'statement.run', mode: 'read',
+    savedQuery: { ownerAccountId: 'data-owner', rowId: 'original-query', revision: 1 }, parameters: [] };
+  const pending = { id: 'bigquery:first', observedAt: 17, cursor: 'original-cursor' };
+  const ready = { id: 'bigquery:second', observedAt: 18, reportedCostUsd: 0.09765625 };
+  const billed = new Map<string, number>();
+  let providerReady = false;
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+    listContributedActionDefinitions: list, readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
+    async invokeContributedAction({ input, context }) {
+      expect(context.runtimeAccountId).toBe(accountId);
+      expect(input).toMatchObject({ ...statementInput, pricing: { kind: 'billing', cursor: pending.cursor } });
+      if (!providerReady) return { ok: false, errorCode: 'database_target_unavailable', error: 'database_target_unavailable' };
+      return { ok: true, result: { ok: true, operation: 'statement.run', results: [], cost: {
+        billedUsd: 0.09765625, billingObservation: { id: pending.id, observedAt: pending.observedAt },
+      } } };
+    },
+  });
+  const storage = createWorkflowRunStorageClient({ token: 'token', machineId, serverHttpBaseUrl: 'https://home.test',
+    createPublisherHeader: async () => 'signed-board-requester',
+  });
+  const post = vi.mocked(axios.post).getMockImplementation()!;
+  vi.mocked(axios.post).mockImplementation(async (url, body: unknown, config) => {
+    expect(url).toMatch(/\/v3\/automations\/runs\/workflow-storage$/u);
+    expect(Object.values(config?.headers ?? {})).toContain('signed-board-requester');
+    const operation = body as WorkflowRunStorageOperation;
+    if (operation.operation !== 'usage.settle' || operation.runId !== runId) throw new Error('Unexpected Usage request');
+    const { id, reportedCostUsd } = operation.observation;
+    const previous = billed.get(id);
+    if (previous !== undefined) expect(reportedCostUsd).toBe(previous);
+    billed.set(id, reportedCostUsd);
+    return { status: 200, data: { eventId: id } };
+  });
+  try {
+    const settle = createWorkflowPaidWorkSettlement({ runId, parentAttempt: 0, machineId, storage, actionExecutor: executor,
+      resolveActionContext: () => ({ surface: 'cli', authority: 'account_automation', runtimeAccountId: accountId }),
+    });
+    const execution = { kind: 'action' as const, actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, input: { boardId: 'paid-board' },
+      output: { paidWorkSourceUsage: [{ ...pending, statementInput }, ready] },
+    };
+    await expect(settle(execution, null)).rejects.toThrow('database_target_unavailable');
+    expect([...billed]).toEqual([[ready.id, 0.09765625]]);
+    providerReady = true;
+    await settle(execution, null);
+    expect([...billed]).toEqual([[ready.id, 0.09765625], [pending.id, 0.09765625]]);
+  } finally { vi.mocked(axios.post).mockImplementation(post); }
 });
 
 function readPromptContext(text: string): WorkflowPromptContext[] {

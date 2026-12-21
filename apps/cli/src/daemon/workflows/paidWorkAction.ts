@@ -82,9 +82,16 @@ export function projectWorkflowPaidWorkResult(actionId: string | undefined, inpu
     const publicDetails = authorDetails ? { ...result, details: failure.data } : failure.data;
     return cost === undefined ? undefined : { kind: 'failure' as const, failure: failure.data, publicDetails, billing };
   }
-  if (effect.kind === 'statement' || sourceBillingOperand === undefined) return undefined;
-  const nestedStatement = isWorkflowJsonObject(result.result) ? result.result : undefined;
-  const billing = readWorkflowPaidWorkSourceUsage(result.sourceCost ?? nestedStatement?.cost, sourceBillingOperand);
+  const nestedStatement = isWorkflowJsonObject(projected.result) ? projected.result : undefined;
+  const cost = effect.kind === 'statement' ? projected.cost : projected.sourceCost ?? nestedStatement?.cost;
+  if (!isWorkflowJsonObject(cost) || cost.billingPending === undefined) {
+    return sourceBillingOperand === undefined ? undefined : { kind: 'result' as const, projected, billing: undefined };
+  }
+  const billing = readWorkflowPaidWorkSourceUsage(cost, effect.kind === 'statement' ? effect.input : sourceBillingOperand);
+  const { billingPending: _pending, ...publicCost } = cost;
+  if (effect.kind === 'statement') projected.cost = publicCost;
+  else if (projected.sourceCost !== undefined) projected.sourceCost = publicCost;
+  else if (nestedStatement) projected.result = { ...nestedStatement, cost: publicCost };
   return { kind: 'result' as const, projected, billing };
 }
 
@@ -152,12 +159,18 @@ export function createWorkflowPaidWorkSettlement(params: Readonly<{
     { kind: 'action' }>, output: unknown): Promise<void> => {
     const retained = WorkflowPaidWorkSourceOutputV1Schema.safeParse(privateOutput);
     if (retained.success) {
+      let pending: { cause: unknown } | undefined;
       for (const observation of retained.data.paidWorkSourceUsage) {
-        if ('cursor' in observation) {
-          const { statementInput, ...billingPending } = observation;
-          await settleRetainedBill(statementInput, { billingPending });
-        } else await settlePaidWork(observation);
+        try {
+          if ('cursor' in observation) {
+            const { statementInput, ...billingPending } = observation;
+            await settleRetainedBill(statementInput, { billingPending });
+          } else await settlePaidWork(observation);
+        } catch (cause) {
+          pending ??= { cause };
+        }
       }
+      if (pending) throw pending.cause;
       return;
     }
     const paid = readWorkflowPaidWorkAction(actionId, input);
