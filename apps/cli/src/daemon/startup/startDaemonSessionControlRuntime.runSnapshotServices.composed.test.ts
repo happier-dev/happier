@@ -1,10 +1,16 @@
 import { randomUUID } from 'node:crypto';
+import { realpath, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { HAPPIER_DISCUSSION_INVALIDATED_HOST_EVENT_ID_V1 } from '@happier-dev/protocol/plugins/events/hostV1';
 
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
+import { runWithScmAccountScope } from '@/scm/accountScope';
+import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
+import { preflightDeepSecReviewScope } from '../../../../../packages/plugins/review-deepsec/src/agent/reviews/scopePreflight';
 import {
   AgentRuntimeDaemonServiceRequestV1Schema,
   AgentRuntimeDaemonServiceResponseV1Schema,
@@ -22,6 +28,68 @@ vi.mock('@/daemon/controlServer', () => ({
   },
 }));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); boundary.control = null; });
+
+it('serves live checkout facts to an attached finite Review Run requested by an agent Session', async () => {
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, false, undefined,
+    undefined, { additionalPluginIds: ['happier.scm.backend.git'] });
+  const cwd = await realpath(h.cwd);
+  const git = (...args: string[]) => runScmExecutable(cwd, 'git', args);
+  git('init');
+  git('config', 'user.name', 'Review Test');
+  git('config', 'user.email', 'review@example.test');
+  const tracked = join(cwd, 'review.txt');
+  await writeFile(tracked, 'before\n');
+  git('add', 'review.txt');
+  git('commit', '-m', 'base');
+  const baseCommit = git('rev-parse', 'HEAD');
+  await writeFile(tracked, 'after\n');
+  git('add', 'review.txt');
+  git('commit', '-m', 'review target');
+  const headRef = git('rev-parse', 'HEAD');
+
+  const requester = h.requester.bootstrap.attribution;
+  expect(requester.accountId).not.toBe('custodian');
+  const { comparison } = await runWithScmAccountScope(requester.accountId, () => captureScmComparison({
+    cwd, sessionId: h.sessionId, source: { kind: 'revisionRange', baseOid: baseCommit, headOid: headRef },
+  }));
+  const acquired = await h.dispatch({ kind: 'execution_run.snapshot.acquire_v1',
+    nativeRequester: { kind: 'isolated', requester, separationRequired: true } });
+  if (!acquired.ok || acquired.result.kind !== 'execution_run.snapshot') throw new Error('Missing real Run snapshot');
+  const snapshotId = acquired.result.snapshotId;
+  const operation = { kind: 'execution_run.review_scm_scope.resolve_v1' as const, cwd,
+    intentInput: { comparisonId: comparison.id, comparison } };
+  const services = boundary.control?.agentRuntimeDaemonServices;
+  if (!services) throw new Error('Missing production daemon service dispatch');
+  const otherSessionId = 'other-persons-session';
+  const foreign = await services.dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({ v: 1,
+    context: { token: 'b'.repeat(43), sessionId: otherSessionId, executionRunSnapshotId: snapshotId }, operation }), {
+    sessionId: otherSessionId, runner: { ...h.runner, snapshotIdentity: 'other-persons-runner' },
+    retainedAgent: h.retainedAgent,
+    trackedSession: { ...h.tracked, happySessionId: otherSessionId,
+      requesterWorkAttributionV1: { ...requester, accountId: 'other-person' } },
+    invocationContext: h.tracked.runnerAgentInvocationContext!, isCurrent: async () => true, signal: h.signal,
+  });
+  expect(foreign).toMatchObject({ ok: false, error: { code: 'execution_run_contribution_snapshot_unavailable' } });
+
+  const preflight = async () => {
+    const reply = await h.dispatch(operation, snapshotId);
+    expect(reply).toMatchObject({ ok: true, result: { kind: 'execution_run.review_scm_scope',
+      scope: { status: 'supported', repositoryRoot: cwd, selectedPaths: ['review.txt'] } } },
+      JSON.stringify(reply));
+    if (!reply.ok || reply.result.kind !== 'execution_run.review_scm_scope') throw new Error('Missing Review scope');
+    return preflightDeepSecReviewScope({ mode: 'current_diff', scope: reply.result.scope, signal: h.signal });
+  };
+  try {
+    await writeFile(join(cwd, 'untracked.txt'), 'outside the committed comparison\n');
+    await expect(preflight()).resolves.toBe('current_diff');
+    await writeFile(tracked, 'dirty tracked checkout\n');
+    await expect(preflight()).rejects.toThrow('clean tracked checkout');
+    git('add', 'review.txt');
+    await expect(preflight()).rejects.toThrow('clean tracked checkout');
+  } finally {
+    await h.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId });
+  }
+});
 
 it('binds retained Discussion subscriptions to the admitted Session Turn or isolated Run requester', async () => {
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control);

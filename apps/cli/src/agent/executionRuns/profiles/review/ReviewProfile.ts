@@ -66,7 +66,14 @@ export const ReviewProfile: ExecutionRunIntentProfile = bindScmExecutionRunProfi
     // The comparison identity is the sole caller selector; reread its machine evidence.
     let captured = typeof existing.comparisonId === 'string'
       ? await readCapturedScmComparison({ cwd, comparisonId: existing.comparisonId, ...(sessionId ? { sessionId } : {}) }) : null;
-    const scmReviewScope = preparedReviewScmScope ?? await resolveScope({ cwd,
+    let scmReviewScope = preparedReviewScmScope;
+    if (scmReviewScope && captured) {
+      // The prepared round owns path selection; the Run observes its checkout at launch.
+      const { checkout } = await resolveScope({ cwd,
+        intentInput: { comparisonId: captured.comparison.id, comparison: captured.comparison } });
+      scmReviewScope = { ...scmReviewScope, checkout };
+    }
+    scmReviewScope ??= await resolveScope({ cwd,
       intentInput: { ...existing, ...(captured ? { comparison: captured.comparison } : {}) } });
     if (!captured && scmReviewScope.comparison) {
       captured = await readCapturedScmComparison({ cwd, comparisonId: scmReviewScope.comparison.id, ...(sessionId ? { sessionId } : {}) });

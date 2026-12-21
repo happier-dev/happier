@@ -563,18 +563,19 @@ describe('Review captured comparison transport', () => {
           const comparison = ReviewPreparedRoundV1Schema.parse(prepared.result).comparison;
           expect(comparison).toMatchObject({ source, endpoints: committed
             ? { before: fixture.headCommit, after: capturedHead } : { before: capturedHead } });
-          // Ordinary profile preparation rereads admitted capture identity, rather than trusting caller scope.
-          const patch = await ReviewProfile.prepareStartParams!({ request, cwd: fixture.rootPath, sessionId: 'capture-session' });
-          const structuredInput = projectNativeJsonValueForTransport(patch?.intentInput);
-          if (!isJsonObject(structuredInput)) throw new Error('Expected prepared review input');
-          expect(structuredInput).toMatchObject({ comparisonId: comparison!.id,
-            scmReviewScope: { status: 'supported', comparison: { endpoints: comparison!.endpoints } },
-            engines: { coderabbit: { gate: 'major', configFiles } } });
           if (scenario === 'movedHead') {
             await writeFile(join(fixture.rootPath, 'unrelated.txt'), 'later ambient defect\n');
             runScmExecutable(fixture.rootPath, 'git', ['add', '--', 'unrelated.txt']);
             runScmExecutable(fixture.rootPath, 'git', ['commit', '-m', 'later ambient head']);
           }
+          // Ordinary profile preparation rereads admitted capture identity, rather than trusting caller scope.
+          const patch = await ReviewProfile.prepareStartParams!({ request, cwd: fixture.rootPath, sessionId: 'capture-session',
+            resolveReviewScmScope: input => resolveReviewScmScope({ ...input, registry }) });
+          const structuredInput = projectNativeJsonValueForTransport(patch?.intentInput);
+          if (!isJsonObject(structuredInput)) throw new Error('Expected prepared review input');
+          expect(structuredInput).toMatchObject({ comparisonId: comparison!.id,
+            scmReviewScope: { status: 'supported', comparison: { endpoints: comparison!.endpoints } },
+            engines: { coderabbit: { gate: 'major', configFiles } } });
           const factory = activation.registration('agents', 'coderabbit')?.factory;
           if (!factory) throw new Error('Expected registered CodeRabbit factory');
           const agent = await factory({ plugin: { id: CODERABBIT_MANIFEST.id, version: '0.0.0' },
@@ -583,11 +584,7 @@ describe('Review captured comparison transport', () => {
           const context = { plugin: { id: CODERABBIT_MANIFEST.id, version: '0.0.0' },
             contribution: { id: 'coderabbit', qualifiedId: `${CODERABBIT_MANIFEST.id}/agents/coderabbit` },
             surface: 'agent', signal: new AbortController().signal, agent: { id: 'coderabbit' },
-            services: { availability: () => ({ status: 'available' }), exec: { spawn }, actions: {
-              execute: async (actionId: 'scm.status.snapshot', input: unknown) => executeScmActionOperation({
-                actionId, input, workingDirectory: fixture.rootPath, registry,
-              }),
-            } },
+            services: { availability: () => ({ status: 'available' }), exec: { spawn } },
           } as unknown as AgentRuntimeContext;
           const opened = await agent.executionRuns?.open({ kind: 'create', runId: 'coderabbit-captured-run', cwd: fixture.rootPath,
             profile: { pluginId: CODERABBIT_MANIFEST.id, localId: 'review' },

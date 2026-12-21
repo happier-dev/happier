@@ -384,19 +384,11 @@ function createRuntime(
         });
         return { status: 'failed' as const, diagnostic: { code: 'deepsec_confirmation_required', severity: 'error' as const } };
       }
-      const [mode, selectedScope] = await Promise.all([
-        preflightDeepSecReviewScope({ cwd: request.cwd, mode: startInput.mode,
-          scope: startInput.scmScope, actions: context.services.actions, signal }),
-        startInput.mode === 'selected_files' || startInput.mode === 'current_diff'
-          || Boolean(startInput.scmScope?.comparison || startInput.scmScope?.revisionRange)
-        ? resolveSelectedScopePaths({
-          context,
-          cwd: request.cwd,
-          scope: startInput.scmScope,
-          signal,
-        })
-        : null,
-      ]);
+      const mode = preflightDeepSecReviewScope({ mode: startInput.mode, scope: startInput.scmScope, signal });
+      const selectedScope = startInput.mode === 'selected_files' || startInput.mode === 'current_diff'
+        || Boolean(startInput.scmScope?.comparison || startInput.scmScope?.revisionRange)
+        ? await resolveSelectedScopePaths({ context, cwd: request.cwd, scope: startInput.scmScope, signal })
+        : null;
       if (selectedScope?.status === 'failed') {
         const runResult: DeepSecReviewRunResult = {
           status: 'selected_scope_failed',

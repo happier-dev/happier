@@ -37,8 +37,8 @@ function createRuntime(
         throw new Error('CodeRabbit execution requires the host process service');
       }
       const reviewInput = request.input.structuredInput as ReviewStartInput;
-      const preflight = await preflightCodeRabbitReviewScope({
-        cwd: request.cwd, reviewInput, scope: reviewInput?.scmReviewScope, actions: context.services.actions, signal,
+      const preflight = preflightCodeRabbitReviewScope({
+        cwd: request.cwd, reviewInput, scope: reviewInput?.scmReviewScope, signal,
       });
       if (!preflight.ok) {
         return { status: 'failed', diagnostic: { code: 'coderabbit_scope_unsupported', severity: 'error', message: preflight.error } };

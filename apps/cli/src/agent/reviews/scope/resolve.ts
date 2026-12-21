@@ -4,7 +4,8 @@ import { hasConflictingReviewScope, ReviewStartInputSchema } from '@happier-dev/
 import { ScmComparisonSchema, ScmRevisionRangeV1Schema } from '@happier-dev/protocol/scm/comparison';
 import { resolveScmPullRequestReviewScope } from '@happier-dev/protocol/reviews/scmPullRequestScope';
 import { resolveReviewBaseRefV1, resolveReviewComparisonSourceV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
-import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { captureScmComparison, readCurrentWholeWorkingTreeComparisonId } from '@/scm/comparisons/captureScmComparison';
+import { PluginDaemonRuntimeUnavailableError } from '@/plugins/runtime/reload/runtimeLease';
 import type { ReviewBase, ReviewChangeType, ReviewScmScopePathV1, ReviewScmScopeV1, ScmWorkingEntry, ScmWorkingSnapshot } from '@happier-dev/protocol';
 
 import { resolveScmSelection } from '@/scm/resolveScmSelection';
@@ -122,6 +123,49 @@ function selectPathsForChangeType(input: Readonly<{
   return input.uncommittedPaths.map((entry) => entry.path);
 }
 
+async function resolveReviewCheckout(
+  scope: ReviewScmScopeV1,
+  context: Readonly<{ cwd: string; registry?: ScmBackendRegistry; snapshot?: ScmWorkingSnapshot }>,
+): Promise<ReviewScmScopeV1> {
+  if (scope.status !== 'supported') return scope;
+  const comparison = scope.comparison;
+  const source = comparison?.source;
+  const workingTree = source?.kind === 'workingTree';
+  const baseOid = comparison?.endpoints.before ?? scope.revisionRange?.baseOid;
+  const headOid = comparison?.endpoints.after ?? scope.revisionRange?.headOid;
+  const mismatch: ReviewScmScopeV1 = { ...scope, checkout: { status: 'mismatch' } };
+  if (!baseOid || !headOid || (workingTree && (source.area ?? 'both') !== 'both')
+    || (source && !workingTree && source.kind !== 'branch' && source.kind !== 'commit'
+      && source.kind !== 'revisionRange' && source.kind !== 'pullRequest')) return mismatch;
+
+  try {
+    return await runWithScmBackendRegistryLease(context.registry, async (registry): Promise<ReviewScmScopeV1> => {
+      let snapshot = context.snapshot;
+      if (!snapshot) {
+        const selection = await resolveScmSelection({ cwd: context.cwd, workingDirectory: context.cwd, registry });
+        if (!selection || selection.selection.mode !== '.git') return scope;
+        const status = await selection.selection.backend.statusSnapshot({ context: selection.context,
+          request: { cwd: context.cwd, includeWorktreeStatus: false, ...(workingTree ? { detail: 'facts' } : {}) } });
+        if (!status.success) return scope;
+        snapshot = status.snapshot;
+      }
+      if (!snapshot?.repo.isRepo || snapshot.repo.mode !== '.git' || !snapshot.branch.headOid) return scope;
+      if (snapshot.repo.rootPath !== scope.repositoryRoot) return mismatch;
+      if (workingTree) {
+        const id = await readCurrentWholeWorkingTreeComparisonId({ cwd: context.cwd, registry });
+        return id && id === comparison?.id ? { ...scope, checkout: { status: 'working_tree' } } : mismatch;
+      }
+      if (headOid !== snapshot.branch.headOid) return mismatch;
+      return { ...scope, checkout: { status: 'committed', baseOid,
+        hasTrackedChanges: snapshot.entries.some(entry => entry.kind !== 'untracked' && (entry.hasIncludedDelta || entry.hasPendingDelta)) } };
+    }, { includeHostingProviders: false });
+  } catch (error) {
+    // Captured evidence is still usable by reviewers that do not read live files.
+    if (error instanceof PluginDaemonRuntimeUnavailableError) return scope;
+    throw error;
+  }
+}
+
 export async function resolveReviewScmScope(input: ResolveReviewScmScopeInput): Promise<ReviewScmScopeV1> {
   const workingDirectory = input.workingDirectory ?? input.cwd;
   const resolvedCwd = resolveCwd(input.cwd, workingDirectory);
@@ -145,7 +189,8 @@ export async function resolveReviewScmScope(input: ResolveReviewScmScopeInput): 
     if (!captured.success || captured.data.id !== record.comparisonId) {
       return unsupportedReviewScmScopeV1({ code: 'scm_status_unavailable', message: 'The selected captured comparison is unavailable.' });
     }
-    return resolveCapturedReviewScmScopeV1(captured.data, record);
+    const scope = resolveCapturedReviewScmScopeV1(captured.data, record);
+    return resolveReviewCheckout(scope, { cwd: resolvedCwd.cwd, registry: input.registry });
   }
 
   const requestedPaths = readReviewSelectedPathsV1(record, sep === '\\' ? 'win32' : 'posix');
@@ -160,11 +205,12 @@ export async function resolveReviewScmScope(input: ResolveReviewScmScopeInput): 
     if (!range.success) {
       return unsupportedReviewScmScopeV1({ code: 'scm_status_unavailable', message: 'The selected pull request has no supported revision range.' });
     }
-    return ReviewScmScopeV1Schema.parse({ kind: 'review_scm_scope.v1', scope: 'changes', status: 'supported',
+    const scope = ReviewScmScopeV1Schema.parse({ kind: 'review_scm_scope.v1', scope: 'changes', status: 'supported',
       scmBackendId: 'git', scmMode: '.git', repositoryRoot: resolvedCwd.cwd, worktreeRoot: resolvedCwd.cwd,
       baseRef: { source: 'explicit', ref: range.data.baseOid }, revisionRange: range.data,
       selectedPaths: requestedPaths, changedPaths: [], committedPaths: [], uncommittedPaths: [],
       diff: { committedAvailable: true, uncommittedAvailable: false }, diagnostics: [] });
+    return resolveReviewCheckout(scope, { cwd: resolvedCwd.cwd, registry: input.registry });
   }
 
   return runWithScmBackendRegistryLease(input.registry, async (registry) => {
@@ -197,7 +243,9 @@ export async function resolveReviewScmScope(input: ResolveReviewScmScopeInput): 
     if (capturesCommittedBranch) {
       const source = await resolveReviewComparisonSourceV1({ ...reviewInput, source: reviewInput.record.source }, async () => status.snapshot);
       const captured = await captureScmComparison({ cwd: resolvedCwd.cwd, source: source!, registry });
-      return resolveCapturedReviewScmScopeV1(captured.comparison, reviewInput.record);
+      return resolveReviewCheckout(resolveCapturedReviewScmScopeV1(captured.comparison, reviewInput.record), {
+        cwd: resolvedCwd.cwd, registry, snapshot: status.snapshot,
+      });
     }
     const changedPaths = status.snapshot.entries.map((entry) => toReviewScopePath({
       entry,

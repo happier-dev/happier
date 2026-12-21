@@ -16332,21 +16332,17 @@ processes may observe the key while that login runs. Happier captures native
 login output without publishing it, returns a secret-free key login failure,
 and runs reviews from the native file without placing the key in review arguments.
 
-CodeRabbit's adapter preflight consumes the host SCM Action's checkout facts
-once when admitting a captured comparison. A whole working-tree comparison must
-use the current HEAD; committed comparisons must end at current HEAD and pass
-their captured base through native `--base-commit`. Other captured scopes retain
-the visible `coderabbit_scope_unsupported` refusal. The adapter runs in the live
-checkout and introduces no captured-checkout lifecycle.
+The host Review SCM owner resolves checkout compatibility in the admitted Review
+workspace and includes it with the captured scope. For an attached Run, that
+result comes through the existing Run snapshot. CodeRabbit and DeepSec consume
+it during preflight without an Account Action. A whole working-tree comparison
+must match the current checkout. A committed comparison must end at its HEAD.
 
-DeepSec's adapter likewise consumes one host SCM snapshot at admission. Captured
-whole working-tree subjects must start at the current HEAD in the same repository;
-committed subjects must end there and require a clean tracked checkout. The
-adapter passes the host-selected paths with `--files-from`, because DeepSec
-2.3.12 reads current file contents even when native diff flags select the names.
-Partial working-tree subjects and other mismatches retain a visible
-`deepsec_execution_failed` refusal. Whole working-tree reviews use live bytes;
-there is no captured-checkout lifecycle or mid-run revalidation.
+CodeRabbit passes the captured base through native `--base-commit`. DeepSec
+also requires a clean tracked checkout for committed comparisons and passes
+the host-selected paths with `--files-from`. The engines run in the live
+checkout. Partial working-tree subjects, checkout mismatches and unavailable
+checkout facts retain the engine's visible scope refusal.
 
 ### Workflow Review findings (0.3 development)
 

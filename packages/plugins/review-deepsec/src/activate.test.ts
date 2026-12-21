@@ -8,7 +8,6 @@ import type {
   AgentRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import type {
   PluginExecSpawnRequest,
   PluginProcessResult,
@@ -46,7 +45,6 @@ function processResult(exitCode = 0): PluginProcessResult {
 }
 
 function createRuntimeContext(params?: Readonly<{
-  scmSnapshot?: (options?: { signal?: AbortSignal }) => Promise<PluginActionResultById['scm.status.snapshot']>;
   resolvedTool?: PluginResolvedSystemTool;
   run?: (request: PluginExecSpawnRequest & { timeoutMs?: number }, options?: { signal?: AbortSignal }) => Promise<PluginProcessResult>;
   stat?: (path: Readonly<{ root: 'workspace'; relativePath: string }>, options?: { signal?: AbortSignal }) => Promise<Readonly<{
@@ -69,7 +67,6 @@ function createRuntimeContext(params?: Readonly<{
   run: ReturnType<typeof vi.fn>;
   stat: ReturnType<typeof vi.fn>;
   checkReadiness: ReturnType<typeof vi.fn>;
-  scm: ReturnType<typeof vi.fn>;
 }> {
   const resolvedTool = params?.resolvedTool ?? {
     executable: { kind: 'systemTool', id: 'deepsec-cli' },
@@ -93,11 +90,8 @@ function createRuntimeContext(params?: Readonly<{
   const checkReadiness = vi.fn(params?.checkReadiness ?? (async () => ({
     launchable: [{ agentId: 'claude' }],
   })));
-  // SCM Actions cross the host transport boundary; scope decisions stay in the real adapter.
-  const scm = vi.fn(async (_action: string, _input: unknown, options?: { signal?: AbortSignal }) =>
-    params?.scmSnapshot ? params.scmSnapshot(options) : liveCheckoutSnapshot());
   const services = {
-    availability: (id: string) => id === 'exec' || id === 'fs' || id === 'actions'
+    availability: (id: string) => id === 'exec' || id === 'fs'
       ? { status: 'available' as const }
       : { status: 'unavailable' as const },
     connectedAccounts: params?.connectedAccounts ?? { getBinding: async () => null,
@@ -108,7 +102,6 @@ function createRuntimeContext(params?: Readonly<{
       run,
     },
     fs: { stat },
-    actions: { execute: scm },
   } as unknown as PluginServices;
   const unavailable = async (): Promise<never> => {
     throw new Error('unavailable');
@@ -139,19 +132,11 @@ function createRuntimeContext(params?: Readonly<{
     run,
     stat,
     checkReadiness,
-    scm,
   };
 }
 
 const liveHead = 'b'.repeat(40);
 const capturedBase = 'a'.repeat(40);
-function liveCheckoutSnapshot(status = '', rootPath = '/repo'): PluginActionResultById['scm.status.snapshot'] {
-  return { success: true, snapshot: buildGitSnapshot({ projectKey: `machine:${rootPath}`, fetchedAt: 1, rootPath,
-    statusOutput: `# branch.oid ${liveHead}\0# branch.head feature\0${status}`,
-    includedNumStatOutput: '', pendingNumStatOutput: '',
-  }) };
-}
-
 async function createNativeDeepSecRuntime() {
   const activation = await createPluginTestkit({
     manifest: PLUGIN_MANIFEST,
@@ -324,7 +309,7 @@ describe('activate', () => {
     } finally { await opened.dispose(); }
   });
 
-  it('overlaps captured checkout facts with selected-file reads and preserves native selection order', async () => {
+  it('reads the admitted working-tree selection in parallel and preserves its order', async () => {
     const paths = Array.from({ length: 33 }, (_, index) => `src/file-${index}.ts`);
     let release!: () => void;
     const pending = new Promise<void>(resolve => { release = resolve; });
@@ -332,7 +317,6 @@ describe('activate', () => {
     let maximumActive = 0;
     let nativeFiles = '';
     const fixture = createRuntimeContext({
-      scmSnapshot: async () => { await pending; return { ...liveCheckoutSnapshot(), worktreeComparisonMatches: true }; },
       stat: async () => {
         active++;
         maximumActive = Math.max(maximumActive, active);
@@ -349,6 +333,7 @@ describe('activate', () => {
     const { runtime } = await createNativeDeepSecRuntime();
     const opened = await runtime.executionRuns?.open(createOpenRequest({ paths,
       scmReviewScope: ReviewScmScopeV1Schema.parse({ ...createSupportedScmReviewScope(paths),
+        checkout: { status: 'working_tree' },
         comparison: { id: 'captured-live', source: { kind: 'workingTree', area: 'both' },
           endpoints: { before: liveHead, after: 'captured-worktree-tree' } },
       }),
@@ -357,7 +342,6 @@ describe('activate', () => {
     try {
       try {
         await vi.waitFor(() => expect(fixture.stat).toHaveBeenCalledTimes(paths.length));
-        expect(fixture.scm).toHaveBeenCalledOnce();
         expect(fixture.checkReadiness).not.toHaveBeenCalled();
       } finally { release(); }
       expect((await watchToTerminal(opened)).at(-1)?.kind).toBe('run-complete');
@@ -387,42 +371,19 @@ describe('activate', () => {
     } finally { await opened.dispose(); }
   });
 
-  it.each(['scm', 'filesystem', 'untyped SCM'] as const)('retains the host %s refusal through native review preflight', async boundary => {
-    const failure = boundary === 'filesystem' ? new PluginError({
+  it('retains the host filesystem refusal through native review preflight', async () => {
+    const failure = new PluginError({
       code: 'plugin_fs_permission_denied',
       message: 'Filesystem operation failed',
       retryable: false,
-    }) : new PluginError({
-      code: 'permission_denied',
-      message: 'The selected Role does not permit this read.',
-      details: { requestId: 'deepsec-preflight-request' },
     });
-    const refuse = async (): Promise<never> => {
-      if (boundary === 'untyped SCM') throw new Error('Unclassified host checkout failure');
-      throw failure;
-    };
-    const fixture = createRuntimeContext(boundary === 'filesystem' ? { stat: refuse } : { scmSnapshot: refuse });
+    const fixture = createRuntimeContext({ stat: async () => { throw failure; } });
     const { runtime } = await createNativeDeepSecRuntime();
-    const scope = createSupportedScmReviewScope();
-    const opened = await runtime.executionRuns?.open(createOpenRequest({ scmReviewScope: {
-      ...scope,
-      ...(boundary === 'filesystem' ? {} : { comparison: {
-        id: 'captured-current',
-        source: { kind: 'workingTree', area: 'both' },
-        endpoints: { before: liveHead, after: 'captured-worktree' },
-      } }),
-    } }), fixture.context);
+    const opened = await runtime.executionRuns?.open(createOpenRequest({ scmReviewScope: createSupportedScmReviewScope() }), fixture.context);
     if (!opened) throw new Error('Expected DeepSec execution');
     try {
       const events = await watchToTerminal(opened);
-      const diagnostic = boundary === 'untyped SCM' ? {
-        code: 'deepsec_execution_failed',
-        message: 'DeepSec cannot read live SCM checkout facts for this captured comparison.',
-      } : {
-        code: failure.code, message: failure.message,
-        ...(failure.details === undefined ? {} : { details: failure.details }),
-      };
-      expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic });
+      expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: failure.code, message: failure.message } });
       expect(fixture.run).not.toHaveBeenCalled();
     } finally { await opened.dispose(); }
   });
@@ -1243,9 +1204,6 @@ describe('activate', () => {
     'reviews captured live checkout files without broadening the native selection (%s)', async subject => {
       const nativeFiles: string[] = [];
       const fixture = createRuntimeContext({
-        // Unrelated untracked files do not change a committed capture's selected tracked bytes.
-        scmSnapshot: async () => ({ ...liveCheckoutSnapshot('? unrelated.ts\0'),
-          ...(subject === 'working-tree' ? { worktreeComparisonMatches: true } : {}) }),
         async run(request) {
           const listIndex = request.args?.indexOf('--files-from') ?? -1;
           if (listIndex < 0 || !request.args?.[listIndex + 1]) throw new Error('Expected host-selected native file list');
@@ -1259,10 +1217,12 @@ describe('activate', () => {
         : subject === 'committed' ? { comparison: { id: 'captured-live', source: { kind: 'branch', base: 'main', head: 'feature' },
           endpoints: { before: capturedBase, after: liveHead } } }
         : { revisionRange: { kind: 'revisionRange', baseOid: capturedBase, headOid: liveHead } };
+      const checkout = subject === 'ordinary' ? undefined : subject === 'working-tree' ? { status: 'working_tree' }
+        : { status: 'committed', baseOid: capturedBase, hasTrackedChanges: false };
       const { runtime } = await createNativeDeepSecRuntime();
       const opened = await runtime.executionRuns?.open(createOpenRequest({
         ...(subject === 'committed' ? { mode: 'staged' } : {}),
-        scmReviewScope: ReviewScmScopeV1Schema.parse({ ...createSupportedScmReviewScope(), ...captured }),
+        scmReviewScope: ReviewScmScopeV1Schema.parse({ ...createSupportedScmReviewScope(), ...captured, checkout }),
       }), fixture.context);
       if (!opened) throw new Error('Expected DeepSec execution');
       const events = await watchToTerminal(opened);
@@ -1270,91 +1230,25 @@ describe('activate', () => {
       expect(events.at(-1)).toMatchObject({ kind: 'run-complete' });
       expect(nativeFiles).toEqual(['src/auth.ts\n']);
       expect(fixture.run.mock.calls[0]?.[0].args).toContain('--no-ignore');
-      expect(fixture.scm).toHaveBeenCalledTimes(subject === 'ordinary' ? 0 : 1);
-      if (subject !== 'ordinary') expect(fixture.scm).toHaveBeenCalledWith('scm.status.snapshot',
-        { cwd: '/repo', ...(subject === 'working-tree' ? { detail: 'facts', worktreeComparison: { v: 1, id: 'captured-live' } } : {}),
-          includeWorktreeStatus: false },
-        expect.objectContaining({ signal: expect.any(AbortSignal) }));
     },
   );
 
-  it.each([
-    { source: { kind: 'workingTree', area: 'both' }, endpoints: { before: 'old-head', after: 'tree' } },
-    { source: { kind: 'workingTree', area: 'included' }, endpoints: { before: liveHead, after: 'index' } },
-    { source: { kind: 'workingTree', area: 'pending' }, endpoints: { before: 'index', after: 'tree' } },
-    { source: { kind: 'branch', base: 'main', head: 'feature' }, endpoints: { before: capturedBase, after: 'old-head' } },
-    { source: { kind: 'branch', base: 'main', head: 'feature' }, endpoints: { after: liveHead } },
-    { source: { kind: 'session', sessionId: 'source-session' }, endpoints: { before: capturedBase, after: liveHead } },
-  ])('refuses a captured subject outside the live checkout scope before native launch (%#)', async comparison => {
+  it.each(['mismatch', 'unavailable', 'dirty'] as const)('refuses captured checkout facts that are %s', async state => {
     const fixture = createRuntimeContext();
     const { runtime } = await createNativeDeepSecRuntime();
+    const checkout = state === 'unavailable' ? undefined : state === 'mismatch' ? { status: 'mismatch' }
+      : { status: 'committed', baseOid: capturedBase, hasTrackedChanges: true };
     const opened = await runtime.executionRuns?.open(createOpenRequest({ scmReviewScope: ReviewScmScopeV1Schema.parse({
-      ...createSupportedScmReviewScope(), comparison: { id: 'unsupported-capture', ...comparison },
-    }) }), fixture.context);
-    if (!opened) throw new Error('Expected DeepSec execution');
-    const events = await watchToTerminal(opened);
-    await opened.dispose();
-    expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'deepsec_execution_failed',
-      message: expect.stringMatching(/captured.*checkout|checkout.*captured/),
-    } });
-    expect(fixture.run).not.toHaveBeenCalled();
-  });
-
-  it.each(['different-root', 'unavailable'] as const)('refuses captured checkout facts that are %s', async state => {
-    const fixture = createRuntimeContext({ scmSnapshot: async () => state === 'unavailable'
-      ? { success: false } : liveCheckoutSnapshot('', '/different-repository') });
-    const { runtime } = await createNativeDeepSecRuntime();
-    const opened = await runtime.executionRuns?.open(createOpenRequest({ scmReviewScope: ReviewScmScopeV1Schema.parse({
-      ...createSupportedScmReviewScope(), comparison: { id: 'captured-live', source: { kind: 'workingTree' },
-        endpoints: { before: liveHead, after: 'captured-worktree-tree' } },
-    }) }), fixture.context);
-    if (!opened) throw new Error('Expected DeepSec execution');
-    const events = await watchToTerminal(opened);
-    await opened.dispose();
-    expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'deepsec_execution_failed',
-      message: expect.stringMatching(/checkout|SCM/),
-    } });
-    expect(fixture.run).not.toHaveBeenCalled();
-  });
-
-  it.each(['pending', 'included'] as const)('refuses tracked %s edits for a captured committed head before native launch', async area => {
-    const fixture = createRuntimeContext({ scmSnapshot: async () => liveCheckoutSnapshot(
-      `1 ${area === 'pending' ? '.M' : 'M.'} N... 100644 100644 100644 aaaaaaa bbbbbbb src/auth.ts\0`),
-    });
-    const { runtime } = await createNativeDeepSecRuntime();
-    const opened = await runtime.executionRuns?.open(createOpenRequest({ scmReviewScope: ReviewScmScopeV1Schema.parse({
-      ...createSupportedScmReviewScope(), comparison: { id: 'captured-live',
+      ...createSupportedScmReviewScope(), checkout, comparison: { id: 'captured-live',
         source: { kind: 'branch', base: 'main', head: 'feature' }, endpoints: { before: capturedBase, after: liveHead } },
     }) }), fixture.context);
     if (!opened) throw new Error('Expected DeepSec execution');
     const events = await watchToTerminal(opened);
     await opened.dispose();
-    expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: {
-      code: 'deepsec_execution_failed', message: expect.stringMatching(/tracked|clean/),
+    expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'deepsec_execution_failed',
+      message: state === 'dirty' ? expect.stringMatching(/tracked|clean/) : expect.stringMatching(/checkout|SCM/),
     } });
-    expect(fixture.resolve).not.toHaveBeenCalled();
     expect(fixture.run).not.toHaveBeenCalled();
-  });
-
-  it.each(['reject', 'result'] as const)('cancels while captured checkout facts settle (%s)', async settlement => {
-    const fixture = createRuntimeContext({ scmSnapshot: options => new Promise((resolve, reject) => {
-      const aborted = () => settlement === 'reject' ? reject(options?.signal?.reason) : resolve({ success: false });
-      if (options?.signal?.aborted) aborted();
-      else options?.signal?.addEventListener('abort', aborted, { once: true });
-    }) });
-    const { runtime } = await createNativeDeepSecRuntime();
-    const opened = await runtime.executionRuns?.open(createOpenRequest({ scmReviewScope: ReviewScmScopeV1Schema.parse({
-      ...createSupportedScmReviewScope(), comparison: { id: 'captured-live', source: { kind: 'workingTree' },
-        endpoints: { before: liveHead, after: 'captured-worktree-tree' } },
-    }) }), fixture.context);
-    if (!opened) throw new Error('Expected DeepSec execution');
-    const terminal = watchToTerminal(opened);
-    try {
-      await vi.waitFor(() => expect(fixture.scm).toHaveBeenCalledOnce());
-      await opened.stop();
-      expect((await terminal).at(-1)).toMatchObject({ kind: 'run-cancelled' });
-      expect(fixture.run).not.toHaveBeenCalled();
-    } finally { await opened.dispose(); }
   });
 
   it.each([
