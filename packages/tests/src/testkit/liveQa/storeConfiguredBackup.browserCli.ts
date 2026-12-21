@@ -46,7 +46,7 @@ function configuration() {
     const { values } = parseArgs({ options: {
         'bed-url': { type: 'string' }, 'home-url': { type: 'string' }, 'home-id': { type: 'string' },
         'app-sha': { type: 'string' }, 'check-config': { type: 'boolean' }, 'check-signed-secret': { type: 'boolean' },
-        'restore-check': { type: 'boolean' }, 'offline-check': { type: 'boolean' },
+        'restore-check': { type: 'boolean' }, 'offline-check': { type: 'boolean' }, 'denied-check': { type: 'boolean' },
     } });
     const origin = (value: string | undefined) => {
         const url = new URL(value ?? '');
@@ -59,7 +59,7 @@ function configuration() {
     assert.match(homeId, /^srv_[A-Za-z0-9_-]+$/);
     assert.match(appSha, /^[a-f0-9]{40}$/i);
     return { app: origin(values['bed-url']), home: origin(values['home-url']), homeId, appSha,
-        restoreCheck: values['restore-check'] === true, offlineCheck: values['offline-check'] === true, checkOnly: values['check-config'] === true, checkSignedSecret: values['check-signed-secret'] === true };
+        restoreCheck: values['restore-check'] === true, offlineCheck: values['offline-check'] === true, deniedCheck: values['denied-check'] === true, checkOnly: values['check-config'] === true, checkSignedSecret: values['check-signed-secret'] === true };
 }
 
 async function replay(config: ReturnType<typeof configuration>) {
@@ -70,6 +70,7 @@ async function replay(config: ReturnType<typeof configuration>) {
         HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1' };
     delete env.HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID;
     const cleanupFailures: string[] = [];
+    let retainFixture = false;
     const name = `qa-store-kuma-${randomUUID().slice(0, 8)}`;
     let machineId: string | undefined;
     let applyAttempted = false;
@@ -349,6 +350,121 @@ async function replay(config: ReturnType<typeof configuration>) {
         step = 'confirm the selected backup configuration is visible';
         await visible('project-deployments.environment.settings.backups.sources').waitFor();
         await visible('project-deployments.environment.settings.backups.destination').waitFor();
+        if (config.deniedCheck) {
+            step = 'confirm the exact Backup is available to its owner';
+            const ownerInventory = DeploymentBackupInventoryResultV1Schema.parse(await invoke(inventoryAction, recorded.backupTarget, target));
+            assert.equal(ownerInventory.environmentId, row.id);
+            assert.equal(ownerInventory.configRevision, recorded.backupTarget.configRevision);
+            const ownerBackupUrl = new URL(page.url());
+            const visitorDir = join(testDir, 'visitor');
+            await mkdir(visitorDir);
+            let visitorAuth = await createTestAuth(config.home, { allowPlain: true });
+            let visitorErased = false;
+            const visitorContext = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'en-US' });
+            try {
+                step = 'sign in a separate disposable Account without access to the Backup';
+                visitorAuth = await createTestAccountRecoveryAuth(config.home, visitorAuth);
+                const visitorRecovery = formatRecoveryKey(visitorAuth.accountSigningSeed);
+                await writeFile(join(visitorDir, 'recovery'), visitorRecovery, { mode: 0o600 });
+                const profile = await fetch(new URL('/v1/account/profile', config.home), {
+                    headers: { Authorization: `Bearer ${visitorAuth.token}` }, redirect: 'error',
+                });
+                assert.equal(profile.status, 200);
+                const { id: visitorId } = await profile.json();
+                assert(typeof visitorId === 'string');
+                assert.notEqual(visitorId, accountId);
+                const visitorCli = (args: string[], stdin?: string) => runCliJson({
+                    testDir: visitorDir, cliHomeDir: join(visitorDir, 'cli'), serverUrl: config.home, webappUrl: config.app, env,
+                    args: [...args, '--json'], stdin, label: randomUUID(), timeoutMs: null, acceptedExitCodes: [1],
+                    launchOptions: { preferSourceEntrypoint: true },
+                });
+                const signedIn = await visitorCli(['auth', 'login', '--secrets-json-stdin'],
+                    JSON.stringify({ v: 1, secrets: { recoveryKey: visitorRecovery } }));
+                assert(signedIn.ok);
+                step = 'read the signed typed refusal for the known owner Environment';
+                const denied = await visitorCli(['actions', 'invoke', getAction, '--request-id', randomUUID(), '--input-json',
+                    JSON.stringify({ serverId: config.homeId, environmentId: row.id })]);
+                const data = record(denied.data);
+                const outcome = record(record(data.execution).result ?? data.result ?? denied.data);
+                const refusal = denied.error?.code ?? outcome.error;
+                note({ result: 'signed-other-account-read', ok: denied.ok && outcome.ok !== false, refusal });
+                assert(!denied.ok || outcome.ok === false);
+                assert(refusal === 'deployment_unavailable' || refusal === 'deployment_access_denied');
+
+                step = 'observe the same refusal and available exit in the different Account browser';
+                const visitorPage = await visitorContext.newPage();
+                visitorPage.setDefaultTimeout(65_000);
+                const visitorVisible = (id: string) => visitorPage.getByTestId(id).filter({ visible: true }).first();
+                const openVisitor = (path: string) => {
+                    const url = new URL(path, config.app);
+                    url.searchParams.set('happier_hmr', '0');
+                    return visitorPage.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 90_000 });
+                };
+                await openVisitor(`/?${new URLSearchParams({ server: config.home })}`);
+                await visitorVisible('welcome-scan-existing-home').click({ timeout: 120_000 });
+                const manual = visitorVisible('restore-open-manual');
+                const input = visitorVisible('restore-manual-secret-input');
+                await manual.or(input).first().waitFor();
+                if (await manual.isVisible()) await manual.click();
+                const visitorSigned = visitorPage.waitForResponse(response => reads(response, '/v1/account/profile', 200));
+                void visitorSigned.catch(() => {});
+                await input.fill(visitorRecovery);
+                await visitorVisible('restore-manual-submit').click();
+                await visitorSigned;
+                await openVisitor('/settings/account');
+                await visitorVisible('settings-account-id').getByText(visitorId, { exact: true }).waitFor();
+                const visitorRepoRequests: string[] = [];
+                visitorPage.on('request', request => {
+                    const url = new URL(request.url());
+                    if (url.origin === config.home && [historyAction, inventoryAction].some(id => url.pathname.startsWith(`/v1/actions/${id}`))) {
+                        visitorRepoRequests.push(url.pathname);
+                    }
+                });
+                await openVisitor('/plugins?view=installed');
+                await visitorVisible('store.installed.search').waitFor();
+                await openVisitor(ownerBackupUrl.pathname + ownerBackupUrl.search);
+                const error = visitorVisible('project-deployments.sourceUnavailable')
+                    .or(visitorVisible('project-deployments.environment.state').getByRole('button', { name: /retry/i })).first();
+                await error.waitFor();
+                assert.equal(await visitorPage.getByText(name, { exact: true }).filter({ visible: true }).count(), 0);
+                assert.equal(await visitorVisible('project-deployments.environment.settings.backups.sources').count(), 0);
+                await visitorPage.goBack();
+                await visitorPage.waitForURL(url => url.pathname === '/plugins' && url.searchParams.get('view') === 'installed');
+                await visitorVisible('store.installed.search').waitFor();
+                assert.equal(await visitorPage.locator(`[data-testid$=":${row.id}"]`).filter({ visible: true }).count(), 0);
+                assert.deepEqual(visitorRepoRequests, []);
+                const ownerAfter = await read(deploymentBackupPolicyV1(configured.configuration));
+                assert.equal(ownerAfter.backupTarget?.configRevision, recorded.backupTarget.configRevision);
+                note({ result: 'denied-backup-no-disclosure', refusal, nativeRefusal: true, backToInstalled: true,
+                    visitorRepoReads: visitorRepoRequests.length, ownerConfigRevision: ownerAfter.backupTarget?.configRevision });
+            } finally {
+                await visitorContext.close().catch(() => cleanupFailures.push('close the visitor browser context'));
+                try {
+                    const headers = { Authorization: `Bearer ${visitorAuth.token}`, 'Content-Type': 'application/json' };
+                    const erase = () => fetch(new URL(ACCOUNT_ERASURE_HTTP_PATH_V1, config.home), {
+                        method: 'POST', headers, body: JSON.stringify({ confirmation: ACCOUNT_ERASURE_CONFIRMATION_V1 }), redirect: 'error',
+                    });
+                    let result = await erase();
+                    if (result.status === 401 || result.status === 403) {
+                        await result.body?.cancel();
+                        visitorAuth = await createTestAccountRecoveryAuth(config.home, visitorAuth, 'ml-dsa-65');
+                        headers.Authorization = `Bearer ${visitorAuth.token}`;
+                        result = await erase();
+                    }
+                    const outcome = AccountErasureResponseV1Schema.parse(await result.json());
+                    const former = await fetch(new URL('/v1/account/profile', config.home), { headers, redirect: 'error' });
+                    note({ result: 'visitor-retirement', status: outcome.status, formerCredential: former.status });
+                    assert.equal(result.status, 200);
+                    assert.equal(former.status, 401);
+                    visitorErased = outcome.status === 'deleted';
+                    assert(visitorErased);
+                } catch {
+                    cleanupFailures.push('confirm terminal visitor erasure');
+                }
+                if (!visitorErased) retainFixture = true;
+            }
+            return;
+        }
         if (config.offlineCheck) {
             const backToBackups = new URL(page.url());
             const daemonOptions = { testDir, happyHomeDir: cliHomeDir, requireMachineControlReady: true, env };
@@ -658,7 +774,7 @@ async function replay(config: ReturnType<typeof configuration>) {
                 cleanupFailures.push('erase or verify the disposable Account');
             }
         }
-        if (accountErased) {
+        if (accountErased && !retainFixture) {
             await rm(testDir, { recursive: true, force: true }).catch(() => cleanupFailures.push('remove the disposable CLI home'));
         } else {
             console.error(`Private fixture retained for cleanup at ${testDir}`);
