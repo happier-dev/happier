@@ -37,7 +37,7 @@ describe('Workflow run key lifecycle', () => {
     const otherKey = await deriveAccountXWingDraft11PublicKey(randomBytes(32));
     await expect(prepareWorkflowRunDataKeyV1({ accountId: 'owner', encryption, census: { ...census, recipients: [],
       ownerWriteRecipient: { ...census.ownerWriteRecipient, publicKey: encodeBase64(otherKey) } }, randomBytes }))
-      .rejects.toThrow('workflow_run_key_unavailable');
+      .rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_inconsistent' });
   });
 
   it('opens the owner envelope using existing legacy Account material and locks absent or wrong material', async () => {
