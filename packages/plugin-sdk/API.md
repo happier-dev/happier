@@ -856,6 +856,7 @@
 | `./actions` | `SESSION_INPUT_HANDOFF_ACTION_ID_V1` | value | any |
 | `./actions` | `SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1` | value | any |
 | `./actions` | `SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1` | value | any |
+| `./actions` | `SIDE_CHAT_ACTION_IDS` | value | any |
 | `./actions` | `SOCIAL_SCHEDULED_POST_ACTION_V1` | value | any |
 | `./actions` | `SavedHealthAlertTestResultSchema` | value | any |
 | `./actions` | `SavedSecretSharingActionInputById` | type | any |
@@ -919,6 +920,7 @@
 | `./actions` | `SessionUsageLimitConsumeResetCreditRequestV1Input` | type | any |
 | `./actions` | `SettingsDeclarationsActionInputById` | type | any |
 | `./actions` | `SettingsDeclarationsActionResultById` | type | any |
+| `./actions` | `SideChatListResultSchema` | value | any |
 | `./actions` | `SkillsActionInputById` | type | any |
 | `./actions` | `SkillsActionResultById` | type | any |
 | `./actions` | `SubagentRegistryActionInputById` | type | any |
