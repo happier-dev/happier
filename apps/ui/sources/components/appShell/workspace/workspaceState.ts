@@ -111,7 +111,7 @@ type MeasuredSplit = Readonly<{
 
 export type WorkspaceAction =
     | Readonly<{ type: 'openTab'; groupId: string; tab: WorkspaceTab; fallbackTitle?: string; beforeTabId?: string | null;
-        recentSessionPreviewKeepCount?: number }>
+        recentSessionPreviewKeepCount?: number; retainPreviewTabId?: string }>
     | (MeasuredSplit & Readonly<{ type: 'openSplitTab'; groupId: string; tab: WorkspaceTab;
         newGroupId: string; axis: SplitCanvasAxis; placement: SplitCanvasPlacement }>)
     | Readonly<{ type: 'activateTab'; groupId: string; tabId: string }>
@@ -316,7 +316,7 @@ export function reduceWorkspaceState(state: WorkspaceState, action: WorkspaceAct
                     .slice(0, action.recentSessionPreviewKeepCount - 1))
                 : undefined;
             const preview = action.tab.preview
-                ? removeGroupPreviewTabs(group, state.tabs, undefined, retainedPreviews)
+                ? removeGroupPreviewTabs(group, state.tabs, action.retainPreviewTabId, retainedPreviews)
                 : { group, removedTabIds: [] };
             const nextGroup = insertGroupTab(preview.group, action.tab.id, action.beforeTabId);
             const focused = splitCanvasReduce(canvasFor(state), { type: 'focusLeaf', leafId: group.id });

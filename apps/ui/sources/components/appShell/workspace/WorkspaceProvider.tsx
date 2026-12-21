@@ -251,8 +251,8 @@ export function WorkspaceProvider(props: Readonly<{
         scopeKey: string | null; titles: Readonly<Record<string, WorkspaceDestinationTitle>>;
     }>>({ scopeKey, titles: {} });
     const destinationTitles = publishedTitles.scopeKey === scopeKey ? publishedTitles.titles : NO_DESTINATION_TITLES;
-    const latest = React.useRef({ owner, router, catalog: props.catalog, inputPending, enabled: props.enabled, entry, phone, phoneTransport, hostsRoute, scope, scopeKey, phoneTabHref, findSeedContext, destinationTitles, readPaneDriver, paneSubscription, pathname, segments, expoHref: '' });
-    latest.current = { owner, router, catalog: props.catalog, inputPending, enabled: props.enabled, entry, phone, phoneTransport, hostsRoute, scope, scopeKey, phoneTabHref, findSeedContext, destinationTitles, readPaneDriver, paneSubscription, pathname, segments, expoHref };
+    const latest = React.useRef({ owner, router, catalog: props.catalog, inputPending, enabled: props.enabled, entry, phone, phoneTransport, hostsRoute, newSessionOverlay, scope, scopeKey, phoneTabHref, findSeedContext, destinationTitles, readPaneDriver, paneSubscription, pathname, segments, expoHref: '' });
+    latest.current = { owner, router, catalog: props.catalog, inputPending, enabled: props.enabled, entry, phone, phoneTransport, hostsRoute, newSessionOverlay, scope, scopeKey, phoneTabHref, findSeedContext, destinationTitles, readPaneDriver, paneSubscription, pathname, segments, expoHref };
     const publishDestinationTitle = React.useCallback((tabId: string, ref: DestinationRef, title: string | null, source: WorkspaceDestinationTitle['source'] = 'fallback') => {
         // The body may finish an effect after navigation. Its old identity must
         // never name the new destination retained under the same tab key.
@@ -725,7 +725,9 @@ export function WorkspaceProvider(props: Readonly<{
         }
         runUiNavigation(() => {
             runtime.initialized = true;
-            runtime.adapter.openHref(href, options);
+            // Associate Expo's Wizard entry with its underlying destination before opening a page above it.
+            const retainOverlaySource = latest.current.newSessionOverlay && !options?.replace && (options?.mode ?? 'preview') === 'preview';
+            runtime.adapter.openHref(href, retainOverlaySource ? { ...options, retainOverlaySource: true } : options);
         });
         return true;
     }, [entry, isCurrentUiOwner, phoneTransport, requestAppWindowOpen, runUiNavigation, runtime, scopeKey]);

@@ -65,7 +65,7 @@ import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPan
 import { AppShellTitleStrip } from '@/components/navigation/shell/appRail/AppShellTitleStrip';
 import { useAppShellLocation } from '@/components/navigation/shell/appRail/useAppShellLocation';
 import { useColumnDestinations } from '@/components/appShell/destinations/ColumnDestinationRows';
-import { reconcileWorkspaceSyncedTabs } from './workspaceSyncedTabs';
+import { projectWorkspaceSharedTabs, reconcileWorkspaceSyncedTabs } from './workspaceSyncedTabs';
 import { registerWorkspaceRouteContext } from './workspaceRouteContext';
 import { Redirect, Stack } from './destinationRoute';
 import { WorkspaceRouteEntry } from './createWorkspaceRouteEntry';
@@ -3023,6 +3023,73 @@ describe('consumed workspace navigation owner', () => {
         expect(activeTab().id).toBe(editor.id);
         await act(async () => { await navigation().openHref(settingsHref); });
         expect(navigation().navigationForTab(activeTab().id).returnToRetained?.()).toBe(false);
+    });
+
+    it('keeps the original phone Home destination when opening Settings from a root Wizard modal', async () => {
+        boundary.platform = 'web';
+        boundary.pathname = '/';
+        boundary.params = {};
+        boundary.dataReady = true;
+        storage.getState().applySettingsLocal({ newSessionPresentationModeV1: 'modal' });
+        const location = new URL('/', 'https://workspace.test');
+        const entries: Array<{ state: unknown; href: string }> = [{ state: null, href: '/' }];
+        let index = 0;
+        const history = {
+            get state() { return entries[index]!.state; },
+            replaceState(state: unknown, _unused: string, href?: string | URL | null) {
+                const next = href ? String(href) : entries[index]!.href;
+                entries[index] = { state, href: next };
+                location.href = new URL(next, location).href;
+            },
+            pushState(state: unknown, _unused: string, href: string) {
+                entries.splice(index + 1, entries.length, { state, href });
+                index += 1;
+                location.href = new URL(href, location).href;
+            },
+            go(delta: number) {
+                index += delta;
+                location.href = new URL(entries[index]!.href, location).href;
+                window.dispatchEvent(new PopStateEvent('popstate', { state: entries[index]!.state }));
+            },
+        };
+        installBrowserBoundary({ location, history, sessionStorage: { getItem: () => 'main' } });
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        function SettingsCommand() {
+            const router = useDestinationRouter();
+            return React.createElement('SettingsCommand', { open: () => router.push('/settings') });
+        }
+        const element = () => <WorkspaceProvider phone enabled={false} catalog={catalog}>
+            {navigation => <>{React.createElement('WorkspaceOwner', { navigation })}<SettingsCommand /></>}
+        </WorkspaceProvider>;
+        const screen = await renderScreen(element());
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const activeTab = () => {
+            const { state } = navigation();
+            return state.tabs[state.groups[state.focusedGroupId].activeTabId]!;
+        };
+        try {
+            const home = activeTab();
+            expect(home.target.kind).toBe('sessions');
+            const sharedTabs = projectWorkspaceSharedTabs(navigation().state);
+            await act(async () => {
+                history.pushState({ id: 'expo-wizard' }, '', '/new');
+                boundary.pathname = '/new';
+                await screen.update(element());
+            });
+            expect(navigation().overlayActive).toBe(true);
+            expect(activeTab().target).toBe(home.target);
+
+            await act(async () => { screen.root.findByType('SettingsCommand').props.open(); });
+            expect(location.pathname).toBe('/settings');
+            expect(activeTab().target.kind).toBe('settings');
+            expect(navigation().state.tabs[home.id]?.target).toBe(home.target);
+            expect(projectWorkspaceSharedTabs(navigation().state)).toEqual(sharedTabs);
+
+            await act(async () => history.go(-1));
+            expect(location.pathname).toBe('/new');
+            expect(navigation().overlayActive).toBe(true);
+            expect(activeTab().id).toBe(home.id);
+        } finally { await screen.unmount(); }
     });
 
     it('closes a batch under one discard decision and preserves pinned tabs', async () => {
