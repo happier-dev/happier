@@ -1,4 +1,7 @@
 import { AxiosError } from 'axios';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { isTerminalWorkflowInvocationLifecycleV1, WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WorkflowRunInvocationIndexV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -87,6 +90,26 @@ export function createPlainWorkflowRunKeyCensusFixture(params: Readonly<{
     ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
     encryptionMode: 'plain', access: 'owner', visibleTeamId: null,
     dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
+  };
+}
+
+/** The Home transport fixture exposes the current recipient from the same signed first-key proof as Account setup. */
+export async function createEncryptedWorkflowRunKeyCensusFixture(params: Readonly<{
+  accountId: string;
+  runId: string;
+  witness: WorkflowRunRecipientCensusResponseV1['ownerAccountCurrentness'];
+  recoverySecret: Uint8Array;
+  randomBytes: (length: number) => Uint8Array;
+}>): Promise<WorkflowRunRecipientCensusResponseV1> {
+  const { binding } = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+    homeId: 'srv_00000000-0000-4000-8000-000000000001',
+    accountId: params.accountId, recoverySecret: params.recoverySecret, randomBytes: params.randomBytes,
+  });
+  const recipient = projectVerifiedOtherResourceRecipientV1(binding);
+  return {
+    ...createPlainWorkflowRunKeyCensusFixture(params), encryptionMode: 'e2ee', ownerAccountCurrentness: params.witness,
+    ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(recipient.publicKey),
+      bindingFingerprint: recipient.bindingFingerprint },
   };
 }
 
