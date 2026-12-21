@@ -269,7 +269,7 @@ export function createLegacyProfileCloneRecordV1(input: Readonly<{
     : artifact ? readLaunchProfileArtifactV1(artifact)?.profile : undefined;
   if (!body || 'v' in body || body.id !== input.source.id
     || !(body.authMode === 'machineLogin' || body.requiresMachineLogin || body.requiresMachineLoginTargetKey)
-    || requiresLegacyAiLaunchProfileProviderSourcePreparationV1(body, input.source.secretBindings)
+    || requiresLegacyAiLaunchProfileProviderSourcePreparationV1(body)
     || !LaunchProfileIdV2Schema.safeParse(input.id).success || input.id === input.source.id
     || isHistoricalBuiltInAiLaunchProfileIdV1(input.id)) return null;
   const effective = readEffectiveProfileSecretBindingsV1(input.source, { artifactsById: input.artifactsById ?? new Map() });
@@ -413,11 +413,10 @@ function readLegacyProfileRecords(raw: Readonly<Record<string, unknown>>, option
       diagnostics.push({ profileId: profile.id, reason: 'malformed' });
       return;
     }
-    const canonicalBindings = sourceBindings.data;
     if (forTransfer && hasPersistedDefinition && !artifactId && listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1({
       environmentVariables: isLaunchProfileV2(profile) ? profile.extraEnvironmentVariables : profile.environmentVariables,
       envVarRequirements: profile.envVarRequirements ?? [],
-    }, options?.providerContributions ?? [], canonicalBindings).length > 0) {
+    }, options?.providerContributions ?? []).length > 0) {
       diagnostics.push({ profileId: profile.id, reason: 'inline-secret-requires-promotion' });
       return;
     }

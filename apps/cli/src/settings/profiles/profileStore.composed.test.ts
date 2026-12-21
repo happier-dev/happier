@@ -2,7 +2,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createActionExecutor, getActionSpec } from '@happier-dev/protocol';
 import { ProfileRecordV1Schema, buildProfilePhysicalKey, sealProfileRecordContentV1, PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferMutationV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
@@ -25,6 +25,19 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
+import { refreshActiveProfileCatalog } from './hydrateProfileCatalog';
+import { ZAI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/zai/src/provider/contribution';
+
+// The authoritative plugin runtime is the process boundary that loads Provider
+// plugins; the descriptor it serves here is the real Z.AI contribution.
+const runtimeLease = vi.hoisted(() => ({ contributions: null as readonly unknown[] | null }));
+vi.mock('@/plugins/runtime/reload/runtimeLease', async importOriginal => ({
+  ...await importOriginal<typeof import('@/plugins/runtime/reload/runtimeLease')>(),
+  tryAcquireAuthoritativePluginRuntimeRegistryLease: () => runtimeLease.contributions === null ? null : {
+    registry: { contributes: { providersByContributionKey: new Map(runtimeLease.contributions.map((definition, index) => [`provider-${index}`, { definition }])) } },
+    release: async () => {},
+  },
+}));
 
 it('opens one addressed Profile after a real source cutover without reading siblings', async () => {
   const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-addressed-profile-', initAuth: true, initEncrypt: true });
@@ -138,7 +151,7 @@ it('refuses an unknown launch Profile through real admission and MCP without rea
   const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;
   try {
     const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 7 } });
-    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' }), encryption: null };
+    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } }), encryption: null };
     const reads: string[] = [];
     server.addHook('onRequest', async (request, reply) => {
       reads.push(`${request.method} ${request.url}`);
@@ -211,7 +224,7 @@ it('saves a retained 0.2-shaped Profile and deletes it through the real Action b
   const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;
   try {
     const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 7 } });
-    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' }), encryption: null };
+    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } }), encryption: null };
     // The unversioned definition is the predecessor AIBackendProfile writer's shape
     // (../0.2 packages/protocol/src/profiles/backendProfileSchema.ts); its row is current custody.
     const record = ProfileRecordV1Schema.parse({ v: 1, id: 'legacy-review', enabled: true, secretBindings: { MASKED: null },
@@ -304,7 +317,7 @@ it('loads disabled unavailable Profile custody through real authenticated HTTP a
   const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;
   try {
     const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 7 } });
-    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' }), encryption: null };
+    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } }), encryption: null };
     const record = ProfileRecordV1Schema.parse({ v: 1, id: 'retained-profile', enabled: true, secretBindings: {},
       definition: { kind: 'inline', profile: { v: 2, id: 'retained-profile', name: 'Retained', createdAt: 1, updatedAt: 1 } },
       promptStack: [{ id: 'disabled', enabled: false, placement: 'skill_instructions', ref: { kind: 'bundle', artifactId: 'missing' } }] });
@@ -334,6 +347,70 @@ it('loads disabled unavailable Profile custody through real authenticated HTTP a
       expect(artifactReads).toBe(1); expect(mutations).toBe(0);
     });
   } finally {
+    resetActiveAccountSettingsSnapshotForTests();
+    await server.close(); await database.close();
+  }
+}, 120_000);
+
+// F9 Upgrade: a released 0.2 Account's Settings carry its profiles as the 0.2
+// AIBackendProfile writer stored them (../0.2 925f6a19372
+// packages/protocol/src/profiles/backendProfileSchema.ts:42), with the Z.AI
+// credential template copied from the 0.2 built-in
+// (packages/protocol/src/providers/claude/builtInBackendProfiles.ts:50-75) and its
+// per-profile maps from apps/ui/sources/sync/domains/settings/registry/account/accountProfilesSettingDefinitions.ts:66-130.
+// 0.2's documented credential flow keeps the key in the daemon environment and maps
+// it with ${Z_AI_AUTH_TOKEN} (apps/ui/sources/sync/domains/profiles/profileCatalog.ts:8-18).
+// The Machine hydrate holds the Provider descriptors the UI lacks, so the one transfer
+// owner must reach an active destination here without any UI-driven source preparation.
+const zaiEnvironment = [
+  { name: 'ANTHROPIC_BASE_URL', value: '${Z_AI_BASE_URL:-https://api.z.ai/api/anthropic}' },
+  { name: 'ANTHROPIC_AUTH_TOKEN', value: '${Z_AI_AUTH_TOKEN}' },
+  { name: 'API_TIMEOUT_MS', value: '${Z_AI_API_TIMEOUT_MS:-3000000}' },
+  { name: 'ANTHROPIC_MODEL', value: '${Z_AI_MODEL:-GLM-4.6}' },
+];
+const releasedProfile = (id: string, name: string, environmentVariables: readonly unknown[], envVarRequirements: readonly unknown[]) => ({
+  id, name, environmentVariables, envVarRequirements, defaultPermissionModeByTargetKey: { 'agent:claude': 'default' },
+  defaultPermissionModeByAgent: {}, defaultPersistenceModeByTargetKey: {}, defaultPersistenceModeByAgent: {},
+  compatibilityByTargetKey: { 'agent:claude': true, 'agent:codex': false, 'agent:gemini': false },
+  defaultBackendTargetKey: 'agent:claude', compatibility: {}, isBuiltIn: false, createdAt: 1, updatedAt: 1, version: '1.0.0',
+});
+
+it.each([
+  { label: 'a custom profile copied from the Z.AI built-in', settings: {
+    profiles: [
+      releasedProfile('my-glm', 'My GLM', zaiEnvironment, [{ name: 'Z_AI_AUTH_TOKEN', kind: 'secret', required: true }]),
+      releasedProfile('plain-review', 'Plain review', [{ name: 'REVIEW_DEPTH', value: 'deep' }], []),
+    ],
+    profileEnabledById: { 'my-glm': true, 'plain-review': true },
+  }, expectedIds: ['my-glm', 'plain-review'] },
+])('F9: the Machine hydrate converts $label to an active Preset catalog', async ({ settings, expectedIds }) => {
+  const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-f9-upgrade-', initAuth: true, initEncrypt: true });
+  const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;
+  try {
+    const account = await db.account.create({ data: { encryptionMode: 'plain', settingsVersion: 7,
+      settings: JSON.stringify({ t: 'plain', v: settings }) } });
+    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } }), encryption: null };
+    accountRoutes(server);
+    artifactsRoutes(server);
+    const origin = await server.listen({ port: 0, host: '127.0.0.1' });
+    runtimeLease.contributions = [ZAI_PROVIDER_CONTRIBUTION];
+    await runWithServerHttpBaseUrl(origin, async () => {
+      setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(settings), rawSettings: settings,
+        settingsVersion: 7, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+      const catalog = await refreshActiveProfileCatalog({ credentials });
+      const summary = JSON.stringify(catalog.status === 'ready' || catalog.status === 'partial' ? {
+        status: catalog.status, source: catalog.source, authority: catalog.authority, phase: catalog.control?.record.phase,
+        ids: catalog.records.map(row => row.record.id), diagnostics: catalog.diagnostics } : catalog);
+      expect(catalog, summary).toMatchObject({ status: 'ready', source: 'destination', authority: 'active',
+        control: { record: { phase: 'active' } } });
+      if (catalog.status !== 'ready') throw new Error(summary);
+      expect(catalog.records.map(row => row.record.id).sort(), summary).toEqual(expectedIds);
+      // The Machine catalog is now the destination authority every later reader consumes.
+      expect(await createCliProfileStore({ credentials }).readProfileCatalog(), summary)
+        .toMatchObject({ status: 'ready', source: 'destination', authority: 'active' });
+    });
+  } finally {
+    runtimeLease.contributions = null;
     resetActiveAccountSettingsSnapshotForTests();
     await server.close(); await database.close();
   }

@@ -142,9 +142,9 @@ export async function transferLegacyProfilesV1(input: LegacyProfileTransferInput
   let prepared = prepareLegacyProfileRecordsV1(source.raw, { artifactsById: input.artifactsById,
     ...(input.providerContributions === null ? {} : { providerContributions: input.providerContributions }) });
   const requiresSourcePreparation = readLegacyProfileRecordsV1(source.raw, { artifactsById: input.artifactsById }).records
-    .some(record => record.definition.kind === 'legacy' && (requiresLegacyAiLaunchProfileProviderSourcePreparationV1(record.definition.profile, record.secretBindings)
+    .some(record => record.definition.kind === 'legacy' && (requiresLegacyAiLaunchProfileProviderSourcePreparationV1(record.definition.profile)
       || listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1(record.definition.profile,
-        input.providerContributions ?? [], record.secretBindings).length > 0));
+        input.providerContributions ?? []).length > 0));
   if (requiresSourcePreparation && input.legacySourcePreparation) {
     // The incumbent RPC owner validates its response; it also owns descriptor admission.
     const response = await input.legacySourcePreparation.prepare({ expectedSettingsVersion: source.version });

@@ -137,7 +137,7 @@ async function prepareCapturedLegacyProfileMigrationSource(params: Readonly<{
       return listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1({
         environmentVariables: record.definition.kind === 'inline' ? record.definition.profile.extraEnvironmentVariables
           : record.definition.profile.environmentVariables, envVarRequirements: profile.envVarRequirements ?? [],
-      }, providerContributions, record.secretBindings).map(envName => ({ profileId: record.id, envName, displayName: profile.name }));
+      }, providerContributions).map(envName => ({ profileId: record.id, envName, displayName: profile.name }));
     });
     const scopeKey = resolveAccountSettingsScopeKey(params.credentials);
     if (!operationContext) {

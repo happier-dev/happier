@@ -54,28 +54,30 @@ export function listLegacyAiLaunchProfileCredentialEnvironmentVariableNamesV1(
   return [...names];
 }
 
-/** Only an exact template backed by an admitted SavedSecret reference contains no inline material. */
+/** A bare `${NAME}` names a variable resolved elsewhere (0.2's daemon environment); it carries no secret text. */
+const BARE_ENVIRONMENT_REFERENCE_RE = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/u;
+
+/**
+ * Inline material is any non-empty credential value other than a bare reference. A bare
+ * reference is either bound to a SavedSecret or an unbound requirement for launch to
+ * resolve; neither is secret text, so neither blocks a Profile's transfer.
+ */
 export function listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1(
   profile: Pick<AIBackendProfile, 'environmentVariables' | 'envVarRequirements'>,
   contributions: readonly Pick<ProviderContributionV1, 'legacyProfileMigrations'>[],
-  bindings: Readonly<Record<string, string | null>>,
 ): readonly string[] {
   const credentialNames = new Set(listLegacyAiLaunchProfileCredentialEnvironmentVariableNamesV1(profile, contributions));
-  const boundTemplates = new Set(Object.entries(bindings)
-    .filter(([, secretId]) => isCanonicalProviderSavedSecretIdV1(secretId))
-    .map(([name]) => '${' + name + '}'));
   return profile.environmentVariables.filter((entry) => credentialNames.has(entry.name)
-    && entry.value.length > 0 && !boundTemplates.has(entry.value)).map((entry) => entry.name);
+    && entry.value.length > 0 && !BARE_ENVIRONMENT_REFERENCE_RE.test(entry.value)).map((entry) => entry.name);
 }
 
 /** Public environment rows do not need Machine-only Provider descriptors. */
 export function requiresLegacyAiLaunchProfileProviderSourcePreparationV1(
   profile: Pick<AIBackendProfile, 'environmentVariables' | 'envVarRequirements'>,
-  bindings: Readonly<Record<string, string | null>>,
 ): boolean {
   return profile.environmentVariables.some((entry) => LEGACY_AI_LAUNCH_RESERVED_ENV_NAMES_V1.has(entry.name))
     || profile.envVarRequirements.some((entry) => LEGACY_AI_LAUNCH_RESERVED_ENV_NAMES_V1.has(entry.name))
-    || listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1(profile, [], bindings).length > 0;
+    || listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1(profile, []).length > 0;
 }
 
 function candidateContributionKey(candidate: ProviderAccountSettingsMigrationCandidateV1): string | null {
@@ -459,10 +461,7 @@ export function migrateLegacyAiLaunchProfilesV1(
     const legacy = AIBackendProfileSchema.safeParse(profile);
     // An opaque retained source is not evidence that its migration input disappeared.
     if (!legacy.success) return isRecord(profile) && typeof profile.id === 'string' ? [profile.id] : [];
-    const retainedBindings = nextBindings[legacy.data.id];
-    const bindings = isRecord(retainedBindings) ? retainedBindings : {};
-    const canonicalBindings = Object.fromEntries(Object.entries(bindings).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
-    return requiresLegacyAiLaunchProfileProviderSourcePreparationV1(legacy.data, canonicalBindings)
+    return requiresLegacyAiLaunchProfileProviderSourcePreparationV1(legacy.data)
       || outcomeBySource.get(legacy.data.id)?.kind === 'skipped_disabled' ? [legacy.data.id] : [];
   });
   const remembered = authoringMemory.lastUsedProfile;
@@ -478,7 +477,7 @@ export function migrateLegacyAiLaunchProfilesV1(
   // A private converted row shadows its builtin; only an actually selectable routing source can recreate entities.
   for (const profile of selectableBuiltins) {
     if (!retainedProfileIds.has(profile.id)
-      && requiresLegacyAiLaunchProfileProviderSourcePreparationV1(profile, sourceBindings[profile.id] ?? {})) retainedSources.push(profile.id);
+      && requiresLegacyAiLaunchProfileProviderSourcePreparationV1(profile)) retainedSources.push(profile.id);
   }
   if (remembered !== null && !retainedProfileIds.has(remembered)
     && migrated.outcomes.some(outcome => outcome.sourceProfileId === remembered && outcome.kind === 'connection')) {

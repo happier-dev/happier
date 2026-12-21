@@ -288,20 +288,36 @@ describe('migrateLegacyAiLaunchProfilesV1', () => {
     expect(new Set(names)).toEqual(new Set(['ANTHROPIC_AUTH_TOKEN', 'DEEPSEEK_AUTH_TOKEN', 'PRIVATE_VALUE', 'REQUIRED_KEY']));
     const template = { ...profile, environmentVariables: [
       { name: 'PRIVATE_VALUE', value: '${BOUND_KEY}', isSecret: true },
-      { name: 'REQUIRED_KEY', value: '${MISSING_KEY}' },
+      { name: 'REQUIRED_KEY', value: '${MISSING_KEY:-inline-key}' },
       { name: 'ANTHROPIC_MODEL', value: 'not-a-secret' },
     ] };
-    expect(listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1(template, [], { BOUND_KEY: 'secret-a' }))
+    expect(listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1(template, []))
       .toEqual(['REQUIRED_KEY']);
     expect(requiresLegacyAiLaunchProfileProviderSourcePreparationV1({ environmentVariables: [
       { name: 'TEAM_FLAG', value: 'public' }, { name: 'PRIVATE_VALUE', value: '${BOUND_KEY}', isSecret: true },
-    ], envVarRequirements: [] }, { BOUND_KEY: 'secret-a' })).toBe(false);
+    ], envVarRequirements: [] })).toBe(false);
     expect(requiresLegacyAiLaunchProfileProviderSourcePreparationV1({ environmentVariables: [
       { name: 'DEEPSEEK_AUTH_TOKEN', value: 'literal' },
-    ], envVarRequirements: [] }, {})).toBe(true);
+    ], envVarRequirements: [] })).toBe(true);
     expect(requiresLegacyAiLaunchProfileProviderSourcePreparationV1({ environmentVariables: [
       { name: 'PRIVATE_VALUE', value: 'literal', isSecret: true },
-    ], envVarRequirements: [] }, {})).toBe(true);
+    ], envVarRequirements: [] })).toBe(true);
+  });
+
+  it('treats a bare unbound credential reference as no inline material while a literal still needs promotion', () => {
+    // 0.2 kept a mapped key in the daemon environment: `${NAME}` names it and carries no secret text.
+    const contributions = [{ legacyProfileMigrations: [{
+      sourceProfileId: 'zai', descriptorRevision: 1, implicitModelAliasReplacements: [],
+      credentialBinding: { legacyEnvVarName: 'Z_AI_AUTH_TOKEN', credentialSlotId: 'apiKey' },
+      migratedEnvironmentVariables: [{ name: 'ANTHROPIC_AUTH_TOKEN', value: '${Z_AI_AUTH_TOKEN}' }], retainedEnvironmentVariables: [],
+    }] }];
+    const requirements = [{ name: 'Z_AI_AUTH_TOKEN', kind: 'secret' as const, required: true }];
+    expect(listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1({ environmentVariables: [
+      { name: 'ANTHROPIC_AUTH_TOKEN', value: '${Z_AI_AUTH_TOKEN}' },
+    ], envVarRequirements: requirements }, contributions)).toEqual([]);
+    expect(listLegacyAiLaunchProfileUnpromotedCredentialEnvironmentVariableNamesV1({ environmentVariables: [
+      { name: 'ANTHROPIC_AUTH_TOKEN', value: 'literal-key' },
+    ], envVarRequirements: requirements }, contributions)).toEqual(['ANTHROPIC_AUTH_TOKEN']);
   });
 
   it('returns a conditional authoring-memory clear when removing a Profile, without writing a Settings root, and repairs an interrupted clear', () => {
