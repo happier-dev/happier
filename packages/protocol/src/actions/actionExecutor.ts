@@ -78,7 +78,7 @@ import { dispatchAgentsCatalog } from './executor/agents/catalog.js';
 import { dispatchSessionAwareness } from './executor/session/awareness.js';
 import { dispatchSessionWork } from './executor/session/work.js';
 import { dispatchSessionHandoff } from './executor/session/handoff.js';
-import { executeSessionInputHandoffV1 } from './executor/session/inputHandoff.js';
+import { executeSessionInputHandoffV1, sessionInputHandoffSend } from './executor/session/inputHandoff.js';
 import type { SessionInputHandoffInputV1 } from '../sessions/messages/sessionInputHandoffV1.js';
 import { dispatchSessionLifecycle1, dispatchSessionLifecycle2 } from './executor/session/lifecycle.js';
 import { dispatchSessionMessages } from './executor/session/messages.js';
@@ -611,7 +611,7 @@ import {
   type QualifiedPluginActionId,
 } from '../plugins/actions/invocation.js';
 import { PluginSessionInputAttachmentsV1Schema, PluginSessionInputSourceV1Schema, PluginSessionUserTextAuthoredFieldSchemasV1, SessionInputSourceSessionV1Schema, SessionInputAdmissionResultV1Schema, type SessionInputAdmissionResultV1, buildTrustedHostSessionInputAdmissionV1, derivePluginSessionInputLocalIdV1, deriveWorkflowSessionInputLocalIdV2 } from '../sessions/messages/sessionInputAdmission.js';
-import { PendingRequestedActionV1Schema, SessionPendingActionSetInputV1Schema, PendingResetStartSetInputV1Schema, PendingResetStartCancelInputV1Schema } from '../sessions/pending/pendingRequestedActionV1.js';
+import { DEFAULT_PENDING_REQUESTED_ACTION_V1, PendingRequestedActionV1Schema, SessionPendingActionSetInputV1Schema, PendingResetStartSetInputV1Schema, PendingResetStartCancelInputV1Schema } from '../sessions/pending/pendingRequestedActionV1.js';
 import { PendingLocalIdSchema } from '../sessions/pending/pendingLocalId.js';
 import {
   SessionPermissionRemoteGrantRevokeInputV1Schema,
@@ -3539,6 +3539,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // Resolve declared operands before exact domain schemas parse them. The
     // snapshot is also the sole selection used by preparation and replay.
     let admittedInput: unknown = bound.input ?? {};
+    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && sessionInputHandoffSend in ctx && ctx[sessionInputHandoffSend] === true) {
+      // The ordinary caller has passed its own binding. Retain the host's queue
+      // intent as canonical Send input so approval and dispatch see the same value.
+      admittedInput = { ...readRecord(admittedInput), requestedAction: DEFAULT_PENDING_REQUESTED_ACTION_V1 };
+      const { [sessionInputHandoffSend]: _handoff, ...ordinaryContext } = ctx;
+      ctx = ordinaryContext;
+    }
     if (actionId === PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 && inputAlreadyBound && options?.approvalReplay) {
       // The signed approval carries the exact review. The effect consumes its reviewed preview ID.
       const prepared = parseRetainedApprovalActionInput(spec, admittedInput);

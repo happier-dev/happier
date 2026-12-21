@@ -53,7 +53,7 @@ import { listArtifactHeadersV1 } from '@happier-dev/protocol/artifacts/artifactL
 import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ActionsSettingsV1Schema, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
-  ExternalActionExecutionAuthorizationV1Schema, ExternalActionServerPrincipalV1Schema, projectExternalActionExecutionResultV1,
+  ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionServerPrincipalV1Schema, projectExternalActionExecutionResultV1,
   projectExternalActionHttpError, ExternalActionHttpErrorSchema,
   parseExternalActionDaemonDispatchResult, projectExternalActionManagedAdmissionV1,
   projectDeploymentNativeAdmissionV1, projectExternalActionDeploymentMetadataEnvironmentIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -73,7 +73,7 @@ import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, res
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { prepareRequesterAccountActionContext } from '../sessionEncryption/requesterAccountActionProjection';
 import { createRequesterAccountContextRetiredError } from '../sessionEncryption/requesterAccountActionContext';
-import { sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { ProjectAccountRowV1Schema, ProjectAccountRowMutationRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { encodeRequesterCredentials } from '@/persistence';
@@ -88,7 +88,7 @@ import { logger } from '@/ui/logger';
 import { SessionStatusActionResultV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { projectSessionBoardGetResultV1, SessionBoardGetInputV1Schema } from '@happier-dev/protocol/sessions/board/actions';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ACTION_INVOKE_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
@@ -1642,6 +1642,125 @@ describe('executeExternalAction', () => {
       }
     } finally { get.mockRestore(); post.mockRestore(); fetchBoundary.mockRestore(); resetServerFeaturesClientForTests(); }
   });
+  it('queues the real plugin handoff after crossing the original requester Action boundary', async () => {
+    const accountId = 'handoff-requester';
+    const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+    const target = { kind: 'machine' as const, machineId: 'handoff-controller' };
+    const session = { serverId: 'srv_handoff', sessionId: 'c123456789012345678901234' };
+    const receiverId = 'handoff-installation';
+    const home = 'https://handoff-home.test';
+    const actionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
+    serveHomeFeaturesWithoutWorkflows(session.serverId);
+    const settings = normalizeActionsSettingsV1({ v: 1, actions: {}, approvalWaivedSurfaces: {
+      [SESSION_INPUT_HANDOFF_ACTION_ID_V1]: ['plugin'], [actionId]: ['plugin'],
+    } });
+    const resolveSessionReference = async () => ({ kind: 'unique' as const, address: session });
+    const write = vi.fn(async () => ({ status: 'accepted' as const, localId: 'handoff-pending' }));
+    const receivingExecutor = createActionExecutor({ ...createUnavailableHostActionDeps(),
+      actionAutomations: createEmptyActionAutomationPort(accountId),
+      resolveSessionReference, readActionsSettings: () => settings, sessionSendMessage: write,
+    });
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+      if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (path === `/v2/sessions/${session.sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
+        id: session.sessionId, active: true, encryptionMode: 'plain', metadata: JSON.stringify({ machineId: target.machineId }),
+      }) } };
+      throw new Error(`Unexpected handoff HTTP GET ${path}`);
+    });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+      const { origin, pathname } = new URL(String(url));
+      if (origin === home && pathname === `/v1/actions/${actionId}/execution-authorization/verify`) {
+        expect(body).toMatchObject({ binding: { accountId, custodianAccountId: 'installation-owner', target } });
+        return { status: 200, data: { ok: true } };
+      }
+      throw new Error(`Unexpected handoff HTTP POST ${pathname}`);
+    });
+    let deliveryRefusal: string | undefined;
+    let deliveryFailureCause: unknown;
+    try {
+      const originExecutor = createActionExecutor({ ...createUnavailableHostActionDeps(), resolveSessionReference,
+        readActionsSettings: () => settings,
+        async sessionSendMessage({ authoredInput, context, callerSurface, actionCaller }) {
+          const invocation = projectExternalActionRequesterInvocationV1({ actionId, context: {
+            ...context, surface: callerSurface, actionCaller,
+          },
+            account: { accountId, serverId: session.serverId }, target });
+          if (!invocation) {
+            deliveryRefusal = 'missing_invocation';
+            return { ok: false, errorCode: 'test_no_invocation', error: 'test_no_invocation' };
+          }
+          const requestId = 'handoff-send';
+          const envelope = ExternalActionRequestEnvelopeV1Schema.parse({
+            v: 1, requestId, target,
+            input: { ...authoredInput, sessionId: session.sessionId },
+          });
+          const authentication = { kind: 'account' as const, tokenEpoch: 7 };
+          const authorization = sealExternalActionRequesterAccountContextV1({ authorization: { v: 1, token: 'home-proof', binding: {
+            accountId, custodianAccountId: 'installation-owner', authentication, accountEncryptionMode: 'plain',
+            serverIdentityId: session.serverId, machineId: target.machineId, installationId: receiverId, actionId,
+            requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+          } }, credentials: { token }, invocation, purpose: { kind: 'external_action' },
+          installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+          const dispatched = await executeExternalAction({ actionId, envelope, executionAuthorization: authorization,
+            principal: { accountId, authentication, authority: 'account_automation' }, currentMachineId: target.machineId,
+            currentServerId: session.serverId, currentServerHttpBaseUrl: home, currentInstallationId: receiverId,
+            externalActionMachineRequestPrivateKey: installation.secretKey, currentAccountId: 'installation-owner',
+            verifyExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({ ...request, serverHttpBaseUrl: home,
+              privateKey: installation.secretKey, installationId: receiverId }),
+            resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'installation-owner-token', encryption: null } }),
+            executor: createActionExecutor(createUnavailableHostActionDeps()),
+            prepareRequesterAccountContext: request => prepareRequesterAccountActionContext({ authorization: request.authorization,
+              purpose: { kind: 'external_action' }, machineId: target.machineId, installationId: receiverId,
+              installationPrivateKey: installation.secretKey, serverId: session.serverId, serverIdentityId: session.serverId,
+              serverHttpBaseUrl: home, isCurrent: async () => true, createExecutor: () => receivingExecutor }),
+          });
+          if (dispatched.kind !== 'response') {
+            deliveryRefusal = dispatched.errorCode;
+            deliveryFailureCause = dispatched.failureCause;
+            return { ok: false, errorCode: dispatched.errorCode, error: dispatched.errorCode };
+          }
+          const outcome = dispatched.response.v === 1 ? dispatched.response.execution : null;
+          const parsed = projectExternalActionExecutionResultV1(outcome);
+          if (!parsed?.ok) {
+            deliveryRefusal = parsed?.errorCode ?? 'missing_execution';
+            deliveryFailureCause = parsed?.failureCause;
+          }
+          return parsed?.ok ? parsed.result : parsed ?? { ok: false, errorCode: 'test_no_execution', error: 'test_no_execution' };
+        },
+      });
+      const context: ActionExecutorContext = { serverId: session.serverId, defaultSessionId: 'ambient-session',
+        expectedAccountId: accountId, runtimeAccountId: accountId, surface: 'plugin', authority: 'account_automation', actionCaller: {
+          kind: 'plugin', pluginId: 'acme.design', contributionLocalId: 'implement', occurrenceId: 'handoff-occurrence',
+          sourceCustody: { kind: 'development', registeredRootId: 'fixture' },
+        },
+      };
+      const delivery = await originExecutor.execute(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
+        v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },
+        delivery: 'send', input: { text: 'Implement the reviewed selection' }, idempotencyKey: 'handoff-queue',
+      }, context);
+      expect(delivery, JSON.stringify({ delivery, deliveryRefusal, deliveryFailureCause })).toMatchObject({ ok: true, result: { kind: 'sendResult', session,
+        result: { status: 'accepted', localId: 'handoff-pending' } } });
+      expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...session,
+        requestedAction: { v: 1, kind: 'enqueue' }, idempotencyKey: 'handoff-queue', context: expect.objectContaining({
+          externalActionExecutionAuthorization: expect.objectContaining({ binding: expect.objectContaining({
+            accountId, custodianAccountId: 'installation-owner',
+          }) }),
+        }),
+      }));
+      await expect(receivingExecutor.execute(actionId, {
+        sessionId: session.sessionId, message: 'A direct plugin Send', idempotencyKey: 'direct',
+        requestedAction: { v: 1, kind: 'enqueue' },
+      }, context)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+      expect(write).toHaveBeenCalledTimes(1);
+    } finally { get.mockRestore(); post.mockRestore(); }
+  });
+
   it.each(['default', 'yolo'] as const)('keeps authenticated API-token %s input inside its grant at the real transition coordinator', async permissionMode => {
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: principal.accountId })).toString('base64url')}.signature`;
     let featureReads = 0;

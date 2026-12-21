@@ -1355,6 +1355,39 @@ describe('createActionExecutor (session control)', () => {
     }));
   });
 
+  it('queues a plugin handoff on the exact Session without letting a direct plugin send choose delivery', async () => {
+    const target = { serverId: 'server-1', sessionId: 'receiving-session' };
+    const sessionSendMessage = vi.fn(async () => ({ status: 'accepted' as const, localId: 'handoff-input' }));
+    const executor = createExecutor({
+      sessionSendMessage,
+      resolveSessionReference: async () => ({ kind: 'unique', address: target }),
+    });
+    const context: ActionExecutorContext = {
+      surface: 'plugin', serverId: target.serverId, defaultSessionId: 'ambient-session',
+      expectedAccountId: 'requester', runtimeAccountId: 'requester',
+      actionCaller: {
+        kind: 'plugin', pluginId: 'acme.design', contributionLocalId: 'implement',
+        occurrenceId: 'handoff-occurrence', sourceCustody: { kind: 'development', registeredRootId: 'plugin-root' },
+      },
+    };
+
+    const message = 'Implement the reviewed selection';
+    await expect(executor.execute('session.input.handoff', {
+      v: 1,
+      sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [target] } },
+      delivery: 'send', input: { text: message }, idempotencyKey: 'implement-1',
+    }, context)).resolves.toMatchObject({ ok: true, result: { kind: 'sendResult', session: target,
+      result: { status: 'accepted', localId: 'handoff-input' } } });
+
+    await expect(executor.execute('session.message.send', {
+      sessionId: target.sessionId, message, idempotencyKey: 'direct-1', requestedAction: { v: 1, kind: 'enqueue' },
+    }, context)).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(sessionSendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      ...target, message, idempotencyKey: 'implement-1', requestedAction: { v: 1, kind: 'enqueue' },
+      context: expect.objectContaining({ expectedAccountId: 'requester', runtimeAccountId: 'requester' }),
+    }));
+  });
+
   it('turns plugin subagent-launch intent into the canonical structured send and stamps immediate delivery', async () => {
     const sessionSendMessage = vi.fn(async () => ({ status: 'accepted', localId: 'plugin-input-v1:launch' }));
     const executor = createExecutor({ sessionSendMessage });
