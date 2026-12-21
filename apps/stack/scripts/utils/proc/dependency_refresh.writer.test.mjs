@@ -7,6 +7,7 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 
 import * as dependencies from './dependency_refresh.mjs';
+import { dependencyWriterEnv } from './dependency_consumption.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { resolvePnpmCommandInvocation } from '../../../../../scripts/workspaces/execPnpmCommand.mjs';
 import { resolveCommandWorkspaceLocks, resolveRemoteCommandPolicy } from '../dev_targets/remote_commands.mjs';
@@ -168,10 +169,11 @@ test('checkout-owned policy reads inside the exact launcher writer without admit
   const options = { installDir: fixture.root, env, wait: false };
   const acquired = deferred();
   const release = deferred();
-  const writer = dependencies.withDependencyRefreshLock(options, async () => {
+  const writer = dependencies.withDependencyRefreshLock(options, async ({ lockPath, owner }) => {
     acquired.resolve();
     await release.promise;
-    return checkout.withDependencyConsumption(options, () => 'prepared');
+    return checkout.withDependencyRefreshLock({ ...options, env: dependencyWriterEnv(lockPath, owner, env) },
+      () => checkout.withDependencyConsumption(options, () => 'prepared'));
   });
   try {
     await Promise.race([acquired.promise, writer]);

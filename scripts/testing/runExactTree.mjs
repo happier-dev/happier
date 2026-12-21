@@ -245,6 +245,19 @@ async function runAdmittedPhase(args, signal, isolatedPhaseRequest) {
   }
 }
 
+export async function resolveExactCheckoutPolicy({ source, cwd, argv, env, environment, signal }) {
+  const commandPolicy = join(source, 'apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
+  if (!existsSync(commandPolicy)) return;
+  const { resolvePackageCommandPolicy } = await import(pathToFileURL(commandPolicy).href);
+  // The selected revision can have its own async writer context. Enter it
+  // with the launcher's borrowed view before Vitest reads its installation.
+  const { withDependencyRefreshLock } = await import(pathToFileURL(
+    join(source, 'apps/stack/scripts/utils/proc/dependency_refresh.mjs'),
+  ).href);
+  return withDependencyRefreshLock({ installDir: source, env, signal, wait: false },
+    () => resolvePackageCommandPolicy(argv, { repoRoot: source, cwd, env: { ...env, ...environment } }));
+}
+
 async function executeAdmittedPhase([name, tree, revision, expected, requestedAt, ...flags], signal, request, { scoped, onCount }) {
   const { component, preparationComponent, preparationScope: requestedPreparationScope, requiredTools, validationKind,
     prepareUiCompilerBundles, serverSource, command, tests, cliTestPreparations, workspaceCustody } = request;
@@ -268,14 +281,11 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
       serverSource, unitFiles, retainGeneratedClients: name === 'RED' && !scoped, signal }, async ({ borrowed, env, installIdentity }) => {
       if (!borrowed) throw new Error('Could not mount exact-tree dependencies under worker scratch custody');
       const cli = preparationComponent === 'apps/cli';
-      const commandPolicy = join(source, 'apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
       let uiAssetPreparation;
       if (preparationComponent === 'apps/ui' && component === preparationComponent
-        && groups.length === 1 && existsSync(commandPolicy)) {
-        const { argv, environment } = readExactTreeCommand(groups[0].args);
-        const { resolvePackageCommandPolicy } = await import(pathToFileURL(commandPolicy).href);
-        const policy = await resolvePackageCommandPolicy(argv, { repoRoot: source, cwd, env: { ...env, ...environment } });
-        uiAssetPreparation = policy.uiAssetPreparation;
+        && groups.length === 1) {
+        const policy = await resolveExactCheckoutPolicy({ source, cwd, env, signal, ...readExactTreeCommand(groups[0].args) });
+        uiAssetPreparation = policy?.uiAssetPreparation;
       }
       if (validationKind === 'typecheck') {
         // A raw UI compiler still needs the generated TypeScript browser modules.
@@ -291,13 +301,9 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
         let preparationScope = admittedPreparationScope ?? requestedPreparationScope;
         if (cli && !tests.length) {
           const { argv, environment } = readExactTreeCommand(command);
-          if (isDirectVitestCommand(argv, cwd) && existsSync(commandPolicy)) {
-            // Inspect the selected tree's installed Vitest and target consumers.
-            const { resolvePackageCommandPolicy } = await import(pathToFileURL(commandPolicy).href);
-            const policy = await resolvePackageCommandPolicy(argv, {
-              repoRoot: source, cwd, env: { ...env, ...environment },
-            });
-            preparationScope = policy.preparationScope || requestedPreparationScope;
+          if (isDirectVitestCommand(argv, cwd)) {
+            const policy = await resolveExactCheckoutPolicy({ source, cwd, argv, env, environment, signal });
+            if (policy) preparationScope = policy.preparationScope || requestedPreparationScope;
           }
         } else if (cli && !admittedPreparationScope && flags.includes('--regular-tests')) {
           // Only the submitted tree knows its target consumers. Older trees prepare all targets.
