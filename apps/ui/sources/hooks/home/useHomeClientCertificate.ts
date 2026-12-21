@@ -84,7 +84,7 @@ export function useHomeClientCertificate(input: Readonly<{
         if (interaction.current !== selection) return;
         interaction.current = null;
         const keepSavedVerification = mode === 'saved' && selection?.getSnapshot().phase === 'checking';
-        if (!keepSavedVerification) selection?.cancel();
+        if (!keepSavedVerification) selection?.discard();
     }, [mode, selection]);
     const choose = useCallback(() => {
         if (!selection || !enabled || selection.getSnapshot().phase !== 'idle') return chooseUnavailable();

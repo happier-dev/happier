@@ -91,17 +91,33 @@ export function createHomeClientCertificateSelection(input: Readonly<{
         }
     }
 
+    function cancelNativeTrial(id: string, settled?: HomeClientCertificateSelectionSnapshot): void {
+        void native.cancel(origin, id).catch(() => {
+            if (settled && snapshot === settled) update({ failure: settled.failure ?? unavailable });
+            else console.warn('[homeClientCertificate] Could not clear a superseded certificate trial');
+        });
+    }
+
+    function clearCandidate(): void {
+        const id = readHomeCertificateAttempt(snapshot.certificateAttempt, origin);
+        if (!id) return;
+        const settled = update({ certificateAttempt: null, candidate: null, failure: null });
+        cancelNativeTrial(id, settled);
+    }
+
     function end(trial: Trial, result: Choice, failure: HomeClientCertificateFailure | null = null): void {
         if (activeTrial !== trial) return;
         activeTrial = null;
         trial.abort.abort();
-        trial.finish(result);
-        const settled = update({ phase: 'idle', certificateAttempt: null, candidate: null, failure });
-        // The native registry leaves the saved association in place on cancellation.
-        void native.cancel(origin, trial.id).catch(() => {
-            if (snapshot === settled) update({ failure: failure ?? unavailable });
-            else console.warn('[homeClientCertificate] Could not clear a superseded certificate trial');
+        const previousId = readHomeCertificateAttempt(snapshot.certificateAttempt, origin);
+        const keepCandidate = result === 'cancelled' && input.mode === 'connect';
+        const settled = update({
+            phase: 'idle', failure,
+            ...(keepCandidate ? {} : { certificateAttempt: null, candidate: null }),
         });
+        trial.finish(result);
+        cancelNativeTrial(trial.id, keepCandidate && previousId ? undefined : settled);
+        if (!keepCandidate && previousId) cancelNativeTrial(previousId);
     }
 
     async function consumeChoice(trial: Trial, choice: NativeCertificateChoice, fromPassword: boolean): Promise<void> {
@@ -125,8 +141,11 @@ export function createHomeClientCertificateSelection(input: Readonly<{
         if (choice.status !== 'selected') return;
         const certificateAttempt = createHomeCertificateAttempt(origin, trial.id);
         if (input.mode === 'connect') {
+            activeTrial = null;
+            const previousId = readHomeCertificateAttempt(snapshot.certificateAttempt, origin);
             update({ phase: 'idle', candidate: choice.binding, certificateAttempt, failure: null });
             trial.finish('selected');
+            if (previousId) cancelNativeTrial(previousId);
             return;
         }
 
@@ -134,12 +153,10 @@ export function createHomeClientCertificateSelection(input: Readonly<{
         const failure = trial.replaceSaved ? await trial.replaceSaved(certificateAttempt, trial.abort.signal) : unavailable;
         if (activeTrial !== trial) return;
         end(trial, failure ? 'failed' : 'selected', failure);
-        if (!failure) await refresh();
     }
 
     function choose(replaceSaved = input.replaceSaved): Promise<Choice> {
         if (snapshot.binding?.locked || snapshot.phase !== 'idle') return Promise.resolve('failed');
-        if (activeTrial) end(activeTrial, 'cancelled');
         return new Promise(resolve => {
             const trial: Trial = { id: input.nextAttemptId(), abort: new AbortController(), finish: resolve, replaceSaved };
             activeTrial = trial;
@@ -171,6 +188,7 @@ export function createHomeClientCertificateSelection(input: Readonly<{
         observe() {
             observers += 1;
             if (!bindingSubscription) {
+                // Native publishes each committed change for the observed origin.
                 bindingSubscription = native.addListener('bindingChanged', event => {
                     if (event.origin === origin) void refresh();
                 });
@@ -189,6 +207,11 @@ export function createHomeClientCertificateSelection(input: Readonly<{
         submitImportPassword,
         cancel() {
             if (activeTrial) end(activeTrial, 'cancelled');
+            else clearCandidate();
+        },
+        discard() {
+            if (activeTrial) end(activeTrial, 'cancelled');
+            clearCandidate();
         },
         async remove(removeSaved = input.removeSaved) {
             if (input.mode !== 'saved' || snapshot.binding?.locked || snapshot.phase !== 'idle') return;
@@ -200,7 +223,6 @@ export function createHomeClientCertificateSelection(input: Readonly<{
             try {
                 const failure = await removeSaved();
                 update({ phase: 'idle', failure });
-                if (!failure) await refresh();
             } catch {
                 update({ phase: 'idle', failure: unavailable });
             }

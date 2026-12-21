@@ -35,6 +35,109 @@ describe('Home certificate selection', () => {
         expect(selection.getSnapshot()).toMatchObject({ binding: original, candidate: null, certificateAttempt: null, phase: 'idle' });
     });
 
+    it.each(['picker', 'password'] as const)('keeps the staged identity when cancelling replacement at the %s step', async (step) => {
+        const staged = new Map<string, HomeClientCertificateDisplay>();
+        let attempts = 0;
+        const native = nativeBoundary({
+            async choose(_origin, attempt) {
+                if (attempt === '2') return { status: step === 'picker' ? 'cancelled' : 'password_required' };
+                const binding = attempt === '1' ? original : replacement;
+                staged.set(attempt, binding);
+                return { status: 'selected', binding };
+            },
+            async cancel(_origin, attempt) { staged.delete(attempt); },
+            async prepareBinding(_origin, attempt) {
+                if (!attempt) return { status: 'unbound' };
+                return staged.has(attempt)
+                    ? { status: 'ready', bindingId: attempt }
+                    : { status: 'failed', code: 'client_certificate_unavailable' };
+            },
+        });
+        const selection = createHomeClientCertificateSelection({ origin, native, nextAttemptId: () => String(++attempts), mode: 'connect' });
+        await expect(selection.choose()).resolves.toBe('selected');
+        const first = selection.getSnapshot().certificateAttempt;
+        const cancelledReplacement = selection.choose();
+        if (step === 'password') {
+            await vi.waitFor(() => expect(selection.getSnapshot().phase).toBe('password_required'));
+            selection.cancel();
+        }
+        await expect(cancelledReplacement).resolves.toBe('cancelled');
+        expect(selection.getSnapshot()).toMatchObject({ candidate: original, phase: 'idle' });
+        expect(selection.getSnapshot().certificateAttempt).toBe(first);
+        await expect(native.prepareBinding(origin, readHomeCertificateAttempt(first, origin))).resolves.toEqual({ status: 'ready', bindingId: '1' });
+
+        await expect(selection.choose()).resolves.toBe('selected');
+        expect(selection.getSnapshot().candidate).toEqual(replacement);
+        await expect(native.prepareBinding(origin, readHomeCertificateAttempt(first, origin))).resolves.toEqual({
+            status: 'failed', code: 'client_certificate_unavailable',
+        });
+        selection.cancel();
+    });
+
+    it('discards the staged identity and pending replacement when the origin owner is released', async () => {
+        const staged = new Set<string>();
+        let finishReplacement!: (choice: NativeCertificateChoice) => void;
+        let attempts = 0;
+        const native = nativeBoundary({
+            async choose(_origin, attempt) {
+                staged.add(attempt);
+                if (attempt === '2') return new Promise<NativeCertificateChoice>(resolve => { finishReplacement = resolve; });
+                return { status: 'selected', binding: original };
+            },
+            async cancel(_origin, attempt) { staged.delete(attempt); },
+        });
+        const selection = createHomeClientCertificateSelection({ origin, native, nextAttemptId: () => String(++attempts), mode: 'connect' });
+        await expect(selection.choose()).resolves.toBe('selected');
+        const replacing = selection.choose();
+        selection.discard();
+        finishReplacement({ status: 'selected', binding: replacement });
+
+        await expect(replacing).resolves.toBe('cancelled');
+        expect(selection.getSnapshot()).toMatchObject({ candidate: null, certificateAttempt: null, phase: 'idle' });
+        expect(staged.size).toBe(0);
+    });
+
+    it('reads the saved binding once per native change, including replace and remove', async () => {
+        let binding: HomeClientCertificateDisplay | null = original;
+        let bindingChanged: ((event: { origin: string }) => void) | undefined;
+        const readBinding = vi.fn(async () => binding);
+        const native = nativeBoundary({
+            readBinding,
+            addListener(_event, listener) {
+                bindingChanged = listener as (event: { origin: string }) => void;
+                return { remove() { bindingChanged = undefined; } };
+            },
+            async commitTrial() {
+                binding = replacement;
+                bindingChanged?.({ origin });
+                return { status: 'committed', binding: replacement, previousBindingId: 'original' };
+            },
+            async removeBinding() {
+                binding = null;
+                bindingChanged?.({ origin });
+                return { status: 'removed', previousBindingId: 'replacement' };
+            },
+        });
+        const selection = createHomeClientCertificateSelection({
+            origin, native, nextAttemptId: () => 'trial', mode: 'saved',
+            replaceSaved: async () => { await native.commitTrial(origin, 'trial'); return null; },
+            removeSaved: async () => { await native.removeBinding(origin); return null; },
+        });
+        const stopObserving = selection.observe();
+        try {
+            await vi.waitFor(() => expect(selection.getSnapshot().binding).toEqual(original));
+            expect(readBinding).toHaveBeenCalledTimes(1);
+            await expect(selection.choose()).resolves.toBe('selected');
+            expect(selection.getSnapshot().binding).toEqual(replacement);
+            expect(readBinding).toHaveBeenCalledTimes(2);
+            await selection.remove();
+            expect(selection.getSnapshot().binding).toBeNull();
+            expect(readBinding).toHaveBeenCalledTimes(3);
+        } finally {
+            stopObserving();
+        }
+    });
+
     it('can retry an iOS import with the same file and submits no password through JavaScript', async () => {
         const native = nativeBoundary({ async choose() { return { status: 'password_required' }; } });
         const selection = createHomeClientCertificateSelection({ origin, native, nextAttemptId: () => 'trial', mode: 'connect' });
