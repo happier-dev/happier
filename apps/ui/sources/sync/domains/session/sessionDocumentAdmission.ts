@@ -25,8 +25,16 @@ export type SessionListDocumentAdmission = Readonly<{
     observedMetadataLayoutVersion?: number;
     observedAgentStateVersion?: number;
     /** A validated Account-scoped sidecar can survive a read that has no demand for the shared leaf. */
-    [SESSION_LIST_OPENED_OWNER_DISPLAY]?: Readonly<{ ciphertext: string; display: SessionOwnerDisplayV1 }>;
+    [SESSION_LIST_OPENED_OWNER_DISPLAY]?: Readonly<{ sourceMetadataVersion: number; ciphertext?: string; display: SessionOwnerDisplayV1 }>;
 }>;
+
+/** Owner display evidence at the latest observed tuple, independent of shared content readiness. */
+export function readCurrentSessionListOpenedOwnerDisplay(admission: SessionListDocumentAdmission | undefined) {
+    const ownerDisplay = admission?.[SESSION_LIST_OPENED_OWNER_DISPLAY];
+    if (!admission || !ownerDisplay || ownerDisplay.sourceMetadataVersion !== admission.observedMetadataVersion
+        || (admission.observedMetadataLayoutVersion ?? admission.metadataLayoutVersion) !== admission.metadataLayoutVersion) return undefined;
+    return ownerDisplay;
+}
 
 const DISPLAY_ADMISSION_FINGERPRINT = Symbol('displayAdmissionFingerprint');
 type FingerprintedAdmission = SessionListDocumentAdmission & { [DISPLAY_ADMISSION_FINGERPRINT]?: string };

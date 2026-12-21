@@ -9485,8 +9485,11 @@ The owner leaf's optional `systemSessionKind: 'voice_custody'` is derived only
 from a hidden `systemSessionV1` with the current, legacy or retired Voice key.
 It keeps hidden actionable Voice sessions in Activity custody without carrying
 the private system key or making the display a reusable Voice-session authority.
-Display opening never establishes full-document readiness or authorizes a
-mutation, role, request or Agent target. Missing or invalid display falls back
+The App can show an opened compact owner display while full owner metadata is
+locked if the Home, Account, audience, key and source metadata revision match.
+The in-memory evidence cannot establish a current display for a newer observed
+revision. Display opening never establishes full-document readiness or
+authorizes a mutation, role, request or Agent target. Missing or invalid display falls back
 to the existing scoped full reader when a visible row, open Session or explicit
 query/inventory needs it. A missing sidecar alone never starts a body read during
 ordinary list bootstrap; the first demanded full read persists its repair.

@@ -10,6 +10,7 @@ import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/wo
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import {
     resolveSessionBasePathForMachine,
+    resolveSessionDisplayBinding,
     resolveSessionDisplayTarget,
     resolveSessionRpcTarget,
 } from '@/sync/domains/machines/identity/resolveSessionMachineTargets';
@@ -18,6 +19,8 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { readSessionListRenderableOwnerMetadataView } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { SESSION_LIST_DOCUMENT_ADMISSION, readCurrentSessionListOpenedOwnerDisplay } from '@/sync/domains/session/sessionDocumentAdmission';
+import { resolveSessionAddressFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveServerScopedMachineInventory, resolveServerScopedMachines } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
@@ -329,12 +332,31 @@ function readSessionDisplayTargetInput(
     machines?: MachineCollection<Machine>,
 ) {
     const normalizedServerId = normalizeNonEmptyString(serverId);
-    const target = normalizedServerId ? { serverId: normalizedServerId, sessionId } : sessionId;
-    const preferredMetadata = toSessionTargetMetadataLike(resolveSessionListPreferredSessionMetadataFromState(state, target));
-    return readSessionTargetInputForMetadata(state, sessionId, preferredMetadata, {
+    const address = normalizedServerId ? { serverId: normalizedServerId, sessionId }
+        : resolveSessionAddressFromLocalState(state, sessionId);
+    const preferredMetadata = address
+        ? toSessionTargetMetadataLike(resolveSessionListPreferredSessionMetadataFromState(state, address))
+        : null;
+    const input = readSessionTargetInputForMetadata(state, sessionId, preferredMetadata, {
         serverId: normalizedServerId,
         machines,
     });
+    if (input.sessionMachineId || !address) return input;
+
+    const row = readSessionListRowForServerId(state.sessionListRowsByServerId, address.serverId, sessionId);
+    const ownerDisplay = readCurrentSessionListOpenedOwnerDisplay(row?.[SESSION_LIST_DOCUMENT_ADMISSION])?.display;
+    const machineId = resolveSessionMachineId(ownerDisplay);
+    if (!machineId) return input;
+
+    return {
+        ...input,
+        sessionMachineId: machineId,
+        // The compact owner binding cannot pair with a workspace path lacking its own Machine.
+        sessionPath: null,
+        sessionWorkspaceMetadata: null,
+        projectPath: input.projectMachineId ? input.projectPath : null,
+        machines: machines || normalizedServerId ? input.machines : readSessionMachines(state, address.serverId),
+    };
 }
 
 function readPrivateSessionTargetInput(state: SessionMachineTargetState, sessionId: string) {
@@ -488,18 +510,17 @@ export function resolveDisplayIdentityForSessionFromState(input: Readonly<{
             ? readSessionTargetInputForMetadata(input.state, sessionId, input.metadata, { allowProjectLookup: false, serverId: input.serverId })
             : readSessionDisplayTargetInput(input.state, sessionId, input.serverId)
         : null;
-    const target = targetInput
-        ? resolveSessionDisplayTarget(targetInput)
-        : null;
-    const machineId = target?.machineId || resolveSessionMachineId(input.metadata) || '';
-    return {
-        machineId,
-        basePath: target?.basePath || resolveSessionBasePathForMachine({
-            sessionPath: readWorkspacePathSpellingV1(input.metadata?.path),
-            sessionWorkspaceMetadata: input.metadata,
-            targetMachineId: machineId,
-        }) || '',
-    };
+    const binding = targetInput ? resolveSessionDisplayBinding(targetInput) : null;
+    if (binding?.basePath) return { machineId: binding.machineId, basePath: binding.basePath };
+
+    const suppliedMachineId = resolveSessionMachineId(input.metadata);
+    const basePath = resolveSessionBasePathForMachine({
+        sessionPath: readWorkspacePathSpellingV1(input.metadata?.path),
+        sessionWorkspaceMetadata: input.metadata,
+        targetMachineId: suppliedMachineId,
+    }) ?? '';
+    const displayMachineId = !basePath && targetInput?.sessionMachineId ? binding?.machineId : null;
+    return { machineId: suppliedMachineId ?? displayMachineId ?? '', basePath };
 }
 
 export function resolveDisplayMachineIdForSessionFromState(input: Readonly<{
