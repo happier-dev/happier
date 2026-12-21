@@ -3,6 +3,7 @@ import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit';
 
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { HappyError } from '@/utils/errors/errors';
 
 import { deploymentPartialRecoveryTab, readDeploymentActionResult, runDeploymentAction, useDeploymentChangePress } from './deploymentActionOutcome';
@@ -63,6 +64,16 @@ describe('deployment press outcome', () => {
       expect(outcome).toMatchObject({ kind: 'refused', code: 'deployment_domain_native_unavailable',
         failure: { errorCode: 'deployment_domain_native_unavailable', details, failureCause } });
     }
+  });
+
+  it('keeps a Home request reference when it is the only diagnostic on a deployment refusal', async () => {
+    const errorCode = 'deployment_access_denied';
+    const requestId = 'deploy-refused-a';
+    const outcome = await runDeploymentAction(async () => {
+      requireActionSuccess({ ok: false, error: errorCode, errorCode, requestId }, DEPLOYMENT_DEPLOY_ACTION_ID_V1);
+      return { ok: true };
+    }, DEPLOYMENT_DEPLOY_ACTION_ID_V1);
+    expect(outcome).toMatchObject({ kind: 'refused', code: errorCode, failure: { errorCode, requestId } });
   });
 
   it('keeps the Home answer that an offline Cancel is pending on its accepted receipt', async () => {

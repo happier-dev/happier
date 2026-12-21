@@ -150,7 +150,8 @@ export function readDeploymentActionError(
     ...(error instanceof WorkflowActionError ? { details: error.rawDetails, requestId: error.requestId } : {}) };
   const progress = readDeploymentPartialResult(failure);
   return { ...readDeploymentRefusal(failure.errorCode ?? 'unknown_error'), ...(progress ? { progress } : {}),
-    ...(progress || failure.details !== undefined || failure.failureCause !== undefined || failure.effectAttempted !== undefined ? { failure } : {}) };
+    ...(progress || failure.details !== undefined || failure.failureCause !== undefined
+      || failure.effectAttempted !== undefined || failure.requestId !== undefined ? { failure } : {}) };
 }
 
 /** Run one press through the Action owner and read its answer. */
