@@ -1623,6 +1623,9 @@ importers:
       '@happier-dev/plugins-bot-templates':
         specifier: 0.0.0
         version: link:../../packages/plugins/bot-templates
+      '@happier-dev/plugins-channel-telegram':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/channel-telegram
       '@happier-dev/plugins-channels':
         specifier: 0.0.0
         version: link:../../packages/plugins/channels
