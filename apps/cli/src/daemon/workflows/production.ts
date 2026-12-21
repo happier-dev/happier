@@ -2100,7 +2100,9 @@ export type WorkflowTriggerAdmissionRefusal = Readonly<{
 }>;
 export type WorkflowClaimCoordinationResult = WorkflowCoordinatorResult | WorkflowTriggerAdmissionRefusal
   | Readonly<{ state: 'restricted_started'; run: WorkflowRunSummaryV1 }>
-  | Readonly<{ state: 'failed'; reason: 'waiting_for_keys' | 'recipient_key_unavailable'; preInitializationFailure: true }>;
+  | Readonly<{ state: 'failed'; reason: 'waiting_for_keys'; preInitializationFailure: true }>
+  | Readonly<{ state: 'failed'; reason: 'recipient_key_unavailable'; preInitializationFailure: true;
+      recipientReason: AccountRecipientKeyUnavailableError['reason'] }>;
 
 function refuseWorkflowTriggerAdmission(reason: string, blockId?: string): WorkflowTriggerAdmissionRefusal {
   return { state: 'failed', reason, ...(blockId === undefined ? {} : { blockId }), admission: 'refused' };
@@ -2497,7 +2499,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             } catch (error) {
               claim.signal?.throwIfAborted();
               if (!(error instanceof AccountRecipientKeyUnavailableError)) throw error;
-              return { state: 'failed', reason: error.code, preInitializationFailure: true };
+              return { state: 'failed', reason: error.code, preInitializationFailure: true, recipientReason: error.reason };
             }
             if (!prepared) return refuse('pull_request_admission', 'content_unavailable');
             const progress: WorkflowProgressEnvelopeV1 = {
@@ -3030,7 +3032,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         logger.debug('[WORKFLOW] Run recipient unavailable before snapshot publication', {
           runId: claim.runId, attempt: claim.attempt, reason: error.reason,
         });
-        return { state: 'failed', reason: error.code, preInitializationFailure: true };
+        return { state: 'failed', reason: error.code, preInitializationFailure: true, recipientReason: error.reason };
       }
       if (!prepared) return refuse('run_key', 'content_unavailable');
       const triggerCause = claim.automationCause;

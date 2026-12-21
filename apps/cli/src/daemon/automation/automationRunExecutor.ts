@@ -229,6 +229,31 @@ export async function executeClaimedRun(params: {
   const claimedAutomationId = claimed.run.automationId;
   const settleUninitializedRun = async (result: WorkflowClaimCoordinationResult) => {
     if (!isCurrent() || !('preInitializationFailure' in result)) return;
+    if (result.reason === 'recipient_key_unavailable' && !isDirectWorkflowRunClaim(claimed)) {
+      const encryption = await resolveMatchingAutomationCurrentness({
+        signal: executionController.signal,
+        expected: claimed.accountCurrentness,
+        resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
+      });
+      if (!isCurrent()) return;
+      if (encryption) {
+        await claimClient.failRun(createV3RunFailureSettlement({
+          machineId,
+          claimed,
+          accountEncryption: encryption,
+          errorCode: result.reason,
+          errorMessage: `Workflow Run recipient key is unavailable (${result.recipientReason})`,
+          failureCause: {
+            phase: 'workflow.trigger_admission',
+            errorClass: 'Error',
+            errorCode: result.reason,
+            httpStatus: null,
+            nativeErrorReason: result.recipientReason,
+          },
+        }));
+        return;
+      }
+    }
     await claimClient.failRun({
       protocol: 'v3', runId: claimed.run.id, machineId, attempt,
       accountCurrentness: claimed.accountCurrentness, errorCode: result.reason, errorDetailEnvelope: null,
