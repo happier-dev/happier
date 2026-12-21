@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { expect } from '@playwright/test';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
 import { DatabaseWorktreeTargetV1Schema } from '@happier-dev/plugin-sdk/database';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
@@ -10,9 +11,12 @@ import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openPr
 import { encodeWorkbenchPageSubPath } from '../../../../plugins/database-workbench/src/ui/surface/subPath.ts';
 import { WORKBENCH_PAGE_VIEW_ID } from '../../../../plugins/database-workbench/src/ui/surface/views.ts';
 import { waitFor } from '../timing.ts';
+import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
+import { restoreDatabaseWorkbenchBrowserAccount } from './databaseWorkbench.restoreBrowserAccount.mjs';
+import { databaseWorkbenchHistoryMenu } from './databaseWorkbenchHistoryMenu.ts';
 
-const config = databaseWorkbenchConfiguration();
+const config = databaseWorkbenchConfiguration({ 'history-only': { type: 'boolean' } });
 const report = step => console.log(JSON.stringify({ step, revision: config.values['loaded-sha'] }));
 
 async function replay(resources) {
@@ -56,37 +60,49 @@ async function replay(resources) {
     const sql = 'SELECT label FROM invoices WHERE id = 1';
 
     await resources.browserStep(async (page, open) => {
-        const [profile, navigation] = await Promise.all([
-            page.waitForResponse(response => response.ok() && new URL(response.url()).origin === resources.home
-                && new URL(response.url()).pathname === '/v1/account/profile'),
-            open(workbench()),
-        ]);
-        assert(navigation?.ok() && (await profile.json()).id === resources.accountId);
+        await restoreDatabaseWorkbenchBrowserAccount({ fixture: resources, page, open });
         const button = name => page.getByRole('button', { name, exact: true }).filter({ visible: true }).last();
-        await button('Console').waitFor();
-        report('workbench-open');
+        if (!config.values['history-only']) {
+            assert((await open(workbench()))?.ok());
+            await button('Console').waitFor();
+            report('workbench-open');
 
-        await open(workbench({ mode: 'data', relation: { schema: 'main', name: 'invoices' } }));
-        await page.getByText(selected, { exact: true }).waitFor();
-        await page.getByText(neighbor, { exact: true }).waitFor();
-        report('workbench-browse-native-rows');
+            await open(workbench({ mode: 'data', relation: { schema: 'main', name: 'invoices' } }));
+            await page.getByText(selected, { exact: true }).waitFor();
+            await page.getByText(neighbor, { exact: true }).waitFor();
+            report('workbench-browse-native-rows');
+        }
 
         await open(workbench({ mode: 'console' }));
-        const editor = page.locator('.monaco-editor, .cm-editor').filter({ visible: true }).last();
-        await editor.locator('.cm-line, .view-line').first().click();
-        await page.keyboard.press('ControlOrMeta+a');
-        await page.keyboard.insertText(sql);
+        const editor = page.locator('body');
+        const renderedSql = editor.locator('.monaco-editor .view-lines');
+        const replaceSql = async text => {
+            await focusMonacoEditor(editor, expect);
+            await page.keyboard.press('ControlOrMeta+a');
+            await page.keyboard.insertText(text);
+            await expect(renderedSql).toHaveText(text);
+        };
+        await replaceSql(sql);
         await button('Run').click();
         const result = page.getByTestId('database-result');
         await result.getByText(selected, { exact: true }).waitFor();
-        assert.equal(await result.getByText(neighbor, { exact: true }).count(), 0);
-        report('workbench-console-native-result');
+        if (!config.values['history-only']) {
+            assert.equal(await result.getByText(neighbor, { exact: true }).count(), 0);
+            report('workbench-console-native-result');
+        }
 
+        const unsent = 'SELECT label FROM invoices WHERE id = 2';
+        await replaceSql(unsent);
         if (!(await button('History').isVisible())) await button('More actions').click();
         await button('History').click();
-        await page.getByText(sql, { exact: true }).filter({ visible: true }).last().waitFor();
+        const history = databaseWorkbenchHistoryMenu(page);
+        const executed = history.statement(sql);
+        await expect(executed).toBeVisible();
+        await expect(history.statement(unsent)).toHaveCount(0);
+        await executed.click();
+        await expect(renderedSql).toHaveText(sql);
         report('workbench-history-shows-executed-statement');
-    });
+    }, { restoreAccount: true });
 }
 
 if (config.values['check-config']) report('configuration-ok');
