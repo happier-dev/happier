@@ -240,6 +240,13 @@ export async function isTcpPortFree(
   return availability.status === 'free';
 }
 
+function classifyTcpPortBindingError(error) {
+  const code = error?.code;
+  return code === 'EADDRINUSE'
+    ? { status: 'in_use', reason: 'address-in-use' }
+    : { status: 'error', reason: 'port-bind-error', code };
+}
+
 export async function probeTcpPortBinding(port, { host = '127.0.0.1', timeoutMs = STACK_LISTENER_OBSERVATION_TIMEOUT_MS, signal } = {}) {
   if (!Number.isFinite(port) || port <= 0) return { status: 'error', reason: 'invalid-port' };
 
@@ -289,11 +296,7 @@ export async function probeTcpPortBinding(port, { host = '127.0.0.1', timeoutMs 
       done({ status: 'timeout', reason: 'port-bind-timeout' });
     }, timeoutMs);
 
-    srv.on('error', (error) => done(
-      error?.code === 'EADDRINUSE'
-        ? { status: 'in_use', reason: 'address-in-use' }
-        : { status: 'error', reason: 'port-bind-error' },
-    ));
+    srv.on('error', (error) => done(classifyTcpPortBindingError(error)));
     if (signal?.aborted) {
       onAbort();
       return;
@@ -384,11 +387,7 @@ async function probeTcpPortBindingWithinDeadline({ port, host, remainingMs, prob
   const result = await Promise.race([
     Promise.resolve()
       .then(() => probeTcpPortBindingImpl(port, { host, timeoutMs, signal: controller.signal }))
-      .catch((error) => (
-        error?.code === 'EADDRINUSE'
-          ? { status: 'in_use', reason: 'address-in-use' }
-          : { status: 'error', reason: 'port-bind-error' }
-      )),
+      .catch(classifyTcpPortBindingError),
     timedOut,
   ]);
   clearTimeout(timer);
@@ -425,12 +424,12 @@ export async function observeTcpPortAvailability(
     return { status: 'inconclusive', reason: 'interface-inventory-unavailable' };
   }
 
-  let incompleteReason = null;
+  const failures = [];
   for (const bindHost of bindHosts) {
     if (remainingMs() <= 0) {
       return {
         status: 'inconclusive',
-        reason: incompleteReason ?? 'port-availability-deadline-exceeded',
+        reason: failures[0]?.reason ?? 'port-availability-deadline-exceeded',
       };
     }
     // eslint-disable-next-line no-await-in-loop
@@ -443,14 +442,27 @@ export async function observeTcpPortAvailability(
     if (binding?.status === 'in_use') {
       return { status: 'occupied', reason: binding.reason ?? 'address-in-use' };
     }
-    if (binding?.status !== 'free' && incompleteReason == null) {
-      incompleteReason = binding?.reason ?? 'port-bind-error';
+    if (binding?.status !== 'free') {
+      const explicitOrWildcard = bindHost === host || bindHost === '0.0.0.0' || bindHost === '::';
+      const mayHaveDisappeared = !explicitOrWildcard && (binding?.code === 'EADDRNOTAVAIL'
+        || (binding?.code === 'EINVAL' && bindHost?.includes('%')));
+      failures.push({ host: bindHost, reason: binding?.reason ?? 'port-bind-error', mayHaveDisappeared });
     }
   }
 
-  return incompleteReason == null
-    ? { status: 'free' }
-    : { status: 'inconclusive', reason: incompleteReason };
+  let currentHosts = null;
+  if (failures.some(failure => failure.mayHaveDisappeared)) {
+    // A container's address or IPv6 scope can vanish after the inventory.
+    // Keep required bind failures and require a complete refresh to discard a stale address.
+    try {
+      currentHosts = listLocalInterfaceBindHosts(host, networkInterfacesImpl, platform);
+    } catch {
+      // The original failure is still the evidence when the inventory cannot be refreshed.
+    }
+  }
+  const unresolved = failures.find(failure => !failure.mayHaveDisappeared || !currentHosts
+    || currentHosts.includes(failure.host));
+  return unresolved ? { status: 'inconclusive', reason: unresolved.reason } : { status: 'free' };
 }
 
 export async function waitForTcpPortFree(

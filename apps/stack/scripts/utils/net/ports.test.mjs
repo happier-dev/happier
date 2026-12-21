@@ -1,3 +1,5 @@
+// @happier-test-preparation source
+// The process adapter loads cli-common's checked-out command invocation source.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
@@ -430,4 +432,29 @@ test('typed availability treats partial interface inventory as inconclusive with
 
   assert.deepEqual(result, { status: 'inconclusive', reason: 'interface-inventory-unavailable' });
   assert.equal(probes, 0);
+});
+
+test('typed availability reconciles vanished interface binds without clearing retained failures', async () => {
+  const loopback = [{ address: '127.0.0.1', family: 'IPv4' }];
+  const bridge = [{ address: '192.0.2.15', family: 'IPv4' }];
+  const veth = [{ address: 'fe80::2', family: 'IPv6', scopeid: 42 }];
+  const initial = { lo: loopback, bridge, veth };
+  const withoutTransientInterfaces = { lo: loopback };
+  const observe = (current, failWildcard = false) => {
+    let inventoryReads = 0;
+    return observeTcpPortAvailability(43100, {
+      platform: 'linux',
+      networkInterfacesImpl: () => completeNetworkInterfaceInventory(inventoryReads++ === 0 ? initial : current),
+      probeTcpPortBindingImpl: async (_port, { host }) => {
+        if (host === '192.0.2.15') throw Object.assign(new Error('address disappeared'), { code: 'EADDRNOTAVAIL' });
+        if (host === 'fe80::2%veth') throw Object.assign(new Error('scope disappeared'), { code: 'EINVAL' });
+        if (host === '::' && failWildcard) throw Object.assign(new Error('wildcard bind denied'), { code: 'EACCES' });
+        return { status: 'free' };
+      },
+    });
+  };
+
+  assert.deepEqual(await observe(withoutTransientInterfaces), { status: 'free' });
+  assert.deepEqual(await observe({ lo: loopback, bridge }), { status: 'inconclusive', reason: 'port-bind-error' });
+  assert.deepEqual(await observe(withoutTransientInterfaces, true), { status: 'inconclusive', reason: 'port-bind-error' });
 });
