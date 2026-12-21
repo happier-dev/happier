@@ -19,7 +19,7 @@ async function docker(args) {
 }
 
 /** Use the signed deployment and collector owners from the disposable Account. */
-export async function withHostedTelemetryFixture(fixture, { label, databaseUrl, app, endpoint, marker, report }, run) {
+export async function withHostedTelemetryFixture(fixture, { label, databaseUrl, app, endpoint, marker, report, sourceOwner }, run) {
     const { accountId, action, cli, homeId, installationId, signed } = fixture;
     const machine = { serverId: homeId, machineId: signed.machineId };
     const key = randomUUID();
@@ -57,7 +57,7 @@ export async function withHostedTelemetryFixture(fixture, { label, databaseUrl, 
     try {
         await docker(['build', '--tag', image, imageDirectory]);
         built = true;
-        const owner = { kind: 'account', accountId };
+        const owner = sourceOwner ?? { kind: 'account', accountId };
         const { source } = await action('projects.sources.create', { serverId: homeId, name, requestKey: key, owner }, accountWrite);
         assert.equal(source.name, name);
         assert.deepEqual(source.owner, owner);
