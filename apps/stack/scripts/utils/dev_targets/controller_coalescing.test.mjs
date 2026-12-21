@@ -722,7 +722,9 @@ export const createAdmissionBroker = options => {
   const firstNomination = mixedOffersOnly ? Promise.withResolvers() : undefined;
   const workers = await Promise.all(['nl1', 'nl3'].map(async name => {
     const home = fixture.path('host', name);
-    const native = await installNativeAdmissionFixture({ root: home, totalCpuCores: 16,
+    // The scenario varies memory and disk on a simulated 16-core worker.
+    // Real controller load would park UI requests on an unrelated CPU wake.
+    const native = await installNativeAdmissionFixture({ root: home, totalCpuCores: 16, hostLoad: 0,
       admissionBrokerSourcePath: diskBroker });
     const worker = { name, native, home, storage: join(home, 'storage') };
     if (name === 'nl1') await setAvailable(worker, blockedWorkerBudgetKiB, partiallyRecoveredHostKiB);
