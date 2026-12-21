@@ -204,6 +204,58 @@ export async function runProtectedPlainEffort(input) {
   }
 }
 
+export async function runProtectedPlainStop(input) {
+  const { surface, sessionId, machineId, signedAction, outsiderAction, record } = input;
+  const { invoke, close } = createProtectedActionTransport(input);
+  const status = () => signedAction('session.status.get', { sessionId, live: true });
+  let sending;
+  let finished = false;
+  try {
+    const binding = await signedAction('providers.binding.status', { sessionId, machineId });
+    assert.equal(binding.data.status, 'current');
+    const refused = await outsiderAction('session.status.get', { sessionId, live: true });
+    assert.equal(refused.ok, false);
+    assert.ok(!refused.data?.session?.id &&
+      ['session_not_found', 'access_denied', 'target_unavailable'].includes(refused.failure));
+    record('protected-stop-outsider', { surface, sessionId, cause: refused.failure, requestId: refused.requestId });
+
+    const marker = `QAPROTECTEDSTOP${randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase()}`;
+    sending = signedAction('session.message.send', {
+      sessionId, localId: randomUUID(), reply: 'wait', timeoutSeconds: 90,
+      message: `Use your shell tool to run exactly printf '${marker}'. Wait for an approval if requested and then report the outcome. Use no other tool.`,
+    });
+    const ended = sending.then(() => { finished = true; }, () => { finished = true; });
+    let held;
+    while (!finished && !held) {
+      const current = await status();
+      const request = current.data.pendingRequests?.find(item => item.kind === 'permission' && item.turnId &&
+        item.requestId && JSON.stringify(item.arguments ?? {}).includes(marker));
+      if (request) held = { request, statusRequest: current.requestId };
+      else await Promise.race([ended, new Promise(resolve => setTimeout(resolve, 3_000))]);
+    }
+    assert.ok(held && !finished, 'The original Send must be held on the exact native permission');
+    const { turnId, requestId: permissionId } = held.request;
+    record('protected-stop-native-permission', { surface, sessionId, turnId, permissionId, statusRequest: held.statusRequest });
+    const stop = await invoke('session.stop', { sessionId });
+    assert.ok(stop.data.ok === true || stop.data.success === true || stop.data.sessionId === sessionId);
+    const original = await sending;
+    assert.equal(original.data.outcome?.kind, 'cancelled');
+    const after = await status();
+    assert.equal(after.data.session.active, false);
+    assert.equal(after.data.session.machineId, machineId);
+    assert.ok(!after.data.pendingRequests?.some(item => item.requestId === permissionId));
+    record('protected-stop-effect', { surface, sessionId, turnId, permissionId, stopRequest: stop.requestId,
+      sendRequest: original.requestId, statusRequest: after.requestId, outcome: original.data.outcome.kind });
+  } finally {
+    if (sending && !finished) {
+      const [cleanup] = await Promise.allSettled([signedAction('session.stop', { sessionId })]);
+      if (cleanup.status === 'rejected') record('protected-stop-cleanup-failed', { surface, sessionId });
+      await Promise.allSettled([sending]);
+    }
+    await close();
+  }
+}
+
 // From the repository root, pass the limited disposable PAT on stdin. The two
 // Session IDs must already be freshly opened on the signed requester's Machine.
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -222,6 +274,7 @@ async function runFromCli(values) {
     ['lifecycle', runProtectedPlainLifecycle],
     ['first-retained', runProtectedPlainFirstAndRetained],
     ['effort', runProtectedPlainEffort],
+    ['stop', runProtectedPlainStop],
   ]).get(values.journey);
   assert.ok(runJourney, 'Choose a supported protected journey');
   if (values.journey === 'effort') assert.ok(values.model, 'Provide the exact managed model');
