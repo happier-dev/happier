@@ -278,10 +278,9 @@ export async function createAccountAndReachConnectMachineState(params: Readonly<
       const createAccountVisible = (await findVisibleCreateAccountButton(params)) !== null;
       if (await isVisible(machineDraft)) return true;
       if (createAccountVisible) return false;
-      if (await trySwitchToSessionsTab({ page: params.page, switchedRef: switchedToSessionsTabRef })) {
-        return false;
-      }
-      return isAuthenticatedSessionHomeVisible(params.page);
+      if (await isAuthenticatedSessionHomeVisible(params.page)) return true;
+      await trySwitchToSessionsTab({ page: params.page, switchedRef: switchedToSessionsTabRef });
+      return false;
     }, { timeout: 120_000 })
     .toBe(true);
 

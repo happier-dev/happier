@@ -366,13 +366,15 @@ describe('createAccountAndReachConnectMachineState', () => {
     const page = createFakePage({
       testIdCounts: {
         'welcome-create-account': [1, 0],
-        'home-hub': [0, 1],
+        'home-hub': [1],
+        'tabbar-tab-sessions': [1],
       },
       evaluateResults: Array.from({ length: 128 }, () => false),
     });
 
     await expect(createAccountAndReachConnectMachineState({ page })).resolves.toBeUndefined();
     expect((page.getByTestId('welcome-create-account') as FakeLocator).clickCalls).toBe(1);
+    expect((page.getByTestId('tabbar-tab-sessions') as FakeLocator).clickCalls).toBe(0);
   });
 
   it('accepts the start-daemon surface as an authenticated mobile home state', async () => {
