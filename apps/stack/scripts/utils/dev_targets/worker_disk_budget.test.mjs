@@ -16,6 +16,18 @@ import { adoptDependencyInstallation } from '../proc/dependency_refresh.mjs';
 // Allocated space observed in a live exact-tree phase on nl3, 2026-12-19.
 const measuredValidationScratchBytes = 2_352_234_496;
 
+test('CommonJS can load the worker disk budget without running its CLI', () => {
+  const owner = fileURLToPath(new URL('./worker_disk_budget.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [
+    '--input-type=commonjs', '--eval', 'require(process.argv[2])', 'import-only', owner,
+  ], { encoding: 'utf8' });
+
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr, '');
+});
+
 test('workspace publication protects separate capture and shared output devices only when used', async () => {
   for (const full of ['/capture', '/cache']) {
     const options = { commandClass: 'package-dist', repoDir: '/checkout', minimumFreeBytes: 100,

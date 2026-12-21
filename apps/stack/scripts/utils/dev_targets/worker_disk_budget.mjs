@@ -4,7 +4,6 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { reapHistoricalTempRoots } from './historical_temp_roots.mjs';
-import { measureReplicaSourceBytes } from './replica_source_bytes.mjs';
 import { measureColdDependencyBytes } from './dependency_materialization.mjs';
 import { resolveAdmissionDiskClass } from './command_resources.mjs';
 import { getHappierTempRootForUid, prepareHappierTempDirOwnerCleanup, readHappierTempDirOwnerForDirectory,
@@ -324,6 +323,8 @@ export async function runWorkerDiskBudgetCommand(args = process.argv.slice(2)) {
     // same source membership for its resident bytes; the difference is a
     // demonstrated minimum, not a replacement/staging/concurrency peak.
     if (args.includes('--source-materialization') && directory(options.repoDir)) {
+      const replicaMeter = new URL('./replica_source_bytes.mjs', import.meta.url);
+      const { measureReplicaSourceBytes } = await import(replicaMeter.href);
       options.requiredAdditionalBytes = Math.max(0, options.requiredAdditionalBytes
         - await measureReplicaSourceBytes(options.repoDir));
     }
@@ -371,4 +372,8 @@ export async function runWorkerDiskBudgetCommand(args = process.argv.slice(2)) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await runWorkerDiskBudgetCommand();
+async function main() {
+  await runWorkerDiskBudgetCommand();
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) void main();
