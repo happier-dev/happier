@@ -4,37 +4,78 @@ import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { configuration, reloadConfiguration } from '@/configuration';
-import { readAccountChangesCursors, writeAccountChangesCursor, readCredentials, readSettings, readStoredCredentialsForServerId, updateSettings, writeCredentialsDataKey, writeCredentialsTokenOnlyForServerId, writeStoredCredentialsForServerId } from '@/persistence';
+import { clearDeliberateHomeSignOut, hasDeliberateHomeSignOut, readAccountChangesCursors, writeAccountChangesCursor, readCredentials, readSettings, readStoredCredentialsForServerId, updateSettings, writeCredentialsDataKey, writeCredentialsTokenOnlyForServerId, writeStoredCredentialsForServerId } from '@/persistence';
 import { deriveServerIdFromName, deriveServerIdFromUrl } from '@/server/serverId';
 import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 describe('server profiles', () => {
-  const envKeys = ['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL'] as const;
+  const envKeys = ['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL',
+    'HAPPIER_TOKEN', 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE'] as const;
   let envScope = createEnvKeyScope(envKeys);
 
   it('retains a deliberate sign-out only for that profile until sign-in or removal', async () => {
     await withTempDir('happier-cli-home-sign-out-', async (homeDir) => {
       envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
-        HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+        HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined,
+        HAPPIER_TOKEN: undefined, HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: undefined });
       reloadConfiguration();
       const profiles = await import('./serverProfiles');
+      const { signOutActiveHome } = await import('@/cli/commands/auth/retireActiveHomeSignIn');
+      const { authAndPrepareDaemonMachineIfNeeded } = await import('@/ui/auth');
       const firstUrl = 'https://first.example.test';
       const secondUrl = 'https://second.example.test';
       const first = await profiles.addServerProfile({ name: 'first', serverUrl: firstUrl, webappUrl: firstUrl });
       const second = await profiles.addServerProfile({ name: 'second', serverUrl: secondUrl, webappUrl: secondUrl });
-      await profiles.setServerProfileDeliberateSignOut(first.id, true);
+      await profiles.useServerProfile(first.id);
+      reloadConfiguration();
+      await writeStoredCredentialsForServerId(first.id, { token: 'local-sign-in', encryption: null });
+      await writeStoredCredentialsForServerId(second.id, { token: 'other-sign-in', encryption: null });
+      const settingsBeforeSignOut = await readFile(configuration.settingsFile, 'utf8');
+      await signOutActiveHome(null);
+      expect(await readFile(configuration.settingsFile, 'utf8')).toBe(settingsBeforeSignOut);
+      await expect(readStoredCredentialsForServerId(first.id)).resolves.toBeNull();
+
+      // Selecting the Home again must not adopt a credential under its old URL key.
+      await writeStoredCredentialsForServerId(deriveServerIdFromUrl(firstUrl), { token: 'old-sign-in', encryption: null });
+      await profiles.useServerProfile(first.id);
+      reloadConfiguration();
+      await expect(authAndPrepareDaemonMachineIfNeeded()).rejects.toThrow('You are signed out of this Home.');
       await profiles.useServerProfile(second.id);
       reloadConfiguration();
-      expect(profiles.hasServerProfileDeliberateSignOut(first.id)).toBe(true);
-      expect((await profiles.getServerProfile(second.id)).deliberateSignOut).toBeUndefined();
-      await profiles.setServerProfileDeliberateSignOut(first.id, false);
-      expect((await profiles.getServerProfile(first.id)).deliberateSignOut).toBeUndefined();
-      await profiles.setServerProfileDeliberateSignOut(first.id, true);
+      expect(await hasDeliberateHomeSignOut(first.id)).toBe(true);
+      expect(await hasDeliberateHomeSignOut(second.id)).toBe(false);
+      await expect(readStoredCredentialsForServerId(second.id)).resolves.toMatchObject({ token: 'other-sign-in' });
+      const settingsBeforeSignIn = await readFile(configuration.settingsFile, 'utf8');
+      await clearDeliberateHomeSignOut(first.id);
+      expect(await readFile(configuration.settingsFile, 'utf8')).toBe(settingsBeforeSignIn);
+      expect(await hasDeliberateHomeSignOut(first.id)).toBe(false);
+      await profiles.useServerProfile(first.id);
+      reloadConfiguration();
+      await signOutActiveHome(null);
+      await profiles.useServerProfile(second.id);
+      reloadConfiguration();
       await profiles.removeServerProfile(first.id);
       await profiles.addServerProfile({ name: 'first', serverUrl: firstUrl, webappUrl: firstUrl });
-      expect((await profiles.getServerProfile(first.id)).deliberateSignOut).toBeUndefined();
+      expect(await hasDeliberateHomeSignOut(first.id)).toBe(false);
+    });
+  });
+
+  it('does not retain deliberate sign-out when the credential cannot be removed', async () => {
+    await withTempDir('happier-cli-failed-sign-out-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
+        HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+      reloadConfiguration();
+      const { addServerProfile } = await import('./serverProfiles');
+      const { signOutActiveHome } = await import('@/cli/commands/auth/retireActiveHomeSignIn');
+      const serverUrl = 'https://sign-out.example.test';
+      const profile = await addServerProfile({ name: 'sign-out', serverUrl, webappUrl: serverUrl, use: true });
+      reloadConfiguration();
+      mkdirSync(configuration.privateKeyFile);
+
+      await expect(signOutActiveHome(null)).rejects.toMatchObject({ code: expect.any(String) });
+      await expect(hasDeliberateHomeSignOut(profile.id)).resolves.toBe(false);
     });
   });
 

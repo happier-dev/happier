@@ -1,10 +1,9 @@
 import os from 'node:os';
 
 import { configuration } from '@/configuration';
-import { hasServerProfileDeliberateSignOut, setServerProfileDeliberateSignOut } from '@/server/serverProfiles';
 import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness';
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
-import { clearCredentials, readStoredCredentials } from '@/persistence';
+import { clearCredentials, clearDeliberateHomeSignOut, hasDeliberateHomeSignOut, readStoredCredentials } from '@/persistence';
 import { clearMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { authAndSetupMachineIfNeeded, resolveMachineSignInRePairTarget } from '@/ui/auth';
 import { isDaemonStopIncompleteError, stopDaemon } from '@/daemon/controlClient';
@@ -78,8 +77,8 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
   }
 
   const selectedHomeProfileId = configuration.activeServerId;
-  if (hasServerProfileDeliberateSignOut(selectedHomeProfileId)) {
-    await setServerProfileDeliberateSignOut(selectedHomeProfileId, false);
+  if (await hasDeliberateHomeSignOut(selectedHomeProfileId)) {
+    await clearDeliberateHomeSignOut(selectedHomeProfileId);
   }
 
   if (forceAuth) {

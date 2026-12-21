@@ -1,4 +1,4 @@
-import { clearServerProfileObservations, copyServerAccountChangesCursors, readAccountChangesCursors, readServerProfileObservations, readSettingsWithServerProfileObservations as readSettings, readSettingsSync, readStoredCredentialsForServerId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
+import { clearDeliberateHomeSignOut, clearServerProfileObservations, copyServerAccountChangesCursors, hasDeliberateHomeSignOut, readAccountChangesCursors, readServerProfileObservations, readSettingsWithServerProfileObservations as readSettings, readSettingsSync, readStoredCredentialsForServerId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
 import { adoptMachineRegistrationIfMissing } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { deriveServerIdFromName, deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { resolveObservedServerProfileUrls } from '@/server/serverProfileObservationsFile';
@@ -44,7 +44,7 @@ async function maybeAdoptDerivedServerProfileState(params: Readonly<{
   const serversDir = join(resolveHappyHomeDirFromEnvironment(process.env), 'servers');
   const targetDir = join(serversDir, params.targetServerId);
   const targetKeyPath = join(targetDir, 'access.key');
-  if (existsSync(targetKeyPath)) return;
+  if (existsSync(targetKeyPath) || await hasDeliberateHomeSignOut(params.targetServerId)) return;
 
   const candidates = [
     params.serverUrl,
@@ -61,7 +61,9 @@ async function maybeAdoptDerivedServerProfileState(params: Readonly<{
     try {
       await updateSettings(async (current) => {
         const cursors = await readAccountChangesCursors();
-        if (Object.prototype.hasOwnProperty.call(cursors, params.targetServerId) || existsSync(targetKeyPath)) return current;
+        if (Object.prototype.hasOwnProperty.call(cursors, params.targetServerId)
+          || existsSync(targetKeyPath)
+          || await hasDeliberateHomeSignOut(params.targetServerId)) return current;
         await adoptMachineRegistrationIfMissing(candidateId, params.targetServerId, async () => {
           await mkdir(targetDir, { recursive: true, mode: 0o700 });
           await copyFile(sourceKeyPath, targetKeyPath);
@@ -87,7 +89,6 @@ export type ServerProfile = Readonly<{
   createdAt: number;
   updatedAt: number;
   lastUsedAt: number;
-  deliberateSignOut?: true;
   homeConnectionDescriptor?: HomeConnectionDescriptorV1;
   homeConnectionDescriptorAuthority?: 'advisory' | 'exact';
   clientCertificate?: HomeClientCertificateFiles;
@@ -192,7 +193,6 @@ function coerceProfile(value: any): ServerProfile | null {
     updatedAt,
     lastUsedAt: 0,
     ...(clientCertificate ? { clientCertificate } : {}),
-    ...(value.deliberateSignOut === true ? { deliberateSignOut: true as const } : {}),
     ...(homeConnectionDescriptorResult.success
       ? {
           homeConnectionDescriptor: homeConnectionDescriptorResult.data,
@@ -491,31 +491,6 @@ export async function getActiveServerProfile(
   return withProfileUsage(active);
 }
 
-export function hasServerProfileDeliberateSignOut(profileId: string): boolean {
-  try {
-    return readSettingsSync().servers?.[profileId]?.deliberateSignOut === true;
-  } catch (error) {
-    // A Home that has never written settings cannot have a saved sign-out.
-    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false;
-    throw error;
-  }
-}
-
-export async function setServerProfileDeliberateSignOut(profileId: string, signedOut: boolean): Promise<void> {
-  await updateSettings((current) => {
-    const profile = current.servers?.[profileId];
-    if (!profile || (profile.deliberateSignOut === true) === signedOut) return current;
-    const { deliberateSignOut: _previousSignOut, ...saved } = profile;
-    return {
-      ...current,
-      servers: {
-        ...current.servers,
-        [profileId]: { ...saved, ...(signedOut ? { deliberateSignOut: true as const } : {}) },
-      },
-    };
-  });
-}
-
 export async function useServerProfile(idRaw: string): Promise<ServerProfile> {
   const identifier = asStringId(idRaw);
   const now = Date.now();
@@ -606,7 +581,6 @@ export async function addServerProfile(opts: Readonly<{
       createdAt,
       updatedAt: now,
       ...(clientCertificate ? { clientCertificate } : {}),
-      ...(existing?.deliberateSignOut === true ? { deliberateSignOut: true as const } : {}),
       ...(existing?.homeConnectionDescriptor
         ? { homeConnectionDescriptor: existing.homeConnectionDescriptor }
         : {}),
@@ -1183,5 +1157,6 @@ export async function removeServerProfile(
 
   const removed = await withProfileUsage(removedProfile);
   await clearServerProfileObservations(removed.id);
+  if (await hasDeliberateHomeSignOut(removed.id)) await clearDeliberateHomeSignOut(removed.id);
   return { removed, active: await withProfileUsage(activeProfileAfterRemoval) };
 }

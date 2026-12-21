@@ -7,6 +7,7 @@ import tweetnacl from 'tweetnacl';
 import { delay, delayUnrefAbortable } from "@/utils/time";
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 import {
+    hasDeliberateHomeSignOut,
     prepareCredentialsTokenOnlyForServerId,
     readStoredCredentials,
     readStoredCredentialCustodyForServerId,
@@ -1068,8 +1069,7 @@ async function authAndPrepareMachineIfNeeded(
     }
 
     if (!credentials || accountMaterialRecoveryRequired) {
-        const { hasServerProfileDeliberateSignOut } = await import('@/server/serverProfiles');
-        if (!credentials && hasServerProfileDeliberateSignOut(configuration.activeServerId)) {
+        if (!credentials && await hasDeliberateHomeSignOut(configuration.activeServerId)) {
             throw new Error('You are signed out of this Home. Run happier auth login to continue.');
         }
         logger.debug('[AUTH] No credentials found, starting authentication flow...');

@@ -167,7 +167,6 @@ export interface Settings {
     webappUrl: string
     createdAt: number
     updatedAt: number
-    deliberateSignOut?: true
     /** Exact protocol-owned descriptor observed from this authenticated Home. */
     homeConnectionDescriptor?: import('@happier-dev/protocol').HomeConnectionDescriptorV1
     /** Whether the descriptor is exact or advisory; written by the server profile owner. */
@@ -488,7 +487,10 @@ function serializeSettingsForDisk(settings: Settings, retireDescriptors = false)
     ...rest,
     ...(rest.servers ? { servers: Object.fromEntries(Object.entries(rest.servers).map(([id, profile]) => {
       // 0.2 timestamps are imported before publication, never written back.
-      const { lastUsedAt: _lastUsedAt, ...preference } = profile as typeof profile & { lastUsedAt?: unknown };
+      const { lastUsedAt: _lastUsedAt, deliberateSignOut: _oldSignOut, ...preference } = profile as typeof profile & {
+        lastUsedAt?: unknown;
+        deliberateSignOut?: unknown;
+      };
       if (!retireDescriptors) return [id, preference];
       const { homeConnectionDescriptor: _descriptor, homeConnectionDescriptorAuthority: _authority, ...saved } = preference;
       return [id, saved];
@@ -1390,19 +1392,68 @@ export async function replaceStoredCredentialsForServerIdIfCurrent(
 
 export async function removeStoredCredentialsForServerId(serverIdRaw: string): Promise<void> {
   const serverId = String(serverIdRaw ?? '').trim();
-  await withProfileCredentialMutation(serverId, async (path) => {
-    await unlink(path).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error;
-    });
+  await withProfileCredentialMutation(serverId, unlinkIfPresent);
+}
+
+async function unlinkIfPresent(path: string): Promise<void> {
+  await unlink(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
   });
 }
 
-export async function clearCredentials(): Promise<void> {
-  const serverId = configuration.activeServerId;
+function homeSignOutMarkerPath(credentialPath: string): string {
+  return join(dirname(credentialPath), 'signed-out');
+}
+
+export async function hasDeliberateHomeSignOut(serverId: string): Promise<boolean> {
+  if (!isServerIdFilesystemSafe(serverId)) throw new Error('Invalid server credential target.');
+  return await stat(homeSignOutMarkerPath(getProfileCredentialPath(serverId))).then(
+    () => true,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    },
+  );
+}
+
+export async function clearDeliberateHomeSignOut(serverId: string): Promise<void> {
+  await withProfileCredentialMutation(serverId, (path) => unlinkIfPresent(homeSignOutMarkerPath(path)),
+    getProfileCredentialPath(serverId));
+}
+
+function getProfileCredentialPath(serverId: string): string {
+  return serverId === configuration.activeServerId
+    ? configuration.privateKeyFile
+    : join(configuration.serversDir, serverId, 'access.key');
+}
+
+export async function clearCredentials(options: Readonly<{ serverId?: string; deliberateSignOut?: true }> = {}): Promise<void> {
+  const serverId = options.serverId ?? configuration.activeServerId;
   await withProfileCredentialMutation(serverId, async (path) => {
-    if (existsSync(path)) await unlink(path).catch(() => {});
-    await removeMigratedCloudCredentials(serverId, path);
-  }, configuration.privateKeyFile);
+    if (!options.deliberateSignOut) {
+      if (existsSync(path)) await unlink(path).catch(() => {});
+      await removeMigratedCloudCredentials(serverId, path);
+      return;
+    }
+
+    // Publish deliberate intent before the credential disappears, so a new
+    // invocation cannot mistake this transition for first-time setup.
+    const markerPath = homeSignOutMarkerPath(path);
+    const createdMarker = await writeFile(markerPath, '', { flag: 'wx', mode: 0o600 }).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === 'EEXIST') return false;
+        throw error;
+      },
+    );
+    try {
+      await removeMigratedCloudCredentials(serverId, path, { requireRemoval: true });
+      await unlinkIfPresent(path);
+    } catch (error) {
+      if (createdMarker) await unlinkIfPresent(markerPath);
+      throw error;
+    }
+  }, getProfileCredentialPath(serverId));
 }
 
 async function withProfileCredentialMutation<T>(
@@ -1433,8 +1484,15 @@ async function writeProfileCredentialFile(
   });
 }
 
-async function removeMigratedCloudCredentials(serverId: string, path: string): Promise<void> {
-  if (serverId === 'cloud' && configuration.legacyPrivateKeyFile !== path && existsSync(configuration.legacyPrivateKeyFile)) {
+async function removeMigratedCloudCredentials(
+  serverId: string,
+  path: string,
+  options: Readonly<{ requireRemoval?: true }> = {},
+): Promise<void> {
+  if (serverId !== 'cloud' || configuration.legacyPrivateKeyFile === path) return;
+  if (options.requireRemoval) {
+    await unlinkIfPresent(configuration.legacyPrivateKeyFile);
+  } else if (existsSync(configuration.legacyPrivateKeyFile)) {
     await unlink(configuration.legacyPrivateKeyFile).catch(() => {});
   }
 }
