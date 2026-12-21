@@ -1983,6 +1983,8 @@ export class ApiClient {
     serverId: string;
     serverUrl: string;
   }>): Promise<string | undefined> {
+    const installationXWingPublicKey = input.registrationIdentity.installationXWingPublicKey;
+    if (!installationXWingPublicKey) return undefined;
     const matchesServer = () => input.serverId === configuration.activeServerId
       && input.serverUrl === resolveServerHttpBaseUrl();
     if (!matchesServer()) return undefined;
@@ -2003,6 +2005,7 @@ export class ApiClient {
     const target = {
       homeId, accountId, machineId: input.machineId, installationId: input.registrationIdentity.installationId,
       installationPublicKey: decodeBase64(input.registrationIdentity.installationPublicKey, 'base64url'),
+      installationXWingPublicKey: decodeBase64(installationXWingPublicKey, 'base64url'),
     };
     if (verifyMachineInstallationKeySelfBindingV1({ binding: input.incumbent, expected: target, contentRoot })) return undefined;
     return sealMachineInstallationKeySelfBindingV1({ target, contentRoot, randomBytes: getRandomBytes });

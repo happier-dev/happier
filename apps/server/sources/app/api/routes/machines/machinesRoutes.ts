@@ -38,6 +38,7 @@ import {
     normalizeContentPublicKeyFingerprint,
     validateMachineInstallationProof,
     projectMachineInstallationRecipient,
+    projectOwnMachineInstallationKeySelfBinding,
     verifyMachineInstallationBindingForRegistration,
     canDiscardStaleMachineRegistrationBinding,
 } from "@/app/machines/installationProof";
@@ -62,6 +63,7 @@ import {
     serializeMachineHostFacts,
     type MachineSerializationRow,
 } from "@/app/machines/machineSerialization";
+import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import type { FastifyRequest } from "fastify";
 import { isPlainMachineDataKeyMarker, machineStoredContentMatchesAccountMode, machineUpdateMatchesStoredMode } from '@happier-dev/protocol/machines/machineStoredContent';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -150,7 +152,7 @@ async function readAccessibleMachineProjectionsInTx(
     input: Readonly<{ actorAccountId: string; machineIds: readonly string[]; request: FastifyRequest; projection?: MachineReadProjection;
         compactRevoked?: boolean;
         daemonStateScope?: 'active';
-        includeOwnInstallationKeySelfBinding?: true;
+        includeOwnInstallationProof?: true;
         discovery?: Readonly<{ includeRevoked: boolean; persistentOnly: boolean }>;
         admission?: SocketRpcMachineAdmissionContextV1 }>,
 ) {
@@ -186,8 +188,8 @@ async function readAccessibleMachineProjectionsInTx(
         ...(wantAccessClass && !input.admission ? { includeAccessClass: true } : {}),
         ...(input.compactRevoked ? { compactRevoked: true } : {}),
         ...(input.daemonStateScope ? { daemonStateScope: input.daemonStateScope } : {}),
-        ...(preparedBirth ? { includeInstallationRecipient: true as const } : {}),
-        ...(input.includeOwnInstallationKeySelfBinding ? { includeInstallationKeySelfBinding: true as const } : {}),
+        ...(preparedBirth || input.includeOwnInstallationProof ? { includeInstallationRecipient: true as const } : {}),
+        ...(input.includeOwnInstallationProof ? { includeInstallationKeySelfBinding: true as const } : {}),
         ...(input.admission ? { admission: input.admission } : {}),
         ...(schedulesRecipientRepair ? { includeRecipientWork: schedulesTerminalRepair ? 'owned' : true } : {}) });
     const accessClasses = wantAccessClass
@@ -220,6 +222,14 @@ async function readAccessibleMachineProjectionsInTx(
         const sessionStart = accessClasses && readSessionStartOnMachine({ requesterAccountId: input.actorAccountId,
             custodianAccountId: machine.accountId, effectiveAccessClass: accessClasses.get(machineId) ?? null,
             installationAccessClass: machine.accessClass, postQuantumRequester });
+        const ownInstallation = input.includeOwnInstallationProof && opening.owned;
+        const currentOwnInstallation = ownInstallation && machine.accessClass !== 'restricted'
+            && classifyMachineAvailabilityState(machine) === 'available';
+        const installationRecipient = (preparedBirth || currentOwnInstallation) && opening.access.accessState === 'ready'
+            && machine.installationId && machine.installationPublicKey ? projectMachineInstallationRecipient({
+                installationXWingPublicKey: machine.installationXWingPublicKey,
+                installationBinding: preparedBirth ? machine.installationBinding : undefined,
+            }) : undefined;
         const row = {
             ...serializeAccessibleMachineRow(machine, {
                 ...opening,
@@ -230,12 +240,10 @@ async function readAccessibleMachineProjectionsInTx(
                 recipientAccountStoredContentProtocolVersion: recipientProtocolVersion,
             }),
             ...(accessClass ? { accessClass } : {}),
-            ...(preparedBirth && opening.access.accessState === 'ready' && machine.installationId
-                && machine.installationPublicKey ? projectMachineInstallationRecipient(machine) : {}),
-            ...(input.includeOwnInstallationKeySelfBinding
-                && machine.accountId === input.request.userId && opening.access.resourceMode === 'e2ee'
-                && machine.installationKeySelfBindingV1
-                ? { installationKeySelfBindingV1: Buffer.from(machine.installationKeySelfBindingV1).toString('base64') } : {}),
+            ...installationRecipient,
+            ...(ownInstallation && (input.projection === undefined || installationRecipient)
+                && opening.access.resourceMode === 'e2ee'
+                ? projectOwnMachineInstallationKeySelfBinding(machine.installationKeySelfBindingV1) : {}),
             ...(includePresenceHistory ? { presenceTransitions: parseStoredMachinePresenceTransitions(machine.presenceTransitions) } : {}),
         };
         let projection;
@@ -279,9 +287,10 @@ async function readRequestedMachineProjectionsInTx(
         // Only this verified controller's exact guest can borrow its custody.
         actorAccountId = binding.custodianAccountId;
     }
+    const includeOwnInstallationProof = !guestProof && !deploymentProof && !request.authRestrictedMachine
+        && (projection === 'actionBootstrap' || (exactOwnerRead && projection === undefined));
     const projections = await readAccessibleMachineProjectionsInTx(tx, { actorAccountId, machineIds: admittedIds, request, projection,
-        ...(exactOwnerRead && !guestProof && !deploymentProof && !request.authRestrictedMachine && projection === undefined
-            ? { includeOwnInstallationKeySelfBinding: true as const } : {}),
+        ...(includeOwnInstallationProof ? { includeOwnInstallationProof: true as const } : {}),
         ...(deploymentProof ? { admission: deploymentProof.codecAdmission } : {}) });
     return projections;
 }

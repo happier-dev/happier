@@ -67,7 +67,7 @@ import { MachineContentKeyUnavailableError, resolvePublishedMachineContentCodec 
 import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { MachineInstallationKeySelfBindingV1Schema, verifyMachineInstallationKeySelfBindingV1, type MachineInstallationKeySelfBindingTargetV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { computeMachineInstallationKeyFingerprintV1, MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import type { TelemetryCollectorKeyPinPortsV1 } from '@happier-dev/deployments/telemetry';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -838,6 +838,7 @@ export const ExternalActionInstalledMachineUnavailableSchema = z.strictObject({
 });
 type InstalledMachine = z.infer<typeof ExternalActionMachineBootstrapV1Schema>
   & Readonly<{ installationId: string; installationPublicKey?: string | null; installationKeySelfBindingV1?: string; accessClass?: MachineAccessClassV1;
+    installationXWingPublicKey?: string;
     metadata?: unknown }>;
 
 /** Fresh authenticated installation publication; offline is not revocation. */
@@ -866,6 +867,7 @@ function projectExternalActionInstalledMachineResult(machineId: string,
   const installed = z.looseObject({ ...ExternalActionMachineBootstrapV1Schema.shape,
     accessClass: z.optional(MachineAccessClassV1Schema),
     installationPublicKey: z.nullish(z.string().check(z.base64())),
+    installationXWingPublicKey: z.catch(z.optional(MachineInstallationXWingPublicKeySchema), undefined),
     installationKeySelfBindingV1: z.catch(z.optional(MachineInstallationKeySelfBindingV1Schema), undefined),
   }).safeParse(raw);
   if (publication.status < 200 || publication.status >= 300)
@@ -899,6 +901,8 @@ export async function readOwnInstalledExecutorKeyPin(installed: InstalledMachine
       const contentRoot = resolveCliAccountScopedCryptoMaterial(credentials, 'exclude')?.contentRoot;
       if (!contentRoot || !verifyMachineInstallationKeySelfBindingV1({
         binding: installed.installationKeySelfBindingV1, expected, contentRoot,
+        publishedInstallationXWingPublicKey: installed.installationXWingPublicKey
+          ? decodeBase64(installed.installationXWingPublicKey, 'base64url') : undefined,
       })) return null;
       return { machineId: expected.machineId,
         installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(expected.installationPublicKey) };

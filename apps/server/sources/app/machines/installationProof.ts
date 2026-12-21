@@ -107,6 +107,13 @@ export function projectMachineInstallationRecipient(row: Readonly<{
     };
 }
 
+/** Project the stored opaque proof after the caller has authorized the own Account read. */
+export function projectOwnMachineInstallationKeySelfBinding(
+    bytes: Uint8Array | null | undefined,
+): Readonly<{ installationKeySelfBindingV1?: string }> {
+    return bytes ? { installationKeySelfBindingV1: encodeBase64(bytes) } : {};
+}
+
 /**
  * A pairing-signed binding is admitted only for exactly the installation keys
  * this registration proved, under the Account's current ML-DSA-65 key.

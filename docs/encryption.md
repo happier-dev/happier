@@ -4804,6 +4804,18 @@ still requires a verified Account-signed installation binding.
 Restricted Machines require this binding. Signing becomes reachable only once the
 Account has enrolled its post-quantum keys.
 
+An ordinary own-Account E2EE Machine also publishes an Account-root SELF binding on
+registration. The current binding authenticates a length-delimited digest of the
+version, Home, Account, Machine, installation, Ed25519 public key and canonical
+X-Wing public key. An identity-only reader accepts the earlier Ed25519-only digest
+or the current digest with its matching published X-Wing key. To seal to the
+recipient, a reader needs the current binding for the exact published key or a
+verified Account-signed pairing binding.
+
+Home includes the stored recipient in the exact own-Machine detail and the own
+Action bootstrap projection. If the recipient or proof is unavailable, update and
+restart the Machine's daemon. Its normal registration refreshes the binding.
+
 ### Installation-sealed data keys (unreleased 0.3)
 
 A Restricted Machine holds no Account content material. It receives the data keys it

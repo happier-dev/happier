@@ -5,6 +5,7 @@ import { MachinePublishedRowWireV1Schema } from '@happier-dev/protocol/machines/
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "@/storage/db";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
@@ -129,6 +130,7 @@ describe("machinesRoutes (AccountChange integration)", () => {
             ...(encryptionMode === "e2ee" ? createSignedAccountContentBinding() : {}) } });
         const other = await db.account.create({ data: { encryptionMode: "plain" } });
         const installationPublicKey = Uint8Array.from(tweetnacl.sign.keyPair().publicKey);
+        const { publicKey: installationXWingPublicKey } = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
         const selfBinding = encryptionMode === "e2ee" ? sealMachineInstallationKeySelfBindingV1({
             target: { homeId: "home", accountId: owner.id, machineId: "exact", installationId: "current", installationPublicKey },
             contentRoot: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes,
@@ -136,11 +138,17 @@ describe("machinesRoutes (AccountChange integration)", () => {
         const dataEncryptionKey = encryptionMode === "plain" ? Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64")
             : sealEncryptedDataKeyEnvelopeV1({ purpose: "machine", suite: "legacy", dataKey: tweetnacl.randomBytes(32),
                 recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes });
-        const content = (length: number) => encryptionMode === "plain"
-            ? encodePlainMachineStoredContent({ value: "x".repeat(length) }) : Buffer.alloc(length, 1).toString("base64");
+        const metadata = encryptionMode === "plain"
+            ? encodePlainMachineStoredContent({ host: "workstation", platform: "linux", happyCliVersion: "0.3.0",
+                homeDir: "/home/alice", happyHomeDir: "/home/alice/.happier", displayName: "x".repeat(1024) })
+            : Buffer.alloc(1024, 1).toString("base64");
+        const daemonState = encryptionMode === "plain" ? encodePlainMachineStoredContent({ status: "running" })
+            : Buffer.alloc(4096, 1).toString("base64");
+        // The daemon's signed registration supplies these stored installation facts in the live flow.
         const machine = await db.machine.create({ data: { id: "exact", installationId: "current", installationPublicKey,
+            installationXWingPublicKey: Uint8Array.from(installationXWingPublicKey),
             ...(selfBinding ? { installationKeySelfBindingV1: Buffer.from(selfBinding, "base64") } : {}),
-            accountId: owner.id, active: true, metadata: content(1024), daemonState: content(4096), dataEncryptionKey } });
+            accountId: owner.id, active: true, metadata, daemonState, dataEncryptionKey } });
         await withAuthenticatedTestApp(machinesRoutes, async app => {
             const read = (userId: string, withClass: boolean, compact: boolean) => app.inject({
                 method: "GET", url: `/v1/machines/${machine.id}`,
@@ -154,16 +162,47 @@ describe("machinesRoutes (AccountChange integration)", () => {
                 const compact = await read(owner.id, withClass, true);
                 expect(full.statusCode).toBe(200);
                 expect(compact.statusCode).toBe(200);
-                const { installationKeySelfBindingV1, ...row } = MachinePublishedRowWireV1Schema.parse(full.json().machine);
-                expect(installationKeySelfBindingV1).toBe(selfBinding);
+                const row = MachinePublishedRowWireV1Schema.parse(full.json().machine);
+                expect(row.installationKeySelfBindingV1).toBe(selfBinding);
                 expect(row).toMatchObject({ metadata: machine.metadata, daemonState: machine.daemonState,
                     installationId: machine.installationId, installationPublicKey: Buffer.from(installationPublicKey).toString("base64"),
+                    installationXWingPublicKey: Buffer.from(installationXWingPublicKey).toString("base64url"),
                     dataEncryptionKey: Buffer.from(dataEncryptionKey).toString("base64"), access: { accessState: "ready" } });
                 console.info("Exact Machine bootstrap bytes", { encryptionMode, withClass,
                     full: full.rawPayload.byteLength, compact: compact.rawPayload.byteLength });
                 expect(MachinePublishedRowWireV1Schema.parse(compact.json().machine)).toEqual({ ...row, metadata: null, daemonState: null });
                 expect(compact.rawPayload.byteLength).toBeLessThan(full.rawPayload.byteLength);
             }
+            const readBatch = (userId: string) => app.inject({ method: "POST", url: "/v1/machines/read-batch",
+                headers: { "x-test-user-id": userId, "x-happier-account-stored-content-protocol": "4",
+                    accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 }, payload: { machineIds: [machine.id] } });
+            const batch = await readBatch(owner.id);
+            expect(batch.statusCode).toBe(200);
+            const [selected] = MachineReadBatchResponseV1Schema.parse(batch.json()).results;
+            expect(selected).toMatchObject({ status: "found", machine: {
+                metadata: null, daemonState: null,
+                installationXWingPublicKey: Buffer.from(installationXWingPublicKey).toString("base64url"),
+            } });
+            expect(selected?.status === "found" && selected.machine.installationKeySelfBindingV1).toBe(selfBinding);
+
+            const census = await app.inject({ method: "GET", url: "/v1/machines",
+                headers: { "x-test-user-id": owner.id, "x-happier-account-stored-content-protocol": "4" } });
+            expect(census.statusCode).toBe(200);
+            expect(census.json()[0]).toMatchObject({ id: machine.id });
+            expect(census.json()[0]).not.toHaveProperty("installationXWingPublicKey");
+            expect(census.json()[0]).not.toHaveProperty("installationKeySelfBindingV1");
+
+            await db.machineGrant.create({ data: { principalKind: "account", machineId: machine.id,
+                accountId: other.id, accessLevel: "view", createdByAccountId: owner.id } });
+            const shared = await readBatch(other.id);
+            expect(shared.statusCode).toBe(200);
+            const [sharedRow] = MachineReadBatchResponseV1Schema.parse(shared.json()).results;
+            expect(sharedRow).toMatchObject({ machineId: machine.id, status: "found" });
+            if (encryptionMode === "plain") {
+                expect(sharedRow).toMatchObject({ machine: { access: { accessState: "ready" } } });
+            }
+            expect(sharedRow).not.toHaveProperty("machine.installationXWingPublicKey");
+            expect(sharedRow).not.toHaveProperty("machine.installationKeySelfBindingV1");
         });
     });
 

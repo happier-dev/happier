@@ -10,6 +10,9 @@ import { encodeBase64, encrypt } from './encryption';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { verifyMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { randomBytes } from 'node:crypto';
 import { ApiClient } from './api';
 import { readHttpStatus } from './client/httpStatusError';
@@ -56,6 +59,7 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'e2ee') {
     modeReads++;
     return revoked ? reply.code(401).send({ error: 'unauthorized' }) : { mode, updatedAt: 1 };
   });
+  app.get('/v1/account/profile', async () => ({ id: accountId }));
   app.get('/v1/machines/machine', async (_request, reply) => {
     afterMachine();
     return registered ? { machine: row } : reply.code(404).send({ error: 'not-found' });
@@ -123,6 +127,28 @@ it('publishes the registered installation key in the first encrypted Machine row
   expect(f.registration()).toMatchObject({ installationPublicKey: expect.any(String) });
   expect(machine.metadata).toMatchObject({ ...f.metadata,
     installationPublicKey: (f.registration() as { installationPublicKey: string }).installationPublicKey });
+});
+
+it('binds the current recipient published by own Machine registration', async () => {
+  const f = await fixture();
+  await f.useHomeProfile();
+  f.markUnregistered();
+  await f.run(() => f.api.getOrCreateMachine({ machineId: 'machine', metadata: f.metadata, publishInstallationKeySelfBinding: true }));
+
+  expect(f.registration()).toMatchObject({ installationId: expect.any(String), installationPublicKey: expect.any(String),
+    installationXWingPublicKey: expect.any(String), installationKeySelfBindingV1: expect.any(String) });
+  const registration = f.registration() as {
+    installationId: string; installationPublicKey: string; installationXWingPublicKey: string; installationKeySelfBindingV1: string;
+  };
+  const expected = { homeId: f.homeId, accountId: f.accountId, machineId: 'machine', installationId: registration.installationId,
+    installationPublicKey: Buffer.from(registration.installationPublicKey, 'base64url'),
+    installationXWingPublicKey: Buffer.from(registration.installationXWingPublicKey, 'base64url') };
+  const binding = registration.installationKeySelfBindingV1;
+  const contentRoot = deriveAccountContentRootV2(f.secret);
+  const { publicKey: otherRecipient } = await createXWingDraft11Recipient(randomBytes(32));
+  const differentRecipient = { ...expected, installationXWingPublicKey: otherRecipient };
+  expect(verifyMachineInstallationKeySelfBindingV1({ binding, expected, contentRoot })).toBe(true);
+  expect(verifyMachineInstallationKeySelfBindingV1({ binding, expected: differentRecipient, contentRoot })).toBe(false);
 });
 
 it.each(['content_public_key_mismatch', 'content_public_key_fingerprint_mismatch'])(

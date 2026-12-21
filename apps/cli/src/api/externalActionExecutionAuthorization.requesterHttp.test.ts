@@ -111,6 +111,16 @@ it('requires an authenticated installation key for rotated custody on a prepared
   await expect(readPin({ ...machine, installationKeySelfBindingV1: binding })).resolves.toEqual(pin);
   await expect(readPin({ ...machine, installationKeySelfBindingV1: binding.replace(/=+$/u, '') })).resolves.toBeNull();
 
+  const { publicKey: installationXWingPublicKey } = await createXWingDraft11Recipient(new Uint8Array(32).fill(14));
+  const currentBinding = sealMachineInstallationKeySelfBindingV1({
+    target: { ...expected, installationXWingPublicKey }, contentRoot, randomBytes,
+  });
+  const currentMachine = { ...machine, installationKeySelfBindingV1: currentBinding,
+    installationXWingPublicKey: Buffer.from(installationXWingPublicKey).toString('base64url') };
+  await expect(readPin(currentMachine)).resolves.toEqual(pin);
+  await expect(readPin({ ...currentMachine,
+    installationXWingPublicKey: Buffer.from(recipient.publicKey).toString('base64url') })).resolves.toBeNull();
+
   for (const other of [
     { ...expected, machineId: 'other-machine' },
     { ...expected, installationId: 'other-installation' },

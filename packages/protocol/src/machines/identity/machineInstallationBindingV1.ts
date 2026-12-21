@@ -61,12 +61,17 @@ export type MachineInstallationKeySelfBindingTargetV1 = Readonly<{
     machineId: string;
     installationId: string;
     installationPublicKey: Uint8Array;
+    installationXWingPublicKey?: Uint8Array;
 }>;
 
-function installationKeySelfBindingDigestV1(target: MachineInstallationKeySelfBindingTargetV1): Uint8Array {
+function installationKeySelfBindingDigestV1(
+    target: MachineInstallationKeySelfBindingTargetV1,
+    recipient: Uint8Array | undefined,
+): Uint8Array {
     return sha256(encodeCanonicalLengthDelimited([
-        'happier:machine-installation-key-binding', '1', target.homeId, target.accountId,
+        'happier:machine-installation-key-binding', recipient ? '2' : '1', target.homeId, target.accountId,
         target.machineId, target.installationId, target.installationPublicKey,
+        ...(recipient ? [recipient] : []),
     ]));
 }
 
@@ -76,20 +81,29 @@ export function sealMachineInstallationKeySelfBindingV1(input: Readonly<{
     randomBytes(length: number): Uint8Array;
 }>): string {
     return encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: selfBindingPurpose,
-        contentRoot: input.contentRoot, dataKey: installationKeySelfBindingDigestV1(input.target), randomBytes: input.randomBytes }));
+        contentRoot: input.contentRoot,
+        dataKey: installationKeySelfBindingDigestV1(input.target, input.target.installationXWingPublicKey),
+        randomBytes: input.randomBytes }));
 }
 
 export function verifyMachineInstallationKeySelfBindingV1(input: Readonly<{
     binding: unknown;
     expected: MachineInstallationKeySelfBindingTargetV1;
     contentRoot: Uint8Array;
+    /** The row's recipient when this check establishes only the installation identity. */
+    publishedInstallationXWingPublicKey?: Uint8Array;
 }>): boolean {
     const binding = MachineInstallationKeySelfBindingV1Schema.safeParse(input.binding);
     if (!binding.success) return false;
     const envelope = decodeEncryptedDataKeyEnvelopeV1Base64(binding.data);
     if (!envelope) return false;
     const digest = openEncryptedDataKeyEnvelopeV1({ envelope, purpose: selfBindingPurpose, contentRoot: input.contentRoot });
-    return digest !== null && equalBytes(digest, installationKeySelfBindingDigestV1(input.expected));
+    if (!digest) return false;
+    const requiredRecipient = input.expected.installationXWingPublicKey;
+    const recipient = requiredRecipient ?? input.publishedInstallationXWingPublicKey;
+    if (recipient && equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, recipient))) return true;
+    // The older digest authenticates the signing identity only.
+    return requiredRecipient === undefined && equalBytes(digest, installationKeySelfBindingDigestV1(input.expected, undefined));
 }
 
 /**
