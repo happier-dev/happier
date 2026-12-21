@@ -1,3 +1,4 @@
+import { FILE_PREVIEW_MAX_BYTES } from '@/components/ui/media/imagePreviewCache';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -26,7 +27,6 @@ import { useFilePreviewSource } from '@/components/ui/media/useFilePreviewSource
 import { Text } from '@/components/ui/text/Text';
 import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageMediaFacts';
 import { withVideoFrameSource } from '@/components/workspaces/files/file/videoFrameAccess';
-import { useSetting } from '@/sync/domains/state/storage';
 import { createGalleryPreviewInput } from '@/hooks/workspaces/files/gallery/galleryStage';
 import {
   localDay,
@@ -228,7 +228,7 @@ const GalleryTile = React.memo(function GalleryTile(
   const selected = React.useSyncExternalStore(subscribeSelection, readSelection, readSelection);
   const video = item.kind === 'video';
   // A video reads under the pictures' own preview budget; a longer one keeps its name as the stand-in.
-  const previewLimit = useSetting('filesImagePreviewMaxBytes');
+  const previewLimit = FILE_PREVIEW_MAX_BYTES;
   // A tile is mounted only while its row is near the list's window (the virtualized list owns that), so mounting is
   // the demand; a stale (Machine away) gallery shows what this device holds.
   const preview = useFilePreviewSource(

@@ -73,7 +73,7 @@ describe('buildAccountSettingsSnapshot', () => {
         expect(snapshot.properties.acct_setting__filesChangedFilesRowDensity).toBe('compact');
         expect(snapshot.properties.acct_setting__filesDiffFoldingEnabled).toBe(false);
         expect(snapshot.properties.acct_setting__filesDiffIntraLineWordDiffEnabled).toBe(false);
-        expect(snapshot.properties.acct_setting__filesRepositoryTreeWarmCacheEnabled).toBe(false);
+        expect(snapshot.properties.acct_setting__filesRepositoryTreeWarmCacheEnabled).toBeUndefined();
         expect(snapshot.properties.acct_setting__filesEditorAutoSave).toBe(true);
         expect(snapshot.properties.acct_setting__filesEditorWebMonacoEnabled).toBe(false);
         expect(snapshot.properties.acct_setting__filesEditorNativeCodeMirrorEnabled).toBe(false);

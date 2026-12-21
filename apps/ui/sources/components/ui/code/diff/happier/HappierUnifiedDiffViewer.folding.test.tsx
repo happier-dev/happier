@@ -20,14 +20,14 @@ function viewProps(screen: Awaited<ReturnType<typeof renderScreen>>): CodeLinesV
 }
 
 function buildDemoUnifiedDiff(): string {
-    return ['@@ -1,15 +1,15 @@', ...Array.from({ length: 10 }, (_, index) => ` line${index + 1}`),
-        '-line11', '+line11changed', ...Array.from({ length: 4 }, (_, index) => ` line${index + 12}`), ''].join('\n');
+    return ['@@ -1,41 +1,41 @@', ...Array.from({ length: 20 }, (_, index) => ` line${index + 1}`),
+        '-line21', '+line21changed', ...Array.from({ length: 20 }, (_, index) => ` line${index + 22}`), ''].join('\n');
 }
 
 describe('HappierUnifiedDiffViewer (folding)', () => {
     beforeEach(() => {
         storage.setState({ settings: { ...storage.getState().settings, filesDiffFoldingEnabled: true,
-            filesDiffFoldingContextThreshold: 6, filesDiffFoldingContextRadius: 2, filesDiffSyntaxHighlightingMode: 'off' } });
+            filesDiffSyntaxHighlightingMode: 'off' } });
     });
     afterEach(() => {
         standardCleanup();
@@ -41,7 +41,7 @@ describe('HappierUnifiedDiffViewer (folding)', () => {
             hunks={{}} renderAfterLine={caller} onPressAddComment={() => {}} isCommentActive={() => false} />);
         const props = viewProps(screen);
         expect(props.lines.some((line) => line.renderCodeText === 'line5')).toBe(false);
-        const line = props.lines.find((line) => line.renderCodeText === 'line2')!;
+        const line = props.lines.find((line) => line.renderCodeText === 'line3')!;
         const content = await renderScreen(<>{props.renderAfterLine?.(line)}</>);
         expect(caller).toHaveBeenCalledWith(line);
         expect(content.findAll((node) => typeof node.props?.onPressExpand === 'function')).toHaveLength(1);
@@ -49,13 +49,12 @@ describe('HappierUnifiedDiffViewer (folding)', () => {
 
     it('keeps an active comment visible while another context region stays folded', async () => {
         const { HappierUnifiedDiffViewer } = await import('./HappierUnifiedDiffViewer');
-        const patch = buildDemoUnifiedDiff().replace('15 +1,15', '25 +1,25')
-            + Array.from({ length: 10 }, (_, index) => ` line${index + 16}\n`).join('');
+        const patch = buildDemoUnifiedDiff();
         const screen = await renderScreen(<HappierUnifiedDiffViewer virtualized={false} mode="unified" unifiedDiff={patch}
             onPressAddComment={() => {}} isCommentActive={(line) => line.renderCodeText === 'line5'}
             renderAfterLine={(line) => line.renderCodeText === 'line5' ? <>active-comment</> : null} />);
         expect(viewProps(screen).lines.some((line) => line.renderCodeText === 'line5')).toBe(true);
-        expect(viewProps(screen).lines.some((line) => line.renderCodeText === 'line20')).toBe(false);
+        expect(viewProps(screen).lines.some((line) => line.renderCodeText === 'line30')).toBe(false);
         expect(screen.getTextContent()).toContain('active-comment');
     });
 
@@ -72,28 +71,27 @@ describe('HappierUnifiedDiffViewer (folding)', () => {
         const { HappierUnifiedDiffViewer } = await import('./HappierUnifiedDiffViewer');
         const screen = await renderScreen(<HappierUnifiedDiffViewer virtualized={false} mode="unified" unifiedDiff={buildDemoUnifiedDiff()} filePath="src/demo.ts" />);
         const texts = viewProps(screen).lines.map((line) => line.renderCodeText);
-        expect(texts).toEqual(expect.arrayContaining(['line1', 'line2', 'line9', 'line10']));
-        expect(texts).not.toContain('line3');
+        expect(texts).toEqual(expect.arrayContaining(['line1', 'line3', 'line18', 'line20']));
+        expect(texts).not.toContain('line4');
         expect(texts).not.toContain('line8');
     });
 
     it.each([false, true])('preserves expanded passages through patch shifts and resets for another file (repeated: %s)', async (repeated) => {
         const { HappierUnifiedDiffViewer } = await import('./HappierUnifiedDiffViewer');
-        const demo = buildDemoUnifiedDiff().replace('15 +1,15', '25 +1,25')
-            + Array.from({ length: 10 }, (_, index) => ` line${index + 16}\n`).join('');
-        const patch = repeated ? demo.replace(/ line[3-8]\n/g, ' repeated\n') : demo;
+        const demo = buildDemoUnifiedDiff();
+        const patch = repeated ? demo.replace(/ line[4-8]\n/g, ' repeated\n') : demo;
         const passage = repeated ? 'repeated' : 'line5';
         const screen = await renderScreen(<HappierUnifiedDiffViewer virtualized={false} mode="unified" unifiedDiff={patch} filePath="src/demo.ts" />);
         const props = viewProps(screen);
-        const line = props.lines.find((line) => line.renderCodeText === 'line2')!;
+        const line = props.lines.find((line) => line.renderCodeText === 'line3')!;
         const toggle = props.renderAfterLine?.(line) as React.ReactElement<{ onPressExpand: () => void }>;
         await act(async () => { toggle.props.onPressExpand(); });
         expect(viewProps(screen).lines.some((line) => line.renderCodeText === passage)).toBe(true);
 
-        const shifted = patch.replace('@@ -1,25 +1,25 @@', '@@ -1,25 +1,28 @@\n+insertedA\n+insertedB') + '+new ending\n';
+        const shifted = patch.replace('@@ -1,41 +1,41 @@', '@@ -1,41 +1,44 @@\n+insertedA\n+insertedB') + '+new ending\n';
         await screen.update(<HappierUnifiedDiffViewer virtualized={false} mode="unified" unifiedDiff={shifted} filePath="src/demo.ts" />);
         expect(viewProps(screen).lines.some((line) => line.renderCodeText === passage)).toBe(true);
-        expect(viewProps(screen).lines.some((line) => line.renderCodeText === 'line20')).toBe(false);
+        expect(viewProps(screen).lines.some((line) => line.renderCodeText === 'line30')).toBe(false);
         await screen.update(<HappierUnifiedDiffViewer virtualized={false} mode="unified" unifiedDiff={shifted} filePath="src/other.ts" />);
         expect(viewProps(screen).lines.some((line) => line.renderCodeText === passage)).toBe(false);
     });

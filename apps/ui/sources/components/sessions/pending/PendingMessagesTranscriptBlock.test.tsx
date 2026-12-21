@@ -2878,14 +2878,10 @@ describe('PendingMessagesTranscriptBlock', () => {
     });
 
     it('keeps the pending queue viewport above the row estimate when web content measurement underflows', async () => {
-        settingValues = {
-            transcriptPendingQueueMaxHeightPx: 120,
-            transcriptPendingQueueReorderRowHeightPx: 52,
-        };
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
                 sessionId: 's1',
-                pendingMessages: queuedPendingMessages(),
+                pendingMessages: queuedPendingMessages().slice(0, 1),
                 discardedMessages: [],
             }));
 
@@ -2894,7 +2890,7 @@ describe('PendingMessagesTranscriptBlock', () => {
             scroll!.props.onContentSizeChange(0, 6);
         });
 
-        expect(screen.findByType('ScrollView').props.style?.height).toBe(104);
+        expect(screen.findByType('ScrollView').props.style?.height).toBe(72);
         expect(screen.findByTestId('pendingMessages.headerToggle')).toBeNull();
     });
 

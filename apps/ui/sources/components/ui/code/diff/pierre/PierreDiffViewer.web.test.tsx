@@ -26,12 +26,20 @@ const fileDiffSpy = vi.fn();
 const virtualizerSpy = vi.fn();
 const realDomRenderer = vi.hoisted(() => ({ enabled: false }));
 
+function caretAtCharacter(element: Element, character: number): { offsetNode: Node; offset: number } {
+    const text = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let offset = character;
+    for (let node = text.nextNode(); node !== null; node = text.nextNode()) {
+        const length = node.textContent?.length ?? 0;
+        if (offset < length) return { offsetNode: node, offset };
+        offset -= length;
+    }
+    throw new Error('The rendered identifier does not contain the requested caret');
+}
+
 function resetSettingValues() {
     storage.setState({ settings: { ...storage.getState().settings,
-        filesDiffTokenizationMaxLineLength: 1234,
         filesDiffIntraLineWordDiffEnabled: true,
-        filesDiffIntraLineWordDiffMaxPatchLines: 3,
-        filesDiffIntraLineWordDiffMaxLineLength: 987,
         filesDiffPresentationStyle: 'split',
     } });
 }
@@ -137,7 +145,7 @@ describe('PierreDiffViewer (web)', () => {
             await vi.waitFor(() => expect([...host.querySelector('diffs-container')?.shadowRoot?.querySelectorAll('[data-line-type="change-addition"] span') ?? []].some(span => span.textContent === 'target')).toBe(true));
             const body = host.querySelector('diffs-container')!;
             const token = [...body.shadowRoot!.querySelectorAll('[data-line-type="change-addition"] span')].find(span => span.textContent === 'target')!;
-            Object.defineProperty(document, 'caretPositionFromPoint', { configurable: true, value: () => ({ offsetNode: token.firstChild, offset: 3 }) });
+            Object.defineProperty(document, 'caretPositionFromPoint', { configurable: true, value: () => caretAtCharacter(token, 3) });
             const pointer = (type: string) => {
                 const event = new MouseEvent(type, { bubbles: true, composed: true, clientX: 42, clientY: 22 });
                 Object.defineProperty(event, 'pointerType', { value: 'touch' }); token.dispatchEvent(event);
@@ -193,7 +201,7 @@ describe('PierreDiffViewer (web)', () => {
             await vi.waitFor(() => expect(shadow.querySelector('[data-line="1"][data-line-type="change-addition"] span')).not.toBeNull());
             const code = shadow.querySelector('[data-line="1"][data-line-type="change-addition"]')!;
             const token = [...code.querySelectorAll('span')].find(span => span.textContent === 'target')!;
-            Object.defineProperty(document, 'caretPositionFromPoint', { configurable: true, value: () => ({ offsetNode: token.firstChild, offset: 3 }) });
+            Object.defineProperty(document, 'caretPositionFromPoint', { configurable: true, value: () => caretAtCharacter(token, 3) });
             await renderer.act(async () => { dispatch('pointerdown', token); dispatch('pointerup', token); });
             expect(activate).not.toHaveBeenCalled();
             // A cold language-server publication repaints the same body before the compatibility click.
@@ -283,8 +291,7 @@ describe('PierreDiffViewer (web)', () => {
                 .some(span => span.textContent === 'delayFor')).toBe(true));
             const addition = root.querySelector('[data-line="8"][data-line-type="change-addition"]')!;
             const name = [...addition.querySelectorAll('span')].find(span => span.textContent === 'delayFor')!;
-            const text = name.firstChild!;
-            Object.defineProperty(document, 'caretPositionFromPoint', { configurable: true, value: () => ({ offsetNode: text, offset: 3 }) });
+            Object.defineProperty(document, 'caretPositionFromPoint', { configurable: true, value: () => caretAtCharacter(name, 3) });
             await renderer.act(async () => {
                 name.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, composed: true, clientX: 42, clientY: 22 }));
             });
@@ -1037,8 +1044,8 @@ describe('PierreDiffViewer (web)', () => {
         });
 
         const options = fileDiffSpy.mock.calls[0]?.[0]?.options;
-        expect(options?.tokenizeMaxLineLength).toBe(1234);
-        expect(options?.maxLineDiffLength).toBe(987);
+        expect(options?.tokenizeMaxLineLength).toBe(2_000);
+        expect(options?.maxLineDiffLength).toBe(800);
     });
 
     it('uses the shared diff presentation preference', async () => {
@@ -1113,8 +1120,8 @@ describe('PierreDiffViewer (web)', () => {
         fileDiffSpy.mockClear();
         const { PierreDiffViewer } = await import('./PierreDiffViewer.web');
 
-        const hugePatch = ['diff --git a/a.ts b/a.ts', '--- a/a.ts', '+++ b/a.ts', '@@ -1,3 +1,3 @@']
-            .concat(['-a', '+b', ' c', '-d', '+e'])
+        const hugePatch = ['diff --git a/a.ts b/a.ts', '--- a/a.ts', '+++ b/a.ts', '@@ -1,1001 +1,1001 @@']
+            .concat(Array.from({ length: 1_001 }, () => ['-a', '+b']).flat())
             .join('\n');
 
         await renderer.act(async () => {

@@ -1,3 +1,5 @@
+import { DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS } from '@/components/ui/code/editor/codeEditorTypes';
+import { FILE_PREVIEW_MAX_BYTES } from '@/components/ui/media/imagePreviewCache';
 import * as React from 'react';
 import { ReviewFileComments, type FileReviewCommentsBinding } from './ReviewFileComments';
 import type { CapturedFileReviewContext } from '@/utils/url/sessionFileDeepLink';
@@ -777,11 +779,9 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     const wrapLinesInDiffs = useSetting('wrapLinesInDiffs');
     const filesEditorAutoSave = useSetting('filesEditorAutoSave');
     const filesEditorFormatOnSave = useSetting('filesEditorFormatOnSave');
-    const filesEditorChangeDebounceMs = useSetting('filesEditorChangeDebounceMs');
-    const filesEditorBridgeMaxChunkBytes = useSetting('filesEditorBridgeMaxChunkBytes');
     const filesEditorWebMonacoEnabled = useSetting('filesEditorWebMonacoEnabled');
     const filesEditorNativeCodeMirrorEnabled = useSetting('filesEditorNativeCodeMirrorEnabled');
-    const filesImagePreviewMaxBytes = useSetting('filesImagePreviewMaxBytes');
+    const filesImagePreviewMaxBytes = FILE_PREVIEW_MAX_BYTES;
 
     const scrollFades = useScrollEdgeFades({
         enabledEdges: { top: true, bottom: true },
@@ -1094,7 +1094,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         filesEditorNativeCodeMirrorEnabled: filesEditorNativeCodeMirrorEnabled === true,
         filesEditorAutoSave: filesEditorAutoSave === true,
         filesEditorFormatOnSave,
-        filesEditorChangeDebounceMs: typeof filesEditorChangeDebounceMs === 'number' ? filesEditorChangeDebounceMs : 0,
+        filesEditorChangeDebounceMs: DEFAULT_CODE_EDITOR_CHANGE_DEBOUNCE_MS,
         mountedRef, refreshAll, readFileForSave, publishSavedFile, persistedDraft: persistedDraft ?? null, persistDraft,
         initialEditing: !evidenceOnly && fileView.mode === 'edit', onStopEditing: stopEditing,
         panePersistenceFailed: pane.persistenceFailed, agentName: editorAttribution.agentName,
@@ -2008,8 +2008,6 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                             accessory={editorAccessoryWithLanguage}
                             inlineComment={editorComment.comment}
                             wrapLines={effectiveWrapLines} showLineNumbers={showLineNumbers}
-                            changeDebounceMs={typeof filesEditorChangeDebounceMs === 'number' ? filesEditorChangeDebounceMs : undefined}
-                            bridgeMaxChunkBytes={typeof filesEditorBridgeMaxChunkBytes === 'number' ? filesEditorBridgeMaxChunkBytes : undefined}
                             onReady={onCodeEditorReady} onEditorHandleChange={onRawMarkdownHandleChange} initialLine={initialLine}
                         />
                     ) : (
@@ -2032,8 +2030,6 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                         history={editorState.history}
                         wrapLines={effectiveWrapLines}
                         showLineNumbers={showLineNumbers}
-                        changeDebounceMs={typeof filesEditorChangeDebounceMs === 'number' ? filesEditorChangeDebounceMs : undefined}
-                        bridgeMaxChunkBytes={typeof filesEditorBridgeMaxChunkBytes === 'number' ? filesEditorBridgeMaxChunkBytes : undefined}
                         changeMarkers={changeMarkers}
                         accessory={editorAccessoryWithLanguage}
                         peek={editorPeek}

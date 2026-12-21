@@ -71,15 +71,10 @@ describe('CodeView', () => {
         );
     });
 
-    it('skips JSON.parse inference when code exceeds the configured max bytes', async () => {
+    it('skips JSON.parse inference when code exceeds the owner budget', async () => {
         codeBlockSpy.mockClear();
-        useSettingSpy.mockImplementation((key: string) => {
-            if (key === 'filesCodeViewJsonInferenceMaxBytes') return 10;
-            return null;
-        });
-
         const { CodeView } = await import('./CodeView');
-        const bigJsonLike = `{${'a'.repeat(100)}}`;
+        const bigJsonLike = `{${'a'.repeat(40_001)}}`;
 
         const parseSpy = vi.spyOn(JSON, 'parse');
         parseSpy.mockImplementation(() => {

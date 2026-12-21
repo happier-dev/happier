@@ -62,8 +62,6 @@ vi.mock('react-native-webview', async () => {
 const settingsState = vi.hoisted(() => ({
     markdownRichEditor: true,
     markdownDefaultEditMode: 'rich' as 'raw' | 'rich',
-    maxBytes: 1_000_000,
-    htmlRoundTripMaxBytes: 200_000,
 }));
 
 vi.mock('@/hooks/server/useFeatureEnabled', () => ({
@@ -103,8 +101,6 @@ async function renderScreen(element: React.ReactElement) {
     storage.setState((state) => ({ settings: {
         ...state.settings,
         markdownDefaultEditMode: settingsState.markdownDefaultEditMode,
-        filesMarkdownRichEditorMaxBytes: settingsState.maxBytes,
-        filesMarkdownRichEditorHtmlRoundTripMaxBytes: settingsState.htmlRoundTripMaxBytes,
     } }));
     return renderTestScreen(element);
 }
@@ -116,8 +112,6 @@ function makeRef(handle: TextEditorHandle | null = null): React.MutableRefObject
 beforeEach(() => {
     settingsState.markdownRichEditor = true;
     settingsState.markdownDefaultEditMode = 'rich';
-    settingsState.maxBytes = 1_000_000;
-    settingsState.htmlRoundTripMaxBytes = 200_000;
     captured.state = null;
 });
 

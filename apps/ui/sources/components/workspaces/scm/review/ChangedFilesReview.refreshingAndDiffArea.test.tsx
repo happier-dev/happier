@@ -860,13 +860,11 @@ describe('ChangedFilesReview', () => {
     it('enables virtualization for large diffs above the byte threshold when review comments are disabled', async () => {
         wrapLinesInDiffsSetting = true;
         showLineNumbersSetting = true;
-        inlineVirtualizationLineThresholdSetting = 50_000;
-        inlineVirtualizationByteThresholdSetting = 100;
 
         sessionScmDiffFileSpy.mockClear();
         sessionScmDiffFileSpy.mockImplementation(async (_sessionId: string, req: any) => ({
             success: true,
-            diff: `diff --git a/${req.path} b/${req.path}\n--- a/${req.path}\n+++ b/${req.path}\n@@\n+${'a'.repeat(2_000)}\n`,
+            diff: `diff --git a/${req.path} b/${req.path}\n--- a/${req.path}\n+++ b/${req.path}\n@@\n+${'a'.repeat(120_001)}\n`,
             error: null,
         }));
 

@@ -107,10 +107,10 @@ describe('MarkdownView code block wrapping', () => {
     });
 
     it.each([
-        { label: 'over-budget', budget: 1, content: 'a long plain line '.repeat(30) },
-        { label: 'empty', budget: 1_000_000, content: '' },
-    ])('keeps wrapping available for $label diff fences', async ({ budget, content }) => {
-        storage.getState().applySettingsLocal({ filesDiffTokenizationMaxBytes: budget, filesDiffSyntaxHighlightingMode: 'off' });
+        { label: 'over-budget', content: 'a'.repeat(250_001) },
+        { label: 'empty', content: '' },
+    ])('keeps wrapping available for $label diff fences', async ({ content }) => {
+        storage.getState().applySettingsLocal({ filesDiffSyntaxHighlightingMode: 'off' });
         const screen = await renderScreen(<MarkdownView markdown={'```diff\n' + content + '\n```'} />);
         await screen.pressByTestIdAsync('code-wrap-lines-toggle');
         expect(screen.findAllByTestId('markdown-code-block-scroll')).toHaveLength(0);

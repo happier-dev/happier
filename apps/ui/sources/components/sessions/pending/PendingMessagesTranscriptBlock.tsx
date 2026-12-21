@@ -1,3 +1,4 @@
+import { PENDING_MESSAGE_COLLAPSED_LINES, PENDING_QUEUE_MAX_HEIGHT_PX } from './pendingQueueContentClipping';
 import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
 import { isSessionReactionWakeLocalIdV1, readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { executeSessionMessageReactionAction } from '@/components/sessions/transcript/reactions/executeSessionMessageReactionAction';
@@ -290,37 +291,11 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         )
     );
 
-    const maxHeightSetting = useSetting('transcriptPendingQueueMaxHeightPx');
-    const maxHeightPx =
-        typeof maxHeightSetting === 'number' && Number.isFinite(maxHeightSetting)
-            ? Math.max(1, Math.trunc(maxHeightSetting))
-            : settingsDefaults.transcriptPendingQueueMaxHeightPx;
-
-    const expandedMaxHeightSetting = useSetting('transcriptPendingQueueExpandedMaxHeightPx');
-    const expandedMaxHeightPx =
-        typeof expandedMaxHeightSetting === 'number' && Number.isFinite(expandedMaxHeightSetting)
-            ? Math.max(maxHeightPx, Math.trunc(expandedMaxHeightSetting))
-            : Math.max(maxHeightPx, settingsDefaults.transcriptPendingQueueExpandedMaxHeightPx);
-
-    const collapseThresholdCharsSetting = useSetting('transcriptPendingMessageCollapseThresholdChars');
-    const collapseThresholdChars =
-        typeof collapseThresholdCharsSetting === 'number' && Number.isFinite(collapseThresholdCharsSetting)
-            ? Math.max(0, Math.trunc(collapseThresholdCharsSetting))
-            : settingsDefaults.transcriptPendingMessageCollapseThresholdChars;
-
-    const collapsedLinesSetting = useSetting('transcriptPendingMessageCollapsedLines');
-    const collapsedLines =
-        typeof collapsedLinesSetting === 'number' && Number.isFinite(collapsedLinesSetting)
-            ? Math.max(1, Math.trunc(collapsedLinesSetting))
-            : settingsDefaults.transcriptPendingMessageCollapsedLines;
-
-    // The recycler measures mounted rows for drag geometry. This estimate seeds the initial
-    // scroll extent and the block's viewport height before that measurement arrives.
-    const reorderRowHeightSetting = useSetting('transcriptPendingQueueReorderRowHeightPx');
-    const reorderEstimatedRowHeightPx =
-        typeof reorderRowHeightSetting === 'number' && Number.isFinite(reorderRowHeightSetting)
-            ? Math.max(24, Math.trunc(reorderRowHeightSetting))
-            : settingsDefaults.transcriptPendingQueueReorderRowHeightPx;
+    const maxHeightPx = PENDING_QUEUE_MAX_HEIGHT_PX;
+    const expandedMaxHeightPx = 520;
+    const collapseThresholdChars = 160;
+    const collapsedLines = PENDING_MESSAGE_COLLAPSED_LINES;
+    const reorderEstimatedRowHeightPx = 72;
 
     const pendingQueueDeliveryTimingSetting = useSetting('sessionPendingQueueDeliveryTiming');
     const pendingQueueDeliveryTiming =

@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
-import { useSetting } from '@/sync/store/settingsReadHooks';
 import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
 
 
@@ -18,15 +17,13 @@ export const CodeView = React.memo<CodeViewProps>(({
     findRanges,
     wrap = false,
 }) => {
-    const jsonInferenceMaxBytes = useSetting('filesCodeViewJsonInferenceMaxBytes') as number | null;
 
     const resolvedLanguage = React.useMemo(() => {
         if (typeof language === 'string' && language.trim()) return language.trim();
         const trimmed = String(code ?? '').trim();
         if (!trimmed) return null;
         // Best-effort: infer JSON for common tool input/output blocks (frequently `JSON.stringify`).
-        const budget = typeof jsonInferenceMaxBytes === 'number' ? jsonInferenceMaxBytes : 0;
-        const canInferJson = budget > 0 && trimmed.length <= budget;
+        const canInferJson = trimmed.length <= 40_000;
 
         if (canInferJson && (trimmed.startsWith('{') || trimmed.startsWith('['))) {
             try {
@@ -37,7 +34,7 @@ export const CodeView = React.memo<CodeViewProps>(({
             }
         }
         return null;
-    }, [code, jsonInferenceMaxBytes, language]);
+    }, [code, language]);
 
     return (
         <CodeBlockView

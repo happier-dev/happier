@@ -51,9 +51,6 @@ beforeEach(async () => {
     fixture.setSnapshot(fileViewSnapshot({ rootPath: '/repo' }));
     fixture.storage.getState().applySettingsLocal({
         wrapLinesInDiffs: true, showLineNumbers: true,
-        scmReviewMaxFiles: 1, scmReviewMaxChangedLines: 2000,
-        scmReviewPrefetchAheadCountWeb: 1, scmReviewPrefetchBehindCountWeb: 1,
-        scmReviewPrefetchDebounceMs: 0,
     });
     fixture.storage.setState({ isDataReady: true });
 });
@@ -88,7 +85,9 @@ async function expectWebControls() {
 async function reportVisibleFile(index: number) {
     const props = await diffListProps();
     await act(async () => props.onViewableItemsChanged?.({ viewableItems: [{ index }] }));
-    await flushHookEffects({ cycles: 2 });
+    await vi.waitFor(async () => {
+        expect((await diffListProps()).expandedKeys.has(props.files[index]!.key)).toBe(true);
+    });
 }
 
 describe('SessionCommitDetailsView', () => {
@@ -123,18 +122,6 @@ describe('SessionCommitDetailsView', () => {
         expect(diffRequests()).toHaveLength(1);
         expect((await diffListProps()).virtualizeFileList).toBe(true);
         expect(screen.tree.root.findAllByType(VirtualizedList)).toHaveLength(1);
-        await expectWebControls();
-    });
-
-    it('tracks the first visible file as the large-review expansion anchor', async () => {
-        diffResponse.mockResolvedValueOnce({ success: true, diff: commitDiff(3) });
-        fixture.storage.getState().applySettingsLocal({ scmReviewPrefetchAheadCountWeb: 0, scmReviewPrefetchBehindCountWeb: 0 });
-        await renderCommitDetailsView();
-        const initial = await diffListProps();
-        expect(initial.files).toHaveLength(3);
-        expect([...initial.expandedKeys]).toEqual([initial.files[0]!.key]);
-        await reportVisibleFile(1);
-        expect([...(await diffListProps()).expandedKeys]).toEqual([initial.files[1]!.key]);
         await expectWebControls();
     });
 
@@ -201,20 +188,19 @@ describe('SessionCommitDetailsView', () => {
     });
 
     it('starts large commits with the initial bounded prefetch window expanded', async () => {
-        diffResponse.mockResolvedValueOnce({ success: true, diff: commitDiff(4) });
+        diffResponse.mockResolvedValueOnce({ success: true, diff: commitDiff(30) });
         await renderCommitDetailsView();
         const props = await diffListProps();
-        expect([...props.expandedKeys]).toEqual(props.files.slice(0, 3).map(file => file.key));
+        expect([...props.expandedKeys]).toEqual(props.files.slice(0, 23).map(file => file.key));
         expect(props.onViewableItemsChanged).toEqual(expect.any(Function));
     });
 
     it('tracks the bounded prefetch window around the first visible file', async () => {
-        diffResponse.mockResolvedValueOnce({ success: true, diff: commitDiff(8) });
-        fixture.storage.getState().applySettingsLocal({ scmReviewPrefetchAheadCountWeb: 1, scmReviewPrefetchBehindCountWeb: 2 });
+        diffResponse.mockResolvedValueOnce({ success: true, diff: commitDiff(50) });
         await renderCommitDetailsView();
         const initial = await diffListProps();
-        expect(initial.files).toHaveLength(8);
-        await reportVisibleFile(5);
-        expect([...(await diffListProps()).expandedKeys]).toEqual(initial.files.slice(3, 7).map(file => file.key));
+        expect(initial.files).toHaveLength(50);
+        await reportVisibleFile(25);
+        expect([...(await diffListProps()).expandedKeys]).toEqual(initial.files.slice(17, 40).map(file => file.key));
     });
 });

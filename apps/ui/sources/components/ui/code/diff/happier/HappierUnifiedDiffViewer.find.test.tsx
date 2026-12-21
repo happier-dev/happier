@@ -9,8 +9,7 @@ import { act } from 'react-test-renderer';
 
 installCodeViewCommonModuleMocks();
 const initialSettings = storage.getState().settings;
-beforeEach(() => storage.setState({ settings: { ...initialSettings, filesDiffFoldingEnabled: true,
-    filesDiffFoldingContextThreshold: 4, filesDiffFoldingContextRadius: 1 } }));
+beforeEach(() => storage.setState({ settings: { ...initialSettings, filesDiffFoldingEnabled: true } }));
 afterEach(() => {
     storage.setState({ settings: initialSettings });
     vi.unstubAllGlobals();
@@ -26,7 +25,7 @@ const textOf = (node: unknown): string => {
 describe('unified diff Find reveal', () => {
     it('lands after a folded match is revealed and its row is measured, even after the old retry window', async () => {
         const { HappierUnifiedDiffViewer } = await import('./HappierUnifiedDiffViewer');
-        const unifiedDiff = ['@@ -1,11 +1,11 @@', ...Array.from({ length: 10 }, (_, index) => ` context ${index}`), '-old', '+new'].join('\n');
+        const unifiedDiff = ['@@ -1,21 +1,21 @@', ...Array.from({ length: 20 }, (_, index) => ` context ${index}`), '-old', '+new'].join('\n');
         const target = buildCodeLinesFromUnifiedDiff({ unifiedDiff }).find(line => line.renderCodeText === 'context 5')!;
         const screen = await renderScreen(<HappierUnifiedDiffViewer mode="unified" unifiedDiff={unifiedDiff} virtualized={false} />);
         expect(screen.tree.root.findAll(node => typeof node.type === 'string' && node.props.nativeID?.endsWith(`-${target.id}`))).toHaveLength(0);
@@ -54,7 +53,7 @@ describe('unified diff Find reveal', () => {
 
     it('opens the context region holding the current match through the canonical fold owner', async () => {
         const { HappierUnifiedDiffViewer } = await import('./HappierUnifiedDiffViewer');
-        const unifiedDiff = ['@@ -1,11 +1,11 @@', ...Array.from({ length: 10 }, (_, index) => ` context ${index}`), '-old', '+new'].join('\n');
+        const unifiedDiff = ['@@ -1,21 +1,21 @@', ...Array.from({ length: 20 }, (_, index) => ` context ${index}`), '-old', '+new'].join('\n');
         const target = buildCodeLinesFromUnifiedDiff({ unifiedDiff }).find((line) => line.renderCodeText === 'context 5')!;
         const screen = await renderScreen(<HappierUnifiedDiffViewer mode="unified" unifiedDiff={unifiedDiff}
             virtualized={false} findActive={true} scrollToLineId={target.id}
@@ -64,12 +63,10 @@ describe('unified diff Find reveal', () => {
         expect(current[current.length - 1].children.join('')).toBe('context 5');
         const foldAgain = screen.findByTestId('diff-find-fold-again');
         expect(foldAgain).not.toBeNull();
-        // Radius 1 keeps the first and last of the ten context lines, so eight were hidden and Find opened all of them.
-        expect(textOf(screen.findByTestId('diff-find-opened-fold'))).toMatch(/\b8\b/);
+        // Find opens the folded middle while each edge retains three context lines.
+        expect(textOf(screen.findByTestId('diff-find-opened-fold'))).toMatch(/\b14\b/);
         await act(async () => { await screen.pressByTestId('diff-find-fold-again'); });
         expect(screen.tree.root.findAll((node) => node.props.testID === 'find-match-current')).toHaveLength(0);
         expect(storage.getState().settings.filesDiffFoldingEnabled).toBe(true);
-        expect(storage.getState().settings.filesDiffFoldingContextThreshold).toBe(4);
-        expect(storage.getState().settings.filesDiffFoldingContextRadius).toBe(1);
     });
 });

@@ -1,3 +1,4 @@
+import { DIFF_FILE_LIST_VIRTUALIZATION_MIN_FILES } from '@/components/ui/code/diff/diffViewerTypes';
 import { Typography } from '@/constants/Typography';
 import * as React from 'react';
 import { Platform, Pressable, View } from 'react-native';
@@ -43,14 +44,10 @@ export const ToolFileDiffListView = React.memo<ToolFileDiffListViewProps>(({
     const listRef = React.useRef<DiffFilesListViewHandle>(null);
     const showLineNumbersInToolViews = useSetting('showLineNumbersInToolViews');
     const wrapLines = useSetting('wrapLinesInDiffs');
-    const fileListVirtualizationMinFilesSetting = useSetting('filesDiffFileListVirtualizationMinFiles');
     const sessionId = typeof sessionIdProp === 'string' && sessionIdProp.trim() ? sessionIdProp.trim() : null;
     const effectiveDetailLevel = detailLevel ?? 'summary';
 
-    const fileListVirtualizationMinFiles = typeof fileListVirtualizationMinFilesSetting === 'number' && fileListVirtualizationMinFilesSetting > 0
-        ? fileListVirtualizationMinFilesSetting
-        : (settingsDefaults.filesDiffFileListVirtualizationMinFiles as number);
-    const virtualizeFileList = files.length >= fileListVirtualizationMinFiles;
+    const virtualizeFileList = files.length >= DIFF_FILE_LIST_VIRTUALIZATION_MIN_FILES;
 
     const { expandedKeys, allExpanded, setAllExpanded, toggleExpanded } = useDiffFilesExpansionState({
         files,

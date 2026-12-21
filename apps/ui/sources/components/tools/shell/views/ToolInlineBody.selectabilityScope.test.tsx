@@ -18,7 +18,6 @@ installToolShellCommonModuleMocks({
       importOriginal,
       overrides: {
         useSetting: createUseSettingMock({ fallback: (key) => {
-          if (key === 'filesDiffTokenizationMaxBytes') return 128;
           return undefined;
         } }),
       },
@@ -221,7 +220,7 @@ describe('ToolInlineBody (text selection scope)', () => {
       '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext'
     );
     const rowMutation = vi.fn();
-    const large = 'x'.repeat(2_000);
+    const large = 'x'.repeat(250_500);
     const tool: any = {
       id: 't-large',
       name: 'UnknownTool',
@@ -251,7 +250,7 @@ describe('ToolInlineBody (text selection scope)', () => {
 
     const renderedCode = screen.findAllByType('CodeView' as any).map((node) => String(node.props.code));
     expect(renderedCode).toHaveLength(2);
-    expect(renderedCode.every((code) => code.length < 500)).toBe(true);
+    expect(renderedCode.every((code) => code.length < large.length)).toBe(true);
     expect(screen.getTextContent()).toContain('toolView.showFullContent');
 
     const showFull = screen.findAllByType('Pressable' as any)

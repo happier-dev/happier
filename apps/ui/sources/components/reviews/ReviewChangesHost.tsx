@@ -25,7 +25,7 @@ import { useCheckoutReachability, describeCheckoutUnreachable } from '@/componen
 import { requestActiveReviewFileForComparison } from '@/components/workspaces/scm/review/activeReviewFile';
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import { Modal } from '@/modal';
-import { useScmReviewLimits } from '@/scm/review/useScmReviewLimits';
+import { SCM_REVIEW_LIMITS } from '@/scm/review/scmReviewLimits';
 import { scmReviewComparisonOfSource } from '@/sync/domains/scm/diffSummary/selection';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -212,7 +212,7 @@ function BoundReviewChanges(props: ReviewChangesHostProps & Readonly<{
         source: readingMarks && props.view === 'files'
             ? { repositoryRootPath: cwd, source: capture.input.source, changeKeys: [] } : undefined,
         observation: 'keyed' });
-    const limits = useScmReviewLimits();
+    const limits = SCM_REVIEW_LIMITS;
     const saveGutterComment = useReviewCommentDraftWriter(scope, props.reviewId, props.roundOrdinal);
     const openFile = React.useCallback((path: string) => {
         if (props.onOpenFile) props.onOpenFile(path);

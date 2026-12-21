@@ -3,7 +3,7 @@ import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationEr
 const MANAGED_STASH_RETRY_BASE_INTERVAL_MS = 1_000;
 const MANAGED_STASH_RETRY_STEP_INTERVAL_MS = 1_000;
 const MANAGED_STASH_RETRY_MAX_INTERVAL_FLOOR_MS = 1_000;
-const MANAGED_STASH_RETRY_MAX_INTERVAL_CEILING_MS = 10_000;
+export const MANAGED_STASH_RETRY_MAX_INTERVAL_CEILING_MS = 10_000;
 const DEFAULT_SCM_REFRESH_INTERVAL_MS = 60_000;
 
 export function isManagedStashTransientErrorCode(errorCode: string | null | undefined): boolean {

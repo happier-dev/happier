@@ -160,7 +160,6 @@ vi.mock('@expo/vector-icons', () => ({
 
 let thinkingDisplayMode: 'inline' | 'tool' | 'hidden' = 'inline';
 let thinkingInlinePresentation: 'full' | 'summary' = 'full';
-let filesImagePreviewMaxBytes: number | null = null;
 let toolViewTimelineChromeMode: 'activity_feed' | 'cards' | null = null;
 let disposeReviewHome: (() => Promise<void>) | null = null;
 
@@ -169,7 +168,6 @@ afterEach(async () => {
     routerPushSpy.mockReset();
     thinkingDisplayMode = 'inline';
     thinkingInlinePresentation = 'full';
-    filesImagePreviewMaxBytes = null;
     toolViewTimelineChromeMode = null;
     standardCleanup();
     await disposeReviewHome?.();
@@ -278,7 +276,6 @@ async function renderScreen(element: React.ReactElement, input: Parameters<typeo
     getStorage().setState({ settings: { ...getStorage().getState().settings,
         sessionThinkingDisplayMode: thinkingDisplayMode,
         sessionThinkingInlinePresentation: thinkingInlinePresentation,
-        filesImagePreviewMaxBytes: filesImagePreviewMaxBytes ?? settingsDefaults.filesImagePreviewMaxBytes,
         toolViewTimelineChromeMode: toolViewTimelineChromeMode ?? 'cards' } });
     return renderWithSessionTranscriptSource(element, createStructuredTranscriptSource(input));
 }
@@ -1254,10 +1251,9 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
         expect(screen.tree.toJSON()).toBeNull();
     });
 
-    it('renders a placeholder tile for inline image attachments when filesImagePreviewMaxBytes is tiny', async () => {
+    it('renders a placeholder tile for inline image attachments when the attachment exceeds the preview budget', async () => {
         const { MessageView } = await import('./MessageView');
 
-        filesImagePreviewMaxBytes = 1;
 
         const path = '.happier/uploads/messages/m2/file.png';
         const message: any = {
@@ -1270,7 +1266,7 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
                 '',
                 'Attachments: open and analyze these files before answering.',
                 '[attachments]',
-                `- ${path} (file.png, image/png, 10 bytes)`,
+                `- ${path} (file.png, image/png, 16777217 bytes)`,
                 '[/attachments]',
             ].join('\n'),
             displayText: 'hello',
@@ -1279,7 +1275,7 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
                     kind: 'attachments.v1',
                     payload: {
                         attachments: [
-                            { name: 'file.png', path, mimeType: 'image/png', sizeBytes: 10, sha256: 'h2' },
+                            { name: 'file.png', path, mimeType: 'image/png', sizeBytes: 16 * 1024 * 1024 + 1, sha256: 'h2' },
                         ],
                     },
                 },

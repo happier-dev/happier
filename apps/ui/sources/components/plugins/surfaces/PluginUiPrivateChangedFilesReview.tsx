@@ -17,7 +17,7 @@ import {
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useScmReviewLimits } from '@/scm/review/useScmReviewLimits';
+import { SCM_REVIEW_LIMITS } from '@/scm/review/scmReviewLimits';
 
 type ReviewProps = React.ComponentProps<typeof ChangedFilesReview>;
 const NO_ATTRIBUTED_FILES: ReviewProps['sessionAttributedFiles'] = [];
@@ -53,7 +53,7 @@ export function PluginUiPrivateChangedFilesReview(
 ): React.ReactElement {
   const { theme } = useUnistyles();
   const layout = useScmComparisonLayout();
-  const { maxFiles, maxChangedLines } = useScmReviewLimits();
+  const { maxFiles, maxChangedLines } = SCM_REVIEW_LIMITS;
   const previous = React.useRef<{
     files: ScmFileStatus[];
     snapshot: ReturnType<typeof projectChangedFilesAsScmSnapshot>;

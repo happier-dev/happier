@@ -1,3 +1,4 @@
+import { SCM_SESSION_REFRESH_INTERVAL_MS } from '@/scm/scmStatusSync';
 import { buildTeamCredentialModelPickerSections, retainedTeamModelUnavailableReason } from "@/components/sessions/modelPicker/buildTeamCredentialModelPickerSections";
 import { MachineRowMark } from '@/components/sessions/new/components/machineSelection/MachineSelectionRowAccessory';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
@@ -1254,11 +1255,6 @@ export function useSessionComposerController({
     }, [durableModelSelectionIntentUpdatedAt, modelPublicationRequiresRestart, modelSelectionDisposition?.selectionTransitionPending,
         modelSelectionDisposition?.activeRouteSelection, modelSelectionDisposition?.proposedSelectionV2,
         modelSelectionDisposition?.proposedSelection, modelTransitionActionRequired, providerLaunchBinding?.managedPurposeBindings]);
-    const scmSessionAutoRefreshIntervalMsSetting = useSetting('scmSessionAutoRefreshIntervalMs' as any);
-    const scmSessionAutoRefreshIntervalMs =
-        typeof scmSessionAutoRefreshIntervalMsSetting === 'number' && Number.isFinite(scmSessionAutoRefreshIntervalMsSetting) && scmSessionAutoRefreshIntervalMsSetting >= 5_000
-            ? scmSessionAutoRefreshIntervalMsSetting
-            : 5 * 60 * 1000;
     // Full Agent Settings belong to deferred details; the retained Session reads its visible policy inputs.
     const settings = useSettingsValues([
         'backendEnabledByTargetKey',
@@ -3048,7 +3044,7 @@ export function useSessionComposerController({
         },
     });
 
-    useScmSessionAutoRefresh({ sessionId, serverId: sessionRouteServerId, intervalMs: scmSessionAutoRefreshIntervalMs });
+    useScmSessionAutoRefresh({ sessionId, serverId: sessionRouteServerId, intervalMs: SCM_SESSION_REFRESH_INTERVAL_MS });
 
     // This view already holds its own Session's exact Home-qualified identity.
     // Only a different, genuinely unqualified target consults the fail-closed

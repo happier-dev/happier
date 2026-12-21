@@ -1,3 +1,4 @@
+import { TRANSCRIPT_STREAMING_SETTLE_DELAY_MS } from './transcriptSessionCommon';
 import { useOptionalSessionTranscriptSource, useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { sync } from '@/sync/sync';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
@@ -1685,7 +1686,7 @@ function AgentTextBlock(props: {
   const transcriptStreamingSettleDelayMs =
       typeof transcriptStreamingSettleDelayMsRaw === 'number' && Number.isFinite(transcriptStreamingSettleDelayMsRaw)
           ? Math.max(0, Math.trunc(transcriptStreamingSettleDelayMsRaw))
-          : settingsDefaults.transcriptStreamingSettleDelayMs;
+          : TRANSCRIPT_STREAMING_SETTLE_DELAY_MS;
   const transcriptStreamingPartialOutputEnabled =
       typeof transcriptStreamingPartialOutputEnabledRaw === 'boolean'
           ? transcriptStreamingPartialOutputEnabledRaw

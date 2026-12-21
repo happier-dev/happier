@@ -279,3 +279,5 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 type PreviewLifetime = Pick<ServerAccountScopeLifetime, 'isCurrent' | 'onRetire'>;
 type Retirement = ReturnType<PreviewLifetime['onRetire']>;
 
+
+export const FILE_PREVIEW_MAX_BYTES = 16 * 1024 * 1024;

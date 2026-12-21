@@ -1,3 +1,4 @@
+import { RICH_MARKDOWN_MAX_BYTES, RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES } from './core/eligibility/markdownRichEligibility';
 import * as React from 'react';
 
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
@@ -53,8 +54,6 @@ export function useMarkdownEditMode(input: Readonly<{
 }>): MarkdownEditModeState {
     const markdownRichEditorEnabled = useFeatureEnabled('files.markdownRichEditor');
     const markdownDefaultEditMode = useSetting('markdownDefaultEditMode');
-    const maxBytes = useSetting('filesMarkdownRichEditorMaxBytes');
-    const htmlRoundTripMaxBytes = useSetting('filesMarkdownRichEditorHtmlRoundTripMaxBytes');
 
     // Remount nonce so a mode TOGGLE forces a clean surface remount (R-A12).
     const [markdownModeResetNonce, setMarkdownModeResetNonce] = React.useState(0);
@@ -78,8 +77,8 @@ export function useMarkdownEditMode(input: Readonly<{
     const eligibilityText = useMarkdownLiveValue(seedText, input.liveValue, input.active);
     const eligibility = useRichEligibility(eligibilityText, {
         language: markdownRichEditorEnabled ? input.language : null,
-        maxBytes,
-        htmlRoundTripMaxBytes,
+        maxBytes: RICH_MARKDOWN_MAX_BYTES,
+        htmlRoundTripMaxBytes: RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES,
     });
 
     const richEligible = eligibility.eligible;

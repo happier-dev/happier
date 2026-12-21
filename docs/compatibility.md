@@ -8704,6 +8704,14 @@ Account/Home-scoped runtime memory, not in Account Settings. The never-shipped
 `executionMachine.autoMachineId` field is dropped by the stored Voice reader;
 an explicit fixed machine choice remains an Account preference.
 
+### Retained App tuning fields (0.3 development)
+
+The App's source-control, file-rendering and transcript tuning fields remain
+readable for older settings documents. Current runtime owners supply those
+budgets, and new pending deltas cannot author the retained fields. Writeback and
+history restore preserve their latest raw values for older App readers.
+The seven Advanced Transcript controls continue to sync as Account preferences.
+
 ### Settings alias contraction (0.3 development)
 
 The canonical Account Settings catalog no longer admits the historical preference

@@ -34,7 +34,7 @@ export type MarkdownRichEligibility = Readonly<{
 export type EvaluateMarkdownRichEligibilityOptions = Readonly<{
     /** Detected language for the file (`'markdown'` for plain `.md`; `'mdx'`/other → blocked). */
     language: string | null;
-    /** Body byte budget for offering rich at all (`filesMarkdownRichEditorMaxBytes`). */
+    /** Body byte budget for offering rich at all. */
     maxBytes: number;
     /** Body byte budget below which the expensive HTML round-trip runs (`…HtmlRoundTripMaxBytes`). */
     htmlRoundTripMaxBytes: number;
@@ -115,6 +115,9 @@ const ELIGIBLE: MarkdownRichEligibility = { eligible: true };
  *
  * @see §5.3 of the unification plan for the verified ordering.
  */
+export const RICH_MARKDOWN_MAX_BYTES = 256_000;
+export const RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES = 50_000;
+
 export function evaluateMarkdownRichEligibility(
     raw: string,
     opts: EvaluateMarkdownRichEligibilityOptions,

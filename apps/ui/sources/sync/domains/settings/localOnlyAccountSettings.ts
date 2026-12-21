@@ -1,5 +1,5 @@
 import type { Settings } from '@/sync/domains/settings/settings';
-import { isAccountSettingsReadOnlySourceKeyV1, isRetiredAccountSettingsRootKey } from '@happier-dev/protocol/account/settings/accountSettings';
+import { isAccountSettingsReadOnlySourceKeyV1, isRetiredAccountSettingsRootKey, isRetainedAccountRuntimeTuningKey } from '@happier-dev/protocol/account/settings/accountSettings';
 
 import {
     parseLocalAccountSettings,
@@ -28,7 +28,7 @@ export function stripReadOnlyAccountSettingsDelta<T extends object>(delta: T): T
     const next = { ...delta } as T & Record<string, unknown>;
     for (const key of Object.keys(next)) {
         if (isAccountSettingsReadOnlySourceKeyV1(key) || isRetiredAccountSettingsRootKey(key)
-            || key === 'currentRememberedEngineSelectionsByScopeV1') delete next[key];
+            || isRetainedAccountRuntimeTuningKey(key) || key === 'currentRememberedEngineSelectionsByScopeV1') delete next[key];
     }
     return next;
 }

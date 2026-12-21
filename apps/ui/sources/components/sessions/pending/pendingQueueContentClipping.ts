@@ -52,6 +52,10 @@ import { HAPPIER_PAGE_METRICS, HAPPIER_TYPE_SCALE } from '@happier-dev/plugin-ui
 import { HAPPIER_SPACE_STEPS } from '@happier-dev/plugin-ui/environment';
 import { paintsPendingMessageActionRow, type PendingMessagePresentation } from './pendingMessageVisualState';
 
+export const PENDING_QUEUE_MAX_HEIGHT_PX = 80;
+export const PENDING_MESSAGE_COLLAPSED_LINES = 2;
+
+
 export type PendingQueueMessagePresentation = 'head' | 'backlog';
 
 /**
