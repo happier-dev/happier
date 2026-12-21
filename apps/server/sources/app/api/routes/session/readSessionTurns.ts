@@ -7,7 +7,7 @@ import { isExternalShareableSessionTurnVisible, isSessionTranscriptShareable, re
 import { parseStoredSessionTurns, readStoredSessionTurnAuthorityInput } from '@/app/session/turns/parseSessionTurnState';
 import { inReadSnapshot } from '@/storage/inTx';
 import type { Tx } from '@/storage/inTx';
-import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
 import { resolveSessionAccessForRowsInTx } from '@/app/session/access/sessionAccess';
 type TurnsInput = Readonly<{
     userId: string;
@@ -64,6 +64,8 @@ const SESSION_TURN_READ_SELECT = {
     lastMutationId: true,
 } as const;
 
+const ordinaryTurnReadBindings = { bindingsPerValue: 1, fixedBindings: 2 };
+
 async function readTurnRowsInTx(tx: Tx, input: Readonly<{
     access: Readonly<{ decisions: ReadonlyMap<string, { status: string }>; rows?: TranscriptRows }>;
     sessionIds: readonly string[];
@@ -91,7 +93,7 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
             }
         }
         else if (input.recentCommittedTurns === undefined) {
-            for (const chunk of portableQueryChunks({ values: allowedIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+            for (const chunk of portableQueryChunks({ values: allowedIds, ...ordinaryTurnReadBindings })) {
                 turns.push(...await tx.sessionTurn.findMany({
                     where: { sessionId: { in: [...chunk] } },
                     orderBy: [{ updatedAt: 'asc' }, { createdAt: 'asc' }],
@@ -170,6 +172,9 @@ export async function readSessionTurnsBatch(input: TurnsInput & (
     for (let offset = 0; offset < ids.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
         const batch = ids.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
         try {
+            // Usage supplies the admission and publication witness, leaving only the turn SELECT.
+            const singleStatementRead = input.transcriptAccess !== undefined
+                && batch.length <= portableQueryMaxChunkSize(ordinaryTurnReadBindings);
             const { access, bySession } = await inReadSnapshot(async (tx) => {
                 let access: { rows: TranscriptRows; decisions: ReadonlyMap<string, SessionAccessOperationDecision> };
                 if (input.transcriptAccess) {
@@ -190,7 +195,7 @@ export async function readSessionTurnsBatch(input: TurnsInput & (
                 }
                 return { access, bySession: await readTurnRowsInTx(tx, { access, sessionIds: batch,
                     recentCommittedTurns: input.recentCommittedTurns, turnIds: input.turnIds }) };
-            });
+            }, { singleStatementRead });
             for (const [id, result] of projectTurns(batch, access, bySession, input.recentCommittedTurns)) results.set(id, result);
         } catch (reason) {
             for (const sessionId of batch) results.set(sessionId, { status: 'rejected', reason });
