@@ -13,7 +13,7 @@ import type { SessionAccessAuthentication } from "@/app/session/access/sessionAc
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_MAX_PAGE_SIZE_V1, type DiscussionAttentionQueryV1,
     type DiscussionAttentionResponseV1 } from '@happier-dev/protocol/discussions/api';
 import { discussionCandidateIdsSql, readDiscussionAttentionAccessInTx } from './access';
-import { countUnreadSummariesForAccountsInTx, countUnreadSummaryInTx, DISCUSSION_MESSAGE_SELECT, discussionUnreadMessageAuthorSql, type AdmittedDiscussionMessageRow, type DiscussionCursorRow, type DiscussionMessageActors, type DiscussionMessageRow } from './projection';
+import { countUnreadSummariesForAccountsInTx, countUnreadSummaryInTx, DISCUSSION_MESSAGE_SELECT, discussionUnreadMessageAuthorSql, isDiscussionCursorBehind, type AdmittedDiscussionMessageRow, type DiscussionCursorRow, type DiscussionMessageActors, type DiscussionMessageRow } from './projection';
 import { projectDiscussionsForViewerInTx, projectReadableMessageGroupsInTx } from './queries';
 import { decodeDiscussionListCursorV1, encodeDiscussionListCursorV1 } from './pagination';
 import { admitArtifactEditProposalDecisionInTx } from '@/app/artifacts/artifactEditProposalService';
@@ -359,11 +359,11 @@ export async function loadDiscussionAttentionForAccountsInTx(tx: Tx, params: Rea
         : await listSessionIdsWithDiscussionCursorsInTx(tx, { accountIds });
     if (sessionIds.length === 0) return result;
 
-    const discussions: Array<{ id: string; anchorSessionId: string | null; lastMessageAt: Date }> = [];
+    const discussions: DiscussionAttentionCandidate[] = [];
     for (const chunk of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 2 })) {
         discussions.push(...await tx.discussion.findMany({
             where: { anchorSessionId: { in: [...chunk] }, archivedAt: null },
-            select: { id: true, anchorSessionId: true, lastMessageAt: true },
+            select: DISCUSSION_ATTENTION_CANDIDATE_SELECT,
         }));
     }
     return await loadDiscussionAttentionRowsForAccountsInTx(tx, { ...params, accountIds, discussions, groupBy: "session" });
@@ -383,6 +383,9 @@ export function discussionHasUnreadMessageSql(cursor: Readonly<{
     )`;
 }
 
+const DISCUSSION_ATTENTION_CANDIDATE_SELECT = { id: true, anchorSessionId: true, lastMessageAt: true, messageSeq: true } satisfies Prisma.DiscussionSelect;
+export type DiscussionAttentionCandidate = Prisma.DiscussionGetPayload<{ select: typeof DISCUSSION_ATTENTION_CANDIDATE_SELECT }>;
+
 /**
  * Candidates for exact badge counts. Read access is resolved by the fact owner
  * after this bounded page, in the same snapshot.
@@ -395,10 +398,12 @@ export async function readDiscussionsWithUnreadCursorPageInTx(tx: Tx, input: Rea
     const accountIds = [...new Set(input.accountIds)];
     if (accountIds.length === 0 || input.take <= 0) return [];
     const chunks = portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 8 });
-    const byId = new Map<string, { id: string; anchorSessionId: string | null; lastMessageAt: Date }>();
+    const byId = new Map<string, DiscussionAttentionCandidate>();
     for (const chunk of chunks) {
-        const rows = await tx.$queryRaw<Array<{ id: string; anchorSessionId: string | null; lastMessageAt: Date | number | bigint }>>(sql.sql`
-            SELECT d.id, d.${name('anchorSessionId')}, d.${name('lastMessageAt')}
+        const rows = await tx.$queryRaw<Array<Omit<DiscussionAttentionCandidate, 'lastMessageAt' | 'messageSeq'> & {
+            lastMessageAt: Date | number | bigint; messageSeq: number | bigint;
+        }>>(sql.sql`
+            SELECT d.id, d.${name('anchorSessionId')}, d.${name('lastMessageAt')}, d.${name('messageSeq')}
             FROM ${name('Discussion')} d
             WHERE d.${name('archivedAt')} IS NULL
                 ${input.cursor === undefined ? sql.empty : sql.sql`AND d.id > ${input.cursor}`}
@@ -412,11 +417,12 @@ export async function readDiscussionsWithUnreadCursorPageInTx(tx: Tx, input: Rea
                 )
             ORDER BY d.id ASC LIMIT ${input.take}
         `);
-        for (const { lastMessageAt, ...row } of rows) {
+        for (const { lastMessageAt, messageSeq, ...row } of rows) {
             if (!byId.has(row.id)) {
                 byId.set(row.id, {
                     ...row,
                     lastMessageAt: lastMessageAt instanceof Date ? lastMessageAt : new Date(Number(lastMessageAt)),
+                    messageSeq: Number(messageSeq),
                 });
             }
         }
@@ -428,7 +434,7 @@ export async function readDiscussionsWithUnreadCursorPageInTx(tx: Tx, input: Rea
 /** First-class private attention, independent of source Session existence/access. */
 export async function loadFirstClassDiscussionAttentionForAccountsInTx(tx: Tx, params: Readonly<{
     accountIds: readonly string[];
-    discussions: readonly Readonly<{ id: string; anchorSessionId: string | null; lastMessageAt: Date }>[];
+    discussions: readonly DiscussionAttentionCandidate[];
     authentication: SessionAccessAuthentication;
 }>): Promise<DiscussionAttentionByAccount> {
     return await loadDiscussionAttentionRowsForAccountsInTx(tx, { ...params, groupBy: "discussion" });
@@ -436,7 +442,7 @@ export async function loadFirstClassDiscussionAttentionForAccountsInTx(tx: Tx, p
 
 async function loadDiscussionAttentionRowsForAccountsInTx(tx: Tx, params: Readonly<{
     accountIds: readonly string[];
-    discussions: readonly Readonly<{ id: string; anchorSessionId: string | null; lastMessageAt: Date }>[];
+    discussions: readonly DiscussionAttentionCandidate[];
     groupBy: "session" | "discussion";
     authentication?: SessionAccessAuthentication;
 }>): Promise<DiscussionAttentionByAccount> {
@@ -456,7 +462,7 @@ async function loadDiscussionAttentionRowsForAccountsInTx(tx: Tx, params: Readon
         for (const discussionId of readable) readableDiscussionIds.add(discussionId);
     }
 
-    const cursorRows: Array<{ accountId: string; discussionId: string; lastReadSeq: number }> = [];
+    const cursorRows: Array<DiscussionCursorRow & { accountId: string }> = [];
     if (readableDiscussionIds.size > 0) {
         const discussionIdList = [...readableDiscussionIds];
         const accountChunks = portableQueryChunks({ values: readableAccounts, bindingsPerValue: 1, fixedBindings: 550 });
@@ -478,10 +484,9 @@ async function loadDiscussionAttentionRowsForAccountsInTx(tx: Tx, params: Readon
         }
     }
 
-    const counts = cursorRows.length === 0
-        ? new Map<string, ReadonlyMap<string, { unreadCount: number; unreadMentionCount: number }>>()
-        : await countUnreadSummariesForAccountsInTx(tx, cursorRows.filter(row =>
-            readableByAccount.get(row.accountId)?.has(row.discussionId)));
+    const latestSeqByDiscussion = new Map(discussions.map(row => [row.id, row.messageSeq]));
+    const counts = await countUnreadSummariesForAccountsInTx(tx, cursorRows.filter(row =>
+        readableByAccount.get(row.accountId)?.has(row.discussionId) && isDiscussionCursorBehind(row, latestSeqByDiscussion)));
     for (const accountId of accountIds) {
         result.set(accountId, projectDiscussionAttentionForAccount({
             discussions, counts: counts.get(accountId), readable: readableByAccount.get(accountId) ?? new Set<string>(),
@@ -493,7 +498,7 @@ async function loadDiscussionAttentionRowsForAccountsInTx(tx: Tx, params: Readon
 
 /** One cursor/access derivation, grouped by resource or by Session for its list adapter. */
 function projectDiscussionAttentionForAccount(input: Readonly<{
-    discussions: readonly Readonly<{ id: string; anchorSessionId: string | null; lastMessageAt: Date }>[];
+    discussions: readonly DiscussionAttentionCandidate[];
     counts?: ReadonlyMap<string, { unreadCount: number; unreadMentionCount: number }>;
     readable: ReadonlySet<string>;
     groupBy: "session" | "discussion";
@@ -652,11 +657,11 @@ export async function loadDiscussionSessionFactsForAccountInTx(tx: Tx, params: R
     const empty = { participation: facts, attention: new Map<string, DiscussionAttentionFactsV1>() };
     if (sessionIds.length === 0) return empty;
 
-    const discussions: Array<{ id: string; anchorSessionId: string | null; archivedAt: Date | null; lastMessageAt: Date }> = [];
+    const discussions: Array<DiscussionAttentionCandidate & { archivedAt: Date | null }> = [];
     for (const chunk of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         discussions.push(...await tx.discussion.findMany({
             where: { anchorSessionId: { in: [...chunk] } },
-            select: { id: true, anchorSessionId: true, archivedAt: true, lastMessageAt: true },
+            select: { ...DISCUSSION_ATTENTION_CANDIDATE_SELECT, archivedAt: true },
         }));
     }
     if (discussions.length === 0) return empty;
@@ -690,7 +695,7 @@ export async function loadDiscussionSessionFactsForAccountInTx(tx: Tx, params: R
         });
     }
     const activeDiscussions = discussions.filter(row => row.archivedAt === null && readable?.has(row.id));
-    const cursorRows: Array<{ discussionId: string; lastReadSeq: number }> = [];
+    const cursorRows: DiscussionCursorRow[] = [];
     for (const chunk of portableQueryChunks({
         values: activeDiscussions.map(row => row.id),
         bindingsPerValue: 1,
@@ -701,7 +706,9 @@ export async function loadDiscussionSessionFactsForAccountInTx(tx: Tx, params: R
             select: { discussionId: true, lastReadSeq: true },
         }));
     }
-    const counts = await countUnreadSummaryInTx(tx, params.accountId, cursorRows);
+    const latestSeqByDiscussion = new Map(activeDiscussions.map(row => [row.id, row.messageSeq]));
+    const counts = await countUnreadSummaryInTx(tx, params.accountId,
+        cursorRows.filter(cursor => isDiscussionCursorBehind(cursor, latestSeqByDiscussion)));
     return { participation: facts, attention: projectDiscussionAttentionForAccount({
         discussions: activeDiscussions, counts, readable: readable ?? new Set<string>(), groupBy: "session",
     }) };

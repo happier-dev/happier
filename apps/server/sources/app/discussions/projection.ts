@@ -392,10 +392,8 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
 
     const cursorByDiscussion = new Map(cursors.map((row) => [row.discussionId, row.lastReadSeq]));
 
-    const unreadCursors = cursors.filter(cursor => cursor.lastReadSeq < (latestSeqByDiscussion.get(cursor.discussionId) ?? 0));
-    const unreadByDiscussion = unreadCursors.length > 0
-        ? await countUnreadSummaryInTx(tx, params.viewerAccountId, unreadCursors)
-        : new Map();
+    const unreadByDiscussion = await countUnreadSummaryInTx(tx, params.viewerAccountId,
+        cursors.filter(cursor => isDiscussionCursorBehind(cursor, latestSeqByDiscussion)));
 
     for (const discussion of params.discussions) {
         const latestMessage = latestByDiscussion.get(discussion.id);
@@ -416,6 +414,11 @@ export async function loadDiscussionViewerFactsInTx(tx: Tx, params: Readonly<{
 }
 
 export type DiscussionCursorRow = Readonly<{ discussionId: string; lastReadSeq: number }>;
+
+/** Only cursors behind the Discussion's head can contribute unread messages. */
+export function isDiscussionCursorBehind(cursor: DiscussionCursorRow, latestSeqByDiscussion: ReadonlyMap<string, number>): boolean {
+    return cursor.lastReadSeq < (latestSeqByDiscussion.get(cursor.discussionId) ?? 0);
+}
 
 /** Exclude the viewer's direct posts while retaining Agent posts and erased authors. */
 export function discussionUnreadMessageAuthorSql(viewerAccountId: string | Prisma.Sql): Prisma.Sql {

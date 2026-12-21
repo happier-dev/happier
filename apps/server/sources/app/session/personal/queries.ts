@@ -10,6 +10,7 @@ import {
     loadDiscussionAttentionForAccountsInTx,
     loadFirstClassDiscussionAttentionForAccountsInTx,
     readDiscussionsWithUnreadCursorPageInTx,
+    type DiscussionAttentionCandidate,
 } from "@/app/discussions/attentionFacts";
 import {
     loadSessionPersonalDiscussionFactsInTx,
@@ -253,7 +254,7 @@ export async function countAccountPersonalAttentionRowsForAccountsInTx(
         // Discussion grants and private cursors establish their own attention,
         // including when a source Session is absent, revoked or untracked. An
         // anchor already represented by a counted Session must not count twice.
-        for await (const rows of iterateBoundedSessionPersonalAttentionRows<{ id: string; anchorSessionId: string | null; lastMessageAt: Date }, string>({
+        for await (const rows of iterateBoundedSessionPersonalAttentionRows<DiscussionAttentionCandidate, string>({
             readCandidates: ({ cursor, take }) => readDiscussionsWithUnreadCursorPageInTx(tx, { accountIds, cursor, take }),
             cursorAfter: (rows) => rows[rows.length - 1]?.id ?? "",
             admitCandidates: async (rows) => {

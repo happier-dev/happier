@@ -310,7 +310,8 @@ describe("W28-E Pass 3 dialect-neutral lifecycle SQL cost & correctness contract
         const attention = await captureSqlTelemetry(() => inReadSnapshot((tx) =>
             loadFirstClassDiscussionAttentionForAccountsInTx(tx, {
                 accountIds: [outsider.id],
-                discussions: [{ id: created.value.discussion.id, anchorSessionId: null, lastMessageAt: new Date() }],
+                discussions: [{ id: created.value.discussion.id, anchorSessionId: null, lastMessageAt: new Date(),
+                    messageSeq: created.value.discussion.messageSeq }],
                 authentication,
             }),
         ));

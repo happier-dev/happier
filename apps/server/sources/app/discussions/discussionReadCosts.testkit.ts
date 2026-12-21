@@ -12,7 +12,7 @@ import { createPresentUserSessionAccessAuthentication } from '@/app/session/acce
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { archiveDiscussion, createDiscussion, postDiscussionMessage, renameDiscussion, restoreDiscussion } from './mutations';
 import { getDiscussion, listDiscussions, readDiscussionMessages, readDiscussionSummaries } from './queries';
-import { loadFirstClassDiscussionAttentionForAccountsInTx, readDiscussionAttention } from './attentionFacts';
+import { loadDiscussionAttentionForAccountsInTx, loadFirstClassDiscussionAttentionForAccountsInTx, readDiscussionAttention } from './attentionFacts';
 import { resolveDiscussionDocSourcesInTx, type DiscussionDocSource } from './docPassages';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -37,6 +37,10 @@ import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1 } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionResult } from './serviceTypes';
 import { observeDiscussionAttentionSql } from './discussionAttentionReadProfile.testkit';
+import { setDiscussionReadCursor } from './readState';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
+import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 const body = { t: 'plain' as const, v: { v: 1, parts: [{ t: 'text', text: 'Message' }] } };
@@ -335,7 +339,7 @@ export function discussionReadCostContracts() {
             { discussionId, accountId: revoked.id, lastReadSeq: 0 },
         ] });
         const discussions = await db.discussion.findMany({ where: { id: discussionId },
-            select: { id: true, anchorSessionId: true, lastMessageAt: true } });
+            select: { id: true, anchorSessionId: true, lastMessageAt: true, messageSeq: true } });
         const read = (accountIds: readonly string[]) => sqlProfile.measure(() => inReadSnapshot(tx =>
             loadFirstClassDiscussionAttentionForAccountsInTx(tx, { accountIds, discussions, authentication })));
         const one = await read([owner.id]);
@@ -351,6 +355,78 @@ export function discussionReadCostContracts() {
         const aggregates = { one: aggregateCount(one), several: aggregateCount(several) };
         console.info('DISCUSSION_MULTI_ACCOUNT_UNREAD', JSON.stringify(aggregates));
         expect(aggregates).toEqual({ one: 1, several: 1 });
+    });
+
+    it('skips unread SQL on caught-up Session pages and Account batches until a new message arrives', async () => {
+        const owner = await account(), peer = await account();
+        await makeShareEligibleForTest(owner.id, [peer.id]);
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain',
+            metadata: JSON.stringify({ t: 'plain', v: {} }),
+        } });
+        await db.accountSessionReadState.create({ data: {
+            accountId: owner.id, sessionId: session.id, lastViewedSessionSeq: 0,
+        } });
+        const created = await createDiscussion({ actorAccountId: owner.id, authentication, request: {
+            creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Session attention' } },
+            anchor: { kind: 'session', sessionId: session.id },
+            participants: [{ kind: 'account', accountId: peer.id }],
+            firstMessage: { localId: randomUUID(), content: body, mentionedAccountIds: [] },
+        } });
+        if (!created.ok) throw new Error(created.error);
+        const discussionId = created.value.discussion.id;
+        const markRead = async (actorAccountId: string, lastReadSeq: number) => {
+            expect(await setDiscussionReadCursor({ actorAccountId, authentication, discussionId, lastReadSeq }))
+                .toMatchObject({ ok: true, value: { lastReadSeq } });
+        };
+        await markRead(owner.id, created.value.firstMessage.seq);
+        await markRead(peer.id, created.value.firstMessage.seq);
+
+        await withAuthenticatedTestApp(registerSessionListingRoutes, async app => {
+            const aggregateCount = (statements: readonly { sql: string }[]) => statements.filter(({ sql }) =>
+                /COUNT\(\*\) AS ["`]unreadCount["`]/i.test(sql)).length;
+            const readSession = async () => {
+                const profile = await sqlProfile.measure(() => app.inject({
+                    method: 'GET', url: '/v2/sessions?limit=1', headers: { 'x-test-user-id': owner.id },
+                }));
+                expect(profile.result.statusCode).toBe(200);
+                const page = V2SessionListResponseSchema.parse(profile.result.json());
+                expect(page.sessions.map(row => row.id)).toEqual([session.id]);
+                return { attention: page.sessions[0]?.viewer?.attention, aggregates: aggregateCount(profile.statements) };
+            };
+            const readBatch = async () => {
+                const profile = await sqlProfile.measure(() => inReadSnapshot(tx =>
+                    loadDiscussionAttentionForAccountsInTx(tx, { accountIds: [owner.id, peer.id], sessionIds: [session.id] })));
+                return { attention: profile.result, aggregates: aggregateCount(profile.statements) };
+            };
+            const caughtUpSession = await readSession();
+            const caughtUpBatch = await readBatch();
+            expect(caughtUpSession.attention).toMatchObject({ needsAttention: false, reasons: [] });
+            for (const actor of [owner, peer]) {
+                expect(caughtUpBatch.attention.get(actor.id)?.get(session.id)).toMatchObject({
+                    unreadConversationCount: 0, unreadMentionCount: 0,
+                });
+            }
+
+            const posted = await postDiscussionMessage({ actorAccountId: peer.id, authentication, discussionId, request: {
+                localId: randomUUID(), content: body, mentionedAccountIds: [owner.id],
+            } });
+            if (!posted.ok) throw new Error(posted.error);
+            await markRead(peer.id, posted.value.message.seq);
+            const behindSession = await readSession();
+            const mixedBatch = await readBatch();
+            expect(behindSession.attention).toMatchObject({ needsAttention: true, reasons: ['mentioned', 'unread_discussion'] });
+            expect(mixedBatch.attention.get(owner.id)?.get(session.id)).toMatchObject({
+                unreadConversationCount: 1, unreadMentionCount: 1,
+            });
+            expect(mixedBatch.attention.get(peer.id)?.get(session.id)).toMatchObject({
+                unreadConversationCount: 0, unreadMentionCount: 0,
+            });
+            const aggregates = { caughtUpSession: caughtUpSession.aggregates, caughtUpBatch: caughtUpBatch.aggregates,
+                behindSession: behindSession.aggregates, mixedBatch: mixedBatch.aggregates };
+            console.info('SESSION_DISCUSSION_ATTENTION_SQL', JSON.stringify(aggregates));
+            expect(aggregates).toEqual({ caughtUpSession: 0, caughtUpBatch: 0, behindSession: 1, mixedBatch: 1 });
+        });
     });
 
     it.each(['R3-08', 'R3-15'] as const)('%s posts with an exact audience and no message refetch', async finding => {
