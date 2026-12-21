@@ -19,14 +19,14 @@ type DomainEntry = Entry & Readonly<{ domainObservation: DeploymentCurrentDomain
 type EdgeEntry = DomainEntry & Readonly<{ observation: DeploymentHealthObservationV1 }>;
 type Scope = Readonly<{ environmentId: string; targetLinkId: string; domainIds?: readonly string[] }>;
 type Listener = Readonly<{ callback: () => void; scope: Scope }>;
+type ObservationScope = Readonly<{ environmentId: string; targetLinkId: string; entries: Map<string, Entry> }>;
+const scopeKey = (environmentId: string, targetLinkId: string) => JSON.stringify([environmentId, targetLinkId]);
 const statusRank = { up: 0, degraded: 1, unknown: 2, down: 3 } as const;
 
 /** Runtime-only current facts from the incumbent saved-check observer, never its transition cursor. */
 export function createCurrentDomainEdgeObservation() {
-    const entries = new Map<string, Entry>();
+    const scopes = new Map<string, ObservationScope>();
     const listeners = new Set<Listener>();
-    const key = (environmentId: string, targetLinkId: string, sourceInstanceId: string, checkId: string) =>
-        JSON.stringify([environmentId, targetLinkId, sourceInstanceId, checkId]);
     const emit = (environmentId: string, targetLinkId: string, edgeChanged: boolean, domainIds: readonly string[], memberChanged: boolean) => {
         if (!edgeChanged && !memberChanged && !domainIds.length) return;
         for (const { callback, scope } of listeners) {
@@ -38,16 +38,16 @@ export function createCurrentDomainEdgeObservation() {
     };
     const isDomainEntry = (entry: Entry): entry is DomainEntry => entry.domainObservation !== null;
     const isEdgeEntry = (entry: Entry): entry is EdgeEntry => isDomainEntry(entry) && entry.observation !== null;
-    const readProof = (environmentId: string, targetLinkId: string): EdgeEntry | null => {
+    const selectProof = (scope: ObservationScope | undefined): EdgeEntry | null => {
+        if (!scope) return null;
         let selected: EdgeEntry | null = null;
-        for (const entry of entries.values()) {
+        for (const entry of scope.entries.values()) {
             if (!isEdgeEntry(entry)) continue;
-            const candidate = entry.observation;
-            if (candidate.environmentId !== environmentId || candidate.targetLinkId !== targetLinkId) continue;
-            if (!selected || statusRank[candidate.status] > statusRank[selected.observation.status]) selected = entry;
+            if (!selected || statusRank[entry.observation.status] > statusRank[selected.observation.status]) selected = entry;
         }
         return selected;
     };
+    const readProof = (environmentId: string, targetLinkId: string) => selectProof(scopes.get(scopeKey(environmentId, targetLinkId)));
     const sameCurrent = (before: EdgeEntry | null, after: EdgeEntry | null) => {
         const a = before?.observation;
         const b = after?.observation;
@@ -71,24 +71,23 @@ export function createCurrentDomainEdgeObservation() {
         };
         return isDeepStrictEqual(semantic(before), semantic(after));
     };
-    const remove = (matches: (entry: Entry, identity: string) => boolean) => {
-        const changed = new Map<string, { environmentId: string; targetLinkId: string;
-            edge: EdgeEntry | null; membersChanged: boolean; domainIds: Set<string> }>();
-        for (const [identity, entry] of entries) {
-            if (!matches(entry, identity)) continue;
-            const groupKey = JSON.stringify([entry.environmentId, entry.targetLinkId]);
-            let group = changed.get(groupKey);
-            if (!group) {
-                group = { environmentId: entry.environmentId, targetLinkId: entry.targetLinkId,
-                    edge: readProof(entry.environmentId, entry.targetLinkId), membersChanged: false, domainIds: new Set() };
-                changed.set(groupKey, group);
+    const remove = (matchingScopes: Iterable<ObservationScope>, matches: (entry: Entry, identity: string) => boolean) => {
+        const changes: Array<{ scope: ObservationScope; edge: EdgeEntry | null; membersChanged: boolean; domainIds: Set<string> }> = [];
+        for (const scope of matchingScopes) {
+            let change: (typeof changes)[number] | undefined;
+            for (const [identity, entry] of scope.entries) {
+                if (!matches(entry, identity)) continue;
+                change ??= { scope, edge: selectProof(scope), membersChanged: false, domainIds: new Set() };
+                change.domainIds.add(entry.domainId);
+                change.membersChanged ||= entry.members.length > 0;
+                scope.entries.delete(identity);
             }
-            group.domainIds.add(entry.domainId);
-            group.membersChanged ||= entry.members.length > 0;
-            entries.delete(identity);
+            if (change) changes.push(change);
+            if (scope.entries.size === 0) scopes.delete(scopeKey(scope.environmentId, scope.targetLinkId));
         }
-        for (const group of changed.values()) emit(group.environmentId, group.targetLinkId,
-            !sameCurrent(group.edge, readProof(group.environmentId, group.targetLinkId)), [...group.domainIds], group.membersChanged);
+        for (const { scope, edge, membersChanged, domainIds } of changes) {
+            emit(scope.environmentId, scope.targetLinkId, !sameCurrent(edge, readProof(scope.environmentId, scope.targetLinkId)), [...domainIds], membersChanged);
+        }
     };
     return Object.freeze({
         publish(input: Readonly<{ sourceInstanceId: string; sourceRevision: string; checkId: string; kind: 'http' | 'certificate';
@@ -97,17 +96,19 @@ export function createCurrentDomainEdgeObservation() {
             domain: DeploymentDomainHeaderV1; observer: Readonly<{ machineId: string }>;
             tlsKind?: 'custom' | 'managed' }> & SavedDomainObservationResult) {
             const environment = input.environment;
-            const identity = key(environment.id, input.targetLink.id, input.sourceInstanceId, input.checkId);
-            const previous = entries.get(identity);
+            const targetLinkId = input.targetLink.id;
+            const selectedScope = scopeKey(environment.id, targetLinkId);
+            const scope = scopes.get(selectedScope);
+            const identity = JSON.stringify([input.sourceInstanceId, input.checkId]);
+            const previous = scope?.entries.get(identity);
             // A private read may settle after the public reply and its Environment projection are gone.
             if (input.expectedPublicResult && previous?.domainObservation?.result !== input.expectedPublicResult) return;
-            const before = readProof(environment.id, input.targetLink.id);
             const edgeMachineId = environment.ingress?.kind === 'edgeCaddy' ? environment.ingress.edgeMachineId : null;
             const valid = environment.controllerMachineId === input.observer.machineId
                 && environment.runtimeTargetLinkId === input.targetLink.id
                 && input.domain.targetLinkId === input.targetLink.id;
             if (!valid) {
-                remove((_entry, candidate) => candidate === identity);
+                if (scope) remove([scope], (_entry, candidate) => candidate === identity);
                 return;
             }
             const vantage = deploymentDomainProbeVantageV1(environment, input.targetLink, input.observer.machineId);
@@ -157,15 +158,19 @@ export function createCurrentDomainEdgeObservation() {
                     observerMachineId: input.observer.machineId, vantage, result: input.result } : previousCurrent?.domainObservation ?? null,
                 ...(input.tlsKind === undefined ? {} : { tlsKind: input.tlsKind }) };
             const domainChanged = !sameDomain(previous, next);
-            entries.set(identity, next);
-            emit(environment.id, input.targetLink.id, !sameCurrent(before, readProof(environment.id, input.targetLink.id)),
+            const before = selectProof(scope);
+            const activeScope = scope ?? { environmentId: environment.id, targetLinkId, entries: new Map<string, Entry>() };
+            activeScope.entries.set(identity, next);
+            if (!scope) scopes.set(selectedScope, activeScope);
+            emit(environment.id, targetLinkId, !sameCurrent(before, selectProof(activeScope)),
                 domainChanged ? [input.domain.id] : [], !sameMembers(previous?.members ?? [], next.members));
         },
         readProof,
         readDomainProofs(environmentId: string, targetLinkId: string, domainIds?: readonly string[],
             source?: Readonly<{ sourceInstanceId: string; observerMachineId: string; checks: readonly HealthCheckDefinitionV1[] }>): readonly DomainEntry[] {
-            return [...entries.values()].filter(isDomainEntry).filter(entry => entry.environmentId === environmentId
-                && entry.targetLinkId === targetLinkId && (!domainIds || domainIds.includes(entry.domainId))
+            const scope = scopes.get(scopeKey(environmentId, targetLinkId));
+            if (!scope) return [];
+            return [...scope.entries.values()].filter(isDomainEntry).filter(entry => (!domainIds || domainIds.includes(entry.domainId))
                 && (!source || entry.sourceInstanceId === source.sourceInstanceId
                     && entry.domainObservation.observerMachineId === source.observerMachineId
                     && source.checks.some(check => check.checkId === entry.checkId && isDeepStrictEqual(check, entry.check))));
@@ -174,30 +179,35 @@ export function createCurrentDomainEdgeObservation() {
             return readProof(environmentId, targetLinkId)?.observation ?? null;
         },
         readAggregateObservations(environmentId: string, targetLinkId: string): readonly DeploymentHealthObservationV1[] {
-            const edge = readProof(environmentId, targetLinkId);
+            const scope = scopes.get(scopeKey(environmentId, targetLinkId));
+            if (!scope) return [];
+            const edge = selectProof(scope);
             const observations = edge ? [edge.observation] : [];
-            for (const entry of entries.values()) {
-                if (entry.environmentId === environmentId && entry.targetLinkId === targetLinkId) {
-                    for (const member of entry.members) observations.push(member.observation);
-                }
+            for (const entry of scope.entries.values()) {
+                for (const member of entry.members) observations.push(member.observation);
             }
             return observations;
         },
         withdraw(environmentId: string, targetLinkId?: string) {
-            remove(entry => entry.environmentId === environmentId && (!targetLinkId || entry.targetLinkId === targetLinkId));
+            if (targetLinkId !== undefined) {
+                const scope = scopes.get(scopeKey(environmentId, targetLinkId));
+                if (scope) remove([scope], () => true);
+            } else {
+                remove([...scopes.values()].filter(scope => scope.environmentId === environmentId), () => true);
+            }
         },
         withdrawDomain(environmentId: string, domainId: string) {
-            remove(entry => entry.environmentId === environmentId && entry.domainId === domainId);
+            remove([...scopes.values()].filter(scope => scope.environmentId === environmentId), entry => entry.domainId === domainId);
         },
         reconcile(isCurrent: (entry: Entry) => boolean) {
-            remove(entry => !isCurrent(entry));
+            remove(scopes.values(), entry => !isCurrent(entry));
         },
         subscribe(callback: () => void, scope: Scope) {
             const listener = { callback, scope };
             listeners.add(listener);
             return { dispose() { listeners.delete(listener); } };
         },
-        dispose() { remove(() => true); listeners.clear(); },
+        dispose() { remove(scopes.values(), () => true); listeners.clear(); },
     });
 }
 
