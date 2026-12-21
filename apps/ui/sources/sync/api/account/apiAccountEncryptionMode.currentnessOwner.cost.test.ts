@@ -259,4 +259,101 @@ describe("apiAccountEncryptionMode canonical currentness owner cost contract", (
             invalidateAccountEncryptionModeCache();
         }
     });
+
+    it("reuses the pre-socket boot witness across sequential pre-socket readTransport reads and staged socket connect (1 GET), while real invalidation still fetches fresh", async () => {
+        vi.stubEnv("EXPO_PUBLIC_HAPPY_STORAGE_SCOPE", `curr-owner-presock-seq-${crypto.randomUUID()}`);
+        const { upsertAndActivateServer } = await import("@/sync/domains/server/serverRuntime");
+        const { createCapturedServerReadTransport } = await import("@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport");
+        const {
+            createSocketAccountEncryptionObservation,
+            fetchOperationAccountEncryptionIdentity,
+            fetchAccountEncryptionIdentity,
+            invalidateAccountEncryptionModeCache,
+        } = await import("./apiAccountEncryptionMode");
+
+        const home = await upsertAndActivateServer({ serverUrl: "https://curr-owner-presock-seq.example.test", name: "Curr Owner PreSock Seq" });
+        const credentials = { token: "e30.eyJzdWIiOiJhY2N0LXByZXNvY2stc2VxIn0.sig" };
+
+        let currentnessCalls = 0;
+        let version = 1;
+        setRuntimeFetch(async (url) => {
+            if (new URL(String(url)).pathname === "/v1/account/encryption/currentness") {
+                currentnessCalls += 1;
+                return Response.json({
+                    mode: "plain",
+                    version,
+                    settingsVersion: 1,
+                    signingKeyFingerprint: null,
+                    contentKeyFingerprint: null,
+                    updatedAt: version,
+                });
+            }
+            return new Response("{}", { status: 200 });
+        });
+
+        const rawRequest = createServerFetchAtEndpoint({ endpointUrl: home.serverUrl, serverId: home.id, credentials });
+        const profile = createCapturedServerReadTransport({
+            serverId: home.id,
+            credentials,
+            profile: { serverUrl: home.serverUrl },
+        });
+        const prepared = createCapturedServerReadTransport({
+            serverId: home.id,
+            credentials,
+            prepared: {
+                endpointUrl: home.serverUrl,
+                generation: 1,
+                scope: {},
+                request: (async (_path: string, _init: RequestInit | undefined, _opts: unknown, consume?: (response: Response) => Promise<unknown>) => {
+                    currentnessCalls += 1;
+                    const res = Response.json({
+                        mode: "plain",
+                        version,
+                        settingsVersion: 1,
+                        signingKeyFingerprint: null,
+                        contentKeyFingerprint: null,
+                        updatedAt: version,
+                    });
+                    return consume ? await consume(res) : res;
+                }) as any,
+            },
+        });
+        // 1. First pre-socket readTransport read -> 1 GET.
+        const w1 = await fetchOperationAccountEncryptionIdentity(credentials, { request: rawRequest, readTransport: profile });
+        expect(w1.mode).toBe("plain");
+        expect(currentnessCalls).toBe(1);
+
+        // 2. Staged socket observation initializes, adopts witness, and connects before publish();
+        //    ambient and unbound prepared readTransport callers must reuse the socket-owned witness -> still 1 GET.
+        const observation = createSocketAccountEncryptionObservation({
+            credentials,
+            serverId: home.id,
+            endpointUrl: home.serverUrl,
+            runtimeOrigin: home.serverUrl,
+            homeCarrierEndpointId: null,
+            request: rawRequest,
+            isCurrent: () => true,
+            staged: true,
+        });
+        try {
+            const w2 = await fetchAccountEncryptionIdentity(credentials, { usage: "identity" });
+            expect(w2.mode).toBe("plain");
+            expect(currentnessCalls, "ambient read while socket is connecting must reuse adopted boot witness").toBe(1);
+
+            observation.connected();
+            const w3 = await fetchOperationAccountEncryptionIdentity(credentials, { request: rawRequest, readTransport: prepared });
+            expect(w3.mode).toBe("plain");
+            expect(currentnessCalls, "unbound prepared readTransport after staged socket connect must reuse boot witness").toBe(1);
+
+            // 3. Real invalidation MUST discard boot witness and fetch fresh.
+            version = 2;
+            invalidateAccountEncryptionModeCache({ serverId: home.id });
+            const w4 = await fetchOperationAccountEncryptionIdentity(credentials, { request: rawRequest, readTransport: profile });
+            expect(w4.updatedAt).toBe(2);
+            expect(currentnessCalls, "real invalidation must discard boot witness and fetch fresh").toBe(2);
+        } finally {
+            observation.dispose();
+            invalidateAccountEncryptionModeCache();
+        }
+    });
 });
