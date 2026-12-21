@@ -415,7 +415,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'artifact_not_found' || code === 'not_found') return t('artifacts.notFound');
     if (code === 'public_share_not_found') return t('shareSheet.publicLink.gone');
     if (typeof code === 'string' && code.startsWith('project_account_')) return t('widgetAdd.refusals.areaUnavailable');
-    if (code === 'server_unreachable' || code === 'home_unreachable') {
+    if (code === 'server_unreachable' || code === 'home_unreachable' || code === 'endpoint_offline') {
         return options?.retryIntent === 'send-question-answer'
             ? t('tools.askUserQuestion.offlineRetry')
             : t('settingsPlugins.targetSelection.unreachableThisHome');
