@@ -19,6 +19,7 @@ import { startTestDaemon } from '../daemon/daemon.ts';
 import { buildCredentialsAuthBootstrapStorageSnapshot } from '../uiE2e/buildAuthBootstrapStorageSnapshot.ts';
 import { runCliJson } from '../uiE2e/cliJson.ts';
 import { installAuthBootstrapStorageSnapshot } from '../uiE2e/readLegacyAuthSecretFromLocalStorage.ts';
+import { gotoCommittedWithRetries } from '../uiE2e/pageNavigation.ts';
 
 export function databaseWorkbenchConfiguration(options = {}) {
     const { values } = parseArgs({ options: {
@@ -162,7 +163,7 @@ export async function withDatabaseWorkbenchAccount({ app, home, values }, run) {
                 const open = (path, params = {}) => {
                     const url = new URL(path, app);
                     url.search = new URLSearchParams({ serverId: homeId, server: home, happier_hmr: '0', ...params }).toString();
-                    return page.goto(url.href, { waitUntil: 'commit' });
+                    return gotoCommittedWithRetries(page, url.href);
                 };
                 await operation(page, open);
                 storage = await context.storageState();
