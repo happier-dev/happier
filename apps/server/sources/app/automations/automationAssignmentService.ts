@@ -3,7 +3,9 @@ import { persistentMachineWhere } from "@/app/machines/machineSelection";
 import { afterTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { beforeAccountChangePublication, markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import { db } from "@/storage/db";
+import { prismaRuntime } from "@/storage/prisma";
 import type { Prisma } from "@prisma/client";
+import { workflowRunSqlIdentifier } from "@/app/workflows/workflowRunAttention";
 
 import {
     projectAutomationRunState,
@@ -20,9 +22,17 @@ import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/pr
 import { MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { admitAutomationDeploymentAssignmentsInTx } from './automationDeploymentEnvironment';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
-import { readAutomationRunClaimEligibilityWhereInTx } from './automationRunClaimEligibility';
+import {
+    buildAutomationRunClaimEligibilitySqlPredicate,
+    readAutomationRunClaimEligibilityInTx,
+} from './automationRunClaimEligibility';
 import { resolveAutomationRecipeFeaturePolicy, type AutomationRecipeFeaturePolicy } from './automationRecipeFeaturePolicy';
-import { buildMachineAdmissionFactsSelect, resolveMachineAdmissionsFromFactsInTx } from '@/app/machines/machineAccess';
+import {
+    MACHINE_ACCESS_FACTS_SELECT,
+    buildMachineAdmissionFactsSelect,
+    resolveMachineAdmissionsForActorsFromFactsInTx,
+    resolveMachineAdmissionsFromFactsInTx,
+} from '@/app/machines/machineAccess';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { runnableAutomationScheduleWhere } from './automationSchedulingService';
 import { listAccountEnvironmentControllersInTx } from '@/app/deployments/deploymentAdmission';
@@ -381,26 +391,28 @@ export async function hasAdmittedAdditionalAutomationAssignmentInTx(
     target: Readonly<{ machineId: string; machineInstallationId: string; installedAccountId: string }>,
 ): Promise<boolean> {
     const { machineId, installedAccountId } = target;
-    const [watcherOwners, schedules] = await Promise.all([
-        listAssignedAutomationSourceOwnerIds(tx, target),
-        tx.automationAssignment.findMany({
-            where: { machineId, enabled: true, automation: {
-                accountId: { not: installedAccountId }, enabled: true, deletedAt: null,
-                triggers: { some: runnableAutomationScheduleWhere },
-            } },
-            select: { automation: { select: { accountId: true } } },
-        }),
-    ]);
-    const owners = new Set([...watcherOwners, ...schedules.map(({ automation }) => automation.accountId)]);
+    const watcherOwners = await listAssignedAutomationSourceOwnerIds(tx, target);
+    const schedules = await tx.automationAssignment.findMany({
+        where: { machineId, enabled: true, automation: {
+            accountId: { not: installedAccountId }, enabled: true, deletedAt: null,
+            triggers: { some: runnableAutomationScheduleWhere },
+        } },
+        select: { automation: { select: { accountId: true } } },
+    });
+    const owners = [...new Set([...watcherOwners, ...schedules.map(({ automation }) => automation.accountId)])];
+    if (owners.length === 0) return false;
+    const row = await tx.machine.findFirst({
+        where: { id: machineId, ...persistentMachineWhere },
+        select: withMachineContentSelect(MACHINE_ACCESS_FACTS_SELECT),
+    }).then(decodeMachineStoredContent);
+    if (!row) return false;
+    const admissions = await resolveMachineAdmissionsForActorsFromFactsInTx(tx, row, {
+        actorAccountIds: owners,
+        machineId,
+        purpose: 'workflow',
+    });
     for (const actorAccountId of owners) {
-        const rows = await tx.machine.findMany({
-            where: { id: machineId, ...persistentMachineWhere },
-            select: withMachineContentSelect(buildMachineAdmissionFactsSelect(actorAccountId)),
-        }).then(decodeMachineStoredContent);
-        const admitted = await resolveMachineAdmissionsFromFactsInTx(tx, rows, {
-            actorAccountId, machineIds: [machineId], purpose: 'workflow',
-        });
-        if (admitted.get(machineId)?.kind === 'admitted') return true;
+        if (admissions.get(actorAccountId)?.kind === 'admitted') return true;
     }
     return false;
 }
@@ -409,17 +421,15 @@ export async function hasAdmittedAdditionalAutomationAssignmentInTx(
 export async function readAccountAssignmentResidencyChangesInTx(tx: Tx, accountId: string,
     options: Readonly<{ environmentControllerIds?: readonly string[] }> = {},
 ) {
-    const [watcherMachineIds, schedules, environmentControllers] = await Promise.all([
-        listAssignedAutomationSourceMachinesForAccount(tx, accountId),
-        tx.automationAssignment.findMany({
-            where: { enabled: true, automation: {
-                accountId, enabled: true, deletedAt: null, triggers: { some: runnableAutomationScheduleWhere },
-            } },
-            select: { machineId: true },
-            distinct: ["machineId"],
-        }),
-        options.environmentControllerIds ?? listAccountEnvironmentControllersInTx(tx, accountId),
-    ]);
+    const watcherMachineIds = await listAssignedAutomationSourceMachinesForAccount(tx, accountId);
+    const schedules = await tx.automationAssignment.findMany({
+        where: { enabled: true, automation: {
+            accountId, enabled: true, deletedAt: null, triggers: { some: runnableAutomationScheduleWhere },
+        } },
+        select: { machineId: true },
+        distinct: ["machineId"],
+    });
+    const environmentControllers = options.environmentControllerIds ?? await listAccountEnvironmentControllersInTx(tx, accountId);
     return readAutomationAssignmentResidencyChangesInTx(
         tx,
         [...watcherMachineIds, ...schedules.map(schedule => schedule.machineId), ...environmentControllers]
@@ -434,12 +444,15 @@ export async function publishSpentScheduleAssignmentChangesInTx(
     updatedAt: Date,
 ): Promise<void> {
     const chunks = portableQueryChunks({ values: [...automationIds], bindingsPerValue: 1, fixedBindings: 9 });
-    const batches = await Promise.all(chunks.map(ids => tx.automation.findMany({
-        where: { id: { in: [...ids] }, enabled: true, deletedAt: null,
-            triggers: { none: runnableAutomationScheduleWhere }, assignments: { some: { enabled: true } } },
-        select: { id: true, accountId: true, assignments: { where: { enabled: true }, select: { machineId: true } } },
-    })));
-    const spent = new Map(batches.flat().map(automation => [automation.id, automation]));
+    const spent = new Map<string, { id: string; accountId: string; assignments: Array<{ machineId: string }> }>();
+    for (const ids of chunks) {
+        const rows = await tx.automation.findMany({
+            where: { id: { in: [...ids] }, enabled: true, deletedAt: null,
+                triggers: { none: runnableAutomationScheduleWhere }, assignments: { some: { enabled: true } } },
+            select: { id: true, accountId: true, assignments: { where: { enabled: true }, select: { machineId: true } } },
+        });
+        for (const automation of rows) spent.set(automation.id, automation);
+    }
     if (spent.size === 0) return;
 
     const sortedIds = [...spent.keys()].sort();
@@ -470,11 +483,12 @@ export async function listDaemonAssignments(params: {
     includeAssignmentResidency?: boolean;
 }) {
     const recipeFeaturePolicy = params.recipeFeaturePolicy ?? await resolveAutomationRecipeFeaturePolicy();
-    const claimEligibility = await readAutomationRunClaimEligibilityWhereInTx(db, { ...params, recipeFeaturePolicy });
+    const eligibilityParams = { ...params, recipeFeaturePolicy };
+    const claimEligibility = await readAutomationRunClaimEligibilityInTx(db, eligibilityParams);
     const baseEligibleRunWhere: Prisma.AutomationRunWhereInput | null = claimEligibility === null
         ? null
         : {
-            ...claimEligibility,
+            ...claimEligibility.where,
             originKind: "automation",
             automationId: params.automationId ?? { not: null },
             causeKind: { not: null },
@@ -579,44 +593,74 @@ export async function listDaemonAssignments(params: {
             ),
         )).flat();
 
-    const frozenRepresentatives = frozenAutomations.length === 0 || baseEligibleRunWhere === null
-        ? []
-        : await Promise.all(frozenAutomations.map(async (automation) => ({
-            automation,
-            representative: await db.automationRunAssignment.findFirst({
-                where: {
-                    machineId: params.machineId,
-                    run: {
-                        AND: [
-                            baseEligibleRunWhere,
-                            { automationId: automation.id },
-                        ],
-                    },
-                },
-                select: {
-                    machineId: true,
-                    priority: true,
-                    run: {
-                        select: {
-                            id: true,
-                            automationId: true,
-                            updatedAt: true,
-                        },
-                    },
-                },
-                orderBy: [{ priority: "desc" }, { run: { updatedAt: "desc" } }, { runId: "asc" }],
-            }),
-        })));
+    type FrozenRepresentativeSqlRow = Readonly<{
+        machineId: string;
+        priority: number | bigint;
+        runId: string;
+        automationId: string;
+        updatedAt: Date | bigint | number | string;
+    }>;
+    const representativeByAutomationId = new Map<string, Readonly<{
+        machineId: string;
+        priority: number;
+        runId: string;
+        updatedAt: Date;
+    }>>();
+    if (frozenAutomations.length > 0 && claimEligibility !== null) {
+        const eligibilitySql = buildAutomationRunClaimEligibilitySqlPredicate(eligibilityParams, claimEligibility.exclusions);
+        if (eligibilitySql !== null) {
+            const id = workflowRunSqlIdentifier;
+            const loadedFrozenIds = frozenAutomations.map((automation) => automation.id);
+            for (const ids of portableQueryChunks({ values: loadedFrozenIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+                const representatives = await db.$queryRaw<FrozenRepresentativeSqlRow[]>(prismaRuntime.sql`
+                    WITH ranked AS (
+                        SELECT
+                            a.${id('machineId')} AS ${id('machineId')},
+                            a.${id('priority')} AS ${id('priority')},
+                            a.${id('runId')} AS ${id('runId')},
+                            r.${id('automationId')} AS ${id('automationId')},
+                            r.${id('updatedAt')} AS ${id('updatedAt')},
+                            ROW_NUMBER() OVER (
+                                PARTITION BY r.${id('automationId')}
+                                ORDER BY a.${id('priority')} DESC, r.${id('updatedAt')} DESC, a.${id('runId')} ASC
+                            ) AS ${id('rn')}
+                        FROM ${id('AutomationRunAssignment')} a
+                        JOIN ${id('AutomationRun')} r ON r.${id('id')} = a.${id('runId')}
+                        WHERE a.${id('machineId')} = ${params.machineId}
+                            AND r.${id('originKind')} = 'automation'
+                            AND r.${id('causeKind')} IS NOT NULL
+                            AND r.${id('automationId')} IN (${prismaRuntime.join([...ids])})
+                            AND ${eligibilitySql}
+                    )
+                    SELECT ${id('machineId')}, ${id('priority')}, ${id('runId')}, ${id('automationId')}, ${id('updatedAt')}
+                    FROM ranked
+                    WHERE ${id('rn')} = 1
+                `);
+                for (const row of representatives) {
+                    const updatedAt = row.updatedAt instanceof Date
+                        ? row.updatedAt
+                        : new Date(typeof row.updatedAt === 'bigint' ? Number(row.updatedAt) : row.updatedAt);
+                    representativeByAutomationId.set(row.automationId, {
+                        machineId: row.machineId,
+                        priority: Number(row.priority),
+                        runId: row.runId,
+                        updatedAt,
+                    });
+                }
+            }
+        }
+    }
 
     const admittedRunWakes: Array<(typeof activeAssignments)[number]> = [];
-    for (const { automation, representative } of frozenRepresentatives) {
+    for (const automation of frozenAutomations) {
+        const representative = representativeByAutomationId.get(automation.id);
         if (!representative) continue;
         admittedRunWakes.push({
-            id: representative.run.id,
+            id: representative.runId,
             machineId: representative.machineId,
             enabled: true,
             priority: representative.priority,
-            updatedAt: representative.run.updatedAt,
+            updatedAt: representative.updatedAt,
             automation,
             nextClaimAt: nextClaimAtByAutomationId.get(automation.id) ?? null,
             keepsMachineInUse: params.includeAssignmentResidency ? false : undefined,

@@ -303,9 +303,20 @@ export async function resolveMachinePrincipalAccessForMachinesInTx(tx: Tx, input
     const roles = projectMachineTeamRoles(await readMachineRoleGraphInTx(tx, rows, []), principal.teamId);
     return new Map(input.machineIds.map(id => [id, roles.get(id) ?? null]));
 }
+/** The current structural audience per Machine includes each original custodian, irrespective of key delivery. */
+export async function resolveCurrentMachinesRecipientAccountIdsInTx(
+    tx: Tx,
+    machineIds: readonly string[],
+): Promise<ReadonlyMap<string, string[]>> {
+    return readMachineAudienceAccountIdsForMachinesInTx(tx, machineIds);
+}
+
 /** The current structural audience includes the original custodian, irrespective of key delivery. */
 export async function resolveCurrentMachineRecipientAccountIdsInTx(tx: Tx, machineId: string, custodianAccountId?: string): Promise<string[]> {
-    return readMachineAudienceAccountIdsInTx(tx, machineId, custodianAccountId);
+    if (custodianAccountId !== undefined) {
+        return readMachineAudienceAccountIdsInTx(tx, machineId, custodianAccountId);
+    }
+    return (await resolveCurrentMachinesRecipientAccountIdsInTx(tx, [machineId])).get(machineId) ?? [];
 }
 export async function listMachineCandidatesInTx(
     tx: Tx,
@@ -1145,6 +1156,89 @@ export async function resolveMachineAdmissionsFromFactsInTx(tx: Tx, rows: readon
     return resolveMachineAdmissionsFromFactsByIdInTx(tx, byId, machineIds, input);
 }
 
+type MachineAdmissionsForActorsInput = Omit<MachineAdmissionInput, 'actorAccountId'> & Readonly<{
+    actorAccountIds: readonly string[];
+}>;
+
+/** Share one Machine/grant graph, recipient key read, and PQ account read across multiple actors. */
+export function resolveMachineAdmissionsForActorsFromFactsInTx(
+    tx: Tx,
+    row: MachineAdmissionFacts | null,
+    input: MachineAdmissionsForActorsInput & Readonly<{ purpose: 'workflow' }>,
+): Promise<ReadonlyMap<string, WorkflowMachineAdmission>>;
+export function resolveMachineAdmissionsForActorsFromFactsInTx(
+    tx: Tx,
+    row: MachineAdmissionFacts | null,
+    input: MachineAdmissionsForActorsInput,
+): Promise<ReadonlyMap<string, RequesterStartAdmission>>;
+export async function resolveMachineAdmissionsForActorsFromFactsInTx(
+    tx: Tx,
+    row: MachineAdmissionFacts | null,
+    input: MachineAdmissionsForActorsInput & Readonly<{ purpose?: 'workflow' }>,
+): Promise<ReadonlyMap<string, RequesterStartAdmission | WorkflowMachineAdmission>> {
+    const actorAccountIds = [...new Set(input.actorAccountIds)];
+    if (actorAccountIds.length === 0) return new Map();
+    if (input.driveCallerMachineId !== undefined) {
+        const denied = await readMachineDriveRefusalInTx(tx, {
+            callerMachineId: input.driveCallerMachineId,
+            targetMachineId: input.machineId,
+        });
+        if (denied) return new Map(actorAccountIds.map(actorAccountId => [actorAccountId, denied]));
+    }
+    if (!row) {
+        return new Map(actorAccountIds.map(actorAccountId => [actorAccountId, { kind: 'denied', code: 'access_denied' }]));
+    }
+    const facts: MachineFacts = { ...row, ...projectResourceGrantRows(row.grants) };
+    const roles = (await machineRolesInTx(tx, [facts], actorAccountIds)).get(facts.id);
+    const foreignRoleActors = actorAccountIds.filter(actorAccountId => actorAccountId !== facts.accountId && roles?.get(actorAccountId));
+    const storedContentMatchesByMachine = new Map<MachineAccessFactInput, boolean>();
+    let materials: Awaited<ReturnType<typeof readRecipientAccessMaterialsInTx>> | undefined;
+    let postQuantumAccountsById: Map<string, Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>> | undefined;
+    const encryptionMode = resourceMode(facts);
+    if (foreignRoleActors.length > 0 && classifyMachineAvailabilityState(facts) === 'available' && encryptionMode !== null) {
+        const contentMatches = resourceContentMatchesMode(facts, encryptionMode);
+        storedContentMatchesByMachine.set(facts, contentMatches);
+        if (contentMatches) {
+            if (encryptionMode === 'e2ee') {
+                materials = await readRecipientAccessMaterialsInTx(
+                    tx,
+                    foreignRoleActors.map(actorAccountId => ({ actorAccountId, machineId: facts.id })),
+                );
+            }
+            if (
+                facts.installationId
+                && (input.purpose === 'workflow'
+                    || input.actionId !== undefined
+                    || input.rpcMethod !== undefined
+                    || input.operationRpcMethod !== undefined
+                    || input.requesterStart !== undefined)
+            ) {
+                postQuantumAccountsById = new Map();
+                for (const ids of portableQueryChunks({ values: foreignRoleActors, bindingsPerValue: 1, fixedBindings: 2 })) {
+                    const accounts = await tx.account.findMany({
+                        where: { id: { in: [...ids] } },
+                        select: { id: true, ...postQuantumAccountSelect },
+                    });
+                    for (const account of accounts) postQuantumAccountsById.set(account.id, account);
+                }
+            }
+        }
+    }
+    const admissions = new Map<string, RequesterStartAdmission | WorkflowMachineAdmission>();
+    for (const actorAccountId of actorAccountIds) {
+        admissions.set(actorAccountId, await machineAdmissionFromFactsWithRoleInTx(
+            tx,
+            facts,
+            { ...input, actorAccountId },
+            roles?.get(actorAccountId) ?? null,
+            materials?.get(actorAccountId),
+            storedContentMatchesByMachine,
+            postQuantumAccountsById,
+        ));
+    }
+    return admissions;
+}
+
 export function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineAdmissionFacts | null, input: WorkflowMachineAdmissionInput): Promise<WorkflowMachineAdmission>;
 export function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineAdmissionFacts | null, input: MachineAdmissionInput): Promise<MachineAdmission>;
 export async function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineAdmissionFacts | null, input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>): Promise<RequesterStartAdmission | WorkflowMachineAdmission> {
@@ -1159,15 +1253,18 @@ export async function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineA
 function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts | null,
     input: MachineAdmissionInput & Readonly<{ purpose?: never }>, role?: MachineAccessRoleV1 | null,
     material?: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>,
-    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>): Promise<RequesterStartAdmission>;
+    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>,
+    postQuantumAccountsById?: ReadonlyMap<string, Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>>): Promise<RequesterStartAdmission>;
 function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts | null,
     input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>, role?: MachineAccessRoleV1 | null,
     material?: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>,
-    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>): Promise<RequesterStartAdmission | WorkflowMachineAdmission>;
+    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>,
+    postQuantumAccountsById?: ReadonlyMap<string, Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>>): Promise<RequesterStartAdmission | WorkflowMachineAdmission>;
 async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts | null,
     input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>, role?: MachineAccessRoleV1 | null,
     material?: Awaited<ReturnType<typeof readRecipientAccessMaterialInTx>>,
-    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>): Promise<RequesterStartAdmission | WorkflowMachineAdmission> {
+    storedContentMatchesByMachine?: Map<MachineAccessFactInput, boolean>,
+    postQuantumAccountsById?: ReadonlyMap<string, Prisma.AccountGetPayload<{ select: typeof postQuantumAccountSelect }>>): Promise<RequesterStartAdmission | WorkflowMachineAdmission> {
     const access = row && await accessFromFactsInTx(tx, row, input.actorAccountId, material, role, storedContentMatchesByMachine);
     if (!row || !access) return { kind: 'denied', code: 'access_denied' };
     if (input.purpose === 'workflow' && access.owned) {
@@ -1264,7 +1361,8 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
             const effectiveAccessClass = await resolveEffectiveMachineAccessClassInTx(tx, {
                 machineId: row.id, actorAccountId: input.actorAccountId,
             });
-            const account = await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
+            const account = postQuantumAccountsById?.get(input.actorAccountId)
+                ?? await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
             requesterStart = { effectiveAccessClass, placement: readSessionStartOnMachine({
                 requesterAccountId: input.actorAccountId, custodianAccountId: row.accountId, effectiveAccessClass,
                 installationAccessClass: row.accessClass, postQuantumRequester: isPostQuantumAccount(account), reviewedWorkflow,
@@ -1275,7 +1373,8 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts |
                 if (denied) return { kind: 'denied', code: denied.errorCode };
             }
         } else {
-            const account = await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
+            const account = postQuantumAccountsById?.get(input.actorAccountId)
+                ?? await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
             const denied = readSessionMachineEncryptionRefusal({ actorAccountId: input.actorAccountId,
                 custodianAccountId: row.accountId, postQuantum: isPostQuantumAccount(account) });
             if (denied) return { kind: 'denied', code: denied.errorCode };

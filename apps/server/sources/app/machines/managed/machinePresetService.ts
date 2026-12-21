@@ -40,7 +40,7 @@ import {
     type ManagedDeclaration, type ManagedDeclarationBodies, type StoredManagedMachine, readManagedReviewedDeclaration,
     readManagedAdmissionState, projectManagedPresetAdmissionForOpaqueStorage,
 } from "./managedRows";
-import { readTeamResourcePublicationAudienceInTx } from '@/app/teams/resourcePublicationAudience';
+import { readTeamResourcePublicationAudienceInTx, readTeamResourcePublicationAudiencesInTx } from '@/app/teams/resourcePublicationAudience';
 import { readManagedPresetPoolCandidatesInTx } from './machinePresetPool';
 import {
     authorizeMachinePresetCreationSaveInTx,
@@ -348,8 +348,7 @@ export async function invalidatePresetsInTx(tx: Tx, rows: readonly Pick<StoredPr
         else accounts.add(owner.accountId);
     }
     if (teamIds.size > 0) {
-        const teamAudiences = await Promise.all([...teamIds].map(teamId => readTeamResourcePublicationAudienceInTx(tx, teamId)));
-        for (const ids of teamAudiences) for (const id of ids) accounts.add(id);
+        for (const id of await readTeamResourcePublicationAudiencesInTx(tx, [...teamIds])) accounts.add(id);
     }
     if (accounts.size === 0) return;
     await markAccountsChanged(tx, { accountIds: [...accounts], entityId: MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 });

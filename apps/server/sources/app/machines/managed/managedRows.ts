@@ -27,7 +27,7 @@ import { createPluginJsonSchemaZodValueAdapter } from "@happier-dev/protocol/plu
 import { pluginJsonValuesEqual } from "@happier-dev/protocol/plugins/actions/protocol-composable-schema";
 import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
-import { resolveCurrentMachineRecipientAccountIdsInTx, resolveMachineAccessForActorsInTx } from "@/app/machines/machineAccess";
+import { resolveCurrentMachinesRecipientAccountIdsInTx, resolveMachineAccessForActorsInTx } from "@/app/machines/machineAccess";
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
 import { isMachineOperationSupportedForRequester, type MachineOperationRequesterContext } from '@/app/machines/machineOperationSupport';
@@ -542,9 +542,15 @@ export async function readManagedMachinePublicationAudienceInTx(tx: Tx, target: 
             .filter((id): id is string => typeof id === 'string');
         if (readAdditionalAccountIdsInTx) additionalAccountIds = await readAdditionalAccountIdsInTx(tx, row);
     }
-    const audiences = await Promise.all([...new Set([...machineIds, ...additionalMachineIds])]
-        .map(machineId => resolveCurrentMachineRecipientAccountIdsInTx(tx, machineId)));
-    return [...new Set([...audiences.flat(), ...(creatorAccountId ? [creatorAccountId] : []), ...additionalAccountIds])];
+    const uniqueMachineIds = [...new Set([...machineIds, ...additionalMachineIds])];
+    const audiences = uniqueMachineIds.length > 0
+        ? await resolveCurrentMachinesRecipientAccountIdsInTx(tx, uniqueMachineIds)
+        : new Map<string, string[]>();
+    return [...new Set([
+        ...uniqueMachineIds.flatMap(machineId => audiences.get(machineId) ?? []),
+        ...(creatorAccountId ? [creatorAccountId] : []),
+        ...additionalAccountIds,
+    ])];
 }
 
 export async function acquireManagedMachinePublicationAccountsInTx(tx: Tx, target: ManagedPublicationTarget,
