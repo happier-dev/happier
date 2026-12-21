@@ -73,7 +73,7 @@ export async function createSourceSession({ command, homeId, machineId, cwd }, s
 
 export async function openNewRound(page) {
   const newRound = page.getByRole('button', { name: 'New round', exact: true }).filter({ visible: true }).last();
-  await visible(page, 'review-detail:round').waitFor();
+  await page.waitForLoadState('domcontentloaded');
   const more = visible(page, 'review-detail:more.trigger').or(visible(page, 'page-header-actions.trigger')).last();
   await newRound.or(more).first().waitFor();
   if (!await newRound.isVisible()) await more.click();

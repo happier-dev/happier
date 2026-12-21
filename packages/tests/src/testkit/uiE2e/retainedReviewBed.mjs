@@ -238,7 +238,7 @@ export async function replayReviewJourney(journey, run, options = {}) {
                 const controls = await page.locator('[data-testid]').evaluateAll(nodes => [...new Set(nodes
                   .filter(node => node.getClientRects().length)
                   .map(node => node.getAttribute('data-testid'))
-                  .filter(id => /^(welcome-|onboarding-|setup\.|release-notes-|brand-|home-hub$|tabbar-|session-getting-started|app-crash|web-modal|terminal-connect|review-detail:header|review-detail:more|review-detail:selection|review-new-round:|triage-task-draft-|triage-shell-|workflow-run-screen|workflows-gate-|workflows-column:(?:view|runs)|workflow-runs:(?:header|scope-line|search|collection$)|workspace-route-hydrating)/.test(id)))]).catch(() => []);
+                  .filter(id => /^(welcome-|onboarding-|setup\.|release-notes-|brand-|home-hub$|tabbar-|session-getting-started|app-crash|web-modal|terminal-connect|review-detail:(?:header|more|selection|round$|tab:|metadata-failure|failed|loading)|reviews(?::(?:list|empty)|-space-title)|review-new-round:|triage-task-draft-|triage-shell-|workflow-run-screen|workflows-gate-|workflows-column:(?:view|runs)|workflow-runs:(?:header|scope-line|search|collection$)|workspace-route-hydrating)/.test(id)))]).catch(() => []);
                 console.log(JSON.stringify({ journey, step, path: new URL(page.url()).pathname, controls }));
                 throw error;
               }
