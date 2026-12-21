@@ -63,7 +63,7 @@ import { createAccountServiceDesignPreviewPublicationClient } from '@/sync/api/a
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import {
-    normalizePluginAccountCollectionContractV1,
+    preparePluginAccountCollectionContractV1,
     PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1,
     PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1,
 } from '@happier-dev/protocol/plugins/data/collectionsV1';
@@ -299,7 +299,7 @@ async function serveHome(): Promise<void> {
                     const { manifest } = await import('@happier-dev/plugins-design');
                     const contribution = manifest.contributes?.accountCollections?.find(row => row.id === 'preview-sources');
                     if (!contribution) throw new Error('Missing Design Preview collection declaration');
-                    const contract = normalizePluginAccountCollectionContractV1({ pluginId: manifest.id, contribution });
+                    const { normalized: contract } = preparePluginAccountCollectionContractV1({ pluginId: manifest.id, contribution });
                     return Response.json({ access: 'writable', contract });
                 }
             }
