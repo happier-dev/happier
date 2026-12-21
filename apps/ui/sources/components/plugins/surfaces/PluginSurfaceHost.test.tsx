@@ -63,6 +63,7 @@ import {
     DaemonPluginUiResourceWatchCloseRequestSchema,
     PluginProjectedActionV2Schema,
     PluginProjectionV2Schema,
+    type DaemonPluginUiResourceDeclarationsByPluginIdV1,
     type DaemonPluginUiTargetedSurfaceMountV1,
     type DaemonPluginUiComposerSurfaceCatalogEntryV1,
     type DaemonContributionRegistryProjectionAutomationEligibleEventSetupSurfaceV1,
@@ -1900,6 +1901,7 @@ beforeEach(async () => {
             reason?: string;
             targetedContributions?: unknown;
             targetedSurfaceMounts?: readonly unknown[];
+            resourceDeclarationsByPluginId?: DaemonPluginUiResourceDeclarationsByPluginIdV1;
         }> | undefined;
         if (!answer || answer.supported !== true) return answer ?? { supported: false, reason: 'error' };
         if (!answer.targetedContributions) return { supported: false, reason: 'invalid-response' };
@@ -1907,6 +1909,7 @@ beforeEach(async () => {
             supported: true,
             targetedContributions: answer.targetedContributions,
             targetedSurfaceMounts: answer.targetedSurfaceMounts ?? [],
+            ...(answer.resourceDeclarationsByPluginId ? { resourceDeclarationsByPluginId: answer.resourceDeclarationsByPluginId } : {}),
         };
     });
     (await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs')).clearDaemonMergedProjectionCacheForTests();
@@ -3157,6 +3160,7 @@ function primeExactTargetedContributions(input: Readonly<{
     actionsById?: PluginProjectionV2['actionsById'];
     /** Resource declarations must remain present in the exact mounted namespace. */
     resourcesById?: PluginProjectionV2['resourcesById'];
+    resourceDeclarationsByPluginId?: DaemonPluginUiResourceDeclarationsByPluginIdV1;
     targetedContributions?: Readonly<Record<string, unknown>>;
     targetedSurfaceMounts?: readonly DaemonPluginUiTargetedSurfaceMountV1[];
 }>) {
@@ -3195,6 +3199,7 @@ function primeExactTargetedContributions(input: Readonly<{
         supported: true,
         projection: exactProjection,
         targetedContributions,
+        ...(input.resourceDeclarationsByPluginId ? { resourceDeclarationsByPluginId: input.resourceDeclarationsByPluginId } : {}),
         ...(input.targetedSurfaceMounts === undefined
             ? {}
             : { targetedSurfaceMounts: input.targetedSurfaceMounts }),
@@ -10868,7 +10873,42 @@ describe('PluginSurfacePlacementHost', () => {
     });
 
     it('keeps an Account-data RN renderer mounted through an all-daemons-offline cold start while daemon methods stay unavailable', async () => {
-        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' });
+        const pluginId = 'acme.browser';
+        const occurrenceId = 'browser-account-data-offline-generation-91';
+        const resource = { id: 'snapshot', source: 'dynamic', kind: 'config', scope: 'surface', contentType: 'application/json' } as const;
+        const resourcesById: PluginProjectionV2['resourcesById'] = {
+            [buildQualifiedPluginContributionKey({ pluginId, localId: resource.id })]: {
+                id: resource.id, pluginId, occurrenceId, resourceKind: resource.kind,
+                scope: resource.scope, contentType: resource.contentType,
+            },
+        };
+        const { PluginAvailabilityIntentsListActionInputV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+        const emptyIntent = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+            availabilityCursor: 0, hostingCapability: { enabled: false }, intent: null, release: null,
+            packageAssets: [], uiArtifacts: [],
+        });
+        let servedIntent = emptyIntent;
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' }, (path, init) => {
+            const { availabilityCursor } = servedIntent;
+            if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                return Response.json({ availabilityCursor, snapshots: [] });
+            }
+            if (path !== PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) return;
+            const { pluginIds, knownPluginIds } = PluginAvailabilityIntentsListActionInputV1Schema.parse(JSON.parse(String(init?.body)));
+            const installed = servedIntent.intent ? [pluginId] : [];
+            const ids = pluginIds ?? [...new Set([...(knownPluginIds ?? []), ...installed])];
+            return Response.json({ availabilityCursor, pluginIds: installed, failedPluginIds: [],
+                intentReads: ids.map(id => ({ pluginId: id,
+                    response: id === pluginId ? servedIntent : { ...emptyIntent, availabilityCursor },
+                })),
+            });
+        });
+        const publishAvailability = (publication: Parameters<typeof replacePluginAccountAvailabilityProjection>[0]) => {
+            servedIntent = publication.snapshot.intentReads[0]!.response;
+            replacePluginAccountAvailabilityProjection(publication);
+            expect(readPluginAccountAvailability(publication.scope).readCurrentAccountDataCapability({ pluginId }))
+                .toEqual({ kind: 'available', availabilityCursor: publication.snapshot.availabilityCursor });
+        };
         reactNativeSurfaceProps.length = 0;
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
         const collectionDefinition = defineAccountCollection({
@@ -10903,6 +10943,15 @@ describe('PluginSurfacePlacementHost', () => {
             schemaVersion: contract.schemaVersion,
             contractDigest: contract.contractDigest,
         };
+        const artifactGraph = generatedReactNativeArtifactGraph;
+        const uiContribution = {
+            renderers: [{ id: 'native-panel', kind: 'reactNative' as const, artifact: artifactGraph.artifactId,
+                requiredHostMethods: ['readResource'] }],
+            views: [{ id: 'native-panel', container: 'browserPanel' as const, title: 'Native panel', renderer: 'native-panel',
+                target: { kind: 'browser' as const, browserViewIdPath: '/browser/viewId' } }],
+        };
+        const uiSlots = [{ contributionId: 'native-panel', artifactId: artifactGraph.artifactId, tier: artifactGraph.tier,
+            platform: 'web' as const, artifactDigest: artifactGraph.digest, hostUiApiRange: artifactGraph.hostUiApiRange, artifactGraph }];
         const admittingAvailability = {
             scope: pluginSurfaceAccountLifetime.value!.scope,
             snapshot: {
@@ -10937,10 +10986,10 @@ describe('PluginSurfacePlacementHost', () => {
                                 displayName: 'Browser Inspector',
                                 engines: { happier: '^1.0.0' },
                                 runtime: { apiVersion: 1 },
-                                contributes: {},
+                                contributes: { ui: uiContribution, resources: [resource] },
                             }),
                             collectionContracts: [contractRef],
-                            uiSlots: [],
+                            uiSlots,
                             packageAssetArchive: {
                                 archiveDigestSha256: `sha256:${'c'.repeat(64)}`,
                                 resources: [],
@@ -11044,19 +11093,18 @@ describe('PluginSurfacePlacementHost', () => {
                 },
             },
         } as unknown as PluginUiProjectionModel;
-        const exactTarget = withExactGeneratedMountedTarget({
-            projection: baseProjection,
-            pluginId: 'acme.browser',
-            occurrenceId: 'browser-account-data-offline-generation-91',
-            projectionGeneration: 91,
-            displayName: 'Browser Inspector',
-            version: '3.2.1',
+        const targetFixture = primeExactTargetedContributions({
+            pluginId, occurrenceId, projectionGeneration: 91, resourcesById,
+            resourceDeclarationsByPluginId: { [pluginId]: resourcesById },
         });
-        const projection = exactTarget.projection;
+        const projection = withMountedTargetPackage(baseProjection, targetFixture, {
+            displayName: 'Browser Inspector', version: '3.2.1',
+        });
         const custodyScope = pluginSurfaceAccountLifetime.value!.scope;
         const retainedProjection = PluginProjectionV2Schema.parse({
             v: 2,
             generation: 91,
+            resourcesById,
             installedPackagesById: {
                 'acme.browser': {
                     id: 'acme.browser',
@@ -11075,7 +11123,7 @@ describe('PluginSurfacePlacementHost', () => {
                         'translations:acme.browser': {
                             id: 'translations:acme.browser',
                             pluginId: 'acme.browser',
-                            occurrenceId: exactTarget.targetFixture.mountedTarget.occurrenceId,
+                            occurrenceId: targetFixture.mountedTarget.occurrenceId,
                             contributionKind: 'translations',
                             locales: ['en'],
                             bundles: { en: { title: 'Browser Inspector' } },
@@ -11085,7 +11133,7 @@ describe('PluginSurfacePlacementHost', () => {
             },
         });
         const retainedTargetedContributions = PluginUiTargetedContributionsV1Schema.parse({
-            target: exactTarget.targetFixture.mountedTarget,
+            target: targetFixture.mountedTarget,
             points: [{
                 pointId: 'account-data',
                 protocols: [{
@@ -11094,8 +11142,8 @@ describe('PluginSurfacePlacementHost', () => {
                         contributor: {
                             pluginId: 'acme.browser',
                             contributionId: 'account-data',
-                            occurrenceId: exactTarget.targetFixture.mountedTarget.occurrenceId,
-                            sourceCustody: exactTarget.targetFixture.mountedTarget.sourceCustody,
+                            occurrenceId: targetFixture.mountedTarget.occurrenceId,
+                            sourceCustody: targetFixture.mountedTarget.sourceCustody,
                         },
                         protocol: { id: 'account/data', version: 1 },
                         operations: [],
@@ -11128,11 +11176,11 @@ describe('PluginSurfacePlacementHost', () => {
             targetedContributions: retainedTargetedContributions,
         });
         const placement = {
-            ...generatedReactNativePlacement({ occurrenceId: exactTarget.targetFixture.mountedTarget.occurrenceId }),
+            ...generatedReactNativePlacement({ occurrenceId: targetFixture.mountedTarget.occurrenceId }),
             runtime: {
                 resourceCapability: { readable: true, dynamic: false },
             },
-            binding: generatedReactNativePlacement({ occurrenceId: exactTarget.targetFixture.mountedTarget.occurrenceId }).binding,
+            binding: generatedReactNativePlacement({ occurrenceId: targetFixture.mountedTarget.occurrenceId }).binding,
         } as PluginUiSurfacePlacementProjection;
         const renderPlacement = (connected: boolean) => {
             // Home HTTP remains available; only every addressed daemon loses
@@ -11156,10 +11204,8 @@ describe('PluginSurfacePlacementHost', () => {
             );
         };
 
-        // A cold start can mount the retained renderer before the Account's
-        // Availability projection has loaded. Its Data client cannot admit
-        // anything yet, and a surface that read on mount has already been
-        // told its Account is unreachable.
+        // The retained renderer mounts before local Availability loads.
+        // Its first Collection read consults Home, which has no declaration yet.
         clearPluginAccountAvailabilityProjection();
         const screen = await renderScreen(renderPlacement(false));
         await vi.waitFor(() => expect(reactNativeSurfaceProps).not.toHaveLength(0));
@@ -11171,16 +11217,17 @@ describe('PluginSurfacePlacementHost', () => {
         const notLoadedDataClient = notLoadedProps.privateHostBindings?.dataClient;
         expect(notLoadedDataClient).toBeDefined();
         await expect(notLoadedDataClient!.collection(collectionDefinition).get('account-item-1'))
-            .rejects.toMatchObject({ code: 'plugin_account_storage_unavailable' });
+            .rejects.toMatchObject({ code: 'plugin_collection_undeclared' });
 
         // When Availability then admits this plugin's Account Data, the mount
         // hands its surface a new Data client: that identity change is the one
         // signal a consumer keyed on its client has to read again, instead of
-        // keeping the not-yet-loaded refusal until a manual retry.
-        replacePluginAccountAvailabilityProjection(admittingAvailability);
+        // keeping the original undeclared refusal until a manual retry.
+        publishAvailability(admittingAvailability);
         await screen.update(renderPlacement(false));
-        await vi.waitFor(() => expect(
+        await waitForHomeGovernance(() => expect(
             (reactNativeSurfaceProps.at(-1) as typeof notLoadedProps).privateHostBindings?.dataClient,
+            surfaceFixtureDiagnostics(screen, pluginId),
         ).not.toBe(notLoadedDataClient));
         const offlineProps = reactNativeSurfaceProps.at(-1) as typeof notLoadedProps;
         expect(offlineProps.interactionEnabled).toBe(true);
@@ -11228,7 +11275,7 @@ describe('PluginSurfacePlacementHost', () => {
         // capability is still Account Data and keeps the mounted UI interactive
         // while every daemon is offline; an empty Collection inventory cannot
         // erase that separate public storage surface.
-        replacePluginAccountAvailabilityProjection({
+        publishAvailability({
             scope: pluginSurfaceAccountLifetime.value!.scope,
             snapshot: {
                 availabilityCursor: 2,
@@ -11262,7 +11309,7 @@ describe('PluginSurfacePlacementHost', () => {
                                 displayName: 'Browser Inspector',
                                 engines: { happier: '^1.0.0' },
                                 runtime: { apiVersion: 1 },
-                                contributes: {},
+                                contributes: { ui: uiContribution, resources: [resource] },
                                 hostAccess: {
                                     required: [{
                                         id: 'account-storage',
@@ -11274,7 +11321,7 @@ describe('PluginSurfacePlacementHost', () => {
                                 },
                             }),
                             collectionContracts: [],
-                            uiSlots: [],
+                            uiSlots,
                             packageAssetArchive: {
                                 archiveDigestSha256: `sha256:${'c'.repeat(64)}`,
                                 resources: [],
@@ -11296,6 +11343,7 @@ describe('PluginSurfacePlacementHost', () => {
         expect(accountKvWrites).toHaveLength(1);
 
         await screen.update(renderPlacement(true));
+        await flushHookEffects();
         const reconnectedProps = reactNativeSurfaceProps.at(-1) as typeof offlineProps;
         expect(reconnectedProps.interactionEnabled).toBe(true);
         expect(reconnectedProps.privateHostBindings?.dataClient).toBe(dataClient);
@@ -19834,13 +19882,19 @@ describe('installed Session widget through the mounted plugin controller', () =>
             materializationId: 'public-widget-materialization', serverIdentityId: 'srv_server_1',
         });
         const actionsById = { [`${pluginId}/review-summary`]: action };
-        const resourceDeclaration = publicAuthoringDefinition.resources?.['review-session-status'];
+        const resourceId = 'review-session-status';
+        const resourceDeclaration = publicAuthoringDefinition.resources?.[resourceId];
         if (!resourceDeclaration || resourceDeclaration.source !== 'dynamic') throw new Error('Public widget Resource declaration is required');
+        const activeGrant = resourceGranted && !deniedBeforeMount && repair === 'none';
+        const resourceKey = activeGrant ? buildQualifiedPluginContributionKey({ pluginId, localId: resourceId }) : resourceId;
         const resourcesById: PluginProjectionV2['resourcesById'] = {
-            'review-session-status': { id: 'review-session-status', pluginId,
-                resourceKind: resourceDeclaration.kind, contentType: resourceDeclaration.contentType, scope: resourceDeclaration.scope },
+            [resourceKey]: {
+                id: resourceId, pluginId, ...(activeGrant ? { occurrenceId } : {}),
+                resourceKind: resourceDeclaration.kind, contentType: resourceDeclaration.contentType, scope: resourceDeclaration.scope,
+            },
         };
         const target = primeExactTargetedContributions({ pluginId, occurrenceId, actionsById, resourcesById });
+        const executionOrigin = mountedExecutionOrigin(pluginId, 'machine_1', 'public-widget-materialization', 'srv_server_1');
         const placementId = `surfacePlacement:${pluginId}:${declaration.id}`;
         const bundleId = `reactNativeBundle:${pluginId}:${declaration.renderer}`;
         const identity = { ...generatedReactNativeCacheIdentity, pluginId, contributionId: declaration.renderer };
@@ -19851,7 +19905,7 @@ describe('installed Session widget through the mounted plugin controller', () =>
                 [placementId]: {
                     id: placementId, pluginId, occurrenceId, contributionKind: 'surfacePlacement',
                     descriptorId: declaration.id, binding, target: binding.target,
-                    executionOrigin: mountedExecutionOrigin(pluginId, 'machine_1', 'public-widget-materialization', 'srv_server_1'),
+                    executionOrigin,
                     renderer: { kind: 'reactNative', contributionId: declaration.renderer },
                     runtime: { resourceCapability: { readable: resourceGranted, dynamic: resourceGranted } },
                     display: { title: 'Review status' },
@@ -19874,8 +19928,15 @@ describe('installed Session widget through the mounted plugin controller', () =>
             } } },
         });
         const model = withMountedTargetPackage(normalizePluginUiProjection(projected), target, { displayName: createPluginLocalizedTextResolver({ projection: null, locale: 'en' })(pluginId, publicAuthoringDefinition.displayName), version: publicAuthoringDefinition.version });
-        primeExactTargetedContributions({ pluginId, occurrenceId, actionsById,
-            projection: PluginProjectionV2Schema.parse({ ...projected, installedPackagesById: model.installedPackagesById }) });
+        const installedPackagesById = activeGrant ? {
+            ...model.installedPackagesById,
+            [pluginId]: { ...model.installedPackagesById[pluginId]!, executionOrigin },
+        } : model.installedPackagesById;
+        primeExactTargetedContributions({
+            pluginId, occurrenceId, actionsById,
+            projection: PluginProjectionV2Schema.parse({ ...projected, installedPackagesById }),
+            ...(activeGrant ? { resourceDeclarationsByPluginId: { [pluginId]: resourcesById } } : {}),
+        });
         const { getInstalledPluginReactNativeBundleCache } = await import('@/components/plugins/reactNative/bundleCache');
         // Supply installed executable bytes at the platform cache boundary. The
         // incumbent native mount executes the actual public development source.
@@ -20041,7 +20102,11 @@ describe('installed Session widget through the mounted plugin controller', () =>
                     ? executorModule : load.call(loader, request, parent, isMain));
             onTestFinished(() => loaderBoundary.mockRestore());
         }
-        const screen = await renderScreen(render());
+        const surface = render();
+        // WidgetArea supplies foreground eligibility for the current placement.
+        const screen = await renderScreen(activeGrant
+            ? <PluginSurfaceFocusEligibilityProvider active>{surface}</PluginSurfaceFocusEligibilityProvider>
+            : surface);
         await flushHookEffects();
         if (repair !== 'none') {
             await revealWidgetRepairReason(screen, 'public-widget', pluginId);
@@ -20088,7 +20153,7 @@ describe('installed Session widget through the mounted plugin controller', () =>
             await screen.unmount();
             return;
         }
-        await vi.waitFor(() => expect(screen.getTextContent(), surfaceFixtureDiagnostics(screen, pluginId)).toContain('Ready for the public widget review'));
+        await waitForHomeGovernance(() => expect(screen.getTextContent(), surfaceFixtureDiagnostics(screen, pluginId)).toContain('Ready for the public widget review'));
         const statusText = screen.findAll((node) => node.props.value === 'Ready for the public widget review')[0];
         expect(statusText).toBeTruthy();
         // `detail` must reach the author component, whose summary view truncates
