@@ -683,7 +683,7 @@ index fe79fa3..a558ac9 100644
    end
    ReactNativePodsUtils.set_gcc_preprocessor_definition_for_debugger(installer)
  
-+  ReactNativePodsUtils.fix_glog_module_map(installer)
++  ReactNativePodsUtils.fix_glog_module_map(installer) if ReactNativeDependenciesUtils.build_react_native_deps_from_source()
    ReactNativePodsUtils.fix_library_search_paths(installer)
    ReactNativePodsUtils.update_search_paths(installer)
    ReactNativePodsUtils.set_build_setting(installer, build_setting: "USE_HERMES", value: use_hermes())
