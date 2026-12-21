@@ -7052,6 +7052,16 @@ export type ActionDtoShape_1d1c6bb8ed20a44a = [
 export type ActionDtoShape_1d21a46f1b6ecd3b = [
     undefined | ActionDtoShape_94f935754ce42a7b
 ][0];
+export type ActionDtoShape_1d3597d2b5ae0c95 = [
+    {
+        revision: number;
+        startedAt: null | string;
+        entries: ActionDtoShape_f1f46f88dabe64cd[];
+        featureDecisions?: ActionDtoShape_6953af6af61c9475;
+        githubOAuthCallbackUrl?: string | undefined;
+        configurationWarning?: 'server_sample_master_secret' | undefined;
+    }
+][0];
 export type ActionDtoShape_1d3e0eec9d38bb88 = [
     undefined | ActionDtoShape_0e04af767768c4da
 ][0];
@@ -52382,15 +52392,6 @@ export type ActionDtoShape_dcdc7d29e45f3d88 = [
         op: 'insert_layers';
         copiedParameters?: JsonValue[] | undefined;
         index?: number | undefined;
-    }
-][0];
-export type ActionDtoShape_dcdeffd72089fd2d = [
-    {
-        revision: number;
-        startedAt: null | string;
-        entries: ActionDtoShape_f1f46f88dabe64cd[];
-        featureDecisions?: ActionDtoShape_6953af6af61c9475;
-        githubOAuthCallbackUrl?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_dce367ddb2d0d5d3 = [
