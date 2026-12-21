@@ -1,4 +1,4 @@
-import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessRequestV1Schema, AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokenIntrospectionConnectionFailureV1Schema, AccountApiTokenIntrospectionSubjectFailureV1Schema, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, AccountApiTokensUpdateActionOutputV1Schema, AccountApiTokenChildCreateRequestV1Schema, AccountApiTokenChildRevokeRequestV1Schema, AccountApiTokenSelfV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessRequestV1Schema, AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokenIntrospectionConnectionFailureV1Schema, AccountApiTokenIntrospectionSubjectFailureV1Schema, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListHttpInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, AccountApiTokensUpdateActionOutputV1Schema, AccountApiTokenChildCreateRequestV1Schema, AccountApiTokenChildRevokeRequestV1Schema, AccountApiTokenSelfV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { z } from "zod/mini";
 import { AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensUpdateHttpInputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { db } from '@/storage/db';
@@ -197,7 +197,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
             preHandler: app.authenticate,
             attachValidation: true,
             schema: {
-                body: AccountApiTokensListActionInputV1Schema,
+                body: AccountApiTokensListHttpInputV1Schema,
                 querystring: z.strictObject({}),
                 response: {
                     200: AccountApiTokensListActionOutputV1Schema,
@@ -211,10 +211,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                 return await reply.code(400).send({ error: "invalid_request" });
             }
 
-            const tokens = await auth.listApiTokens(request.userId, {
-                includeChildren: request.body.includeChildren === true,
-                ...(request.body.tokenId === undefined ? {} : { tokenId: request.body.tokenId }),
-            });
+            const tokens = await auth.listApiTokens(request.userId, request.body);
             return await reply.send({ tokens: tokens.map(serializeApiTokenSummary) });
         },
     );

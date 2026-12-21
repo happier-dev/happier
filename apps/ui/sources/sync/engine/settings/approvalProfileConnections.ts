@@ -229,13 +229,13 @@ async function updateConnection(account: Account, tokenId: string, grant: ApiTok
 export async function applySavedApprovalProfileToConnections(account: Account, profile: ReadableApprovalProfileV1, signal?: AbortSignal): Promise<void> {
     const progress = openProgress(account, profile.id);
     const save = progress.startSave();
-    const listed = await listCurrentAccountApiTokens({}, { accountContext: account, signal }).catch(() => null);
+    const listed = await listCurrentAccountApiTokens({ updatingApprovalProfileId: profile.id }, { accountContext: account, signal }).catch(() => null);
     if (!listed || 'ok' in listed) {
         // An older Home saves the profile without supporting connected keys, so there is nothing to update.
         save.finish(listed?.errorCode !== 'unsupported');
         return;
     }
-    const stopped = listApprovalProfileConnections(listed.tokens, profile.id).filter(token => token.grant.approvalProfileUpdating);
+    const stopped = listed.tokens;
     const settle = progress.startUpdates(stopped.map(token => token.tokenId), stopped, save.token);
     for (const token of stopped) {
         settle(token.tokenId, await updateConnection(account, token.tokenId, materializeApiTokenApprovalProfileGrantV1(token.grant, profile), signal));
@@ -249,7 +249,7 @@ async function applyToConnections(account: Account, tokenIds: readonly string[],
     signal: AbortSignal | undefined, settle: (tokenId: string, result: ApprovalProfileApplyResult) => void): Promise<void> {
     const everyKey = (result: ApprovalProfileApplyResult) => { for (const tokenId of tokenIds) settle(tokenId, result); };
     const options = { accountContext: account, signal };
-    const tokenQuery = tokenIds.length === 1 ? { tokenId: tokenIds[0]! } : {};
+    const tokenQuery = tokenIds.length === 1 ? { tokenId: tokenIds[0]! } : { tokenIds: [...tokenIds] };
     const [tokenRead, profileRead] = await Promise.allSettled([
         listCurrentAccountApiTokens(tokenQuery, options),
         profileId === READ_ONLY_APPROVAL_PROFILE_ID ? undefined : account.readArtifactContents([profileId], { signal, fresh: true }),

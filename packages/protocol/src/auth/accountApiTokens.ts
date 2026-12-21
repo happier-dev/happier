@@ -1,4 +1,5 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AccountApiTokenLabelSourceV1Schema, ApiTokenGrantV1Schema } from './apiTokenGrantSchemaV1.js';
@@ -211,6 +212,14 @@ export const AccountApiTokensListActionInputV1Schema = lazyZodSchema(() => z.str
   tokenId: z.optional(AccountApiTokenIdV1Schema),
 }));
 export type AccountApiTokensListActionInputV1 = z.infer<typeof AccountApiTokensListActionInputV1Schema>;
+
+/** App settlement can request affected roots without changing the public list Action. */
+export const AccountApiTokensListHttpInputV1Schema = lazyZodSchema(() => z.union([
+  AccountApiTokensListActionInputV1Schema,
+  z.strictObject({ updatingApprovalProfileId: ApprovalProfileIdV1Schema }),
+  z.strictObject({ tokenIds: z.array(AccountApiTokenIdV1Schema).check(z.minLength(1)) }),
+]));
+export type AccountApiTokensListHttpInputV1 = z.infer<typeof AccountApiTokensListHttpInputV1Schema>;
 
 /** List projections are summaries only and can never re-disclose a bearer. */
 export const AccountApiTokensListActionOutputV1Schema = lazyZodSchema(() => z.strictObject({

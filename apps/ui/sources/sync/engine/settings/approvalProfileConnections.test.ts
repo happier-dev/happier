@@ -37,6 +37,7 @@ async function createHome() {
     const rows = new Map<string, AccountApiTokenSummaryV1>();
     /** Runs when a key update reaches the Home. Throwing loses the connection before the Home sees it. */
     const tokenLists: (string | undefined)[] = [];
+    const listedCounts: number[] = [];
     const listBoundary: { beforeReply?: () => Promise<void>; reportPausedKeys?: true } = {};
     const beforeUpdate = new Map<string, () => void | Promise<void>>();
     const readRefusal = ({ approvalProfile }: ApiTokenGrantV1) => {
@@ -61,7 +62,15 @@ async function createHome() {
                 if (path === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1) {
                     tokenLists.push(body.tokenId);
                     await listBoundary.beforeReply?.();
-                    return Response.json({ tokens: [...rows.values()].filter(row => body.tokenId === undefined || row.tokenId === body.tokenId) });
+                    const tokens = [...rows.values()].filter(row => {
+                        if (body.updatingApprovalProfileId !== undefined) {
+                            return row.grant.approvalProfile?.profileId === body.updatingApprovalProfileId && row.grant.approvalProfileUpdating;
+                        }
+                        if (body.tokenIds !== undefined) return body.tokenIds.includes(row.tokenId);
+                        return body.tokenId === undefined || row.tokenId === body.tokenId;
+                    });
+                    listedCounts.push(tokens.length);
+                    return Response.json({ tokens });
                 }
                 if (path === ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1) {
                     const update = AccountApiTokensUpdateHttpInputV1Schema.parse(body);
@@ -106,7 +115,7 @@ async function createHome() {
     };
     /** Key requests in order, from a point in the journey on. */
     const keyRequests = (from = 0) => fixture.requests.slice(from).map(request => request.path).filter(path => path.startsWith('/v1/auth/api-tokens'));
-    return { rows, beforeUpdate, tokenLists, listBoundary, scope, issue, change, keyRequests, boundary: fixture.boundary, requests: fixture.requests,
+    return { rows, beforeUpdate, tokenLists, listedCounts, listBoundary, scope, issue, change, keyRequests, boundary: fixture.boundary, requests: fixture.requests,
         async state(tokenId: string, profileId: string) {
             const { readApiTokenProfileState, readApprovalProfileApplyProgress } = await connections();
             return readApiTokenProfileState(rows.get(tokenId)!, readApprovalProfileApplyProgress(scope, profileId));
@@ -170,6 +179,7 @@ it('updates every paused key on its own, reports the one left behind, and retrie
         expect(await home.state(tokenIds.unrelated, profile.id)).toEqual({ status: 'none' });
         // One list, then one update for each paused key. The unrelated key costs nothing.
         expect(home.keyRequests(beforeSave)).toEqual([ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ...Array(3).fill(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1)]);
+        expect(home.listedCounts).toEqual([3]);
 
         home.beforeUpdate.clear();
         const beforeRetry = home.requests.length;
@@ -203,6 +213,7 @@ it('retries every key left behind with one key list, one profile read and one up
             tokenIds: [tokenIds.first, tokenIds.second, tokenIds.third], retry: true })).toMatchObject({
             [tokenIds.first]: { ok: true }, [tokenIds.second]: { ok: true }, [tokenIds.third]: { ok: false, reason: 'connection_gone' } });
         expect(home.keyRequests(before)).toEqual([ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1]);
+        expect(home.listedCounts).toEqual([3, 2]);
         expect(home.requests.slice(before).filter(request => request.path.startsWith('/v1/artifacts/read'))).toHaveLength(1);
         for (const tokenId of [tokenIds.first, tokenIds.second]) {
             expect(home.rows.get(tokenId)!.grant).toEqual(materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, saved));

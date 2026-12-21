@@ -387,6 +387,53 @@ describe("API keys bound to a saved approval profile", () => {
         expect(await readGrant(owner, second.tokenId)).toMatchObject({ approve: true, approvalProfileUpdating: true });
     });
 
+    it("returns only the roots needed for profile settlement as unrelated roots grow", async () => {
+        const owner = await createPerson();
+        const profile = await save(owner, refusing);
+        const grant = materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, profile);
+        const first = await createConnection(owner, grant);
+        const second = await createConnection(owner, grant);
+        const revised = await save(owner, allowing, profile);
+
+        const list = (payload: object) => app.inject({ method: "POST", url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1,
+            headers: owner.headers, payload });
+        const roots = [first.tokenId, second.tokenId].sort();
+        const other = await createConnection(await createPerson(), API_TOKEN_FULL_GRANT_V1);
+        const measurements = [];
+        for (const rootCount of [2, 20]) {
+            const requested = [...roots, other.tokenId, first.tokenId];
+            if (rootCount === 20) {
+                const current = await createConnection(owner, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, revised));
+                const child = await createEmbed(owner, current);
+                requested.push(child.tokenId);
+                const unrelated = await save(owner, refusing);
+                await createConnection(owner, materializeApiTokenApprovalProfileGrantV1(API_TOKEN_FULL_GRANT_V1, unrelated));
+                await save(owner, allowing, unrelated);
+                for (let index = 4; index < rootCount; index++) await createConnection(owner, API_TOKEN_FULL_GRANT_V1);
+            }
+            const census = await list({});
+            const profileScope = await list({ updatingApprovalProfileId: profile.id });
+            const keyScope = await list({ tokenIds: requested });
+            const censusRows = AccountApiTokensListActionOutputV1Schema.parse(census.json()).tokens;
+            const measureScope = (response: typeof census) => {
+                if (response.statusCode !== 200) return { status: response.statusCode };
+                const tokens = AccountApiTokensListActionOutputV1Schema.parse(response.json()).tokens;
+                return { rows: tokens.length, bytes: response.rawPayload.byteLength, ids: tokens.map(token => token.tokenId).sort() };
+            };
+            const profileMeasure = measureScope(profileScope);
+            const keyMeasure = measureScope(keyScope);
+            console.log('[profile settlement list]', { rootCount, affected: roots.length,
+                census: { rows: censusRows.length, bytes: census.rawPayload.byteLength },
+                profile: { rows: profileMeasure.rows, bytes: profileMeasure.bytes, status: profileScope.statusCode },
+                keys: { rows: keyMeasure.rows, bytes: keyMeasure.bytes, status: keyScope.statusCode } });
+            expect(censusRows).toHaveLength(rootCount);
+            expect.soft(profileMeasure).toMatchObject({ rows: roots.length, ids: roots });
+            expect.soft(keyMeasure).toMatchObject({ rows: roots.length, ids: roots });
+            measurements.push([profileMeasure.bytes, keyMeasure.bytes]);
+        }
+        expect(measurements[1]).toEqual(measurements[0]);
+    });
+
     it("reports an already-paused key when a second rules save updates no root rows", async () => {
         const owner = await createPerson();
         const opened = await save(owner, refusing);

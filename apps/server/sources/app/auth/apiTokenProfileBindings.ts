@@ -1,4 +1,5 @@
 import { readApiTokenGrantAvailabilityV1, StoredApiTokenGrantV1Schema, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import type { Prisma } from '@prisma/client';
 
 import { eventRouter } from '@/app/events/eventRouter';
 import { afterTx, type Tx } from '@/storage/inTx';
@@ -9,6 +10,14 @@ import { storageSql } from '@/storage/storageSql';
 export function readNamedApprovalProfileBinding(grant: ApiTokenGrantV1) {
     const binding = grant.approvalProfile;
     return binding && 'profileRevision' in binding ? binding : null;
+}
+
+function boundApprovalProfileGrant(profileId: string): Prisma.AccountApiTokenWhereInput {
+    return { accessGrant: jsonPathEquals(['approvalProfile', 'profileId'], profileId) };
+}
+
+export function updatingApprovalProfileGrant(profileId: string): Prisma.AccountApiTokenWhereInput {
+    return { AND: [boundApprovalProfileGrant(profileId), { accessGrant: jsonPathEquals(['approvalProfileUpdating'], true) }] };
 }
 
 /**
@@ -24,8 +33,8 @@ export async function withdrawBoundApiTokenGrantsForProfilesInTx(tx: Tx, input: 
     const roots: Array<{ id: string; accessGrant: unknown }> = [];
     for (const batch of portableQueryChunks({ values: profileIds, bindingsPerValue: 3, fixedBindings: 3 })) {
         const accessGrantFilter = batch.length === 1
-            ? { accessGrant: jsonPathEquals(['approvalProfile', 'profileId'], batch[0]!) }
-            : { OR: batch.map(profileId => ({ accessGrant: jsonPathEquals(['approvalProfile', 'profileId'], profileId) })) };
+            ? boundApprovalProfileGrant(batch[0]!)
+            : { OR: batch.map(boundApprovalProfileGrant) };
         roots.push(...await tx.accountApiToken.findMany({
             where: {
                 accountId: input.accountId,

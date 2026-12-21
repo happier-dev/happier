@@ -11,6 +11,8 @@ import { decodeProtectedHeader } from 'jose';
 import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret, readServerKeyrings } from '@/modules/serverKeyring';
 import { createHash, randomBytes } from "node:crypto";
 import { readApprovalProfileBindingRefusalInTx, type ApprovalProfileBindingRefusal } from './apiTokenApprovalProfile';
+import { updatingApprovalProfileGrant } from './apiTokenProfileBindings';
+import type { AccountApiTokensListHttpInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { PredecessorMachineCredentialScopeV1Schema, type PredecessorMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from "@prisma/client";
@@ -2208,16 +2210,29 @@ class AuthModule {
     }
 
     /** Summaries deliberately omit the bearer secret and its stored digest. */
-    async listApiTokens(accountId: string, options: Readonly<{ includeChildren?: boolean; tokenId?: string }> = {}): Promise<readonly ApiTokenSummary[]> {
+    async listApiTokens(accountId: string, options: AccountApiTokensListHttpInputV1 = {}): Promise<readonly ApiTokenSummary[]> {
         const ownerAccountId = accountId.trim();
+        const select = selectApiTokenSummary(new Date());
+        const list = (where: Prisma.AccountApiTokenWhereInput) => db.accountApiToken.findMany({
+            where: { ...where, accountId: ownerAccountId }, orderBy: { createdAt: 'desc' }, select,
+        });
+        const listRows = async () => {
+            if ('updatingApprovalProfileId' in options) {
+                return list({ parentTokenId: null, ...updatingApprovalProfileGrant(options.updatingApprovalProfileId) });
+            }
+            if ('tokenIds' in options) {
+                const rows: Awaited<ReturnType<typeof list>> = [];
+                for (const batch of portableQueryChunks({ values: [...new Set(options.tokenIds)], bindingsPerValue: 1, fixedBindings: 3 })) {
+                    rows.push(...await list({ parentTokenId: null, id: { in: [...batch] } }));
+                }
+                return rows;
+            }
+            return list({ ...(options.includeChildren ? {} : { parentTokenId: null }),
+                ...(options.tokenId === undefined ? {} : { id: options.tokenId }) });
+        };
         const [owner, rows] = await Promise.all([
             db.account.findUnique({ where: { id: ownerAccountId }, select: { encryptionMode: true } }),
-            db.accountApiToken.findMany({
-                where: { accountId: ownerAccountId, ...(options.includeChildren === true ? {} : { parentTokenId: null }),
-                    ...(options.tokenId === undefined ? {} : { id: options.tokenId }) },
-                orderBy: { createdAt: "desc" },
-                select: selectApiTokenSummary(new Date()),
-            }),
+            listRows(),
         ]);
         if (!owner) return [];
         const mode = requireApiTokenLabelMode(owner);
