@@ -1215,6 +1215,29 @@ test('memory-fitting CPU-heavy waiters admit up to cores minus runnable pressure
   assert.equal(broker.status().reservedCpuCores, 12);
 });
 
+test('load relief alone wakes a parked UI offer without any slot release', { ...linux, timeout: 6000 }, async t => {
+  const clock = captureRecoveryClock(t);
+  let hostLoad = 13;
+  const { root } = await fixture(t, {
+    cpuCores: 12, readCpuPressure: () => 0, readHostLoad: () => hostLoad,
+    readMemory: () => ({ availableMemoryKiB: 100 * 1024 * 1024, totalMemoryKiB: 100 * 1024 * 1024 }),
+  });
+  const watch = await request(root, { kind: 'watch', capacity: true });
+  t.after(() => watch.socket.destroy());
+  const { capacityWatchId } = await watch.next();
+  const ui = { resourceClass: 'focused-validation-ui', component: 'apps/ui', entry: 'pnpm exec vitest' };
+  const declined = await acquire(root, 1, t, { ...ui, noWait: true, capacityWatchId });
+  const refusal = await declined.next();
+  assert.equal(refusal.reason, 'HSTACK_CPU_BUSY');
+  assert.equal(refusal.capacityWatchArmed, true);
+  hostLoad = 12;
+  await clock.tick();
+  const edge = await watch.next();
+  assert.equal(edge.capacityChanged, true);
+  assert.equal(edge.capacityReason, refusal.capacityReason);
+  await (await acquire(root, 1, t, ui)).admit();
+});
+
 test('host load defers UI Vitest without blocking other validation', { ...linux, timeout: 6000 }, async t => {
   let hostLoad = 13;
   const { root } = await fixture(t, {

@@ -73,7 +73,7 @@ export async function runExactSubmission(submission, { signal, counts }) {
         }
         return selection.workers;
       }),
-      request: { id, phase: offeredPhase, arrivedAt, queueFirst: request.queueFirst, workers: selection.workers,
+      request: { id, phase: offeredPhase, arrivedAt, queueFirst: request.queueFirst, placement: selection.placement, workers: selection.workers,
         admission: phaseSubmission.phaseRequests[offeredPhase] },
       onPending: () => console.error(`[exact-tree] request=${id} class=${request.resourceClass} phase=${phase} pending`),
       onGrant: ({ worker, slotId, admittedAt, ioPreferredOver, ioDecision }) => {

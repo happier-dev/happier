@@ -4,7 +4,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { on, once } from 'node:events';
 import { appendFileSync, existsSync, watch } from 'node:fs';
-import { mkdir, readFile, readlink, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readlink, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -202,6 +202,58 @@ test('pre-grant placement refresh preserves one retry only for stale tooling', {
   });
 });
 
+test('parked Linux workers reoffer the original arrival after atomic placement replacement', {
+  timeout: 15000, skip: process.platform !== 'linux',
+}, async t => {
+  const { runScheduledExactPhase, exactPlacementVersion } = await import('./controller_coalescing.mjs');
+  const fixture = await createTempFixture(t, { prefix: 'exact-placement-' });
+  const path = fixture.path('targets');
+  await writeFile(path, 'old');
+  const placement = { path, version: exactPlacementVersion(path) };
+  const { binDir } = writeFakeBin({ root: fixture.root, name: 'ssh', content: `#!${process.execPath}
+const { createInterface } = require('node:readline');
+const send = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
+send({ kind: 'baseline', capacityWatchId: 'w', capacityWatchSequence: 0, offerVersion: 2 });
+createInterface({ input: process.stdin }).on('line', line => {
+  const { kind, attemptId, arrivedAt, hostDiskFloorBytes } = JSON.parse(line);
+  if (kind !== 'offer') return;
+  if (hostDiskFloorBytes === 20) {
+    send({ kind: 'settled', attemptId, preGrant: true, status: 75, code: 'HSTACK_DISK_UNAVAILABLE',
+      capacityWatchArmed: true, capacityReason: 'disk', capacityWatchSequence: 0 });
+  } else send({ kind: 'settled', attemptId, status: arrivedAt === 1700000000000 && hostDiskFloorBytes === 8 ? 0 : 1 });
+});
+` });
+  const oldPath = process.env.PATH;
+  process.env.PATH = binDir + ':' + oldPath;
+  t.after(() => { process.env.PATH = oldPath; });
+  const workers = floor => [{ name: 'nl2', connection: { alias: 'fixture', cliHomeDir: fixture.root,
+    executorRepoDir: repoRoot, remotePath: [binDir, '/usr/bin', '/bin'], hostDiskFloorBytes: floor } }];
+  const original = workers(20);
+  const attached = Promise.withResolvers();
+  let current = original;
+  const result = runScheduledExactPhase({ repo: fixture.root, signal: t.signal,
+    onPending: attached.resolve,
+    request: { id: 'parked', phase: 'GREEN', arrivedAt: 1700000000000, workers: original, placement, admission: {} },
+    refreshWorkers: () => {
+      const version = exactPlacementVersion(path);
+      if (placement.version === version) return current;
+      placement.version = version;
+      current = workers(8);
+      return current;
+    },
+  });
+  void result.catch(() => {});
+  await attached.promise;
+  // The resident serializes selection per worker. A second offer proves the first retired.
+  const witness = runScheduledExactPhase({ repo: fixture.root, signal: t.signal,
+    request: { id: 'witness', phase: 'GREEN', arrivedAt: Date.now(), workers: workers(8), admission: {} },
+  });
+  assert.equal((await witness).status, 1);
+  await writeFile(path + '.next', 'new');
+  await rename(path + '.next', path);
+  assert.equal((await result).status, 0);
+});
+
 for (const pin of [undefined, 'nl2']) test(`requalified Linux workers respect ${pin ?? 'automatic'} placement and original arrival`, {
   timeout: 15000, skip: process.platform !== 'linux',
 }, async t => {
@@ -224,7 +276,8 @@ for (const pin of [undefined, 'nl2']) test(`requalified Linux workers respect ${
   first.publish({ state: 'offer', attemptId: 'original', worker: 'nl2' });
   const second = await nextPeer();
   assert.deepEqual(second.request.workers.map(w => w.name), pin ? ['nl2'] : ['nl2', 'windows1-linux']);
-  assert.deepEqual(second.request, { ...first.request, workers: second.request.workers });
+  assert.deepEqual(second.request, { ...first.request, workers: second.request.workers,
+    placement: { ...first.request.placement, version: (await stat(path, { bigint: true })).ctimeNs.toString() } });
   second.publish({ state: 'offer', attemptId: 'fresh', worker: pin ?? 'windows1-linux' });
   assert.deepEqual(await second.next(), { state: 'accept', attemptId: 'fresh' });
   second.publish({ state: 'settled', attemptId: 'fresh', result: { status: 0 } });
@@ -2622,7 +2675,7 @@ test('edited contract', async () => {
   t.after(() => scope.destroy());
 
   const exactStatus = readStatus('--exact');
-  assert.match(exactStatus.socketPath, /\/v5-/u);
+  assert.match(exactStatus.socketPath, /\/v6-/u);
   assert.notEqual(exactStatus.pid, before.pid);
   assert.equal(exactStatus.pendingExact, 1);
   assert.equal(exactStatus.runningDispatches, 0);

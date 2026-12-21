@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, lstatSync, mkdirSync, realpathSync, unlinkSync } from 'node:fs';
+import { chmodSync, closeSync, lstatSync, mkdirSync, realpathSync, unlinkSync, watch } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { constants } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -15,10 +15,10 @@ const digest = value => createHash('sha256').update(JSON.stringify(value)).diges
 const send = (socket, event, written) => socket.write(JSON.stringify(event) + '\n', written);
 // Native EOF now owns cancellation, including fallback. Previously loaded
 // producers drain their jobs; new requests reach only this lifetime owner.
-// Leave ordinary groups on v3. Existing exact callers drain on v4 while
-// new offers use the resident with focused ordering and terminal watch settlement.
+// Leave ordinary groups on v3. Existing exact callers drain on v4/v5 while
+// new offers use the resident that observes placement changes while parked.
 export const controllerAddress = (repo, { exact = false } = {}) =>
-  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v5' : 'v3'}-${digest(realpathSync(repo))}.sock`;
+  `/tmp/hstack-coalesce-${process.getuid()}/${exact ? 'v6' : 'v3'}-${digest(realpathSync(repo))}.sock`;
 
 function readMessages(socket, consume) {
   let pending = '';
@@ -70,6 +70,38 @@ function writeOutput(output, data, { resolve, reject }) {
 function createExactPendingQueue(onIdle) {
   const calls = new Map();
   const workers = new Map();
+  const placementWatches = new Map();
+
+  // One directory watch survives atomic config replacement. Let the usual
+  // worker selection serialize offers, including the client's pre-accept refresh.
+  function watchPlacement(call) {
+    const path = call.placement?.path;
+    if (!path || placementWatches.has(path)) return;
+    const failed = error => {
+      placementWatches.get(path)?.close();
+      placementWatches.delete(path);
+      for (const queued of calls.values()) {
+        if (queued.placement?.path === path && !queued.attempt) {
+          finish(queued, { state: 'unavailable', result: { code: 'HSTACK_ADMISSION_WATCH_UNAVAILABLE', message: error.message } });
+        }
+      }
+    };
+    try {
+      const watcher = watch(dirname(path), (_, file) => {
+        if (file && file !== basename(path)) return;
+        try {
+          const version = exactPlacementVersion(path);
+          for (const queued of calls.values()) {
+            if (queued.placement?.path !== path || queued.placement.version === version || queued.attempt) continue;
+            dropParkedOffers(queued);
+            for (const worker of queued.workers.keys()) wake(worker);
+          }
+        } catch (error) { failed(error); }
+      });
+      watcher.on('error', failed);
+      placementWatches.set(path, watcher);
+    } catch (error) { failed(error); }
+  }
 
   function retireWorker(worker) {
     if (worker.calls.size || !worker.retired) return;
@@ -97,6 +129,10 @@ function createExactPendingQueue(onIdle) {
     if (call.closed) return;
     call.closed = true;
     calls.delete(call.id);
+    if (!calls.size) {
+      for (const watcher of placementWatches.values()) watcher.close();
+      placementWatches.clear();
+    }
     dropParkedOffers(call);
     // An in-flight nominee may still retain the head. Settle its custody before dropping.
     if (call.attempt?.capacityHead !== call.capacityHead) dropCapacityHead(call);
@@ -323,6 +359,12 @@ function createExactPendingQueue(onIdle) {
         const passedWhileRetiring = armed && [...attempt.capacityEvents.values()].some(edge => matchesCapacityEdge(wait, edge));
         if (wait && (watchId !== worker.watchId || passedWhileRetiring)) call.declines.delete(worker);
         else call.declines.set(worker, { result, wait });
+        if (wait && call.placement) {
+          watchPlacement(call);
+          if (call.closed) return;
+          // Cover a change during the acquire or before the first refusal.
+          if (exactPlacementVersion(call.placement.path) !== call.placement.version) dropParkedOffers(call);
+        }
         const exhausted = allUnavailable(call);
         if (!exhausted) {
           publish({ state: 'retired' });
