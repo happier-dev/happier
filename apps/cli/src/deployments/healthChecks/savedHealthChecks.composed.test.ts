@@ -730,7 +730,7 @@ describe('saved source finite native producer binding', () => {
                     }
                     return { ok: true, environment, targetLinks: [targetLink] };
                 }
-                if (id === 'deployments.domains.get') return { ok: true, environmentId: environment.id, revision: environment.revision, domain };
+                if (id === 'deployments.domains.list') return { ok: true, environmentId: environment.id, revision: environment.revision, domains: [domain], nextCursor: null };
                 throw new Error('Unexpected Home request ' + id);
             });
             // The public and exact private listeners are separate network boundaries.

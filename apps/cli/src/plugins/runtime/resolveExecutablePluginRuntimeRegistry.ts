@@ -4273,15 +4273,19 @@ export async function resolveExecutablePluginRuntimeRegistry(
             manageHeartbeat: heartbeatClient.manage,
             onDomainResult: value => currentDomainEdgeObservation.publish(value),
             onServiceResult: value => publishSavedServiceHealthResult(projectManagedServicesOwner, value),
-            openDomainArtifact: async (artifactId, signal) => {
+            openDomainArtifacts: async (artifactIds, signal) => {
+                if (artifactIds.length === 0) return [];
                 const current = await readHealthCheckCredentials();
-                if (!current) return null;
-                const artifact = await runWithServerHttpBaseUrl(notificationServerHttpBaseUrl,
-                    () => createCredentialedAccountArtifactStore(current).read(artifactId,
-                        { signal, prepareRecipients: false, includeSharedAudience: false }));
-                return artifact && typeof artifact.body === 'string'
-                    ? { artifactId: artifact.artifactId, header: artifact.header, body: artifact.body, revision: artifact.revision }
-                    : null;
+                if (!current) return artifactIds.map(() => ({ status: 'fulfilled' as const, value: null }));
+                const settled = await runWithServerHttpBaseUrl(notificationServerHttpBaseUrl,
+                    () => createCredentialedAccountArtifactStore(current).readArtifactContents(artifactIds, { signal }));
+                return settled.map(result => result.status === 'rejected' ? result : {
+                    status: 'fulfilled' as const,
+                    value: result.value && typeof result.value.body === 'string'
+                        ? { artifactId: result.value.artifactId, header: result.value.header,
+                            body: result.value.body, revision: result.value.revision }
+                        : null,
+                });
             },
             readObserver: () => {
                 const machineId = params?.resolveCurrentMachineId?.();
