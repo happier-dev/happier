@@ -3,7 +3,7 @@ import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machi
 import { readHostAdmittedReviewedChildV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { CliActionDepsParams } from './types';
-import { ACTION_ID_FAMILIES_V1, ActionIdSchema, SESSION_ROLLBACK_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId, isLocalServiceStopActionIdV1, isReviewScmPreparationEffectV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, ActionIdSchema, ACTION_INVOKE_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId, isLocalServiceStopActionIdV1, isReviewScmPreparationEffectV1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { isProjectWorkspaceSyncOpenActionV1, SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { HandoffTargetReplacementPreflightV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -489,10 +489,18 @@ export function createCliMachineActionTransport(
         { machineId: input.machineId, installationId: retainedRoot.installationId }, reviewedChild);
       const issuedChild = reviewedChild?.actionId === input.effectActionId
         && readHostReviewedChildOriginalAuthorizationV1(input.context) === retainedRequester.authorization;
+      // The installed SCM owner enforces the concrete Session and workspace.
+      // Its generic RPC rows have no external Action projection. A reviewed
+      // invocation may reach those two methods only with its issued SCM child.
+      const issuedReviewScmEffect = issuedChild
+        && retainedRoot.actionId === ACTION_INVOKE_ACTION_ID_V1
+        && (input.method === RPC_METHODS.SCM_STATUS_SNAPSHOT || input.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE)
+        && effectSpec?.success === true && getActionSpec(effectSpec.data).bindings?.rpcMethod === input.method;
       // Retained requester custody supplies identity, not authority for another
       // Action. Spend only this root or the existing issuer's admitted child.
-      if (nativeEffect !== input.effectActionId || retainedRoot.actionId !== input.effectActionId && !issuedChild
-        && !(input.effectActionId && isReviewScmPreparationEffectV1(retainedRoot.actionId, input.effectActionId))) {
+      if ((!issuedReviewScmEffect && nativeEffect !== input.effectActionId)
+        || retainedRoot.actionId !== input.effectActionId && !issuedChild
+          && !(input.effectActionId && isReviewScmPreparationEffectV1(retainedRoot.actionId, input.effectActionId))) {
         throw new MachineRpcTargetNotCurrentError(input.machineId, 'child_not_derived');
       }
     }

@@ -55,6 +55,7 @@ const sessionId = 'c222222222222222222222222';
 it.each([
   'owner-person', 'owner-automation', 'unretained', 'copied-authorization', 'other-machine', 'foreign-home', 'non-member',
   'owner-comparison', 'unretained-comparison', 'non-member-comparison',
+  'prepare-status', 'prepare-comparison', 'prepare-wrong-effect',
 ] as const)(
   "spends a reviewed action.invoke child's %s requester custody for targetless Session-placed SCM",
   async (source) =>
@@ -192,13 +193,14 @@ it.each([
           },
         });
         const machineId = source === 'other-machine' ? 'another-machine' : 'machine';
-        const comparison = source === 'owner-comparison' || source === 'unretained-comparison' || source === 'non-member-comparison';
+        const comparison = source === 'owner-comparison' || source === 'unretained-comparison'
+          || source === 'non-member-comparison' || source === 'prepare-comparison';
         const callScm = (method: typeof RPC_METHODS.SCM_STATUS_SNAPSHOT | typeof RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE,
           input: unknown, context: ActionExecutorContext) => {
           return transport.callMachineAction({
             machineId,
             method,
-            effectActionId: method,
+            effectActionId: source === 'prepare-wrong-effect' ? RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE : method,
             exactMachine: true,
             authority,
             context,
@@ -245,7 +247,7 @@ it.each([
               if (actionId !== RPC_METHODS.SCM_STATUS_SNAPSHOT && actionId !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) {
                 throw new Error('Fixture ends after the SCM read');
               }
-              if (comparison) {
+              if (comparison && source !== 'prepare-comparison') {
                 expect(actionId).toBe(RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE);
                 expect(context.externalActionTarget).toBeUndefined();
                 expect(readContextRetainedVerifiedExternalActionRequester(context)?.authorization)
@@ -259,22 +261,26 @@ it.each([
           }),
           invokeContributedAction: async () => { throw new Error('Unexpected contributed Action'); },
         });
-        // This probe ends at SCM. Creating a Review Workflow is the loaded-runtime check.
-        const review = await service.execute('review.start', {
-          sessionId,
-          instructions: 'Review the selected changes.',
-          changeType: 'committed',
-          reviewers: [{ kind: 'engine', engineId: 'codex' }],
-          ...(comparison ? {
-            cwd: repository.rootPath,
-            source: { kind: 'pullRequest', locator: {
-              providerId: 'example-forge', repository: 'example/reviews-fixture', number: 1,
-              baseOid: repository.headCommit, headOid: repository.headCommit,
-            } },
-          } : {}),
-        }).catch((error: unknown) => error);
+        const comparisonSource = { kind: 'pullRequest', locator: {
+          providerId: 'example-forge', repository: 'example/reviews-fixture', number: 1,
+          baseOid: repository.headCommit, headOid: repository.headCommit,
+        } } as const;
+        // Triage Prepare uses the plugin Actions service before a native Review exists.
+        // Keep the native Review Start arms as controls for its nested host child.
+        const operation = source === 'prepare-comparison'
+          ? service.execute('scm.diffSummary.capture', { sessionId, cwd: repository.rootPath, source: comparisonSource })
+          : source === 'prepare-status' || source === 'prepare-wrong-effect'
+            ? service.execute('scm.status.snapshot', { sessionId, detail: 'facts' })
+            : service.execute('review.start', {
+              sessionId,
+              instructions: 'Review the selected changes.',
+              changeType: 'committed',
+              reviewers: [{ kind: 'engine', engineId: 'codex' }],
+              ...(comparison ? { cwd: repository.rootPath, source: comparisonSource } : {}),
+            });
+        const review = await operation.catch((error: unknown) => error);
         if (!call) throw new Error('Review Start did not reach its SCM read', { cause: review });
-        if (source === 'owner-comparison') {
+        if (source === 'owner-comparison' || source === 'prepare-comparison') {
           const output = await call;
           const result = ScmComparisonCaptureOutputSchema.parse(output);
           expect(result, JSON.stringify(result)).toMatchObject({
@@ -287,12 +293,14 @@ it.each([
               repository: { rootPath: repository.rootPath },
             },
           });
-        } else if (source === 'owner-person' || source === 'owner-automation') {
+        } else if (source === 'owner-person' || source === 'owner-automation' || source === 'prepare-status') {
           const result = await call;
           expect(ScmStatusSnapshotResponseSchema.parse(result)).toMatchObject({
             success: true,
             snapshot: { repo: { isRepo: true } },
           });
+        } else if (source === 'prepare-wrong-effect') {
+          await expect(call).rejects.toMatchObject({ code: 'machine_target_not_current' });
         } else if (source === 'foreign-home' || source === 'non-member' || source === 'non-member-comparison') {
           await expect(call).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
         } else {
