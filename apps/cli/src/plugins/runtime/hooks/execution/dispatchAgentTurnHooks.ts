@@ -11,6 +11,8 @@ import type {
 import { resolvePluginLocalizedStringV2Text as readLocalizedString } from '@happier-dev/protocol/plugins/contributions/public-types';
 
 import { logger } from '@/ui/logger';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { TargetHookSessionRequester } from '@/plugins/runtime/lifecycle/contributions/targetHooks';
 import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
 import { resolveAgentRoutingId } from '@/plugins/projection/registry/agentRoutingIdentity';
 import type { ResolvedCatalogEntry } from '@/plugins/projection/registry/types';
@@ -549,6 +551,7 @@ export async function resolveAgentCompositionThroughRuntimeRegistry(
     machineId?: string;
     featureIds?: readonly string[];
     projectId?: string;
+    sessionRequester?: TargetHookSessionRequester;
     signal?: AbortSignal;
   }>,
 ): Promise<AgentCompositionResolution> {
@@ -561,10 +564,10 @@ export async function resolveAgentCompositionThroughRuntimeRegistry(
   const envelope = buildAgentCompositionEnvelope(params);
   let dispatch: Awaited<ReturnType<typeof dispatchPluginHookEvent>>;
   try {
-    dispatch = await dispatchPluginHookEvent({
+    const dispatchComposition = () => dispatchPluginHookEvent({
       runtimeRegistry,
       event: envelope,
-      ...(params.signal ? { context: { signal: params.signal } } : {}),
+      context: { signal: params.signal, sessionRequester: params.sessionRequester },
       handlerTimeoutMs: AGENT_COMPOSITION_HANDLER_TIMEOUT_MS,
       aggregateTimeoutMs: AGENT_COMPOSITION_AGGREGATE_TIMEOUT_MS,
       dispatchMode: 'concurrent',
@@ -576,6 +579,9 @@ export async function resolveAgentCompositionThroughRuntimeRegistry(
         promptAgent,
       }),
     });
+    dispatch = params.sessionRequester
+      ? await runWithServerHttpBaseUrl(params.sessionRequester.account.serverHttpBaseUrl, dispatchComposition)
+      : await dispatchComposition();
   } catch (error) {
     if (params.signal?.aborted) throw error;
     logger.debug('[plugins] Agent composition dispatch failed; preserving the static prompt contribution path', {

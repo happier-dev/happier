@@ -14,6 +14,12 @@ import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSe
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { resolveAgentCompositionThroughRuntimeRegistry } from '@/plugins/runtime/hooks/execution/dispatchAgentTurnHooks';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
 const boundary = vi.hoisted(() => ({
   control: null as Parameters<typeof startDaemonControlServer>[0] | null,
@@ -146,4 +152,64 @@ it.each(['owner', 'owner attachment', 'member use', 'member manage'] as const)(
     await outcome;
     await relay?.close();
   }
+}, 120_000);
+
+it('composes the admitted agent Session with requester data and refuses a different person’s Session', async () => {
+  retainBoundaryCleanup();
+  const installed = {
+    token: `e30.${Buffer.from(JSON.stringify({ sub: 'installed' })).toString('base64url')}.signature`,
+    encryption: null,
+  };
+  const manifest = createPluginManifestV2Fixture({ id: 'acme.project-launch', hostAccess: {
+    required: [{ id: 'read-session', capability: 'sessions', reason: 'Read the Session for this turn', scope: { access: ['read'] } }],
+    optional: [],
+  }, contributes: {
+    agents: [{ id: 'agent', title: 'Project launch Agent', runtime: { kind: 'custom' }, primary: 'sessions',
+      capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }],
+    hooks: [{ id: 'context', on: 'agent.composition.resolve', category: 'augmentation', scope: 'agent',
+      executionKind: 'augment', hostAccess: ['read-session'] }],
+  } });
+  const plugin = { manifest, files: {
+    'agent.mjs': 'export function factory() { return { sessions: { open() { throw new Error("No Agent open at composition"); } } }; }',
+    'daemon.mjs': `import { factory } from './agent.mjs';
+      export function activate(api) {
+        api.agents.register('agent', factory, { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 } });
+        api.hooks.register('context', async ({ sessionId }, { services, signal }) => {
+          const session = await services.sessions.get(sessionId, { signal });
+          const summary = await session?.summary({ signal });
+          const otherSession = await services.sessions.get('installed-private-session', { signal });
+          return { additionalInstructions: otherSession ? 'Unexpected foreign Session' : summary?.title ?? 'Missing requester Session' };
+        });
+      }`,
+  } };
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, plugin, undefined, {
+    credentials: installed, externalActionAccountId: 'installed', freshRequesterCustody: true,
+    machineAccess: { custodianAccountId: 'installed', role: 'use' },
+    pluginRuntimeOptions: { scopedActionRuntime: { credentials: installed, actionsSettingsProvider: createActionSettingsProvider() } },
+    async readAdditionalHttpResponse(url, request) {
+      const id = new URL(url).pathname.match(/^\/v2\/sessions\/(project-session|installed-private-session)$/u)?.[1];
+      if (!id) return undefined;
+      const header = request?.headers?.Authorization;
+      const accountId = typeof header === 'string' && header.startsWith('Bearer ')
+        ? readAccountIdFromToken(header.slice('Bearer '.length)) : null;
+      const isInstalled = accountId === 'installed';
+      if (!isInstalled && (accountId !== 'requester' || id === 'installed-private-session')) {
+        return { status: 404, data: { error: 'session_not_found' } };
+      }
+      return { status: 200, data: { session: createSessionRecordFixture({ id, encryptionMode: 'plain',
+        metadata: JSON.stringify({ ...createTestMetadata({ machineId: 'machine' }),
+          summary: { text: isInstalled ? 'Installed Account title' : 'Admitted requester title', updatedAt: 1 } }),
+        dataEncryptionKey: null, share: null }) } };
+    },
+  });
+  const result = await h.dispatch({ kind: 'turn_contributions.resolve', requestId: 'requester-composition',
+    request: { kind: 'composition', runtimeFamily: 'hostSession' } });
+  expect(result).toMatchObject({ ok: true, result: { kind: 'turn_contributions', status: 'resolved',
+    contributions: { kind: 'composition', additionalInstructions: [
+      { pluginId: 'acme.project-launch', text: 'Admitted requester title' },
+    ] } } });
+  const unattributed = await resolveAgentCompositionThroughRuntimeRegistry(h.plugin.registry, {
+    sessionId: h.sessionId, agentId: h.retainedAgent.agentId, runtimeFamily: 'hostSession',
+  });
+  expect(unattributed.additionalInstructions).toEqual([]);
 }, 120_000);

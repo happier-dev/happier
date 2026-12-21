@@ -4336,9 +4336,16 @@ export async function resolveExecutablePluginRuntimeRegistry(
                             || !seed.externalActionContext?.externalActionExecutionAuthorization ? {}
                             : { externalActionExecutionAuthorization: seed.externalActionContext.externalActionExecutionAuthorization }),
                         signal: seed.signal };
-                    const isOwnRuntimeAccountWork = async () => Boolean(scopedActionRuntime || params?.accountExecution)
-                        || await canUseLocalRuntimeAccount(ambientAuthority,
-                            readAccountIdFromToken(sessionCredentials.token), sessionCredentialsServerId);
+                    const isOwnRuntimeAccountWork = async () => {
+                        if (seed.requireAdmittedSessionInventoryRequester && !requesterCredentials) return false;
+                        const installedAccountId = readAccountIdFromToken(sessionCredentials.token);
+                        if (seed.requireAdmittedSessionInventoryRequester) {
+                            return seed.admittedRequesterAccountId === installedAccountId
+                                && await canUseLocalRuntimeAccount(ambientAuthority, installedAccountId, sessionCredentialsServerId);
+                        }
+                        return Boolean(scopedActionRuntime || params?.accountExecution)
+                            || await canUseLocalRuntimeAccount(ambientAuthority, installedAccountId, sessionCredentialsServerId);
+                    };
                     const readInventoryCredentials = requesterCredentials
                         ? async () => await seed.requesterAccount!.isCurrent(seed.signal) ? requesterCredentials : null
                         : async () => await isOwnRuntimeAccountWork() ? await readSessionCredentials() : null;
@@ -4383,7 +4390,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                         credentials: requesterCredentials ?? sessionCredentials,
                         signal: seed.signal,
                         readCredentials: readInventoryCredentials,
-                        serverUrl: notificationServerUrl,
+                        serverUrl: seed.requesterAccount?.serverHttpBaseUrl ?? notificationServerUrl,
                         ...(resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot } : {}),
                         currentSessionId: seed.session?.id ?? null,
                         sessionScopes: binding.sessionScopes ?? Object.freeze([]),

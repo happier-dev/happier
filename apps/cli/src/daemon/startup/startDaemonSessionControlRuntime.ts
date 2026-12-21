@@ -165,6 +165,7 @@ import type {
 } from '../sessionEncryption/requesterSessionCredentials';
 import { releaseUnretainedRequesterSessionRuntimeContext, resolveRequesterSessionExecutionIdentityForHost } from '../sessionEncryption/requesterSessionCredentials';
 import { retainRequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionRuntimeContextLifetime';
+import type { TargetHookSessionRequester } from '@/plugins/runtime/lifecycle/contributions/targetHooks';
 import { selectHostRequesterExecutionIdentity } from '../agentIsolation/agentIsolationLaunchPolicy';
 import { createSessionAgentIsolationMemberPreparation, type SessionAgentIsolationAccountSource } from '../agentIsolation/sessionPreparation';
 import { hasStoredSessionCredentialProvenance } from '@/persistence';
@@ -205,7 +206,7 @@ import { logger } from '@/ui/logger';
 import { createDaemonQualifiedRequestAuthCallbacks } from '../connectedServices/requestAuth/createDaemonQualifiedRequestAuthCallbacks';
 import { resolveRequesterSessionRuntimeDirectories } from '../sessionEncryption/createRequesterSessionRuntimeContext';
 import { assertRequesterSessionAccountContextCurrent, findRequesterSessionCredentialBinding, listRequesterSessionCredentialBindings } from "../sessionEncryption/requesterSessionCredentials";
-import { captureOrdinaryRequesterSessionAccountCustodyForHost, readOrdinaryRequesterSessionAccountCustodyForHost, readOrdinaryRequesterSessionAccountOperationContextForHost } from '../sessionEncryption/ordinaryRequesterSessionAccountCustody';
+import { captureOrdinaryAccountOperationContext, captureOrdinaryRequesterSessionAccountCustodyForHost, readOrdinaryRequesterSessionAccountCustodyForHost } from '../sessionEncryption/ordinaryRequesterSessionAccountCustody';
 import { hasInstalledRuntimeAccountCustody, projectRpcRequesterWorkAttribution, resolveRequesterLaunchAdmissionFailure } from '../lifecycle/requesterWorkAttribution';
 import { canTargetConnectedServiceQuotaResetV1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { captureRequesterCurrentnessRefusal, readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime, readRequesterSessionCustodyRefusalCode,
@@ -15273,6 +15274,30 @@ export async function startDaemonSessionControlRuntime(
                     result: await dispatchPluginHookEvent({ runtimeRegistry: lease.registry, event: operationRequest.event }),
                   }) } };
               }
+              const attribution = trackedSession?.requesterWorkAttributionV1 ?? trackedSession?.spawnOptions?.requesterWorkAttributionV1;
+              const withRunnerSessionRequester = async <T>(operate: (requester: TargetHookSessionRequester | null) => Promise<T>) =>
+                await withSessionAccountContext(sessionId, async requester => {
+                  if (requester) return await operate({
+                    sessionId, account: requester.bootstrap.savedSecretOperationContext,
+                    attribution: requester.bootstrap.attribution, homeServerIdentityId: requester.bootstrap.homeServerIdentityId,
+                    bootstrap: requester.bootstrap,
+                  });
+                  const origin = await params.resolveCurrentMachineExecutionOriginContext?.(context.signal);
+                  const homeServerIdentityId = origin?.serverIdentityId ?? null;
+                  const custody = await readOrdinaryRequesterSessionAccountCustodyForHost({
+                    happyHomeDir: configuration.happyHomeDir, serverId: params.requesterSessionCustodyServerId ?? params.serverId,
+                    serverHttpBaseUrl: params.serverBaseUrl, sessionId, machineId: params.machineId, hostHomeServerIdentityId: homeServerIdentityId,
+                    sessionCustodianAccountId: params.externalActionAccountId, credentials: params.credentials,
+                    attribution, isCurrent: () => context.isCurrent(), signal: context.signal,
+                  });
+                  if (!custody) return await operate(null);
+                  const account = await captureOrdinaryAccountOperationContext(custody, context.signal);
+                  try {
+                    return await operate({ sessionId, account, attribution: custody.attribution, homeServerIdentityId });
+                  } finally {
+                    account.withdrawCatalog();
+                  }
+                }, attribution, context.signal);
               if (operationRequest.kind === 'composition') {
                 const retainedDeclaration = runSnapshot ? undefined
                   : await lease.registry.attestRetainedRunnerAgentServiceBinding?.({
@@ -15292,11 +15317,17 @@ export async function startDaemonSessionControlRuntime(
                     hostAccess: retainedDeclaration.manifest.hostAccess,
                   }).catalogEntry
                   : runSnapshot?.snapshot.runtimeRegistry.contributes.catalogEntriesById[retainedAgent.agentId];
-                const composition =
-                  await resolveAgentCompositionThroughRuntimeRegistry(
+                const composition = await withRunnerSessionRequester(requester => {
+                  // Runs may use the parent Runner without inheriting the parent Account.
+                  const runRequester = runSnapshot?.nativeRequester?.requester;
+                  const sessionRequester = !runSnapshot || (requester && runRequester
+                    && isDeepStrictEqual(runRequester, { ...requester.attribution, serverId: requester.homeServerIdentityId }))
+                    ? requester ?? undefined : undefined;
+                  return resolveAgentCompositionThroughRuntimeRegistry(
                     lease.registry,
                     {
                       sessionId,
+                      sessionRequester,
                       agentId: retainedAgent.agentId,
                       agentCatalogEntry: agentCatalogEntry ?? null,
                       runtimeFamily: operationRequest.runtimeFamily,
@@ -15313,6 +15344,7 @@ export async function startDaemonSessionControlRuntime(
                       ...(context.signal ? { signal: context.signal } : {}),
                     },
                   );
+                });
                 return {
                   ok: true as const,
                   result: {
@@ -15446,30 +15478,15 @@ export async function startDaemonSessionControlRuntime(
                           message: `Composer attachment '${operationRequest.attachment.pluginId}/${operationRequest.attachment.localId}' does not provide 'resolveForDispatch'`,
                         });
                       }
-                      return await withSessionAccountContext(sessionId, async requester => {
-                        const origin = requester ? null : await params.resolveCurrentMachineExecutionOriginContext?.(context.signal);
-                        const requesterAccount = requester?.bootstrap.savedSecretOperationContext
-                          ?? await readOrdinaryRequesterSessionAccountOperationContextForHost({
-                            happyHomeDir: configuration.happyHomeDir,
-                            serverId: params.requesterSessionCustodyServerId ?? params.serverId,
-                            serverHttpBaseUrl: params.serverBaseUrl, sessionId, machineId: params.machineId,
-                            hostHomeServerIdentityId: origin?.serverIdentityId ?? null,
-                            sessionCustodianAccountId: params.externalActionAccountId, credentials: params.credentials,
-                            attribution: trackedSession?.requesterWorkAttributionV1 ?? trackedSession?.spawnOptions?.requesterWorkAttributionV1,
-                            isCurrent: () => context.isCurrent(), signal: context.signal,
-                          });
-                        if (!requesterAccount) throw new PluginError({ code: 'plugin_action_caller_unavailable',
+                      return await withRunnerSessionRequester(async requester => {
+                        if (!requester) throw new PluginError({ code: 'plugin_action_caller_unavailable',
                           message: 'The admitted Session requester Account is unavailable' });
-                        try {
-                          return await attachments.resolveForDispatch({
-                            attachment: operationRequest.attachment,
-                            request: operationRequest.request, requesterAccount,
-                            signal: context.signal ?? new AbortController().signal,
-                          });
-                        } finally {
-                          if (!requester) requesterAccount.withdrawCatalog();
-                        }
-                      }, undefined, context.signal);
+                        return await attachments.resolveForDispatch({
+                          attachment: operationRequest.attachment,
+                          request: operationRequest.request, requesterAccount: requester.account,
+                          signal: context.signal ?? new AbortController().signal,
+                        });
+                      });
                     })()
                   : Object.freeze({
                       attachments: Object.freeze(
