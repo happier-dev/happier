@@ -6,16 +6,22 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 
 function createProtectedActionTransport({
-  endpoint, token, surface, sessionId, connectSdk, parseExternalResponse, externalActionPath, record,
+  endpoint, token, surface, sessionId, connectSdk, parseExternalResponse, parseExternalError, externalActionPath, record,
 }) {
   const sdk = surface === 'SDK' ? connectSdk({ endpoint, token }) : undefined;
   assert.ok(sdk || surface === 'HTTP/PAT');
 
-  async function invoke(actionId, input, target = { kind: 'session', sessionId }) {
+  async function request(actionId, input, target, expectedRefusal) {
     const requestId = randomUUID();
     if (sdk) {
-      const data = await sdk.actions.execute(actionId, input, { target, requestId });
-      return { data, requestId };
+      try {
+        const data = await sdk.actions.execute(actionId, input, { target, requestId });
+        assert.equal(expectedRefusal, undefined, 'The scoped control must be refused');
+        return { data, requestId };
+      } catch (error) {
+        if (!expectedRefusal || error.code !== expectedRefusal || error.status !== 403) throw error;
+        return { requestId };
+      }
     }
     const response = await fetch(new URL(externalActionPath + encodeURIComponent(actionId), endpoint), {
       method: 'POST',
@@ -23,8 +29,14 @@ function createProtectedActionTransport({
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ v: 1, requestId, target, input }),
     });
+    const body = await response.json();
+    if (expectedRefusal) {
+      assert.equal(response.status, 403);
+      assert.equal(parseExternalError(body).error, expectedRefusal);
+      return { requestId };
+    }
     assert.equal(response.status, 200);
-    const envelope = parseExternalResponse(await response.json());
+    const envelope = parseExternalResponse(body);
     assert.equal(envelope?.actionId, actionId);
     assert.equal(envelope?.requestId, requestId);
     assert.equal(envelope.execution.ok, true, actionId);
@@ -37,7 +49,12 @@ function createProtectedActionTransport({
       record('protected-lifecycle-sdk-close-failed', { surface, sessionId, name: error.name });
     }
   }
-  return { invoke, close };
+  const sessionTarget = { kind: 'session', sessionId };
+  return {
+    invoke: (actionId, input, target = sessionTarget) => request(actionId, input, target),
+    refuse: (actionId, input, expected) => request(actionId, input, sessionTarget, expected),
+    close,
+  };
 }
 
 const containsReply = (items, reply, expected) =>
@@ -204,9 +221,8 @@ export async function runProtectedPlainEffort(input) {
   }
 }
 
-export async function runProtectedPlainStop(input) {
+async function withHeldNativePermission(input, exercise) {
   const { surface, sessionId, machineId, signedAction, outsiderAction, record } = input;
-  const { invoke, close } = createProtectedActionTransport(input);
   const status = () => signedAction('session.status.get', { sessionId, live: true });
   let sending;
   let finished = false;
@@ -217,9 +233,9 @@ export async function runProtectedPlainStop(input) {
     assert.equal(refused.ok, false);
     assert.ok(!refused.data?.session?.id &&
       ['session_not_found', 'access_denied', 'target_unavailable'].includes(refused.failure));
-    record('protected-stop-outsider', { surface, sessionId, cause: refused.failure, requestId: refused.requestId });
+    record('protected-native-permission-outsider', { surface, sessionId, cause: refused.failure, requestId: refused.requestId });
 
-    const marker = `QAPROTECTEDSTOP${randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase()}`;
+    const marker = `QAPROTECTED${randomUUID().replaceAll('-', '').slice(0, 12).toUpperCase()}`;
     sending = signedAction('session.message.send', {
       sessionId, localId: randomUUID(), reply: 'wait', timeoutSeconds: 90,
       message: `Use your shell tool to run exactly printf '${marker}'. Wait for an approval if requested and then report the outcome. Use no other tool.`,
@@ -235,24 +251,90 @@ export async function runProtectedPlainStop(input) {
     }
     assert.ok(held && !finished, 'The original Send must be held on the exact native permission');
     const { turnId, requestId: permissionId } = held.request;
-    record('protected-stop-native-permission', { surface, sessionId, turnId, permissionId, statusRequest: held.statusRequest });
-    const stop = await invoke('session.stop', { sessionId });
-    assert.ok(stop.data.ok === true || stop.data.success === true || stop.data.sessionId === sessionId);
-    const original = await sending;
-    assert.equal(original.data.outcome?.kind, 'cancelled');
-    const after = await status();
-    assert.equal(after.data.session.active, false);
-    assert.equal(after.data.session.machineId, machineId);
-    assert.ok(!after.data.pendingRequests?.some(item => item.requestId === permissionId));
-    record('protected-stop-effect', { surface, sessionId, turnId, permissionId, stopRequest: stop.requestId,
-      sendRequest: original.requestId, statusRequest: after.requestId, outcome: original.data.outcome.kind });
+    record('protected-native-permission-held', { surface, sessionId, turnId, permissionId, statusRequest: held.statusRequest });
+    await exercise({ marker, turnId, permissionId, sending, status });
   } finally {
     if (sending && !finished) {
       const [cleanup] = await Promise.allSettled([signedAction('session.stop', { sessionId })]);
-      if (cleanup.status === 'rejected') record('protected-stop-cleanup-failed', { surface, sessionId });
+      if (cleanup.status === 'rejected') record('protected-native-permission-cleanup-failed', { surface, sessionId });
       await Promise.allSettled([sending]);
     }
+  }
+}
+
+export async function runProtectedPlainStop(input) {
+  const { surface, sessionId, machineId, record } = input;
+  const { invoke, close } = createProtectedActionTransport(input);
+  try {
+    await withHeldNativePermission(input, async ({ turnId, permissionId, sending, status }) => {
+      const stop = await invoke('session.stop', { sessionId });
+      assert.ok(stop.data.ok === true || stop.data.success === true || stop.data.sessionId === sessionId);
+      const original = await sending;
+      assert.equal(original.data.outcome?.kind, 'cancelled');
+      const after = await status();
+      assert.equal(after.data.session.active, false);
+      assert.equal(after.data.session.machineId, machineId);
+      assert.ok(!after.data.pendingRequests?.some(item => item.requestId === permissionId));
+      record('protected-stop-effect', { surface, sessionId, turnId, permissionId, stopRequest: stop.requestId,
+        sendRequest: original.requestId, statusRequest: after.requestId, outcome: original.data.outcome.kind });
+    });
+  } finally {
     await close();
+  }
+}
+
+export async function runProtectedPlainPermission(input) {
+  const { surface, sessionId, machineId, serverId, signedAction, outsiderAction, controlToken, record } = input;
+  const approved = createProtectedActionTransport(input);
+  const control = createProtectedActionTransport({ ...input, token: controlToken });
+  const actionId = 'session.permission.respond';
+  try {
+    await withHeldNativePermission(input, async ({ marker, turnId, permissionId, sending, status }) => {
+      const payload = { sessionId, turnId, requestId: permissionId, decision: 'approved' };
+      const isHeld = current => current.data.pendingRequests?.some(item => item.requestId === permissionId);
+      async function effects() {
+        const events = await signedAction('session.events.get', {
+          sessionId, limit: 80, format: 'raw', includeRaw: true, includeStructuredPayload: true, includeMeta: true,
+        });
+        const rows = events.data.items ?? events.data.events ?? [];
+        const ids = rows.filter(row => row.kind === 'tool_result' &&
+          (row.toolCallId ?? row.callId ?? row.meta?.toolCallId) === permissionId &&
+          JSON.stringify(row).includes(marker) && !/(?:rejected|not executed|permission_denied)/iu.test(JSON.stringify(row)));
+        return { count: ids.length, requestId: events.requestId };
+      }
+
+      const outsider = await outsiderAction(actionId, payload);
+      assert.equal(outsider.ok, false);
+      assert.equal(outsider.failure, 'session_not_found');
+      assert.ok(isHeld(await status()));
+      assert.equal((await effects()).count, 0);
+      const refused = await control.refuse(actionId, payload, 'credential_scope_denied');
+      assert.ok(isHeld(await status()));
+      assert.equal((await effects()).count, 0);
+      record('protected-permission-refusals', { surface, sessionId, permissionId, outsiderRequest: outsider.requestId,
+        controlRequest: refused.requestId });
+
+      const proposed = await approved.invoke(actionId, payload);
+      assert.equal(proposed.data.kind, 'approval_request_created');
+      const artifactId = proposed.data.artifactId;
+      assert.ok(artifactId);
+      assert.ok(isHeld(await status()));
+      const decision = await signedAction('approval.request.decide', { artifactId, decision: 'approve', serverIdentityId: serverId });
+      const stored = await signedAction('approval.request.get', { artifactId });
+      assert.equal(stored.data.request?.execution?.ok, true);
+      const original = await sending;
+      assert.equal(original.data.outcome?.kind, 'answer');
+      const current = await status();
+      assert.equal(current.data.session.machineId, machineId);
+      assert.ok(!isHeld(current));
+      const effect = await effects();
+      assert.equal(effect.count, 1);
+      record('protected-permission-effect', { surface, sessionId, turnId, permissionId, artifactId,
+        proposalRequest: proposed.requestId, decisionRequest: decision.requestId, storedRequest: stored.requestId,
+        sendRequest: original.requestId, statusRequest: current.requestId, eventRequest: effect.requestId });
+    });
+  } finally {
+    await Promise.all([approved.close(), control.close()]);
   }
 }
 
@@ -307,14 +389,16 @@ export async function runProtectedPlainAgentMcp(input) {
   }
 }
 
-// From the repository root, pass the limited disposable PAT on stdin. The two
-// Session IDs must already be freshly opened on the signed requester's Machine.
+// From the repository root, pass the limited disposable PAT on stdin. For the
+// permission journey, pass {token, controlToken} and both token IDs for revocation.
+// The two Sessions must be freshly opened on the signed requester's Machine.
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const { values } = parseArgs({ options: {
     home: { type: 'string' }, 'cli-entry': { type: 'string' }, 'cli-home': { type: 'string' },
     'outsider-cli-home': { type: 'string' }, machine: { type: 'string' },
     'sdk-session': { type: 'string' }, 'pat-session': { type: 'string' }, 'token-id': { type: 'string' },
     'check-config': { type: 'boolean' }, journey: { type: 'string', default: 'lifecycle' }, model: { type: 'string' },
+    'control-token-id': { type: 'string' },
   } });
   if (values['check-config']) console.log('providers-protected-plain-lifecycle');
   else await runFromCli(values);
@@ -326,6 +410,7 @@ async function runFromCli(values) {
     ['first-retained', runProtectedPlainFirstAndRetained],
     ['effort', runProtectedPlainEffort],
     ['stop', runProtectedPlainStop],
+    ['permission', runProtectedPlainPermission],
     ['agent-mcp', runProtectedPlainAgentMcp],
   ]).get(values.journey);
   assert.ok(runJourney, 'Choose a supported protected journey');
@@ -346,12 +431,17 @@ async function runFromCli(values) {
   const { homeServerIdentityId: serverId, canonicalServerUrl: canonical } = features.homeConnectionDescriptor;
   assert.equal(new URL(canonical).origin, endpoint.origin);
   const repo = pathToFileURL(`${resolve('.')}/`);
-  const [{ connect }, { parseExternalActionResponseEnvelopeV1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 }] = await Promise.all([
+  const [{ connect }, { parseExternalActionResponseEnvelopeV1, ExternalActionHttpErrorSchema, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 }] = await Promise.all([
     import(new URL('packages/sdk/src/index.public.ts', repo)),
     import(new URL('packages/protocol/src/actions/externalActionApi.ts', repo)),
   ]);
-  const token = (await new Response(process.stdin).text()).trim();
+  const stdin = (await new Response(process.stdin).text()).trim();
+  const { token, controlToken } = values.journey === 'permission' ? JSON.parse(stdin) : { token: stdin };
   assert.ok(token.startsWith('hap_'), 'Provide the disposable PAT on stdin');
+  if (values.journey === 'permission') {
+    assert.ok(controlToken?.startsWith('hap_') && token !== controlToken && values['control-token-id']);
+    assert.notEqual(values['token-id'], values['control-token-id']);
+  }
   const machineId = values.machine;
   const invoke = promisify(execFile);
   const record = (step, details) => console.log(JSON.stringify({ step, serverId, ...details }));
@@ -381,25 +471,28 @@ async function runFromCli(values) {
   let primaryFailure;
   try {
     for (const [surface, sessionId] of [['SDK', values['sdk-session']], ['HTTP/PAT', values['pat-session']]]) {
-      await runJourney({ endpoint: endpoint.origin, token, surface, sessionId, machineId, modelId: values.model,
+      await runJourney({ endpoint: endpoint.origin, token, controlToken, surface, sessionId, machineId, serverId, modelId: values.model,
         signedAction: (id, input) => signed(values['cli-home'], id, input),
         outsiderAction: (id, input) => signed(values['outsider-cli-home'], id, input, true),
         retainChildForCleanup: child => owned.add(child), connectSdk: connect,
-        parseExternalResponse: parseExternalActionResponseEnvelopeV1, externalActionPath: EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, record,
+        parseExternalResponse: parseExternalActionResponseEnvelopeV1, parseExternalError: body => ExternalActionHttpErrorSchema.parse(body),
+        externalActionPath: EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, record,
       });
     }
   } catch (error) {
     primaryFailure = error;
   }
+  const tokens = [[values['token-id'], token]];
+  if (controlToken) tokens.push([values['control-token-id'], controlToken]);
   const cleanups = await Promise.allSettled([
-    (async () => {
-      const revoked = await signed(values['cli-home'], 'account.apiTokens.revoke', { tokenId: values['token-id'] });
+    ...tokens.map(async ([tokenId, oldToken]) => {
+      const revoked = await signed(values['cli-home'], 'account.apiTokens.revoke', { tokenId });
       const response = await fetch(new URL('/v1/account/profile', endpoint), {
-        headers: { authorization: `Bearer ${token}` }, redirect: 'error',
+        headers: { authorization: `Bearer ${oldToken}` }, redirect: 'error',
       });
       assert.equal(response.status, 401);
       record('protected-lifecycle-token-revoked', { requestId: revoked.requestId, oldStatus: response.status });
-    })(),
+    }),
     (async () => {
       for (const sessionId of owned) await signed(values['cli-home'], 'session.stop', { sessionId });
     })(),
