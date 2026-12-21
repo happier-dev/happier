@@ -337,6 +337,11 @@ as a mock for tests on this device.
 In 0.3 development builds, agents can use the current UI commands to pin or
 unpin the output shown in the open editor.
 
+In Event-triggered runs, a Code step can read its selected Event inputs from
+`trigger.values`. Each entry contains the qualified Event, the field path and
+the accepted value. `trigger.event`, `trigger.path` and `trigger.value` still
+describe the first accepted Event field.
+
 For classification or routing in 0.3 development builds, open an Agent step’s
 **Output** tab and choose its **Decision mode**. Use **Yes/no** for a boolean,
 **Choice** for a list of allowed answers, or **Score** for a number within the

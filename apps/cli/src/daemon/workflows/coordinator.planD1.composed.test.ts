@@ -149,6 +149,44 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(isAcceptedCommandExitCodeV1(2, [0, 1])).toBe(false);
   });
 
+  it('gives Code admitted Event values by qualified path even when another block demands a value first', async () => {
+    const event = { pluginId: 'happier.test.workflow-events', localId: 'checks-completed' };
+    const workspace = { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() };
+    const definition = {
+      version: 1,
+      defaults: {},
+      inputs: [],
+      blocks: [
+        { kind: 'if', id: 'earlier-branch', when: { kind: 'compare', operator: 'eq',
+          left: { kind: 'trigger_event', event, path: ['branch'] }, right: { kind: 'literal', value: 'requires-follow-up' } },
+        then: [{ kind: 'finish', id: 'early-end', outcome: 'no_work' }], otherwise: [] },
+        { kind: 'code', id: 'check', name: 'Inspect the admitted check',
+          input: [{ kind: 'trigger_event', event, path: ['check', 'state'] }, { kind: 'trigger_event', event, path: ['head'] }],
+          code: `
+            const readValue = (path) => trigger.values.find((item) => JSON.stringify(item.path) === JSON.stringify(path))?.value;
+            return { event: trigger.event, state: readValue(['check', 'state']), head: readValue(['head']),
+              leaked: readValue(['unselected']) ?? null, original: { path: trigger.path, value: trigger.value } };
+          ` },
+      ],
+      finalOutput: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [] },
+    } satisfies WorkflowDefinitionV1;
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: workspace.machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: workspace }, authorization: { principal: { kind: 'host' } } },
+      admission: { kind: 'trigger', workDepth: 0,
+        eventOccurrence: { event, payload: { branch: 'ordinary', check: { state: 'failed' }, head: 'head-2', unselected: 'keep-sealed-out' } },
+        admitLeaf: async () => ({ ok: true, stamped: { workDepth: 0 } }) },
+      effects: { resolveTargetAvailability: async () => true },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createTestWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async () => { throw new Error('No Agent step expected'); } });
+    const outcome = await coordinator.run({ ...accepted.snapshot, runId: 'd1-code-qualified-trigger' });
+    expect(outcome).toMatchObject({ state: 'succeeded',
+      finalOutput: { event, state: 'failed', head: 'head-2', leaked: null, original: { path: ['branch'], value: 'ordinary' } } });
+  });
+
   it('refuses kind: code on shared_server placement with a typed refusal', async () => {
     const result = await runWorkflowCodeStep({
       code: 'return { outcome: "no_work" };',

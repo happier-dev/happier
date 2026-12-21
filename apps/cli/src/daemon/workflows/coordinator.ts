@@ -2918,6 +2918,13 @@ async function executeCodeBlock(
       ? { execution: { ...admitted.execution, output: { approved: true } } }
       : {}),
   });
+  const firstEventValue = frame.resultContext.triggerEventValues?.[0];
+  const trigger = firstEventValue === undefined ? null : {
+    ...firstEventValue,
+    values: block.input.flatMap((reference, index) => reference.kind === 'trigger_event'
+      ? [{ event: reference.event, path: reference.path, value: resolvedInputs[index]! }]
+      : []),
+  };
   let codeResult: Awaited<ReturnType<typeof runWorkflowCodeStep>>;
   let cleanupErrorMessage: string | undefined;
   try {
@@ -2929,7 +2936,7 @@ async function executeCodeBlock(
       cwd: workspace.directory,
       input: resolvedInputs.length === 1 ? resolvedInputs[0] : resolvedInputs,
       steps: stepsContext,
-      trigger: frame.resultContext.triggerEventValues?.[0] ?? null,
+      trigger,
       timeoutMs: block.timeoutMs,
       signal: context.signal,
     });
