@@ -18428,6 +18428,9 @@ export type ActionDtoShape_4da6e618c7fd670f = [
 export type ActionDtoShape_4da805f821320d83 = [
     undefined | ActionDtoShape_fda20f5d8797e2bf | ActionDtoShape_9a244d7cb435d1b8 | ActionDtoShape_b1f5d601ea1f853a | ActionDtoShape_8f50a9da18165de1
 ][0];
+export type ActionDtoShape_4daaa42eb62a1603 = [
+    ActionDtoShape_b7772eef16d271ea | ActionDtoShape_595d3b550fd4d501
+][0];
 export type ActionDtoShape_4daafbb11dc5bda2 = [
     {
         ok: true;
@@ -21186,6 +21189,21 @@ export type ActionDtoShape_594e2d97302a0891 = [
 ][0];
 export type ActionDtoShape_594fcf193c15097d = [
     null | undefined | ActionDtoShape_3c5ee2a62e9860a4 | ActionDtoShape_b5b87876125ff2e1
+][0];
+export type ActionDtoShape_595d3b550fd4d501 = [
+    {
+        schemaVersion: 2;
+        kind: 'dump';
+        producerChecksumSha256: string;
+        postgresScope: ActionDtoShape_ef4672201e5a1412;
+        environmentId: string;
+        sourceId: string;
+        configRevision: number;
+        repositoryId: string;
+        snapshot: ActionDtoShape_c2b09f477a99bec7;
+        totalBytesProcessed: number;
+        totalFilesProcessed: number;
+    }
 ][0];
 export type ActionDtoShape_5961c5f8b2836ac1 = [
     null | undefined | ActionDtoShape_ced0351403049665
@@ -25190,6 +25208,12 @@ export type ActionDtoShape_6aa577f9ab26f22a = [
         actionId: 'action.invoke';
         action: ActionDtoShape_ced0351403049665;
         telemetryCollector: ActionDtoShape_61dcb47a9f8138e6;
+    }
+][0];
+export type ActionDtoShape_6ab079875b7fc9e3 = [
+    {
+        name: string;
+        projectObjectCount: number;
     }
 ][0];
 export type ActionDtoShape_6ab95c9fdd88ec7a = [
@@ -56304,6 +56328,13 @@ export type ActionDtoShape_ef2d4a9a8c728e18 = [
 ][0];
 export type ActionDtoShape_ef30e1e8aa7bba92 = [
     undefined | ActionDtoShape_03a3c9c9c72b433c
+][0];
+export type ActionDtoShape_ef4672201e5a1412 = [
+    {
+        includedSchemas: string[];
+        includedExtensions: string[];
+        excludedSchemas: ActionDtoShape_6ab079875b7fc9e3[];
+    }
 ][0];
 export type ActionDtoShape_ef51fae8203a9b51 = [
     {
