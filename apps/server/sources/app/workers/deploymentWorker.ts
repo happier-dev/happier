@@ -368,27 +368,42 @@ export function startDeploymentWorker(options: Readonly<{
     }
 
     async function consume() {
-        let afterId: string | undefined;
+        const skippedDeploymentIds: string[] = [];
         while (!stopped && inFlightByDeploymentId.size < concurrency) {
+            const slots = concurrency - inFlightByDeploymentId.size;
             const excludedEnvironments = inFlightByEnvironmentId.size > 0 ? [...inFlightByEnvironmentId.keys()] : undefined;
-            const queued = await db.deployment.findFirst({
+            const candidates = await db.deployment.findMany({
                 where: {
                     state: 'queued',
                     ...hostedOperationScope(),
                     ...(excludedEnvironments ? { environmentId: { notIn: excludedEnvironments } } : {}),
-                    ...(afterId ? { id: { gt: afterId } } : {}),
+                    ...(skippedDeploymentIds.length > 0 ? { id: { notIn: skippedDeploymentIds } } : {}),
                 },
                 orderBy: { id: 'asc' },
+                distinct: ['environmentId'],
+                take: slots,
                 select: { id: true, environmentId: true },
             });
-            if (!queued || stopped) return;
-            afterId = queued.id;
-            if (inFlightByEnvironmentId.has(queued.environmentId)) continue;
-            const job = await inTx(tx => claimHostedDeploymentInTx(tx, {
-                deploymentId: queued.id, environmentId: queued.environmentId,
-            }), { ...queryScope, isolationLevel: deploymentWriteIsolationLevel() });
-            if (!job) continue;
-            startExecution(job);
+            if (candidates.length === 0 || stopped) return;
+            let missed = false;
+            for (const queued of candidates) {
+                if (stopped) return;
+                if (inFlightByDeploymentId.size >= concurrency) break;
+                if (inFlightByEnvironmentId.has(queued.environmentId)) {
+                    missed = true;
+                    continue;
+                }
+                const job = await inTx(tx => claimHostedDeploymentInTx(tx, {
+                    deploymentId: queued.id, environmentId: queued.environmentId,
+                }), { ...queryScope, isolationLevel: deploymentWriteIsolationLevel() });
+                if (!job) {
+                    skippedDeploymentIds.push(queued.id);
+                    missed = true;
+                    continue;
+                }
+                startExecution(job);
+            }
+            if (candidates.length < slots && !missed) return;
         }
     }
 

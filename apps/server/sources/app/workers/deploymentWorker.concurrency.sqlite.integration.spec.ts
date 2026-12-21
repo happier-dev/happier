@@ -736,7 +736,8 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
 
                 let queueReads = 0;
                 const stop = observeSqliteRequests({ before: request => {
-                    if (request.model === 'Deployment' && request.action === 'findFirst'
+                    if (request.model === 'Deployment'
+                        && (request.action === 'findFirst' || request.action === 'findMany')
                         && (request.args as { where?: { state?: string } }).where?.state === 'queued') queueReads++;
                 } });
                 try {
@@ -1489,6 +1490,151 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                 expect(observeCalls).toBeGreaterThanOrEqual(1);
             } finally {
                 await worker.stop();
+            }
+        });
+    });
+
+    it('fetches up to concurrency distinct-environment queued candidates in one findMany query per drain wave', async () => {
+        await withHostedEnvironments(async ({ createHostedEnv }) => {
+            const envs = await Promise.all([
+                createHostedEnv('env-batch-1'),
+                createHostedEnv('env-batch-2'),
+                createHostedEnv('env-batch-3'),
+                createHostedEnv('env-batch-4'),
+                createHostedEnv('env-batch-5'),
+            ]);
+            const queued: Array<{ deploymentId: string; operationId: string; environmentId: string }> = [];
+            for (let i = 0; i < envs.length; i += 1) {
+                const operationId = `0000001${i + 1}-0000-4000-8000-00000000000${i + 1}`;
+                const deploymentId = await envs[i]!.deploy(operationId);
+                queued.push({ deploymentId, operationId, environmentId: envs[i]!.environmentId });
+            }
+            const ordered = [...queued].sort((a, b) => (a.deploymentId < b.deploymentId ? -1 : a.deploymentId > b.deploymentId ? 1 : 0));
+
+            const fourStarted = deferred();
+            const releaseFirstWave = deferred();
+            const startedOperationIds: string[] = [];
+            let inFlight = 0;
+            let maxInFlight = 0;
+
+            vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_url, init) => {
+                const parsed = JSON.parse(String(init?.body ?? '{}')) as { request: { environmentId: string; operationId: string } };
+                startedOperationIds.push(parsed.request.operationId);
+                inFlight += 1;
+                maxInFlight = Math.max(maxInFlight, inFlight);
+                if (startedOperationIds.length === 4) fourStarted.resolve();
+                try {
+                    if (startedOperationIds.length <= 4) {
+                        await releaseFirstWave.promise;
+                    }
+                    return Response.json({
+                        ok: true,
+                        environmentId: parsed.request.environmentId,
+                        result: { v: 1, state: 'succeeded', providerDeploymentId: `dpl_${parsed.request.operationId}`, observedAtMs: Date.now() },
+                    });
+                } finally {
+                    inFlight -= 1;
+                }
+            }));
+
+            let findFirstCount = 0;
+            let findManyCount = 0;
+            const stopObserving = observeSqliteRequests({
+                before: request => {
+                    if (request.model !== 'Deployment') return;
+                    if ((request.args as { where?: { state?: string } }).where?.state !== 'queued') return;
+                    if (request.action === 'findFirst') findFirstCount += 1;
+                    if (request.action === 'findMany') findManyCount += 1;
+                },
+            });
+
+            const worker = startDeploymentWorker({ concurrency: 4 });
+            try {
+                await withTimeout(fourStarted.promise, 4_000, 'first wave of 4 concurrent deployments');
+                await new Promise(resolve => setTimeout(resolve, 25));
+
+                expect(findFirstCount).toBe(0);
+                expect(findManyCount).toBe(1);
+                expect(maxInFlight).toBe(4);
+                expect(startedOperationIds).toEqual(ordered.slice(0, 4).map(entry => entry.operationId));
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: ordered[4]!.deploymentId } })).resolves.toMatchObject({ state: 'queued' });
+
+                releaseFirstWave.resolve();
+                await worker.settled();
+
+                expect(findFirstCount).toBe(0);
+                expect(maxInFlight).toBe(4);
+                for (const entry of ordered) {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: entry.deploymentId } })).resolves.toMatchObject({ state: 'succeeded' });
+                }
+            } finally {
+                releaseFirstWave.resolve();
+                await worker.stop();
+                stopObserving();
+            }
+        });
+    });
+
+    it('continues claiming remaining batched candidates when an earlier candidate loses a claim race', async () => {
+        await withHostedEnvironments(async ({ createHostedEnv }) => {
+            const env1 = await createHostedEnv('env-race-1');
+            const env2 = await createHostedEnv('env-race-2');
+            const env3 = await createHostedEnv('env-race-3');
+            const entries = [
+                { operationId: '00000021-0000-4000-8000-000000000001', deploymentId: await env1.deploy('00000021-0000-4000-8000-000000000001') },
+                { operationId: '00000022-0000-4000-8000-000000000002', deploymentId: await env2.deploy('00000022-0000-4000-8000-000000000002') },
+                { operationId: '00000023-0000-4000-8000-000000000003', deploymentId: await env3.deploy('00000023-0000-4000-8000-000000000003') },
+            ].sort((a, b) => (a.deploymentId < b.deploymentId ? -1 : a.deploymentId > b.deploymentId ? 1 : 0));
+            const [first, second, third] = entries as [typeof entries[0], typeof entries[0], typeof entries[0]];
+
+            const completedOperationIds: string[] = [];
+            vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_url, init) => {
+                const parsed = JSON.parse(String(init?.body ?? '{}')) as { request: { environmentId: string; operationId: string } };
+                completedOperationIds.push(parsed.request.operationId);
+                return Response.json({
+                    ok: true,
+                    environmentId: parsed.request.environmentId,
+                    result: { v: 1, state: 'succeeded', providerDeploymentId: `dpl_${parsed.request.operationId}`, observedAtMs: Date.now() },
+                });
+            }));
+
+            let findFirstCount = 0;
+            let findManyCount = 0;
+            let raceInjected = false;
+            const stopObserving = observeSqliteRequests({
+                before: request => {
+                    if (request.model !== 'Deployment') return;
+                    if ((request.args as { where?: { state?: string } }).where?.state !== 'queued') return;
+                    if (request.action === 'findFirst') findFirstCount += 1;
+                    if (request.action === 'findMany') findManyCount += 1;
+                },
+                after: async request => {
+                    if (raceInjected || request.model !== 'Deployment') return;
+                    if (request.action !== 'findFirst' && request.action !== 'findMany') return;
+                    if ((request.args as { where?: { state?: string } }).where?.state !== 'queued') return;
+                    raceInjected = true;
+                    // Simulate another worker claiming the earliest candidate right after the batch query returns.
+                    await db.deployment.update({
+                        where: { id: first.deploymentId },
+                        data: { state: 'running', startedAt: new Date() },
+                    });
+                },
+            });
+
+            const worker = startDeploymentWorker({ concurrency: 4 });
+            try {
+                await worker.settled();
+
+                expect(raceInjected).toBe(true);
+                expect(findFirstCount).toBe(0);
+                expect(findManyCount).toBeGreaterThanOrEqual(1);
+                expect(completedOperationIds).toEqual([second.operationId, third.operationId]);
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: first.deploymentId } })).resolves.toMatchObject({ state: 'running' });
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: second.deploymentId } })).resolves.toMatchObject({ state: 'succeeded' });
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: third.deploymentId } })).resolves.toMatchObject({ state: 'succeeded' });
+            } finally {
+                await worker.stop();
+                stopObserving();
             }
         });
     });
