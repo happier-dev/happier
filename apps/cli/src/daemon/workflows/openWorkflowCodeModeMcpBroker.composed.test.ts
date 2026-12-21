@@ -31,6 +31,7 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createWorkflowCodeModeConnection } from './createWorkflowCodeModeConnection';
 import { openWorkflowCodeModeMcpBroker } from './daemonRuntime';
+import * as mcpCatalogReader from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
 
 function makeToken(sub: string): string {
   return `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
@@ -408,9 +409,17 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     expect(toolCalls).toBe(1);
   });
 
-  it('respects a newer explicit deny/off in the Account MCP catalog on subsequent calls through the same open broker', async () => {
+  it.each([1, 4])('reads only selected MCP policy with %i configured sources and observes the latest deny', async sourceCount => {
     let toolCalls = 0;
-    const remote = await startTestMcpHttpServer(undefined, undefined, () => {
+    let publishDuringConnect: (() => void) | undefined;
+    const remote = await startTestMcpHttpServer(request => {
+      if (request.method === 'POST' && publishDuringConnect) {
+        const publish = publishDuringConnect;
+        publishDuringConnect = undefined;
+        publish();
+      }
+      return true;
+    }, undefined, () => {
       toolCalls += 1;
       return {
         content: [{ type: 'text', text: `ok-${toolCalls}` }],
@@ -427,13 +436,23 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
       credentialProvenance: 'stored_session',
     } as never;
     const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
+    const catalog = makeCatalog({ url: remote.url, toolsPolicy: { default: 'allow_all', overrides: {} } });
+    const selected = { ...catalog.servers[0]!, name: 'fixture-source' };
+    catalog.servers[0] = selected;
+    const selectedBinding = catalog.bindings[0]!;
+    for (let index = 1; index < sourceCount; index += 1) {
+      const id = `unselected-${index}`;
+      catalog.servers.push({ ...selected, id, name: id });
+      catalog.bindings.push({ ...selectedBinding, id: `binding-${index + 1}`, serverId: id });
+    }
+    // Observe the canonical projection without replacing its behavior. This
+    // cost contract excludes the necessary local custody/liveness reads.
+    const projection = vi.spyOn(mcpCatalogReader, 'readMcpServersSettingsFromAccountSettings');
+    cleanups.push(() => projection.mockRestore());
     let currentSnapshot = makeSnapshot({
       scopeKey,
       revision: 1,
-      catalog: makeCatalog({
-        url: remote.url,
-        toolsPolicy: { default: 'allow_all', overrides: {} },
-      }),
+      catalog,
     });
 
     const operationContext = createInvocationSavedSecretOperationContextV1({
@@ -445,7 +464,7 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     });
 
     const controller = new AbortController();
-    const handle = await openWorkflowCodeModeMcpBroker({
+    const brokerInput = {
       directory: process.cwd(),
       context: {
         surface: 'agent',
@@ -470,26 +489,45 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
       machineId: 'machine-1',
       serverId: 'server-1',
       isAcceptedAuthorizationCurrent: async () => true,
-    });
+    } satisfies Parameters<typeof openWorkflowCodeModeMcpBroker>[0];
+    const handle = await openWorkflowCodeModeMcpBroker(brokerInput);
     cleanups.push(() => handle.close());
 
+    // Selected calls must not project every unrelated configured source.
+    projection.mockClear();
     // First call succeeds under initial allow_all policy.
-    const first = await handle.bridge.call({ source: 'fixture', toolName: 'echo', args: { text: 'one' } }, controller.signal);
+    const first = await handle.bridge.call({ source: 'fixture-source', toolName: 'echo', args: { text: 'one' } }, controller.signal);
     expect(first, JSON.stringify(first)).toMatchObject({ ok: true, result: { structuredContent: { echoed: 'ok-1' } } });
     expect(toolCalls).toBe(1);
+    // One selected-source read and one latest-policy read after the async probe.
+    expect(projection).toHaveBeenCalledTimes(2);
 
     // Person updates the Account MCP catalog to explicitly deny/off the tool before the next call.
     currentSnapshot = makeSnapshot({
       scopeKey,
       revision: 2,
-      catalog: makeCatalog({
-        url: remote.url,
-        toolsPolicy: { default: 'allow_all', overrides: { echo: 'off' } },
-      }),
+      catalog: { ...catalog, servers: catalog.servers.map(server => server.id === selected.id
+        ? { ...server, tools: { default: 'allow_all', overrides: { echo: 'off' } } } : server) },
     });
 
-    const second = await handle.bridge.call({ source: 'fixture', toolName: 'echo', args: { text: 'two' } }, controller.signal);
+    const second = await handle.bridge.call({ source: 'fixture-source', toolName: 'echo', args: { text: 'two' } }, controller.signal);
     expect(second).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+    expect(toolCalls).toBe(1);
+
+    // Reopen to force a new async MCP probe. A policy publication during that
+    // probe must be consumed by the final selected-policy read before effect.
+    await handle.close();
+    currentSnapshot = makeSnapshot({ scopeKey, revision: 3, catalog });
+    const reopened = await openWorkflowCodeModeMcpBroker(brokerInput);
+    cleanups.push(() => reopened.close());
+    publishDuringConnect = () => {
+      currentSnapshot = makeSnapshot({ scopeKey, revision: 4, catalog: { ...catalog,
+        servers: catalog.servers.map(server => server.id === selected.id
+          ? { ...server, tools: { default: 'allow_all', overrides: { echo: 'off' } } } : server) } });
+    };
+    const result = await reopened.bridge.call({ source: 'fixture-source', toolName: 'echo', args: { text: 'blocked' } }, controller.signal);
+    expect(publishDuringConnect).toBeUndefined();
+    expect(result).toMatchObject({ ok: false, errorCode: 'permission_denied' });
     expect(toolCalls).toBe(1);
   });
 

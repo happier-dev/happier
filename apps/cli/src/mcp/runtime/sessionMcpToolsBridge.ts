@@ -96,6 +96,8 @@ export type ManagedSessionMcpToolsBridge = SessionMcpCustomToolsBridge & Readonl
 
 export function createSessionMcpCustomToolsBridge(input: Readonly<{
   pool: ReturnType<typeof createSessionCustomMcpClientPool>;
+  readServer?: (source: string, normalizedSource: string, signal: AbortSignal) =>
+    SessionCustomMcpServer | undefined | Promise<SessionCustomMcpServer | undefined>;
   readServers: (signal: AbortSignal) => ReadonlyMap<string, SessionCustomMcpServer> | Promise<ReadonlyMap<string, SessionCustomMcpServer>>;
   authorize: (request: CustomCallInput & Readonly<{ requesterAccountId?: string; selectedTool: SelectedMcpToolPolicyInput }>,
     signal: AbortSignal, client: Pick<Client, 'listTools'>) => Promise<CustomCallAdmission>;
@@ -159,8 +161,10 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
     return raceSignal(pending, signal);
   }
   const findServer = async (source: string, signal: AbortSignal) => {
+    const normalizedSource = normalizeMcpServerWireKeyV1(source);
+    if (input.readServer) return input.readServer(source, normalizedSource, signal);
     const servers = await input.readServers(signal);
-    return servers.get(source) ?? servers.get(normalizeMcpServerWireKeyV1(source));
+    return servers.get(source) ?? servers.get(normalizedSource);
   };
   const findAppOrigin = (appRef: string) => {
     const origin = appOrigins.get(appRef);

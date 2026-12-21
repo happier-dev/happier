@@ -1052,16 +1052,18 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
     }
     return operationContext.readSnapshot();
   };
-  const readLiveServerSettings = (source: string, currentSnapshot: Awaited<ReturnType<typeof readPolicySnapshot>>) => {
-    const baseEntry = baseServers.get(source);
-    if (!baseEntry) return null;
+  const readLiveSettings = async (signal: AbortSignal) => {
+    const currentSnapshot = await readPolicySnapshot(signal);
     if (!currentSnapshot) return null;
-    let currentSettings: ReturnType<typeof readMcpServersSettingsFromAccountSettings>;
     try {
-      currentSettings = readMcpServersSettingsFromAccountSettings(currentSnapshot);
+      return readMcpServersSettingsFromAccountSettings(currentSnapshot);
     } catch {
       return null;
     }
+  };
+  const selectLiveServerSettings = (source: string, currentSettings: NonNullable<Awaited<ReturnType<typeof readLiveSettings>>>) => {
+    const baseEntry = baseServers.get(source);
+    if (!baseEntry) return null;
     const baseSettings = baseEntry.settings;
     const serverId = baseSettings && 'id' in baseSettings && typeof baseSettings.id === 'string'
       ? baseSettings.id
@@ -1074,24 +1076,33 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
       : currentSettings.servers.find((candidate) => candidate.name === source);
     return liveServer ?? null;
   };
+  const projectServer = (source: string, currentSettings: NonNullable<Awaited<ReturnType<typeof readLiveSettings>>>) => {
+    const entry = baseServers.get(source);
+    if (!entry) return undefined;
+    const settings = selectLiveServerSettings(source, currentSettings);
+    return settings ? { ...entry, settings } : undefined;
+  };
+  const readServer = async (source: string, normalizedSource: string, signal: AbortSignal) => {
+    if (!baseServers.has(source) && !baseServers.has(normalizedSource)) return undefined;
+    const currentSettings = await readLiveSettings(signal);
+    if (!currentSettings) return undefined;
+    return projectServer(source, currentSettings)
+      ?? (source !== normalizedSource ? projectServer(normalizedSource, currentSettings) : undefined);
+  };
   const readServers = async (signal: AbortSignal) => {
-    const live = new Map<string, {
-      id: string;
-      source: string;
-      connection: typeof baseServers extends Map<string, infer V> ? V['connection'] : never;
-      settings?: ReturnType<typeof readLiveServerSettings> extends infer S ? Exclude<S, null> : never;
-    }>();
+    const live = new Map<string, NonNullable<ReturnType<typeof projectServer>>>();
     if (baseServers.size === 0) return live;
-    const currentSnapshot = await readPolicySnapshot(signal);
-    if (!currentSnapshot) return live;
-    for (const [source, entry] of baseServers) {
-      const liveSettings = readLiveServerSettings(source, currentSnapshot);
-      if (liveSettings) live.set(source, { ...entry, settings: liveSettings });
+    const currentSettings = await readLiveSettings(signal);
+    if (!currentSettings) return live;
+    for (const source of baseServers.keys()) {
+      const server = projectServer(source, currentSettings);
+      if (server) live.set(source, server);
     }
     return live;
   };
   const bridge = createSessionMcpCustomToolsBridge({
     pool,
+    readServer,
     readServers,
     isConfined: () => false,
     authorize: async (callInput, callSignal) => {
@@ -1108,7 +1119,8 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
           return { ok: false, errorCode: 'requester_authority_unavailable', error: 'Workflow authorization is no longer current.' };
         }
       }
-      const liveSettings = readLiveServerSettings(callInput.source, await readPolicySnapshot(callSignal));
+      const currentSettings = await readLiveSettings(callSignal);
+      const liveSettings = currentSettings ? selectLiveServerSettings(callInput.source, currentSettings) : null;
       if (!liveSettings) {
         return { ok: false, errorCode: 'permission_denied', error: 'MCP server policy is unavailable.' };
       }
