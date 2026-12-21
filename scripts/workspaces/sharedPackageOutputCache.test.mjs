@@ -50,6 +50,41 @@ function createFixtureBoundary(builds) {
   };
 }
 
+test('the worker disk floor applies at package capture and shared-output restore, not current output', async t => {
+  const workDir = mkdtempSync(join(tmpdir(), 'happier-shared-output-floor-'));
+  t.after(() => rmSync(workDir, { recursive: true, force: true }));
+  const packageName = '@fixture/shared-floor';
+  const publisher = createWorkspaceCheckoutFixture(workDir, 'publisher', packageName);
+  const reader = createWorkspaceCheckoutFixture(workDir, 'reader', packageName);
+  const builds = [];
+  const workspaceBuildBoundary = createFixtureBoundary(builds);
+  const prepare = (checkout, floor, options) => owner.ensureWorkspacePackagesBuiltByName(checkout.root, [packageName], {
+    env: { ...process.env, HAPPIER_STACK_CANONICAL_HOME_DIR: join(workDir, 'host-state'),
+      HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: String(floor) },
+    workspaceBuildBoundary, quiet: true, buildMode: 'source-dev', ...options,
+  });
+  const blocked = Number.MAX_SAFE_INTEGER;
+  await t.test('an inherited batch cannot start a cold capture', async () => {
+    let started = false;
+    await assert.rejects(prepare(publisher, blocked, {
+      inheritedAdmission: true, onPackageBuildStart: () => { started = true; },
+    }), { code: 'WORKER_DISK_FLOOR_NOT_MET' });
+    assert.equal(started, false);
+    assert.equal(builds.length, 0);
+    assert.equal(existsSync(join(publisher.pkgDir, 'dist/index.d.ts')), false);
+  });
+  await prepare(publisher, 1, { inheritedAdmission: true });
+  await t.test('a copy without compiler admission refuses before publication', async () => {
+    await assert.rejects(prepare(reader, blocked), { code: 'WORKER_DISK_FLOOR_NOT_MET' });
+    assert.equal(existsSync(join(reader.pkgDir, 'dist/index.d.ts')), false);
+  });
+  await prepare(reader, 1);
+  assert.deepEqual((await prepare(reader, blocked)).built, []);
+  assert.equal(readFileSync(join(reader.pkgDir, 'dist/index.d.ts'), 'utf8'),
+    readFileSync(join(publisher.pkgDir, 'dist/index.d.ts'), 'utf8'));
+  assert.equal(builds.length, 1);
+});
+
 test('A1: sharedOutput caches qa-runtime (sharing with source-dev) and isolates strict under a mode-keyed entry', async (t) => {
   const workDir = mkdtempSync(join(tmpdir(), 'happier-shared-output-a1-'));
   t.after(() => rmSync(workDir, { recursive: true, force: true }));

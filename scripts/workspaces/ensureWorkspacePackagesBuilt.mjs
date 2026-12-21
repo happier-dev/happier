@@ -1607,6 +1607,26 @@ async function ensureWorkspacePackageBuiltUnderLock(options) {
     (env, publication) => consumeWorkspacePackageBuildInputs({ ...options, env, dependencyPublication: publication }));
 }
 
+// A batch can outlive its original disk observation. Inherited compute and
+// cache copies do not request new capacity. Inspect the actual write roots
+// without ever joining a queue while holding publication leases.
+async function assertWorkspacePackageWriteBudget(env, packageDir, additionalWriteRoots) {
+  const minimumFreeBytes = Number(env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES ?? 0);
+  if (minimumFreeBytes === 0) return;
+  const { createWorkerFilesystemSweep, inspectWorkerDiskBudget } =
+    await import('../../apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs');
+  let budget;
+  try {
+    budget = await inspectWorkerDiskBudget({ commandClass: 'package-dist', repoDir: packageDir,
+      additionalWriteRoots, minimumFreeBytes, observeFilesystem: createWorkerFilesystemSweep() });
+  } catch (cause) {
+    throw Object.assign(new Error('[workspace-build] disk observation failed', { cause }), { code: 'HSTACK_DISK_UNAVAILABLE' });
+  }
+  if (!budget.admitted) {
+    throw Object.assign(new Error(`[workspace-build] ${budget.reason}`), { code: budget.code ?? 'HSTACK_DISK_UNAVAILABLE' });
+  }
+}
+
 async function consumeWorkspacePackageBuildInputs({
   dependencyPublication,
   monorepoRoot,
@@ -1658,6 +1678,7 @@ async function consumeWorkspacePackageBuildInputs({
     if (state.verifiedOutput.verificationNeeded) {
       // Initial inspection is read-only. Only this admitted publisher may
       // persist successful migration/reverification of worker-local identity.
+      await assertWorkspacePackageWriteBudget(env, packageDir);
       await writeJsonAtomic(join(distDir, BUILD_INPUT_RECORD), state.verifiedOutput.record);
     }
     return {
@@ -1671,6 +1692,7 @@ async function consumeWorkspacePackageBuildInputs({
       env, inputFingerprint, builtDependencies, outputDir: sharedOutput, publicationMode: 'artifact', requireCompleteDigests: true,
     });
     if (cached.complete) {
+      await assertWorkspacePackageWriteBudget(env, packageDir);
       await publishWorkspacePackageDist(distDir, async staging => {
         await cp(sharedOutput, staging, { recursive: true, verbatimSymlinks: true });
         await dependencyPublication.assertCurrent();
@@ -1682,6 +1704,7 @@ async function consumeWorkspacePackageBuildInputs({
   }
 
   if (cacheOnly) return null;
+  await assertWorkspacePackageWriteBudget(env, packageDir, sharedOutput ? [tmpdir(), sharedOutput] : [tmpdir()]);
   let refreshOnly = !force && state.compileComplete;
   let checkOnly = !force && buildMode === 'strict' && state.invalidation === 'unchecked-qa-output'
     && publishedOutputsMatch(distDir, inputFingerprint, {

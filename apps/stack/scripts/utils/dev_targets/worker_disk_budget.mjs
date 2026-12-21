@@ -206,7 +206,9 @@ function workerWriteRoots(commandClass, { repoDir, cacheBaseDir, scratchRoot, ou
 
 // Refuse exhaustion and measured additional writes. Resident
 // dependencies, caches and other jobs' outputs are not additional demand.
-export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass = 'runtime-build', scratchRoot, outputRoot, requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, revisionInstall, reservations = new Map(), observeFilesystem = observeWorkerFilesystem }) {
+export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass = 'runtime-build', scratchRoot, outputRoot,
+  additionalWriteRoots = [], requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, revisionInstall,
+  reservations = new Map(), observeFilesystem = observeWorkerFilesystem }) {
   if (!Number.isSafeInteger(requiredAdditionalBytes) || requiredAdditionalBytes < 0) {
     throw new Error('worker additional-write measurement must be a nonnegative safe integer');
   }
@@ -220,7 +222,7 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
   const observations = new Map();
   const writes = workerWriteRoots(commandClass, { repoDir, cacheBaseDir, scratchRoot, outputRoot });
   if (diskScratch && requiredAdditionalBytes > 0) writes.push(diskScratch);
-  for (const path of new Set(writes)) {
+  for (const path of new Set([...writes, ...additionalWriteRoots])) {
     const fs = observeFilesystem(path);
     observations.set(fs.device, { ...fs, path });
   }

@@ -16,6 +16,17 @@ import { adoptDependencyInstallation } from '../proc/dependency_refresh.mjs';
 // Allocated space observed in a live exact-tree phase on nl3, 2026-12-19.
 const measuredValidationScratchBytes = 2_352_234_496;
 
+test('workspace publication protects separate capture and shared output devices only when used', async () => {
+  for (const full of ['/capture', '/cache']) {
+    const options = { commandClass: 'package-dist', repoDir: '/checkout', minimumFreeBytes: 100,
+      observeFilesystem: path => ({ device: path, availableBytes: path === full ? 99 : 100 }) };
+    const budget = await inspectWorkerDiskBudget({ ...options, additionalWriteRoots: ['/capture', '/cache'] });
+    assert.equal(budget.admitted, false, full);
+    assert.equal(budget.code, 'WORKER_DISK_FLOOR_NOT_MET');
+    assert.equal((await inspectWorkerDiskBudget(options)).admitted, true, 'checkout-only publication fits');
+  }
+});
+
 test('disk admission applies the configured host floor in addition to class demand', async () => {
   const totalBytes = 100_000_000_000;
   const minimumFreeBytes = 25_000_000_000;
