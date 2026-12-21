@@ -45,8 +45,12 @@ test.use({
     ...secretBearingBrowserCapturePolicy,
     storageState: { cookies: [], origins: [] },
     viewport: { width: 1440, height: 900 },
-    // The fake camera is a browser boundary: it gives the account scanner a live stream; codes come from the detector stub.
-    launchOptions: { args: ['--enable-unsafe-swiftshader', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] },
+    launchOptions: async ({ browserName }, use) => {
+        // Chromium supplies the scanner's fake camera stream. The detector stub supplies the codes.
+        await use(browserName === 'chromium'
+            ? { args: ['--enable-unsafe-swiftshader', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] }
+            : {});
+    },
 });
 test.describe.configure({ timeout: 120_000 });
 
@@ -208,11 +212,10 @@ function observeConnectResponses(page: Page) {
     };
 }
 
+const openingSeenStorageKey = 'mmkv.default\\ui-state:onboarding-history-v1:openingSeenAt';
+
 function readOpeningMarker(page: Page) {
-    return page.evaluate(() => {
-        const key = 'mmkv.default\\ui-state:onboarding-history-v1:openingSeenAt';
-        return Number(localStorage.getItem(key));
-    });
+    return page.evaluate(key => Number(localStorage.getItem(key)), openingSeenStorageKey);
 }
 
 async function observeOpeningScene(page: Page) {
@@ -255,7 +258,115 @@ test('firstOpen.02.F2 and firstOpen.02.F3 remember a first open across a second 
     }
 });
 
-type OpeningPress = { trusted: boolean; scene: boolean; hitLogin: boolean; opacity: number | null; prevented: boolean };
+type OpeningInput = 'escape' | 'covered' | 'revealed';
+type OpeningInputReceipt = {
+    trusted: boolean;
+    scene: boolean;
+    building: boolean;
+    hitLogin: boolean;
+    opacity: number | null;
+    prevented: boolean;
+};
+
+async function openWithTrustedOpeningInput(page: Page, input: OpeningInput): Promise<OpeningInputReceipt> {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.bringToFront();
+    await page.exposeFunction('pressDuringOpening', (position: { x: number; y: number } | null) =>
+        position ? page.mouse.click(position.x, position.y) : page.keyboard.press('Escape'));
+    await page.addInitScript(({ input, openingSeenStorageKey }) => {
+        const browser = window as Window & {
+            pressDuringOpening: (position: { x: number; y: number } | null) => Promise<void>;
+            readOpeningInput?: () => OpeningInputReceipt | 'retired';
+        };
+        // This interaction fixture needs Play. Hold the first real Welcome layout until the
+        // real renderer paints. The cold and reduced-motion cases exercise normal admission.
+        const layoutHold = document.createElement('style');
+        layoutHold.textContent = '[data-testid="unauth-shell-step-transition"] { display: none !important; }';
+        let playingFrames = 0;
+        let sawScene = false;
+        const probe = {
+            isReveal(animation: Animation) {
+                return animation.playState === 'running' && animation.effect instanceof KeyframeEffect
+                    && animation.effect.getKeyframes().some(frame => 'visibility' in frame);
+            },
+            loginOpacity(login: HTMLElement, panel: Element | null) {
+                for (let node: HTMLElement | null = login; node && node !== panel; node = node.parentElement) {
+                    if (node.getAnimations().some(probe.isReveal)) return Number(getComputedStyle(node).opacity);
+                }
+                return null;
+            },
+            sample() {
+                const scene = document.querySelector('[data-testid="first-open.scene"]');
+                const login = document.querySelector<HTMLElement>('[data-testid="welcome-scan-existing-home"]');
+                const panel = login?.closest('[data-testid="welcome-decision-panel"]') ?? null;
+                const opacity = login ? probe.loginOpacity(login, panel) : null;
+                return { scene, login, opacity, building: Boolean(panel?.getAnimations({ subtree: true }).some(probe.isReveal)) };
+            },
+            capture(event: KeyboardEvent | PointerEvent) {
+                if (event instanceof KeyboardEvent && event.key !== 'Escape') return;
+                const { scene, login, opacity, building } = probe.sample();
+                const atDispatch = {
+                    trusted: event.isTrusted, scene: scene !== null, building, opacity,
+                    hitLogin: event.target instanceof Node && Boolean(login?.contains(event.target)),
+                };
+                // Sample paint before the stage handles the event and consumption after it.
+                browser.readOpeningInput = () => ({ ...atDispatch, prevented: event.defaultPrevented });
+            },
+            onFrame() {
+                const { scene, login, opacity, building } = probe.sample();
+                if (layoutHold.isConnected && scene?.querySelector('[data-glyph-linked][data-glyph-first-draw-ms]')) {
+                    layoutHold.remove();
+                }
+                if (sawScene && !scene) {
+                    browser.readOpeningInput = () => 'retired';
+                    return;
+                }
+                sawScene ||= Boolean(scene);
+                if (scene && document.visibilityState === 'visible') {
+                    if (input === 'escape') {
+                        // Let the first paint pass before pressing into the scene's keyboard effect.
+                        playingFrames = building && scene.querySelector('[data-glyph-first-draw-ms]') ? playingFrames + 1 : 0;
+                        if (playingFrames >= 2) {
+                            void browser.pressDuringOpening(null);
+                            return;
+                        }
+                    } else if (login && opacity !== null && (input === 'covered' ? opacity === 0 : opacity >= 0.05)) {
+                        const bounds = login.getBoundingClientRect();
+                        const x = Math.round(bounds.x + bounds.width / 2);
+                        const y = Math.round(bounds.y + bounds.height / 2);
+                        const hit = document.elementFromPoint(x, y);
+                        if (hit && login.contains(hit) === (input === 'revealed')) {
+                            void browser.pressDuringOpening({ x, y });
+                            return;
+                        }
+                    }
+                }
+                requestAnimationFrame(probe.onFrame);
+            },
+            holdFirstLayout() {
+                const root = document.documentElement;
+                if (!root) return;
+                documentReady.disconnect();
+                if (Number(localStorage.getItem(openingSeenStorageKey)) > 0) return;
+                root.append(layoutHold);
+                if (input === 'escape') window.addEventListener('keydown', probe.capture, true);
+                else window.addEventListener('pointerdown', probe.capture, true);
+                requestAnimationFrame(probe.onFrame);
+            },
+        };
+        const documentReady = new MutationObserver(probe.holdFirstLayout);
+        documentReady.observe(document, { childList: true });
+        probe.holdFirstLayout();
+    }, { input, openingSeenStorageKey });
+    await openApp(page);
+    const receipt = await page.waitForFunction(() => (window as Window & {
+        readOpeningInput?: () => OpeningInputReceipt | 'retired';
+    }).readOpeningInput?.() ?? false, undefined, { timeout: 60_000 });
+    const observed = await receipt.jsonValue();
+    if (observed === 'retired') throw new Error('Opening retired before the browser could dispatch trusted input');
+    if (!observed) throw new Error('Opening input was not observed');
+    return observed;
+}
 
 function welcomeSignInDestination(page: Page) {
     return page.getByTestId('restore-requester-qr').or(page.getByTestId('restore-pairing-link-input'))
@@ -276,96 +387,43 @@ test('firstOpen.02.F5 opens a usable welcome in the Still form with system reduc
 
 test('firstOpen.02.F4 skips a playing opening with Escape and lands focus in welcome', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.bringToFront();
-    await page.addInitScript(() => {
-        window.addEventListener('keydown', event => {
-            if (event.key === 'Escape' && event.isTrusted) {
-                document.documentElement.dataset.openingEscapeHandled = String(event.defaultPrevented);
-            }
-        });
-    });
-    await openApp(page);
+    const sceneMounted = await observeOpeningScene(page);
+    const input = await openWithTrustedOpeningInput(page, 'escape');
+    expect(input).toMatchObject({ trusted: true, scene: true, building: true, prevented: true });
     const welcome = page.getByTestId('welcome-decision-panel');
     const scene = page.getByTestId('first-open.scene');
-    await expect(scene.locator('[data-glyph-first-draw-ms]')).toBeAttached({ timeout: 60_000 });
-    await page.waitForFunction(() => {
-        const welcome = document.querySelector('[data-testid="welcome-decision-panel"]');
-        return welcome?.getAnimations({ subtree: true }).some(animation => animation.effect instanceof KeyframeEffect
-            && animation.effect.getKeyframes().some(frame => 'visibility' in frame));
-    }, undefined, { timeout: 60_000 });
-    await page.keyboard.press('Escape');
-    await expect(page.locator('html')).toHaveAttribute('data-opening-escape-handled', 'true');
     await expect(scene).not.toBeAttached();
     await expect(welcome.getByTestId('welcome-primary-start')).toBeVisible();
     await expect(welcome.getByRole('heading').first()).toBeFocused();
-    await expect.poll(() => page.evaluate(() => performance.getEntriesByName('first_open:destination-handoff').length)).toBe(1);
+    expect(await page.evaluate(() => performance.getEntriesByName('first_open:destination-handoff').length)).toBe(1);
+
+    const openedAt = await readOpeningMarker(page);
+    expect(openedAt).toBeGreaterThan(0);
+    await page.reload({ waitUntil: 'commit' });
+    await expect(welcome).toBeVisible({ timeout: 60_000 });
+    expect(await readOpeningMarker(page)).toBe(openedAt);
+    expect(await sceneMounted()).toBe(false);
 });
 
 for (const phase of ['covered', 'revealed'] as const) {
     test(`firstOpen.04.F6 handles a trusted ${phase} Welcome press on first boot`, async ({ page }) => {
-        await page.emulateMedia({ reducedMotion: 'no-preference' });
-        await page.bringToFront();
-        await page.exposeFunction('pressDuringOpening', (x: number, y: number) => page.mouse.click(x, y));
-        await page.addInitScript(() => {
-            const readLogin = () => document.querySelector<HTMLElement>('[data-testid="welcome-scan-existing-home"]');
-            const readOpeningLoginOpacity = (login: HTMLElement) => {
-                const panel = login.closest('[data-testid="welcome-decision-panel"]');
-                for (let node: HTMLElement | null = login; node && node !== panel; node = node.parentElement) {
-                    if (node.getAnimations().some(animation => animation.effect instanceof KeyframeEffect
-                        && animation.effect.getKeyframes().some(frame => 'visibility' in frame))) {
-                        return Number(getComputedStyle(node).opacity);
-                    }
-                }
-                return null;
-            };
-            let readOpeningPress: () => OpeningPress | null = () => null;
-            Object.assign(window, { readOpeningLoginOpacity, readOpeningPress: () => readOpeningPress() });
-            window.addEventListener('pointerdown', event => {
-                const login = readLogin();
-                const press = {
-                    trusted: event.isTrusted,
-                    scene: document.querySelector('[data-testid="first-open.scene"]') !== null,
-                    hitLogin: event.target instanceof Node && Boolean(login?.contains(event.target)),
-                    opacity: login ? readOpeningLoginOpacity(login) : null,
-                };
-                readOpeningPress = () => ({ ...press, prevented: event.defaultPrevented });
-            }, true);
-        });
-        await openApp(page);
+        const press = await openWithTrustedOpeningInput(page, phase);
         const login = page.getByTestId('welcome-scan-existing-home');
         const scene = page.getByTestId('first-open.scene');
         const restore = welcomeSignInDestination(page);
-        await page.waitForFunction(phase => {
-            const login = document.querySelector<HTMLElement>('[data-testid="welcome-scan-existing-home"]');
-            if (!login || !document.querySelector('[data-testid="first-open.scene"]')) return false;
-            const probe = window as Window & {
-                readOpeningLoginOpacity: (login: HTMLElement) => number | null;
-                pressDuringOpening: (x: number, y: number) => Promise<void>;
-            };
-            const opacity = probe.readOpeningLoginOpacity(login);
-            if (opacity === null || (phase === 'covered' ? opacity !== 0 : opacity < 0.05)) return false;
-            const { x, y, width, height } = login.getBoundingClientRect();
-            const left = Math.round(x + width / 2);
-            const top = Math.round(y + height / 2);
-            const hit = document.elementFromPoint(left, top);
-            // A covered control is hidden from hit testing at its own position.
-            if (!hit || login.contains(hit) !== (phase === 'revealed')) return false;
-            return probe.pressDuringOpening(left, top).then(() => true);
-        }, phase, { timeout: 60_000 });
-        const press = await page.evaluate(() => (window as Window & { readOpeningPress: () => OpeningPress | null }).readOpeningPress());
         expect(press).toMatchObject({ trusted: true, scene: true, hitLogin: phase === 'revealed' });
         if (phase === 'covered') {
-            expect(press?.opacity).toBe(0);
-            expect(press?.prevented).toBe(true);
+            expect(press).toMatchObject({ opacity: 0, prevented: true });
             await expect(scene).not.toBeAttached();
             await expect(restore).toBeHidden();
             await expect(login).toBeVisible();
             await expect(page.getByTestId('welcome-decision-panel').getByRole('heading').first()).toBeFocused();
             await login.click();
         } else {
-            expect(press?.opacity).toBeGreaterThan(0);
+            expect(press.opacity).toBeGreaterThan(0);
+            expect(press.prevented).toBe(false);
         }
-        await expect(restore).toBeVisible();
+        await expect(restore).toBeVisible({ timeout: 60_000 });
     });
 }
 
