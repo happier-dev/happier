@@ -54,8 +54,13 @@ export function createComputerRuntimeActionExecutor(input: Readonly<{
             if (!input.executeAgentAction) return refuse('present_user_required');
             const machineId = readMachineId(args.input);
             if (!machineId) return refuse('invalid_parameters');
+            // Host-internal computer.target.get reads prepare the host's own consent check;
+            // cross the Machine RPC boundary on the host ui surface so voice calls are not
+            // refused with unsupported_surface while computer.target.get stays off voice.
+            const surface = args.hostInternal === true && args.actionId === 'computer.target.get'
+                ? 'ui' : args.context.surface;
             return await input.executeAgentAction({ ...args, context: { ...args.context,
-                externalActionTarget: { kind: 'machine', machineId } } });
+                surface, externalActionTarget: { kind: 'machine', machineId } } });
         }
         if (!PRESENT_USER_ACTION_IDS.has(args.actionId)) {
             return refuse('present_user_required');
