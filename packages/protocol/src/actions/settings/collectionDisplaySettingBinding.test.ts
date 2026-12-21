@@ -24,6 +24,21 @@ describe('Sessions library display', () => {
   });
 });
 
+describe('agent picker display', () => {
+  it('keeps the one agent picker\'s list or grid beside the workflow library\'s own', () => {
+    const binding = collectionDisplayStorageBinding;
+    const settings = AccountSettingsSchema.parse({ collectionDisplayPreferencesV1: { workflow: { presentation: 'grid' } } });
+    const parsed = binding.parse({ kind: 'participantPicker', presentation: 'table' });
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) throw new Error('Expected agent picker display intent');
+    const updated = AccountSettingsSchema.parse({ ...settings, ...binding.mutate(settings, parsed.value) });
+    expect(updated.collectionDisplayPreferencesV1).toMatchObject({
+      participantPicker: { presentation: 'table' }, workflow: { presentation: 'grid' },
+    });
+    expect(binding.mutate(updated, parsed.value)).toEqual({});
+  });
+});
+
 describe('session row presets', () => {
   it('right-align progress, pull request and changes out of the box', () => {
     expect(resolveSessionRowLayout({ preset: 'compact' }).top).toEqual([

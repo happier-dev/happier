@@ -30,6 +30,10 @@ const ArtifactDisplayPatch = z.strictObject({
     kind: z.literal('artifact'),
     ...ArtifactView.shape,
 });
+const ParticipantPickerDisplayPatch = z.strictObject({
+    kind: z.literal('participantPicker'),
+    presentation: CollectionTableCardPresentationSchema,
+});
 const SessionDisplayPatch = z.strictObject({
     kind: z.literal('sessionWork'),
     rowLayout: z.optional(SessionRowLayoutSchema),
@@ -44,7 +48,7 @@ const WorkflowRunDisplayPatch = z.strictObject({
     details: z.optional(CollectionPluginDetailPreferencesSchema),
 });
 const CollectionDisplayIntentSchema = z.discriminatedUnion('kind', [
-    WorkflowDisplayPatch, ArtifactDisplayPatch, SessionDisplayPatch, WorkflowRunDisplayPatch,
+    WorkflowDisplayPatch, ArtifactDisplayPatch, ParticipantPickerDisplayPatch, SessionDisplayPatch, WorkflowRunDisplayPatch,
     z.strictObject({ kind: z.literal('sessions'), groupBy: CollectionSessionsGroupingSchema }),
 ]);
 
@@ -143,6 +147,11 @@ export const collectionDisplayStorageBinding: PortableAccountSettingBindingV1 = 
         if (intent.kind === 'sessions') {
             if (intent.groupBy === readSessionsCollectionGroupBy(settings)) return {};
             return { collectionDisplayPreferencesV1: { ...preferences, sessions: { ...preferences.sessions, groupBy: intent.groupBy } } };
+        }
+        if (intent.kind === 'participantPicker') {
+            const { presentation } = intent;
+            if (presentation === preferences.participantPicker?.presentation) return {};
+            return { collectionDisplayPreferencesV1: { ...preferences, participantPicker: { ...preferences.participantPicker, presentation } } };
         }
         if (intent.kind === 'artifact') {
             const { presentation } = intent;

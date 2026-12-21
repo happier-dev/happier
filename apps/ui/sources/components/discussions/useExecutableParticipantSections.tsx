@@ -423,5 +423,7 @@ export function useExecutableParticipantSectionsFromDiscovery(input: ExecutableP
       const selection = normalizeExecutableParticipantSelectionV1({ kind: 'model', launch: projectDiscussionModelParticipantLaunchV1(draft) });
       if (selection) recipe.onChoose(selection);
     }} /> : null;
-  return { sections, peopleSection, sessions: candidates.sessions, recipeEditor, editModel, addAgent, offersAgents: !noAgentToOffer };
+  // A host that shows the recipe in a popover closes it with the popover; nothing is chosen.
+  const closeRecipe = React.useCallback(() => setRecipe(null), []);
+  return { sections, peopleSection, sessions: candidates.sessions, recipeEditor, editModel, closeRecipe, addAgent, offersAgents: !noAgentToOffer };
 }

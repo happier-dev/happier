@@ -1410,6 +1410,8 @@ const ACCOUNT_CORE_CATALOG_DEFINITIONS = {
         sessionWork: z.optional(z.object({ rowLayout: z.optional(SessionRowLayoutSchema) })),
         sessions: z.optional(z.looseObject({ groupBy: z.optional(CollectionSessionsGroupingSchema) })),
         artifact: z.optional(z.looseObject({ presentation: z.optional(CollectionArtifactPresentationSchema) })),
+        // The one agent picker's list or grid (F17), the same in every host that draws it.
+        participantPicker: z.optional(z.looseObject({ presentation: z.optional(CollectionTableCardPresentationSchema) })),
     }), {}, 'collection display'),
     collectionSpacesEnabled: accountPreference(CollectionSpacesEnabledV1Schema, true, 'collection spaces enablement'),
     sessionSpacesEnabled: accountPreference(CollectionSpacesEnabledV1Schema, true, 'collection spaces enablement'),

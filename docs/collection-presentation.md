@@ -185,6 +185,11 @@ when the window expands. Switching presentation preserves the current search,
 space, and list window. Cards read the authored step preview in the list header.
 Opening a workflow loads its full definition for editing.
 
+The agent picker (every Who list and participant picker) uses
+`{ kind: 'participantPicker', presentation: 'table' | 'grid' }`, one choice for
+every place that draws it. Unset, it starts at Grid. Both views keep one section
+per kind under All.
+
 The same Action accepts partial, kind-keyed options. Workflows group by Source
 or the viewer's private Project placement. The Runs collection model groups by
 Date, Project or Workflow over the shared Account list window. The collection
