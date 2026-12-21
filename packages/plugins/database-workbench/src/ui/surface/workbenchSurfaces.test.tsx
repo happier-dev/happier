@@ -55,6 +55,7 @@ import {
   createPluginTestkit,
   createPluginUiTestkit,
   createSurfaceContextFixture,
+  type PluginUiTestkit,
   type PluginUiTestkitExecuteActionInput,
   type PluginUiTestkitHostHandlers,
 } from '@happier-dev/plugin-sdk/testing';
@@ -554,7 +555,7 @@ function daemonAnswers(targets: readonly DatabaseDescriptorV1[], editableTextRef
 
 
 /** The Browse row actions in the header's "…" (lab dbBrowse/grid): their names, or one pressed. */
-async function rowActions(fixture: Awaited<ReturnType<typeof createPluginUiTestkit>>): Promise<readonly (string | undefined)[]> {
+async function rowActions(fixture: PluginUiTestkit): Promise<readonly (string | undefined)[]> {
   const more = await fixture.queryByRole('button', { name: 'More' });
   if (!more) return [];
   await fixture.press(more);
@@ -563,7 +564,7 @@ async function rowActions(fixture: Awaited<ReturnType<typeof createPluginUiTestk
   await fixture.press(await fixture.getByRole('button', { name: 'More' }));
   return names;
 }
-async function pressRowAction(fixture: Awaited<ReturnType<typeof createPluginUiTestkit>>, name: 'New row' | 'Export…') {
+async function pressRowAction(fixture: PluginUiTestkit, name: 'New row' | 'Export…') {
   await fixture.press(await fixture.findByRole('button', { name: 'More' }));
   await fixture.press(await fixture.findByRole('menuitem', { name }));
 }
@@ -1774,7 +1775,7 @@ describe('Database workbench surfaces', () => {
     });
     try {
       await fixture.press(await fixture.getByRole('button', { name: 'Filter' }));
-      const menu = observeMenu.mock.calls.findLast(([input]) => input.open)?.[0].menu;
+      const menu = [...observeMenu.mock.calls].reverse().find(([input]) => input.open)?.[0].menu;
       const column = menu?.items?.find(item => item.label === 'status');
       const equal = column?.submenu?.items.find(item => item.label === 'is…');
       const choices = equal?.submenu?.items ?? [];
@@ -4488,7 +4489,7 @@ describe('Database workbench surfaces', () => {
   it('opens the scoped History menu from the phone run bar and disables it when cleared', async () => {
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(390);
     const actions = createPluginUiActionControlTestHost(async () => ({ ok: true, result: null }));
-    let saved: unknown = { sql: '', history: [{ sql: 'SELECT 1 AS first' }] };
+    const device = createPluginDeviceStorageFixture();
     const phoneChrome = { showsTitle: true, publishTitle: () => {},
       renderNavigationActions: (actions: ReactNode) => <div data-testid="phone-navigation-actions">{actions}</div> };
     const fixture = await createPluginUiTestkit({
@@ -4514,8 +4515,13 @@ describe('Database workbench surfaces', () => {
         confirm: async () => true,
         deviceState: request => {
           if (!request.key?.includes('database-console')) return { status: 'ready', value: null };
-          if (request.operation === 'write') saved = request.value;
-          return { status: 'ready', value: saved };
+          const result = device.request(request);
+          if (request.operation === 'read' && result.status === 'ready' && result.value === null) {
+            const draft = { sql: '', history: [{ sql: 'SELECT 1 AS first' }] };
+            device.request({ ...request, operation: 'write', value: draft });
+            return { status: 'ready', value: draft };
+          }
+          return result;
         } },
     });
     const header = () => document.querySelector('[data-testid="phone-navigation-actions"]')?.textContent ?? '';
