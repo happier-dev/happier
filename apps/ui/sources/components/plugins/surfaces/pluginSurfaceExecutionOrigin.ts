@@ -204,7 +204,8 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     const hasPreviousPresentation = params.enabled && accountLifetime?.isCurrent() === true
         && previous?.accountLifetime === accountLifetime && previous.entryId === params.entry?.id;
     const exactInstallation = contextualTarget?.installationId;
-    const hasSameExactPresentation = exactInstallation !== undefined && hasPreviousPresentation && previous.choiceKey === choiceKey;
+    const hasSamePresentation = hasPreviousPresentation && previous.choiceKey === choiceKey;
+    const hasSameExactPresentation = exactInstallation !== undefined && hasSamePresentation;
     const matchesPreviousSupply = (supply: NonNullable<typeof selectedSupplyFromSelection>) => (
         supply.executionOrigin !== null && previous?.supply.executionOrigin != null
         && arePluginMachineExecutionOriginsEqual(supply.executionOrigin, previous.supply.executionOrigin)
@@ -212,10 +213,12 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         && supply.pluginVersion === previous.supply.pluginVersion
         && supply.serverId === previous.supply.serverId
     );
-    // Keep the exact renderer while hidden and while Administration reconnects
-    // its selection observer on return. A completed selection still owns replacement.
-    const keepExactPresentation = hasSameExactPresentation
-        && (!presented || selection.loading && selection.state.kind === 'selectionRequired' && selection.canExecute);
+    // Keep the renderer while hidden, whatever chose its Machine: a hidden retained page withdraws presentation,
+    // not its admitted mount, so work it started (an approval, a prepared composer) still lands. An exact
+    // installation also keeps it while Administration reconnects its selection observer on return. A completed
+    // selection still owns replacement.
+    const keepExactPresentation = (hasSamePresentation && !presented) || (hasSameExactPresentation
+        && selection.loading && selection.state.kind === 'selectionRequired' && selection.canExecute);
     const confirmsPreviousOrigin = previous?.supply.executionOrigin != null && (!selection.selectedOrigin
         || arePluginMachineExecutionOriginsEqual(selection.selectedOrigin, previous.supply.executionOrigin));
     const previousOriginTemporarilyUnavailable = previousOriginRefusal === 'source_not_ready'

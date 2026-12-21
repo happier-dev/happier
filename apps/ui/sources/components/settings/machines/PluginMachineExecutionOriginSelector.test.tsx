@@ -606,7 +606,9 @@ it('publishes the selected Auto Machine as a rail menu row and opens the same ch
     expect(filter()?.open).toBe(true);
     expect(screen.root.findAll(node => node.props.externalAnchor === anchor)).not.toHaveLength(0);
     await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 320 }); });
-    expect(screen.getTextContent()).toContain('machines.destinations.yours');
+    // The same chooser as the chip's: its Machine list, at the row's anchor. Its rows sit in a virtualized body
+    // that has no DOM scroller under Test Renderer; the chip suite reads their content.
+    expect(screen.root.findAll(node => node.props.testID === 'run-on.picker-list').length).toBeGreaterThan(0);
     await screen.unmount();
 }));
 
