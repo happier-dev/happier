@@ -152,7 +152,9 @@ The 0.3 app shows when it is checking the certificate and distinguishes an unava
 
 ### Auto-redirect (skip the connection screen)
 
-If mTLS is the only supported login flow for your deployment, you can enable auto-redirect so users don’t have to tap “Sign in with certificate”.
+If certificate sign-in is the only login method for your deployment, you can configure the Home to offer it as the automatic entry. The client can still show **Sign in with certificate** when it needs you to choose a certificate or confirm how to continue.
+
+A working session opens the Home directly. In the 0.3 development builds, signing out deliberately keeps that Home signed out in the current app, browser or CLI profile until you sign in again.
 
 - `HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED=1`
 - `HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_PROVIDER_ID=mtls`
