@@ -584,6 +584,8 @@ describe('createOpenCodeServerRuntime', () => {
       await operations.handleProviderEvent(assistant('clock-answer-1', user.info.id, 100));
       // The first live assistant completes the existing prompt-acceptance read.
       const historyRead = vi.spyOn(client, 'sessionMessages');
+      // spyOn reuses the fixture's mock, so count only the reads after this point.
+      historyRead.mockClear();
       if (hasTool) {
         await operations.handleProviderEvent({ type: 'message.part.updated', properties: { part: {
           type: 'tool', sessionID: 'ses-1', messageID: 'clock-answer-1', callID: 'clock-tool', tool: 'read',
@@ -5204,11 +5206,13 @@ describe('createOpenCodeServerRuntime', () => {
     expect(client.sessionMessages).toHaveBeenCalledTimes(2);
   });
 
+  // The shared projector keeps the decoded turn diagnostic beside the vendor facts.
+  const immediateErrorActionCause = { phase: 'agent.turn', errorClass: 'UnknownThrownValue', errorCode: null, httpStatus: null } as const;
   it.each([
     {
       label: 'Gemini HTTP 400 invalid key',
       error: { name: 'APIError', data: { statusCode: 400, message: 'API key not valid', responseBody: JSON.stringify({ error: { code: 400, message: 'Do not echo private provider prose', details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'API_KEY_INVALID' }] } }) } },
-      failureCause: { phase: 'authentication', failureReason: 'authentication_required', providerErrorCode: 'API_KEY_INVALID', httpStatus: 400 },
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required', actionCause: immediateErrorActionCause, providerErrorCode: 'API_KEY_INVALID', httpStatus: 400 },
     },
     {
       label: 'credential refresh refusal',
@@ -5223,17 +5227,17 @@ describe('createOpenCodeServerRuntime', () => {
     {
       label: 'explicit attestation refusal',
       error: { name: 'APIError', data: { statusCode: 403, message: 'Authentication failed', responseBody: JSON.stringify({ error: { code: 'client_attestation_denied', message: 'Authorization: Bearer sk-live-secret' } }) } },
-      failureCause: { phase: 'turn', code: 'client_attestation_denied', failureReason: 'permission_denied', httpStatus: 403 },
+      failureCause: { phase: 'turn', code: 'client_attestation_denied', failureReason: 'permission_denied', actionCause: immediateErrorActionCause, providerErrorCode: 'client_attestation_denied', httpStatus: 403 },
     },
     {
       label: 'forbidden response without attestation evidence',
       error: { name: 'APIError', data: { statusCode: 403, message: 'Authentication failed', responseBody: JSON.stringify({ error: { code: 'permission_error' } }) } },
-      failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 403 },
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required', actionCause: immediateErrorActionCause, providerErrorCode: 'permission_error', httpStatus: 403 },
     },
     {
       label: 'invalid credential without attestation evidence',
       error: { name: 'APIError', data: { statusCode: 401, message: 'Authentication failed', responseBody: JSON.stringify({ error: { code: 'invalid_api_key' } }) } },
-      failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401, providerErrorCode: 'invalid_api_key' },
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required', actionCause: immediateErrorActionCause, httpStatus: 401, providerErrorCode: 'invalid_api_key' },
     },
   ])('fails and confirms provider acceptance from an immediate assistant error prompt response: $label', async ({ error, failureCause }) => {
     const { ctx, harness, runtimeEvents, transcriptAppends } = createContextFixture();
