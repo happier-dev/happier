@@ -55,8 +55,8 @@ await replayReviewJourney('P01-F1', async fixture => {
   assert.deepEqual(turns.codex, [{ model: codex.modelId, transcript: false }]);
   const findings = (await action('reviews.comments.list', { reviewId, limit: 30 })).items;
   assert.equal(findings.filter(row => row.findingIdentity).length, 3);
-  assert.ok(findings.some(row => row.engineId === 'opencode' && row.anchor.filePath === 'src/file-00.txt'));
-  assert.ok(findings.some(row => row.engineId === 'codex' && row.anchor.filePath === 'src/big.txt'));
+  assert.ok(findings.some(row => row.engineId === 'opencode' && row.finding?.filePath === 'src/file-00.txt'));
+  assert.ok(findings.some(row => row.engineId === 'codex' && row.finding?.filePath === 'src/big.txt'));
   assert.ok(findings.some(row => row.engineId === 'opencode' && JSON.stringify(row.finding).includes('33337')));
   assert.equal(findings.filter(row => row.engineId === 'codex' && JSON.stringify(row.finding).includes('33337')).length, 0);
   assert.equal(await readFile(codePath, 'utf8'), inputCode);
