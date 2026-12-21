@@ -1674,12 +1674,6 @@ export const WORKFLOW_STARTER_MAPS = {
    "label": "Otherwise"
   },
   {
-   "nodeId": "approve-pr-setup",
-   "kind": "wait",
-   "parentNodeId": "author-route#otherwise",
-   "label": "Approve pull request setup"
-  },
-  {
    "nodeId": "standard-prepare",
    "kind": "action",
    "parentNodeId": "author-route#otherwise",

@@ -163,6 +163,7 @@ export type ProvidersActionInputById = {
         agentTargetKey: string;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
+        sourceConnectionId?: string | undefined;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
         providerConnection?: ActionDtoShape_fb2da1a22384e4c3;
@@ -170,7 +171,6 @@ export type ProvidersActionInputById = {
         includeSavedConnections?: true | undefined;
         sourceCatalog?: true | undefined;
         teamCredentialResources?: ActionDtoShape_6df2cd43f0ff1fc4;
-        sourceConnectionId?: string | undefined;
         favoriteSelections?: ActionDtoShape_da999daee7274bfb;
         refreshPolicy?: 'current_only' | undefined;
         forceRefresh?: undefined;
