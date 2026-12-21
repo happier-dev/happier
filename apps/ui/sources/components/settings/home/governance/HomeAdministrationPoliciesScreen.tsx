@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { SettingSection } from '@/components/settings/shell/SettingRow';
 import { useHomeAdministration } from '@/hooks/home/useHomeAdministration';
-import { useHomeSettings, type HomeSettingsRead } from '@/hooks/home/useHomeSettings';
+import { useHomeCertificateAutoProvision } from '@/hooks/home/useHomeCertificateAutoProvision';
 import { t } from '@/text';
 
 import { HomeAdministrationSection } from './HomeAdministrationSection';
@@ -16,9 +16,9 @@ import type { HomeAdministrationContext } from './homeAdministrationContext';
  * providers page; this page only turns a provider's sign-in method on or off.
  */
 export const HomeAuthenticationPolicySections = React.memo(function HomeAuthenticationPolicySections(
-    props: Readonly<{ context: HomeAdministrationContext; home?: HomeSettingsRead }>,
+    props: Readonly<{ context: HomeAdministrationContext; certificateAutoProvision: boolean | null }>,
 ) {
-    return <SignInPolicyEditor context={props.context} home={props.home} />;
+    return <SignInPolicyEditor context={props.context} certificateAutoProvision={props.certificateAutoProvision} />;
 });
 
 export const HomeAdministrationPoliciesScreen = React.memo(function HomeAdministrationPoliciesScreen(
@@ -29,7 +29,9 @@ export const HomeAdministrationPoliciesScreen = React.memo(function HomeAdminist
     const binding = useHomeAdministration(props.serverId);
     const scope = binding.kind === 'bound' ? binding.scope : null;
     const governance = binding.kind === 'bound' && binding.state.kind === 'ready' ? binding.state.projection : null;
-    const home = useHomeSettings(scope, scope !== null && (governance === null || governance.capabilities.viewAdministration));
+    const { settings: certificateAutoProvision } = useHomeCertificateAutoProvision(
+        scope, scope !== null && (governance === null || governance.capabilities.viewAdministration),
+    );
     return (
         <HomeAdministrationSection serverId={props.serverId} title={t('homeGovernance.policies')} description={t('homeGovernance.pages.policies')}>
             {(context) => (
@@ -37,7 +39,7 @@ export const HomeAdministrationPoliciesScreen = React.memo(function HomeAdminist
                     {/* Sign-in methods and admission, then encryption; Team creation lives on Teams (DR-09). */}
                     {/* Owners edit sign-in and encryption; admins read them (plan I4), so the page stays one page. */}
                     <SettingSection section={HOME_AUTHENTICATION_SETTINGS.sectionRefs.authentication}>
-                        <HomeAuthenticationPolicySections context={context} home={home} />
+                        <HomeAuthenticationPolicySections context={context} certificateAutoProvision={certificateAutoProvision} />
                     </SettingSection>
                 </>
             )}

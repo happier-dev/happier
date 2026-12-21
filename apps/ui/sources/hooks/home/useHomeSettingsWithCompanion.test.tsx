@@ -1,13 +1,14 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HOME_CERTIFICATE_SETTING_KEYS } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 
 /**
  * Imported from their own testkit modules rather than the `@/dev/testkit` barrel: the barrel binds
  * the real transports before the Home boundaries are installed.
  */
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { homeReachabilityFixture, homeSettingsProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { homeReachabilityFixture, homeSettingEntryFixture, homeSettingsProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import {
     createHomeGovernanceHarness,
     installHomeGovernanceBoundaries,
@@ -61,6 +62,38 @@ afterEach(() => {
 });
 
 describe('useHomeSettingsWithCompanion', () => {
+    it('reads the saved certificate auto-provision choice only for the visible Home', async () => {
+        const { useHomeCertificateAutoProvision } = await import('./useHomeCertificateAutoProvision');
+        const serverId = await harness.addHome({ name: 'Certificate Home', serverUrl: 'https://certificate-policy.example', accountId: 'account-admin' });
+        const scope = { serverId, accountId: 'account-admin' };
+        const provisionEntry = homeSettingEntryFixture(HOME_CERTIFICATE_SETTING_KEYS.autoProvision, { source: 'home', value: true });
+        const saved = homeSettingsProjectionFixture({ entries: [provisionEntry] });
+        harness.answer(serverId, SETTINGS_GET, { body: saved });
+
+        const hook = await renderHook(
+            ({ enabled }: { enabled: boolean }) => useHomeCertificateAutoProvision(scope, enabled),
+            { initialProps: { enabled: false } },
+        );
+        expect(hook.getCurrent().settings).toBeNull();
+        expect(harness.requestsFor(SETTINGS_GET)).toHaveLength(0);
+
+        await hook.rerender({ enabled: true });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().settings).toBe(true));
+        const firstRead = hook.getCurrent();
+
+        await act(async () => firstRead.adoptSettings(homeSettingsProjectionFixture({
+            revision: saved.revision + 1,
+            entries: [provisionEntry, homeSettingEntryFixture(HOME_CERTIFICATE_SETTING_KEYS.trustForwardedHeaders, { value: true })],
+        })));
+        expect(hook.getCurrent()).toBe(firstRead);
+
+        await act(async () => firstRead.adoptSettings(homeSettingsProjectionFixture({
+            revision: saved.revision + 2,
+            entries: [{ ...provisionEntry, value: false }],
+        })));
+        expect(hook.getCurrent().settings).toBe(false);
+    });
+
     it('keeps an accepted companion mutation when an older reload answers later', async () => {
         const { useHomeSettingsWithCompanion } = await import('./useHomeSettingsWithCompanion');
         const { setHomeIrohMode } = await import('@/sync/ops/home/homeGovernanceOperations');

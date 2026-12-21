@@ -1,10 +1,8 @@
 import * as React from 'react';
 import type { HomeAdmissionModeV1, HomeGovernanceProjectionV1 } from '@happier-dev/protocol/home/governance';
-import { HOME_CERTIFICATE_SETTING_KEYS } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 
 import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
-import type { HomeSettingsRead } from '@/hooks/home/useHomeSettings';
 import { t } from '@/text';
 
 import { homeAdministrationCertificateSectionPath } from '../../governance/homeAdministrationRoutes';
@@ -18,16 +16,15 @@ import { HomeCertificateLink } from './HomeCertificateSections';
  */
 export const HomeCertificateAccountCreationRow = React.memo(function HomeCertificateAccountCreationRow(props: Readonly<{
     serverId: string;
-    home: HomeSettingsRead;
+    autoProvision: boolean;
     projection: HomeGovernanceProjectionV1;
     admission: HomeAdmissionModeV1 | null;
 }>) {
-    const { home, projection, admission, serverId } = props;
-    const autoProvision = home.settings?.entries.find((entry) => entry.key === HOME_CERTIFICATE_SETTING_KEYS.autoProvision);
-    if (!autoProvision || !readHomeCertificateMethod(projection).known) return null;
+    const { autoProvision, projection, admission, serverId } = props;
+    if (!readHomeCertificateMethod(projection).known) return null;
     const value = admission === 'closed'
         ? t('homeGovernance.certificate.policiesCreateAccountNobody')
-        : autoProvision.value === true
+        : autoProvision
             ? t('homeGovernance.certificate.policiesCreateAccountOn')
             : t('homeGovernance.certificate.policiesCreateAccountOff');
     return (

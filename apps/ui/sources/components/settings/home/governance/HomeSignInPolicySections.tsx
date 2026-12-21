@@ -19,7 +19,6 @@ import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Modal } from '@/modal';
 import { setHomeAuthenticationPolicies } from '@/sync/ops/home/homeGovernanceOperations';
-import type { HomeSettingsRead } from '@/hooks/home/useHomeSettings';
 import { t } from '@/text';
 
 import { HomeCertificateAccountCreationRow } from '../signInProviders/certificate/HomeCertificateAccountCreationRow';
@@ -278,11 +277,11 @@ function accountModeSetDescription(set: AccountModeSet): string {
 export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
     props: Readonly<{
         context: HomeAdministrationContext;
-        /** The Home's settings read, for the values Policies shows but another page edits. */
-        home?: HomeSettingsRead;
+        /** Saved in Certificate → New accounts. Policies displays it beside admission. */
+        certificateAutoProvision?: boolean | null;
     }>,
 ) {
-    const { context } = props;
+    const { context, certificateAutoProvision } = props;
     const router = useRouter();
     const options = context.projection.authenticationOptions;
     const committed = draftFromProjection(context);
@@ -583,10 +582,10 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                     disabled={!interactive}
                 />}</SettingAnchor>
                 {wideningCard('admission')}
-                {props.home ? (
+                {typeof certificateAutoProvision === 'boolean' ? (
                     <HomeCertificateAccountCreationRow
                         serverId={context.scope.serverId}
-                        home={props.home}
+                        autoProvision={certificateAutoProvision}
                         projection={context.projection}
                         admission={selected.admission}
                     />
