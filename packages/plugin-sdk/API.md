@@ -2185,6 +2185,7 @@
 | `./database` | `DatabaseManagedDeploymentTargetV1Schema` | value | any |
 | `./database` | `DatabaseManualTargetV1` | type | any |
 | `./database` | `DatabaseManualTargetV1Schema` | value | any |
+| `./database` | `DatabaseMaximumBytesBilledV1Schema` | value | any |
 | `./database` | `DatabaseNamedCellV1` | type | any |
 | `./database` | `DatabaseOperationClassV1` | type | any |
 | `./database` | `DatabaseOperationInputV1` | type | any |
@@ -2223,6 +2224,9 @@
 | `./database` | `DatabaseSchemasListInputV1` | type | any |
 | `./database` | `DatabaseSchemasListInputV1Schema` | value | any |
 | `./database` | `DatabaseSemanticTypeV1` | type | any |
+| `./database` | `DatabaseStatementAdmissionPricingV1ProtocolSchema` | value | any |
+| `./database` | `DatabaseStatementCostV1` | type | any |
+| `./database` | `DatabaseStatementCostV1ProtocolSchema` | value | any |
 | `./database` | `DatabaseStatementExplainInputV1` | type | any |
 | `./database` | `DatabaseStatementExplainInputV1Schema` | value | any |
 | `./database` | `DatabaseStatementReadSavedQueryInputV1` | type | any |
@@ -2231,6 +2235,7 @@
 | `./database` | `DatabaseStatementResultV1Schema` | value | any |
 | `./database` | `DatabaseStatementRunInputV1` | type | any |
 | `./database` | `DatabaseStatementRunInputV1Schema` | value | any |
+| `./database` | `DatabaseStatementSourcePricingV1ProtocolSchema` | value | any |
 | `./database` | `DatabaseStatementV1` | type | any |
 | `./database` | `DatabaseStatementV1Schema` | value | any |
 | `./database` | `DatabaseStatsCounterComparisonV1` | type | any |
@@ -3395,6 +3400,7 @@
 | `./resources` | `ANALYTICS_VIEWS_PLUGIN_ID` | value | any |
 | `./resources` | `ANALYTICS_VIEW_ACTION_IDS` | value | any |
 | `./resources` | `ANALYTICS_VIEW_ARTIFACT_KIND_V1` | value | any |
+| `./resources` | `ANALYTICS_VIEW_DOCUMENT_ID` | value | any |
 | `./resources` | `ASSET_PACK_ARTIFACT_KIND_V1` | value | any |
 | `./resources` | `ArtifactAccessActionOutputSchemasV1` | value | any |
 | `./resources` | `ArtifactActionInputSchemasV1` | value | any |
@@ -4987,6 +4993,9 @@
 | `./usage` | `UsageModelPriceOverridesV1Schema` | value | any |
 | `./usage` | `UsageModelPriceReadResultSchema` | value | any |
 | `./usage` | `appCallsPricingModelIds` | value | any |
+| `./usage` | `bigQueryBytesForUsdLimit` | value | any |
+| `./usage` | `bigQueryBytesToUsd` | value | any |
+| `./usage` | `formatUsageCost` | value | any |
 | `./usage` | `listUsageAppEnvironments` | value | any |
 | `./usage` | `projectAppCallsCostMetricSeriesV1` | value | any |
 | `./usage` | `projectAppCallsUsageSourcesV1` | value | any |
@@ -4994,6 +5003,7 @@
 | `./usage` | `projectUsagePageCost` | value | any |
 | `./usage` | `readAppCallsOperandsV1` | value | any |
 | `./usage` | `readAppCallsPricingV1` | value | any |
+| `./usage` | `readBigQueryOnDemandUsdPerTiB` | value | any |
 | `./usage` | `readUsageAppCallsAccounting` | value | any |
 | `./usage` | `readUsageAppCallsEnvironmentIds` | value | any |
 | `./usage` | `usageAppCallsSourceId` | value | any |

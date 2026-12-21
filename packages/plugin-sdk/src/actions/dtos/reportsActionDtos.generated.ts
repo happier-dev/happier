@@ -18,6 +18,11 @@ export type ReportsActionInputById = {
             excludeFields?: string[][] | undefined;
         }[];
         discloseSnapshotToHomeForRender?: boolean | undefined;
+        admittedSources?: undefined | {
+            slot: string;
+            input: Record<string, unknown>;
+            pricing: Record<string, unknown>;
+        }[];
     };
 };
 export type ReportsActionResultById = {
