@@ -1164,6 +1164,9 @@ the reviewed input. UI, CLI and agent paths share the catalog default-binding ow
 
 ## Domain and binding observations (0.3 development)
 
+The Environment health notice identifies the selected edge Machine when its
+failure makes the routed app unreachable. Recovery updates the same notice.
+
 Configured Domain check transitions publish independent C1 conditions for probes
 and certificate renewal. Each condition recovers only from its own successful
 check; contributed monitor kinds use the same admitted Domain binding.

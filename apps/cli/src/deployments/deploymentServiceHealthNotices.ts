@@ -434,12 +434,18 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                 const affectedRows = rows.filter(row => row.health?.expectedDown !== 'stop' && (row.health?.status === 'down' || row.health?.status === 'degraded'));
                 const recovery = !recovered ? await recoveryChoices(fresh, affectedRows) : {};
                 if (!currentHealth()) return;
+                let title = recovered ? 'Environment recovered' : `${aggregate.down} of ${aggregate.n} servers down`;
+                if (aggregate.edgeUnreachable) {
+                    const edge = aggregate.members.find(member => member.roles.includes('edge'));
+                    const edgeLabel = edge && labels.get(edge.machineId);
+                    title += edgeLabel ? ` — Edge ${edgeLabel} down: app unreachable` : ' — Edge down: app unreachable';
+                }
                 const committed = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => store.writeNotice({
                     accountId, source: { kind: 'host', topic: 'service_health', subject: aggregateSubject },
                     page: { kind: 'host', page: 'environment', targetLinkId: aggregateSubject.targetLinkId,
                         environment: { serverId: input.serverId, projectSourceId: fresh.environment.projectSourceId,
                             environmentId: aggregate.environmentId } },
-                    title: recovered ? 'Environment recovered' : `${aggregate.down} of ${aggregate.n} servers down`,
+                    title,
                     type: !recovered && aggregate.protection === 'production' ? 'blocked' : 'update',
                     healthPhase: recovered ? 'recovered' : 'open', resolved: false,
                     environmentHealth: aggregate,
