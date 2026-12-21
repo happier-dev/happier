@@ -13,6 +13,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { SecretsService, SharedSecretAudience, SharedSecretSaveInput, SharedSecretSaveResult } from '@happier-dev/plugin-sdk/secrets';
 
 import type { PluginStorePaths } from '@/plugins/store/paths';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 
@@ -464,6 +465,7 @@ export type PluginSecretCustodyResolver = (input: Readonly<{
     declaration: DeclaredPluginSecret | Readonly<{ custody: 'account' }>;
     /** Invocation lifetime for custody bindings that must release observers. */
     signal?: AbortSignal;
+    operationContext?: SavedSecretOperationContextV1;
 }>) => PluginSecretCustody | null;
 
 /**
@@ -627,6 +629,7 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
     /** Exact host-admitted managed data-role reader; no SDK selector is exposed. */
     readDataRole?: NonNullable<SecretsService['readDataRole']>;
     sharedSaveAdmission?: PluginSharedSaveAdmission;
+    requesterAccount?: SavedSecretOperationContextV1;
 }>): SecretsService {
     const declarations = new Map<string, DeclaredPluginSecret>();
     for (const declaration of params.declarations) {
@@ -658,6 +661,7 @@ export function createDeclaredPluginSecretsService(params: Readonly<{
         pluginId: params.pluginId,
         declaration: { custody: 'account' },
         signal: params.signal,
+        ...(params.requesterAccount ? { operationContext: params.requesterAccount } : {}),
     }) ?? null;
     const readDataRole = params.readDataRole;
 
@@ -849,6 +853,7 @@ export type StableDeclaredPluginSecretsHost = Readonly<{
         /** Exact host-admitted managed data-role reader; never plugin-selected. */
         readDataRole?: NonNullable<SecretsService['readDataRole']>;
         sharedSaveAdmission?: PluginSharedSaveAdmission;
+        requesterAccount?: SavedSecretOperationContextV1;
     }>): SecretsService | null;
     /**
      * Secret-native daemon administration. This does not materialize a
@@ -899,6 +904,7 @@ export function createStableDeclaredPluginSecretsHost(params: Readonly<{
         registerRawForRedaction(value: string): void;
         readDataRole?: NonNullable<SecretsService['readDataRole']>;
         sharedSaveAdmission?: PluginSharedSaveAdmission;
+        requesterAccount?: SavedSecretOperationContextV1;
     }>): SecretsService => {
         return createDeclaredPluginSecretsService({
             pluginId: input.pluginId,
@@ -909,6 +915,7 @@ export function createStableDeclaredPluginSecretsHost(params: Readonly<{
             registerRawForRedaction: input.registerRawForRedaction,
             ...(input.readDataRole ? { readDataRole: input.readDataRole } : {}),
             ...(input.sharedSaveAdmission ? { sharedSaveAdmission: input.sharedSaveAdmission } : {}),
+            ...(input.requesterAccount ? { requesterAccount: input.requesterAccount } : {}),
         });
     };
     const bindDaemonPluginSecretAdministrationPort = (input: Readonly<{

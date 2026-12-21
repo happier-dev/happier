@@ -184,13 +184,7 @@ function savedSecretName(pluginId: string, secretId: string): string {
     return value.length <= 100 ? value : value.slice(0, 100);
 }
 
-/**
- * Account plugin bindings point to the protocol-owned SavedSecret record
- * for precisely `(pluginId, secretId)`. Material belongs to resource custody;
- * the Protocol owner changes references through the Account Settings CAS.
- * Cleanup runs through the resource owner's live reference census after that CAS.
- */
-export function createAccountPluginSecretCustodyRouter(params: Readonly<{
+type AccountPluginSecretCustodyOptions = Readonly<{
     operationContext?: SavedSecretOperationContextV1;
     secretSources?: TargetSecretSourcesV1;
     owner?: AccountSettingsMutationOwner;
@@ -207,8 +201,10 @@ export function createAccountPluginSecretCustodyRouter(params: Readonly<{
         delete(input: Readonly<{ ref: string; assertCurrent(): void }>): Promise<void>;
         readCensus?(assertCurrent: () => void, references: readonly string[]): Promise<NonNullable<Parameters<typeof listUnreferencedPluginCreatedSecretResources>[2]>>;
     }>;
-}> = {}): Readonly<{
-    resolve: PluginSecretCustodyResolver;
+}>;
+
+type BoundAccountPluginSecretCustody = Readonly<{
+    bindDeclaredCustody: PluginSecretCustodyResolver;
     /** Host-only exact-resource reads; the same custody backs declared secrets.get. */
     bindReadCustody(input: Readonly<{ signal: AbortSignal; isCurrent(): boolean }>): AccountPluginSecretReadCustody | null;
     /**
@@ -229,7 +225,27 @@ export function createAccountPluginSecretCustodyRouter(params: Readonly<{
         expectedRevision?: string;
         assertCurrent?: () => void;
     }>): Promise<Readonly<{ revision: string }>>;
-}> {
+}>;
+
+/**
+ * Account plugin bindings point to the protocol-owned SavedSecret record
+ * for precisely `(pluginId, secretId)`. Material belongs to resource custody;
+ * the Protocol owner changes references through the Account Settings CAS.
+ * Cleanup runs through the resource owner's live reference census after that CAS.
+ */
+export function createAccountPluginSecretCustodyRouter(params: AccountPluginSecretCustodyOptions = {}) {
+    const { bindDeclaredCustody, ...administration } = bindAccountCustodyScope(params);
+    const resolve: PluginSecretCustodyResolver = ({ operationContext, ...input }) => {
+        if (input.declaration.custody !== 'account') return null;
+        const bind = operationContext && operationContext !== params.operationContext
+            ? bindAccountCustodyScope({ operationContext }).bindDeclaredCustody
+            : bindDeclaredCustody;
+        return bind(input);
+    };
+    return Object.freeze({ resolve, ...administration });
+}
+
+function bindAccountCustodyScope(params: AccountPluginSecretCustodyOptions): BoundAccountPluginSecretCustody {
     const readCredentials = params.readCredentials ?? (params.operationContext
         ? async () => params.operationContext!.credentials : readStoredCredentials);
     const readBoundSnapshot = (): AccountSecretSnapshot | null => {
@@ -574,8 +590,7 @@ export function createAccountPluginSecretCustodyRouter(params: Readonly<{
         });
     }
 
-    const resolve: PluginSecretCustodyResolver = ({ pluginId, declaration, signal }) => {
-        if (declaration.custody !== 'account') return null;
+    const bindDeclaredCustody: PluginSecretCustodyResolver = ({ pluginId, signal }) => {
         const boundReader = bindAccountSnapshotReader();
         if (!boundReader) return null;
         const requireBoundAccountSnapshot = () => { signal?.throwIfAborted(); return boundReader(); };
@@ -889,7 +904,7 @@ export function createAccountPluginSecretCustodyRouter(params: Readonly<{
         return Object.freeze({ revision: stateForSettledMutation(after, target, assertCurrent).revision });
     }
 
-    return Object.freeze({ resolve, bindExisting, unbind,
+    return Object.freeze({ bindDeclaredCustody, bindExisting, unbind,
         bindReadCustody(input: Readonly<{ signal: AbortSignal; isCurrent(): boolean }>) {
             const reader = bindAccountSnapshotReader();
             if (!reader) return null;

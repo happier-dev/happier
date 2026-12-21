@@ -622,7 +622,7 @@ async function prepareRequesterSessionBootstrapForAccount(
     if (accountSettingsContext.source !== 'network' || !await readPreparationCurrentness()) return null;
     const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials,
       machineAdmission,
-      snapshot: accountSettingsContext, serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, isCurrent,
+      snapshot: accountSettingsContext, settingsWithheld, serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, isCurrent,
       captureLaunchCatalogRead: accountObservation.captureLaunchCatalogRead,
       retainLaunchCatalogObservation: accountObservation.retainLaunchCatalogObservation });
     const readLaunchCatalogRevisions = (): RequesterLaunchCatalogRevisions => {

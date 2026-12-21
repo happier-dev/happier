@@ -189,8 +189,14 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
   let settingsLoad: Promise<void> | undefined;
   let settingsLoadRetired = false;
   const loadSettingsSnapshot = input.loadSettingsSnapshot;
-  const prepareSettings = loadSettingsSnapshot && (async (signal?: AbortSignal) => {
+  const settingsUnavailable = () => input.credentials.encryptionUnavailable
+    ? createActionExecuteFailureError(input.credentials.encryptionUnavailable)
+    : createRequesterSettingsUnavailableError('requester_account_settings',
+      input.settingsWithheld ? REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 : undefined);
+  const prepareSettings = (input.settingsWithheld || loadSettingsSnapshot) ? async (signal?: AbortSignal) => {
     signal?.throwIfAborted();
+    if (input.settingsWithheld) throw settingsUnavailable();
+    if (!loadSettingsSnapshot) return;
     if (settingsLoadRetired) throw createRequesterSettingsUnavailableError('requester_account_settings');
     if (!settingsLoad) {
       settingsLoad = loadSettingsSnapshot().then(next => {
@@ -202,7 +208,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     }
     await settingsLoad;
     signal?.throwIfAborted();
-  });
+  } : undefined;
   const isCurrent = async (signal?: AbortSignal) => {
     signal?.throwIfAborted();
     if (settingsLoadRetired) return false;
@@ -242,9 +248,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     ...(prepareSettings ? { prepareSettings } : {}),
     readSnapshot: () => {
       if (input.snapshot || snapshot) return readSnapshot();
-      throw input.credentials.encryptionUnavailable ? createActionExecuteFailureError(input.credentials.encryptionUnavailable)
-        : createRequesterSettingsUnavailableError('requester_account_settings',
-          input.settingsWithheld ? REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 : undefined);
+      throw settingsUnavailable();
     },
     ...(input.retainLaunchCatalogObservation ? { retainLaunchCatalogObservation: input.retainLaunchCatalogObservation } : {}),
     ...(input.captureLaunchCatalogRead ? {
