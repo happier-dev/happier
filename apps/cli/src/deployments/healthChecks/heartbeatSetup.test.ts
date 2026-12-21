@@ -170,8 +170,9 @@ describe('explicit saved heartbeat enrollment', () => {
         let sourceReads = 0;
         let canManage = true;
         const requests: unknown[] = [];
-        const defaults = resolveDeploymentCreationDefaultsV1({ projectSourceId: environment.projectSourceId, projectOwner: { kind: 'account', accountId: 'owner' },
-            projectDefaults: { projectSourceId: environment.projectSourceId, deploymentDefaults: { alertChannels: [] } },
+        let projectChannels: { channelId: string }[] = [];
+        const defaults = () => resolveDeploymentCreationDefaultsV1({ projectSourceId: environment.projectSourceId, projectOwner: { kind: 'account', accountId: 'owner' },
+            projectDefaults: { projectSourceId: environment.projectSourceId, deploymentDefaults: { alertChannels: projectChannels } },
             account: { accountId: 'owner', defaults: { alertChannels: [{ channelId: 'account-provider' }] } },
             target: { kind: 'ownServer', machines: ['controller'] } });
         const readSource = () => {
@@ -189,7 +190,7 @@ describe('explicit saved heartbeat enrollment', () => {
             if (action === 'deployments.environments.get') return { ok: true,
                 environment: { ...environment, capabilities: { ...environment.capabilities, manage: canManage } }, targetLinks: [] };
             if (action === 'deployments.environments.update') return { ok: true, environmentId: environment.id,
-                revision: environment.revision, creationDefaults: defaults };
+                revision: environment.revision, creationDefaults: defaults() };
             throw new Error('Preview must not request Domain content or mutate a source');
         } } as unknown as ActionsService;
         const host = createSavedHealthChecksHost({ serverId: 'profile-home', homeServerIdentityId: 'portable-home', sourceAccountId: installedAccountId,
@@ -246,6 +247,12 @@ describe('explicit saved heartbeat enrollment', () => {
             await expect(kit.invokeAction('health/setup', draft)).rejects.toMatchObject({ code: 'deployment_access_denied' });
             expect(requests).toEqual(defaultsReads.slice(0, 1));
             expect(sourceReads).toBe(3);
+
+            configured = draft;
+            projectChannels = [{ channelId: 'new-project-channel' }];
+            expect(await kit.invokeAction('health/setup', { v: 1, mode: 'preview', subject }))
+                .toMatchObject({ sourceConfig: { alerts: projectAlerts } });
+            expect(await kit.invokeAction('health/setup', draft)).toMatchObject({ sourceConfig: { alerts: projectAlerts } });
         } finally { await kit.dispose(); }
     });
 

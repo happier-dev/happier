@@ -200,7 +200,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
             async function resolveSetupAlerts(environment: DeploymentEnvironmentHeaderV1 | undefined,
                 retained: HealthCheckSourceConfigV1 | undefined, signal: AbortSignal): Promise<SetupAlerts> {
                 const phases: SetupAlerts['phases'] = ['open', 'recovered'];
-                if (retained?.alerts) return retained.alerts;
+                if (retained) return retained.alerts ?? { channels: [], phases };
                 if (environment) {
                     const prepared = DeploymentEnvironmentUpdateResultV1Schema.parse(await services.actions.execute('deployments.environments.update', {
                         serverId: environment.serverId, environmentId: environment.id, expectedRevision: environment.revision,
