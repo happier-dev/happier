@@ -222,7 +222,8 @@ const SessionDetailsPanelContent = React.memo((props: SessionDetailsPanelProps) 
     ]);
 
     const openDetailsTab = React.useCallback<typeof pane.openDetailsTab>((tab, options) => {
-        if (controlledDestination) {
+        // Start drafts are presented by the pane and have no durable destination URL.
+        if (controlledDestination && options?.start !== true) {
             props.onOpenDestinationTab?.(tab);
             return;
         }
