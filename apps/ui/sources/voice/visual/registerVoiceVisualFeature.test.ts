@@ -650,6 +650,69 @@ it.runIf(packagePresent)('runs the ordered prefix before human review and never 
     }
 });
 
+it.runIf(packagePresent)('resumes a dependent two-field sequence after decline, edit and takeover without repeating its prefix', async () => {
+    const attempt = new AbortController();
+    const feature = await registerVoiceVisualFeature({
+        attemptId: 'attempt', signal: attempt.signal, readAccountScope: () => null,
+    });
+    if (!feature.available) throw new Error('Expected the installed visual feature');
+    const sink: string[] = [];
+    const reviewed: string[] = [];
+    const decisions: boolean[] = [];
+    const { Modal } = await import('@/modal');
+    const review = vi.spyOn(Modal, 'confirm').mockImplementation(async (_title, _message, options) => {
+        reviewed.push(options?.facts?.[2]?.value ?? '');
+        return decisions.shift() ?? false;
+    });
+    let takeover: AbortController | null = null;
+    const ports = {
+        prepareAction: (call: string) => ({ readOnly: false, run: async () => {
+            sink.push(call);
+            if (call === 'body' && takeover) {
+                takeover.abort();
+                return { result: 'interrupted', permitsNextEffect: false };
+            }
+            return { result: call, permitsNextEffect: true };
+        } }),
+        async executeReviewedClick(operands: { payload: { reviewedClick: { field: { value: string } } } }) {
+            sink.push(`send:${operands.payload.reviewedClick.field.value}`);
+            return { result: 'sent', permitsNextEffect: true };
+        },
+        cancelUnstarted: () => 'cancelled',
+    };
+    const submit = (value: string) => ({ kind: 'submit', proposal: { locator: 'send', field: { locator: 'recipient', value } } }) as const;
+    const steps = [{ kind: 'action', call: 'recipient:alice' }, { kind: 'action', call: 'body' }, submit('alice')] as const;
+    try {
+        const draft = feature.createOrderedWorkflow<string>(steps);
+        decisions.push(false);
+        await expect(draft.run(new AbortController().signal, ports)).resolves.toEqual(['recipient:alice', 'body', 'cancelled']);
+        expect(draft.pending()).toEqual([submit('alice')]);
+
+        decisions.push(true);
+        await expect(draft.run(new AbortController().signal, ports, [{ kind: 'action', call: 'recipient:bob' }, submit('bob')]))
+            .resolves.toEqual(['recipient:bob', 'sent']);
+        expect(draft.pending()).toEqual([]);
+        expect(sink).toEqual(['recipient:alice', 'body', 'recipient:bob', 'send:bob']);
+        expect(reviewed).toEqual(['alice', 'bob']);
+
+        sink.length = 0;
+        takeover = new AbortController();
+        const taken = feature.createOrderedWorkflow<string>(steps);
+        await expect(taken.run(takeover.signal, ports)).resolves.toEqual(['recipient:alice', 'interrupted', 'cancelled']);
+        expect(taken.pending()).toEqual([submit('alice')]);
+        expect(reviewed).toEqual(['alice', 'bob']);
+
+        takeover = null;
+        decisions.push(true);
+        await expect(taken.run(new AbortController().signal, ports)).resolves.toEqual(['sent']);
+        expect(sink).toEqual(['recipient:alice', 'body', 'send:alice']);
+        expect(review).toHaveBeenCalledTimes(3);
+    } finally {
+        review.mockRestore();
+        attempt.abort();
+    }
+});
+
 it.runIf(packagePresent)('releases mounted Run, Browser and region watch demand on unmount or Voice End', async () => {
     const scope = { serverId: 'home', accountId: 'requester' };
     const preparation = beginVoiceSessionRuntimePreparation(snapshot, { accountScope: scope, conversationScope: null });

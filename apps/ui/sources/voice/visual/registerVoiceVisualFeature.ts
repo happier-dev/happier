@@ -53,12 +53,19 @@ export type {
 
 const executeSharedComputerAction = createFrontDoorActionExecute();
 
+type MountedWorkflowPorts<Call, Result> = Omit<VoiceVisualWorkflowHost<Call, Result>, 'executeSequence' | 'confirmReviewedSubmit'>;
+type MountedOrderedWorkflow<Call> = Readonly<{
+    pending(): readonly VoiceVisualFormStep<Call>[];
+    run<Result>(signal: AbortSignal, ports: MountedWorkflowPorts<Call, Result>, revised?: readonly VoiceVisualFormStep<Call>[]):
+        Promise<Result[]>;
+}>;
+
 type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
-    'executeOrderedWorkflow' | 'showDesktopGuidance'
+    'createOrderedWorkflow' | 'showDesktopGuidance'
 > & Readonly<{
+    createOrderedWorkflow<Call>(steps: readonly VoiceVisualFormStep<Call>[]): MountedOrderedWorkflow<Call>;
     executeOrderedWorkflow<Call, Result>(
-        steps: readonly VoiceVisualFormStep<Call>[], signal: AbortSignal,
-        ports: Omit<VoiceVisualWorkflowHost<Call, Result>, 'executeSequence' | 'confirmReviewedSubmit'>,
+        steps: readonly VoiceVisualFormStep<Call>[], signal: AbortSignal, ports: MountedWorkflowPorts<Call, Result>,
     ): Promise<Result[]>;
     bindMountedBrowserTools(selection: VoiceVisualSelection | null, execute: VoiceVisualBrowserActionDispatch<ActionExecuteResult>):
         (id: string, input: unknown, requestId: string, signal?: AbortSignal) => Promise<ActionExecuteResult>;
@@ -228,29 +235,36 @@ export async function registerVoiceVisualFeature(
         createBrowserViewId: randomUUID,
         mergeSignals: mergeAbortSignals,
     });
-    const executeOrderedWorkflow: RegisteredVoiceVisualFeature['executeOrderedWorkflow'] =
-        async (steps, signal, ports) => {
-            const lifetime = mergeAbortSignals([attempt.signal, signal]);
-            try {
-                return await registered.executeOrderedWorkflow(steps, lifetime.signal, {
-                    ...ports,
-                    executeSequence: executeVoiceToolSequence,
-                    async confirmReviewedSubmit(proposal, signal) {
-                        const [{ Modal }, { t }] = await Promise.all([import('@/modal'), import('@/text')]);
-                        return Modal.confirm(t('voicePresence.reviewedSubmit.title'), t('voicePresence.reviewedSubmit.message'), {
-                            confirmText: t('voicePresence.reviewedSubmit.submit'), signal,
-                            facts: [
-                                { label: t('voicePresence.reviewedSubmit.control'), value: proposal.locator },
-                                { label: t('voicePresence.reviewedSubmit.field'), value: proposal.field.locator },
-                                { label: t('voicePresence.reviewedSubmit.value'), value: proposal.field.value },
-                            ],
-                        });
-                    },
-                });
-            } finally {
-                lifetime.dispose();
-            }
+    const createOrderedWorkflow: RegisteredVoiceVisualFeature['createOrderedWorkflow'] = steps => {
+        const workflow = registered.createOrderedWorkflow(steps);
+        return {
+            pending: workflow.pending,
+            async run(signal, ports, revised) {
+                const lifetime = mergeAbortSignals([attempt.signal, signal]);
+                try {
+                    return await workflow.run(lifetime.signal, {
+                        ...ports,
+                        executeSequence: executeVoiceToolSequence,
+                        async confirmReviewedSubmit(proposal, signal) {
+                            const [{ Modal }, { t }] = await Promise.all([import('@/modal'), import('@/text')]);
+                            return Modal.confirm(t('voicePresence.reviewedSubmit.title'), t('voicePresence.reviewedSubmit.message'), {
+                                confirmText: t('voicePresence.reviewedSubmit.submit'), signal,
+                                facts: [
+                                    { label: t('voicePresence.reviewedSubmit.control'), value: proposal.locator },
+                                    { label: t('voicePresence.reviewedSubmit.field'), value: proposal.field.locator },
+                                    { label: t('voicePresence.reviewedSubmit.value'), value: proposal.field.value },
+                                ],
+                            });
+                        },
+                    }, revised);
+                } finally {
+                    lifetime.dispose();
+                }
+            },
         };
+    };
+    const executeOrderedWorkflow: RegisteredVoiceVisualFeature['executeOrderedWorkflow'] =
+        (steps, signal, ports) => createOrderedWorkflow(steps).run(signal, ports);
     const cancelled = { ok: false, errorCode: 'tool_cancelled', error: 'tool_cancelled' } as const;
     function settleBrowserResult(result: ActionExecuteResult): ActionExecuteResult {
         if (!result.ok) return result;
@@ -375,6 +389,7 @@ export async function registerVoiceVisualFeature(
                 lifetime.dispose();
             }
         },
+        createOrderedWorkflow,
         executeOrderedWorkflow,
         bindMountedBrowserTools,
         readHeldComputerObservation(label, capture, requireMarks = false) {

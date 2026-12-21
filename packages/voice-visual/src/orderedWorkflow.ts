@@ -1,6 +1,7 @@
 import type { BrowserAutomationActionRequestV1 } from '@happier-dev/protocol/browser/automation/v1';
 import type {
     VoiceVisualCodeModeExecute,
+    VoiceVisualOrderedWorkflow,
     VoiceVisualFormStep as FormStep,
     VoiceVisualReviewedSubmit as ReviewedSubmit,
     VoiceVisualReviewedSubmitOperands as ReviewedSubmitOperands,
@@ -9,16 +10,46 @@ import type {
     VoiceVisualWorkflowHost,
 } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
-/** Reuse the Voice turn barrier for whole-group preparation, ordered writes and typed skipped results. */
-export function executeOrderedWorkflow<Call, Result>(
+/**
+ * One cursor per dependent sequence. Each run reuses the Voice turn barrier for whole-group preparation,
+ * ordered writes and typed skipped results, then keeps only the unstarted suffix. A decline, refusal or
+ * takeover leaves that suffix pending; a resume runs it, or the person's revision of it, without the
+ * executed prefix. The cursor lives with the live turn that holds it and is never persisted.
+ */
+export function createOrderedWorkflow<Call>(steps: readonly FormStep<Call>[]): VoiceVisualOrderedWorkflow<Call> {
+    let pending = steps;
+    return {
+        pending: () => pending,
+        async run<Result>(signal: AbortSignal, host: VoiceVisualWorkflowHost<Call, Result>, revised?: readonly FormStep<Call>[]) {
+            if (revised) pending = revised;
+            const current = pending;
+            // Copies give repeated steps distinct identities, so the started count is exact.
+            const order = new Map(current.map((step, index) => [{ ...step }, index] as const));
+            let started = 0;
+            const begin = (step: FormStep<Call>) => { started = Math.max(started, order.get(step)! + 1); };
+            try {
+                return await runOrderedSteps([...order.keys()], signal, host, begin);
+            } finally {
+                pending = current.slice(started);
+            }
+        },
+    };
+}
+
+function runOrderedSteps<Call, Result>(
     steps: readonly FormStep<Call>[],
     signal: AbortSignal,
     host: VoiceVisualWorkflowHost<Call, Result>,
+    begin: (step: FormStep<Call>) => void,
 ): Promise<Result[]> {
     return host.executeSequence(
         steps,
         step => {
-            if (step.kind === 'action') return host.prepareAction(step.call);
+            if (step.kind === 'action') {
+                const prepared = host.prepareAction(step.call);
+                if (!('run' in prepared)) return prepared;
+                return { readOnly: prepared.readOnly, run: () => { begin(step); return prepared.run(); } };
+            }
             return prepareReviewedSubmit(step.proposal, async input => {
                 const { locator, field } = input.payload.reviewedClick;
                 const proposal = { locator, field: { ...field } };
@@ -26,6 +57,7 @@ export function executeOrderedWorkflow<Call, Result>(
                 if (!confirmed || signal.aborted) {
                     return { result: host.cancelUnstarted(step), permitsNextEffect: false };
                 }
+                begin(step);
                 return host.executeReviewedClick(input, signal);
             });
         },

@@ -295,6 +295,13 @@ export type VoiceVisualWorkflowHost<Call, Result> = Readonly<{
     executeReviewedClick(input: VoiceVisualReviewedSubmitOperands, signal: AbortSignal): Promise<VoiceVisualToolSettlement<Result>>;
     cancelUnstarted(call: VoiceVisualFormStep<Call>): Result;
 }>;
+/** One cursor per dependent sequence: each run starts at the first unstarted step, never repeating the executed prefix. */
+export type VoiceVisualOrderedWorkflow<Call> = Readonly<{
+    pending(): readonly VoiceVisualFormStep<Call>[];
+    run<Result>(
+        signal: AbortSignal, host: VoiceVisualWorkflowHost<Call, Result>, revised?: readonly VoiceVisualFormStep<Call>[],
+    ): Promise<Result[]>;
+}>;
 export type VoiceVisualCodeModeExecute<Result> = (
     operation: 'search' | 'describe' | 'call', input: Readonly<Record<string, unknown>>, signal: AbortSignal,
 ) => Promise<Result>;
@@ -427,9 +434,7 @@ export type VoiceVisualFeatureModule = Readonly<{
     ): VoiceVisualHandoff<Media, AttachRefusal, DeliverRefusal>;
     createMultimodalClient<Result>(host: VoiceVisualMediaHost<Result>): VoiceVisualMultimodalClient<Result> | null;
     prepareMountedTurn<Result>(input: MountedVoiceVisualTurn, ports: MountedVoiceVisualTurnPorts<Result>): Promise<VoiceVisualMediaResult<Result>>;
-    executeOrderedWorkflow<Call, Result>(
-        steps: readonly VoiceVisualFormStep<Call>[], signal: AbortSignal, host: VoiceVisualWorkflowHost<Call, Result>,
-    ): Promise<Result[]>;
+    createOrderedWorkflow<Call>(steps: readonly VoiceVisualFormStep<Call>[]): VoiceVisualOrderedWorkflow<Call>;
     executeVoiceCodeModeOperation<Result>(request: unknown, execute: VoiceVisualCodeModeExecute<Result>, signal: AbortSignal):
         Promise<Result | Readonly<{ ok: false; errorCode: 'invalid_parameters'; error: string }>>;
     createVoiceWatch(
