@@ -100,7 +100,9 @@ function retentionValue(currentDays: number | null) {
 type LocalHistoryRetentionRead = NonNullable<AgentLocalHistoryContribution['retention']>['read'];
 type LocalHistoryRetention = Extract<Awaited<ReturnType<LocalHistoryRetentionRead>>, { ok: true }>['value'];
 
-export async function readClaudeLocalHistoryRetention(target: LocalHistoryRetentionTarget): Promise<LocalHistoryRetention> {
+export async function readClaudeLocalHistoryRetention(
+  target: LocalHistoryRetentionTarget,
+): Promise<LocalHistoryRetention & Readonly<{ neverDays: number }>> {
   const managed = await readClaudeManagedRetention(target.systemDir);
   const nativeSettings = resolve(target.configDir, 'settings.json');
   const nativeTarget = await resolveClaudeSettingsFilePath(target.configDir).catch(() => nativeSettings);
