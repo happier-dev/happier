@@ -6,15 +6,17 @@
  *   packages/tests/src/testkit/liveQa/storeAppliedApp.browserCli.ts \
  *   --bed-url=https://APP --home-url=https://HOME --home-id=srv_ID --app-sha=OBSERVED_SHA
  *
- * Use a Docker-capable host that can run one disposable source daemon. --check-config
- * checks the inputs without contacting either service.
+ * Use a Docker-capable host that can run one disposable source daemon.
+ * Pass --watch-service on Linux to include a transient user unit and confirm
+ * that its watch stays separate from the deployed App's service.
  */
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseArgs } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 
 import { chromium, type Response } from '@playwright/test';
 import {
@@ -27,6 +29,8 @@ import {
     DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 as listAction,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentActionOutputSchemasV1, DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { MachineServicesDiscoveryResultV1Schema, MachineServicesListResultV1Schema, MachineServiceWatchMutationResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
+import { MACHINE_SERVICE_ACTION_IDS } from '@happier-dev/protocol/local/services/actionIdsV1';
 
 import { createTestAccountRecoveryAuth, createTestAuth, type TestSigningAuth } from '../auth';
 import { startTestDaemon } from '../daemon/daemon';
@@ -40,6 +44,7 @@ function configuration() {
     const { values } = parseArgs({ options: {
         'bed-url': { type: 'string' }, 'home-url': { type: 'string' }, 'home-id': { type: 'string' },
         'app-sha': { type: 'string' }, 'check-config': { type: 'boolean' },
+        'watch-service': { type: 'boolean' },
     } });
     const origin = (value: string | undefined) => {
         const url = new URL(value ?? '');
@@ -51,7 +56,9 @@ function configuration() {
     const appSha = values['app-sha'] ?? '';
     assert.match(homeId, /^srv_[A-Za-z0-9_-]+$/);
     assert.match(appSha, /^[a-f0-9]{40}$/i);
-    return { app: origin(values['bed-url']), home: origin(values['home-url']), homeId, appSha,
+    const watchService = values['watch-service'] === true;
+    if (watchService) assert.equal(process.platform, 'linux');
+    return { app: origin(values['bed-url']), home: origin(values['home-url']), homeId, appSha, watchService,
         checkOnly: values['check-config'] === true };
 }
 
@@ -67,6 +74,7 @@ async function replay(config: ReturnType<typeof configuration>) {
     let machineId: string | undefined;
     let applyAttempted = false;
     let retire: (() => Promise<void>) | undefined;
+    let retireWatch: (() => Promise<void>) | undefined;
     let auth: TestSigningAuth | undefined;
     let accountId: string | undefined;
     let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
@@ -77,10 +85,10 @@ async function replay(config: ReturnType<typeof configuration>) {
         testDir, cliHomeDir, serverUrl: config.home, webappUrl: config.app, env, args, stdin,
         label: randomUUID(), timeoutMs: null, launchOptions: { preferSourceEntrypoint: true },
     });
-    const invoke = async (id: typeof listAction | typeof getAction,
-        input: Record<string, unknown>) => {
+    const invoke = async (id: typeof listAction | typeof getAction | typeof MACHINE_SERVICE_ACTION_IDS[number],
+        input: Record<string, unknown>, flags: string[] = []) => {
         const result = await cli(['actions', 'invoke', id, '--input-json',
-            JSON.stringify({ ...input, serverId: config.homeId }), '--json']);
+            JSON.stringify({ ...input, serverId: config.homeId }), ...flags, '--json']);
         assert(result.ok, `Signed ${id} refused`);
         return result.data;
     };
@@ -244,6 +252,124 @@ async function replay(config: ReturnType<typeof configuration>) {
         assert(row);
         assert.equal(receipt.deployment.environmentId, row.id);
 
+        if (config.watchService) {
+            step = 'watch a separate transient user service on the exact Machine';
+            const run = promisify(execFile);
+            const unit = `qa-store-watch-${randomUUID().slice(0, 8)}.service`;
+            const watchMachineId = machineId;
+            const machine = `/machines/${encodeURIComponent(watchMachineId)}?${new URLSearchParams({
+                serverId: config.homeId, tab: 'services',
+            })}`;
+            const serviceList = async () => {
+                const result = MachineServicesListResultV1Schema.parse(await invoke('machines.services.list', { machineId: watchMachineId },
+                    ['--machine-id', watchMachineId]));
+                assert(result.kind === 'snapshot');
+                return result.services;
+            };
+            const instance = (service: Awaited<ReturnType<typeof serviceList>>[number]) =>
+                service.nativeInstance?.nativeResourceId === `user/${unit}`;
+            await run('systemd-run', ['--user', '--quiet', '--unit', unit, '--property=Type=exec', '/usr/bin/sleep', 'infinity']);
+            retireWatch = async () => {
+                try {
+                    const watched = (await serviceList()).find(instance);
+                    if (watched?.watchId && watched.watchRevision) {
+                        const removed = MachineServiceWatchMutationResultV1Schema.parse(await invoke('machines.services.unwatch', {
+                            machineId: watchMachineId, watchId: watched.watchId, expectedRevision: watched.watchRevision,
+                        }, ['--machine-id', watchMachineId, '--yes']));
+                        assert(removed.kind === 'applied' || removed.kind === 'unchanged');
+                    }
+                } finally {
+                    await run('systemctl', ['--user', 'stop', unit]);
+                }
+            };
+            step = 'read the exact transient unit from the signed native discovery';
+            const discovery = MachineServicesDiscoveryResultV1Schema.parse(await invoke('machines.services.discovery',
+                { machineId: watchMachineId }, ['--machine-id', watchMachineId]));
+            assert(discovery.kind === 'snapshot');
+            const candidate = discovery.candidates.find(service => service.nativeResourceId === `user/${unit}`);
+            assert(candidate, 'The daemon discovery did not return the disposable user unit');
+            step = 'open the Machine Services watch picker';
+            await open(machine);
+            await visible('machine-services-watch').click();
+            step = 'find the exact observed systemd unit in the watch picker';
+            await page.getByPlaceholder('Search services', { exact: true }).filter({ visible: true }).fill(candidate.name);
+            const choice = visible(`machine-services-watch-candidate:${candidate.candidateId}`);
+            const refusal = visible('machine-services-watch-outcome');
+            await choice.or(refusal).first().waitFor();
+            assert(await choice.isVisible(), 'The Watch picker refused native discovery');
+            await choice.click();
+            step = 'confirm the selected watch and read its owner receipt';
+            await visible('machine-services-watch-confirm').click();
+            await page.getByText(candidate.name, { exact: true }).filter({ visible: true }).first().waitFor();
+            const services = await serviceList();
+            const watchedRows = services.filter(instance);
+            assert.equal(watchedRows.length, 1);
+            const [watched] = watchedRows;
+            assert.equal(watched.authority, 'machine');
+            assert.equal(watched.state, 'running');
+            const watchId = watched.watchId;
+            assert(watchId);
+            const managedRows = services.filter(service => service.environmentId === row.id);
+            assert.equal(managedRows.length, 1);
+            assert.equal(managedRows[0].authority, 'project');
+            assert.equal(managedRows[0].watchId, undefined);
+            step = 'confirm the Environment retains its own service in Machine Services';
+            await visible(`machine-services-environment-${row.id}:open`).waitFor();
+            console.log(JSON.stringify({ journey: 'store-watched-service', step: 'signed-native-watch-and-app',
+                appSha: config.appSha, watchId, environmentId: row.id, nativeStatus: watched.state, environmentServices: managedRows.length }));
+
+            await page.setViewportSize({ width: 390, height: 844 });
+            step = 'mount the Store All inventory and match one distinct watch and App';
+            const serviceRequests: { path: string; document: string }[] = [];
+            page.on('request', request => {
+                const url = new URL(request.url());
+                if (url.origin === config.home && MACHINE_SERVICE_ACTION_IDS.some(action => url.pathname.startsWith(`/v1/actions/${action}`))) {
+                    serviceRequests.push({ path: url.pathname, document: new URL(request.frame().url(), config.app).pathname });
+                }
+            });
+            await open('/plugins?view=installed');
+            const installedWatches = page.getByTestId(/^store\.installed\.section\.watchedService\.row\./).filter({ visible: true });
+            const installedWatch = installedWatches.filter({ hasText: unit });
+            await installedWatch.waitFor();
+            const ownApp = page.getByTestId(/^store\.installed\.section\.app\.row\./).filter({ visible: true })
+                .and(page.locator(`[data-testid$=":${row.id}"]`));
+            await ownApp.waitFor();
+            const watchRows = await installedWatches.evaluateAll(rows => rows.map(row => row.getAttribute('data-testid')));
+            console.log(JSON.stringify({ journey: 'store-watched-service', step: 'installed-transport', appSha: config.appSha,
+                watchRows, serviceRequests }));
+            assert.equal(watchRows.length, 1);
+            step = 'open the exact watched Service route from Installed';
+            await installedWatch.click();
+            const watchRoute = (url: URL) => url.pathname === `/machines/${machineId}`
+                && url.searchParams.get('tab') === 'services' && url.searchParams.get('page') === 'service'
+                && url.searchParams.get('service') === watchId;
+            try {
+                await page.waitForURL(watchRoute);
+            } catch (error) {
+                const url = new URL(page.url());
+                console.log(JSON.stringify({ journey: 'store-watched-service', step: 'opening-route',
+                    path: url.pathname, tab: url.searchParams.get('tab'), page: url.searchParams.get('page'),
+                    matchesService: url.searchParams.get('service') === watchId,
+                    detailVisible: await visible('machine-service-page').isVisible() }));
+                throw error;
+            }
+            step = 'read the exact watched native status and its Back control';
+            const detail = visible('machine-service-page');
+            await visible('machine-service-back').waitFor();
+            const title = detail.getByText(watched.name, { exact: true }).first();
+            const unavailable = visible('machine-service-gone').or(visible('machine-service-error')).first();
+            await title.or(unavailable).first().waitFor();
+            assert(await title.isVisible(), 'The watched Service detail could not read the recorded service');
+            await detail.getByTestId('machine-service-facts').getByText(/^Running\b/).first().waitFor();
+            const allServiceRequests = serviceRequests.filter(request => request.document === '/plugins');
+            console.log(JSON.stringify({ journey: 'store-watched-service', step: 'opened-native-status', appSha: config.appSha,
+                machineId, watchId, environmentId: row.id, nativeStatus: watched.state,
+                environmentServices: managedRows.length, allServiceRequests: allServiceRequests.length }));
+            step = 'check that viewing Store All starts no native service Actions';
+            assert.deepEqual(allServiceRequests, []);
+            return;
+        }
+
         step = 'reopen the exact admitted App from Installed on the phone';
         await page.setViewportSize({ width: 390, height: 844 });
         const inventory = page.waitForResponse(response => reads(response, inventoryPath, 200));
@@ -272,6 +398,7 @@ async function replay(config: ReturnType<typeof configuration>) {
             process: readLoggedCommandProcessOutcome(error) }));
         process.exitCode = 1;
     } finally {
+        await retireWatch?.().catch(() => cleanupFailures.push('remove the exact watch and stop the transient unit'));
         if (applyAttempted) await retire?.().catch(() => cleanupFailures.push('retire the exact owned deployment and Environment'));
         await browser?.close().catch(() => cleanupFailures.push('close the Browser'));
         await daemon?.stop().catch(() => cleanupFailures.push('stop the disposable daemon'));
