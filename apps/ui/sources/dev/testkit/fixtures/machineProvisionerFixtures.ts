@@ -6,6 +6,10 @@ import { buildManagedConfigurationFactsV1, type ManagedConfigurationFactsV1 } fr
 import { ManagedControllerAccessV1Schema, type ManagedControllerAccessV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { createMachineFixture } from './machineFixtures';
+import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { PluginPortableReleaseManifestV1Schema, PluginAccountAvailabilityIntentReadResponseV1Schema,
     readDeclaredPackageAssetsV1, type PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import type { PluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
@@ -13,6 +17,23 @@ import { rehydrateCanonicalProtocolComposableSchema } from '@happier-dev/protoco
 import { defineMachineProvisionerPreparationSchemas, defineMachineProvisionerSchemas, MachineProvisionerCheckResultProtocolV1Schema,
     MachineProvisionerOptionsResultProtocolV1Schema, MachineProvisionerBootstrapCarrierV1Schema,
     MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+
+/** Projects the signed recipient the fixture Home already publishes, using the local Account's actual classical key. */
+export function createManagedPresetRecipientCensusFixture(input: Readonly<{
+    accountId: string;
+    contentPublicKey: Uint8Array;
+    currentness: AccountEncryptionCurrentnessResponse;
+}>) {
+    const { accountId, contentPublicKey, currentness } = input;
+    return SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+        account: { kind: 'account', accountId, name: null, firstName: null, lastName: null, username: null, avatarUrl: null },
+        envelopeStatus: 'missing',
+        readiness: { status: 'available', contentPublicKey: encodeBase64(contentPublicKey, 'base64'),
+            contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublicKey) },
+        recipientEd25519Pk: currentness.recipientEd25519Pk,
+        signedXWingRecipient: currentness.signedXWingRecipient,
+    });
+}
 
 /** Account preset editors consume portable declarations, not a controller's live catalog. */
 export function createMachineProvisionerEditorManifestFixture(input: Readonly<{

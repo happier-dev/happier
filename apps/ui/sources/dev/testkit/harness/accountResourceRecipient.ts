@@ -8,6 +8,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import type { AddHomeOptions, HomeGovernanceHarness } from './homeGovernanceHarness';
 
 export function makeClassicalAccountResourceRecipient(contentPublicKey: Uint8Array) {
     const signing = nacl.sign.keyPair();
@@ -49,4 +50,22 @@ export async function saveAccountResourceRecipientTestHome(homeId: string) {
     const profile = await setServerProfileIdentityForUrl(serverUrl, homeId);
     if (!profile) throw new Error('Expected a saved Home fixture');
     return profile.id;
+}
+
+/** Publishes a signed E2EE recipient through the same HTTP boundary that the App uses for its captured Account. */
+export async function addSealingAccountHomeForTests(homes: HomeGovernanceHarness, options: AddHomeOptions & Readonly<{
+    serverIdentityId: string;
+    accountId: string;
+    credentials: Readonly<{ token: string; secret: string }>;
+}>) {
+    const { decodeBase64 } = await import('@/encryption/base64');
+    const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('../fixtures/accountEncryptionCurrentness');
+    const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
+    const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({
+        accountId: options.accountId, homeId: options.serverIdentityId,
+        secret: decodeBase64(options.credentials.secret, 'base64url'),
+    });
+    const serverId = await homes.addHome({ ...options, accountEncryptionMode: 'e2ee' });
+    homes.answer(serverId, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, { body: currentness });
+    return { serverId, currentness };
 }

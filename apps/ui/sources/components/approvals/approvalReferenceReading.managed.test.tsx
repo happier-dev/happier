@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderHook } from '@/dev/testkit';
@@ -9,6 +9,8 @@ import { describeApprovalActionFields, type ApprovalActionReference } from '@hap
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
+import { createManagedPresetRecipientCensusFixture, seedMachinePresetProvisionerFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 
 installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
 const harness = createHomeGovernanceHarness();
@@ -71,17 +73,20 @@ describe('managed approval references', () => {
 
     it.each(['plain', 'e2ee'] as const)('opens the exact %s preset snapshot for a pre-enrollment confirmation name', async mode => {
         const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
-        const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint');
-        const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
-        const { sealManagedMachinePresetContentV1, projectManagedMachinePresetForRecipientV1 } = await import(
+        const { projectManagedMachinePresetForRecipientV1 } = await import(
             '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
         const { ManagedGetOutputV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
-        const credentials = mode === 'e2ee' ? { token: createAccountTokenForTests('account', { currentAccount: true }),
-            secret: encodeBase64(new Uint8Array(32).fill(67), 'base64url') } : undefined;
-        const encryption = credentials ? await createEncryptionFromAuthCredentials(credentials) : null;
-        const home = await harness.addHome({ name: 'Snapshot Home', serverUrl: 'https://snapshot-approval.test',
-            accountId: 'account', serverIdentityId: 'srv_snapshot_approval', accountEncryptionMode: mode, credentials,
-            currentAccount: true });
+        const { ManagedMachinePresetCreateInputV1Schema, MACHINE_PRESET_RECIPIENT_CENSUS_PATH_V1 } = await import(
+            '@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+        const { createMachinePresetCollectionClient } = await import('@/sync/ops/machines/machinePresetCollectionClient');
+        const { captureManagedMachinePresetE2eeCustodyV1 } = await import('@/sync/ops/machines/managedMachinePresetCustody');
+        const homeOptions = { name: 'Snapshot Home', serverUrl: 'https://snapshot-approval.test',
+            accountId: 'account', serverIdentityId: 'srv_snapshot_approval', currentAccount: true };
+        const encryptedHome = mode === 'e2ee' ? await addSealingAccountHomeForTests(harness, {
+            ...homeOptions, credentials: { token: createAccountTokenForTests(homeOptions.accountId, { currentAccount: true }),
+                secret: encodeBase64(new Uint8Array(32).fill(67), 'base64url') },
+        }) : null;
+        const home = encryptedHome?.serverId ?? await harness.addHome(homeOptions);
         const controller = { machineId: 'controller', installationId: 'installed' };
         const launch = { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1,
             name: 'Private snapshot guest', choices: {} };
@@ -93,12 +98,22 @@ describe('managed approval references', () => {
             retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false } satisfies ManagedConfigurationFactsV1;
         const nativeResult = { kind: 'bound' as const,
             resource: { contributionRef: launch.provider, schemaVersion: 1, value: { id: 'native-private' } } };
-        const sealed = mode === 'plain' ? sealManagedMachinePresetContentV1({ presetId: 'snapshot-preset', mode, content })
-            : sealManagedMachinePresetContentV1({ presetId: 'snapshot-preset', mode, content, randomBytes: length => new Uint8Array(length).fill(19),
-                recipientCensus: [{ account: { kind: 'account', accountId: 'account', name: null, firstName: null, lastName: null,
-                    username: null, avatarUrl: null }, envelopeStatus: 'missing', readiness: { status: 'available',
-                    contentPublicKey: encodeBase64(encryption!.contentDataKey, 'base64'),
-                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption!.contentDataKey) } }] });
+        const author = await captureLazyActionAccountContext(home);
+        onTestFinished(() => author.dispose());
+        const presetOwner = { kind: 'account' as const, accountId: author.accountId };
+        const encryption = encryptedHome ? (await author.resolveAccountEncryption()).encryption : null;
+        if (encryptedHome && !encryption) throw new Error('Expected the captured preset author encryption');
+        harness.answer(home, MACHINE_PRESET_RECIPIENT_CENSUS_PATH_V1, { body: { kind: 'ready', contentEncryptionMode: mode,
+            recipients: encryptedHome && encryption ? [createManagedPresetRecipientCensusFixture({
+                accountId: author.accountId, currentness: encryptedHome.currentness, contentPublicKey: encryption.contentDataKey,
+            })] : [] } });
+        const createPath = machinePresetActionEndpointPathV1('machines.presets.create');
+        harness.answer(home, createPath, { body: { kind: 'refused', code: 'permission_denied' } });
+        onTestFinished(await seedMachinePresetProvisionerFixture({ serverId: home, accountId: author.accountId, contribution: launch.provider }));
+        const presetClient = createMachinePresetCollectionClient({ serverId: home, accountId: author.accountId }, homeOptions.serverIdentityId);
+        await presetClient.execute('machines.presets.create', { homeId: homeOptions.serverIdentityId,
+            id: 'snapshot-preset', owner: presetOwner, controller, privateContent: content });
+        const sealed = ManagedMachinePresetCreateInputV1Schema.parse(harness.requestsFor(createPath)[0]?.input);
         const { ManagedOpaquePresetMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
         const { prepareManagedOpaquePresetReportV1 } = await import('@happier-dev/cli-common/machines/managed');
         const machine = ManagedOpaquePresetMachineV1Schema.parse({
@@ -107,10 +122,18 @@ describe('managed approval references', () => {
             creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 1,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
         });
-        const admittedSnapshot = prepareManagedOpaquePresetReportV1({ machine, content: sealed.content,
-            recipients: sealed.recipients, opened: { ...content, reviewedFacts }, accountId: 'account', reviewedFacts, nativeResult,
-            ...(mode === 'e2ee' ? { accountKey: encryption!.getContentPrivateKey() } : {}),
-            randomBytes: length => new Uint8Array(length).fill(23) });
+        const custody = mode === 'e2ee' ? await captureManagedMachinePresetE2eeCustodyV1({ account: author }) : null;
+        onTestFinished(() => custody?.dispose());
+        const ownerEnvelope = sealed.recipients.find(recipient => recipient.accountId === author.accountId)?.envelope;
+        const dataKey = custody && ownerEnvelope ? await custody.openDataKey(ownerEnvelope.encryptedDataKey) : null;
+        const admittedSnapshot = (() => {
+            try {
+                return prepareManagedOpaquePresetReportV1({ machine, content: sealed.content,
+                    recipients: sealed.recipients, opened: { ...content, reviewedFacts }, accountId: author.accountId,
+                    reviewedFacts, nativeResult, ...(dataKey ? { dataKey } : {}),
+                    randomBytes: length => new Uint8Array(length).fill(23) });
+            } finally { dataKey?.fill(0); }
+        })();
         if (!admittedSnapshot) throw new Error('Expected daemon-sealed managed preset snapshot');
         const read = ManagedGetOutputV1Schema.parse({ machine: {
             ...machine,
@@ -127,7 +150,8 @@ describe('managed approval references', () => {
             expect(confirmation).toMatchObject({ subject: 'managedMachine', named: true, text: launch.name });
         } finally { account.dispose(); }
         expect(harness.requestsFor('/v1/machines/managed/actions/get')).toHaveLength(1);
-        expect(harness.requests.filter(request => request.path.startsWith('/v1/machines/presets/'))).toEqual([]);
+        expect(harness.requests.filter(request => request.path.startsWith('/v1/machines/presets/')).map(request => request.path))
+            .toEqual([MACHINE_PRESET_RECIPIENT_CENSUS_PATH_V1, createPath]);
     });
 
     it.each([
