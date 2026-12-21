@@ -1,5 +1,6 @@
 import { classifyManagedProviderRequestOutage, proveManagedProviderRequestBinding } from './managedProviderRequestOutage';
 import { managedServiceUnavailable } from './managedServiceUnavailable';
+import { isValidProcessEnvKey } from '@/utils/processEnv/environmentKeys';
 import { readDecodedFetchResponseHeaders } from '@happier-dev/cli-common/plugins/http';
 import { resolveProjectManagedService } from './projectServiceResolution';
 import { createProjectServiceRecoveryStore } from './projectServiceRecoveryStore';
@@ -337,7 +338,6 @@ const LAUNCH_LISTENERS_LOST_DIAGNOSTICS = Object.freeze([Object.freeze({
     message: 'Happier restarted since this service was started with capture. Captured calls may fail until you restart it.',
 })]);
 const SECRET_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
-const ENVIRONMENT_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 const HTTP_HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
 const CONTROL_CHARACTER_PATTERN = /[\u0000-\u001f\u007f]/u;
 const MANAGED_SERVICE_REQUEST_METHODS = new Set([
@@ -632,7 +632,7 @@ function assertCanonicalName(
         || value.length < 1
         || value !== value.trim()
         || (kind === 'environment'
-            && !ENVIRONMENT_KEY_PATTERN.test(value))
+            && !isValidProcessEnvKey(value))
         || (kind === 'header'
             && !HTTP_HEADER_NAME_PATTERN.test(value))
     ) {
@@ -1038,7 +1038,7 @@ function validateClientAccess(
         || access.injectPasswordEnvironmentKey.length > 128
         || access.injectPasswordEnvironmentKey
             !== access.injectPasswordEnvironmentKey.trim()
-        || !ENVIRONMENT_KEY_PATTERN.test(
+        || !isValidProcessEnvKey(
             access.injectPasswordEnvironmentKey,
         )
     ) {

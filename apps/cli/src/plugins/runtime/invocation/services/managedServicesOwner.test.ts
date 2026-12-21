@@ -3857,6 +3857,45 @@ describe('managed-services SVC09 owner', () => {
         expect(harness.registerRawForRedaction).toHaveBeenCalled();
     });
 
+    it('admits Windows system environment names in a managed launch only on Windows', async () => {
+        const spec = {
+            id: 'gateway',
+            clientAccess: {
+                kind: 'hostBasic',
+                username: 'opencode',
+                injectPasswordEnvironmentKey: 'OPENCODE_SERVER_PASSWORD',
+            },
+            mode: {
+                kind: 'spawn',
+                launch: {
+                    executable: {} as never,
+                    env: { SystemRoot: 'C:\\Windows', 'ProgramFiles(x86)': 'C:\\Program Files (x86)' },
+                },
+                endpoint: {
+                    kind: 'assignAndInject',
+                    port: { kind: 'fixed', port: 4312 },
+                },
+            },
+        } as const;
+        const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+        Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+        try {
+            const harness = createHarness();
+            const services = harness.owner.bindScope(harness.scope, exec, {
+                managedProvider: createManagedProviderBinding(),
+            });
+            await services.supervise(spec);
+            expect(harness.supervise).toHaveBeenCalledOnce();
+        } finally {
+            Object.defineProperty(process, 'platform', platform);
+        }
+        const posix = createHarness();
+        await expect(posix.owner.bindScope(posix.scope, exec, {
+            managedProvider: createManagedProviderBinding(),
+        }).supervise(spec)).rejects.toMatchObject({ code: 'plugin_managed_service_spec_invalid' });
+        expect(posix.supervise).not.toHaveBeenCalled();
+    });
+
     it('rejects a static HTTP health authorization collision with host-Basic before effects', async () => {
         const harness = createHarness();
         const services = harness.owner.bindScope(harness.scope, exec);
