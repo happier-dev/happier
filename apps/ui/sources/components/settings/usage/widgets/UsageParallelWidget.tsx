@@ -50,6 +50,8 @@ import {
   sumUsageWaitingOnYouMs,
 } from './usageHowYouWorkPresentation';
 import { UsageDayStyleBody } from './UsageChartStyleBodies';
+import { usageChartDateLabels } from './usageChartHost';
+import { projectUsageMachineTimelineDay } from './usageChartModels';
 import { UsagePlanSectionHead } from './plans/UsagePlanParts';
 
 const MINUTE_MS = 60_000;
@@ -100,15 +102,15 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
   const selectedMachineNames = useAllMachines(selectMachineDisplayNames);
   const machineNames = React.useMemo(() => new Map(Object.entries(selectedMachineNames)), [selectedMachineNames]);
   const howYouWork = props.slice.howYouWork ?? null;
-  const today =
-    howYouWork?.detailStatus === 'unknown'
-      ? null
-      : (howYouWork?.todayInParallel ?? null);
+  const { day, historicalDate } = React.useMemo(() => projectUsageMachineTimelineDay(props.slice), [props.slice]);
+  const showsToday = historicalDate === null;
+  const dayLabel = historicalDate === null ? null : usageChartDateLabels(props.query).day(historicalDate);
+  const runsLabel = dayLabel ?? t('usage.board.howYouWork.parallelRunsLabel');
   const lanes = howYouWork?.intervals?.lanes;
-  const sessionIds = React.useMemo(() => today ? (lanes ?? []).flatMap(lane => {
+  const sessionIds = React.useMemo(() => day ? (lanes ?? []).flatMap(lane => {
     const id = readUsageWorkSessionId(lane.workId);
     return id === null ? [] : [id];
-  }) : [], [lanes, today]);
+  }) : [], [lanes, day]);
   const sessions = useUsageSessionRows(props.serverId, sessionIds);
   const sessionTitle = React.useCallback((workId: string) => {
     const sessionId = readUsageWorkSessionId(workId);
@@ -117,8 +119,8 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
   }, [sessions, isSessionVisible, props.serverId]);
   const groups = React.useMemo(
     () =>
-      today && lanes
-        ? groupUsageTodayLanes(lanes, today, {
+      day && lanes
+        ? groupUsageTodayLanes(lanes, day, {
             session: sessionTitle,
             machine: (machineId) =>
               (machineId ? machineNames.get(machineId) : undefined) ??
@@ -128,7 +130,7 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
             waitColor: theme.colors.state.warning.foreground,
           })
         : [],
-    [today, lanes, sessionTitle, machineNames, theme, agentColor],
+    [day, lanes, sessionTitle, machineNames, theme, agentColor],
   );
   const intervals = React.useMemo(
     () => groups.flatMap((group) => group.intervals),
@@ -171,7 +173,7 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
   // A bar is one caption line, not a list row: the card fits bars, the summary above them and the axis and Details
   // under them in its body rows, measured in those rows.
   const rowPx = useWidgetBodyRowHeight();
-  const summaryPx = useWidgetSummaryHeightPx(card ? { unit: true, sentence: (today?.maxParallel ?? 0) > 1 } : null);
+  const summaryPx = useWidgetSummaryHeightPx(card ? { unit: true, sentence: (day?.maxParallel ?? 0) > 1 } : null);
   const captionStepPx = chartTheme.typography.caption.lineHeight + HAPPIER_DATA_METRICS.blockGapPx;
   // In a card, the bars and Later today share the card's rows (review 10.8), measured in caption lines (a run is its name
   // over its time); the Usage page has the rest.
@@ -180,7 +182,7 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
   // compact fold under the day (plan 07 Today b): the bars leave it its head and fold, and its runs take what the bars leave.
   const laterBeside = card && width !== undefined && width * LATER_COLUMN_SHARE >= LATER_COLUMN_MIN_WIDTH_PX
     && width * (1 - LATER_COLUMN_SHARE) >= PLOT_MIN_WIDTH_PX;
-  const laterShown = props.query.session === null && layoutId !== 'overview' && layoutId !== 'coach';
+  const laterShown = showsToday && props.query.session === null && layoutId !== 'overview' && layoutId !== 'coach';
   const later = useUsageLaterToday(props.serverId, timeZoneOffsetMinutes, laterShown);
   const laterUnder = card && !laterBeside && later.draws ? laterUnits.head + laterUnits.fold : 0;
   const fit = bySession === null || rows === null ? null
@@ -195,23 +197,25 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
   // Under the bars Later today has the rows they leave; under a state scene, only its head and fold.
   const laterToday = laterShown
     ? <UsageLaterToday later={later} timeZoneOffsetMinutes={timeZoneOffsetMinutes} units={laterUnits}
-      allowance={!card ? null : laterBeside ? rows : laterUnder + (today && groups.length > 0 ? fit?.remaining ?? 0 : 0)}
+      allowance={!card ? null : laterBeside ? rows : laterUnder + (day && groups.length > 0 ? fit?.remaining ?? 0 : 0)}
       fromNow={card} {...(laterBeside ? { style: styles.splitLater } : {})} testID={`${props.testID}.laterToday`} /> : null;
   // What the day says, with Later today beside it in a wide card (with nothing scheduled the day has the whole width),
   // under it in a narrow one, and above it on the Usage page.
-  const withLater = (day: React.ReactNode) => laterBeside
-    ? <View style={styles.split}><View style={styles.splitDay}>{day}</View>{laterToday}</View>
-    : card ? <>{day}{laterToday}</> : <>{laterToday}{day}</>;
+  const withLater = (dayBody: React.ReactNode) => laterBeside
+    ? <View style={styles.split}><View style={styles.splitDay}>{dayBody}</View>{laterToday}</View>
+    : card ? <>{dayBody}{laterToday}</> : <>{laterToday}{dayBody}</>;
   // The card is titled Today, so its caption says only the peak; the Usage page says it in its metrics.
-  useWidgetFrameBodyCaption(!card && today && today.maxParallel > 1
-    ? t('usage.board.howYouWork.peakAtOnce', { count: today.maxParallel }) : null);
+  useWidgetFrameBodyCaption(!card && day && day.maxParallel > 1
+    ? t('usage.board.howYouWork.peakAtOnce', { count: day.maxParallel }) : null);
+  const emptyTitle = showsToday ? t('usage.board.howYouWork.noRunsToday') : t('usage.board.charts.dayEmptyTitle');
+  const emptyReason = showsToday ? t('usage.board.howYouWork.noRunsTodayReason') : t('usage.board.charts.dayEmptyReason');
   // A quiet day in a card is the empty scene (lab: "Nothing has run today"); the Usage page says it in one line.
   const nothingRan = card
     ? <SurfaceStateCard testID={`${props.testID}.nothingRan`} kind="empty" replacesContent
-      title={t('usage.board.howYouWork.noRunsToday')} reason={t('usage.board.howYouWork.noRunsTodayReason')} />
-    : <UsageBodyInsufficient testID={`${props.testID}.nothingRan`} title={t('usage.board.howYouWork.noRunsToday')} />;
-  if (!today) {
-    // Until today's read answers, the body is loading, never "aren't readable here".
+      title={emptyTitle} reason={emptyReason} />
+    : <UsageBodyInsufficient testID={`${props.testID}.nothingRan`} title={emptyTitle} />;
+  if (!day) {
+    // Pending reads keep the timeline in its existing loading state.
     if (isUsageReadOutstanding(props.slice, ['how_you_work']) || isUsageReadOutstanding(props.slice, ['accounting']))
       return <View style={styles.body}>{withLater(
         <UsageBodyReading testID={`${props.testID}.loading`} waitingOn={{ slice: props.slice, sources: ['how_you_work'] }} />)}
@@ -226,32 +230,32 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
     return <View style={styles.body}>
       {withLater(<UsageBodyInsufficient
         testID={`${props.testID}.empty`}
-        title={t('usage.board.howYouWork.parallelUnknownTitle')}
-        reason={t('usage.board.howYouWork.parallelUnknownReason')}
+        title={showsToday ? t('usage.board.howYouWork.parallelUnknownTitle') : t('usage.board.charts.needsDataTitle')}
+        reason={showsToday ? t('usage.board.howYouWork.parallelUnknownReason') : emptyReason}
       />)}
     </View>;
   }
   if (card && groups.length === 0) return <View style={styles.body}>{withLater(nothingRan)}</View>;
-  const dayStartMs = resolveUsageCalendarInstant(today.startMs, timeZoneOffsetMinutes).bucketStartMs;
-  const clockStartMinutes = (today.startMs - dayStartMs) / MINUTE_MS;
+  const dayStartMs = resolveUsageCalendarInstant(day.startMs, timeZoneOffsetMinutes).bucketStartMs;
+  const clockStartMinutes = (day.startMs - dayStartMs) / MINUTE_MS;
   // A card's day starts at the hour of its first run, so a morning's work is not a sliver at the right of an empty night.
   const firstMinute = card ? Math.min(...shownIntervals.map(interval => interval.start ?? Infinity)) : 0;
   const domain = { start: Number.isFinite(firstMinute) ? Math.max(0, Math.floor((clockStartMinutes + firstMinute) / 60) * 60 - clockStartMinutes) : 0,
-    end: (today.endMs - today.startMs) / MINUTE_MS };
+    end: (day.endMs - day.startMs) / MINUTE_MS };
   const unknownEnds = howYouWork?.intervals?.unknownEndCount ?? 0;
-  const day = <>
+  const timeline = <>
     {groups.length === 0 ? (
       <UsageBodyInsufficient
         testID={`${props.testID}.idle`}
         replacesContent={false}
-        title={t('usage.board.howYouWork.noRunsToday')}
+        title={emptyTitle}
       />
     ) : (
       <IntervalTimeline
           testID={`${props.testID}.lanes`}
           theme={chartTheme}
           layout="lanes"
-          label={t('usage.board.howYouWork.parallelRunsLabel')}
+          label={runsLabel}
           laneLabel={card ? t('usage.board.howYouWork.sessionLabel') : t('usage.board.howYouWork.machineLabel')}
           intervals={shownIntervals}
           domain={domain}
@@ -266,25 +270,25 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
           }
         />
     )}
-    {bySession !== null && fit !== null ? <UsageShowAllRows label={t('usage.board.howYouWork.parallelRunsLabel')}
+    {bySession !== null && fit !== null ? <UsageShowAllRows label={runsLabel}
       total={bySession.order.length} hidden={bySession.order.length - fit.count} expanded={expanded}
       onToggle={() => setExpanded(current => !current)} testID={`${props.testID}.overflow`} /> : null}
   </>;
   return (
     <View style={styles.body} testID={`${props.testID}.parallel`}>
-      {card ? <WidgetSummary testID={`${props.testID}.summary`} figure={formatUsageDuration(today.agentTimeMs)}
-        unit={t('usage.board.howYouWork.agentWorkToday')}
-        {...(today.maxParallel > 1 ? { sentence: t('usage.board.howYouWork.peakAtOnce', { count: today.maxParallel }) } : {})} />
+      {card ? <WidgetSummary testID={`${props.testID}.summary`} figure={formatUsageDuration(day.agentTimeMs)}
+        unit={dayLabel ?? t('usage.board.howYouWork.agentWorkToday')}
+        {...(day.maxParallel > 1 ? { sentence: t('usage.board.howYouWork.peakAtOnce', { count: day.maxParallel }) } : {})} />
       : <View style={styles.metrics}>
         <HappierDataMetric
           theme={chartTheme}
-          label={t('usage.board.howYouWork.agentTimeToday')}
-          value={formatUsageDuration(today.agentTimeMs)}
+          label={dayLabel ?? t('usage.board.howYouWork.agentTimeToday')}
+          value={formatUsageDuration(day.agentTimeMs)}
           testID={`${props.testID}.agentTime`}
           size="stat"
           showLabel
           comparison={{
-            value: formatUsageDuration(today.elapsedBusyMs),
+            value: formatUsageDuration(day.elapsedBusyMs),
             label: t('usage.board.howYouWork.ofClockTime'),
             meaning: 'neutral',
           }}
@@ -300,18 +304,18 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
         <HappierDataMetric
           theme={chartTheme}
           label={t('usage.board.howYouWork.peakParallel')}
-          value={today.maxParallel}
+          value={day.maxParallel}
           testID={`${props.testID}.peak`}
           size="stat"
           showLabel
           comparison={{
-            value: formatUsageDuration(today.parallelBusyMs),
+            value: formatUsageDuration(day.parallelBusyMs),
             label: t('usage.board.howYouWork.withTwoOrMore'),
             meaning: 'neutral',
           }}
         />
       </View>}
-      {withLater(day)}
+      {withLater(timeline)}
       {unknownEnds > 0 ? (
         <UsageBodyInsufficient
           testID={`${props.testID}.unknownEnds`}

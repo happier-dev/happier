@@ -19,6 +19,7 @@ import {
   type UsageQuery,
 } from '@happier-dev/protocol/inputs/usageQuery';
 import { projectUsagePageCost, type UsagePageCostSelection } from '@happier-dev/protocol/usage/usageCostFacts';
+import { resolveUsageBucketBounds, resolveUsageCalendarDateStart } from '@happier-dev/protocol/usage/usageCalendar';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { useAuth } from '@/auth/context/AuthContext';
 import { decodeUsageQueryResource, type UsageQueryAccountContext } from '@/sync/api/account/usageQueryResource';
@@ -380,6 +381,12 @@ function readHasPrivatePriceOverrides({ profileScope, settingsScope, settings }:
   return Object.keys(usageModelPriceOverridesV1).length > 0;
 }
 
+function resolveUsageTimelineDayPeriod(day: string, timeZoneOffsetMinutes: number) {
+  const dayStart = resolveUsageCalendarDateStart(day, timeZoneOffsetMinutes);
+  const { bucketStartMs, bucketEndMs } = resolveUsageBucketBounds('day', dayStart, timeZoneOffsetMinutes);
+  return { startMs: bucketStartMs, endMs: bucketEndMs };
+}
+
 export function resolveUsageWidgetQuery(
   clauses: UsageWidgetBatchClauses,
   input: Readonly<Record<string, JsonValue>>,
@@ -404,7 +411,8 @@ export function resolveUsageWidgetQuery(
     for (const field of descriptor.inputs!.fields) if (field.contextMode === 'own' && !effective.has(field.path)) delete resolvedInput[field.path];
     const { metric, ...queryClauses } = clauses;
     if (metric !== undefined && effective.has('metric')) resolvedInput.metric = metric;
-    const { style, colourBy: _colourBy, day: _day, ...queryInput } = resolvedInput;
+    const { style, colourBy: _colourBy, day, ...queryInput } = resolvedInput;
+    const timeline = widgetId === 'usage_parallel' && style === 'timeline';
     // Widget demand owns activity resolution, irrespective of partial route read clauses.
     // Direct usage.query callers retain their explicit includeActivity/activityResolution semantics.
     const singleSession = typeof input.session === 'string' && input.session.length > 0
@@ -443,7 +451,7 @@ export function resolveUsageWidgetQuery(
         includeSessionEvidence: rhythmMetric !== 'tokens' && rhythmMetric !== 'cost',
         includeTranscriptEvidence: rhythmMetric === 'steering',
       } : {}),
-      ...(widgetId === 'usage_parallel' && style === 'timeline' ? { includeActivity: false } : {}),
+      ...(timeline ? { includeActivity: false } : {}),
       ...(widgetId === 'usage_recap' ? style === 'personalRecords'
         ? { includeInsights: false, includeLeaders: false, includeCoach: false, workProjection: 'summary' }
         // The report draws the period by Agent second (the stock Usage flow body, acceptance 78 N4): it reads the series.
@@ -455,6 +463,9 @@ export function resolveUsageWidgetQuery(
     };
     const query = normalizeUsageQuery({
       ...widgetQuery,
+      ...(timeline && typeof day === 'string' && day ? {
+        period: resolveUsageTimelineDayPeriod(day, widgetQuery.timeZoneOffsetMinutes ?? 0),
+      } : {}),
       // Compact cards can show their Session facts before a card needing transcripts mounts.
       deferUnconvertedTranscripts: widgetQuery.includeSessionEvidence && !widgetQuery.includeTranscriptEvidence && !widgetQuery.includeCoach
         ? true : widgetQuery.deferUnconvertedTranscripts,

@@ -286,6 +286,23 @@ export function resolveUsageChartDay(calendar: UsageAgentCalendar, day: string |
   return end === undefined ? null : calendar.days.find(bucket => bucket.startMs < end && end <= bucket.endMs) ?? null;
 }
 
+/** Render the one-day query that produced the shown slice, even while a later edit is loading. */
+export function projectUsageMachineTimelineDay(slice: UsageQueryResultSlice) {
+  const work = slice.howYouWork;
+  const today = work?.detailStatus === 'unknown' ? null : work?.todayInParallel ?? null;
+  const { period, timeZoneOffsetMinutes } = slice.shownQuery;
+  if (period.startMs !== undefined) {
+    const bucket = resolveUsageCalendarInstant(period.startMs, timeZoneOffsetMinutes);
+    if (period.startMs === bucket.bucketStartMs && period.endMs === bucket.bucketEndMs && today?.date !== bucket.date) {
+      const intervals = work?.intervals;
+      if (!intervals) return { day: null, historicalDate: bucket.date };
+      const { agentTimeMs, elapsedBusyMs, parallelBusyMs, maxParallel } = intervals;
+      return { day: { ...intervals.period, agentTimeMs, elapsedBusyMs, parallelBusyMs, maxParallel }, historicalDate: bucket.date };
+    }
+  }
+  return { day: today, historicalDate: null };
+}
+
 const DAY_BINS = 96;
 export function projectUsageDayModel(slice: UsageQueryResultSlice, bucket: CalendarBucket): UsageDayModel | null {
   const lanes = slice.howYouWork?.intervals?.lanes;

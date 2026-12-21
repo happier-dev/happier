@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createMountedCurrentUiContextWrapper, renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { IntervalTimeline } from '@happier-dev/plugin-ui/presentation';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
-import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { normalizeUsageQuery, resolveUsageQueryPeriod } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { resolveUsageHowYouWork } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
@@ -39,6 +39,52 @@ afterEach(async () => {
   standardCleanup();
   await account.reset();
   vi.restoreAllMocks();
+});
+
+it('renders only the chosen local day of Machine timeline work and returns to today when cleared', async () => {
+  const { UsageParallelWidget } = await import('./UsageParallelWidget');
+  const { resolveUsageWidgetQuery } = await import('./usageWidgetBatch');
+  const { serverId } = await account.restore({ serverIdentityId: 'srv_machine_timeline_day', machines: [] });
+  const minute = 60_000;
+  const now = Date.UTC(2026, 11, 12, 12);
+  const localMidnight = Date.UTC(2026, 11, 9, 23);
+  const yesterday = Date.UTC(2026, 11, 11, 10);
+  const today = Date.UTC(2026, 11, 12, 10);
+  const facts = [
+    { sessionId: 'earlier', startMs: localMidnight + minute, duration: 7 },
+    { sessionId: 'later', startMs: yesterday, duration: 11 },
+    { sessionId: 'today', startMs: today, duration: 3 },
+  ].map(({ sessionId, startMs, duration }) => ({
+    workId: JSON.stringify([sessionId, 'turn']), evidenceId: sessionId, agentId: 'claude',
+    machineId: 'machine', kind: 'busy' as const, startMs, endMs: startMs + duration * minute,
+  }));
+  const body = (day?: string) => {
+    const { query } = resolveUsageWidgetQuery({ timeZoneOffsetMinutes: 60 },
+      { style: 'timeline', period: { relative: '7days' }, ...(day === undefined ? {} : { day }) },
+      'usage_parallel', false)!;
+    const period = resolveUsageQueryPeriod(query, now);
+    const howYouWork = resolveUsageHowYouWork({
+      period: { startMs: period.startMs!, endMs: period.endMs! },
+      timeZoneOffsetMinutes: query.timeZoneOffsetMinutes, nowMs: now, detail: { status: 'available', facts },
+    });
+    const slice = { ...resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!, howYouWork };
+    return <UsageParallelWidget id="usage_parallel" serverId={serverId} testID="timeline"
+      presentation={{ style: 'timeline', day }} query={query} slice={slice} model={{ refresh: async () => {} }} />;
+  };
+  const screen = await renderMountedCurrentUiContext(body());
+  try {
+    const marks = () => screen.findAllByType(IntervalTimeline)
+      .find(node => node.props.testID === 'timeline.lanes')?.props.intervals;
+    expect(marks()).toMatchObject([{ id: `${facts[2].workId}:busy:0`, start: 660, end: 663 }]);
+    await screen.update(body('2026-12-10'));
+    expect(marks()).toMatchObject([{ id: `${facts[0].workId}:busy:0`, start: 1, end: 8 }]);
+    await screen.update(body('2026-12-11'));
+    expect(marks()).toMatchObject([{ id: `${facts[1].workId}:busy:0`, start: 660, end: 671 }]);
+    await screen.update(body('2026-12-12'));
+    expect(marks()).toMatchObject([{ id: `${facts[2].workId}:busy:0`, start: 660, end: 663 }]);
+    await screen.update(body());
+    expect(marks()).toMatchObject([{ id: `${facts[2].workId}:busy:0`, start: 660, end: 663 }]);
+  } finally { await screen.unmount(); }
 });
 
 it('shows the same later Automation page in Today and the Usage page and removes the fold when only tomorrow remains', async ({ onTestFailed }) => {
