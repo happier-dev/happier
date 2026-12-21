@@ -209,6 +209,8 @@ export type HomeGovernanceActionInputById = {
             replace: string;
         }> | undefined;
         discardPendingRestart?: true | undefined;
+        mtlsMappingConfirmation?: string | undefined;
+        mtlsMappingCursor?: string | undefined;
     };
     readonly "home.mailDelivery.get": {
         [x: string]: never;

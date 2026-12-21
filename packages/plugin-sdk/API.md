@@ -3289,6 +3289,7 @@
 | `./providers` | `BundledProviderCatalogParserId` | type | any |
 | `./providers` | `BundledProviderWireProtocol` | type | any |
 | `./providers` | `DaemonProviderUsageRefreshRequestV1` | type | any |
+| `./providers` | `HAPPIER_PROVIDER_ATTRIBUTION_HEADERS` | value | any |
 | `./providers` | `ManagedProviderEndpoint` | type | daemon |
 | `./providers` | `ManagedProviderRuntime` | type | daemon |
 | `./providers` | `ManagedProviderRuntimeContext` | type | daemon |
@@ -3387,6 +3388,7 @@
 | `./providers` | `formatProviderReasoningEffortLevelLabel` | value | any |
 | `./providers` | `formatProviderRequestRoutingV1` | value | any |
 | `./providers` | `formatReasoningEffortTierLabel` | value | any |
+| `./providers` | `isHappierProviderAttributionHeader` | value | any |
 | `./providers` | `isLiteralInlineConfigCredential` | value | any |
 | `./providers` | `isOpenAIResponsesBearerDestinationV1` | value | any |
 | `./providers` | `isProviderThinkingSwitchValue` | value | any |
