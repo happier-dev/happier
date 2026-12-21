@@ -3176,6 +3176,18 @@ describe('Board digest sheet over the Account trigger owner', () => {
     const schedule = { kind: 'schedule' as const, schedule: { repeat: 'weekly' as const, hour: 9, minute: 0, day: 1 },
         expression: '0 9 * * 1', timezone: 'UTC' };
 
+    it('dismisses the draft from the sheet header without saving it', async () => {
+        const screen = await openSheet(widgets);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.submit')).not.toBeNull());
+            expect(screen.getTextContent()).not.toContain(t('common.cancel'));
+            await act(async () => screen.changeTextByTestId('board-digest.message.field', 'Unsent draft'));
+            await screen.pressByTestIdAsync('modal-card-close');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.submit')).toBeNull());
+            expect(rows).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
     it('saves one digest with every chosen widget listed, names left out until chosen, then edits that same Workflow', async () => {
         const screen = await openSheet(widgets);
         await waitForHomeGovernance(() => expect(screen.findByTestId('board-digest.widget.mrr')).not.toBeNull());

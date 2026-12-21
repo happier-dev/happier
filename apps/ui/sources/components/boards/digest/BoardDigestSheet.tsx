@@ -230,7 +230,7 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
 
     React.useEffect(() => {
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'form', title: props.title, subtitle: t('boards.digest.subtitle'),
-            footer: <ModalCardFooterActions cancel={{ onPress: onClose }}
+            footer: <ModalCardFooterActions preservePhoneActionOrder
                 lead={status ? undefined : <Text variant="meta" style={styles.footerNote}>
                     {contentHidden ? t('boards.digest.contentHidden') : t('boards.digest.note')}
                 </Text>} status={status}>
@@ -241,7 +241,7 @@ function BoardDigestForm(props: BoardDigestSheetProps & CustomModalInjectedProps
                     disabled={!write || pending !== null || disclosureReason !== undefined} disabledReason={disclosureReason}
                     loading={pending === 'save'} onPress={submit} />
             </ModalCardFooterActions> });
-    }, [setChrome, onClose, props.title, status, testInput, chosen.widgets.length, pending, sendTest, submit, write, record, disclosureReason, contentHidden]);
+    }, [setChrome, props.title, status, testInput, chosen.widgets.length, pending, sendTest, submit, write, record, disclosureReason, contentHidden]);
 
     return <ListPresentationProvider value="page" pageInsets="contained" sectionRhythm="column">
         <View style={[styles.body, { paddingHorizontal: gutter }]}>
