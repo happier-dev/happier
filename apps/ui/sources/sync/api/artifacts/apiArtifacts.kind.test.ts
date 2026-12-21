@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createArtifact, fetchArtifact, fetchArtifactListPage, restoreArtifactRevision, updateArtifact } from './apiArtifacts';
 import { decodeArtifactUploadMetadataV1 } from '@happier-dev/transfers';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
 
 // This HTTP boundary consumes browser Blob bodies, not native file-URI bodies.
 vi.mock('react-native', async () => {
@@ -18,6 +20,27 @@ describe('Artifact coarse-kind transport', () => {
         await expect(fetchArtifact({ token: 'plain-recipient' }, 'shared-workflow', {
             retry: 'none', request: async () => Response.json({ error: 'recipient_key_unavailable', reason: 'plain_account' }, { status: 409 }),
         })).rejects.toMatchObject({ code: 'recipient_key_unavailable', details: { reason: 'plain_account' }, canTryAgain: false });
+    });
+
+    it('presents the unavailable shared Artifact when a collaborator opens it before access is ready', async () => {
+        let ready = false;
+        const open = () => fetchArtifact({ token: 'collaborator' }, 'shared-design', {
+            retry: 'none',
+            request: async () => ready
+                ? Response.json({ ...row, id: 'shared-design', ownerAccountId: 'owner', access: 'view', encryptionMode: 'e2ee', dataEncryptionKey: 'recipient-sealed-key' })
+                : Response.json({ error: 'artifact_content_unavailable' }, { status: 409 }),
+        });
+
+        const refusal: unknown = await open().then(
+            () => { throw new Error('Expected the Home to refuse this read'); },
+            (error: unknown) => error,
+        );
+        expect(refusal).toMatchObject({ code: 'artifact_content_unavailable', status: 409, canTryAgain: false });
+        const reason = resolveActionExecutionErrorMessage(refusal, t('common.requestFailed'), { detailsAudience: 'recipient' });
+        expect(reason).not.toBe(t('common.requestFailed'));
+
+        ready = true;
+        await expect(open()).resolves.toMatchObject({ id: 'shared-design', ownerAccountId: 'owner', access: 'view' });
     });
 
     it('preserves the typed Team classification refusal and generic server retryability', async () => {

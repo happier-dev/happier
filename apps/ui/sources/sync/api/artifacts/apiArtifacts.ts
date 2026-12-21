@@ -292,7 +292,7 @@ async function artifactHttpReadError(response: Response, fallback: string, code?
             const { error, reason } = refusal.data;
             return new HappyError(error, false, { code: error, status: response.status, details: { reason } });
         }
-        if (errorCode === PROJECT_SETUP_REVIEW_UNAVAILABLE_V1) {
+        if (errorCode === 'artifact_content_unavailable' || errorCode === PROJECT_SETUP_REVIEW_UNAVAILABLE_V1) {
             return new HappyError(errorCode, false, { code: errorCode, status: response.status });
         }
     }
