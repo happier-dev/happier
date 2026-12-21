@@ -245,7 +245,7 @@ function useFileRowActions(file: DiscussionStorageFile): CollectionRowActions {
         busy: commands.busy,
         secondaryActions: [
             ...(show ? [{ id: 'show', label: show.title }] : []),
-            ...(commands.download ? [{ id: 'download', label: t('artifacts.browser.storageView.discussion.download') }] : []),
+            ...(commands.download && file.bytes !== null ? [{ id: 'download', label: t('artifacts.browser.storageView.discussion.download') }] : []),
             ...(file.canRemove ? [{ id: 'remove', label: t('artifacts.browser.storageView.discussion.removeFile'), destructive: true,
                 disabled: commands.busy }] : []),
         ],

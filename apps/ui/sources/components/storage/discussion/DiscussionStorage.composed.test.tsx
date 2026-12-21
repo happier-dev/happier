@@ -34,6 +34,8 @@ import {
 } from '@/components/appShell/panes/paneHeaderSlot';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
+import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
+import { saveFileBytes } from '@/sync/runtime/files/saveFileBytes';
 
 // Navigation is the platform boundary: the route's params are the router's, and a press is a push.
 const routerMock = vi.hoisted(() => ({
@@ -61,6 +63,11 @@ vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit');
   return createTextModuleMock();
 });
+// The file handoff crosses into the browser download or the OS share sheet.
+vi.mock('@/sync/runtime/files/saveFileBytes', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/sync/runtime/files/saveFileBytes')>(),
+  saveFileBytes: vi.fn(async () => 'saved'),
+}));
 
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { DiscussionDetailsPanel } from '@/components/discussions/DiscussionDetailsPanel';
@@ -93,7 +100,10 @@ const VIDEO = '44444444-4444-4444-8444-000000000001';
 const TRACE = '44444444-4444-4444-8444-000000000002';
 const ORPHAN = '44444444-4444-4444-8444-000000000003';
 const MB = 1_000_000;
-const TRACE_FILE_BYTES = 7.3 * MB;
+const TRACE_BYTES = Buffer.from('network trace file\n');
+const TRACE_FILE_BYTES = TRACE_BYTES.length;
+const { createHash } = getVitestNodeBuiltin<typeof import('node:crypto')>('node:crypto');
+const TRACE_DIGEST = createHash('sha256').update(TRACE_BYTES).digest('hex');
 const storage = (bytes: number) =>
   formatHappierDataBytes(bytes, { kind: 'storage' });
 const footprint = (bytes: number) => `artifacts.browser.storageView.footprint.size(size=${storage(bytes)})`;
@@ -182,7 +192,7 @@ const fileMessage = (
             blobId,
             mime: 'application/octet-stream',
             sizeBytes,
-            sha256: 'a'.repeat(64),
+            sha256: blobId === TRACE ? TRACE_DIGEST : 'a'.repeat(64),
           },
         },
       },
@@ -324,6 +334,25 @@ async function serve(options: Readonly<{
         return Response.json({ discussions: messages.length === 0 ? [] : [{ discussionId: DISCUSSION,
           titleContent: { t: 'plain', v: { v: 1, title: 'Checkout bug triage' } },
           keyContext: { encryptionMode: 'plain', keyReadiness: true, dataEncryptionKey: null }, messages }] });
+      }
+      if (request.method === 'GET' && request.path === `/v1/discussions/${DISCUSSION}`) {
+        const { id, localId, seq, authorAccountId, accountActor, producerV1, createdAt, content } = WIRE_MESSAGES[1]!;
+        return Response.json({ discussion: {
+          id: DISCUSSION, ownerAccountId: ACCOUNT, encryptionMode: 'plain', access: 'owner', anchor: null,
+          keyReadiness: true, dataEncryptionKey: null, creationLocalId: null,
+          titleContent: { t: 'plain', v: { v: 1, title: 'Checkout bug triage' } },
+          latestMessage: { id, localId, seq, authorAccountId, accountActor, producerV1, createdAt, content },
+          messageSeq: seq, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [],
+          archivedAt: null, capabilities: { postMessages: true, rename: true, archive: true, restore: false,
+            askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+        } });
+      }
+      if (request.method === 'GET' && request.path === `/v1/discussions/${DISCUSSION}/messages`) {
+        const message = WIRE_MESSAGES[1]!;
+        return Response.json({ messages: [message], hasMoreOlder: false, messageSeq: message.seq });
+      }
+      if (request.method === 'GET' && request.path === `/v1/discussions/${DISCUSSION}/messages/message-2/attachments/${TRACE}`) {
+        return Response.json({ blobId: TRACE, content: { t: 'plain', v: TRACE_BYTES.toString('base64') } });
       }
       if (
         request.method === 'DELETE' &&
@@ -683,7 +712,7 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
         );
         // Remove is offered only where the server admits it.
         expect(rowMenus(screen).get(VIDEO)).not.toContain('remove');
-        expect(rowMenus(screen).get(TRACE)).toContain('remove');
+        expect(rowMenus(screen).get(TRACE)).toEqual(['show', 'download', 'remove']);
         // Every message on this page is already in the open thread: no message read.
         expect(exactReads).toHaveLength(0);
 
@@ -846,6 +875,14 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
         expect(textOf(page.findHostByTestId('storage:discussion:say'))).toContain(
           'artifacts.browser.storageView.discussion.sayVisible');
         expect(exactReads).toEqual([[{ discussionId: DISCUSSION, messageId: 'message-1' }, { discussionId: DISCUSSION, messageId: 'message-2' }]]);
+        const traceRow = page.findAll((node) => node.props.testID === `storage:discussion:file:${TRACE}`)[0]!;
+        const menu = traceRow.findAll((node) => Array.isArray(node.props.items) && node.props.triggerIcon === 'more'
+          && typeof node.props.onSelect === 'function')[0]!;
+        expect(menu.props.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'download' })]));
+        await act(async () => { menu.props.onSelect('download'); });
+        await vi.waitFor(() => expect(saveFileBytes).toHaveBeenCalledWith(expect.objectContaining({
+          bytes: new Uint8Array(TRACE_BYTES), fileName: 'network-trace.har', mimeType: 'application/octet-stream',
+        })), { timeout: 5000 });
         // The next page asks only for its own message; the Home leaves it out, so that row keeps the kind's name.
         await act(async () => { invokeTestInstanceHandler(page.findHostByTestId('storage:discussion:more'), 'onPress'); });
         await vi.waitFor(() => expect(exactReads).toHaveLength(2));
