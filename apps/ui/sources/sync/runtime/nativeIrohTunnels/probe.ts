@@ -37,6 +37,7 @@ export async function probeIrohHomeTunnelOrigin(
     options?: Readonly<{
         onReadyLease?: (lease: ServerReachabilityLease) => void;
         certificateEndpoint?: PreparedHomeCertificateEndpoint;
+        redirect?: 'error';
         signal?: AbortSignal;
     }>,
 ): Promise<LoopbackTunnelProbeResult<IrohHomeTunnelProbeFailureReason>> {
@@ -54,6 +55,7 @@ export async function probeIrohHomeTunnelOrigin(
         runtimeOrigin: url,
         serverId: request.remoteHostId,
         force: true,
+        ...(options?.redirect ? { redirect: options.redirect } : {}),
         ...(options?.signal ? { signal: options.signal } : {}),
         ...(options?.certificateEndpoint ? { certificateEndpoint: options.certificateEndpoint } : {}),
     });

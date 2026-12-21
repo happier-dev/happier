@@ -17,7 +17,7 @@ import {
 installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('token_storage_pending_external_auth');
 
-const { TokenStorage } = await import('./tokenStorage');
+const { matchesPendingExternalAuthHomeTarget, TokenStorage } = await import('./tokenStorage');
 
 const HOME_A = homeProfileForTests('server-a', 'https://a.example.test', { name: 'Server A' });
 const HOME_B = homeProfileForTests('server-b', 'https://b.example.test', { name: 'Server B' });
@@ -26,6 +26,20 @@ const SHARED_URL = 'https://shared.example.test';
 const SHARED_A = homeProfileForTests('server-a', SHARED_URL, { name: 'Server A', serverIdentityId: 'srv_shared_a', canonicalServerUrl: SHARED_URL });
 const SHARED_B = homeProfileForTests('server-b', SHARED_URL, { name: 'Server B', serverIdentityId: 'srv_shared_b', canonicalServerUrl: SHARED_URL });
 const TEAM_HOME = homeProfileForTests('home-team', 'https://home.example.test');
+
+it('matches a saved loopback alias while binding pending credentials to the same Home and mount', () => {
+    const stored = { serverId: 'srv_home', serverUrl: 'http://localhost:39112/home' };
+    const captured = { serverId: 'srv_home', serverUrl: 'http://127.0.0.1:39112/home' };
+    expect(matchesPendingExternalAuthHomeTarget(stored, captured)).toBe(true);
+    expect(matchesPendingExternalAuthHomeTarget(stored, { ...captured, serverId: 'srv_other' })).toBe(false);
+    for (const serverUrl of [
+        'https://127.0.0.1:39112/home',
+        'http://127.0.0.1:39113/home',
+        'http://127.0.0.1:39112/other',
+    ]) {
+        expect(matchesPendingExternalAuthHomeTarget(stored, { ...captured, serverUrl })).toBe(false);
+    }
+});
 
 async function focus(profiles: readonly ServerProfile[], activeServerId: string): Promise<void> {
     await seedPersistedHomeProfilesForTests({ profiles, activeServerId });

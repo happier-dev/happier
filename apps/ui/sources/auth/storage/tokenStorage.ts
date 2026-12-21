@@ -384,6 +384,18 @@ function normalizeServerId(raw: string | null | undefined): string | null {
     return serverId.length > 0 ? serverId : null;
 }
 
+/** Compare verified Home targets using the address normalization used by pending credential custody. */
+export function matchesPendingExternalAuthHomeTarget(
+    stored: Readonly<{ serverId: string; serverUrl: string }>,
+    captured: Readonly<{ serverId: string; serverUrl: string }>,
+): boolean {
+    const serverId = normalizeServerId(captured.serverId);
+    const serverUrl = normalizeUrl(captured.serverUrl);
+    return serverId !== null && serverUrl !== ''
+        && normalizeServerId(stored.serverId) === serverId
+        && normalizeUrl(stored.serverUrl) === serverUrl;
+}
+
 function uniqueStrings(values: readonly (string | null | undefined)[]): string[] {
     const seen = new Set<string>();
     const out: string[] = [];

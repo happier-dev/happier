@@ -10865,6 +10865,12 @@ key signature, or a client/server nonce alone is insufficient. The proof is
 short-lived, single-use, and bound to the Account, external identity, and canonical
 migration request.
 
+On 0.3 development builds, the App requests mTLS first-key evidence from the
+saved Home’s approved HTTPS gateway. It verifies the Home identity at that address
+before sending Account credentials. The migration and any code redemption use the
+initiating Home’s ordinary authorized connection. For loopback Home addresses,
+resume checks the saved credential scope and keeps the captured transport address.
+
 Exact lost-response replay canonicalizes the request once for signatures and fresh
 reauthentication. The raw digest is not placed in the client-visible change stream;
 the server stores only a domain-separated master-secret binding in the existing final

@@ -1,4 +1,5 @@
 import { Linking, Platform } from 'react-native';
+import { HomeCarrierPolicyError } from '@happier-dev/cli-common/homeEnrollment';
 import * as WebBrowser from 'expo-web-browser';
 
 import { AccountEncryptionMigrateExternalAuthProofSchema, AccountEncryptionMigrateRequestSchema, createAccountEncryptionMigrateRequestBindingDigestV1, type AccountEncryptionMigrateExternalAuthProof, type AccountEncryptionMigrateRequest } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -10,6 +11,7 @@ import {
     ACCOUNT_ENCRYPTION_FIRST_KEY_PENDING_TTL_MS,
     isLegacyAuthCredentials,
     isTokenOnlyAuthCredentials,
+    matchesPendingExternalAuthHomeTarget,
     TokenStorage,
     type AuthCredentials,
     type LegacyAuthCredentials,
@@ -46,6 +48,8 @@ import {
     listServerProfiles,
 } from '@/sync/domains/server/serverProfiles';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
+import { resolveSavedHomeCertificateTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
+import { withApprovedHomeCertificateDispatch } from '@/sync/runtime/homeCarrierPolicy';
 import { acquireAccountServiceAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { fetchHomeAuthEntry } from '@/auth/entry/authEntryClient';
 import {
@@ -427,13 +431,14 @@ export async function recoverAccountEncryptionFirstKeyRejectedCredential(
         if (seed.length !== 32) {
             return { kind: 'recovery_failed' };
         }
-        const target = normalizeFirstKeyHomeTarget({
+        const pendingTarget = normalizeFirstKeyHomeTarget({
             serverId: recovery.serverId ?? state.serverId,
             serverUrl: recovery.serverUrl ?? state.serverUrl,
         });
-        if (params.target && (params.target.serverId !== target.serverId || params.target.serverUrl !== target.serverUrl)) {
+        if (params.target && !matchesPendingExternalAuthHomeTarget(pendingTarget, params.target)) {
             return { kind: 'recovery_failed' };
         }
+        const target = params.target ?? pendingTarget;
         const serverIdentityId = getServerProfileById(target.serverId)?.serverIdentityId?.trim();
         const acquired = await acquireFirstKeyTargetRequest(target);
         try {
@@ -834,6 +839,47 @@ async function createProof(): Promise<Readonly<{
     return { proof, proofHash };
 }
 
+async function requestCertificateStepUp(input: Readonly<{
+    target: FirstKeyHomeTarget;
+    credentials: AuthCredentials;
+    purpose: typeof FIRST_KEY_PURPOSE | typeof PASSWORD_ENROLLMENT_PURPOSE;
+    proofHash: string;
+    requestDigest: string;
+    signal?: AbortSignal;
+}>): Promise<Readonly<{ ok: boolean; payload: unknown }> | null> {
+    const target = resolveSavedHomeCertificateTarget({
+        serverId: input.target.serverId,
+        expectedServerUrl: input.target.serverUrl,
+    });
+    if (!target) return null;
+    try {
+        return await withApprovedHomeCertificateDispatch({
+            target: target.certificateTarget,
+            canonicalAuthUrl: target.canonicalServerUrl,
+            expectedHome: {
+                serverIdentityId: target.serverIdentityId,
+                verification: { kind: 'authenticated', token: input.credentials.token },
+            },
+            credentials: input.credentials,
+            ...(input.signal ? { signal: input.signal } : {}),
+        }, request => request('/v1/auth/mtls', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                purpose: input.purpose,
+                proofHash: input.proofHash,
+                requestDigest: input.requestDigest,
+            }),
+        }, async response => ({
+            ok: response.ok,
+            payload: await response.json().catch(() => null) as unknown,
+        })));
+    } catch (error) {
+        if (error instanceof HomeCarrierPolicyError && error.code === 'identity_mismatch') return null;
+        throw error;
+    }
+}
+
 export async function startAccountEncryptionFirstKeyExternalAuth(
     params: FirstKeyMigrationInput & Readonly<{
         linkedProviderIds: readonly string[];
@@ -936,25 +982,12 @@ export async function startAccountEncryptionFirstKeyExternalAuth(
         const { proof, proofHash } = await createProof();
 
         if (provider === 'mtls') {
-            const response = await requestAtTarget(
-                '/v1/auth/mtls',
-                {
-                    method: 'POST',
-                    headers: {
-                        Authorization:
-                            `Bearer ${params.currentCredentials.token}`,
-                        'Content-Type': 'application/json',
-                    },
-                    body: JSON.stringify({
-                        purpose: FIRST_KEY_PURPOSE,
-                        proofHash,
-                        requestDigest,
-                    }),
-                },
-                { includeAuth: false, retry: 'none' },
-            );
-            const payload: unknown =
-                await response.json().catch(() => null);
+            const response = await requestCertificateStepUp({
+                target, credentials: params.currentCredentials, purpose: FIRST_KEY_PURPOSE,
+                proofHash, requestDigest,
+            });
+            if (!response) return unavailableExternalAuth();
+            const { payload } = response;
             if (
                 !response.ok
                 || !isRecord(payload)
@@ -1372,19 +1405,12 @@ export async function startAccountPasswordEnrollmentExternalAuth(params: Readonl
             callbackClaimed: false,
         };
         if (provider === 'mtls') {
-            const response = await acquired.request('/v1/auth/mtls', {
-                method: 'POST',
-                headers: {
-                    Authorization: `Bearer ${params.currentCredentials.token}`,
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({
-                    purpose: PASSWORD_ENROLLMENT_PURPOSE,
-                    proofHash,
-                    requestDigest,
-                }),
-            }, { includeAuth: false, retry: 'none' });
-            const payload: unknown = await response.json().catch(() => null);
+            const response = await requestCertificateStepUp({
+                target, credentials: params.currentCredentials, purpose: PASSWORD_ENROLLMENT_PURPOSE,
+                proofHash, requestDigest, signal: params.signal,
+            });
+            if (!response) return unavailablePasswordEnrollmentExternalAuth();
+            const { payload } = response;
             if (!response.ok || !isRecord(payload) || payload.success !== true || typeof payload.pending !== 'string') {
                 retireAccountPasswordEnrollmentExternalAuthCustody();
                 return invalidPasswordEnrollmentExternalAuth();
@@ -1773,19 +1799,14 @@ export async function resumeAccountEncryptionFirstKeyExternalAuth(
         ) {
             return invalidExternalAuth();
         }
-        const target = normalizeFirstKeyHomeTarget({
+        const pendingTarget = normalizeFirstKeyHomeTarget({
             serverId: state.serverId,
             serverUrl: state.serverUrl,
         });
-        if (
-            params.target
-            && (
-                params.target.serverId !== target.serverId
-                || params.target.serverUrl !== target.serverUrl
-            )
-        ) {
+        if (params.target && !matchesPendingExternalAuthHomeTarget(pendingTarget, params.target)) {
             return invalidExternalAuth();
         }
+        const target = params.target ?? pendingTarget;
         const acquired = await acquireFirstKeyTargetRequest(target);
         closeTransport = acquired.close;
         const requestAtTarget = acquired.request;
@@ -1967,10 +1988,12 @@ export async function retryPendingAccountEncryptionFirstKeyExternalAuth(
     )) {
         let closeTransport = async () => {};
         try {
-            const target = normalizeFirstKeyHomeTarget({
+            const pendingTarget = normalizeFirstKeyHomeTarget({
                 serverId: state.serverId,
                 serverUrl: state.serverUrl,
             });
+            if (params.target && !matchesPendingExternalAuthHomeTarget(pendingTarget, params.target)) return null;
+            const target = params.target ?? pendingTarget;
             const acquired = await acquireFirstKeyTargetRequest(target);
             closeTransport = acquired.close;
             await assertCommittedFirstKeyCredentialsMatchCustody({
@@ -1999,7 +2022,7 @@ export async function retryPendingAccountEncryptionFirstKeyExternalAuth(
         currentCredentials: params.currentCredentials,
         persistCredentials: params.persistCredentials,
         scopeGuard: params.scopeGuard,
-        target: normalizeFirstKeyHomeTarget({
+        target: params.target ?? normalizeFirstKeyHomeTarget({
             serverId: state.serverId,
             serverUrl: state.serverUrl,
         }),
