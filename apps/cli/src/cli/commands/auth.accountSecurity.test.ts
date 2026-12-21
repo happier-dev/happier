@@ -430,6 +430,7 @@ describe('trusted interactive CLI Account Security vertical', () => {
     ['password', 'change', '--current-password', 'fixture current password', '--new-password', 'fixture replacement password'],
     ['password', 'remove', '--current-password', 'fixture current password'],
     ['email', 'change-request', '--email', 'replacement@example.test'],
+    ['email', 'change-complete', '--verification-token', 'V'.repeat(43)],
   ].map(args => ({ args })))('hands terminal Account security changes to the App ($args)', async ({ args }) => {
     const app = fastify();
     const homeRequests: string[] = [];
@@ -441,13 +442,69 @@ describe('trusted interactive CLI Account Security vertical', () => {
         v: 2, kind: 'terminal', authority: 'account_automation',
         evidence: [{ kind: 'home_method', methodId: 'email_password' }],
       }) });
-      await handleAuthCommand([...args, '--yes', '--json']);
+      await handleAuthCommand([...args, ...(args[1] === 'change-complete' ? [] : ['--yes']), '--json']);
       expect(JSON.parse(output.text())).toMatchObject({
         ok: false,
         error: { code: 'present_user_required', message: expect.stringMatching(/happier app/i) },
       });
       expect(homeRequests).toEqual([]);
     } finally {
+      output.restore();
+      restore();
+      await app.close();
+    }
+  });
+
+  it.each([
+    { args: ['password', 'change'], secrets: { newPassword: 'fixture replacement password' } },
+    { args: ['email', 'connect'], secrets: { password: 'fixture new password' } },
+    { args: ['email', 'change-complete'], secrets: { verificationToken: 'V'.repeat(43) } },
+  ])('returns the terminal App handoff with stdin unread ($args)', async ({ args, secrets }) => {
+    const app = fastify();
+    const homeRequests: string[] = [];
+    app.addHook('onRequest', async request => { homeRequests.push(request.url); });
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const output = captureConsoleText();
+    const input = Readable.from([JSON.stringify({ v: 1, secrets })]);
+    const readStdin = vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(() => input[Symbol.asyncIterator]());
+    try {
+      await writeCredentialsTokenOnly({ token: storedSignInFixture({
+        v: 2, kind: 'terminal', authority: 'account_automation',
+        evidence: [{ kind: 'home_method', methodId: 'email_password' }],
+      }) });
+      await handleAuthCommand([...args, '--json', '--secrets-json-stdin']);
+      expect({ stdinRead: readStdin.mock.calls.length, result: JSON.parse(output.text()) }).toMatchObject({
+        stdinRead: 0,
+        result: { ok: false, error: { code: 'present_user_required', message: expect.stringMatching(/happier app/i) } },
+      });
+      expect(homeRequests).toEqual([]);
+    } finally {
+      readStdin.mockRestore();
+      output.restore();
+      restore();
+      await app.close();
+    }
+  });
+
+  it('sends an admitted email-change verification token directly to the selected Home', async () => {
+    const app = fastify();
+    const verificationToken = 'V'.repeat(43);
+    app.post('/v1/account/email/change', async request => {
+      expect(request.headers.authorization).toBe('Bearer interactive');
+      expect(request.body).toEqual({ v: 1, verificationToken });
+      return { v: 1, status: 'updated' };
+    });
+    const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
+    const output = captureConsoleText();
+    const input = Readable.from([JSON.stringify({ v: 1, secrets: { verificationToken } })]);
+    const readStdin = vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(() => input[Symbol.asyncIterator]());
+    try {
+      await writeCredentialsTokenOnly({ token: 'interactive' });
+      await handleAuthCommand(['email', 'change-complete', '--json', '--secrets-json-stdin']);
+      expect(JSON.parse(output.text())).toMatchObject({ ok: true, data: { status: 'updated' } });
+      expect(output.text()).not.toContain(verificationToken);
+    } finally {
+      readStdin.mockRestore();
       output.restore();
       restore();
       await app.close();
@@ -851,19 +908,16 @@ describe('trusted interactive CLI Account Security vertical', () => {
     });
     const restore = installAxiosFastifyAdapter({ app, origin: 'http://account.test' });
     const output = captureConsoleText();
+    const input = Readable.from([JSON.stringify({ v: 1, secrets: { currentPassword, newPassword } })]);
+    const readStdin = vi.spyOn(process.stdin, Symbol.asyncIterator).mockImplementation(() => input[Symbol.asyncIterator]());
     try {
       await writeCredentialsTokenOnly({ token: 'interactive' });
-      const expanded = await expandAuthSecretsFromStdin([
-        'password', 'change', '--yes', '--json', '--secrets-json-stdin',
-      ], Readable.from([JSON.stringify({
-        v: 1,
-        secrets: { currentPassword, newPassword },
-      })]));
-      await handleAuthCommand(expanded);
+      await handleAuthCommand(['password', 'change', '--yes', '--json', '--secrets-json-stdin']);
       expect(JSON.parse(output.text())).toMatchObject({ ok: true, data: { status: 'updated' } });
       expect(output.text()).not.toContain(currentPassword);
       expect(output.text()).not.toContain(newPassword);
     } finally {
+      readStdin.mockRestore();
       output.restore();
       restore();
       await app.close();

@@ -21,10 +21,11 @@ import { CliReloginRequiredError, hasStoredSessionCredentialProvenance, readStor
 import { assertCommandArguments, readFlagValue, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
+import { AuthSecretsStdinError, expandAuthSecretsFromStdin } from './stdinSecrets';
 
 
 
-class AccountSecurityCommandError extends Error {
+export class AccountSecurityCommandError extends Error {
   constructor(
     readonly code: string,
     message?: string,
@@ -480,12 +481,29 @@ async function readAccountSecurityMutationCredentials(): Promise<StoredCredentia
   return credentials;
 }
 
+export async function prepareAccountSecurityMutation(args: string[], signal?: AbortSignal): Promise<{
+  args: string[];
+  credentials: StoredCredentials;
+}> {
+  const selectedArgs = await applyServerSelectionFromArgs(args);
+  signal?.throwIfAborted();
+  const credentials = await readAccountSecurityMutationCredentials();
+  try {
+    const expandedArgs = await expandAuthSecretsFromStdin(selectedArgs);
+    signal?.throwIfAborted();
+    return { args: expandedArgs, credentials };
+  } catch (error) {
+    if (error instanceof AuthSecretsStdinError) throw new AccountSecurityCommandError('invalid_arguments');
+    throw error;
+  }
+}
+
 async function handleAuthPasswordEnrollEmailRequest(args: string[], signal?: AbortSignal): Promise<void> {
   const kind = 'auth_password_enroll_email_request';
   const jsonRequested = wantsJson(args);
   try {
-    args = await applyServerSelectionFromArgs(args);
-    signal?.throwIfAborted();
+    const { args: preparedArgs, credentials } = await prepareAccountSecurityMutation(args, signal);
+    args = preparedArgs;
     assertCommandArguments(args, {
       usage: 'Usage: happier auth password enroll-email-request --email <email> [--json]',
       startIndex: 0,
@@ -493,7 +511,6 @@ async function handleAuthPasswordEnrollEmailRequest(args: string[], signal?: Abo
       valueFlags: ['--email'],
       maxPositionals: 0,
     });
-    const credentials = await readAccountSecurityMutationCredentials();
     const request = AccountPasswordEnrollEmailRequestV1Schema.parse({
       v: 1,
       email: readFlagValue(args, '--email') ?? '',
@@ -534,8 +551,8 @@ async function handleAuthPasswordChange(args: string[], signal?: AbortSignal): P
   // server-selection strips Home-routing flags.
   const jsonRequested = wantsJson(args);
   try {
-    args = await applyServerSelectionFromArgs(args);
-    signal?.throwIfAborted();
+    const { args: preparedArgs, credentials } = await prepareAccountSecurityMutation(args, signal);
+    args = preparedArgs;
     assertCommandArguments(args, {
       usage: 'Usage: happier auth password change [--current-password <password>] --new-password <password> [--revision <n>] [--recover] [--yes] [--json]',
       startIndex: 0,
@@ -543,7 +560,6 @@ async function handleAuthPasswordChange(args: string[], signal?: AbortSignal): P
       valueFlags: ['--current-password', '--new-password', '--revision', '--recovery-key'],
       maxPositionals: 0,
     });
-    const credentials = await readAccountSecurityMutationCredentials();
     const newPassword = await readSecretFlagOrPrompt(args, '--new-password', 'New password: ');
     const revisionRaw = readFlagValue(args, '--revision');
     const expectedCredentialRevision = revisionRaw ? Number.parseInt(revisionRaw, 10) : null;
@@ -623,8 +639,8 @@ async function handleAuthPasswordRemove(args: string[], signal?: AbortSignal): P
   const kind = 'auth_password_remove';
   const jsonRequested = wantsJson(args);
   try {
-    args = await applyServerSelectionFromArgs(args);
-    signal?.throwIfAborted();
+    const { args: preparedArgs, credentials } = await prepareAccountSecurityMutation(args, signal);
+    args = preparedArgs;
     assertCommandArguments(args, {
       usage: 'Usage: happier auth password remove [--current-password <password>] [--revision <n>] [--yes] [--json]',
       startIndex: 0,
@@ -632,7 +648,6 @@ async function handleAuthPasswordRemove(args: string[], signal?: AbortSignal): P
       valueFlags: ['--current-password', '--revision', '--recovery-key'],
       maxPositionals: 0,
     });
-    const credentials = await readAccountSecurityMutationCredentials();
     const revisionRaw = readFlagValue(args, '--revision');
     await confirmDangerousAction(
       'Remove email/password sign-in? The Account keeps another viable sign-in route or this fails.',
@@ -701,8 +716,8 @@ async function handleAuthPasswordEnroll(args: string[], signal?: AbortSignal): P
   const kind = 'auth_password_enroll';
   const jsonRequested = wantsJson(args);
   try {
-    args = await applyServerSelectionFromArgs(args);
-    signal?.throwIfAborted();
+    const { args: preparedArgs, credentials } = await prepareAccountSecurityMutation(args, signal);
+    args = preparedArgs;
     assertCommandArguments(args, {
       usage:
         'Usage: happier auth password enroll --email <email> --password <password> [--verification-token <token>] [--yes] [--json]',
@@ -711,7 +726,6 @@ async function handleAuthPasswordEnroll(args: string[], signal?: AbortSignal): P
       valueFlags: ['--email', '--password', '--verification-token', '--recovery-key'],
       maxPositionals: 0,
     });
-    const credentials = await readAccountSecurityMutationCredentials();
     const email = readFlagValue(args, '--email');
     const verificationToken = readFlagValue(args, '--verification-token');
     const password = await readSecretFlagOrPrompt(args, '--password', 'New password: ');
@@ -831,8 +845,8 @@ async function handleAuthEmailChangeRequest(args: string[], signal?: AbortSignal
   const kind = 'auth_email_change_request';
   const jsonRequested = wantsJson(args);
   try {
-    args = await applyServerSelectionFromArgs(args);
-    signal?.throwIfAborted();
+    const { args: preparedArgs, credentials } = await prepareAccountSecurityMutation(args, signal);
+    args = preparedArgs;
     assertCommandArguments(args, {
       usage: 'Usage: happier auth email change-request --email <new-email> [--yes] [--json]',
       startIndex: 0,
@@ -840,7 +854,6 @@ async function handleAuthEmailChangeRequest(args: string[], signal?: AbortSignal
       valueFlags: ['--email'],
       maxPositionals: 0,
     });
-    const credentials = await readAccountSecurityMutationCredentials();
     const email = readFlagValue(args, '--email');
     const parsed = AccountEmailChangeRequestV1Schema.safeParse({ v: 1, email: email ?? '' });
     if (!parsed.success) throw new AccountSecurityCommandError('invalid_arguments', ACCOUNT_SECURITY_USAGE);

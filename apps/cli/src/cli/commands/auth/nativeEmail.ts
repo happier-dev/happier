@@ -31,7 +31,7 @@ import { configuration } from '@/configuration';
 import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { CliReloginRequiredError, hasStoredSessionCredentialProvenance, readStoredCredentialCustodyForServerId, readStoredCredentials, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly } from '@/persistence';
+import { CliReloginRequiredError, readStoredCredentialCustodyForServerId, readStoredCredentials, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly } from '@/persistence';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import {
   deriveNativeEmailPasswordKeys,
@@ -48,6 +48,7 @@ import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { promptSecretInput } from '@/terminal/prompts/promptInput';
 import { logger } from '@/ui/logger';
 import { projectSafeAuthError } from './errorDiagnostic';
+import { expandAuthSecretsFromStdin } from './stdinSecrets';
 
 
 class NativeEmailCommandError extends Error {
@@ -402,35 +403,37 @@ export async function handleAuthEmailNativeCommand(args: string[], signal?: Abor
     console.log(NATIVE_EMAIL_USAGE);
     return;
   }
+  const commandArgs = args.slice(1);
+  const readSignInArgs = () => expandAuthSecretsFromStdin(commandArgs);
   // Exhaustive dispatch by action ID. email_password never falls through to
   // mTLS or OAuth; unknown variants fail with a typed no-effect result.
   switch (subcommand) {
     case 'login':
-      await handleNativeLogin(args.slice(1), signal);
+      await handleNativeLogin(await readSignInArgs(), signal);
       return;
     case 'provision':
-      await handleNativeProvision(args.slice(1), signal);
+      await handleNativeProvision(await readSignInArgs(), signal);
       return;
     case 'connect':
-      await handleNativeConnect(args.slice(1), signal);
+      await handleNativeConnect(commandArgs, signal);
       return;
     case 'verify-request':
-      await handleVerifyRequest(args.slice(1), signal);
+      await handleVerifyRequest(await readSignInArgs(), signal);
       return;
     case 'reset-request':
-      await handleResetRequest(args.slice(1), signal);
+      await handleResetRequest(await readSignInArgs(), signal);
       return;
     case 'reset-submit':
-      await handleResetSubmit(args.slice(1), signal);
+      await handleResetSubmit(await readSignInArgs(), signal);
       return;
     case 'recovery-key':
-      await handleRecoveryKey(args.slice(1), signal);
+      await handleRecoveryKey(await readSignInArgs(), signal);
       return;
     case 'change-complete':
-      await handleEmailChangeComplete(args.slice(1), signal);
+      await handleEmailChangeComplete(commandArgs, signal);
       return;
     case 'change-request':
-      await (await import('./accountSecurity.js')).handleAuthEmailCommand(['change-request', ...args.slice(1)], signal);
+      await (await import('./accountSecurity.js')).handleAuthEmailCommand(args, signal);
       return;
     default:
       console.error(NATIVE_EMAIL_USAGE);
@@ -940,9 +943,10 @@ async function handleEmailChangeComplete(args: string[], signal?: AbortSignal): 
   // with the authenticated caller and exact-Home binding only.
   const kind = 'auth_email_change_complete';
   const jsonRequested = wantsJson(args);
+  const { AccountSecurityCommandError, prepareAccountSecurityMutation } = await import('./accountSecurity.js');
   try {
-    args = await applyServerSelectionFromArgs(args);
-    signal?.throwIfAborted();
+    const { args: preparedArgs, credentials } = await prepareAccountSecurityMutation(args, signal);
+    args = preparedArgs;
     assertCommandArguments(args, {
       usage: 'Usage: happier auth email change-complete --verification-token <token> [--json]',
       startIndex: 0,
@@ -950,11 +954,6 @@ async function handleEmailChangeComplete(args: string[], signal?: AbortSignal): 
       valueFlags: ['--verification-token'],
       maxPositionals: 0,
     });
-    const credentials = await readStoredCredentials();
-    if (!credentials) throw new NativeEmailCommandError('not_authenticated', 'Run happier auth login for the selected Home first.');
-    if (!hasStoredSessionCredentialProvenance(credentials)) {
-      throw new NativeEmailCommandError('present_user_required', 'Use the selected Home\u2019s stored interactive login to change the sign-in email.');
-    }
     const verificationToken = await readSecretFlagOrPrompt(
       args,
       '--verification-token',
@@ -981,6 +980,7 @@ async function handleEmailChangeComplete(args: string[], signal?: AbortSignal): 
     else await writeJsonStdout(data, { pretty: true });
   } catch (error) {
     const { code, message } = error instanceof NativeEmailCommandError || error instanceof CliReloginRequiredError
+      || error instanceof AccountSecurityCommandError
       ? error : { code: 'authentication_failed', message: 'Email change failed.' };
     if (jsonRequested || wantsJson(args)) await printJsonEnvelope({ ok: false, kind, error: { code, message } });
     else {

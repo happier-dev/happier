@@ -5,8 +5,16 @@ import { showAuthHelp } from './auth/help';
 import { wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 
 export async function handleAuthCommand(args: string[], signal?: AbortSignal): Promise<void> {
-  args = await (await import('./auth/stdinSecrets')).expandAuthSecretsFromStdin(args);
   const subcommand = args[0];
+  if (subcommand === 'password') {
+    await (await import('./auth/accountSecurity')).handleAuthPasswordCommand(args.slice(1), signal);
+    return;
+  }
+  if (subcommand === 'email') {
+    await (await import('./auth/nativeEmail')).handleAuthEmailNativeCommand(args.slice(1), signal);
+    return;
+  }
+  args = await (await import('./auth/stdinSecrets')).expandAuthSecretsFromStdin(args);
 
   if (!subcommand || subcommand === 'help' || subcommand === '--help' || subcommand === '-h') {
     showAuthHelp();
@@ -22,12 +30,6 @@ export async function handleAuthCommand(args: string[], signal?: AbortSignal): P
       return;
     case 'security':
       await (await import('./auth/accountSecurity')).handleAuthSecurityGet(args.slice(1), signal);
-      return;
-    case 'password':
-      await (await import('./auth/accountSecurity')).handleAuthPasswordCommand(args.slice(1), signal);
-      return;
-    case 'email':
-      await (await import('./auth/nativeEmail')).handleAuthEmailNativeCommand(args.slice(1), signal);
       return;
     case 'recovery-key':
       if (args[1] === 'validate') {
