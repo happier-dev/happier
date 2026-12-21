@@ -509,8 +509,13 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
         {
             onRequest: requireLiveMethod,
             errorHandler: accountDirectoryAuthErrorHandler,
+            attachValidation: true,
             schema: {
-                body: z.strictObject({ code: z.string(), proof: z.optional(z.string()), admissionReference: z.optional(z.string()) }),
+                body: z.strictObject({
+                    code: z.string(),
+                    proof: z.string().check(z.minLength(1)),
+                    admissionReference: z.optional(z.string()),
+                }),
                 response: {
                     200: z.strictObject({
                         success: z.literal(true),
@@ -518,6 +523,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                         teamId: z.optional(z.string()),
                         teamInvitationContinuation: z.optional(TeamInvitationPostAuthContinuationV1Schema),
                     }),
+                    400: z.object({ error: z.literal("invalid-code") }),
                     401: z.object({ error: z.literal("invalid-code") }),
                     403: z.object({ error: z.union([z.literal("account-disabled"), z.literal("e2ee-required"), z.literal("terms_acceptance_required")]) }),
                     409: z.object({ error: z.literal("restore-required") }),
@@ -525,8 +531,8 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             },
         },
         async (request, reply) => {
-            const { code, proof, admissionReference } = request.body as { code: string; proof?: string; admissionReference?: string };
-            if (!proof) return reply.code(401).send({ error: "invalid-code" });
+            if (request.validationError) return reply.code(400).send({ error: "invalid-code" });
+            const { code, proof, admissionReference } = request.body;
             try {
                 const finalized = await inTx(async (tx) => {
                     const { env, homeGovernancePolicy } = await readHomeConfigEnvAndPolicyInTx(tx);

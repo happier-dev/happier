@@ -1122,10 +1122,11 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(typeof code).toBe("string");
         expect(code?.length ?? 0).toBeGreaterThan(10);
 
-        for (const incomplete of [{ code }, { code, proof: "different-initiating-app" }]) {
-            const rejected = await app.inject({ method: "POST", url: "/v1/auth/mtls/claim", payload: incomplete });
-            expect(rejected.statusCode).toBe(401);
-        }
+        const proofless = await app.inject({ method: "POST", url: "/v1/auth/mtls/claim", payload: { code } });
+        expect(proofless.statusCode, proofless.body).toBe(400);
+        expect(proofless.json()).toEqual({ error: "invalid-code" });
+        const wrongProof = await app.inject({ method: "POST", url: "/v1/auth/mtls/claim", payload: { code, proof: "different-initiating-app" } });
+        expect(wrongProof.statusCode).toBe(401);
         const claimRes = await app.inject({
             method: "POST",
             url: "/v1/auth/mtls/claim",
