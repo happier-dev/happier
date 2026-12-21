@@ -136,7 +136,10 @@ export type InventoryActionInputById = {
     readonly "projects.context.update": {
         target: ActionDtoShape_b50766f23eaac09d;
         expectedRevision: 'absent' | number;
-        intent: ActionDtoShape_c48533fdf9497612 | ActionDtoShape_b26ba8999f6bbcdf | ActionDtoShape_1a62a71973c99b45 | ActionDtoShape_2f5ae88bba0a7502 | ActionDtoShape_e88d395c5900086c;
+        intent: ActionDtoShape_c48533fdf9497612 | ActionDtoShape_b26ba8999f6bbcdf | ActionDtoShape_1a62a71973c99b45 | ActionDtoShape_2f5ae88bba0a7502 | ActionDtoShape_e88d395c5900086c | {
+            kind: 'set_keyword_lists';
+            listIds: string[];
+        };
     };
     readonly "projects.organization.update": {
         projectRef: ActionDtoShape_b50766f23eaac09d;
@@ -175,6 +178,7 @@ export type InventoryActionInputById = {
         limit?: number | undefined;
         includeHidden?: boolean | undefined;
         includeUnlisted?: boolean | undefined;
+        includeKeywordListIds?: boolean | undefined;
     };
     readonly "projects.open": ActionDtoShape_051ee3f2db4c5083;
     readonly "machines.detail": ActionDtoShape_09f37c5c79ff72ba;
@@ -409,6 +413,10 @@ export type InventoryActionResultById = {
         ok: false;
         errorCode: 'artifact_unavailable' | 'artifact_wrong_kind' | 'entry_conflict' | 'entry_not_found' | 'invalid_parameters' | 'project_context_access_denied' | 'project_context_conflict' | 'project_context_unavailable';
         currentRevision?: 'absent' | number | undefined;
+    } | {
+        ok: true;
+        keywordListIds: string[];
+        revision: number;
     } | ActionDtoShape_b5851ca79d4359bc;
     readonly "projects.organization.update": {
         ok: false;
@@ -485,6 +493,8 @@ export type InventoryActionResultById = {
             }[];
             serverId: string;
             rootPath: string;
+            keywordListIds?: string[] | undefined;
+            keywordListRevision?: number | undefined;
             machineId?: string | undefined;
             sourceId?: string | undefined;
             forge?: ActionDtoShape_49531d7a13e3a6bb;
