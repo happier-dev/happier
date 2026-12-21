@@ -3,7 +3,7 @@ import * as privacyKit from 'privacy-kit';
 import type { AccountEncryptionMigrateTodosInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { validateResourceAccountEncryptionMigrationKeysInTx } from '@/app/teams/resourceGrantAccess';
-import { classifyAccountJsonKvStoredContent } from '@/app/kv/accountJsonKvStoredContent';
+import { accountJsonKvModeKeysWhere, classifyAccountJsonKvStoredContent } from '@/app/kv/accountJsonKvStoredContent';
 import { TASK_DISCUSSION_ID_PREFIX, taskRowIdForDiscussion } from '@/app/discussions/taskDiscussionIdentity';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -31,23 +31,25 @@ export async function readOwnedTaskMigrationKeysInTx(tx: Tx, accountId: string, 
     return keys;
 }
 
-/** Complete owner census includes the private index, legacy bytes and malformed rows. */
+/** Complete owner census includes private Todo index/palette, legacy bytes and malformed rows. */
 export async function readTaskAccountEncryptionMigrationRowsInTx(tx: Tx, accountId: string): Promise<readonly TaskAccountEncryptionMigrationRow[]> {
-    const rows = await tx.userKVStore.findMany({ where: { accountId, key: { startsWith: 'todo.' }, value: { not: null } },
+    const rows = await tx.userKVStore.findMany({ where: { accountId, ...accountJsonKvModeKeysWhere('todo'), value: { not: null } },
         orderBy: { key: 'asc' }, select: { id: true, key: true, value: true, version: true,
             _count: { select: { grants: true, keyEnvelopes: true } } } });
-    const discussions = rows.some(row => row.key !== 'todo.index') ? await tx.discussion.findMany({
+    const candidates = rows.flatMap(row => {
+        if (row.value === null) return [];
+        const classification = classifyAccountJsonKvStoredContent({ key: row.key, value: row.value });
+        return classification.domain === 'todo' ? [{ row, value: row.value, classification }] : [];
+    });
+    const discussions = candidates.some(({ classification }) => classification.keyKind === 'item') ? await tx.discussion.findMany({
         where: { ownerAccountId: accountId, id: { startsWith: TASK_DISCUSSION_ID_PREFIX } }, select: { id: true },
     }) : [];
     const tasksWithDiscussion = new Set(discussions.map(row => taskRowIdForDiscussion(row.id)));
-    return rows.flatMap(row => {
-        if (row.value === null) return [];
-        const classification = classifyAccountJsonKvStoredContent({ key: row.key, value: row.value });
-        if (classification.domain !== 'todo') return [];
-        const hasDiscussion = tasksWithDiscussion.has(row.id);
-        return [{ id: row.id, key: row.key, value: row.value, version: row.version, hasDiscussion,
-            managed: classification.representation === 'current_resource_encrypted'
-                || row._count.grants + row._count.keyEnvelopes > 0 || hasDiscussion }];
+    return candidates.map(({ row, value, classification }) => {
+        const hasDiscussion = classification.keyKind === 'item' && tasksWithDiscussion.has(row.id);
+        return { id: row.id, key: row.key, value, version: row.version, hasDiscussion,
+            managed: classification.keyKind === 'item' && (classification.representation === 'current_resource_encrypted'
+                || row._count.grants + row._count.keyEnvelopes > 0 || hasDiscussion) };
     });
 }
 

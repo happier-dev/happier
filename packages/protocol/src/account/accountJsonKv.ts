@@ -1,3 +1,5 @@
+import { TODO_LABEL_CATALOG_KEY_V1 } from '../todos/todoLabelColoursV1.js';
+
 /** Public KV namespaces whose content follows the persisted Account mode. */
 export const ACCOUNT_JSON_KV_PREFIXES = { todo: 'todo.', workspace: 'workspace:' } as const;
 export type AccountJsonKvNamespace = keyof typeof ACCOUNT_JSON_KV_PREFIXES;
@@ -14,18 +16,35 @@ export function externalSessionIdentityBackfillKvKey(machineId: string): string 
     return externalSessionIdentityBackfillPrefix + machineId;
 }
 
-/** Existing Account-cipher controls outside the Todo and Workspace migration inventories. */
-export function isStandaloneAccountJsonKvControlKey(key: string): boolean {
-    return key === LEGACY_SESSION_STATE_KV_KEY
-        || key === VOICE_TRANSCRIPT_MEMORY_KV_KEY
-        || (key.length > externalSessionIdentityBackfillPrefix.length && key.startsWith(externalSessionIdentityBackfillPrefix))
-        || (key.length > LEGACY_SESSION_STATE_PAGE_KV_PREFIX.length && key.startsWith(LEGACY_SESSION_STATE_PAGE_KV_PREFIX));
+/** The keys that use Account-mode writes and take part in the same mode transition. */
+export const ACCOUNT_JSON_KV_MODE_KEYS: Readonly<Record<AccountJsonKvNamespace, Readonly<{
+    exact: readonly string[];
+    prefixes: readonly string[];
+}>>> = {
+    todo: { exact: [TODO_LABEL_CATALOG_KEY_V1], prefixes: [ACCOUNT_JSON_KV_PREFIXES.todo] },
+    workspace: {
+        exact: [VOICE_TRANSCRIPT_MEMORY_KV_KEY, LEGACY_SESSION_STATE_KV_KEY],
+        prefixes: [ACCOUNT_JSON_KV_PREFIXES.workspace, externalSessionIdentityBackfillPrefix, LEGACY_SESSION_STATE_PAGE_KV_PREFIX],
+    },
+};
+
+export function classifyAccountJsonKvModeKey(key: string): AccountJsonKvNamespace | null {
+    for (const namespace of Object.keys(ACCOUNT_JSON_KV_MODE_KEYS) as AccountJsonKvNamespace[]) {
+        const { exact, prefixes } = ACCOUNT_JSON_KV_MODE_KEYS[namespace];
+        if (exact.includes(key) || prefixes.some(prefix => matchesKvPrefix(key, prefix))) return namespace;
+    }
+    return null;
 }
 
+function matchesKvPrefix(key: string, prefix: string): boolean {
+    return key.length > prefix.length && key.startsWith(prefix);
+}
+
+/** Prefix-only identity used to route existing Todo and Workspace resources. */
 export function classifyAccountJsonKvKey(key: string): AccountJsonKvNamespace | null {
     for (const namespace of Object.keys(ACCOUNT_JSON_KV_PREFIXES) as AccountJsonKvNamespace[]) {
         const prefix = ACCOUNT_JSON_KV_PREFIXES[namespace];
-        if (key.startsWith(prefix) && key.length > prefix.length) return namespace;
+        if (matchesKvPrefix(key, prefix)) return namespace;
     }
     return null;
 }

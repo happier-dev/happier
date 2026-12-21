@@ -1,6 +1,10 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol';
-import { sealAccountScopedJsonFrameV2 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ACCOUNT_JSON_KV_MODE_KEYS, VOICE_TRANSCRIPT_MEMORY_KV_KEY, type AccountJsonKvNamespace } from '@happier-dev/protocol/account/accountJsonKv';
+import { AccountEncryptionMigrateTodosDirectiveSchema, AccountEncryptionMigrateWorkspaceDirectiveSchema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { openAccountScopedJsonFrameV2, sealAccountScopedJsonFrameV2 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
+import { TODO_LABEL_CATALOG_KEY_V1 } from '@happier-dev/protocol/todos/todoLabelColoursV1';
 
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -9,7 +13,8 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { captureAccountStoredContentCompatibilityForHttpRequest } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { eventRouter } from '@/app/events/eventRouter';
-import { migrateAccountJsonKvEncryptionInTx } from '@/app/kv/migrateAccountJsonKvEncryptionInTx';
+import { matchAccountJsonKvEncryptionMigrationPostStateInTx, migrateAccountJsonKvEncryptionInTx } from '@/app/kv/migrateAccountJsonKvEncryptionInTx';
+import { readTaskAccountEncryptionInventoryInTx } from '@/app/todos/accountEncryptionMigration';
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { kvRoutes } from './kvRoutes';
 
@@ -43,15 +48,15 @@ describe('workspace Account-mode KV admission', () => {
     });
     afterAll(async () => { await harness?.close(); });
 
-    it('applies the raw Account write rule to historical control keys while leaving blind KV opaque', async () => {
+    it('matches the complete conversion census for Account-mode writes while leaving blind KV opaque', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
         const switchedAt = new Date(5000);
-        const keys = [
-            'external-session-identity-backfill:v2:machine-1',
-            'session-legacy-state:v1',
-            'session-legacy-state:v1:page:2',
-            'voice:transcript-memory:v1',
-        ];
+        const namespaces = Object.keys(ACCOUNT_JSON_KV_MODE_KEYS) as AccountJsonKvNamespace[];
+        const keysForModeWrites = (namespace: AccountJsonKvNamespace) => {
+            const { exact, prefixes } = ACCOUNT_JSON_KV_MODE_KEYS[namespace];
+            return [...exact, ...prefixes.map(prefix => `${prefix}retained-row`)];
+        };
+        const keys = namespaces.flatMap(keysForModeWrites);
         const predecessor = Buffer.from('released-ciphertext').toString('base64');
         const ciphertext = sealAccountScopedJsonFrameV2({
             kind: 'raw_kv', key: new Uint8Array(32).fill(7), serialized: 'true',
@@ -76,6 +81,14 @@ describe('workspace Account-mode KV admission', () => {
                     .toMatchObject({ key, version: 0, value: predecessor });
             }
             expect((await write(current, 0)).json()).toMatchObject({ success: true, results: keys.map(key => ({ key, version: 1 })) });
+            for (const namespace of namespaces) {
+                await expect(inTx(tx => matchAccountJsonKvEncryptionMigrationPostStateInTx({
+                    tx, accountId: account.id, namespace, toMode: 'e2ee', directive: {
+                        action: 'migrate',
+                        items: keysForModeWrites(namespace).map(key => ({ key, expectedVersion: 0, value: current })),
+                    },
+                }))).resolves.toEqual({ status: 'matched' });
+            }
 
             const blindWrite = await app.inject({ method: 'POST', url: '/v1/kv', headers,
                 payload: { mutations: [{ key: 'opaque-client-kv', version: -1, value: predecessor }] },
@@ -159,6 +172,65 @@ describe('workspace Account-mode KV admission', () => {
         const migrated = await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key } } });
         expect(migrated.version).toBe(4);
         expect(Buffer.from(migrated.value ?? [])).toEqual(current);
+    });
+
+    it.each([
+        { namespace: 'todo', key: TODO_LABEL_CATALOG_KEY_V1, stored: { v: 1, colors: { bug: 'success' } } },
+        { namespace: 'workspace', key: VOICE_TRANSCRIPT_MEMORY_KV_KEY, stored: { v: 1, epoch: 8 } },
+    ] as const)('reopens $key after switching to encrypted mode and back', async ({ namespace, key, stored }) => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain', accountScopedWriteV2At: new Date() } });
+        const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64');
+        const plain = encode({ t: 'plain', v: stored });
+        const contentKey = new Uint8Array(32).fill(7);
+        const ciphertext = sealAccountScopedJsonFrameV2({
+            kind: 'raw_kv', key: contentKey, serialized: JSON.stringify(stored),
+            randomBytes: length => new Uint8Array(length).fill(5),
+        });
+        const encrypted = encode({ t: 'encrypted', c: ciphertext });
+        await withWorkspaceKvApp(async app => {
+            const headers = { 'x-test-user-id': account.id, 'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) };
+            const write = await app.inject({ method: 'POST', url: '/v1/kv', headers, payload: {
+                mutations: [{ key, version: -1, value: plain }],
+            } });
+            expect(write.json()).toMatchObject({ success: true, results: [{ key, version: 0 }] });
+            const url = '/v1/kv/' + encodeURIComponent(key);
+            for (const [fromMode, toMode, source, target, version] of [
+                ['plain', 'e2ee', plain, encrypted, 0],
+                ['e2ee', 'plain', encrypted, plain, 1],
+            ] as const) {
+                if (namespace === 'todo') {
+                    const inventory = await inTx(tx => readTaskAccountEncryptionInventoryInTx(tx, account.id));
+                    expect(inventory.items).toEqual([{ key, value: source, version }]);
+                }
+                const candidate = { action: 'migrate', items: [{ key, expectedVersion: version, value: target }] };
+                await inTx(async tx => {
+                    await acquireAccountSessionOwnerMetadataFenceInTx(tx, account.id, 'exclusive');
+                    await expect(migrateAccountJsonKvEncryptionInTx({
+                        tx, accountId: account.id, namespace, fromMode, toMode, directive: { action: 'assert_empty' },
+                    })).resolves.toEqual({ status: 'not_empty' });
+                    const directive = (namespace === 'todo' ? AccountEncryptionMigrateTodosDirectiveSchema
+                        : AccountEncryptionMigrateWorkspaceDirectiveSchema).parse(candidate);
+                    await expect(migrateAccountJsonKvEncryptionInTx({
+                        tx, accountId: account.id, namespace, fromMode, toMode, directive,
+                    })).resolves.toEqual({ status: 'applied' });
+                    await tx.account.update({ where: { id: account.id }, data: {
+                        encryptionMode: toMode,
+                        ...(toMode === 'e2ee' ? createSignedAccountContentBinding()
+                            : { publicKey: null, contentPublicKey: null, contentPublicKeySig: null }),
+                    } });
+                });
+                const response = await app.inject({ method: 'GET', url, headers });
+                expect(response.statusCode).toBe(200);
+                expect(response.json()).toMatchObject({ key, version: version + 1 });
+                const reopened = StoredJsonContentEnvelopeSchema.parse(JSON.parse(Buffer.from(response.json().value, 'base64').toString()));
+                if (toMode === 'e2ee') {
+                    expect(reopened.t).toBe('encrypted');
+                    if (reopened.t === 'encrypted') expect(openAccountScopedJsonFrameV2('raw_kv', reopened.c, () => contentKey)).toEqual({ value: stored });
+                } else {
+                    expect(reopened).toEqual({ t: 'plain', v: stored });
+                }
+            }
+        });
     });
 
     it('rejects workspace content from the wrong persisted Account mode before disclosure', async () => {

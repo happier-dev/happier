@@ -1,6 +1,6 @@
-import { ACCOUNT_JSON_KV_PREFIXES, classifyAccountJsonKvKey, type AccountJsonKvNamespace } from '@happier-dev/protocol/account/accountJsonKv';
+import { ACCOUNT_JSON_KV_MODE_KEYS, classifyAccountJsonKvKey, classifyAccountJsonKvModeKey, type AccountJsonKvNamespace } from '@happier-dev/protocol/account/accountJsonKv';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { kvList, type KvItem } from '@/sync/api/account/apiKv';
+import { kvBulkGet, kvList, type KvItem } from '@/sync/api/account/apiKv';
 import type { ServerFetch } from '@/sync/http/client';
 import { assertAccountEncryptionMigrationScopeCurrent, type AccountEncryptionMigrationScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { AccountEncryptionMigrateTodosInventoryResponseSchema, type AccountEncryptionMigrateTodosInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -27,8 +27,9 @@ export async function fetchAccountEncryptionMigrationKvInventory(params: Readonl
         assertAccountEncryptionMigrationScopeCurrent(params.scope);
         const seen = new Set<string>();
         for (const item of inventory.items) {
-            if (classifyAccountJsonKvKey(item.key) !== 'todo' || seen.has(item.key)
-                || (item.resource && (item.key === 'todo.index' || item.resource.ownerAccountId !== params.scope.scope.accountId
+            if (classifyAccountJsonKvModeKey(item.key) !== 'todo' || seen.has(item.key)
+                || (item.resource && (classifyAccountJsonKvKey(item.key) !== 'todo' || item.key === 'todo.index'
+                    || item.resource.ownerAccountId !== params.scope.scope.accountId
                     || item.resource.access !== 'owner'))) throw new AccountEncryptionMigrationKvInventoryUnavailableError();
             seen.add(item.key);
         }
@@ -36,21 +37,37 @@ export async function fetchAccountEncryptionMigrationKvInventory(params: Readonl
     }
     const items: KvItem[] = [];
     const seen = new Set<string>();
-    let afterKey: string | undefined;
-    // This is the public KV list's existing page boundary, not an inventory cap.
-    const pageSize = 1000;
-    while (true) {
-        assertAccountEncryptionMigrationScopeCurrent(params.scope);
-        const response = await kvList(params.credentials, { prefix: ACCOUNT_JSON_KV_PREFIXES[params.namespace], afterKey, limit: pageSize, retry: 'none', request: params.request });
-        assertAccountEncryptionMigrationScopeCurrent(params.scope);
-        for (const item of response.items) {
-            if (classifyAccountJsonKvKey(item.key) !== params.namespace || seen.has(item.key)) {
-                throw new AccountEncryptionMigrationKvInventoryUnavailableError();
-            }
-            seen.add(item.key);
-            items.push(item);
+    const append = (item: KvItem) => {
+        if (classifyAccountJsonKvModeKey(item.key) !== params.namespace || seen.has(item.key)) {
+            throw new AccountEncryptionMigrationKvInventoryUnavailableError();
         }
-        if (response.items.length < pageSize) return items;
-        afterKey = response.items[response.items.length - 1]!.key;
+        seen.add(item.key);
+        items.push(item);
+    };
+    const { exact, prefixes } = ACCOUNT_JSON_KV_MODE_KEYS[params.namespace];
+    const options = { retry: 'none' as const, request: params.request };
+    assertAccountEncryptionMigrationScopeCurrent(params.scope);
+    const controls = await kvBulkGet(params.credentials, [...exact], options);
+    assertAccountEncryptionMigrationScopeCurrent(params.scope);
+    for (const item of controls.values) {
+        if (!exact.includes(item.key)) throw new AccountEncryptionMigrationKvInventoryUnavailableError();
+        append(item);
     }
+    // Reuse the public KV page boundary and its cursor separately for each prefix.
+    const pageSize = 1000;
+    for (const prefix of prefixes) {
+        let afterKey: string | undefined;
+        while (true) {
+            assertAccountEncryptionMigrationScopeCurrent(params.scope);
+            const response = await kvList(params.credentials, { ...options, prefix, afterKey, limit: pageSize });
+            assertAccountEncryptionMigrationScopeCurrent(params.scope);
+            for (const item of response.items) {
+                if (!item.key.startsWith(prefix)) throw new AccountEncryptionMigrationKvInventoryUnavailableError();
+                append(item);
+            }
+            if (response.items.length < pageSize) break;
+            afterKey = response.items[response.items.length - 1]!.key;
+        }
+    }
+    return items;
 }

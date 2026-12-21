@@ -5,15 +5,14 @@ import * as privacyKit from "privacy-kit";
 import { z } from 'zod/mini';
 import { usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { AccountScopedWritePolicyChangedError, readAccountScopedWritePolicyRejectionInTx } from '@/app/encryption/accountScopedWritePolicy';
-import { ACCOUNT_KV_MUTATION_BATCH_MAX, isStandaloneAccountJsonKvControlKey } from '@happier-dev/protocol/account/accountJsonKv';
+import { ACCOUNT_KV_MUTATION_BATCH_MAX, classifyAccountJsonKvModeKey } from '@happier-dev/protocol/account/accountJsonKv';
 import { acquireAccountChangePublicationLocksInTx, markAccountChanged } from "@/app/changes/markAccountChanged";
 import {
     assertAccountJsonKvAccountEncryptionTransitionStoredContent,
     assertAccountJsonKvMutationStoredContent,
     classifyAndDecodeAccountJsonKvStoredContent,
-    isAccountJsonKvKey,
+    usesAccountJsonKvStoredContentCompatibility,
     projectRawAccountJsonKvCiphertext,
-    projectStandaloneAccountJsonKvControlCiphertext,
     AccountJsonKvStoredContentModeMismatchError,
 } from "./accountJsonKvStoredContent";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
@@ -581,7 +580,7 @@ async function kvMutateWithStoredContentPolicyInTx(
         }
 
         const hasAccountJsonValues = mutations.some(
-            (mutation) => isAccountJsonKvKey(mutation.key) || isStandaloneAccountJsonKvControlKey(mutation.key),
+            (mutation) => classifyAccountJsonKvModeKey(mutation.key) !== null,
         );
         const needsAccountCurrentness = storedContentPolicy.kind === "regular" && hasAccountJsonValues;
         const fence = needsAccountCurrentness
@@ -604,7 +603,7 @@ async function kvMutateWithStoredContentPolicyInTx(
                 storedContentPolicy.kind === "account-json-kv-mode-transition"
             ) {
                 if (
-                    !isAccountJsonKvKey(mutation.key)
+                    classifyAccountJsonKvModeKey(mutation.key) === null
                     || existing?.value == null
                     || mutation.value === null
                     || mutation.version < 0
@@ -619,17 +618,16 @@ async function kvMutateWithStoredContentPolicyInTx(
                     toMode: storedContentPolicy.toMode,
                 });
             } else {
-                const modeTransitionParticipant = isAccountJsonKvKey(mutation.key);
-                if (!modeTransitionParticipant && !isStandaloneAccountJsonKvControlKey(mutation.key)) return;
+                if (classifyAccountJsonKvModeKey(mutation.key) === null) return;
+                const usesStoredContentCompatibility = usesAccountJsonKvStoredContentCompatibility(mutation.key);
                 const nextValue = mutation.value === null ? null : privacyKit.decodeBase64(mutation.value);
-                const classified = nextValue === null || !modeTransitionParticipant
-                    ? null
+                const classified = nextValue === null ? null
                     : classifyAndDecodeAccountJsonKvStoredContent({ key: mutation.key, value: nextValue });
                 let replacingLegacyAccountCipherWithV2 = false;
-                if (fence?.status === 'ready' && accountMode === 'e2ee' && nextValue !== null) {
-                    const ciphertext = classified
-                        ? projectRawAccountJsonKvCiphertext(classified, nextValue)
-                        : projectStandaloneAccountJsonKvControlCiphertext(nextValue);
+                if (fence?.status === 'ready' && accountMode === 'e2ee' && nextValue !== null && classified !== null) {
+                    // Previously opaque controls still submit their bytes to the existing raw write policy.
+                    const ciphertext = projectRawAccountJsonKvCiphertext(classified, nextValue)
+                        ?? (usesStoredContentCompatibility ? null : privacyKit.encodeBase64(nextValue));
                     if (ciphertext !== null) {
                         const rejection = await readAccountScopedWritePolicyRejectionInTx(tx, ctx.uid, fence, {
                             kind: 'raw_kv', ciphertext,
@@ -638,7 +636,7 @@ async function kvMutateWithStoredContentPolicyInTx(
                         replacingLegacyAccountCipherWithV2 = usesAccountScopedV2Writes(fence.account);
                     }
                 }
-                if (modeTransitionParticipant) {
+                if (usesStoredContentCompatibility) {
                     assertAccountJsonKvMutationStoredContent({
                         key: mutation.key,
                         persistedValue: existing?.value ?? null,

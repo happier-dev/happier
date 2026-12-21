@@ -4,12 +4,10 @@ import {
     type StoredJsonContentEnvelope,
     type TaskResourceStoredJsonContentEnvelope,
 } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
-import { classifyAccountJsonKvKey, type AccountJsonKvNamespace } from '@happier-dev/protocol/account/accountJsonKv';
+import { ACCOUNT_JSON_KV_MODE_KEYS, classifyAccountJsonKvKey, classifyAccountJsonKvModeKey, type AccountJsonKvNamespace } from '@happier-dev/protocol/account/accountJsonKv';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 const utf8Decoder = new TextDecoder();
-
-type AccountJsonKvStoredContentDomain = AccountJsonKvNamespace | 'standalone-control';
 
 export type AccountJsonKvStoredContentClassification =
     | Readonly<{ domain: "generic" }>
@@ -24,11 +22,11 @@ export type AccountJsonKvStoredContentClassification =
             | "current_plain";
     }>;
 
-export type AccountJsonKvStoredContentClassificationWithDecoded<Domain extends AccountJsonKvStoredContentDomain = AccountJsonKvNamespace> =
+export type AccountJsonKvStoredContentClassificationWithDecoded =
     | Readonly<{ classification: Readonly<{ domain: "generic" }>; decoded?: undefined }>
     | Readonly<{
         classification: Readonly<{
-            domain: Domain;
+            domain: AccountJsonKvNamespace;
             keyKind: "index" | "item";
             representation: "current_resource_encrypted";
         }>;
@@ -36,7 +34,7 @@ export type AccountJsonKvStoredContentClassificationWithDecoded<Domain extends A
     }>
     | Readonly<{
         classification: Readonly<{
-            domain: Domain;
+            domain: AccountJsonKvNamespace;
             keyKind: "index" | "item";
             representation: "current_plain" | "current_encrypted";
         }>;
@@ -44,7 +42,7 @@ export type AccountJsonKvStoredContentClassificationWithDecoded<Domain extends A
     }>
     | Readonly<{
         classification: Readonly<{
-            domain: Domain;
+            domain: AccountJsonKvNamespace;
             keyKind: "index" | "item";
             representation: "legacy_encrypted" | "malformed_marker";
         }>;
@@ -52,18 +50,13 @@ export type AccountJsonKvStoredContentClassificationWithDecoded<Domain extends A
     }>;
 
 export function projectRawAccountJsonKvCiphertext(
-    stored: AccountJsonKvStoredContentClassificationWithDecoded<AccountJsonKvStoredContentDomain>,
+    stored: AccountJsonKvStoredContentClassificationWithDecoded,
     value: Uint8Array,
 ): string | null {
     const { classification, decoded } = stored;
     if (classification.domain === 'generic') return null;
     if (classification.representation === 'legacy_encrypted') return encodeBase64(value);
     return classification.representation === 'current_encrypted' && decoded?.t === 'encrypted' ? decoded.c : null;
-}
-
-export function projectStandaloneAccountJsonKvControlCiphertext(value: Uint8Array): string {
-    return projectRawAccountJsonKvCiphertext(decodeAccountJsonKvContent(value, 'standalone-control', 'item'), value)
-        ?? encodeBase64(value);
 }
 
 export class AccountJsonKvStoredContentUpgradeRequiredError extends Error {
@@ -84,7 +77,8 @@ function hasOwnProperty(value: object, key: string): boolean {
     return Object.prototype.hasOwnProperty.call(value, key);
 }
 
-export function isAccountJsonKvKey(key: string): boolean {
+/** The negotiated raw KV compatibility contract remains scoped to the released prefixes. */
+export function usesAccountJsonKvStoredContentCompatibility(key: string): boolean {
     return classifyAccountJsonKvKey(key) !== null;
 }
 
@@ -142,6 +136,12 @@ export function assertAccountJsonKvStoredContentMatchesAccountMode(
     assertAndClassifyAccountJsonKvStoredContentMatchesAccountMode(params);
 }
 
+/** Database selection for the complete active Account-mode conversion census. */
+export function accountJsonKvModeKeysWhere(namespace: AccountJsonKvNamespace) {
+    const { exact, prefixes } = ACCOUNT_JSON_KV_MODE_KEYS[namespace];
+    return { OR: [...exact.map(key => ({ key })), ...prefixes.map(prefix => ({ key: { startsWith: prefix } }))] };
+}
+
 function startsWithJsonObjectByte(bytes: Uint8Array): boolean {
     const len = bytes.byteLength;
     let offset = 0;
@@ -165,18 +165,20 @@ export function classifyAndDecodeAccountJsonKvStoredContent(params: Readonly<{
     key: string;
     value: Uint8Array;
 }>): AccountJsonKvStoredContentClassificationWithDecoded {
-    const domain = classifyAccountJsonKvKey(params.key);
+    const domain = classifyAccountJsonKvModeKey(params.key);
     if (domain === null) {
         return { classification: { domain: "generic" } };
     }
-    return decodeAccountJsonKvContent(params.value, domain, params.key === 'todo.index' ? 'index' : 'item');
+    const privateTodoRecord = domain === 'todo'
+        && (params.key === 'todo.index' || classifyAccountJsonKvKey(params.key) !== 'todo');
+    return decodeAccountJsonKvContent(params.value, domain, privateTodoRecord ? 'index' : 'item');
 }
 
-function decodeAccountJsonKvContent<Domain extends AccountJsonKvStoredContentDomain>(
+function decodeAccountJsonKvContent(
     value: Uint8Array,
-    domain: Domain,
+    domain: AccountJsonKvNamespace,
     keyKind: 'index' | 'item',
-): AccountJsonKvStoredContentClassificationWithDecoded<Domain> {
+): AccountJsonKvStoredContentClassificationWithDecoded {
     if (!startsWithJsonObjectByte(value)) {
         return {
             classification: {

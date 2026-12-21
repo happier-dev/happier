@@ -16,7 +16,7 @@ import type { AccountScopedStorageContext } from '@/sync/encryption/accountStora
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountEncryptionMigrateReviewCommentsDirectiveSchema, type AccountEncryptionMigrateArtifactsDirective, type AccountEncryptionMigrateMachinesDirective, type AccountEncryptionMigratePrivateLabelsDirectiveV1, type AccountEncryptionMigrateReviewCommentsDirective, type AccountEncryptionMigrateSessionsDirective, type AccountEncryptionMigrateSessionOrganizationDirective, type AccountEncryptionMigrateTodosDirective, type AccountEncryptionMigrateWorkspaceDirective, type AccountEncryptionMigrateAutomationsDirective, type AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import { WorkspaceTabsV1StoredSchema } from '@happier-dev/protocol/workspace/workspaceTabsV1';
-import { classifyAccountJsonKvKey } from '@happier-dev/protocol/account/accountJsonKv';
+import { classifyAccountJsonKvModeKey } from '@happier-dev/protocol/account/accountJsonKv';
 import { admitAccountWritePolicy, createAccountScopedStoredContentHistoryReader } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ReviewCommentAccountEncryptionMigrationInventoryResponseV1 } from '@happier-dev/protocol/reviews/comments/content';
 import type { SessionOrganizationAccountEncryptionMigrationInventory } from '@happier-dev/protocol/sessions/organization/accountEncryptionMigrationInventory';
@@ -334,7 +334,7 @@ async function buildWorkspaceDirective(params: Readonly<{
     if (params.rows.length === 0) return { action: 'assert_empty' };
     const items = [];
     for (const row of params.rows) {
-        if (classifyAccountJsonKvKey(row.key) !== 'workspace') throw new Error('Invalid Account JSON KV migration key');
+        if (classifyAccountJsonKvModeKey(row.key) !== 'workspace') throw new Error('Invalid Account JSON KV migration key');
         const decoded = await decodeAccountStoredJsonContent({ encoded: row.value, expectedMode: params.fromMode, encryption: params.sourceEncryption });
         const value = row.key === 'workspace:tabs:v1' || row.key.startsWith('workspace:handoff-tabs:v1:')
             ? WorkspaceTabsV1StoredSchema.parse(decoded) : decoded;

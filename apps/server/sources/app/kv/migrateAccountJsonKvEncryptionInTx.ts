@@ -1,5 +1,5 @@
 import { type AccountEncryptionMigrateTodosDirective, type AccountEncryptionMigrateWorkspaceDirective } from '@happier-dev/protocol/account/encryptionMigrate';
-import { type AccountJsonKvNamespace, ACCOUNT_JSON_KV_PREFIXES } from '@happier-dev/protocol/account/accountJsonKv';
+import { type AccountJsonKvNamespace } from '@happier-dev/protocol/account/accountJsonKv';
 import type { VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import * as privacyKit from "privacy-kit";
 
@@ -16,6 +16,7 @@ import {
     type KVMutateResult,
 } from "./kvMutate";
 import {
+    accountJsonKvModeKeysWhere,
     assertAndClassifyAccountJsonKvStoredContentMatchesAccountMode,
     classifyAccountJsonKvStoredContent,
     projectRawAccountJsonKvCiphertext,
@@ -61,7 +62,7 @@ async function readAccountJsonKvEncryptionMigrationRowsInTx(
     const candidateRows = await tx.userKVStore.findMany({
         where: {
             accountId,
-            key: { startsWith: ACCOUNT_JSON_KV_PREFIXES[namespace] },
+            ...accountJsonKvModeKeysWhere(namespace),
             value: { not: null },
         },
         select: { key: true, version: true, value: true },

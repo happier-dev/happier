@@ -8477,18 +8477,21 @@ context can carry an already admitted Workflow tuple without serializing it.
   plain/encrypted envelope; KV must not guess by attempting decryption. Raw Account
   JSON consumers share the [Account-KV cipher owner](#raw-account-kv-cipher-03-development).
 
-The development `todo.*` and `workspace:*` namespaces share one Account-json KV
-mode admission and Account-transition fence. Ordinary reads and CAS writes must
-match the persisted Account mode; a transition reuses the same KV mutation owner
-after checking the complete active namespace inventory and exact per-key versions.
-The strict `todos` directive is unchanged. The optional `workspace` directive
-carries Account JSON records such as shared open tabs, per-device/window handoffs,
-SCM reviewed marks and Coach suppressions; omission
-asserts that the Workspace namespace is empty. Versioned tombstones are untouched.
-Exact lost-response replay checks the committed versions and bytes without writing.
-The client pages the existing KV list with `afterKey` under the captured Home and
-Account lifetime and rejects repeated keys before submitting the transition.
-The existing list page boundary is not a workspace inventory ceiling.
+The development `todo.*` and `workspace:*` namespaces share the Account JSON KV
+write policy and transition fence with the Task label palette, Voice transcript
+epoch, external Session backfill markers and legacy Session checkpoint and candidate
+pages. Protocol defines the same key sets for raw Account ciphertext write admission
+and conversion. The transition reuses the existing KV mutation owner and validates
+the complete active census and exact per-key versions.
+
+The `todos` directive includes the palette alongside the private index and Task
+rows. The optional `workspace` directive includes the remaining controls alongside
+shared open tabs, per-device/window handoffs, SCM reviewed marks and Coach
+suppressions. Omitting that directive asserts the entire set is empty. The App
+reads exact controls in one KV bulk request and pages the existing KV list under
+the captured Home and Account lifetime. It rejects repeated keys before submission.
+Versioned tombstones stay intact. Exact lost-response replay checks the committed
+versions and bytes without writing.
 
 Development Follow rule definitions use the existing reserved Account KV owner,
 not generic KV access: `@happier/account/session-follow-rules/v1/` contains

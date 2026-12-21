@@ -12,7 +12,7 @@ import { AccountEncryptionMigrateConnectedConfigurationsDirectiveV1Schema, Accou
 } from '../connect/connectedAccountCatalogSchemasV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ArtifactBlobAccountEncryptionStageV1Schema } from '../artifacts/artifactBinaryV1.js';
-import { classifyAccountJsonKvKey } from './accountJsonKv.js';
+import { classifyAccountJsonKvModeKey } from './accountJsonKv.js';
 import { AuthoringMemoryContentV1Schema, AuthoringMemoryKeyV1Schema, AuthoringMemoryRowV1Schema, assertAuthoringMemoryValueForKeyV1 } from './authoringMemory.js';
 import { AccountEncryptionMigratePromptLibraryDirectiveV1Schema, AccountEncryptionMigratePromptLibraryResultV1Schema, type AccountEncryptionMigratePromptLibraryDirectiveV1 } from '../prompts/library/promptLibraryRowsV1.js';
 import { AccountEncryptionMigrateSessionFollowRulesDirectiveV1Schema, AccountEncryptionMigrateSessionFollowRulesResultV1Schema,
@@ -483,7 +483,7 @@ export type AccountEncryptionMigrateMachinesDirective = z.infer<
 
 const AccountEncryptionMigrateJsonKvItemSchema = lazyZodSchema(() => z.strictObject({
     key: z
-      .string().check(z.minLength(1), z.maxLength(512), z.refine((key) => classifyAccountJsonKvKey(key) === 'todo', { message: 'Todo migration keys must use the Todo namespace' })),
+      .string().check(z.minLength(1), z.maxLength(512), z.refine((key) => classifyAccountJsonKvModeKey(key) === 'todo', { message: 'Todo migration keys must belong to the Todo inventory' })),
     expectedVersion: NonNegativeSafeIntegerSchema,
     value: z.string().check(z.minLength(1), z.maxLength(2_000_000)),
   }));
@@ -522,7 +522,7 @@ export const AccountEncryptionMigrateWorkspaceDirectiveSchema = lazyZodSchema(()
     z.strictObject({
       action: z.literal('migrate'),
       items: z.array((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AccountEncryptionMigrateJsonKvItemSchema, {
-        key: z.string().check(z.minLength(1), z.maxLength(512), z.refine(key => classifyAccountJsonKvKey(key) === 'workspace', { message: 'Migration keys must use the declared Account JSON KV namespace' })),
+        key: z.string().check(z.minLength(1), z.maxLength(512), z.refine(key => classifyAccountJsonKvModeKey(key) === 'workspace', { message: 'Migration keys must use the declared Account JSON KV namespace' })),
       }))),
     }),
   ]));
