@@ -1,6 +1,8 @@
+import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
 import type { AgentConnectedAccountLaunchContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { CURSOR_API_KEY_ENV } from './auth/status.js';
+import { CURSOR_CLOUD_ACCOUNT_SERVICE } from './cloudIdentity.js';
 import { CURSOR_AUTH_TOKEN_ENV, CURSOR_CREDENTIAL_STORE_ENV } from '../connectedAccounts/subscription.js';
 import { resolveCursorResumeAction } from './resume/session.js';
 
@@ -8,12 +10,40 @@ export const CURSOR_NATIVE_PURPOSE_ID = 'cursor-native';
 export const CURSOR_CLOUD_HISTORY_PURPOSE_ID = 'cloud-external-history';
 export const CURSOR_CLOUD_ORIGIN = 'https://api.cursor.com';
 export const CURSOR_CLOUD_SOURCE_KIND = 'cursorCloud';
+export const CURSOR_ACCOUNT_DASHBOARD_URL = 'https://cursor.com/dashboard';
 
 const CURSOR_CLI_LOGIN = Object.freeze({ methodId: 'cursor_login' });
 
 export function selectCursorAcpAuthentication(apiKeyAvailable: boolean): typeof CURSOR_CLI_LOGIN | null {
   // Cursor consumes the API key from its environment. This ACP method authenticates with the stored CLI login.
   return apiKeyAvailable ? null : CURSOR_CLI_LOGIN;
+}
+
+/** Cursor CLI 2026.11.05-86047df sends this billing refusal as one ordinary ACP chunk. */
+export function projectCursorAccountOutputFailure(text: string) {
+  if (text.trim() !== 'Add a payment method to continue') return null;
+  return {
+    code: 'cursor_payment_method_required',
+    severity: 'error' as const,
+    message: 'Add a payment method in the Cursor dashboard.',
+    details: {
+      v: 1,
+      source: 'agent_status_error',
+      runtimeAuthClassification: {
+        kind: 'plan',
+        limitCategory: 'plan_invalid',
+        serviceId: buildQualifiedPluginContributionKey(CURSOR_CLOUD_ACCOUNT_SERVICE),
+        connectedServiceRecovery: 'unavailable',
+        profileId: null,
+        groupId: null,
+        resetsAtMs: null,
+        quotaScope: 'account',
+        planType: null,
+        action: { kind: 'open_url', url: CURSOR_ACCOUNT_DASHBOARD_URL },
+        source: 'stable_provider_message',
+      },
+    },
+  };
 }
 
 /** The host materializes the selected key once; both ACP opens retain that environment. */

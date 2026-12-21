@@ -1,3 +1,4 @@
+import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeDefinition, AgentSessionHostServices } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentRuntimeDiagnosticDataV1Schema, AgentRuntimeJsonValueV1Schema, AgentSessionRuntimeRetryV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
@@ -68,7 +69,14 @@ export function projectAcpOutputDiagnostic(
   text: string,
   turn: NonNullable<Parameters<NonNullable<UpdateCodec['projectOutputDiagnostic']>>[1]>,
 ) {
-  const projected = codec?.projectOutputDiagnostic?.(text, turn);
+  return validateOutputDiagnostic(codec?.projectOutputDiagnostic?.(text, turn));
+}
+
+export function projectAcpOutputFailureNotice(codec: UpdateCodec | undefined, text: string) {
+  return validateOutputDiagnostic(codec?.projectOutputFailureNotice?.(text));
+}
+
+function validateOutputDiagnostic(projected: PluginDiagnosticData | null | undefined) {
   if (!projected) return null;
   const parsed = AgentRuntimeDiagnosticDataV1Schema.safeParse(projected);
   if (!parsed.success) {

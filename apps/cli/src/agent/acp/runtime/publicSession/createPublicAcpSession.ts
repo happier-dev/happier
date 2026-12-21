@@ -130,7 +130,7 @@ import { createAgentInputFilesService } from '@/session/attachments/createAgentI
 import { createPublicAcpPreAcknowledgementBuffer } from './publicAcpPreAcknowledgementBuffer';
 import { deliverAcpSteer, observeAcpSteerReceipt, prepareAcpSteer } from './deliverAcpSteer';
 import { createAcpToolUpdatePolicy } from './acpToolUpdatePolicy';
-import { projectAcpCompletedChildReplay, projectAcpOutputDiagnostic, projectAcpSessionUpdate, projectAcpTerminalEvidence, projectAcpToolChildObservations, publishAcpSessionUpdateDiagnostic, readAcpSessionRetryEvidence, type AcpSessionDiagnosticPublisher } from './sessionUpdateProjection';
+import { projectAcpCompletedChildReplay, projectAcpOutputDiagnostic, projectAcpOutputFailureNotice, projectAcpSessionUpdate, projectAcpTerminalEvidence, projectAcpToolChildObservations, publishAcpSessionUpdateDiagnostic, readAcpSessionRetryEvidence, type AcpSessionDiagnosticPublisher } from './sessionUpdateProjection';
 import { createAcpNativeChildActivity } from './nativeChildActivity';
 import { readAcpRequestErrorCode } from '@/agent/acp/withRetry';
 import { buildUsageObservedMeasurementFromTokenCountMessage } from '../tokenCountForwarding';
@@ -275,6 +275,9 @@ type AcpTransportTermination =
 export type PublicAcpHostLaunchResolver = (
   request: Readonly<Pick<AgentSessionOpenRequest, 'cwd' | 'launchEnvironment'>>,
 ) => PublicAcpHostLaunch | Promise<PublicAcpHostLaunch>;
+type ProjectedBackendMessage = AgentMessage & Readonly<{
+  sessionUpdateProjection?: ReturnType<typeof projectAcpSessionUpdate>;
+}>;
 type ActiveTurn = {
   turnId: string;
   /** Absent for a turn adopted from a crashed runner: its input was admitted there. */
@@ -289,6 +292,7 @@ type ActiveTurn = {
   /** Settles once a host prompt's submission is settled, after its pre-acknowledgement output is admitted. */
   submissionSettlement?: Promise<void>;
   assistantSegmentText: string;
+  outputFailureNotice?: Readonly<{ message: ProjectedBackendMessage; text: string; diagnostic: PluginDiagnosticData }>;
   /** The whole turn's assistant output, across steers and tool calls, for the output-diagnostic projector. */
   assistantTurnText: string;
   /** Continuations sent for a transient failure of this turn (`resolveRecoverableTurnFailureRetryDecision` budget). */
@@ -859,9 +863,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     observed: ReturnType<typeof observeAcpSteerReceipt>;
   }>;
   const nativeSteerReceipts = new WeakMap<ActiveTurn, Set<NativeSteerReceipt>>();
-  type ProjectedBackendMessage = (AgentMessage & Readonly<{
-    sessionUpdateProjection?: ReturnType<typeof projectAcpSessionUpdate>;
-  }>);
   let bufferedMessages: AgentSessionPreAdmissionBuffer<ProjectedBackendMessage> | null = null;
   let bufferedMessageFailure: Exclude<AgentSessionPreAdmissionBufferResult, { status: 'accepted' }> | null = null;
   const readBufferedMessageFailure = () => bufferedMessageFailure;
@@ -1039,6 +1040,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     });
   };
 
+  const sessionUpdates = options.definition?.sessionUpdates;
+  const outputFailureCodec = sessionUpdates?.projectOutputFailureNotice ? sessionUpdates : undefined;
   const usageLimitDeclaration = options.definition?.usageLimitDiagnostic;
   const usageLimitPattern = usageLimitDeclaration ? new RegExp(usageLimitDeclaration.pattern, 'u') : null;
   const selectedAccounts = readConnectedServiceChildSelectionsFromEnv(request.launchEnvironment?.values ?? {});
@@ -1067,10 +1070,20 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     return projectAcpOutputDiagnostic(options.definition?.sessionUpdates, turn.assistantSegmentText,
       { providerSessionId, turnText: turn.assistantTurnText, ...(stopReason ? { stopReason } : {}) });
   };
+  const flushOutputFailureNotice = (turn: ActiveTurn) => {
+    const notice = turn.outputFailureNotice;
+    if (!notice) return;
+    turn.outputFailureNotice = undefined;
+    publish({ kind: 'message-delta', turnId: turn.turnId, channel: 'assistant', text: notice.text }, notice.message);
+  };
   /** The Agent's verdict on a turn it answered (completed or refused): null when the turn succeeded. */
-  const classifyAnsweredTurnFailure = (turn: ActiveTurn, outcome: AcpTurnOutcome | null) =>
-    outcome?.kind === 'completed' || outcome?.kind === 'refused' || !outcome
+  const classifyAnsweredTurnFailure = (turn: ActiveTurn, outcome: AcpTurnOutcome | null) => {
+    if (outcome?.kind === 'completed' && outcome.stopReason === 'end_turn' && turn.outputFailureNotice) {
+      return outcome.diagnostic ?? turn.outputFailureNotice.diagnostic;
+    }
+    return outcome?.kind === 'completed' || outcome?.kind === 'refused' || !outcome
       ? outcome?.diagnostic ?? classifyDeclaredOutputDiagnostic(turn, outcome?.stopReason) : null;
+  };
   /**
    * Continue, once, a turn the Agent answered with a failure it marks `turnFailureContinuation`
    * (transient after the model had answered); the backend keeps the turn open meanwhile. The turn
@@ -1385,15 +1398,21 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   };
   const emitBackendMessage = async (message: ProjectedBackendMessage, turn: ActiveTurn): Promise<void> => {
     const turnId = turn.turnId;
+    if (turn.outputFailureNotice && (message.type === 'model-output' || message.type === 'tool-call'
+      || message.type === 'tool-result' || message.type === 'fs-edit')) flushOutputFailureNotice(turn);
     switch (message.type) {
       case 'model-output': {
         const text = message.textDelta ?? message.fullText ?? '';
-        if (usageLimitDeclaration || options.definition?.sessionUpdates?.projectOutputDiagnostic) {
+        const notice = outputFailureCodec && text && !turn.assistantSegmentText
+          ? projectAcpOutputFailureNotice(outputFailureCodec, text) : null;
+        if (usageLimitDeclaration || outputFailureCodec || sessionUpdates?.projectOutputDiagnostic) {
           turn.assistantSegmentText += text;
           turn.assistantTurnText += text;
           turn.lastModelOutputText = text;
         }
-        if (text) publish({ kind: 'message-delta', turnId, channel: 'assistant', text }, message);
+        // Only the native end_turn can confirm that this was a standalone failure notice.
+        if (notice) turn.outputFailureNotice = { message, text, diagnostic: notice };
+        else if (text) publish({ kind: 'message-delta', turnId, channel: 'assistant', text }, message);
         return;
       }
       case 'native-subagent-chunk':
@@ -1570,8 +1589,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         const verdict = answeredVerdict?.turn === current && answeredVerdict.outcome === outcome ? answeredVerdict : null;
         answeredVerdict = null;
         const failure = current.cancelCause ? null : verdict ? verdict.failure : classifyAnsweredTurnFailure(current, outcome);
+        const notice = current.outputFailureNotice;
+        const consumedNotice = failure === notice?.diagnostic ? notice : undefined;
+        if (!consumedNotice) flushOutputFailureNotice(current);
         if (failure) {
-          publish({ kind: 'turn-failed', turnId: turn.turnId, diagnostic: failure });
+          publish({ kind: 'turn-failed', turnId: turn.turnId, diagnostic: failure }, consumedNotice?.message);
         } else if (outcome?.kind === 'aborted') {
           publish({
             kind: 'turn-cancelled',
@@ -1627,6 +1649,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         await drainPendingPublications();
         const current = activeTurn;
         if (!current || current.turnId !== turn.turnId || disposed || runtimeEnded) return;
+        flushOutputFailureNotice(current);
         publish({
           kind: current.cancelCause || (error instanceof Error && error.name === 'AbortError') ? 'turn-cancelled' : 'turn-failed',
           turnId: turn.turnId,

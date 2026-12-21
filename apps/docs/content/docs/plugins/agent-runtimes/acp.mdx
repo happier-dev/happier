@@ -281,6 +281,14 @@ heuristics. This optional executable contract requires the matching development
 host; it is separate from the ACP wire epoch and a declarative manifest's
 data-only definition.
 
+In 0.3 development source, use `sessionUpdates.projectOutputFailureNotice`
+for an exact account failure your Agent sends as a standalone assistant
+chunk. Return a typed diagnostic for the fixed notice. The host holds the
+chunk until native `end_turn` confirms the failure. If the Agent continues
+with assistant output or foreground tool activity, the host displays the
+original chunk. Carry a supported account repair action in the diagnostic
+so the Session transcript can offer it.
+
 An Agent that identifies a replayable child in its completed delegation
 result can provide `sessionUpdates.readCompletedChildReplay(result)`. Return
 `{ providerSessionId, text }` when the result identifies that exact child, or

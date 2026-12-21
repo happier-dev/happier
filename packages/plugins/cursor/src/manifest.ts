@@ -11,7 +11,7 @@ import { createCursorAgentRuntime } from './agent/runtime/engine.js';
 import { CURSOR_AGENT_SETTINGS_CONTRIBUTION } from './agent/settings.js';
 import { CURSOR_CLI_NATIVE_IMPORT_EXCLUSION } from './agent/externalSessions/cliStore.js';
 import { cursorExternalSessionObservation, cursorExternalSessionsContribution } from './agent/externalSessions/contribution.js';
-import { CURSOR_CLOUD_HISTORY_PURPOSE_ID, CURSOR_CLOUD_ORIGIN, CURSOR_CLOUD_SOURCE_KIND, CURSOR_CONNECTED_ACCOUNT_LAUNCH, CURSOR_NATIVE_PURPOSE_ID } from './agent/connectedAccount.js';
+import { CURSOR_ACCOUNT_DASHBOARD_URL, CURSOR_CLOUD_HISTORY_PURPOSE_ID, CURSOR_CLOUD_ORIGIN, CURSOR_CLOUD_SOURCE_KIND, CURSOR_CONNECTED_ACCOUNT_LAUNCH, CURSOR_NATIVE_PURPOSE_ID } from './agent/connectedAccount.js';
 import { CURSOR_CLOUD_ACCOUNT_SERVICE, CURSOR_CLOUD_SESSION_PURPOSE } from './agent/cloudIdentity.js';
 import { cursorConnectedAccountRuntime, cursorPortableAccountRuntime } from './connectedAccounts/runtime.js';
 
@@ -86,7 +86,7 @@ export const CURSOR_PLUGIN = definePlugin({
           }, {
             id: 'api-key', kind: 'manual', apiKey: true, title: 'API key',
             setup: {
-              url: 'https://cursor.com/dashboard',
+              url: CURSOR_ACCOUNT_DASHBOARD_URL,
               checklist: ['Create a user or service API key in [Cursor Dashboard → API Keys]. Admin keys are not supported.', 'Copy the key and paste it here.'],
               createKeyTitle: 'Open Cursor API keys',
             },

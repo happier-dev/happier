@@ -2223,6 +2223,13 @@ are closed known-field projections; diagnostic admission retains its existing
 strict schema and informational transcript messages keep their existing reader
 contract. See the [author example](../apps/docs/content/docs/plugins/agent-runtimes/acp.mdx#native-update-metadata).
 
+An Agent that emits a fixed account failure as a single assistant chunk can
+identify it with `sessionUpdates.projectOutputFailureNotice`. The ACP turn
+owner holds a matching chunk until `end_turn` confirms it and publishes
+the typed diagnostic through the existing failed-turn path. Further
+assistant output or foreground tool activity releases the held chunk as
+ordinary output. Account repair links stay in the Session transcript.
+
 A declarative ACP runtime can use `nativeChildActivity` when the vendor's
 metadata identifies each child independently. The declaration names the
 client capability and the fields for child start, context, and completion.

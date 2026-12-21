@@ -1260,6 +1260,10 @@ function writePublicComposerAgent(dir: string): string {
                 updateRaw(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } });
               } else {
                 if (input === 'text') update(sessionId, 'Cursor reply');
+                if (input === 'billing' || input === 'billing-followed-by-text') {
+                  update(sessionId, '\\n\\nAdd a payment method to continue');
+                  if (input === 'billing-followed-by-text') update(sessionId, ' is the notice shown in the example.');
+                }
                 if (input === 'tools' || input === 'text') {
                   updateRaw(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'native-read-' + input, title: 'Read file', kind: 'read', status: 'in_progress', rawInput: { path: 'file.txt' } });
                   updateRaw(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: 'native-read-' + input, status: 'completed', rawOutput: { text: 'tool output' } });
@@ -2578,6 +2582,7 @@ describe('createPublicAcpSession', () => {
           if (scope === 'finite') {
             for (const [input, expected] of [
               ['text', 'run-complete'], ['empty', 'cursor_empty_provider_response'], ['limited', 'acp_turn_failed'],
+              ['billing', 'cursor_payment_method_required'],
             ] as const) {
               const run = await createExecutionRunHostBackendFromConversationRuntime({
                 request: { ...request, input: { text: input } }, openConversation: () => openConversation(input),
@@ -2588,6 +2593,7 @@ describe('createPublicAcpSession', () => {
                 await vi.waitFor(() => expect(events.find(event => event.kind === 'run-complete' || event.kind === 'run-failed'))
                   .toMatchObject(expected === 'run-complete' ? { kind: expected } : { kind: 'run-failed', diagnostic: { code: expected } }));
                 if (input === 'text') expect(events).toContainEqual(expect.objectContaining({ kind: 'output-delta', text: 'Cursor reply' }));
+                if (input === 'billing') expect(events.some(event => event.kind === 'output-delta')).toBe(false);
                 if (input === 'limited') expect(events.find(event => event.kind === 'run-failed'))
                   .toMatchObject({ diagnostic: { details: { stopReason: 'max_tokens' } } });
               } finally { watch.dispose(); await run.dispose(); }
@@ -2611,6 +2617,7 @@ describe('createPublicAcpSession', () => {
               for (const [input, expected] of [
                 ['text', 'turn-complete'], ['empty', 'cursor_empty_provider_response'], ['tools', 'cursor_empty_provider_response'],
                 ['limited', 'acp_turn_failed'], ['cancelled', 'turn-cancelled'], ['refused', 'acp_turn_refused'],
+                ['billing', 'cursor_payment_method_required'], ['billing-followed-by-text', 'turn-complete'],
               ] as const) {
                 const turnId = `cursor-${input}`;
                 await expect(conversation.send({ inputIds: [turnId], input: { text: input },
@@ -2625,6 +2632,24 @@ describe('createPublicAcpSession', () => {
                   .toMatchObject(expected === 'turn-complete' ? { kind: expected } : expected === 'turn-cancelled'
                     ? { kind: expected, cause: 'user' } : { kind: 'turn-failed', diagnostic: { code: expected } }));
                 if (input === 'text') expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'Cursor reply', turnId }));
+                if (input === 'billing' || input === 'billing-followed-by-text') {
+                  const assistantText = events.flatMap(event => event.kind === 'message-delta' && event.turnId === turnId
+                    && event.channel === 'assistant' ? [event.text] : []).join('');
+                  if (input === 'billing-followed-by-text') {
+                    expect(assistantText.trim()).toBe('Add a payment method to continue is the notice shown in the example.');
+                  } else {
+                    expect(assistantText).toBe('');
+                    const failure = events.find(event => event.kind === 'turn-failed' && event.turnId === turnId);
+                    if (failure?.kind !== 'turn-failed') throw new Error('Expected the billing refusal');
+                    expect(failure.diagnostic.details).toMatchObject({ runtimeAuthClassification: {
+                      kind: 'plan', quotaScope: 'account', serviceId: 'happier.agent.cursor/cursor-account',
+                    } });
+                    const issue = classifyPrimarySessionRuntimeIssue({ provider: 'cursor', cause: 'session_error', error: failure.diagnostic });
+                    expect(issue).toMatchObject({ code: 'cursor_payment_method_required', status: 'failed', usageLimit: {
+                      quotaScope: 'account', action: { kind: 'open_url', url: 'https://cursor.com/dashboard' },
+                    } });
+                  }
+                }
                 if (input === 'text' || input === 'tools') {
                   const call = events.find(event => event.kind === 'tool-call' && event.turnId === turnId);
                   expect(call).toMatchObject({ kind: 'tool-call' });

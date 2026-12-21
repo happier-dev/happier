@@ -12,7 +12,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { CURSOR_API_KEY_ENV } from '../auth/status.js';
-import { selectCursorAcpAuthentication } from '../connectedAccount.js';
+import { projectCursorAccountOutputFailure, selectCursorAcpAuthentication } from '../connectedAccount.js';
 import { buildCursorEndpointArgs, readCursorRuntimeSettings } from '../settings.js';
 import { createCursorAcpRuntimeExtensions } from './extensions/index.js';
 import { resolveCursorGeneratedMediaRoot } from './mediaRoot.js';
@@ -28,6 +28,7 @@ export const CURSOR_ACP_RUNTIME_DEFINITION = Object.freeze({
   mcp: Object.freeze({ policy: 'pass_through' }),
   sessionUpdates: Object.freeze({
     project: () => null,
+    projectOutputFailureNotice: projectCursorAccountOutputFailure,
     projectOutputDiagnostic: (_text, turn) => {
       if (turn?.turnText !== '') return null;
       switch (turn.stopReason) {
