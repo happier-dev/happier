@@ -161,7 +161,7 @@ function publishAccountEncryptionInvalidation(options: AccountEncryptionInvalida
     } else {
         accountEncryptionModeReads.reset();
         accountEncryptionIdentityReads.reset();
-        if (event.reason !== 'transport-withdrawal') preSocketBootWitnesses.clear();
+        if (event.reason !== 'transport-withdrawal' && event.reason !== 'scope-reset') preSocketBootWitnesses.clear();
     }
     for (const projection of accountEncryptionModeHomeRevisions.values()) {
         if (accountEncryptionInvalidationAffectsHome(projection.home, event.home)) {
