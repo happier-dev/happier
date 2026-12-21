@@ -6,7 +6,9 @@ import { createRoot } from 'react-dom/client';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { expect, it, vi } from 'vitest';
 
+import { finishLaunchCurtain } from '@/boot/launchCurtain';
 import { runAppBootSequence } from '@/boot/runAppBootSequence';
+import { LaunchCurtain } from '@/components/appShell/workspace/AppLaunchState';
 import { WelcomeDecisionPanel } from '@/components/onboarding/preAuth/WelcomeDecisionPanel';
 import { UnauthenticatedSplitShell } from '@/components/onboarding/unauthShell/UnauthenticatedSplitShell';
 import { StepMotionStage, useStepMotionStage } from '@/components/ui/motion/stepMotion/StepMotionStage';
@@ -38,10 +40,11 @@ vi.mock('react-native-unistyles', async () => {
     return createUnistylesMock();
 });
 it.each([
+    // The curtain starts once per page; exercise it before any curtain-free mounts.
+    { width: 390, canPaint: false, input: 'Still' },
     { width: 1440, canPaint: true, input: 'built' },
     { width: 390, canPaint: true, input: 'unbuilt' },
     { width: 390, canPaint: true, input: 'Escape' },
-    { width: 390, canPaint: false, input: 'Still' },
 ])('first Welcome layout accepts $input input (renderer ready: $canPaint)', async ({ width, canPaint, input }) => {
     const segments = ['(app)', 'index'];
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -53,11 +56,34 @@ it.each([
     document.body.append(box);
     const root = createRoot(box);
     const frame = { x: 0, y: 0, width, height: 844 };
+    let reportLayout = () => {};
+    if (!canPaint) {
+        // JSDOM has no layout engine. Deliver the first layout after checking the pre-layout state.
+        const layoutReady = new Promise<void>(resolve => { reportLayout = resolve; });
+        vi.stubGlobal('ResizeObserver', class {
+            constructor(private readonly report: (entries: Array<{ target: Element }>) => void) {}
+            observe(target: Element) { void layoutReady.then(() => this.report([{ target }])); }
+            unobserve() {}
+            disconnect() {}
+        });
+    }
     const restoreGraphics = installFirstOpenWebGraphics(frame.width, frame.height);
     const onAction = vi.fn();
     const animate = vi.fn(() => ({ onfinish: null, cancel: vi.fn() }));
+    let finishCurtainFade = () => {};
+    const curtainFade = vi.fn(() => ({
+        finished: new Promise<void>(resolve => { finishCurtainFade = resolve; }),
+        cancel() {},
+    }));
     const originalAnimate = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate');
-    Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: animate });
+    Object.defineProperty(HTMLElement.prototype, 'animate', {
+        configurable: true,
+        value: function (this: HTMLElement) {
+            return this.dataset.testid === 'launch-curtain' ? curtainFade() : animate();
+        },
+    });
+    const offsetWidth = !canPaint ? vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(frame.width) : null;
+    const offsetHeight = !canPaint ? vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(frame.height) : null;
     const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
         .mockImplementation(function (this: HTMLElement) {
             if (this.dataset.testid === 'welcome-scan-existing-home') return new DOMRect(40, 660, 290, 50);
@@ -105,9 +131,11 @@ it.each([
         return mount && opening && Host ? <Host opening={opening}>{ready ? <Destination /> : null}</Host> : null;
     }
     try {
+        if (!canPaint) document.documentElement.classList.add('launch-planet');
         await act(async () => root.render(
             <SafeAreaProvider initialMetrics={{ frame, insets: { top: 0, right: 0, bottom: 0, left: 0 } }}>
                 <StepMotionStage><BootFixture /></StepMotionStage>
+                {!canPaint ? <LaunchCurtain /> : null}
             </SafeAreaProvider>,
         ));
         const scene = () => box.querySelector('[data-testid="first-open.scene"]');
@@ -162,19 +190,36 @@ it.each([
         if (canPaint) expect(readBuildReady()).toBe(true);
         animate.mockClear();
         clock.mockReturnValue(1000);
-        await act(async () => commitLayout());
-        expect(readOpeningSeenAt()).toEqual(expect.any(Number));
-        expect(login().closest('[style*="opacity: 0;"]')).toBeNull();
         if (!canPaint) {
+            await act(async () => reportLayout());
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(readOpeningSeenAt()).toEqual(expect.any(Number));
+            });
             expect(scene()).toBeNull();
             expect(animate).not.toHaveBeenCalled();
+            const curtain = () => box.querySelector('[data-testid="launch-curtain"]');
+            expect(curtain()).toBeTruthy();
+            expect(held?.style.opacity, 'Welcome is hidden while the Loading mark is present').toBe('0');
+            await act(async () => releaseFonts?.());
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(curtainFade).toHaveBeenCalledOnce();
+            });
+            expect(curtain()).toBeTruthy();
+            expect(held?.style.opacity, 'Welcome is hidden while the Loading mark is leaving').toBe('0');
+            await act(async () => finishCurtainFade());
+            expect(curtain()).toBeNull();
+            expect(Number(held?.style.opacity)).toBeGreaterThan(0);
             await act(async () => login().click());
             expect(onAction).toHaveBeenCalledOnce();
-            await act(async () => releaseFonts?.());
             expect(scene()).toBeNull();
             expect(animate).not.toHaveBeenCalled();
             return;
         }
+        await act(async () => commitLayout());
+        expect(readOpeningSeenAt()).toEqual(expect.any(Number));
+        expect(login().closest('[style*="opacity: 0;"]')).toBeNull();
         expect(scene()).toBeTruthy();
         const openingCanvas = scene()?.querySelector('canvas[data-glyph-linked=true]');
         const visibleCanvases = Array.from(box.querySelectorAll<HTMLCanvasElement>('canvas[data-glyph-linked=true][data-glyph-first-draw-ms]'))
@@ -211,11 +256,14 @@ it.each([
             await boot;
             releaseOpening?.();
             root.unmount();
+            if (!canPaint) finishLaunchCurtain();
         });
         fontsLoaded.mockRestore();
         clock.mockRestore();
         box.remove();
         bounds.mockRestore();
+        offsetWidth?.mockRestore();
+        offsetHeight?.mockRestore();
         if (originalAnimate) Object.defineProperty(HTMLElement.prototype, 'animate', originalAnimate);
         else Reflect.deleteProperty(HTMLElement.prototype, 'animate');
         setReducedMotionPreferenceOverride(null);

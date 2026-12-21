@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { Animated, AppState, Platform, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import type { WelcomePlanetState } from '@happier-dev/brand/planet-placement';
 
-import { takeLaunchCurtainMark, useLaunchCurtainHold } from '@/boot/launchCurtain';
+import { takeLaunchCurtainMark, useLaunchCurtainHold, useLaunchCurtainState } from '@/boot/launchCurtain';
 import type { GlyphSurfaceReadiness } from '@/components/atmosphere/glyph/glyphSurfaceTypes';
 import type { WelcomeEntryViewModel } from '@/components/onboarding/preAuth/WelcomeEntryView';
 import { useStepMotionStage } from '@/components/ui/motion/stepMotion/StepMotionStage';
@@ -33,6 +33,9 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
     const activePlay = useRef(false);
     const readiness = useRef<GlyphSurfaceReadiness | null>(null);
     const [phase, setPhase] = useState<Phase>('preparing');
+    const curtainState = useLaunchCurtainState();
+    // Still can lay out, paint and release its curtain hold while the Loading mark is still leaving.
+    const stillBehindCurtain = phase === 'still' && curtainState !== 'gone';
     const [opacity] = useState(() => new Animated.Value(1));
     const [replica, setReplica] = useState<number | null>(null);
     const [replicaClosed, setReplicaClosed] = useState(false);
@@ -170,11 +173,11 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
     }, [acknowledgeContent, decision, fadeToRest, recordLayout, scene, settle, skip, stage]);
 
     useEffect(() => {
-        if (phase !== 'still') return;
+        if (phase !== 'still' || stillBehindCurtain) return;
         const fade = Animated.timing(opacity, { toValue: 1, duration: 200, useNativeDriver: Platform.OS !== 'web' });
         fade.start(({ finished }) => { if (finished) settle(); });
         return () => fade.stop();
-    }, [opacity, phase, settle]);
+    }, [opacity, phase, settle, stillBehindCurtain]);
 
     useEffect(() => {
         if (!playing || !scene) return;
@@ -202,7 +205,7 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
     const waitsForPaint = decision !== 'overlay-eligible' && !destinationPainted;
     useLaunchCurtainHold((decision !== 'overlay-eligible' && phase === 'preparing') || (waitsForPaint && planetMounted && !playing));
     const Scene = scene?.FirstOpenScene;
-    const holdingDestination = decision === 'in-app' && phase === 'preparing';
+    const holdingDestination = (decision === 'in-app' && phase === 'preparing') || stillBehindCurtain;
     return (
         <View style={bootPending ? [StyleSheet.absoluteFill, { opacity: 0 }] : { flex: 1, position: 'relative' }}
             pointerEvents={bootPending ? 'none' : undefined}>
