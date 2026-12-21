@@ -137,7 +137,7 @@ function typecheckTreeCommit(git, tree, parent) {
 }
 
 /** One batched object read: `undefined` for an absent spec, otherwise the blob text. */
-function readBlobs(repo, specs) {
+export function readBlobs(repo, specs, { binary = false } = {}) {
   if (!specs.length) return [];
   const batch = execFileSync('git', ['cat-file', '--batch'], { cwd: repo, env: gitEnv(), input: `${specs.join('\n')}\n`, maxBuffer: 2 ** 31 - 1 });
   const blobs = [];
@@ -146,7 +146,8 @@ function readBlobs(repo, specs) {
     const header = batch.subarray(offset, headerEnd).toString('utf8');
     if (header.endsWith(' missing')) { blobs.push(undefined); offset = headerEnd + 1; continue; }
     const size = Number(header.split(' ')[2]);
-    blobs.push(batch.subarray(headerEnd + 1, headerEnd + 1 + size).toString('utf8'));
+    const bytes = batch.subarray(headerEnd + 1, headerEnd + 1 + size);
+    blobs.push(binary ? bytes : bytes.toString('utf8'));
     offset = headerEnd + 1 + size + 1;
   }
   return blobs;

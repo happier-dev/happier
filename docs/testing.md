@@ -2630,6 +2630,15 @@ after the broker grants it. A definitive pre-grant refusal can be reconsidered
 when the broker reports relevant capacity. A lost outcome after a possible
 grant is terminal.
 
+New Linux exact requests carry the selected tree's dependency install keys.
+The worker checks its own revision cache before checkout. A request without
+a matching key for the worker runtime counts as cold. A cold phase reserves
+the measured install writes and checkout space together on each affected
+filesystem. A warm phase reserves checkout space alone. The worker still
+selects and pins dependencies from the materialized tree. A cache miss at
+that point needs disk admission unless the phase already holds that space.
+The install reservation ends when preparation finishes.
+
 On a rotational worker, an exact phase holds the write turn through checkout
 and dependency preparation. It yields the turn before running the test or
 compiler, while its checkout space, memory and CPU reservations remain active

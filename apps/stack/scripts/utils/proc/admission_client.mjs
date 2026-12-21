@@ -385,7 +385,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
   locks = [], noWait = false, queueFirst = false, requireInherited = false, failureId, repoDir = process.cwd(),
   cpuCost = resolveAdmissionCpuCost(className), projects, component, entry, exactPreparationScope, readJobPeakKiB,
   treeIds = [], selectedFiles = [], commandArgs = process.argv, measureFullCoherenceMemory = false, measureCompilerMemory = false,
-  exactAdmission, legacyExactCompilerCheckout = false, capacityWatchId, capacityHeadId,
+  exactAdmission, legacyExactCompilerCheckout = false, legacyRevisionInstall, capacityWatchId, capacityHeadId,
   cacheBaseDir = process.env.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes, scratchRoot, outputRoot, env = process.env, signal,
   settleStalledPayload = false, deferStallSettlement = false, appSeatUnit, handleProcessSignals = true } = {}, action) {
   if (typeof action !== 'function') throw new TypeError('Admission requires a task callback');
@@ -572,7 +572,9 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     const effectiveScratch = env.P03_COMMIT_TREE_WORK_DIR || env.TMPDIR;
     // A caller naming a separate staging root can write outside command
     // scratch. Its reservation must not be credited for the parent's scratch.
-    const diskScratch = !scratchRoot && commandScratch && effectiveScratch === commandScratch ? commandScratch : undefined;
+    const exactCheckout = exactAdmission || legacyRevisionInstall;
+    const diskScratch = !scratchRoot && commandScratch && (exactCheckout || effectiveScratch === commandScratch)
+      ? commandScratch : undefined;
     const requireDiskFloor = resourceClass === 'gate-entry-loads' && env.HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR === '1';
     // Keep the legacy validation shape on the wire until the retained broker
     // has succeeded. The new broker uses resourceClass for the gate footprint.
@@ -581,7 +583,13 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     // existing pre-payload write turn without changing compiler sizing.
     const diskClass = resourceClass === 'gate-entry-loads' || legacyExactCompilerCheckout
       ? 'validation' : resolveAdmissionDiskClass(className);
+    let revisionInstall;
+    if (exactCheckout && diskScratch && cacheBaseDir) {
+      const { estimateBasisInstallDisk } = await import('../../build/source_revision_install_disk.mjs');
+      revisionInstall = await estimateBasisInstallDisk(exactAdmission?.revisionInstall ?? legacyRevisionInstall, env);
+    }
     const request = { kind: 'acquire', className: diskClass, resourceClass, floorKiB,
+      ...(revisionInstall ? { revisionInstall } : {}),
       ...(exactAdmission && capacityWatchId ? { capacityWatchId, ...(capacityHeadId ? { capacityHeadId } : {}),
         ...(exactAdmission.capacityOfferId ? { capacityOfferId: exactAdmission.capacityOfferId } : {}) } : {}),
       ...(measurementKiB ? { compilerMemoryMeasurement: true } : compilerScopeBudget ? {
@@ -726,7 +734,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               if (response.diskReservations) socket.write(JSON.stringify({
                 kind: 'slot-disk-reservations', reservations: response.diskReservations,
                 ...(diskScratch || scratchRoot || outputRoot ? { request: { repoDir, cacheBaseDir, className: diskClass, resourceClass, diskScratch, outputRoot,
-                  minimumFreeBytes: request.minimumFreeBytes, scratchRoot: request.scratchRoot } } : {}),
+                  minimumFreeBytes: request.minimumFreeBytes, scratchRoot: request.scratchRoot, revisionInstall } } : {}),
               }) + '\n');
               if (settleStalledPayload || releaseAddress) {
                 const lines = createInterface({ input: socket });
@@ -778,7 +786,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
               ...(compilerScopeBudget || pinnedHostFloorKiB > 0 ? { recheckHostMemoryFloor: true } : {}) }) + '\n');
           }
           if (response.kind === 'admitted' && response.inheritedSlot !== undefined) {
-            if (requiredAdditionalBytes > 0) {
+            if (requiredAdditionalBytes > 0 && (className !== 'dependency-install' || response.coveredInstallBytes !== requiredAdditionalBytes)) {
               throw new AdmissionRefusal('HSTACK_DISK_UNAVAILABLE', 'broker inherited compute capacity without reserving the requested disk');
             }
             if (measurementKiB) {
@@ -1135,6 +1143,7 @@ export async function projectExactAdmission({ repoDir, request, phase }) {
   const judgment = await admissionJudgment({ repoDir, component, commandArgs: command,
     selectedFiles: tests.map(file => join(component, file)), treeIds: [tree], projects });
   return { ...identity, className, projects, judgment, requiredTools,
+    ...(request.revisionInstalls?.[tree] ? { revisionInstall: request.revisionInstalls[tree] } : {}),
     exactPreparationScope: request.cliTestPreparations?.[tree]?.scope,
     cpuCost: resolveAdmissionCpuCost(className, command),
     measureCompilerMemory: measureCliCompilerMemory === true,
@@ -1159,6 +1168,7 @@ function readExactAdmission(encoded, { className, requiredTools, failureId, capa
     throw new Error('Invalid exact admission envelope');
   }
   return { component, entry, projects, cpuCost, measureCompilerMemory, explicitVitestArg, finiteDirectVitest, exactPreparationScope,
+    ...(facts.revisionInstall ? { revisionInstall: facts.revisionInstall } : {}),
     ...(capacityOfferId !== undefined ? { capacityOfferId } : {}),
     judgment: { treeIds: judgment.treeIds, commandDigest: judgment.commandDigest } };
 }
@@ -1251,10 +1261,16 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
     const continuation = nativeReentry ? args.slice(2) : [command, ...args];
     const waitsForExactLaunch = exactAdmission && continuation[0] === process.execPath && continuation[1] === exactScopePath
       && continuation[2] === '--admitted' && continuation[3] === options.failureId;
-    const legacyExactCompilerCheckout = continuation[0] === process.execPath && continuation[1] === exactTreePath
-      && continuation[2] === '--admitted' && isTypeScriptCompilationClass(options.className);
+    const legacyExact = continuation[0] === process.execPath && continuation[1] === exactTreePath
+      && continuation[2] === '--admitted';
+    const legacyExactCompilerCheckout = legacyExact && isTypeScriptCompilationClass(options.className);
+    // Older paired launches and already parked controller offers lack hints.
+    // They still need a cold reservation on their next worker admission.
+    const legacyRevisionInstall = legacyExact && runEnv.HAPPIER_GIT_WORKER_REQUEST
+      ? JSON.parse(await readFile(runEnv.HAPPIER_GIT_WORKER_REQUEST, 'utf8')).revisionInstalls?.[continuation[4]] ?? {}
+      : undefined;
     const admission = { ...identity, ...options, ...exactAdmission, commandArgs, settleStalledPayload, exactAdmission,
-      legacyExactCompilerCheckout, deferStallSettlement: waitsForExactLaunch,
+      legacyExactCompilerCheckout, legacyRevisionInstall, deferStallSettlement: waitsForExactLaunch,
       cpuCost: exactAdmission?.cpuCost ?? resolveAdmissionCpuCost(options.className, authoredArgs ?? args),
     };
     const runPrepared = async (env, signal, onProgress, beginStallSettlement) => {

@@ -11,7 +11,8 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { brokerAddress, createAdmissionBroker, readAdmissionMemorySample } from './admission_broker.mjs';
-import { connectAdmissionBroker, projectExactAdmission, requestAdmissionSample, runAdmittedTask, runAdmissionClient, runAdmissionCommand, watchAdmissionSamples } from './admission_client.mjs';
+import { connectAdmissionBroker, projectExactAdmission, requestAdmissionSample, runAdmittedTask, runAdmissionClient, runAdmissionCommand, watchAdmissionSamples, setCommitAdmissionDiskIdle } from './admission_client.mjs';
+import { revisionInstallDir, revisionInstallDiskDemand } from '../../build/source_revision_install.mjs';
 import * as admissionMemory from './admission_memory.mjs';
 import { slotAddress } from './admission_socket.mjs';
 import { tryWorkspaceBuildResources, withWorkspaceBuildResources } from './workspace_build_admission.mjs';
@@ -5898,6 +5899,105 @@ test('discounts only disk blocks already written in the running job scratch', li
   const started = await next.admit();
   await started.release();
   await holder.release();
+});
+
+test('exact admission reserves a cold revision install before checkout, only once through preparation', linux, async t => {
+  const floor = 8_600_000_000;
+  const checkout = workerDiskAdditionalBytes('validation');
+  let availableBytes = floor + checkout;
+  const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+    observeFilesystem: () => ({ device: String(fs.statSync(request.repoDir).dev), availableBytes }),
+  });
+  const { root } = await fixture(t, { admitDisk: disk, checkDisk: disk, readRotationalDisk: () => false });
+  const scratch = join(root, 'scratch');
+  await mkdir(scratch, { mode: 0o700 });
+  const env = { HAPPIER_STACK_STORAGE_DIR: root, HAPPIER_STACK_PM_CACHE_BASE_DIR: root, TMPDIR: scratch,
+    HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: String(floor) };
+  const treesRoot = join(root, 'source-revision-trees');
+  const demand = revisionInstallDiskDemand(treesRoot, env);
+  const installIdentity = 'b'.repeat(64);
+  const tree = 'a'.repeat(40);
+  const request = { green: tree, command: ['node', '--test', 'test.mjs'], tests: [], component: '.',
+    resourceClass: 'focused-validation', revisionInstalls: { [tree]: { nodeAbi: process.versions.modules, [process.arch]: installIdentity } } };
+  const exactAdmission = await projectExactAdmission({ repoDir: root, phase: 'GREEN', request });
+  const options = { root, className: request.resourceClass, floorKiB: 10, machine: 'fixture', repoDir: root,
+    env, cacheBaseDir: root, noWait: true, exactAdmission };
+  const source = join(scratch, 'GREEN');
+  const install = (env, overrides) => runAdmittedTask({ root, repoDir: source, machine: 'fixture', env,
+    className: 'dependency-install', floorKiB: 10, ...demand, ...overrides }, () => 'installed');
+  const shortage = { code: 'HSTACK_DISK_UNAVAILABLE' };
+  const beforeCheckout = () => assert.rejects(runAdmittedTask(options, () => assert.fail('checkout started')), shortage);
+  await beforeCheckout();
+  // An older controller can retain an offer across a native client upgrade.
+  const { revisionInstall, ...parked } = exactAdmission;
+  await assert.rejects(runAdmittedTask({ ...options, exactAdmission: parked },
+    () => assert.fail('unprojected checkout started')), shortage);
+  const dir = revisionInstallDir(treesRoot, installIdentity);
+  await mkdir(join(dir, 'node_modules'), { recursive: true });
+  const marker = join(dir, '.happier-revision-tree.json');
+  await writeFile(marker, JSON.stringify({ installIdentity, binPaths: ['node_modules/.bin/missing'] }));
+  await beforeCheckout();
+  availableBytes += demand.requiredAdditionalBytes;
+  await runAdmittedTask(options, async granted => {
+    await mkdir(source);
+    await assert.rejects(install(granted, { scratchRoot: join(root, 'other') }), shortage);
+    assert.equal(await install(granted), 'installed');
+    await setCommitAdmissionDiskIdle(granted, true);
+    assert.equal(await install(granted, { scratchRoot: join(root, 'other') }), 'installed',
+      'the install window must be free after preparation');
+  });
+  availableBytes = floor + checkout;
+  await writeFile(marker, JSON.stringify({ installIdentity, binPaths: [] }));
+  await assert.rejects(runAdmittedTask({ ...options, exactAdmission: { ...exactAdmission,
+    revisionInstall: { ...exactAdmission.revisionInstall, nodeAbi: 'other' } } }, () => assert.fail('wrong ABI reused')), shortage);
+  await runAdmittedTask(options, async granted => {
+    // A warm estimate does not authorize an install if the pin subsequently misses.
+    await assert.rejects(install(granted), shortage);
+  });
+});
+
+test('exact installation checks store capacity separately and counts a shared staging device once', linux, async () => {
+  const floor = 8_600_000_000;
+  const checkout = workerDiskAdditionalBytes('validation');
+  const demand = revisionInstallDiskDemand('/fixture/staging', {});
+  const install = demand.requiredAdditionalBytes;
+  const options = { repoDir: '/fixture/checkout', diskScratch: '/fixture/checkout', minimumFreeBytes: floor,
+    commandClass: 'validation', revisionInstall: demand,
+    observeFilesystem: path => path === '/fixture/checkout'
+      ? { device: 'checkout', availableBytes: floor + checkout + install }
+      : { device: 'store', availableBytes: floor + install } };
+  assert.equal((await inspectWorkerDiskBudget(options)).admitted, true);
+  const refused = await inspectWorkerDiskBudget({ ...options, reservations: new Map([['store', 1]]) });
+  assert.deepEqual(refused.reservedCapacity, { device: 'store', requiredBytes: floor + install, availableBytes: floor + install - 1 });
+});
+
+test('paired exact disk wait fits after a sibling publishes the requested installation', linux, async t => {
+  const floor = 8_600_000_000;
+  const checkout = workerDiskAdditionalBytes('validation');
+  let declined;
+  const disk = request => {
+    declined = request;
+    return inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+      observeFilesystem: () => ({ device: 'root', availableBytes: floor + checkout }) });
+  };
+  const { root } = await fixture(t, { admitDisk: disk, checkDisk: disk });
+  const tree = 'd'.repeat(40);
+  const installIdentity = 'e'.repeat(64);
+  const workerRequest = join(root, 'request.json');
+  await writeFile(workerRequest, JSON.stringify({ revisionInstalls: { [tree]: { nodeAbi: process.versions.modules, [process.arch]: installIdentity } } }));
+  const env = { HAPPIER_STACK_STORAGE_DIR: root, TMPDIR: root, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: root,
+    HAPPIER_GIT_WORKER_REQUEST: workerRequest, HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: String(floor) };
+  const entry = fileURLToPath(new URL('../../../../../scripts/testing/runExactTree.mjs', import.meta.url));
+  const offer = () => runAdmissionCommand({ root, repoDir: root, cacheBaseDir: root, machine: 'fixture', env,
+    noWait: true, className: 'focused-validation', floorKiB: 10, command: process.execPath,
+    args: [entry, '--admitted', 'GREEN', tree], treeIds: [tree] });
+  assert.equal(await offer(), 75);
+  const dir = revisionInstallDir(join(root, 'source-revision-trees'), installIdentity);
+  await mkdir(join(dir, 'node_modules'), { recursive: true });
+  await writeFile(join(dir, '.happier-revision-tree.json'), JSON.stringify({ installIdentity, binPaths: [] }));
+  assert.equal((await disk(declined)).admitted, true, 'the waiting offer must not require a second cold installation');
+  await writeFile(workerRequest, '{}');
+  assert.equal(await offer(), 75, 'older paired launches have no proof of a reusable installation');
 });
 
 test('an inherited cold install uses measured checkout blocks before refusing the write window', linux, async t => {

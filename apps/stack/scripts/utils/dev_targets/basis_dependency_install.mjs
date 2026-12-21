@@ -1,11 +1,10 @@
-import { join } from 'node:path';
 import {
   pinExistingRevisionInstall, prepareRevisionInstall, readRevisionInstallWorkspaceLinks,
   releaseRevisionInstallPins, revisionInstallDir, revisionInstallDiskDemand, REVISION_DEPENDENCIES_MISMATCH_CODE,
 } from '../../build/source_revision_install.mjs';
 import { inspectDependencyInputs, withDependencyInstallAdmission, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
 import { JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE } from '../proc/jsonOwnerFileLock.mjs';
-import { resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
+import { basisTreesRoot } from '../../build/source_revision_install_disk.mjs';
 
 /** A cold basis lends staging tools under the target writer. The payload
  * mounts the pinned publication after the install grant has been released. */
@@ -14,7 +13,7 @@ export async function withBasisDependencyInstall({
   snapshotRepo, retainedPins, mutation, needsBasis = async () => true, useCurrent,
 }, consume) {
   const pins = retainedPins ?? [];
-  const treesRoot = join(resolveStacksStorageRoot(env), 'source-revision-trees');
+  const treesRoot = basisTreesRoot(env);
   const withWriter = (env, signal, action, wait = true) =>
     withDependencyRefreshLock({ ...mutation, installDir: repoDir, env, signal, wait }, action);
   const prepare = (env, signal, snapshotOnly) => prepareRevisionInstall({

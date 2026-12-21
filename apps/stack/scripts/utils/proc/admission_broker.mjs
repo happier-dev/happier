@@ -389,6 +389,17 @@ const requestsDiskWrite = request => {
 };
 const holdsDiskWrite = slot => slot && !slot.diskIdle && (slot.recoveringDisk || slot.diskReservations?.length > 0);
 const releasesDiskSpaceWhenIdle = slot => slot.diskRequest?.resourceClass === 'gate-entry-loads';
+const heldDiskBytes = (slot, entry) => entry.bytes - (slot.diskIdle ? entry.installBytes ?? 0 : 0);
+
+function coversRevisionInstall(slot, request) {
+  const install = slot?.diskRequest?.revisionInstall;
+  return install && !slot.diskIdle && request.className === 'dependency-install'
+    && request.requiredAdditionalBytes === install.requiredAdditionalBytes
+    && request.cacheBaseDir === install.cacheBaseDir && request.scratchRoot === install.scratchRoot
+    && dirname(request.repoDir) === slot.diskRequest.diskScratch
+    && (request.minimumFreeBytes ?? 0) <= (slot.diskRequest.minimumFreeBytes ?? 0)
+    && slot.diskReservations.some(entry => entry.installBytes === install.requiredAdditionalBytes);
+}
 const execFileAsync = promisify(execFile);
 
 function privateDiskScratch(path) {
@@ -410,8 +421,8 @@ function inheritedDiskScratch(pid) {
   }
 }
 
-function diskSlotRequest({ repoDir, cacheBaseDir, className, resourceClass, minimumFreeBytes, requiredAdditionalBytes, scratchRoot, diskScratch, outputRoot }) {
-  return { repoDir, cacheBaseDir, className, resourceClass, minimumFreeBytes, requiredAdditionalBytes, scratchRoot, diskScratch, outputRoot };
+function diskSlotRequest({ repoDir, cacheBaseDir, className, resourceClass, minimumFreeBytes, requiredAdditionalBytes, scratchRoot, diskScratch, outputRoot, revisionInstall }) {
+  return { repoDir, cacheBaseDir, className, resourceClass, minimumFreeBytes, requiredAdditionalBytes, scratchRoot, diskScratch, outputRoot, revisionInstall };
 }
 
 function diskIdlePath(slot) {
@@ -996,7 +1007,7 @@ export function createAdmissionBroker({ root,
           clearsShortfall = reason.diskGate === 'rotational-writer' ? holdsDiskWrite(slot)
             : device !== undefined && !(slot.diskIdle && releasesDiskSpaceWhenIdle(slot))
               && slot.diskReservations?.some(entry => entry.device === device
-              && entry.bytes >= reason.requiredBytes - reason.availableBytes);
+              && heldDiskBytes(slot, entry) >= reason.requiredBytes - reason.availableBytes);
           break;
       }
       if (!clearsShortfall) continue;
@@ -1719,7 +1730,7 @@ export function createAdmissionBroker({ root,
         if (!held) continue;
         const { stdout } = await execFileAsync('du', ['-skx', '--', path], { signal });
         const bytes = Number(stdout.split(/\s/u, 1)[0]) * 1024;
-        if (Number.isSafeInteger(bytes) && bytes > 0) credits.set(slot, { device, bytes: Math.min(bytes, held.bytes) });
+        if (Number.isSafeInteger(bytes) && bytes > 0) credits.set(slot, { device, bytes: Math.min(bytes, held.bytes - (held.installBytes ?? 0)) });
       } catch (error) {
         if (error.code !== 'ENOENT') failure = error;
       }
@@ -1761,8 +1772,8 @@ export function createAdmissionBroker({ root,
     for (const slot of slots.values()) {
       if (slot === item.slot || (slot.diskIdle && releasesDiskSpaceWhenIdle(slot))) continue;
       recoveringDisk ||= slot.recoveringDisk === true;
-      for (const { device, bytes } of slot.diskReservations ?? []) {
-        reservations.set(device, (reservations.get(device) ?? 0) + bytes);
+      for (const entry of slot.diskReservations ?? []) {
+        reservations.set(entry.device, (reservations.get(entry.device) ?? 0) + heldDiskBytes(slot, entry));
       }
       const scratch = slot.diskRequest?.diskScratch;
       if ((slot.admitted || slot.recovered) && scratch && !running.has(scratch)) running.set(scratch, slot);
@@ -2384,7 +2395,9 @@ export function createAdmissionBroker({ root,
         identityDuration: item.identityDuration, pressureExempt,
         arrivedAt: item.arrivedAt, arrivalOrder: item.arrivalOrder, judgment: item.judgment, appSeatUnit: item.appSeatUnit };
       if (holdsDisk) {
-        slot.diskReservations = disk.filesystems.map(({ device }) => ({ device, bytes: disk.requiredAdditionalBytes ?? 0 }));
+        slot.diskReservations = disk.filesystems.map(({ device, additionalBytes, installBytes }) => ({
+          device, bytes: additionalBytes ?? disk.requiredAdditionalBytes ?? 0, ...(installBytes ? { installBytes } : {}),
+        }));
         slot.diskRequest = diskSlotRequest(item);
       }
       slots.set(address, slot);
@@ -2444,7 +2457,8 @@ export function createAdmissionBroker({ root,
     refreshWatchers();
   }
   function diskPhaseSupported(slot) {
-    return releasesDiskSpaceWhenIdle(slot) || (rotationalDisk && slot.diskRequest?.className === 'validation');
+    return releasesDiskSpaceWhenIdle(slot) || Boolean(slot.diskRequest?.revisionInstall)
+      || (rotationalDisk && slot.diskRequest?.className === 'validation');
   }
   async function connectSlot(slot) {
     const peer = createConnection(slot.address);
@@ -2465,7 +2479,9 @@ export function createAdmissionBroker({ root,
         const reservations = metadata.reservations;
         if (slot.recoveringDisk && Array.isArray(reservations) && reservations.length > 0
           && reservations.every(reservation => typeof reservation?.device === 'string'
-            && Number.isSafeInteger(reservation.bytes) && reservation.bytes >= 0)) {
+            && Number.isSafeInteger(reservation.bytes) && reservation.bytes >= 0
+            && (reservation.installBytes === undefined || (Number.isSafeInteger(reservation.installBytes)
+              && reservation.installBytes >= 0 && reservation.installBytes <= reservation.bytes)))) {
           enqueue(async () => {
             if (!slot.recoveringDisk) return;
             slot.diskReservations = reservations;
@@ -2900,6 +2916,9 @@ export function createAdmissionBroker({ root,
         || (request.requiredAdditionalBytes !== undefined
           && (!Number.isSafeInteger(request.requiredAdditionalBytes) || request.requiredAdditionalBytes < 0
             || (request.requiredAdditionalBytes > 0 && !request.cacheBaseDir)))
+        || (request.revisionInstall !== undefined && (!request.diskScratch || !request.cacheBaseDir
+          || typeof request.revisionInstall?.cacheBaseDir !== 'string' || typeof request.revisionInstall.scratchRoot !== 'string'
+          || !Number.isSafeInteger(request.revisionInstall.requiredAdditionalBytes) || request.revisionInstall.requiredAdditionalBytes <= 0))
         || (request.scratchRoot !== undefined && typeof request.scratchRoot !== 'string')
         || (request.diskScratch !== undefined && (typeof request.diskScratch !== 'string' || !isAbsolute(request.diskScratch)))
         || !Number.isSafeInteger(request.pid) || request.pid <= 1 || typeof request.className !== 'string'
@@ -2944,9 +2963,11 @@ export function createAdmissionBroker({ root,
         socket.end();
         return;
       }
-      if (parentSlot && !(request.requiredAdditionalBytes > 0)) {
+      const covered = coversRevisionInstall(parentSlot, request);
+      if (parentSlot && (!(request.requiredAdditionalBytes > 0) || covered)) {
         send(socket, request.acceptsInheritedGrant === true
           ? { kind: 'admitted', inheritedSlot: parentSlot.pid, floorKiB: parentSlot.floorKiB,
+            ...(covered ? { coveredInstallBytes: request.requiredAdditionalBytes } : {}),
             workers: parentSlot.workers ?? parentSlot.cpuCores }
           : { kind: 'refused', reason: 'HSTACK_ADMISSION_INHERITANCE_REQUIRED' });
         socket.end();

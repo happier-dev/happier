@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { mountCapturedWorkspaceDependencies, readBuildInputDependencies, withBuildInputDependencies } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { readWorkspacePackages } from '../../../../packages/cli-common/sourceRuntimeEntries.mjs';
-import { resolvePackageManagerCachePaths } from '../utils/proc/package_manager_cache.mjs';
+import { INSTALLS, INSTALL_MARKER, isRevisionInstallComplete, revisionInstallDir, revisionInstallDiskDemand } from './source_revision_install_disk.mjs';
 import { isPidAlive } from '../utils/proc/pids.mjs';
 import { run } from '../utils/proc/proc.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
@@ -17,7 +17,7 @@ import { observeSourceRuntimePaths, readSourceRuntimeProcessCommands } from './s
 import { isHistoricalTreeReferenced, reapHistoricalTempRoots } from '../utils/dev_targets/historical_temp_roots.mjs';
 import { cloneTree, extractRevision, isInsideDir } from './source_immutable_payload.mjs';
 
-export { cloneTree, extractRevision };
+export { cloneTree, extractRevision, INSTALLS, revisionInstallDir, revisionInstallDiskDemand };
 
 /**
  * The one owner of a source revision's dependency installation, for revision
@@ -27,19 +27,7 @@ export { cloneTree, extractRevision };
  * runtime), so a revision never borrows the moving checkout's tools when its
  * own lockfile pins different ones (2c8b5a872a: Prisma 6 schema, checkout Prisma 7, P1012).
  */
-export const INSTALLS = 'installs';
 export const REVISION_DEPENDENCIES_MISMATCH_CODE = 'HAPPIER_SOURCE_REVISION_DEPENDENCIES_MISMATCH';
-/** Shared with the base marker name. */
-const INSTALL_MARKER = '.happier-revision-tree.json';
-
-async function isRevisionInstallComplete(dir, identity) {
-  const marker = await readFile(join(dir, INSTALL_MARKER), 'utf8').then(JSON.parse).catch(error => {
-    if (error.code === 'ENOENT' || error instanceof SyntaxError) return null;
-    throw error;
-  });
-  return marker?.installIdentity === identity && Array.isArray(marker.binPaths)
-    && existsSync(join(dir, 'node_modules')) && marker.binPaths.every(path => existsSync(join(dir, path)));
-}
 
 async function revisionInstallBinPaths(dir, workspaceDirs) {
   const paths = [];
@@ -62,11 +50,6 @@ export function isRevisionDependencyInput(path) {
     || path.startsWith('patches/');
 }
 
-/** The installation directory of a published identity. */
-export function revisionInstallDir(treesRoot, identity) {
-  return join(resolve(treesRoot), INSTALLS, identity);
-}
-
 /**
  * One installation per dependency identity per host, keyed like the shared
  * checkout's refresh marker (the base's own manifests, lockfile, patches and
@@ -82,7 +65,7 @@ export function revisionInstallDir(treesRoot, identity) {
 export async function prepareRevisionInstall({ repoDir, baseDir, treesRoot, workspaceDirs, env, signal, pins, pinPath, snapshotOnly = false }) {
   const { installIdentity: identity, inputSnapshot, dependencyIdentity } = await inspectDependencyInputs({ installDir: baseDir });
   const inputs = installInputFingerprints(inputSnapshot);
-  const dir = join(resolve(treesRoot), INSTALLS, identity);
+  const dir = revisionInstallDir(treesRoot, identity);
   await mkdir(dirname(dir), { recursive: true });
   const installation = await withBaseLock(dir, signal, async () => {
     if (await isRevisionInstallComplete(dir, identity)) {
@@ -603,15 +586,6 @@ export async function resolveRevisionDependencyRoot(options) {
   return await runHostAdmittedTask({ className: 'dependency-install', repoDir: resolve(repoDir), env, signal,
     ...revisionInstallDiskDemand(treesRoot, env),
   }, (env, signal) => resolveAdmittedRevisionDependencyRoot({ ...options, env, signal }));
-}
-
-export function revisionInstallDiskDemand(treesRoot, env) {
-  return {
-    cacheBaseDir: resolvePackageManagerCachePaths(undefined, { env }).pnpm_config_store_dir,
-    scratchRoot: resolve(treesRoot),
-    // Gross allocated bytes of nl3 revision install 4e16d64adeac, 2026-12-20.
-    requiredAdditionalBytes: 5_597_872_128,
-  };
 }
 
 async function resolveAdmittedRevisionDependencyRoot({ repoDir, descriptor, treesRoot, archivePath, requestBaseArchive, env = process.env, signal, pins, pinPath }) {

@@ -291,6 +291,10 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     await copyFile(join(sourceRoot, homeModule), join(checkout, homeModule));
     await copyFile(admissionClientSourcePath, join(proc, 'admission_client.mjs'));
     await copyFile(join(dirname(admissionClientSourcePath), 'admission_socket.mjs'), join(proc, 'admission_socket.mjs'));
+    const revisionDisk = '../../build/source_revision_install_disk.mjs';
+    await mkdir(dirname(join(proc, revisionDisk)), { recursive: true });
+    const revisionOwner = pathToFileURL(join(dirname(admissionClientSourcePath), revisionDisk)).href;
+    await writeFile(join(proc, revisionDisk), `export * from ${JSON.stringify(revisionOwner)};\n`);
     // The fixture worker has no dedicated physical scope. Keep the runner's
     // working set and CPU usage out of its broker history.
     const admissionMemory = pathToFileURL(join(sourceRoot, 'apps/stack/scripts/utils/proc/admission_memory.mjs')).href;

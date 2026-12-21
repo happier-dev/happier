@@ -11,7 +11,8 @@ import { pathExists } from '../fs/fs.mjs';
 import { readJsonIfExists, writeJsonAtomic } from '../fs/json.mjs';
 import { coerceHappyMonorepoRootFromPath, getHappyStacksHomeDir } from '../paths/paths.mjs';
 import { getJsonOwnerLockIdentity, isJsonOwnerFileLockActive, readJsonOwnerLockSnapshot, withJsonOwnerFileLock } from './jsonOwnerFileLock.mjs';
-import { collectWorkspacePackageJsonPaths, isYarnWorkspace, readWorkspacePatchPaths } from './workspace_package_manifests.mjs';
+import { collectWorkspacePackageJsonPaths, isYarnWorkspace, parsePnpmWorkspacePackages, parsePnpmWorkspacePatchPaths,
+  readWorkspacePatchPaths, workspaceManifestCandidates } from './workspace_package_manifests.mjs';
 import { prepareDependencyConsumersForRefresh } from './dependency_consumers.mjs';
 import { redactFailureDiagnostic } from './proc.mjs';
 import { inspectUiPostinstallOutputs } from './ui_postinstall.mjs';
@@ -476,6 +477,41 @@ function manifestInstallDigest(bytes, { root }) {
   return createHash('sha256').update(JSON.stringify(stableJson(inputs))).digest('hex');
 }
 
+function dependencyFileInput(path, bytes, manifest) {
+  return { path, kind: 'file', digest: createHash('sha256').update(bytes).digest('hex'),
+    ...(manifest ? { installDigest: manifestInstallDigest(bytes, { root: path === 'install:package.json' }) } : {}) };
+}
+
+function dependencyInputPlan(installDir, workspaceManifests, patches) {
+  const root = resolve(installDir, 'package.json');
+  const fixed = new Set([root, resolve(installDir, 'pnpm-workspace.yaml'), resolve(installDir, 'pnpm-lock.yaml'),
+    ...patches.map(path => resolve(installDir, path))]);
+  const manifests = new Set([root, ...workspaceManifests.map(path => resolve(path))]);
+  return { root, fixed, manifests, inputPaths: [...new Set([...fixed, ...manifests])].sort() };
+}
+
+// A Git offer has no checkout. Use the same input plan and fingerprints as
+// the mounted tree, reading all candidate files in one batch. Only absent
+// workspace manifests are skipped. Missing fixed inputs are part of the key.
+export async function inspectDependencyTreeInputs({ installDir, workspace, directories, readFiles }) {
+  const candidates = await workspaceManifestCandidates('', parsePnpmWorkspacePackages(workspace), directories);
+  const { root, fixed, manifests, inputPaths } = dependencyInputPlan(installDir,
+    candidates.map(path => resolve(installDir, path)), parsePnpmWorkspacePatchPaths(workspace));
+  const paths = inputPaths.map(path => relative(installDir, path).split(sep).join('/'));
+  const files = readFiles(paths);
+  const snapshot = [];
+  let manifest;
+  for (const [index, inputPath] of inputPaths.entries()) {
+    const bytes = files[index];
+    if (!bytes && !fixed.has(inputPath)) continue;
+    const path = dependencyInputIdentityPath({ installDir, componentDir: installDir, inputPath });
+    snapshot.push(bytes ? dependencyFileInput(path, bytes, manifests.has(inputPath)) : { path, kind: 'missing' });
+    if (inputPath === root && bytes) manifest = JSON.parse(bytes);
+  }
+  return { paths, inputSnapshot: snapshot.sort((a, b) => a.path.localeCompare(b.path)),
+    dependencyIdentity: dependencyRuntimeIdentity(manifest) };
+}
+
 async function readInputSnapshot({ installDir, componentDir }) {
   const monorepoRoot = coerceHappyMonorepoRootFromPath(componentDir);
   const workspaceConfig = join(installDir, 'pnpm-workspace.yaml');
@@ -483,12 +519,7 @@ async function readInputSnapshot({ installDir, componentDir }) {
   const workspaceManifests = fullWorkspace || await pathExists(workspaceConfig)
     ? await collectWorkspacePackageJsonPaths(installDir, { optional: !fullWorkspace })
     : resolve(installDir) === resolve(componentDir) ? [] : [join(componentDir, 'package.json')];
-  const inputPaths = [...new Set([
-    join(installDir, 'pnpm-lock.yaml'), workspaceConfig, join(installDir, 'package.json'),
-    ...workspaceManifests, ...(await readWorkspacePatchPaths(installDir)).map(path => resolve(installDir, path)),
-  ].map(path => resolve(path)))].sort();
-  const manifests = new Set(workspaceManifests.map(path => resolve(path)));
-  const rootManifestPath = resolve(join(installDir, 'package.json'));
+  const { inputPaths, manifests } = dependencyInputPlan(installDir, workspaceManifests, await readWorkspacePatchPaths(installDir));
   if (resolve(componentDir) !== resolve(installDir)) manifests.add(resolve(join(componentDir, 'package.json')));
   const snapshot = [];
   const visit = async inputPath => {
@@ -497,9 +528,7 @@ async function readInputSnapshot({ installDir, componentDir }) {
     if (!info) snapshot.push({ path, kind: 'missing' });
     else if (info.isFile()) {
       const bytes = await readFile(inputPath);
-      snapshot.push({ path, kind: 'file', digest: createHash('sha256').update(bytes).digest('hex'),
-        ...(resolve(inputPath) === rootManifestPath || manifests.has(resolve(inputPath))
-          ? { installDigest: manifestInstallDigest(bytes, { root: resolve(inputPath) === rootManifestPath }) } : {}) });
+      snapshot.push(dependencyFileInput(path, bytes, manifests.has(resolve(inputPath))));
     } else if (info.isSymbolicLink()) {
       snapshot.push({ path, kind: 'symlink', targetDigest: createHash('sha256').update(await readlink(inputPath)).digest('hex') });
     } else if (info.isDirectory()) {
@@ -513,6 +542,10 @@ async function readInputSnapshot({ installDir, componentDir }) {
 
 async function resolveDependencyIdentity({ installDir, runtimeIdentity }) {
   const manifest = await readJsonIfExists(join(installDir, 'package.json'));
+  return dependencyRuntimeIdentity(manifest, runtimeIdentity);
+}
+
+function dependencyRuntimeIdentity(manifest, runtimeIdentity) {
   return {
     packageManager: runtimeIdentity?.packageManager ?? manifest?.packageManager ?? 'unknown',
     nodeAbi: runtimeIdentity?.nodeAbi ?? process.versions.modules ?? 'unknown',

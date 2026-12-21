@@ -196,9 +196,17 @@ async function reapRuntimeBuildStaging(cacheBaseDir, scratchRoot, procRoot, owne
   return result;
 }
 
+function workerWriteRoots(commandClass, { repoDir, cacheBaseDir, scratchRoot, outputRoot }) {
+  const roots = { repoDir, cacheBaseDir, scratchRoot: scratchRoot ?? tmpdir() };
+  const writes = writeRootsByClass[commandClass].map(root => roots[root]);
+  if (commandClass === 'dependency-install' && scratchRoot) writes.push(scratchRoot);
+  if (commandClass === 'source-web-export' && outputRoot) writes.push(outputRoot);
+  return writes;
+}
+
 // Refuse exhaustion and measured additional writes. Resident
 // dependencies, caches and other jobs' outputs are not additional demand.
-export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass = 'runtime-build', scratchRoot, outputRoot, requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, reservations = new Map(), observeFilesystem = observeWorkerFilesystem }) {
+export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass = 'runtime-build', scratchRoot, outputRoot, requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, revisionInstall, reservations = new Map(), observeFilesystem = observeWorkerFilesystem }) {
   if (!Number.isSafeInteger(requiredAdditionalBytes) || requiredAdditionalBytes < 0) {
     throw new Error('worker additional-write measurement must be a nonnegative safe integer');
   }
@@ -210,30 +218,47 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
   requiredAdditionalBytes = workerDiskAdditionalBytes(commandClass, requiredAdditionalBytes);
   if (!Object.hasOwn(writeRootsByClass, commandClass)) throw new Error(`unknown worker disk class: ${commandClass}`);
   const observations = new Map();
-  const roots = { repoDir, cacheBaseDir, scratchRoot: scratchRoot ?? tmpdir() };
-  const writes = writeRootsByClass[commandClass].map(root => roots[root]);
-  if (commandClass === 'dependency-install' && scratchRoot) writes.push(scratchRoot);
-  if (commandClass === 'source-web-export' && outputRoot) writes.push(outputRoot);
+  const writes = workerWriteRoots(commandClass, { repoDir, cacheBaseDir, scratchRoot, outputRoot });
   if (diskScratch && requiredAdditionalBytes > 0) writes.push(diskScratch);
   for (const path of new Set(writes)) {
     const fs = observeFilesystem(path);
     observations.set(fs.device, { ...fs, path });
   }
+  // The install writes through its own checkout, store and staging root.
+  // Charge each device once for each phase that actually writes there.
+  // A sibling can publish a missing install while this offer is waiting.
+  if (revisionInstall?.identity) {
+    const { hasPublishedBasisInstall } = await import('../../build/source_revision_install_disk.mjs');
+    if (await hasPublishedBasisInstall(revisionInstall)) revisionInstall = undefined;
+  }
+  if (revisionInstall) {
+    const { requiredAdditionalBytes: installBytes } = revisionInstall;
+    if (!Number.isSafeInteger(installBytes) || installBytes <= 0 || !diskScratch) throw new Error('invalid revision install demand');
+    const installRoots = workerWriteRoots('dependency-install', { ...revisionInstall, repoDir: diskScratch });
+    for (const path of new Set(installRoots)) {
+      const fs = [...observations.values()].find(entry => entry.path === path) ?? observeFilesystem(path);
+      const previous = observations.get(fs.device);
+      if (previous?.installBytes) continue;
+      observations.set(fs.device, { ...fs, path, installBytes, additionalBytes: installBytes + (previous ? requiredAdditionalBytes : 0) });
+    }
+  }
+  const demand = fs => fs.additionalBytes ?? requiredAdditionalBytes;
   const fits = (fs, reservedBytes) => fs.availableBytes > 0
-    && fs.availableBytes - reservedBytes - requiredAdditionalBytes >= minimumFreeBytes;
+    && fs.availableBytes - reservedBytes - demand(fs) >= minimumFreeBytes;
   const filesystems = [...observations.values()].map(fs => ({ ...fs, fitsWithoutReservations: fits(fs, 0) }));
   const belowFloor = filesystems.some(fs => fs.availableBytes < minimumFreeBytes);
   const capacityExceeded = filesystems.some(fs => Number.isSafeInteger(fs.totalBytes) && fs.totalBytes > 0
-    && fs.totalBytes - requiredAdditionalBytes < minimumFreeBytes);
-  const fitsAlone = !capacityExceeded && filesystems.every(fs => fs.fitsWithoutReservations);
-  const blockingFilesystem = fitsAlone && requiredAdditionalBytes > 0
+    && fs.totalBytes - demand(fs) < minimumFreeBytes);
+  const shortfall = filesystems.find(fs => !fs.fitsWithoutReservations);
+  const fitsAlone = !capacityExceeded && !shortfall;
+  const blockingFilesystem = fitsAlone && (requiredAdditionalBytes > 0 || revisionInstall)
     ? filesystems.find(fs => !fits(fs, reservations.get(fs.device) ?? 0)) : undefined;
   const admitted = fitsAlone && !blockingFilesystem;
   return { admitted, waitingForReservations: fitsAlone && !admitted, commandClass, filesystems,
     requiredAdditionalBytes,
     ...(capacityExceeded ? { capacityExceeded: true } : {}),
     ...(blockingFilesystem ? { reservedCapacity: { device: blockingFilesystem.device,
-      requiredBytes: minimumFreeBytes + requiredAdditionalBytes,
+      requiredBytes: minimumFreeBytes + demand(blockingFilesystem),
       availableBytes: Math.max(0, blockingFilesystem.availableBytes - (reservations.get(blockingFilesystem.device) ?? 0)) } } : {}),
     ...(belowFloor ? { code: 'WORKER_DISK_FLOOR_NOT_MET', minimumFreeBytes } : {}),
     reason: admitted ? 'ready'
@@ -241,11 +266,11 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
     : fitsAlone ? 'worker disk headroom reserved by live grants'
     : filesystems.some(fs => fs.availableBytes === 0) ? 'worker write filesystem exhausted'
       : belowFloor ? `worker disk headroom below configured host floor (${minimumFreeBytes} bytes free required)`
-      : `worker disk headroom below host floor after measured additional writes (${minimumFreeBytes} + ${requiredAdditionalBytes} bytes)` };
+      : `worker disk headroom below host floor after measured additional writes (${minimumFreeBytes} + ${demand(shortfall)} bytes)` };
 }
 
-export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass, scratchRoot, outputRoot, additionalScratchRoots = [], requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, procRoot = '/proc', ownerUid = process.getuid(), observeFilesystem = observeWorkerFilesystem, maintenance = false }) {
-  const options = { repoDir, cacheBaseDir, commandClass, scratchRoot, outputRoot, diskScratch, requiredAdditionalBytes, minimumFreeBytes, observeFilesystem };
+export async function admitWorkerDiskBudget({ repoDir, cacheBaseDir, commandClass, scratchRoot, outputRoot, additionalScratchRoots = [], requiredAdditionalBytes = 0, minimumFreeBytes = 0, diskScratch, revisionInstall, procRoot = '/proc', ownerUid = process.getuid(), observeFilesystem = observeWorkerFilesystem, maintenance = false }) {
+  const options = { repoDir, cacheBaseDir, commandClass, scratchRoot, outputRoot, diskScratch, revisionInstall, requiredAdditionalBytes, minimumFreeBytes, observeFilesystem };
   const initial = await inspectWorkerDiskBudget(options);
   const reclamation = [];
   let current = initial;

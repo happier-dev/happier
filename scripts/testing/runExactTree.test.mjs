@@ -65,6 +65,37 @@ function fixture(t, { component = 'component', setupSource, changeLayout = true 
 
 const command = ['--', 'node', '-e', 'process.exitCode = 0'];
 
+test('exact admission uses selected Git dependency inputs across paired trees, independent of the dirty checkout', async t => {
+  const component = 'packages/fixture';
+  const { repo, git, baseTree, patch, greenPatch } = fixture(t, { component, setupSource(root) {
+    writeFileSync(join(root, 'pnpm-workspace.yaml'), [
+      'packages:', "  - 'packages/[a-z]*'", '  - absent', 'patchedDependencies:',
+      '  foo: fixes/foo.patch', '  bar: fixes/missing.patch', '',
+    ].join('\n'));
+    rmSync(join(root, 'pnpm-lock.yaml'));
+    mkdirSync(join(root, 'fixes'));
+    writeFileSync(join(root, 'fixes/foo.patch'), 'patch bytes\n');
+    writeFileSync(join(root, component, 'test.test.ts'), '');
+    writeFileSync(join(root, component, 'package.json'), '{"name":"fixture","dependencies":{"foo":"1"}}');
+  } });
+  const expected = await inspectDependencyInputs({ installDir: repo, runtimeIdentity: { platform: 'linux' } });
+  writeFileSync(join(repo, 'fixes/foo.patch'), 'changed patch\n');
+  const changed = await inspectDependencyInputs({ installDir: repo, runtimeIdentity: { platform: 'linux' } });
+  const changedPatch = join(repo, 'changed.patch');
+  writeFileSync(changedPatch, git('diff', '--binary', 'HEAD', '--', 'fixes/foo.patch') + '\n');
+  writeFileSync(join(repo, component, 'package.json'), '{"name":"fixture","dependencies":{"foo":"2"}}');
+  const request = await prepareExactTreeRequest(repo, ['--base', baseTree, '--component', component,
+    '--red-patch', patch, '--patch', greenPatch, '--test', 'test.test.ts']);
+  for (const tree of [request.red, request.green, request.baseline.tree]) {
+    assert.equal(request.revisionInstalls[tree].nodeAbi, process.versions.modules);
+    assert.equal(request.revisionInstalls?.[tree]?.[process.arch], expected.installIdentity);
+  }
+  const pair = await prepareExactTreeRequest(repo, ['--base', baseTree, '--component', component,
+    '--red', '--patch', changedPatch, '--test', 'test.test.ts']);
+  assert.equal(pair.revisionInstalls[pair.green][process.arch], changed.installIdentity);
+  assert.equal(pair.revisionInstalls[pair.red][process.arch], expected.installIdentity);
+});
+
 test('an explicit Windows run keeps the selected CLI tree and refuses paired Linux-only work', t => {
   const component = 'apps/cli';
   const { repo, base, baseTree } = fixture(t, { component });

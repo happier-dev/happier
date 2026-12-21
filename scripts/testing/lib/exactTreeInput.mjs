@@ -126,6 +126,18 @@ export function exactTreeLayoutChanged(status) {
   return status === 1;
 }
 
+function exactGitEnv() {
+  const env = { ...process.env };
+  for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete env[name];
+  return env;
+}
+
+function exactGitAt(folder, env = exactGitEnv()) {
+  return (args, settings = {}) => execFileSync('git', args, {
+    cwd: folder, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...settings,
+  }).trim();
+}
+
 export function prepareExactTreeInput(cwd, argv) {
   const separator = argv.indexOf('--');
   const { values, tokens } = parseArgs({ options, tokens: true, args: separator < 0 ? argv : argv.slice(0, separator) });
@@ -151,13 +163,9 @@ export function prepareExactTreeInput(cwd, argv) {
     throw Object.assign(new Error('CLI compiler measurement requires apps/cli, compilation-cli and one GREEN phase'),
       { code: 'exact-tree-invalid-measurement' });
   }
-  const env = { ...process.env };
-  for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete env[name];
-  const gitAt = folder => (args, settings = {}) => execFileSync('git', args, {
-    cwd: folder, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...settings,
-  }).trim();
-  const repo = gitAt(cwd)(['rev-parse', '--show-toplevel']);
-  const git = gitAt(repo);
+  const env = exactGitEnv();
+  const repo = exactGitAt(cwd, env)(['rev-parse', '--show-toplevel']);
+  const git = exactGitAt(repo, env);
   const base = git(['rev-parse', '--verify', '--end-of-options', `${values.base}^{tree}`]);
   const redPatches = values['red-patch'];
   const scratch = values.patch.length || redPatches.length ? allocateRegisteredScratch('commit-scratch') : undefined;
@@ -259,8 +267,44 @@ export function exactBaselineRequest(request) {
   return { ...request, red: undefined, green: tree, baseline: undefined, baselineProbe: true, tests, command };
 }
 
+// Admission precedes the Git transfer. Send only the revision owner's install
+// keys, not the package set or a claim that the worker has an installation.
+async function exactRevisionInstalls({ repo, red, green, baseline }) {
+  const { readBlobs } = await import('../../workspaces/commitPackageTypecheck.mjs');
+  const { DEPENDENCY_INPUT } = await import('../../workspaces/commitLockfile.mjs');
+  const { inspectDependencyTreeInputs, dependencyInputsIdentity } =
+    await import('../../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
+  const installs = {};
+  const git = exactGitAt(repo);
+  const pathsAt = args => git(args, { maxBuffer: 2 ** 31 - 1 }).split('\0').filter(Boolean);
+  const greenInputs = new Set();
+  for (const tree of new Set([green, red, baseline?.tree].filter(Boolean))) {
+    if (tree !== green && !pathsAt(['diff', '--name-only', '--no-renames', '-z', green, tree])
+      .some(path => DEPENDENCY_INPUT.test(path) || greenInputs.has(path))) {
+      installs[tree] = installs[green];
+      continue;
+    }
+    const [yaml] = readBlobs(repo, [`${tree}:pnpm-workspace.yaml`]);
+    if (!yaml) continue;
+    const { paths, inputSnapshot, dependencyIdentity } = await inspectDependencyTreeInputs({
+      installDir: repo, workspace: yaml,
+      directories: dir => pathsAt(['--literal-pathspecs', 'ls-tree', '-d', '--name-only', '-z', tree, '--',
+        ...(dir ? [dir.replaceAll('\\', '/') + '/'] : [])]).map(path => posix.basename(path)),
+      readFiles: paths => {
+        if (paths.some(path => !relativePath(path) || /[\r\n]/u.test(path))) throw new Error('Invalid exact dependency path');
+        return readBlobs(repo, paths.map(path => `${tree}:${path}`), { binary: true });
+      },
+    });
+    if (tree === green) for (const path of paths) greenInputs.add(path);
+    const identity = architecture => dependencyInputsIdentity({ ...dependencyIdentity, platform: 'linux', architecture }, inputSnapshot);
+    installs[tree] = { nodeAbi: dependencyIdentity.nodeAbi, x64: identity('x64'), arm64: identity('arm64') };
+  }
+  return installs;
+}
+
 export async function prepareExactTreeRequest(cwd, argv) {
   const input = prepareExactTreeInput(cwd, argv);
+  if (!input.windowsTarget) input.revisionInstalls = await exactRevisionInstalls(input);
   if (!input.requiredTools?.split(',').includes('docker')) return input;
   const policy = await resolvePackageCommandPolicy(input.command, { repoRoot: input.repo, cwd: resolve(input.repo, input.component) });
   if (!policy.nestedWorkspaceCustody) return input;

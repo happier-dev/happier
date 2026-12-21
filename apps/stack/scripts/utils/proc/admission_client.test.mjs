@@ -439,6 +439,9 @@ test('an exact compiler phase acquires its rotational write turn before cold pre
     const cacheBaseDir = join(fixture.root, 'cache');
     const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_PM_CACHE_BASE_DIR: cacheBaseDir,
       HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '20000000000' };
+    env.HAPPIER_GIT_WORKER_REQUEST = join(fixture.root, 'parked-request.json');
+    env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP = fixture.root;
+    await writeFile(env.HAPPIER_GIT_WORKER_REQUEST, '{}');
     const exactEntry = join(fixture.root, 'native-owner/scripts/testing/runExactTree.mjs');
     const materialized = join(fixture.root, 'materialized');
     const compiled = join(fixture.root, 'compiled');
