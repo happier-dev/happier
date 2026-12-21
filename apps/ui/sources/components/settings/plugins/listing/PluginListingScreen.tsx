@@ -233,7 +233,6 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
             />}
             <PageHeader
                 testID="settings.plugins.listing.header"
-                alwaysShowTitle
                 title={title}
                 // The name sits beside the mark on its title line; the purpose and facts start at the mark's edge
                 // (lab detail-pane and detail-page alike).

@@ -2087,8 +2087,9 @@ function ListCells<Item>(props: Readonly<{
   const kindLabel = catalog ? anatomy.kindLabel?.(item) : null;
   // A mixed list's kind word runs on in the name's own line, right after it on its baseline (S10 catalogRow): it
   // wraps with the name and never floats to the row's end or squeezes the name.
-  // The two-line list row's title step, shared by the title and its pending bar: one row anatomy at every width, so a
-  // record's name keeps its weight when the column becomes a phone page (J5 M2, lab list-home 390).
+  // A Collection's list rows are records (Sessions, stored items, files, installed things), so each name takes the record
+  // title step, in a column and on a page alike (UI SYSTEM S2, J5 M2).
+  // The title and its pending bar share it.
   const listTitleStep = HAPPIER_COLLECTION_LIST_TEXT.listRowTitle;
   const titleIdentifier = typeof anatomy.titleIdentifier === 'function' ? anatomy.titleIdentifier(item) : anatomy.titleIdentifier === true;
   const titleTruncates = typeof anatomy.titleTruncates === 'function' ? anatomy.titleTruncates(item) : anatomy.titleTruncates === true;

@@ -74,7 +74,7 @@ import { sync } from '@/sync/sync';
 import { describePermissionChoice, getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { t } from '@/text';
-import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { readReviewLauncherReviewers, readReviewLauncherSteps, selectReviewLauncherEngines, selectReviewLauncherRetryReviewers, reviewLauncherEngineConfiguration, updateReviewLauncherEngineConfiguration, updateReviewLauncherReviewerInput, updateReviewLauncherStepInput, appendReviewLauncherEngineMember } from './reviewLauncherSelection';
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
@@ -603,7 +603,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 launcherDraft.clearAcceptedSelection(selectionCapture, submission.onOutboundHandoff());
                 setPhase('idle');
                 props.onStartAccepted?.();
-                router.push(artifactViewRoute(reviewStart.reviewRound.reviewId) as never);
+                router.push(reviewViewRoute(reviewStart.reviewRound.reviewId) as never);
                 return;
             }
             // Several reviewers start as one group (`display.groupId`); its pane shows them all, so

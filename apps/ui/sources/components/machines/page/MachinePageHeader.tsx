@@ -419,7 +419,6 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
         <PageHeader
             testID="machine-detail-header"
             wrapPart={wrapPart}
-            alwaysShowTitle
             // The sentence and facts start on the mark's edge. On a narrow page the actions
             // follow them; on a wide page the actions hang from the name's line (lab `rm` R).
             actionsLayout="hang"

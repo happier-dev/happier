@@ -33,7 +33,7 @@ import { createInboxItemRoute } from '@/components/inbox/inboxItemFocus';
 import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import { buildBotTemplateRecipientRoute } from '@/components/sessions/bots/templates/botTemplateRecipientDestination';
 import { resolveBotTemplateArtifactReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
-import { artifactViewRoute } from './artifactViewRoute';
+import { artifactViewRoute, reviewViewRoute } from './artifactViewRoute';
 import { resolveArtifactCodeLanguage } from './artifactCodeLanguage';
 export { artifactViewRoute } from './artifactViewRoute';
 
@@ -110,7 +110,7 @@ export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact,
     // These destination owners accept and open their own explicit Home. Other
     // kinds remain in the exact Artifact reader until their owner can use it.
     if (addressedServerId !== undefined && target.kind !== 'prompt_doc' && target.kind !== 'prompt_bundle' && target.kind !== 'bot_template'
-        && target.kind !== 'workflow' && target.kind !== 'approval') {
+        && target.kind !== 'workflow' && target.kind !== 'approval' && target.kind !== 'review') {
         return artifactViewRoute(artifact.id, { serverId: addressedServerId });
     }
     const serverId = addressedServerId ?? artifact.sourceServerId;
@@ -133,6 +133,8 @@ export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact,
         case 'board': return readBoardArtifactRoute(artifact) ?? artifactViewRoute(artifact.id);
         case 'workflow': return createWorkflowDefinitionRoute(artifact.id, addressedServerId);
         case 'role': return roleRoute(artifact.id);
+        // A Review opens under Reviews; its page reads the named Home as the Artifact view does.
+        case 'review': return reviewViewRoute(artifact.id, addressedServerId === undefined ? undefined : { serverId: addressedServerId });
         case 'approval_profile': return buildApprovalProfileSettingsRoute(artifact.id);
         case 'launch_profile': {
             const profileId = artifact.header?.profileId;
@@ -159,9 +161,18 @@ export function resolveArtifactEditRedirect(artifact: Pick<DecryptedArtifact, 'i
     return isArtifactTextDocument(artifact) ? null : artifactViewRoute(artifact.id);
 }
 
+/**
+ * Whether an open route is the Artifact reader for this artifact, on the named Home when one is given. A Review reads
+ * in that reader too; only its page stands under Reviews.
+ */
+export function isArtifactReaderRoute(route: string, artifactId: string, serverId?: string): boolean {
+    const anchor = serverId === undefined ? undefined : { serverId };
+    return route === artifactViewRoute(artifactId, anchor) || route === reviewViewRoute(artifactId, anchor);
+}
+
 /** Whether the browser opens this artifact in its own view (beside the list, or as the page). */
 export function opensInArtifactView(artifact: Pick<DecryptedArtifact, 'id' | 'header' | 'rawHeader' | 'sourceServerId'>): boolean {
-    return resolveArtifactOpenRoute(artifact) === artifactViewRoute(artifact.id);
+    return isArtifactReaderRoute(resolveArtifactOpenRoute(artifact), artifact.id);
 }
 
 /**
@@ -172,7 +183,7 @@ export function opensInArtifactView(artifact: Pick<DecryptedArtifact, 'id' | 'he
 export function artifactLivesInArtifacts(artifact: Pick<ArtifactBrowserArtifact, 'id' | 'header' | 'rawHeader'> & Pick<DecryptedArtifact, 'sourceServerId'>): boolean {
     const header = artifact.rawHeader ?? artifact.header ?? {};
     return getArtifactUseTargetV1({ artifactId: artifact.id, header, body: null }).kind === 'memory'
-        || resolveArtifactOpenRoute(artifact) === artifactViewRoute(artifact.id);
+        || opensInArtifactView(artifact);
 }
 
 /** Opened private source metadata, never public preview content or caller authority. */

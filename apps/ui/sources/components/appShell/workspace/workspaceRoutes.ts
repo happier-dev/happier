@@ -53,6 +53,7 @@ export const workspaceRouteFiles: Readonly<Record<string, string>> = {
     "discussions/[discussionId]": "./(app)/discussions/[discussionId].tsx",
     "artifacts": "./(app)/artifacts/index.tsx",
     "reviews": "./(app)/reviews/index.tsx",
+    "reviews/[id]": "./(app)/reviews/[id].tsx",
     "artifacts/new": "./(app)/artifacts/new.tsx",
     "artifacts/[id]": "./(app)/artifacts/[id].tsx",
     "artifacts/edit/[id]": "./(app)/artifacts/edit/[id].tsx",

@@ -28,6 +28,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import {
   SegmentedTabBar,
@@ -186,7 +187,7 @@ export function ReviewDetailView(
         menu={props.menu} selection={props.headerSelection} submitting={Boolean(props.submit)} pending={props.detailPending} />
       <PageContentColumn style={styles.column}>
         {props.glance || props.detailPending || showsQuality || props.notice ? (
-          // The glance stands on the sections' sheet edge; the notice line brings that edge itself, so both glyphs align.
+          // The glance stands on the section titles' text edge (J5 P4); the notice line brings its own edge.
           <View style={styles.lead}>
             {props.glance || props.detailPending || showsQuality ? <View style={styles.leadInset}>
               {props.detailPending ? <ReviewGlancePending /> : props.glance ? <ReviewGlanceLine glance={props.glance} /> : null}
@@ -531,13 +532,15 @@ export function ReviewDetailState(
 
 /** The sections' sheet edge inside the page column: page-level lines align with the sheets below them. */
 const CONTENT_INSET_PX = resolveItemGroupContentHorizontalInsetPx();
+/** The section titles' text edge, a heading's optical inset in from the sheet edge: the verdict reads on it (J5 P4). */
+const TEXT_EDGE_PX = CONTENT_INSET_PX + PAGE_LIST_METRICS.headingOpticalInsetPx;
 /** A participant line's height (its name at the body role), which a pending group reserves. */
 const PARTICIPANT_LINE_HEIGHT = Typography.variant('body').lineHeight;
 
 const styles = StyleSheet.create((theme) => ({
     column: { gap: theme.space.s16, paddingBottom: theme.space.s32 },
     lead: { gap: theme.space.s8, paddingTop: theme.space.s16 },
-    leadInset: { gap: theme.space.s8, paddingHorizontal: CONTENT_INSET_PX },
+    leadInset: { gap: theme.space.s8, paddingHorizontal: TEXT_EDGE_PX },
     quality: { gap: theme.space.s4 },
     qualityLine: { flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap' },
     qualityReviewer: { flexDirection: 'row', alignItems: 'baseline', gap: theme.space.s8, minWidth: 0 },

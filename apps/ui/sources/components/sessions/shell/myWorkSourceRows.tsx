@@ -7,7 +7,7 @@ import {
     compileSessionListFilterV1, type SessionListFilterFactsV1, type SessionListFilterV1,
 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 
-import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { readArtifactTitleProjection } from '@/components/artifacts/useArtifactTitleProjections';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -77,7 +77,7 @@ const ReviewWorkRow = React.memo(function ReviewWorkRow({ review, run, showKindM
         ? createWorkflowRunListRowRoute(runRow, run.serverId) : createWorkflowRunRoute(run.runId, run.serverId);
     const title = review.openedTitle || t('detailsSurface.review.title');
     const age = useSessionRowActivityAge(item.updatedAt);
-    const href = artifactViewRoute(item.reviewId, { serverId: scope.serverId });
+    const href = reviewViewRoute(item.reviewId, { serverId: scope.serverId });
     const { markSize, slotSize } = useCompactRowIdentityMetrics();
     return <WorkspaceDestinationRow href={href} entityTitle={title} entityItem={{ kind: 'artifact', scope, artifactId: item.reviewId }}>
         <Item {...SESSION_LIST_GROUP_ROW_PROPS} testID={`my-work-review:${item.reviewId}`} title={title} density="compact" showDivider={false} showChevron={false}

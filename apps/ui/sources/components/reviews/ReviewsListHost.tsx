@@ -7,7 +7,7 @@ import { HAPPIER_PAGE_METRICS, type HappierCollectionGrouping, type HappierColle
 import type { ReviewListItemV1, ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { useIsFocused, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
-import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { CollectionAddMenu } from '@/components/ui/lists/collection/CollectionAddMenu';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -109,7 +109,7 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
         onPress: () => (addMenuOpener.current ?? startReview)() } : null);
     // A saved native review joins the collection through its catalog Action's own form; an admitted import opens it.
     const importReview = React.useCallback(() => {
-        if (scope) void openSavedReviewImport({ serverId: scope.serverId, onImported: id => router.push(artifactViewRoute(id) as never) });
+        if (scope) void openSavedReviewImport({ serverId: scope.serverId, onImported: id => router.push(reviewViewRoute(id) as never) });
     }, [router, scope]);
     const add = React.useMemo((): ReviewsAdd | undefined => scope ? { start: startReview, importSaved: importReview, opener: addMenuOpener } : undefined,
         [importReview, scope, startReview]);
@@ -130,7 +130,7 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
             load: list.loadMore, busy: list.status === 'loading_more' }] } : { kind: 'complete' },
     [matchingCount, items.length, list.cursor, list.loadMore, list.status, moreLabel, openAll, surface]);
     const open = React.useCallback((key: string | null) => {
-        if (key !== null) router.push(artifactViewRoute(key) as never);
+        if (key !== null) router.push(reviewViewRoute(key) as never);
     }, [router]);
     const projectIds = React.useMemo(() => {
         if (!list.items?.length) return EMPTY_STRINGS as readonly (string | null)[];
@@ -180,7 +180,7 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
         const bylineOf = (item: ReviewRow) => [rowFactOf(item)?.saysState ? null : reviewStateLabel(item.state), roundOf(item)]
             .filter(Boolean).join(' · ');
         return {
-            wrapItem: (item, children) => <WorkspaceDestinationRow href={artifactViewRoute(item.reviewId)} existingMenu
+            wrapItem: (item, children) => <WorkspaceDestinationRow href={reviewViewRoute(item.reviewId)} existingMenu
                 entityTitle={titleOf(item)} entityItem={scope ? { kind: 'artifact', scope, artifactId: item.reviewId } : null}>
                 {children}
             </WorkspaceDestinationRow>,

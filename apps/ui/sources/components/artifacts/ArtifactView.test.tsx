@@ -62,7 +62,7 @@ import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflow
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { SESSION_RPC_METHODS, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
-import { artifactViewRoute } from './artifactViewRoute';
+import { reviewViewRoute } from './artifactViewRoute';
 import { openReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
@@ -1949,7 +1949,7 @@ describe('Artifact composed view reads', () => {
             await waitForHomeGovernance(() => expect(screen.findByTestId('review-finding-seen-link:seen-root-0:earlier-root')).not.toBeNull());
             // The canonical Expo boundary renders Link as an inert native node; its href is the navigation contract.
             expect(screen.findByTestId('review-finding-seen-link:seen-root-0:earlier-root')?.props.href)
-                .toBe(artifactViewRoute('authorized-earlier', { thread: 'earlier-root' }));
+                .toBe(reviewViewRoute('authorized-earlier', { thread: 'earlier-root' }));
             expect(screen.findAll(node => typeof node.type === 'string'
                 && String(node.props.testID).startsWith('review-finding-seen-link:seen-root-0:'))).toHaveLength(3);
             // The external recycler retains the complete result; off-screen matches are not truncated.

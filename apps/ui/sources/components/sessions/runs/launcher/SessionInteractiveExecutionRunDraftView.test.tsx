@@ -52,7 +52,7 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -2871,7 +2871,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             expect(input().props.value).toBe('Inspect the change');
             expect(screen.findByTestId('execution-run-conversation-error')).not.toBeNull();
             expect(screen.getTextContent()).toContain(t('errors.permissionDenied'));
-        } else expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(acceptedReviewRound().reviewId));
+        } else expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId));
     });
     it('opens the accepted person-only Review without starting an agent Run or retaining the draft', async () => {
         const accepted = vi.fn();
@@ -2884,7 +2884,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             reviewers: [{ kind: 'person', principal: { kind: 'account', accountId: 'alice' }, required: true }] }]);
         expect(relayedReviewStarts[0]?.reviewers).toHaveLength(1);
         expect(emittedStarts).toEqual([]);
-        expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(acceptedReviewRound().reviewId));
+        expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId));
         expect(accepted).toHaveBeenCalledOnce();
         expect(input().props.value).toBe('');
         expect(screen.findByTestId('execution-run-conversation-error')).toBeNull();
@@ -2921,7 +2921,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(reviewRouterPush).not.toHaveBeenCalled();
         expect(input().props.value).toBe('Inspect this');
         await screen.pressByTestIdAsync('execution-run-child-choice.default');
-        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledExactlyOnceWith(artifactViewRoute(acceptedReviewRound().reviewId)));
+        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledExactlyOnceWith(reviewViewRoute(acceptedReviewRound().reviewId)));
         expect(relayedReviewStarts).toHaveLength(2);
         expect(relayedReviewStarts[1]?.reviewers).toMatchObject([{ kind: 'engine', engineId: 'claude', childSelection: 'agentDefault' }]);
         expect(emittedStarts).toEqual([]);
@@ -2958,7 +2958,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             ...(walkthrough ? { outputs: ['walkthrough'] } : {}) });
         expect(input().props.value).toBe('');
         expect(opened).not.toHaveBeenCalled();
-        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(
+        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(
             acceptedReviewRound().reviewId)));
     });
     it('relays duplicate Agent models, a required person and independent step Focus', async () => {
@@ -2992,7 +2992,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         ]);
         expect(relayedReviewStarts[0]).toMatchObject({ scope: 'repository', cwd: '/repo', instructions: 'Inspect this mixed roster' });
         expect(emittedStarts).toEqual([]);
-        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(acceptedReviewRound().reviewId)));
+        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId)));
     });
     it('does not probe discarded model pickers when opening a Review draft', async () => {
         teamModelsEnabled = true;
@@ -3051,7 +3051,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(relayedReviewStarts).toHaveLength(1);
         expect(relayedReviewStarts[0]?.reviewers.map(reviewer => reviewer.kind === 'engine' ? canonicalTargetKey(reviewer.engineId) : reviewer.kind))
             .toEqual([canonicalTargetKey(kept!)]);
-        expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(acceptedReviewRound().reviewId));
+        expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId));
     });
     it.each(['session', 'workspace', 'saved Walkthrough'] as const)('keeps the displayed Changes capture from %s after the checkout advances', async owner => {
         const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
@@ -3297,7 +3297,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         }
         await send();
         expect(relayedReviewStarts).toHaveLength(1);
-        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(artifactViewRoute(acceptedReviewRound().reviewId)));
+        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId)));
         expect(emittedStarts).toEqual([]);
         expect(relayedReviewStarts[0]).toMatchObject({ comparisonId: capturedBranchComparisonId, changeType: 'all' });
         if (walkthrough) expect(relayedReviewStarts[0]).toMatchObject({ outputs: ['walkthrough'], narrator: { engineId: 'codex' } });

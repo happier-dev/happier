@@ -25,12 +25,12 @@ import { artifactEditRoute } from './artifactViewRoute';
 import { ArtifactBodyReadFailure } from './ArtifactBodyReadFailure';
 
 import {
-    artifactViewRoute,
     classifyArtifactBrowserKind,
     classifyArtifactViewKind,
     isArtifactTextDocument,
     readArtifactCodeLanguage,
     readArtifactProvenance,
+    isArtifactReaderRoute,
     opensInArtifactView,
     resolveArtifactOpenRoute,
 } from './artifactBrowserModel';
@@ -104,7 +104,7 @@ function ArtifactKindView(props: React.ComponentProps<typeof ArtifactView>): Rea
         const refusedHeader = readArtifactKindRefusalHeader(body);
         const opened = refusedHeader ? { id: props.artifactId, header: refusedHeader } : artifact?.isDecrypted ? artifact : null;
         const href = opened && resolveArtifactOpenRoute(opened, serverId);
-        if (href && href !== artifactViewRoute(props.artifactId, { serverId })) return <Redirect href={href as Href} />;
+        if (href && !isArtifactReaderRoute(href, props.artifactId, serverId)) return <Redirect href={href as Href} />;
     }
     if (artifact && artifact.isDecrypted !== false && isReviewArtifact(artifact)) {
         // The Artifact read owns opening failures; a kind reader starts only after that read settles.

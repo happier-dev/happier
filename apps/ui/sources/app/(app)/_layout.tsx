@@ -587,6 +587,10 @@ const RootLayoutShell = React.memo(function RootLayoutShell(): React.ReactElemen
                     options={rootStackRouteOptions['artifacts/[id]']}
                 />
                 <Stack.Screen
+                    name="reviews/[id]"
+                    options={rootStackRouteOptions['reviews/[id]']}
+                />
+                <Stack.Screen
                     name="artifacts/new"
                     options={rootStackRouteOptions['artifacts/new']}
                 />

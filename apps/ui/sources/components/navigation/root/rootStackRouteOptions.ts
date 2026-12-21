@@ -312,6 +312,8 @@ export function createRootStackRouteOptions(newSessionPresentationMode: NewSessi
         'homes/index': options.accountHomes,
         'artifacts/index': options.artifactsIndex,
         'artifacts/[id]': options.artifactsId,
+        // A Review's page is the same reader under Reviews.
+        'reviews/[id]': options.artifactsId,
         'artifacts/new': options.artifactsNew,
         'bot-template': options.visibleBlankBack,
         'artifacts/edit/[id]': options.artifactsEdit,

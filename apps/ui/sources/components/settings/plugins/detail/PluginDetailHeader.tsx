@@ -160,7 +160,6 @@ export const PluginDetailHeader = React.memo(function PluginDetailHeader(props: 
     return (
         <PageHeader
             testID={`settings.plugins.detail.${props.pluginId}.header`}
-            alwaysShowTitle
             title={title}
             description={description}
             meta={meta}

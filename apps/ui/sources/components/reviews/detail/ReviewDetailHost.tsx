@@ -21,7 +21,7 @@ import { readReviewReviewerSlotV1 } from '@happier-dev/protocol/reviews/reviewSt
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
-import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
@@ -84,6 +84,7 @@ import { reviewSubjectFact, reviewSubjectIcon } from '../list/reviewSubjectLabel
 import { reviewStateLabel } from '../list/reviewStateLabel';
 import { useOpenExecutionRunDetails } from '@/components/sessions/runs/useOpenExecutionRunDetails';
 import { Item } from '@/components/ui/lists/Item';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageHeader, type PageHeaderPrimaryAction } from '@/components/ui/layout/PageHeader';
@@ -693,7 +694,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const findingHistory = React.useMemo<FindingHistory>(() => ({
     history: { status: seenBeforeStatus, error: seenBeforeError, data: seenBeforeData },
     onRetry: () => void refreshSeenBefore(),
-    href: match => artifactViewRoute(match.reviewId, { thread: match.commentId }),
+    href: match => reviewViewRoute(match.reviewId, { thread: match.commentId }),
   }), [refreshSeenBefore, seenBeforeData, seenBeforeError, seenBeforeStatus]);
   // The host still owns which finding is open. Only that row observes inline history.
   const [expansion] = React.useState(() => createFindingExpansion(openFinding, findingHistory));
@@ -762,7 +763,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   React.useLayoutEffect(() => { openedFindingRef.current = openFinding; }, [openFinding]);
   const toggleFinding = React.useCallback((commentId: string) => {
     if (pushedFindingId === commentId) return;
-    if (phone && openedFindingRef.current !== commentId) { router.push(artifactViewRoute(artifact.id, { thread: commentId }) as never); return; }
+    if (phone && openedFindingRef.current !== commentId) { router.push(reviewViewRoute(artifact.id, { thread: commentId }) as never); return; }
     const next = openedFindingRef.current === commentId ? null : commentId;
     if (embedded) {
       // The embedded row supplies its own mounted finding ID. This is local expansion.
@@ -954,8 +955,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
               selection={listSelection}
               renderRow={renderFindingRow} />
             // A settled round that found nothing says so in one line (the glance already says "Nothing to fix").
-            // A running round that found nothing yet says so too (U8 R6 RN2).
-            : findings.unavailableFindings.length === 0 && comments.status === 'loaded' && !comments.cursor
+            // A running round that found nothing yet says so too (U8 R6 RN2). A failed round says nothing here: its
+            // verdict owns the outcome, and "no findings" beside it would read as a clean pass (J5 P3).
+            : findings.unavailableFindings.length === 0 && comments.status === 'loaded' && !comments.cursor && round?.state !== 'failed'
               ? <SurfaceStateCard testID="review-detail:findings-empty" kind="empty" size="line"
                   title={t(round?.state === 'running' ? 'reviewWalkthrough.detail.findingsNoneYet' : 'reviewWalkthrough.detail.findingsEmpty')} /> : null}
         {findings.unavailableFindings.map(comment => {
@@ -1004,7 +1006,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         {reviewOverview ? overviewMembers.map(member => <ItemGroup key={member.runId}
           testID={`review-detail:overview:${member.runId}`} title={member.reviewerLabel} surface="none">
           {/* Review prose, set like the finding page body: on the title's edge, at the review body size. */}
-          <MarkdownView markdown={member.overviewMarkdown} agentTexMath textStyle={styles.prose} />
+          <BareSectionContent><MarkdownView markdown={member.overviewMarkdown} agentTexMath textStyle={styles.prose} /></BareSectionContent>
         </ItemGroup>) : null}
         {canEdit && findings.questions.length > 0 && openFinding === null ? <ReviewFollowUpDock
           sessionId={findings.dockMembers[0]?.sessionId ?? null} serverId={scope?.serverId ?? null} accountLifetime={binding}

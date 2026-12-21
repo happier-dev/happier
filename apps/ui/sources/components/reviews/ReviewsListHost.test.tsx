@@ -32,7 +32,7 @@ import { reviewRowFact, ReviewRowFactText } from './list/reviewRowFact';
 import { findHomeHubBuiltinSection } from '@/components/hub/homeHubSections';
 import { presentReadyHome } from '@/components/hub/homeArrival';
 import { HOME_HUB_BUILTIN_DEFINITIONS, getHomeHubDefaultLayoutV1, resolveHomeHubLayout } from '@/components/hub/layout/homeHubLayout';
-import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { formatShortRelativeTimeAt } from '@/utils/time/formatShortRelativeTime';
 import { t } from '@/text';
 import { createDefaultCollectionSpaceV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
@@ -259,7 +259,7 @@ describe('/reviews live host', () => {
             expect(screen.findByTestId('reviews:scope-line')).toBeNull();
             expect(state.reads).toBe(1);
             await screen.pressByTestIdAsync('reviews:home:row:needs');
-            expect(routerPush).toHaveBeenCalledWith(artifactViewRoute('needs'));
+            expect(routerPush).toHaveBeenCalledWith(reviewViewRoute('needs'));
             expect(screen.findHostByTestId('reviews:home:continuation:all')?.props.accessibilityLabel)
                 .toBe(t('reviewWalkthrough.collection.showAll', { count: 2 }));
             await screen.pressByTestIdAsync('reviews:home:continuation:all');
@@ -652,7 +652,7 @@ describe('/reviews live host', () => {
             // A loaded page with more behind it is never stated as the count: the phone sheet's way back is a plain Done.
             expect(readMountedCollectionFilter(screen.root, 'reviews-space-filter-open').doneLabel).toBe(t('sessionsList.filtersDone'));
             await screen.pressByTestIdAsync('reviews:row:review-live');
-            expect(routerPush).toHaveBeenCalledWith(artifactViewRoute('review-live'));
+            expect(routerPush).toHaveBeenCalledWith(reviewViewRoute('review-live'));
             await act(async () => { screen.update(page(false)); });
             publishHomeAccountChange(serverId, ['review-live'], { changeKinds: ['artifact'],
                 artifactKinds: [deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 })] });
@@ -1376,7 +1376,7 @@ describe('/reviews live host', () => {
             expect(await form.submit()).toMatchObject({ kind: 'settled', outcome: { ok: true } });
             expect(received).toEqual([expect.objectContaining({ engineId: 'deepsec', document: draft.document,
                 machine: expect.objectContaining({ machineId: 'machine-1' }) }), expect.anything()]);
-            await waitForHomeGovernance(() => expect(routerPush).toHaveBeenCalledWith(artifactViewRoute('imported-review')));
+            await waitForHomeGovernance(() => expect(routerPush).toHaveBeenCalledWith(reviewViewRoute('imported-review')));
         } finally {
             await screen.unmount();
             await connection.dispose();

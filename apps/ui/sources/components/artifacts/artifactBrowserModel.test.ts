@@ -52,6 +52,16 @@ describe('artifactBrowserModel', () => {
         const review = artifact('review-1', { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'review-1', title: 'Code review' });
         expect(classifyArtifactViewKind(review)).toBe('review');
     });
+    it('opens a Review on the Reviews destination, so the bar and the tab keep Reviews and its glyph (J5 P2)', async () => {
+        const { matchWorkspaceDestinationRoute } = await import('@/components/appShell/workspace/workspaceRoutes');
+        const review = artifact('review/1', { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'review/1', title: 'Code review' });
+        const route = resolveArtifactOpenRoute(review);
+        // The Reviews destination claims `/reviews/[...rest]`; the page is a registered workspace route there.
+        expect(route).toBe('/reviews/review%2F1');
+        expect(matchWorkspaceDestinationRoute(route)?.routeKey).toBe('reviews/[id]');
+        // A link naming another Home opens there too, with its Home.
+        expect(resolveArtifactOpenRoute(review, 'other-home')).toBe('/reviews/review%2F1?serverId=other-home');
+    });
     it('names a Design Work and a design system by their kinds, not as documents', () => {
         expect(['design_work.v1', 'design_system.v1'].map(kind => classifyArtifactViewKind(artifact(kind, { kind, title: 'Pricing page refresh' }))))
             .toEqual(['design', 'designSystem']);
