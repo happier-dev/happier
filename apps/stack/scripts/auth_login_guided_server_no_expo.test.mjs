@@ -1980,3 +1980,68 @@ test('hstack auth login --webapp=expo prints progress messages while waiting for
     if (fixture) await fixture.cleanup();
   }
 });
+
+test('stack auth login leaves named daemon starts to the explicit daemon command', async () => {
+  const identity = 'account-b';
+  const stackName = 'auth-daemon-identity';
+  const stackRoot = dirname(dirname(fileURLToPath(import.meta.url)));
+  const fixture = await buildGuidedNoExpoFixture({
+    stackName,
+    runtimeSnapshot: true,
+    includeSourceCli: false,
+    successfulLoginWritesCredentials: false,
+    runtimeCliScript: [
+      'set -eu',
+      'scope="$HAPPIER_HOME_DIR/servers/$HAPPIER_ACTIVE_SERVER_ID"',
+      'mkdir -p "$scope"',
+      'printf "fixture-token\\n" > "$scope/access.key"',
+      'printf "%s\\n" "$HAPPIER_SESSION_AUTOSTART_DAEMON" > "$HAPPIER_HOME_DIR/auth-autostart"',
+    ].join('\n'),
+  });
+  try {
+    const markerPath = join(fixture.tmp, 'daemon-launches.jsonl');
+    const registerPath = join(fixture.tmp, 'register-daemon-boundary.mjs');
+    const stub = `data:text/javascript,${encodeURIComponent(`
+      import { appendFileSync } from 'node:fs';
+      export async function startLocalDaemonWithAuth({ cliHomeDir, forceRestart }) {
+        appendFileSync(${JSON.stringify(markerPath)}, JSON.stringify({ cliHomeDir, forceRestart }) + '\\n');
+      }
+      export async function checkDaemonStatePingAware() { return { status: 'running', pid: 12345 }; }
+      export async function stopLocalDaemon() { throw new Error('unexpected daemon stop'); }
+    `)}`;
+    await writeFile(registerPath, `
+      import { registerHooks } from 'node:module';
+      registerHooks({ resolve(specifier, context, nextResolve) {
+        if (specifier === './daemon.mjs' || specifier === '../../daemon.mjs') {
+          return { url: ${JSON.stringify(stub)}, shortCircuit: true };
+        }
+        return nextResolve(specifier, context);
+      } });
+    `);
+    const login = async (...flags) => {
+      const result = await runNodeCapture([
+        '--import', registerPath, authScriptPath(stackRoot), 'login', '--webapp=stack', '--no-open', ...flags,
+      ], {
+        cwd: stackRoot,
+        env: { ...fixture.env, HAPPIER_SESSION_AUTOSTART_DAEMON: '1' },
+      });
+      assert.equal(result.code, 0, result.stderr);
+    };
+
+    await login();
+    const defaultHome = join(fixture.storageDir, stackName, 'cli');
+    const launches = await readFile(markerPath, 'utf8');
+    assert.deepEqual(launches.trim().split('\n').map(line => JSON.parse(line)), [
+      { cliHomeDir: defaultHome, forceRestart: true },
+    ]);
+    assert.equal((await readFile(join(defaultHome, 'auth-autostart'), 'utf8')).trim(), '1');
+
+    await login(`--identity=${identity}`);
+    const identityHome = join(fixture.storageDir, stackName, 'cli-identities', identity);
+    assert.equal(await readFile(markerPath, 'utf8'), launches, 'named login issued no default or named daemon start');
+    assert.equal((await readFile(join(identityHome, 'auth-autostart'), 'utf8')).trim(), '0',
+      'the native auth subprocess also leaves daemon start to the explicit Stack command');
+  } finally {
+    await fixture.cleanup();
+  }
+});

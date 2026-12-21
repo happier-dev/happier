@@ -1417,6 +1417,7 @@ async function cmdLogin({ argv, json }) {
   const flow = 'guided';
 
   const identity = parseCliIdentityOrThrow((kv.get('--identity') ?? '').trim());
+  const isDefaultIdentity = identity === 'default';
   const cliHomeDir = resolveCliHomeDirForIdentity({
     cliHomeDir: resolveAuthStackCliHomeDir({ stackName }),
     identity,
@@ -1437,6 +1438,7 @@ async function cmdLogin({ argv, json }) {
     ...(noOpen ? { HAPPIER_NO_BROWSER_OPEN: '1' } : {}),
     ...(method ? { HAPPIER_AUTH_METHOD: method } : {}),
     ...(force ? { HAPPIER_AUTH_FORCE: '1' } : {}),
+    ...(!isDefaultIdentity ? { HAPPIER_SESSION_AUTOSTART_DAEMON: '0' } : {}),
   };
   env = applyStackActiveServerScopeEnv({ env, stackName, cliIdentity: identity });
   configureStackQaCliCompileCache({ env, cliHomeDir, cliIdentity: identity });
@@ -1483,6 +1485,7 @@ async function cmdLogin({ argv, json }) {
       (webappUrl ? `HAPPIER_WEBAPP_URL="${webappUrl}" ` : '') +
       (noOpen ? `HAPPIER_NO_BROWSER_OPEN="1" ` : '') +
       (method ? `HAPPIER_AUTH_METHOD="${method}" ` : '') +
+      (!isDefaultIdentity ? 'HAPPIER_SESSION_AUTOSTART_DAEMON="0" ' : '') +
       provenanceEnv +
       `"${invocation.command}" ${invocation.args.map((arg) => `"${arg}"`).join(' ')}`;
 
@@ -1585,7 +1588,7 @@ async function cmdLogin({ argv, json }) {
       const msg =
         `[auth] ${stackName}: failed to stop the daemon before force login.\n` +
         `[auth] Try stopping it manually:\n` +
-        `  hstack stack daemon ${stackName} stop\n\n` +
+        `  hstack stack daemon ${stackName} stop${isDefaultIdentity ? '' : ` --identity=${identity}`}\n\n` +
         `${String(err?.stack ?? err)}`;
       throw new Error(msg);
     });
@@ -1599,7 +1602,7 @@ async function cmdLogin({ argv, json }) {
     // daemon; a full stack restart is reserved for already-unhealthy stacks.
     if (health.ok) {
       await stopRunningStackDaemonForForceLoginOrThrow();
-    } else {
+    } else if (isDefaultIdentity) {
       await restartRunningStackInAuthSafeModeOrThrow();
       health = await fetchHappierHealth(internalServerUrl);
     }
@@ -1822,6 +1825,9 @@ async function cmdLogin({ argv, json }) {
     internalServerUrl,
     env: scopedEnv,
   });
+
+  // Named identities use the explicit Stack daemon command after sign-in.
+  if (!isDefaultIdentity) return;
 
   try {
     const daemonStart = await startDaemonPostAuth({
